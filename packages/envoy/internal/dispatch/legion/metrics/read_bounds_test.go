@@ -80,8 +80,12 @@ func checkBoundedRead(t testing.TB, name, mode string, plan json.RawMessage, for
 	return byTable
 }
 
+// readBoundsNow is the moment TestEachFactsReadReadsItsTablesThroughAnIndex reads the measured
+// fixture at.
+var readBoundsNow = time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
+
 // readBoundsBaseAt is the measured fixture's first moment, 48 hours before its read.
-var readBoundsBaseAt = time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
+var readBoundsBaseAt = readBoundsNow.Add(-48 * time.Hour)
 
 // readBoundsBaselineTemplate writes and analyzes the baseline once before the tests. Its clones
 // keep all 500 OTHER issues, 10,000 OTHER events and the measured tree's initial events and stats.
@@ -91,7 +95,6 @@ var readBoundsBaselineTemplate = storetest.Filled{
 }
 
 func writeReadBoundsBaseline(ctx context.Context, database *store.Store) error {
-	baseAt := readBoundsBaseAt
 	var fillErr error
 	exec := func(what, sql string, args ...any) {
 		if fillErr != nil {
@@ -108,7 +111,7 @@ func writeReadBoundsBaseline(ctx context.Context, database *store.Store) error {
 		insert into issues (key, project_key, number, title, status, rank, last_seq, created_by, created_at)
 		select 'OTHER-' || g, 'OTHER', g, 'Baseline ' || g, 'in_progress', lpad(g::text, 5, '0'), 20,
 			'{"kind":"user","id":"alice"}'::jsonb, $1::timestamptz + (g * interval '1 minute')
-		from generate_series(1, 500) as g`, baseAt)
+		from generate_series(1, 500) as g`, readBoundsBaseAt)
 	exec("seed 10,000 OTHER events", `
 		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 		select
@@ -133,7 +136,7 @@ func writeReadBoundsBaseline(ctx context.Context, database *store.Store) error {
 			end,
 			false,
 			$1::timestamptz + ((i * 20 + s) * interval '1 second')
-		from generate_series(1, 500) as i, generate_series(1, 20) as s`, baseAt)
+		from generate_series(1, 500) as i, generate_series(1, 20) as s`, readBoundsBaseAt)
 
 	// Measured tree in project MEAS: root MEAS-1, target child MEAS-2, sibling child MEAS-3 (which
 	// starts with 10 events and grows to 10,010).
@@ -143,7 +146,7 @@ func writeReadBoundsBaseline(ctx context.Context, database *store.Store) error {
 			('MEAS-1', 'MEAS', 1, 'Root', 'in_progress', 'a', null, 4, '{"kind":"user","id":"alice"}'::jsonb, $1),
 			('MEAS-2', 'MEAS', 2, 'Target', 'in_progress', 'b', 'MEAS-1', 6, '{"kind":"user","id":"alice"}'::jsonb, $1 + interval '1 minute'),
 			('MEAS-3', 'MEAS', 3, 'Sibling', 'in_progress', 'c', 'MEAS-1', 10, '{"kind":"user","id":"alice"}'::jsonb, $1 + interval '2 minutes')`,
-		baseAt)
+		readBoundsBaseAt)
 
 	exec("seed MEAS-1 and MEAS-2 events", `
 		insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
@@ -157,7 +160,7 @@ func writeReadBoundsBaseline(ctx context.Context, database *store.Store) error {
 			('MEAS-2', 4, 'ask.opened', '{"kind":"session","id":"s-meas-2-impl"}'::jsonb, '{"id":"meas-ask-1"}'::jsonb, false, $1 + interval '7 minutes'),
 			('MEAS-2', 5, 'ask.answered', '{"kind":"user","id":"alice"}'::jsonb, '{"id":"meas-ask-1"}'::jsonb, false, $1 + interval '8 minutes'),
 			('MEAS-2', 6, 'comment.created', '{"kind":"session","id":"s-meas-2-rev","origin":{"session_title":"Legion reviewer · MEAS-2"}}'::jsonb, '{}'::jsonb, false, $1 + interval '9 minutes')`,
-		baseAt)
+		readBoundsBaseAt)
 
 	// Sibling MEAS-3 starts with 10 events: 1 status mark, 1 session event by s-meas-3-impl, and 8
 	// person comments.
@@ -174,7 +177,7 @@ func writeReadBoundsBaseline(ctx context.Context, database *store.Store) error {
 			case when s = 1 then '{"status":"triage"}'::jsonb else '{}'::jsonb end,
 			false,
 			$1::timestamptz + ((20 + s) * interval '1 minute')
-		from generate_series(1, 10) as s`, baseAt)
+		from generate_series(1, 10) as s`, readBoundsBaseAt)
 	exec("analyze baseline", `analyze events, issue_sessions`)
 	return fillErr
 }
@@ -198,8 +201,6 @@ func writeReadBoundsBaseline(ctx context.Context, database *store.Store) error {
 func TestEachFactsReadReadsItsTablesThroughAnIndex(t *testing.T) {
 	ctx := t.Context()
 	database := storetest.OpenFilled(t, readBoundsBaselineTemplate)
-	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
-	baseAt := readBoundsBaseAt
 
 	exec := func(what, sql string, args ...any) {
 		t.Helper()
@@ -230,7 +231,7 @@ func TestEachFactsReadReadsItsTablesThroughAnIndex(t *testing.T) {
 	// Trace one narrow ReadIssues and locate all four new statements by their normalized SQL.
 	tracer := &metricsStatementTracer{}
 	tracedPool := storetest.Traced(t, database.Pool, tracer, nil)
-	if _, err := ReadIssues(ctx, tracedPool, "MEAS", []string{"MEAS-2"}, nil, now); err != nil {
+	if _, err := ReadIssues(ctx, tracedPool, "MEAS", []string{"MEAS-2"}, nil, readBoundsNow); err != nil {
 		t.Fatalf("ReadIssues: %v", err)
 	}
 
@@ -238,6 +239,7 @@ func TestEachFactsReadReadsItsTablesThroughAnIndex(t *testing.T) {
 		name         string
 		headSQL      string
 		mainFile     string
+		mainSQL      string
 		forbidEvents bool
 		hasTypesArg  bool
 		traced       tracedStatement
@@ -262,6 +264,7 @@ func TestEachFactsReadReadsItsTablesThroughAnIndex(t *testing.T) {
 			t.Fatalf("%s: traced keys %v do not include sibling MEAS-3", specs[i].name, keys)
 		}
 		specs[i].keys = keys
+		specs[i].mainSQL = readMainStatement(t, specs[i].mainFile)
 	}
 
 	conn, err := database.Pool.Acquire(ctx)
@@ -289,7 +292,6 @@ func TestEachFactsReadReadsItsTablesThroughAnIndex(t *testing.T) {
 		plans := make(map[string]readPlans, len(specs))
 		runOnMainSchema(t, ctx, database.Pool, func(tx pgx.Tx) {
 			for _, spec := range specs {
-				mainSQL := readMainStatement(t, spec.mainFile)
 				args := slices.Clone(spec.traced.args)
 				params := []string{"text[]"}
 				literals := []string{pgTextArrayLiteral(spec.keys)}
@@ -299,8 +301,8 @@ func TestEachFactsReadReadsItsTablesThroughAnIndex(t *testing.T) {
 					literals = append(literals, pgTextArrayLiteral(askTurnEventTypes))
 				}
 				plans[spec.name] = readPlans{
-					custom:  explaintest.AnalyzedPlanUnder(t, ctx, tx, mainSQL, nil, args...),
-					generic: explaintest.AnalyzedGenericPlan(t, ctx, tx, "main_"+spec.name+"_"+runTag, mainSQL, params, literals),
+					custom:  explaintest.AnalyzedPlanUnder(t, ctx, tx, spec.mainSQL, nil, args...),
+					generic: explaintest.AnalyzedGenericPlan(t, ctx, tx, "main_"+spec.name+"_"+runTag, spec.mainSQL, params, literals),
 				}
 			}
 		})
@@ -344,7 +346,7 @@ func TestEachFactsReadReadsItsTablesThroughAnIndex(t *testing.T) {
 			'{}'::jsonb,
 			false,
 			$1::timestamptz + interval '30 minutes' + (g * interval '1 second')
-		from generate_series(1, 10000) as g`, baseAt)
+		from generate_series(1, 10000) as g`, readBoundsBaseAt)
 	exec("advance MEAS-3 last_seq", `update issues set last_seq = 10010 where key = 'MEAS-3'`)
 	exec("analyze after sibling growth", `analyze events, issue_sessions`)
 

@@ -15,10 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// issueSessionsBootProject is the project the boot template's Legion history is written under,
+// and the one each subtest waits for issue_facts of.
+const issueSessionsBootProject = "BOOT"
+
 var issueSessionsBootTemplate = storetest.Filled{
 	Key: "Dispatch boot with pending issue_sessions fill",
 	Fill: func(ctx context.Context, database *store.Store) error {
-		fixture, err := legiontest.Write(ctx, database.Pool, legiontest.Spec{Project: "BOOT", Trees: 1})
+		fixture, err := legiontest.Write(ctx, database.Pool, legiontest.Spec{Project: issueSessionsBootProject, Trees: 1})
 		if err != nil {
 			return fmt.Errorf("write the boot template's Legion history: %w", err)
 		}
@@ -67,7 +71,7 @@ func TestDispatchBootFillsIssueSessionsBeforeItStartsAReader(t *testing.T) {
 		t.Parallel()
 
 		ctx := testwait.Context(t)
-		database, project, wantPairs := seedPreTriggerIssueSessionsDB(t)
+		database, wantPairs := openOwedFillDB(t)
 		databaseURL := databaseURLOf(t, database)
 
 		// Hold ACCESS EXCLUSIVE on issue_sessions before the server starts so FillIssueSessions
@@ -94,8 +98,8 @@ func TestDispatchBootFillsIssueSessionsBeforeItStartsAReader(t *testing.T) {
 		process.awaitLog(t, issueSessionsWaitLine)
 		requireBootBlocked(t, ctx, database, process, 0)
 
-		// Observe a real reader queued behind our lock, then cancel and reap it. These facts,
-		// not a quiet span, prove the pg_locks look can detect a reader while boot is blocked.
+		// Observe a real reader queued behind our lock, then cancel and reap it: a reader seen
+		// waiting in pg_locks shows that requireBootBlocked's look can detect one while boot is blocked.
 		verifyLockWaitPositiveControl(t, ctx, database, databaseURL, process)
 		requireBootBlocked(t, ctx, database, process, 0)
 
@@ -125,7 +129,7 @@ func TestDispatchBootFillsIssueSessionsBeforeItStartsAReader(t *testing.T) {
 		gotPairs := readIssueSessions(t, ctx, database.Pool)
 		requireSameIssueSessions(t, gotPairs, wantPairs)
 
-		factRows := waitForIssueFacts(t, ctx, database, process, project)
+		factRows := waitForIssueFacts(t, ctx, database, process, issueSessionsBootProject)
 		t.Logf("held-lock boot: positive-control waiter observed and reaped, filled %d issue_sessions pairs before listening, wrote %d issue_facts rows",
 			len(gotPairs), factRows)
 	})
@@ -134,12 +138,12 @@ func TestDispatchBootFillsIssueSessionsBeforeItStartsAReader(t *testing.T) {
 		t.Parallel()
 
 		ctx := testwait.Context(t)
-		database, project, wantPairs := seedPreTriggerIssueSessionsDB(t)
+		database, wantPairs := openOwedFillDB(t)
 		databaseURL := databaseURLOf(t, database)
 
 		process := startDispatchProcess(t, databaseURL)
 		process.awaitLog(t, issueSessionsFilledLine)
-		factRows := waitForIssueFacts(t, ctx, database, process, project)
+		factRows := waitForIssueFacts(t, ctx, database, process, issueSessionsBootProject)
 		process.waitHealthy(t)
 		output := process.Output.String()
 		filledIdx := strings.Index(output, issueSessionsFilledLine)
@@ -159,12 +163,13 @@ func TestDispatchBootFillsIssueSessionsBeforeItStartsAReader(t *testing.T) {
 	})
 }
 
-// seedPreTriggerIssueSessionsDB uses storetest.OpenFilled to clone a template built from
-// storetest.Open's cached head. Its Fill calls legiontest.Write, clears issue_sessions, and runs
-// migration 20261204124952's conditional insert into issue_sessions_fill. Each clone checks its
-// own pre-boot invariants. The real pre-trigger migration path stays in legion/metrics'
-// TestAnEmptyLogOwesNoFill case (ii) and TestEachFactsReadAnswersMainsRows.
-func seedPreTriggerIssueSessionsDB(t *testing.T) (*store.Store, string, map[issueSessionPair]time.Time) {
+// openOwedFillDB uses storetest.OpenFilled to clone a template built from storetest.Open's cached
+// head. Its Fill calls legiontest.Write, clears issue_sessions, and runs migration
+// 20261204124952's conditional insert into issue_sessions_fill, so each clone owes a fill. Each
+// clone checks its own pre-boot invariants and answers main's pairs over its events. The real
+// pre-trigger migration path stays in legion/metrics' TestAnEmptyLogOwesNoFill case (ii) and
+// TestEachFactsReadAnswersMainsRows.
+func openOwedFillDB(t *testing.T) (*store.Store, map[issueSessionPair]time.Time) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	database := storetest.OpenFilled(t, issueSessionsBootTemplate)
@@ -190,7 +195,7 @@ func seedPreTriggerIssueSessionsDB(t *testing.T) (*store.Store, string, map[issu
 	if len(wantPairs) == 0 {
 		t.Fatal("seeded events hold 0 (issue_key, session_id) pairs; need > 0 to exercise the fill")
 	}
-	return database, "BOOT", wantPairs
+	return database, wantPairs
 }
 
 // issueSessionsLockWaiters returns every backend in the current database that is waiting
@@ -262,7 +267,8 @@ func requireBootBlocked(t *testing.T, ctx context.Context, database *store.Store
 
 // verifyLockWaitPositiveControl runs a reader on a separate connection, waits for its
 // AccessShareLock waiter while boot is blocked, then cancels and reaps it and waits for its
-// backend to leave pg_locks. Every observation still refuses an unexpected Dispatch reader.
+// backend to leave pg_locks. Each look (requireBootBlocked) also fails on any other backend that
+// waits on issue_sessions, such as a Dispatch reader.
 func verifyLockWaitPositiveControl(t *testing.T, ctx context.Context, database *store.Store, databaseURL string, process *dispatchProcess) {
 	t.Helper()
 	probeConn, err := pgx.Connect(ctx, databaseURL)
@@ -312,7 +318,8 @@ func verifyLockWaitPositiveControl(t *testing.T, ctx context.Context, database *
 	probeReaped = true
 	_ = probeConn.Close(context.Background())
 
-	// Reaping the call and observing its lock entry gone end the control; no elapsed span does.
+	// The control ends once the call is reaped and its lock entry is gone, so the next look
+	// (requireBootBlocked with no allowed pid) cannot take the probe for a Dispatch reader.
 	testwait.Until(t, "Postgres to clear the cancelled probe's lock entry", func() (withOutput[[]issueSessionsLockWaiter], bool) {
 		waiters := requireBootBlocked(t, ctx, database, process, probePID)
 		for _, w := range waiters {
@@ -324,8 +331,8 @@ func verifyLockWaitPositiveControl(t *testing.T, ctx context.Context, database *
 	})
 }
 
-// waitForIssueFacts waits for the real facts consumer to write a row for project, failing
-// promptly if the process exits first, with no deadline of the test's own.
+// waitForIssueFacts waits, through testwait.Until, for the real facts consumer to write a row for
+// project, and fails at once if the process exits first.
 func waitForIssueFacts(t *testing.T, ctx context.Context, database *store.Store, process *dispatchProcess, project string) int {
 	t.Helper()
 	return testwait.Until(t, "Dispatch to write issue_facts for "+project, func() (withOutput[int], bool) {

@@ -558,7 +558,7 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 	})
 
 	// Compare each new statement with main's frozen statement across all three key sets.
-	compareSessionIssues := func(label string, stmt tracedStatement, want []sessionIssueRow) []sessionIssueRow {
+	compareSessionIssues := func(label string, stmt tracedStatement, want []sessionIssueRow) {
 		t.Helper()
 		got := scanSessionIssues(t, ctx, database.Pool, stmt.sql, stmt.args...)
 		if len(want) == 0 {
@@ -568,9 +568,8 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 			t.Errorf("%s: %s", label, diff)
 		}
 		t.Logf("%s: matched %d (issue, session) pairs", label, len(got))
-		return want
 	}
-	compareRoleEvents := func(label string, stmt tracedStatement, want []roleEventRow) []roleEventRow {
+	compareRoleEvents := func(label string, stmt tracedStatement, want []roleEventRow) {
 		t.Helper()
 		got := scanRoleEvents(t, ctx, database.Pool, stmt.sql, stmt.args...)
 		if len(want) == 0 {
@@ -580,9 +579,8 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 			t.Errorf("%s: %s", label, diff)
 		}
 		t.Logf("%s: matched %d role-event rows", label, len(got))
-		return want
 	}
-	compareAskTurns := func(label string, stmt tracedStatement, want []askTurnRow) []askTurnRow {
+	compareAskTurns := func(label string, stmt tracedStatement, want []askTurnRow) {
 		t.Helper()
 		got := scanAskTurns(t, ctx, database.Pool, stmt.sql, stmt.args...)
 		if len(want) == 0 {
@@ -592,9 +590,8 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 			t.Errorf("%s: %s", label, diff)
 		}
 		t.Logf("%s: matched %d ask-turn rows in order", label, len(got))
-		return want
 	}
-	compareStatusMarks := func(label string, stmt tracedStatement, want []statusMarkRow) []statusMarkRow {
+	compareStatusMarks := func(label string, stmt tracedStatement, want []statusMarkRow) {
 		t.Helper()
 		got := scanStatusMarks(t, ctx, database.Pool, stmt.sql, stmt.args...)
 		if len(want) == 0 {
@@ -604,14 +601,13 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 			t.Errorf("%s: %s", label, diff)
 		}
 		t.Logf("%s: matched %d status-mark rows in order", label, len(got))
-		return want
 	}
 
 	// 1. Narrow pass (ReadIssues: P = placedKeys(scope) for readSessionIssues, Q = scope for the other three).
-	wantSessionIssues := compareSessionIssues("ReadIssues/readSessionIssues (P)", narrowSessionIssues, narrowAnswers.sessionIssues)
-	wantRoleEvents := compareRoleEvents("ReadIssues/readRoleEvents (Q)", narrowRoleEvents, narrowAnswers.roleEvents)
-	wantAskTurns := compareAskTurns("ReadIssues/readAskTurns (Q)", narrowAskTurns, narrowAnswers.askTurns)
-	wantStatusMarks := compareStatusMarks("ReadIssues/readStatusMarks (Q)", narrowStatusMarks, narrowAnswers.statusMarks)
+	compareSessionIssues("ReadIssues/readSessionIssues (P)", narrowSessionIssues, narrowAnswers.sessionIssues)
+	compareRoleEvents("ReadIssues/readRoleEvents (Q)", narrowRoleEvents, narrowAnswers.roleEvents)
+	compareAskTurns("ReadIssues/readAskTurns (Q)", narrowAskTurns, narrowAnswers.askTurns)
+	compareStatusMarks("ReadIssues/readStatusMarks (Q)", narrowStatusMarks, narrowAnswers.statusMarks)
 
 	// 2. Whole project (ReadProject: every key of the project).
 	compareSessionIssues("ReadProject/readSessionIssues (all project keys)", tracedStatement{
@@ -645,7 +641,7 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 		{"readSessionIssues/repeat an existing row", `with base(issue_key, session_id) as (` + narrowSessionIssues.sql + `) select issue_key, session_id from base union all (select issue_key, session_id from base limit 1)`},
 	} {
 		got := scanSessionIssues(t, ctx, database.Pool, ctrl.sql, narrowSessionIssues.args...)
-		requireDiff(ctrl.name, diffMultiset(got, wantSessionIssues, compareSessionIssueRow))
+		requireDiff(ctrl.name, diffMultiset(got, narrowAnswers.sessionIssues, compareSessionIssueRow))
 	}
 
 	// Controls for readRoleEvents: drop one row, add a fresh extra row, repeat an existing row, moved first_at.
@@ -659,7 +655,7 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 		{"readRoleEvents/moved first_at", `with base(issue_key, session_id, first_at) as (` + narrowRoleEvents.sql + `) select issue_key, session_id, first_at + interval '1 second' from base`},
 	} {
 		got := scanRoleEvents(t, ctx, database.Pool, ctrl.sql, narrowRoleEvents.args...)
-		requireDiff(ctrl.name, diffMultiset(got, wantRoleEvents, compareRoleEventRow))
+		requireDiff(ctrl.name, diffMultiset(got, narrowAnswers.roleEvents, compareRoleEventRow))
 	}
 
 	// Controls for readAskTurns: drop one row, add a fresh extra row, repeat an existing row, moved created_at.
@@ -673,7 +669,7 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 		{"readAskTurns/moved created_at", `with base(issue_key, created_at, type, ask_id, actor_id, actor_kind) as (` + narrowAskTurns.sql + `) select issue_key, created_at + interval '1 second', type, ask_id, actor_id, actor_kind from base`},
 	} {
 		got := scanAskTurns(t, ctx, database.Pool, ctrl.sql, narrowAskTurns.args...)
-		requireDiff(ctrl.name, diffOrderedList(got, wantAskTurns))
+		requireDiff(ctrl.name, diffOrderedList(got, narrowAnswers.askTurns))
 	}
 
 	// Controls for readStatusMarks: drop one row, add a fresh extra row, repeat an existing row, moved created_at.
@@ -687,6 +683,6 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 		{"readStatusMarks/moved created_at", `with base(issue_key, created_at, status) as (` + narrowStatusMarks.sql + `) select issue_key, created_at + interval '1 second', status from base`},
 	} {
 		got := scanStatusMarks(t, ctx, database.Pool, ctrl.sql, narrowStatusMarks.args...)
-		requireDiff(ctrl.name, diffOrderedList(got, wantStatusMarks))
+		requireDiff(ctrl.name, diffOrderedList(got, narrowAnswers.statusMarks))
 	}
 }

@@ -514,9 +514,7 @@ const emptyTemplate = "template1"
 func OpenFrom(t testing.TB, key string, migrate func(databaseURL string) error) *store.Store {
 	t.Helper()
 	return openTemplate(t, key, func(end time.Time, bounded bool) (string, error) {
-		return makeTemplate(key, end, bounded, emptyTemplate, "migrate", func(_, databaseURL string) error {
-			return migrate(databaseURL)
-		})
+		return makeFrom(key, migrate, end, bounded)
 	})
 }
 
@@ -597,12 +595,19 @@ func openTemplate(t testing.TB, key string, maker func(end time.Time, bounded bo
 	return clone(t, name)
 }
 
-// makeOpen answers Open's template, made where no caller has made it yet (makeTemplate). It is
-// the one place Open's template is defined, for Open, makeFilled and RunEager.
-func makeOpen(end time.Time, bounded bool) (string, error) {
-	return makeTemplate(openKey, end, bounded, emptyTemplate, "migrate", func(_, databaseURL string) error {
-		return migrateWithThisTree(databaseURL)
+// makeFrom answers the template of key, made where no caller has made it yet (makeTemplate): a new
+// empty database (emptyTemplate) whose connection string migrate is given. It is what OpenFrom,
+// each From under RunEagerFrom, and Open's template (makeOpen) share.
+func makeFrom(key string, migrate func(databaseURL string) error, end time.Time, bounded bool) (string, error) {
+	return makeTemplate(key, end, bounded, emptyTemplate, "migrate", func(_, databaseURL string) error {
+		return migrate(databaseURL)
 	})
+}
+
+// makeOpen answers Open's template, made where no caller has made it yet (makeFrom). It is the one
+// place Open's template is defined, for Open, makeFilled and RunEager.
+func makeOpen(end time.Time, bounded bool) (string, error) {
+	return makeFrom(openKey, migrateWithThisTree, end, bounded)
 }
 
 // makeFilled answers filled's template, made where no caller has made it yet (makeTemplate), as a
@@ -950,7 +955,7 @@ func Run(run func() int) int {
 func MainEager(m *testing.M, filled ...Filled) int { return RunEager(m.Run, filled...) }
 
 // MainEagerFrom is MainEager with OpenFrom templates too: before the tests it makes Open's
-// template, each of from's, then each of filled's, as RunEagerFrom says.
+// template then each of filled's, and each of from's beside them, as RunEagerFrom says.
 func MainEagerFrom(m *testing.M, from []From, filled ...Filled) int {
 	return RunEagerFrom(m.Run, from, filled...)
 }
@@ -985,10 +990,11 @@ func RunEager(run func() int, filled ...Filled) int {
 	return RunEagerFrom(run, nil, filled...)
 }
 
-// RunEagerFrom is RunEager with OpenFrom templates too: before run it makes Open's template,
-// each From in from, then each Filled in filled, in order. OpenFrom with the same Key reuses the
-// template without running Migrate again. It uses RunEager's bounds, logging and failure handling;
-// an unset database URL or -test.list makes no template.
+// RunEagerFrom is RunEager with OpenFrom templates too: before run it makes Open's template then
+// each Filled in filled, in order, and each From in from beside them, since a From copies no other
+// template. OpenFrom with the same Key reuses the template without running Migrate again. It uses
+// RunEager's bounds, logging and failure handling; an unset database URL or -test.list makes no
+// template.
 func RunEagerFrom(run func() int, from []From, filled ...Filled) int {
 	if raw, ok := eagerServer(); ok {
 		makeEagerly(raw, from, filled)
@@ -1012,10 +1018,11 @@ func eagerServer() (string, bool) {
 	return raw, list == nil || list.Value.String() == ""
 }
 
-// makeEagerly opens the admin pool on raw, as ready would, and makes Open's template, then each of
-// from's and filled's, under TestMain's connect end (testwait.MainGiveUpAt), writing one line to
-// stderr for each. Where the admin pool could not be opened it makes none, and each line says why;
-// ready then fails each test that asks with the same error, as under Main.
+// makeEagerly opens the admin pool on raw, as ready would, and makes Open's template then each of
+// filled's, in order, and each of from's on a goroutine of its own beside them, under TestMain's
+// connect end (testwait.MainGiveUpAt), writing one line to stderr for each; it returns once every
+// one is made or failed. Where the admin pool could not be opened it makes none, and each line
+// says why; ready then fails each test that asks with the same error, as under Main.
 func makeEagerly(raw string, from []From, filled []Filled) {
 	end, bounded := testwait.MainGiveUpAt()
 	shared.once.Do(func() { shared.err = openAdmin(raw, end, bounded) })
@@ -1034,17 +1041,21 @@ func makeEagerly(raw string, from []From, filled []Filled) {
 		}
 		fmt.Fprintf(os.Stderr, "storetest: template %q made in %s\n", key, took)
 	}
-	made(openKey, func() (string, error) { return makeOpen(end, bounded) })
+	// A filled template copies Open's, so they are made in turn; a From copies the empty template
+	// and is made beside them. makeTemplate makes each key once, whichever goroutine asks first.
+	var making sync.WaitGroup
+	making.Go(func() {
+		made(openKey, func() (string, error) { return makeOpen(end, bounded) })
+		for _, each := range filled {
+			made(each.Key, func() (string, error) { return makeFilled(each, end, bounded) })
+		}
+	})
 	for _, each := range from {
-		made(each.Key, func() (string, error) {
-			return makeTemplate(each.Key, end, bounded, emptyTemplate, "migrate", func(_, databaseURL string) error {
-				return each.Migrate(databaseURL)
-			})
+		making.Go(func() {
+			made(each.Key, func() (string, error) { return makeFrom(each.Key, each.Migrate, end, bounded) })
 		})
 	}
-	for _, each := range filled {
-		made(each.Key, func() (string, error) { return makeFilled(each, end, bounded) })
-	}
+	making.Wait()
 }
 
 // withDropFails prints each drop that failed and answers code, or 1 where code is 0 and one did.
