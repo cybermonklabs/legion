@@ -1,0 +1,21 @@
+name: Listener release
+on: workflow_dispatch
+jobs:
+  push:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Read back the archive manifest
+        run: |
+          if skopeo inspect --raw "docker://$IMAGE@sha256:$hex" > "$RUNNER_TEMP/pushed-manifest.json" 2> "$RUNNER_TEMP/inspect.err"; then
+            cat "$RUNNER_TEMP/pushed-manifest.json"
+          fi
+  index:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Read back the index
+        run: |
+          if docker buildx imagetools inspect "$IMAGE@$digest" 2> "$RUNNER_TEMP/inspect.err"; then
+            echo "the index is readable"
+          fi

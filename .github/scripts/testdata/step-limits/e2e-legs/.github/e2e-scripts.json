@@ -1,0 +1,9 @@
+{
+  "hosted": [
+    { "script": "plain.sh", "apt": [], "timeout_minutes": 10 },
+    { "script": "terminal.sh", "apt": ["tmux"], "timeout_minutes": 20 },
+    { "script": "database.sh", "apt": ["postgresql-client"], "timeout_minutes": 25 },
+    { "script": "slow-database.sh", "apt": ["postgresql-client"], "timeout_minutes": 35 },
+    { "script": "slow.sh", "apt": [], "timeout_minutes": 75 }
+  ]
+}

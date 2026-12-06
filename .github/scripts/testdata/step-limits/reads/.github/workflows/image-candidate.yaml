@@ -1,0 +1,12 @@
+name: Candidate
+on: workflow_dispatch
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Read back the candidate manifest
+        run: |
+          if skopeo inspect --raw "docker://$IMAGE@$digest" > "$RUNNER_TEMP/pushed-manifest.json" 2> "$RUNNER_TEMP/inspect.err"; then
+            cat "$RUNNER_TEMP/pushed-manifest.json"
+          fi

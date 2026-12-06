@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Tests for `step-limits.py`: step inventory dispositions (in/out/work), nested and second-checkout
 # local actions, step-limit checks against job limits, matrix legs, bounds and computed TSVs,
-# network-client fetch mapping, bun-install audit, retry audit, real-tree dispositions, offline
-# negative controls at c49a397a, the second paths and their guards (`pairs`, at the head and at
-# c49a397a), and the reading: the join of captured runs, `limits` and `audit` over them, laid out
-# as a `read` cache.
+# network-client fetch mapping, bun-install audit, retry audit, the reads that make a step in and
+# e2e.yaml's legs on committed trees, list over the real tree, offline negative controls at
+# c49a397a, the second paths and their guards (`pairs`, at the head and at c49a397a), and the
+# reading: the join of captured runs, `limits` and `audit` over them, laid out as a `read` cache.
 #
 # Run from anywhere: .github/scripts/step-limits.test.sh
 # CI runs it in ci.yaml's test job.
@@ -1002,72 +1002,53 @@ check "flags the until loop of the reached script" \
   "$(contains "$out" "^FAIL:test-retry	[^	]*	scripts/again\.sh${colon}2	")"
 
 # ---------------------------------------------------------------------------
-# Rows on the real working tree (computed once for speed)
+# List over the real tree, the read and leg rules on committed trees, fetch ladders, script reach
 # ---------------------------------------------------------------------------
+echo "case: list reads every workflow of the real working tree"
 run_tool "$repo_root" list
-real_list="$out"
-real_list_status="$status"
+check "real list exits 0" "$(is "$status" 0)"
 
-echo "case: install-gotestsum's step is in through ci_tools_fetch"
-check "real list exits 0" "$(is "$real_list_status" 0)"
-check "install-gotestsum step is in via ci_tools_fetch" \
-  "$(contains "$real_list" '^in:action:install-gotestsum:fetch:read:call:ci_tools_fetch	\.github/workflows/ci-job-envoy-go\.yaml::')"
+# testdata/step-limits/README.md names each file of reads/: one step for each kind of read that
+# makes its step in, under a name of the tree's own.
+run_tool "$fixtures/reads" list
+reads_list="$out"
+reads_list_status="$status"
 
-echo "case: install-elan's and install-model-tools' steps are in through their install.sh"
-check "install-elan is in through install.sh" \
-  "$(contains "$real_list" '^in:action:install-elan:script:\.github/actions/install-elan/install\.sh:fetch:read:call:ci_tools_fetch	')"
-check "install-model-tools is in through install.sh" \
-  "$(contains "$real_list" '^in:action:install-model-tools:script:\.github/actions/install-model-tools/install\.sh:fetch:read:call:ci_tools_fetch	')"
+echo "case: an action whose step runs a script beside it is in through that script's fetch"
+check "list of the reads tree exits 0" "$(is "$reads_list_status" 0)"
+check "the step is in through install.sh's ci_tools_fetch" \
+  "$(contains "$reads_list" '^in:action:install-tool:script:\.github/actions/install-tool/install\.sh:fetch:read:call:ci_tools_fetch	.*	Install the tool from its script	')"
 
-echo "case: the stage step of ci-tools-proof.sh is in"
-check "stage step of ci-job-tool-fallback.yaml is in" \
-  "$(contains "$real_list" '^in:script:\.github/scripts/ci-tools-proof\.sh:.*	\.github/workflows/ci-job-tool-fallback\.yaml::tool-fallback::.*	Stage the correct bytes of every row a case serves, before the fault	')"
+echo "case: a read the explicit table maps for its file makes its step in"
+check "image-candidate.yaml's skopeo inspect read" \
+  "$(contains "$reads_list" '^in:fetch:read:impl:skopeo-inspect	\.github/workflows/image-candidate\.yaml::candidate::.*	Read back the candidate manifest	')"
+check "release-envoy-listener.yaml's skopeo inspect read" \
+  "$(contains "$reads_list" '^in:fetch:read:impl:skopeo-inspect	\.github/workflows/release-envoy-listener\.yaml::push::.*	Read back the archive manifest	')"
+check "release-envoy-listener.yaml's buildx imagetools inspect read" \
+  "$(contains "$reads_list" '^in:fetch:read:impl:buildx-inspect	\.github/workflows/release-envoy-listener\.yaml::index::.*	Read back the index	')"
+check "check-ci-images.sh's urlopen, in the program it hands python3" \
+  "$(contains "$reads_list" '^in:script:\.github/scripts/check-ci-images\.sh:fetch:read:impl:registry_read_py	.*	Check the image package	')"
 
-echo "case: a publish step's skopeo inspect read is in"
-check "image-candidate push step is in" \
-  "$(contains "$real_list" '^in:fetch:read:impl:skopeo-inspect	\.github/workflows/image-candidate\.yaml::listener::.*	Push the candidate	')"
-check "release-envoy-listener push step is in" \
-  "$(contains "$real_list" '^in:fetch:read:impl:skopeo-inspect	\.github/workflows/release-envoy-listener\.yaml::docker_push::.*	Push the archive by its digest	')"
+echo "case: a registry read through registry_read or release-push.sh registry-read makes its step in"
+check "a step's own registry_read" \
+  "$(contains "$reads_list" '^in:fetch:read:call:registry_read	.*	Read the manifest through registry_read	')"
+check "a step's release-push.sh registry-read" \
+  "$(contains "$reads_list" '^in:fetch:read:call:registry_read	.*	Read the latest index through release-push\.sh	')"
 
-echo "case: browser-image's crane manifest step is in"
-check "browser-image Tag and record step is in" \
-  "$(contains "$real_list" '^in:fetch:read:call:registry_read	\.github/workflows/browser-image\.yaml::build::.*	Tag and record the image this run leaves	')"
+echo "case: a git read through gh_read in a script a step runs makes the step in"
+check "the script named from \$GITHUB_WORKSPACE is reached, and its gh_read is a read" \
+  "$(contains "$reads_list" '^in:script:\.github/scripts/read-tags\.sh:fetch:read:call:gh_read	.*	Read the tags through gh_read	')"
 
-echo "case: release-envoy-listener's buildx imagetools inspect steps are in"
-check "image_index Create the image index step is in" \
-  "$(contains "$real_list" '^in:fetch:read:impl:buildx-inspect	\.github/workflows/release-envoy-listener\.yaml::image_index::.*	Create the image index	')"
-check "release_publish Determine latest step is in" \
-  "$(contains "$real_list" '^in:fetch:read:call:registry_read	\.github/workflows/release-envoy-listener\.yaml::release_publish::.*	Determine latest	')"
-echo "case: a step that runs release-push.sh is in"
-check "release.yaml step running release-push.sh is in" \
-  "$(contains "$real_list" '^in:script:\.github/scripts/release-push\.sh:.*	\.github/workflows/release\.yaml::')"
-
-echo "case: a step that runs check-pr-text.sh is in through its own git reads"
-check "pr-title's step is in through check-pr-text.sh's gh_read calls" \
-  "$(contains "$real_list" '^in:script:\.github/scripts/check-pr-text\.sh:fetch:read:call:gh_read	\.github/workflows/pr-title\.yaml::')"
-
-echo "case: ci-images' package check is in through the program check-ci-images.sh hands python3"
-check "its step is in through the program's registry reads" \
-  "$(contains "$real_list" '^in:script:\.github/scripts/check-ci-images\.sh:fetch:read:impl:registry_read_py	\.github/workflows/ci-job-ci-images\.yaml::ci-images::run:\.github/scripts/check-ci-images\.sh package::1	')"
-
-echo "case: e2e.yaml's Install tmux is held to the job limits of the legs that install tmux"
-# Each leg as select-e2e-proofs.sh writes it: a row of .github/e2e-scripts.json, its apt words joined.
-legs_of() {
-  python3 - "$repo_root/.github/e2e-scripts.json" "$1" <<'PY'
-import json
-import sys
-
-rows = json.load(open(sys.argv[1], encoding="utf-8"))["hosted"]
-chosen = {"tmux": lambda apt: "tmux" in apt.split(), "others": lambda apt: apt not in ("", "tmux")}[sys.argv[2]]
-print(",".join(f"{m}m" for m in sorted({row["timeout_minutes"] for row in rows if chosen(" ".join(row["apt"]))})))
-PY
-}
-tmux_legs=$(legs_of tmux)
-check "Install tmux, on contains(matrix.apt, 'tmux'), is held to $tmux_legs" \
-  "$(contains "$real_list" "^in:action:install-tmux:.*	\.github/workflows/e2e\.yaml::proof::uses:\./\.github/actions/install-tmux::1	Install tmux	limit=[^	]*	job=$tmux_legs$")"
-apt_legs=$(legs_of others)
-check "the apt step, on matrix.apt != '' && matrix.apt != 'tmux', is held to $apt_legs" \
-  "$(contains "$real_list" "^in:run:apt-get	\.github/workflows/e2e\.yaml::proof::.*	Install this proof's packages	limit=[^	]*	job=$apt_legs$")"
+echo "case: e2e.yaml's legs are the hosted rows of .github/e2e-scripts.json, and a step's if: on matrix.apt holds it to its own legs"
+# testdata/step-limits/README.md names the five rows of e2e-legs/: no apt word, tmux, or postgresql-client.
+run_tool "$fixtures/e2e-legs" list
+check "exits 0" "$(is "$status" 0)"
+check "a step with no if: is held to the limit of every leg" \
+  "$(contains "$out" '^in:uses:actions/checkout	\.github/workflows/e2e\.yaml::proof::.*	Check out the tree	limit=[^	]*	job=10m,20m,25m,35m,75m$')"
+check "the step on contains(matrix.apt, 'tmux') is held to the tmux leg's 20m" \
+  "$(contains "$out" '^in:run:apt-get	\.github/workflows/e2e\.yaml::proof::.*	Add tmux	limit=[^	]*	job=20m$')"
+check "the step on matrix.apt != '' && matrix.apt != 'tmux' is held to the postgresql-client legs' 25m and 35m" \
+  "$(contains "$out" "^in:run:apt-get	\.github/workflows/e2e\.yaml::proof::.*	Add the leg's other packages	limit=[^	]*	job=25m,35m$")"
 
 echo "case: a step that fetches through ci_tools_fetch is bounded by a ladder for each source it can try"
 ladders=$(with_sl "$repo_root/.github/ci-tools.yaml" <<'PY'
@@ -1177,8 +1158,6 @@ run_tool "$root" list
 check "test harness step is work, not in" "$(contains "$out" '^work	.*	Run harness$')"
 run_tool "$root" fetches
 check "test file curl is not listed by fetches" "$(is "$status" 0)"
-check "on real tree ci-job-test.yaml check-ci-images.test.sh step is work" \
-  "$(contains "$real_list" '^work	\.github/workflows/ci-job-test\.yaml::test::.*	Test the CI image check$')"
 
 # ---------------------------------------------------------------------------
 # Offline negative controls on committed c49a397a fixtures
@@ -2070,8 +2049,6 @@ check "and the pause its env sets" \
   "$(is "$(hold "{'CI_OK_HOLD_AGE_SECONDS': '600', 'CI_OK_HOLD_POLL_SECONDS': '5'}")" 785)"
 check "a hold whose env sets no age, which the script refuses before it waits, bounds nothing" \
   "$(is "$(hold "{}") $(hold "{'CI_OK_HOLD_AGE_SECONDS': '0'}")" "None None")"
-check "the real tree's hold, 10,410 s, gives 174 minutes in its 189-minute job" \
-  "$(is "$(calc "[(r.bound.bound_seconds, sl.bounded_limit(r.bound.bound_seconds, r.bound.case, 3624, 189).final) for r in sl.inventory_steps(sl.Path('$repo_root')) if r.key == '.github/workflows/ci.yaml::ci-ok::run:.github/scripts/ci-ok-hold.sh::1']")" "[(10410, 174)]")"
 
 echo "case: a step whose command bounds a part of its run adds 1.5 times its longest run to that bound"
 check "forced-order.sh: go test's 10-minute -timeout and go test's two minutes past it before it kills the binary" \
@@ -2108,8 +2085,6 @@ check "a window ci_tools_curl refuses sizes nothing of its own: 1330 s" \
   "$(is "$(jj_bound "{'CI_TOOLS_RETRY_WINDOW': 121}") $(jj_bound "{'CI_TOOLS_RETRY_WINDOW': '045'}")" "1330 1330")"
 check "a row that is no ladder keeps its bound: a registry read's 120 s" \
   "$(is "$(calc "sl.match_bound('', 'release-push.sh registry-read x', None, {'CI_TOOLS_RETRY_WINDOW': 60}).bound_seconds")" 120)"
-check "the real tree's text-checks gotestsum sets 115 s, and is bounded at 740 s" \
-  "$(is "$(calc "[r.bound.bound_seconds for r in sl.inventory_steps(sl.Path('$repo_root')) if r.key == '.github/workflows/ci-job-text-checks.yaml::text-checks::uses:./.github/actions/install-gotestsum::1']")" "[740]")"
 
 echo "case: a step whose bound keeps no second attempt below its job's limit less 1 takes one fetch's bound (D15)"
 # The step is 1.5 times its longest run plus the bound of one fetch's attempts (a ci_tools ladder,
@@ -2420,20 +2395,36 @@ check "one image takes 120 s" "$(is "$(pull_bound one)" "[(120, 120, 120)]")"
 # Push the candidate reads each archive back in a 120-s window of its own, and refuses unless it
 # holds as many archives as its row's legs.
 root=$(fixture candidate-legs)
-cp "$repo_root/.github/workflows/image-candidate.yaml" "$root/.github/workflows/"
+cat > "$root/.github/workflows/image-candidate.yaml" <<'YAML'
+name: Candidate legs
+on: push
+jobs:
+  push:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - target: first
+            legs: 2
+          - target: second
+            legs: 2
+    steps:
+      - name: Push the candidate
+        env:
+          LEGS: ${{ matrix.legs }}
+        run: |
+          archives=("$RUNNER_TEMP"/digests/*)
+          if [ "${#archives[@]}" -ne "$LEGS" ]; then
+            exit 1
+          fi
+          for archive in "${archives[@]}"; do
+            skopeo inspect --raw "docker://$IMAGE@sha256:${archive##*/}" 2> "$RUNNER_TEMP/inspect.err"
+          done
+YAML
 candidate_bound() { calc "[r.bound.bound_seconds for r in sl.inventory_steps(sl.Path('$root')) if r.display_name == 'Push the candidate']"; }
 check "Push the candidate, each row of its job naming legs: 2, takes 2 x 120 s" "$(is "$(candidate_bound)" "[240]")"
 sed -i '0,/^            legs: 2$/s//            legs: 3/' "$root/.github/workflows/image-candidate.yaml"
 check "and with one row of legs: 3, the largest, 3 x 120 s" "$(is "$(candidate_bound)" "[360]")"
-
-echo "case: on the real tree, a pull step takes a window for each image it names, the smoke image's base images read from their Dockerfile"
-# The natslive job's pull names five images, each a consts line. The smoke job's names HubImage and
-# the output of its base-images step, one image for each FROM of packages/envoy/docker/Dockerfile,
-# which that step's own awk counts here.
-froms=$(cd "$repo_root/packages/envoy" && awk '$1 == "FROM" && $2 != "" { n++ } END { print n + 0 }' docker/Dockerfile)
-real_pulls=$(calc "sorted((r.job_id, r.bound.bound_seconds) for r in sl.inventory_steps(sl.Path('$repo_root')) if r.bound and r.bound.name == 'pull-test-images' and (r.workflow, r.job_id) in (('.github/workflows/ci-job-envoy-go.yaml', 'envoy-go-natslive'), ('.github/workflows/ci-job-envoy-smoke.yaml', 'envoy-smoke')))")
-check "the natslive job's pull of five images takes 600 s, and the smoke job's of HubImage and $froms FROM images $(( (1 + froms) * 120 )) s" \
-  "$(is "$real_pulls" "[('envoy-go-natslive', 600), ('envoy-smoke', $(( (1 + froms) * 120 )))]")"
 
 echo "case: a pull step whose images line is an expression no table resolves fails loudly, naming the step"
 # Its images are known only when it runs, so no bound of all its pulls can be read.

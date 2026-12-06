@@ -1,0 +1,24 @@
+name: Reads
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Install the tool from its script
+        uses: ./.github/actions/install-tool
+      - name: Read the manifest through registry_read
+        run: |
+          manifest=$(registry_read --bound 20 --window 40 crane manifest "$REGISTRY@$DIGEST")
+          echo "$manifest"
+      - name: Read the latest index through release-push.sh
+        run: |
+          if ! latest=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" registry-read docker buildx imagetools inspect --raw "$IMAGE:latest"); then
+            exit 1
+          fi
+          echo "$latest"
+      - name: Read the tags through gh_read
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/read-tags.sh" "$RUNNER_TEMP/history"
+      - name: Check the image package
+        run: .github/scripts/check-ci-images.sh

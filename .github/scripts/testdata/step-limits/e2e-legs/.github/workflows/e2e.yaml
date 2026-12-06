@@ -1,0 +1,28 @@
+name: Proofs
+on: workflow_dispatch
+jobs:
+  select:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      proofs: ${{ steps.rows.outputs.proofs }}
+    steps:
+      - id: rows
+        run: echo "proofs=$(jq -c .hosted .github/e2e-scripts.json)" >> "$GITHUB_OUTPUT"
+  proof:
+    needs: select
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.timeout_minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.proofs) }}
+    steps:
+      - name: Check out the tree
+        uses: actions/checkout@v4
+      - name: Add tmux
+        if: contains(matrix.apt, 'tmux')
+        run: sudo apt-get install -y tmux
+      - name: Add the leg's other packages
+        if: matrix.apt != '' && matrix.apt != 'tmux'
+        run: sudo apt-get install -y $PACKAGES

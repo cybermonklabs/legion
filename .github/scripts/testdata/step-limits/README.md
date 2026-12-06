@@ -70,3 +70,20 @@ The job logs, in `job-logs/<job>.txt` (the repository's `.gitignore` ignores a `
 
 `head-60502d9f/` holds files of commit `60502d9f`, from the local git store with `git show 60502d9f:<path>`: `.github/workflows/ci.yaml` trimmed to its jobs `claude-envoy` and `daemon-go`, `.github/workflows/ci-job-claude-envoy.yaml` to `claude-envoy`, `.github/workflows/ci-job-daemon-go.yaml` to `daemon-go-race-legs`, and `.github/actions/install-tmux/action.yml` and `.github/scripts/install-frozen-bun.sh` whole.
 It is the head the alias table maps the window's identities to (`install-frozen-bun.sh 90`, `install-tmux`), and the tree whose 5-minute `Install tmux` limit `audit` holds job 144788370169 against.
+
+## Trees written for the cases
+
+`reads/` and `e2e-legs/` are copies of no commit: each is written for the cases of `step-limits.test.sh` that hold a rule of `list` on a tree of their own, not on the step names of the real tree.
+Each step name in them is the tree's own.
+
+- `reads/.github/workflows/ci.yaml`: one job whose steps are each in through one kind of read.
+  `Install the tool from its script` uses `reads/.github/actions/install-tool`, whose step runs the `install.sh` beside it, which calls `ci_tools_fetch`.
+  `Read the manifest through registry_read` and `Read the latest index through release-push.sh` make a registry read in their own run, the first through `registry_read` and the second through `release-push.sh registry-read`.
+  `Read the tags through gh_read` runs `reads/.github/scripts/read-tags.sh`, named from `$GITHUB_WORKSPACE`, which reads the remote's tags through `gh_read`.
+  `Check the image package` runs `reads/.github/scripts/check-ci-images.sh`, whose program for python3 reads a manifest through `urllib.request.urlopen`.
+
+- `reads/.github/workflows/image-candidate.yaml`, `reads/.github/workflows/release-envoy-listener.yaml` and `reads/.github/scripts/check-ci-images.sh` carry the paths that rows of `step-limits.py`'s `FETCH_EXPLICIT_TABLE` name, and each holds a line its row maps as a read: the `skopeo inspect --raw` of each workflow, the `docker buildx imagetools inspect` of the second, and the `urlopen` of the script's program.
+  A change to one of those rows changes its line here.
+
+- `e2e-legs/.github/workflows/e2e.yaml`: a `proof` job whose matrix is `fromJSON` of the rows its `select` job writes, as the real e2e.yaml's is, with a step with no `if:`, a step on `contains(matrix.apt, 'tmux')`, and a step on `matrix.apt != '' && matrix.apt != 'tmux'`.
+  `e2e-legs/.github/e2e-scripts.json` holds five hosted rows: no `apt` word at 10 and 75 minutes, `tmux` at 20, and `postgresql-client` at 25 and 35.
