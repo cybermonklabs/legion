@@ -14,6 +14,7 @@ import { inboxThreadsRows } from "./rows/inbox-threads";
 import { inboxViewRows } from "./rows/inbox-view";
 import { indentedCodeWhitespaceLinesRows } from "./rows/indented-code-whitespace-lines";
 import { keyboardRows } from "./rows/keyboard";
+import { keyboardInboxRows } from "./rows/keyboard-inbox";
 import { keyboardIssueRows } from "./rows/keyboard-issue";
 import { keyboardPaletteRows } from "./rows/keyboard-palette";
 import { layoutRows } from "./rows/layout";
@@ -29,6 +30,7 @@ import { shellRows } from "./rows/shell";
 import { smokeRows } from "./rows/smoke";
 import { specPrimaryRows } from "./rows/spec-primary";
 import { strikethroughRows } from "./rows/strikethrough";
+import { tableControlsRows } from "./rows/table-controls";
 import { textTypedBlocksRows } from "./rows/text-typed-blocks";
 import { themeRows } from "./rows/theme";
 import { threadsOrderRows } from "./rows/threads-order";
@@ -68,6 +70,8 @@ export const rows: readonly RowSpec[] = [
   ...keyboardRows,
   ...keyboardIssueRows,
   ...keyboardPaletteRows,
+  ...keyboardInboxRows,
+  ...tableControlsRows,
 ];
 
 /** Lookup key for one row by spec file basename and exact test title. */

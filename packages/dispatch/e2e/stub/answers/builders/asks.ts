@@ -70,3 +70,34 @@ export const snoozeAsk = defineBuilder(
     snoozed_until: "2099-01-01T00:00:00Z",
   }
 );
+
+/** `PUT /api/v1/me/asks/{id}/snooze` sent on a session cookie that `POST /auth/logout` signed out:
+ *  the sign-in layer finds no person for it (`identity.Refusal`), and the handler answers that
+ *  before it reads the ask (`api/server.go#actingPerson`). */
+export const snoozeAskSignedOut = defineBuilder(
+  {
+    name: "snoozeAskSignedOut",
+    route: "/api/v1/me/asks/{id}/snooze",
+    method: "PUT",
+    status: 401,
+  },
+  {
+    code: "NO_IDENTITY",
+    error: "unauthorized",
+  }
+);
+
+/** `PUT /api/v1/me/asks/{id}/snooze` for an id the server holds no ask for, with a moment still
+ *  ahead (`api/ask_snooze.go#snoozeAskIn`); its words name the id. */
+export const snoozeAskMissing = defineBuilder(
+  {
+    name: "snoozeAskMissing",
+    route: "/api/v1/me/asks/{id}/snooze",
+    method: "PUT",
+    status: 404,
+  },
+  {
+    code: "NOT_FOUND",
+    error: "no ask 00000000-0000-4000-8000-000000000301",
+  }
+);

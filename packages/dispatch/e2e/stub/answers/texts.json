@@ -760,5 +760,295 @@
     "name": "keyboard-palette-astrolabe-snippet",
     "markdown": "\ue000Astrolabe\ue001 calibration",
     "reading": "DisplaySnippetJSON"
+  },
+  {
+    "name": "keyboard-inbox-first-question",
+    "markdown": "First decision",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "keyboard-inbox-second-question",
+    "markdown": "Second decision",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "keyboard-inbox-third-question",
+    "markdown": "Third decision",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "keyboard-inbox-twin-a-question",
+    "markdown": "Which of the two long-running migration strategies should we adopt: A?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "keyboard-inbox-twin-b-question",
+    "markdown": "Which of the two long-running migration strategies should we adopt: B?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "keyboard-inbox-hold-question",
+    "markdown": "Hold it?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "keyboard-inbox-other-agent-question",
+    "markdown": "From another agent?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "keyboard-inbox-release-question",
+    "markdown": "Which release?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "keyboard-inbox-way-question",
+    "markdown": "Which way?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "keyboard-inbox-retry-question",
+    "markdown": "Should the mirror keep retrying after a refused lease?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "keyboard-inbox-approval-question",
+    "markdown": "Approve spec.md (version 1)? The handover draft.",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "keyboard-inbox-handover-version",
+    "markdown": "# Ledger handover\n\nHandover note 1: the ledger and the mirror each keep a clock of their own.\n\nHandover note 2: the ledger and the mirror each keep a clock of their own.\n\nHandover note 3: the ledger and the mirror each keep a clock of their own.\n\nHandover note 4: the ledger and the mirror each keep a clock of their own.\n\nHandover note 5: the ledger and the mirror each keep a clock of their own.\n\nHandover note 6: the ledger and the mirror each keep a clock of their own.\n\nHandover note 7: the ledger and the mirror each keep a clock of their own.\n\nHandover note 8: the ledger and the mirror each keep a clock of their own.\n\nHandover note 9: the ledger and the mirror each keep a clock of their own.\n\nHandover note 10: the ledger and the mirror each keep a clock of their own.\n\nHandover note 11: the ledger and the mirror each keep a clock of their own.\n\nHandover note 12: the ledger and the mirror each keep a clock of their own.\n\nHandover note 13: the ledger and the mirror each keep a clock of their own.\n\nHandover note 14: the ledger and the mirror each keep a clock of their own.\n\nHandover note 15: the ledger and the mirror each keep a clock of their own.\n\nHandover note 16: the ledger and the mirror each keep a clock of their own.\n\nHandover note 17: the ledger and the mirror each keep a clock of their own.\n\nHandover note 18: the ledger and the mirror each keep a clock of their own.\n\nHandover note 19: the ledger and the mirror each keep a clock of their own.\n\nHandover note 20: the ledger and the mirror each keep a clock of their own.\n\nHandover note 21: the ledger and the mirror each keep a clock of their own.\n\nHandover note 22: the ledger and the mirror each keep a clock of their own.\n\nHandover note 23: the ledger and the mirror each keep a clock of their own.\n\nHandover note 24: the ledger and the mirror each keep a clock of their own.\n\nHandover note 25: the ledger and the mirror each keep a clock of their own.\n\nHandover note 26: the ledger and the mirror each keep a clock of their own.\n\nHandover note 27: the ledger and the mirror each keep a clock of their own.\n\nHandover note 28: the ledger and the mirror each keep a clock of their own.\n\nHandover note 29: the ledger and the mirror each keep a clock of their own.\n\nHandover note 30: the ledger and the mirror each keep a clock of their own.\n\nHandover note 31: the ledger and the mirror each keep a clock of their own.\n\nHandover note 32: the ledger and the mirror each keep a clock of their own.\n\nHandover note 33: the ledger and the mirror each keep a clock of their own.\n\nHandover note 34: the ledger and the mirror each keep a clock of their own.\n\nHandover note 35: the ledger and the mirror each keep a clock of their own.\n\nHandover note 36: the ledger and the mirror each keep a clock of their own.\n\nHandover note 37: the ledger and the mirror each keep a clock of their own.\n\nHandover note 38: the ledger and the mirror each keep a clock of their own.\n\nHandover note 39: the ledger and the mirror each keep a clock of their own.\n\nHandover note 40: the ledger and the mirror each keep a clock of their own.\n\nHandover note 41: the ledger and the mirror each keep a clock of their own.\n\nHandover note 42: the ledger and the mirror each keep a clock of their own.\n\nHandover note 43: the ledger and the mirror each keep a clock of their own.\n\nHandover note 44: the ledger and the mirror each keep a clock of their own.\n\nHandover note 45: the ledger and the mirror each keep a clock of their own.\n\nHandover note 46: the ledger and the mirror each keep a clock of their own.\n\nHandover note 47: the ledger and the mirror each keep a clock of their own.\n\nHandover note 48: the ledger and the mirror each keep a clock of their own.\n\nHandover note 49: the ledger and the mirror each keep a clock of their own.\n\nHandover note 50: the ledger and the mirror each keep a clock of their own.\n\nHandover note 51: the ledger and the mirror each keep a clock of their own.\n\nHandover note 52: the ledger and the mirror each keep a clock of their own.\n\nHandover note 53: the ledger and the mirror each keep a clock of their own.\n\nHandover note 54: the ledger and the mirror each keep a clock of their own.\n\nHandover note 55: the ledger and the mirror each keep a clock of their own.\n\nHandover note 56: the ledger and the mirror each keep a clock of their own.\n\nHandover note 57: the ledger and the mirror each keep a clock of their own.\n\nHandover note 58: the ledger and the mirror each keep a clock of their own.\n\nHandover note 59: the ledger and the mirror each keep a clock of their own.\n\nHandover note 60: the ledger and the mirror each keep a clock of their own.\n\nHandover note 61: the ledger and the mirror each keep a clock of their own.\n\nHandover note 62: the ledger and the mirror each keep a clock of their own.\n\nHandover note 63: the ledger and the mirror each keep a clock of their own.\n\nHandover note 64: the ledger and the mirror each keep a clock of their own.\n\nHandover note 65: the ledger and the mirror each keep a clock of their own.\n\nHandover note 66: the ledger and the mirror each keep a clock of their own.\n\nHandover note 67: the ledger and the mirror each keep a clock of their own.\n\nHandover note 68: the ledger and the mirror each keep a clock of their own.\n\nHandover note 69: the ledger and the mirror each keep a clock of their own.\n\nHandover note 70: the ledger and the mirror each keep a clock of their own.\n\nHandover note 71: the ledger and the mirror each keep a clock of their own.\n\nHandover note 72: the ledger and the mirror each keep a clock of their own.\n\nHandover note 73: the ledger and the mirror each keep a clock of their own.\n\nHandover note 74: the ledger and the mirror each keep a clock of their own.\n\nHandover note 75: the ledger and the mirror each keep a clock of their own.\n\nHandover note 76: the ledger and the mirror each keep a clock of their own.\n\nHandover note 77: the ledger and the mirror each keep a clock of their own.\n\nHandover note 78: the ledger and the mirror each keep a clock of their own.\n\nHandover note 79: the ledger and the mirror each keep a clock of their own.\n\nHandover note 80: the ledger and the mirror each keep a clock of their own.\n",
+    "reading": "DisplayVersion"
+  },
+  {
+    "name": "table-controls-question-1",
+    "markdown": "Rollout order: what is the rule?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-question-2",
+    "markdown": "Rollout budget: what is the rule?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-question-3",
+    "markdown": "Ledger mirror: what is the rule?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-question-4",
+    "markdown": "Clock drift: what is the rule?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-question-5",
+    "markdown": "Replay window: what is the rule?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-question-6",
+    "markdown": "Lease handover: what is the rule?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-thread-root",
+    "markdown": "Is the mirror still nightly?",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "table-controls-thread-reply",
+    "markdown": "It moved to the weekend.",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "table-controls-plan-text",
+    "markdown": "# plan.md\n\nThe rollout note this file holds.\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-notes-text",
+    "markdown": "# notes.md\n\nThe rollout note this file holds.\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-budget-text",
+    "markdown": "# budget.md\n\nThe rollout note this file holds.\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-issue-1-snippet",
+    "markdown": "\ue000Rollout\ue001 order",
+    "reading": "DisplaySnippetJSON"
+  },
+  {
+    "name": "table-controls-issue-2-snippet",
+    "markdown": "\ue000Rollout\ue001 budget",
+    "reading": "DisplaySnippetJSON"
+  },
+  {
+    "name": "table-controls-plan-snippet",
+    "markdown": "# plan.md\n\nThe \ue000rollout\ue001 note this file holds.\n",
+    "reading": "DisplaySnippetJSON"
+  },
+  {
+    "name": "table-controls-notes-snippet",
+    "markdown": "# notes.md\n\nThe \ue000rollout\ue001 note this file holds.\n",
+    "reading": "DisplaySnippetJSON"
+  },
+  {
+    "name": "table-controls-budget-snippet",
+    "markdown": "# budget.md\n\nThe \ue000rollout\ue001 note this file holds.\n",
+    "reading": "DisplaySnippetJSON"
+  },
+  {
+    "name": "table-controls-ask-1-snippet",
+    "markdown": "\ue000Rollout\ue001 order: what is the rule?   ",
+    "reading": "DisplaySnippetJSON"
+  },
+  {
+    "name": "table-controls-ask-2-snippet",
+    "markdown": "\ue000Rollout\ue001 budget: what is the rule?   ",
+    "reading": "DisplaySnippetJSON"
+  },
+  {
+    "name": "table-controls-phone-question",
+    "markdown": "Which rollout starts first?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-1",
+    "markdown": "Check rollout 1?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-2",
+    "markdown": "Check rollout 2?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-3",
+    "markdown": "Check rollout 3?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-4",
+    "markdown": "Check rollout 4?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-5",
+    "markdown": "Check rollout 5?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-6",
+    "markdown": "Check rollout 6?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-7",
+    "markdown": "Check rollout 7?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-8",
+    "markdown": "Check rollout 8?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-9",
+    "markdown": "Check rollout 9?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-10",
+    "markdown": "Check rollout 10?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-11",
+    "markdown": "Check rollout 11?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-12",
+    "markdown": "Check rollout 12?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-13",
+    "markdown": "Check rollout 13?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-14",
+    "markdown": "Check rollout 14?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-15",
+    "markdown": "Check rollout 15?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-16",
+    "markdown": "Check rollout 16?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-17",
+    "markdown": "Check rollout 17?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-18",
+    "markdown": "Check rollout 18?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-19",
+    "markdown": "Check rollout 19?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-20",
+    "markdown": "Check rollout 20?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-21",
+    "markdown": "Check rollout 21?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-22",
+    "markdown": "Check rollout 22?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-23",
+    "markdown": "Check rollout 23?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-24",
+    "markdown": "Check rollout 24?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-check-25",
+    "markdown": "Check rollout 25?",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "table-controls-phone-thread-root",
+    "markdown": "Which mirror runs first?",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "table-controls-phone-thread-reply",
+    "markdown": "The ledger mirror.",
+    "reading": "DisplayBody"
   }
 ]

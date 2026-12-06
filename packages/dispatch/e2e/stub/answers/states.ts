@@ -23,6 +23,16 @@ import { inboxViewState } from "./states/inbox-view";
 import { indentedCodeWhitespaceLinesState } from "./states/indented-code-whitespace-lines";
 import { keyboardAsksState, keyboardBoardState, keyboardChordState } from "./states/keyboard";
 import {
+  keyboardInboxAgentFilterState,
+  keyboardInboxAnsweringState,
+  keyboardInboxAssigneeState,
+  keyboardInboxEmptyState,
+  keyboardInboxPaneState,
+  keyboardInboxState,
+  keyboardInboxTwinsState,
+  keyboardInboxUnknownAsksState,
+} from "./states/keyboard-inbox";
+import {
   keyboardIssueBandsState,
   keyboardIssueBoardState,
   keyboardIssueClosedState,
@@ -65,6 +75,11 @@ import { shellState, shellWhoamiFaultState } from "./states/shell";
 import { smokeState } from "./states/smoke";
 import { specPrimaryState } from "./states/spec-primary";
 import { strikethroughState } from "./states/strikethrough";
+import {
+  tableControlsPhoneListState,
+  tableControlsPhoneOptionsState,
+  tableControlsState,
+} from "./states/table-controls";
 import { textTypedBlocksState } from "./states/text-typed-blocks";
 import { themeState } from "./states/theme";
 import { threadsOrderReadState, threadsOrderUnreadState } from "./states/threads-order";
@@ -142,6 +157,17 @@ export const states: readonly RegisteredState[] = [
   keyboardPaletteListState,
   keyboardPaletteArchitectureState,
   keyboardPaletteNestedArchitectureState,
+  keyboardInboxState,
+  keyboardInboxUnknownAsksState,
+  keyboardInboxTwinsState,
+  keyboardInboxAssigneeState,
+  keyboardInboxAgentFilterState,
+  keyboardInboxAnsweringState,
+  keyboardInboxPaneState,
+  keyboardInboxEmptyState,
+  tableControlsState,
+  tableControlsPhoneListState,
+  tableControlsPhoneOptionsState,
 ];
 
 export const statesById: ReadonlyMap<string, RegisteredState> = new Map(

@@ -1,13 +1,14 @@
 /** @stack stub
  *  Check that the controls fit without moving the first row when a filter changes.
  *
- *  Every row reads what the page draws over one fixed answer - a box's height, a computed
- *  colour, the `data-control` values in the document - so each runs against a recording rather
- *  than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The
- *  Agents page and the Delivery page are read in `table-controls.e2e.ts` instead: a recording
- *  freezes a session's last-seen time and the delivery window's dates, so neither has a first
- *  row to measure to ten minutes after a re-recording. Rows that need seeded counts, a write or
- *  a reload are in that file and `table-controls-interactions.e2e.ts`.
+ *  Every row reads what the page draws over fixed answers - a box's height, a computed colour,
+ *  the `data-control` values in the document - each a builder's, so each runs against typed
+ *  answers from the builders in `e2e/stub/answers/` rather than against a harness
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The Agents page and the Delivery
+ *  page are read in `table-controls.e2e.ts` instead: a fixed answer freezes a session's last-seen
+ *  time and the delivery window's dates, so neither has a first row to measure to ten minutes
+ *  after the answer was written. Rows that need seeded counts, a write or a reload are in that
+ *  file and `table-controls-interactions.e2e.ts`.
  */
 import { expect, type Locator, type Page, type TestInfo } from "@playwright/test";
 
@@ -43,22 +44,19 @@ import {
   resetScroll,
   STUBBABLE_SURFACES,
   SURFACE_CONTROLS,
-  SURFACE_SEARCH_TERM,
   type Surface,
-  type SurfaceScene,
-  seedPhoneBar,
-  seedSurfaces,
   settledBar,
   straysBetween,
   topOf,
   widthsOf,
 } from "./table-controls";
+import { type PhoneBarScene, SURFACE_SEARCH_TERM, type SurfaceScene } from "./table-controls-texts";
 import { assertNoSidewaysScroll, assertPageFits } from "./unclipped";
 
 /** One project of six issues, each holding an open ask and a label, with three artifacts on the
  *  first, and one priority with one issue in flight under it: every surface below has a list
  *  with a first row and a narrowing that keeps it. */
-const test = stubbed(seedSurfaces);
+const test = stubbed<SurfaceScene>();
 
 /** The share of the two columns the Inbox's reading pane takes, which is
  *  `DEFAULT_PANE_WIDTH` in `web/src/features/inbox/PaneDivider.tsx` - a file this change does
@@ -689,8 +687,9 @@ test("k-no-growth: no narrowing, panel, display menu or selection moves the firs
   }
 });
 
-const phoneListTest = stubbed(() => seedPhoneBar(26));
-const phoneOptionsTest = stubbed(() => seedPhoneBar(4));
+/** The phone Inbox of 26 asks, and of 4, each beside an unread thread. */
+const phoneListTest = stubbed<PhoneBarScene>();
+const phoneOptionsTest = stubbed<PhoneBarScene>();
 
 // SLOW(>=2s): the list is read through search, an open question, selection, focus and scroll.
 phoneListTest(

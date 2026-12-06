@@ -5,11 +5,9 @@ import { shortSessionId } from "@legion/contracts";
 
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
 import {
-  BROADCAST_REFUSED,
   type FakeSession,
   getSentMessages,
   QUEUED,
-  refuseBroadcasts,
   setLiveSessions,
   setSessionRecord,
   setSessionSendState,
@@ -18,6 +16,7 @@ import {
 import { createIssue, createMessage, createProject, queuedEnvelopesOf } from "./api";
 import { listTrigger, pickFromList } from "./filters";
 import { pickReference } from "./ref-picker";
+import { BROADCAST_REFUSED, refuseBroadcasts } from "./refuse-broadcasts";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";

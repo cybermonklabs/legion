@@ -151,7 +151,6 @@ import {
   REMOVE_CHIP,
   resetScroll,
   SURFACE_CONTROLS,
-  SURFACE_SESSION,
   seedPhoneBar,
   seedSurfaces,
   topOf,
@@ -166,6 +165,7 @@ import {
   seedRealStackSurfaces,
   WHEEL_STILL_FRAMES,
 } from "./table-controls-real";
+import { SURFACE_SESSION } from "./table-controls-texts";
 import { expect, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 

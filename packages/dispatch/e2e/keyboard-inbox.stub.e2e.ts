@@ -3,14 +3,15 @@
  *  where Escape leaves the reader, what each row's controls are named, what a narrowed list
  *  counts, and the reading pane's own `l` and Escape.
  *
- *  None of them writes and reads that write back: a bulk snooze whose answer this layer would
- *  have to invent, and the thread walk whose `e` dismisses a row, stayed in `keyboard-inbox.e2e.ts`
- *  with the rest (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). Every refusal below
- *  is the row's own `page.route`, which replays as readily as it ran.
+ *  Each reads what the browser does over fixed answers - a few questions, the pane's document and
+ *  the snooze refusals the server itself gives - each a builder's, so each runs against typed
+ *  answers from the builders in `e2e/stub/answers/` rather than against a harness
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). None of them writes and reads
+ *  that write back: a bulk snooze the server takes, and the thread walk whose `e` dismisses a row,
+ *  stayed in `keyboard-inbox.e2e.ts` with the rest.
  */
 import { expect } from "@playwright/test";
 
-import { createAsk, createIssue, createProject, patchIssue } from "./api";
 import { listTrigger, pickFromList } from "./filters";
 import {
   assigneeFilter,
@@ -26,128 +27,58 @@ import {
   markFromKeyboard,
   openInbox,
   openPane,
-  RETRY_QUESTION,
   rowSnooze,
-  seedInbox,
-  seedPane,
-  session,
 } from "./keyboard-inbox";
+import { type PaneSeed, RETRY_QUESTION } from "./keyboard-inbox-texts";
 import { hasReadingPane } from "./reading-pane";
+import type {
+  KeyboardInboxAgentFilterScene,
+  KeyboardInboxAssigneeScene,
+  KeyboardInboxScene,
+} from "./stub/answers/states/keyboard-inbox";
 import { stubbed } from "./stub/stub-test";
 
 /** The three asks the marks are made on. */
-const test = stubbed(async () => {
-  await seedInbox();
-  return { rows: 3 };
-});
+const test = stubbed<KeyboardInboxScene>();
 
 /** Two questions on one issue and a third on its own, for the names the controls carry. */
-const twinsTest = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const twins = await createIssue({ project: "CORE", title: "Two asks on one issue" });
-  // Two questions that agree far past any cut: only the position tells these two apart.
-  await createAsk(
-    twins.key,
-    { question: "Which of the two long-running migration strategies should we adopt: A?" },
-    session
-  );
-  await createAsk(
-    twins.key,
-    { question: "Which of the two long-running migration strategies should we adopt: B?" },
-    session
-  );
-  const alone = await createIssue({ project: "CORE", title: "Release checklist" });
-  await createAsk(alone.key, { question: "Ship it?" }, session);
-  return { rows: 3 };
-});
+const twinsTest = stubbed<KeyboardInboxScene>();
 
 /** One ask of the reader's own and one of Bob's, so narrowing to the reader takes a row off the
  *  list while its mark is still made. */
-const assigneeTest = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const mine = await createIssue({ project: "CORE", title: "Mine to answer" });
-  await patchIssue(mine.key, { assignee: "alice" });
-  await createAsk(mine.key, { question: "Ship it?" }, session);
-  const theirs = await createIssue({ project: "CORE", title: "Bob answers this" });
-  await patchIssue(theirs.key, { assignee: "bob" });
-  const hidden = await createAsk(theirs.key, { question: "Hold it?" }, session);
-  return { hiddenAskId: hidden.id };
-});
+const assigneeTest = stubbed<KeyboardInboxAssigneeScene>();
 
 /** Two agents asking on one issue, so the `?agent=` chip narrows the list to one of them. */
-const agentFilterTest = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Two agents, one issue" });
-  await patchIssue(issue.key, { assignee: "alice" });
-  const other = {
-    actor: { id: "e2e-other-agent", kind: "session" as const },
-    as: "agent" as const,
-  };
-  const fromOther = await createAsk(issue.key, { question: "From another agent?" }, other);
-  const fromSession = await createAsk(issue.key, { question: "Ship it?" }, session);
-  return {
-    agent: other.actor.id,
-    fromOtherAskId: fromOther.id,
-    fromSessionAskId: fromSession.id,
-  };
-});
+const agentFilterTest = stubbed<KeyboardInboxAgentFilterScene>();
 
 /** One question to mark and one with options to answer. */
-const answeringTest = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const marked = await createIssue({ project: "CORE", title: "Marked" });
-  await createAsk(marked.key, { question: "Which release?" }, session);
-  const answering = await createIssue({ project: "CORE", title: "Answering" });
-  await createAsk(
-    answering.key,
-    { options: [{ label: "Ship" }, { label: "Hold" }], question: "Which way?" },
-    session
-  );
-  return { rows: 2 };
-});
+const answeringTest = stubbed<KeyboardInboxScene>();
 
 /** The reading pane's two questions: a request to approve a document, and a question in none. */
-const paneTest = stubbed(seedPane);
+const paneTest = stubbed<PaneSeed>();
 
 /** Nothing at all, for the Inbox that lists nothing. */
-const emptyTest = stubbed(async () => ({ rows: 0 }));
+const emptyTest = stubbed<KeyboardInboxScene>();
 
 // The rows below are keyboard work on the Inbox list: marks, bulk snoozes, the refusals they
 // come back with, and where the focus lands after each. None of them reads a width, a box or a
 // touch target, so the phone viewport decides nothing they assert and the describe takes no tag.
 test.describe("inbox selection", () => {
   // Two rows can fail for two reasons; the bar names the first and says there are others rather
-  // than flattening a sign-out and a validation refusal into one sentence.
+  // than flattening a sign-out and a refusal of another kind into one sentence. The first marked
+  // ask's snooze goes on a session Dispatch has signed out, and the second names an ask Dispatch
+  // does not hold: each is answered with the server's own refusal (`rows/keyboard-inbox.ts`).
   test("a bulk snooze refused two different ways names the first reason and says so @pr", async ({
     page,
     scene,
   }) => {
     await openInbox(page, scene.rows);
-    const first = await askIdOf(page, 0);
-    const second = await askIdOf(page, 1);
-
-    await page.route(`**/api/v1/me/asks/${first}/snooze`, (route) =>
-      route.fulfill({
-        body: JSON.stringify({ code: "INVALID_SNOOZE", error: "snoozed_until must be a moment" }),
-        contentType: "application/json",
-        status: 400,
-      })
-    );
-    await page.route(`**/api/v1/me/asks/${second}/snooze`, (route) =>
-      route.fulfill({
-        body: JSON.stringify({ code: "UNAUTHENTICATED", error: "sign in again" }),
-        contentType: "application/json",
-        status: 401,
-      })
-    );
 
     await markFromKeyboard(page, 2);
     const bar = page.getByRole("toolbar", { name: "Selected rows" });
     await pickFromList(listTrigger(bar, "Snooze selected asks"), "Tomorrow");
 
-    await expect(bar).toContainText(
-      "Could not snooze 2 of 2: snoozed_until must be a moment, and 1 other reason."
-    );
+    await expect(bar).toContainText("Could not snooze 2 of 2: unauthorized, and 1 other reason.");
     await expect(bar).toContainText("2 selected");
   });
 
@@ -318,6 +249,8 @@ test.describe("inbox selection", () => {
       await hiddenRow.getByRole("checkbox").check();
       await expect(bar).toContainText("1 selected");
 
+      // Watched, not answered: the row claims only that no snooze of the hidden ask goes out,
+      // and its row list leaves the route unanswered, so one that went out would be aborted.
       let wrote = false;
       await page.route(`**/api/v1/me/asks/${scene.hiddenAskId}/snooze`, (route) => {
         wrote = true;
@@ -377,19 +310,13 @@ test.describe("inbox selection", () => {
   );
 
   // The keyboard raised the refusal, so the keyboard dismisses it - even once the reader has
-  // unticked the rows it named and the bar is counting nothing.
+  // unticked the rows it named and the bar is counting nothing. Both marked asks' snoozes name
+  // asks Dispatch does not hold, and are refused as it refuses them (`rows/keyboard-inbox.ts`).
   test("Escape dismisses a refusal the reader has already unticked @pr", async ({
     page,
     scene,
   }) => {
     await openInbox(page, scene.rows);
-    await page.route("**/api/v1/me/asks/*/snooze", (route) =>
-      route.fulfill({
-        body: JSON.stringify({ code: "INVALID_SNOOZE", error: "snoozed_until must be a moment" }),
-        contentType: "application/json",
-        status: 400,
-      })
-    );
 
     await markFromKeyboard(page, 2);
     const bar = page.getByRole("toolbar", { name: "Selected rows" });
@@ -504,8 +431,8 @@ paneTest(
 emptyTest(
   "l moves no focus with an empty list, where no row is selected @pr",
   async ({ page, scene }) => {
-    // The recording's seeding makes nothing, so the Inbox lists nothing: with no row selected
-    // there is no pane at all, and `l` has nothing to focus.
+    // The state makes nothing, so the Inbox lists nothing: with no row selected there is no pane
+    // at all, and `l` has nothing to focus.
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(`${error.name}: ${error.message}`));
 

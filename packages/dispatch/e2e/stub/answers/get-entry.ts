@@ -17,7 +17,8 @@ import {
   type StateDefinition,
 } from "./types";
 
-type Query = Readonly<Record<string, string>>;
+/** A read's query; a repeated parameter (`status=backlog&status=icebox`) is a list. */
+type Query = Readonly<Record<string, string | readonly string[]>>;
 
 const READER: RequestPrincipal = { kind: "user", login: "alice" };
 

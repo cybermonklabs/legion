@@ -3531,6 +3531,942 @@
       ]
     }
   },
+  "keyboard-inbox-approval-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Approve spec.md (version 1)? The handover draft.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Approve spec.md (version 1)? The handover draft."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "keyboard-inbox-first-question": {
+    "reading": "DisplayLatest",
+    "markdown": "First decision",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "First decision"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "keyboard-inbox-handover-version": {
+    "reading": "DisplayVersion",
+    "markdown": "# Ledger handover\n\nHandover note 1: the ledger and the mirror each keep a clock of their own.\n\nHandover note 2: the ledger and the mirror each keep a clock of their own.\n\nHandover note 3: the ledger and the mirror each keep a clock of their own.\n\nHandover note 4: the ledger and the mirror each keep a clock of their own.\n\nHandover note 5: the ledger and the mirror each keep a clock of their own.\n\nHandover note 6: the ledger and the mirror each keep a clock of their own.\n\nHandover note 7: the ledger and the mirror each keep a clock of their own.\n\nHandover note 8: the ledger and the mirror each keep a clock of their own.\n\nHandover note 9: the ledger and the mirror each keep a clock of their own.\n\nHandover note 10: the ledger and the mirror each keep a clock of their own.\n\nHandover note 11: the ledger and the mirror each keep a clock of their own.\n\nHandover note 12: the ledger and the mirror each keep a clock of their own.\n\nHandover note 13: the ledger and the mirror each keep a clock of their own.\n\nHandover note 14: the ledger and the mirror each keep a clock of their own.\n\nHandover note 15: the ledger and the mirror each keep a clock of their own.\n\nHandover note 16: the ledger and the mirror each keep a clock of their own.\n\nHandover note 17: the ledger and the mirror each keep a clock of their own.\n\nHandover note 18: the ledger and the mirror each keep a clock of their own.\n\nHandover note 19: the ledger and the mirror each keep a clock of their own.\n\nHandover note 20: the ledger and the mirror each keep a clock of their own.\n\nHandover note 21: the ledger and the mirror each keep a clock of their own.\n\nHandover note 22: the ledger and the mirror each keep a clock of their own.\n\nHandover note 23: the ledger and the mirror each keep a clock of their own.\n\nHandover note 24: the ledger and the mirror each keep a clock of their own.\n\nHandover note 25: the ledger and the mirror each keep a clock of their own.\n\nHandover note 26: the ledger and the mirror each keep a clock of their own.\n\nHandover note 27: the ledger and the mirror each keep a clock of their own.\n\nHandover note 28: the ledger and the mirror each keep a clock of their own.\n\nHandover note 29: the ledger and the mirror each keep a clock of their own.\n\nHandover note 30: the ledger and the mirror each keep a clock of their own.\n\nHandover note 31: the ledger and the mirror each keep a clock of their own.\n\nHandover note 32: the ledger and the mirror each keep a clock of their own.\n\nHandover note 33: the ledger and the mirror each keep a clock of their own.\n\nHandover note 34: the ledger and the mirror each keep a clock of their own.\n\nHandover note 35: the ledger and the mirror each keep a clock of their own.\n\nHandover note 36: the ledger and the mirror each keep a clock of their own.\n\nHandover note 37: the ledger and the mirror each keep a clock of their own.\n\nHandover note 38: the ledger and the mirror each keep a clock of their own.\n\nHandover note 39: the ledger and the mirror each keep a clock of their own.\n\nHandover note 40: the ledger and the mirror each keep a clock of their own.\n\nHandover note 41: the ledger and the mirror each keep a clock of their own.\n\nHandover note 42: the ledger and the mirror each keep a clock of their own.\n\nHandover note 43: the ledger and the mirror each keep a clock of their own.\n\nHandover note 44: the ledger and the mirror each keep a clock of their own.\n\nHandover note 45: the ledger and the mirror each keep a clock of their own.\n\nHandover note 46: the ledger and the mirror each keep a clock of their own.\n\nHandover note 47: the ledger and the mirror each keep a clock of their own.\n\nHandover note 48: the ledger and the mirror each keep a clock of their own.\n\nHandover note 49: the ledger and the mirror each keep a clock of their own.\n\nHandover note 50: the ledger and the mirror each keep a clock of their own.\n\nHandover note 51: the ledger and the mirror each keep a clock of their own.\n\nHandover note 52: the ledger and the mirror each keep a clock of their own.\n\nHandover note 53: the ledger and the mirror each keep a clock of their own.\n\nHandover note 54: the ledger and the mirror each keep a clock of their own.\n\nHandover note 55: the ledger and the mirror each keep a clock of their own.\n\nHandover note 56: the ledger and the mirror each keep a clock of their own.\n\nHandover note 57: the ledger and the mirror each keep a clock of their own.\n\nHandover note 58: the ledger and the mirror each keep a clock of their own.\n\nHandover note 59: the ledger and the mirror each keep a clock of their own.\n\nHandover note 60: the ledger and the mirror each keep a clock of their own.\n\nHandover note 61: the ledger and the mirror each keep a clock of their own.\n\nHandover note 62: the ledger and the mirror each keep a clock of their own.\n\nHandover note 63: the ledger and the mirror each keep a clock of their own.\n\nHandover note 64: the ledger and the mirror each keep a clock of their own.\n\nHandover note 65: the ledger and the mirror each keep a clock of their own.\n\nHandover note 66: the ledger and the mirror each keep a clock of their own.\n\nHandover note 67: the ledger and the mirror each keep a clock of their own.\n\nHandover note 68: the ledger and the mirror each keep a clock of their own.\n\nHandover note 69: the ledger and the mirror each keep a clock of their own.\n\nHandover note 70: the ledger and the mirror each keep a clock of their own.\n\nHandover note 71: the ledger and the mirror each keep a clock of their own.\n\nHandover note 72: the ledger and the mirror each keep a clock of their own.\n\nHandover note 73: the ledger and the mirror each keep a clock of their own.\n\nHandover note 74: the ledger and the mirror each keep a clock of their own.\n\nHandover note 75: the ledger and the mirror each keep a clock of their own.\n\nHandover note 76: the ledger and the mirror each keep a clock of their own.\n\nHandover note 77: the ledger and the mirror each keep a clock of their own.\n\nHandover note 78: the ledger and the mirror each keep a clock of their own.\n\nHandover note 79: the ledger and the mirror each keep a clock of their own.\n\nHandover note 80: the ledger and the mirror each keep a clock of their own.\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "content": [
+            {
+              "type": "text",
+              "text": "Ledger handover"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 1: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 2: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 3: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 4: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 5: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 6: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 7: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 8: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 9: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 10: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 11: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 12: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 13: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 14: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 15: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 16: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 17: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 18: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 19: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 20: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 21: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 22: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 23: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 24: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 25: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 26: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 27: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 28: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 29: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 30: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 31: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 32: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 33: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 34: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 35: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 36: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 37: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 38: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 39: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 40: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 41: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 42: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 43: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 44: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 45: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 46: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 47: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 48: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 49: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 50: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 51: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 52: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 53: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 54: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 55: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 56: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 57: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 58: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 59: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 60: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 61: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 62: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 63: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 64: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 65: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 66: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 67: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 68: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 69: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 70: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 71: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 72: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 73: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 74: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 75: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 76: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 77: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 78: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 79: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Handover note 80: the ledger and the mirror each keep a clock of their own."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "keyboard-inbox-hold-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Hold it?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Hold it?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "keyboard-inbox-other-agent-question": {
+    "reading": "DisplayLatest",
+    "markdown": "From another agent?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "From another agent?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "keyboard-inbox-release-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Which release?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Which release?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "keyboard-inbox-retry-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Should the mirror keep retrying after a refused lease?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Should the mirror keep retrying after a refused lease?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "keyboard-inbox-second-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Second decision",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Second decision"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "keyboard-inbox-third-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Third decision",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Third decision"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "keyboard-inbox-twin-a-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Which of the two long-running migration strategies should we adopt: A?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Which of the two long-running migration strategies should we adopt: A?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "keyboard-inbox-twin-b-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Which of the two long-running migration strategies should we adopt: B?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Which of the two long-running migration strategies should we adopt: B?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "keyboard-inbox-way-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Which way?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Which way?"
+            }
+          ]
+        }
+      ]
+    }
+  },
   "keyboard-newest-question": {
     "reading": "DisplayLatest",
     "markdown": "Newest ask",
@@ -5689,6 +6625,963 @@
                   ]
                 }
               ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-ask-1-snippet": {
+    "reading": "DisplaySnippetJSON",
+    "markdown": "Rollout order: what is the rule?   ",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " order: what is the rule?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-ask-2-snippet": {
+    "reading": "DisplaySnippetJSON",
+    "markdown": "Rollout budget: what is the rule?   ",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " budget: what is the rule?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-budget-snippet": {
+    "reading": "DisplaySnippetJSON",
+    "markdown": "# budget.md\n\nThe rollout note this file holds.\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "content": [
+            {
+              "type": "text",
+              "text": "budget.md"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The "
+            },
+            {
+              "type": "text",
+              "text": "rollout",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " note this file holds."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-budget-text": {
+    "reading": "DisplayLatest",
+    "markdown": "# budget.md\n\nThe rollout note this file holds.\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "content": [
+            {
+              "type": "text",
+              "text": "budget.md"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The rollout note this file holds."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-issue-1-snippet": {
+    "reading": "DisplaySnippetJSON",
+    "markdown": "Rollout order",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " order"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-issue-2-snippet": {
+    "reading": "DisplaySnippetJSON",
+    "markdown": "Rollout budget",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " budget"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-notes-snippet": {
+    "reading": "DisplaySnippetJSON",
+    "markdown": "# notes.md\n\nThe rollout note this file holds.\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "content": [
+            {
+              "type": "text",
+              "text": "notes.md"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The "
+            },
+            {
+              "type": "text",
+              "text": "rollout",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " note this file holds."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-notes-text": {
+    "reading": "DisplayLatest",
+    "markdown": "# notes.md\n\nThe rollout note this file holds.\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "content": [
+            {
+              "type": "text",
+              "text": "notes.md"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The rollout note this file holds."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-1": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 1?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 1?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-10": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 10?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 10?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-11": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 11?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 11?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-12": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 12?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 12?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-13": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 13?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 13?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-14": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 14?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 14?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-15": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 15?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 15?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-16": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 16?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 16?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-17": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 17?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 17?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-18": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 18?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 18?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-19": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 19?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 19?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-2": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 2?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 2?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-20": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 20?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 20?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-21": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 21?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 21?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-22": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 22?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 22?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-23": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 23?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 23?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-24": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 24?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 24?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-25": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 25?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 25?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-3": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 3?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 3?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-4": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 4?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 4?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-5": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 5?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 5?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-6": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 6?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 6?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-7": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 7?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 7?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-8": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 8?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 8?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-check-9": {
+    "reading": "DisplayLatest",
+    "markdown": "Check rollout 9?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Check rollout 9?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-question": {
+    "reading": "DisplayLatest",
+    "markdown": "Which rollout starts first?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Which rollout starts first?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-thread-reply": {
+    "reading": "DisplayBody",
+    "markdown": "The ledger mirror.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The ledger mirror."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-phone-thread-root": {
+    "reading": "DisplayBody",
+    "markdown": "Which mirror runs first?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Which mirror runs first?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-plan-snippet": {
+    "reading": "DisplaySnippetJSON",
+    "markdown": "# plan.md\n\nThe rollout note this file holds.\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "content": [
+            {
+              "type": "text",
+              "text": "plan.md"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The "
+            },
+            {
+              "type": "text",
+              "text": "rollout",
+              "marks": [
+                {
+                  "type": "searchHighlight"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " note this file holds."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-plan-text": {
+    "reading": "DisplayLatest",
+    "markdown": "# plan.md\n\nThe rollout note this file holds.\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "content": [
+            {
+              "type": "text",
+              "text": "plan.md"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The rollout note this file holds."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-question-1": {
+    "reading": "DisplayLatest",
+    "markdown": "Rollout order: what is the rule?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout order: what is the rule?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-question-2": {
+    "reading": "DisplayLatest",
+    "markdown": "Rollout budget: what is the rule?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Rollout budget: what is the rule?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-question-3": {
+    "reading": "DisplayLatest",
+    "markdown": "Ledger mirror: what is the rule?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Ledger mirror: what is the rule?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-question-4": {
+    "reading": "DisplayLatest",
+    "markdown": "Clock drift: what is the rule?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Clock drift: what is the rule?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-question-5": {
+    "reading": "DisplayLatest",
+    "markdown": "Replay window: what is the rule?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Replay window: what is the rule?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-question-6": {
+    "reading": "DisplayLatest",
+    "markdown": "Lease handover: what is the rule?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Lease handover: what is the rule?"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-thread-reply": {
+    "reading": "DisplayBody",
+    "markdown": "It moved to the weekend.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "It moved to the weekend."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "table-controls-thread-root": {
+    "reading": "DisplayBody",
+    "markdown": "Is the mirror still nightly?",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Is the mirror still nightly?"
             }
           ]
         }

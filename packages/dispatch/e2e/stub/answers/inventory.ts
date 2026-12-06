@@ -14,6 +14,7 @@ import { inboxThreadsInventory } from "./inventory/inbox-threads";
 import { inboxViewInventory } from "./inventory/inbox-view";
 import { indentedCodeWhitespaceLinesInventory } from "./inventory/indented-code-whitespace-lines";
 import { keyboardInventory } from "./inventory/keyboard";
+import { keyboardInboxInventory } from "./inventory/keyboard-inbox";
 import { keyboardIssueInventory } from "./inventory/keyboard-issue";
 import { keyboardPaletteInventory } from "./inventory/keyboard-palette";
 import { layoutInventory } from "./inventory/layout";
@@ -30,6 +31,7 @@ import { shellInventory } from "./inventory/shell";
 import { smokeInventory } from "./inventory/smoke";
 import { specPrimaryInventory } from "./inventory/spec-primary";
 import { strikethroughInventory } from "./inventory/strikethrough";
+import { tableControlsInventory } from "./inventory/table-controls";
 import { textTypedBlocksInventory } from "./inventory/text-typed-blocks";
 import { themeInventory } from "./inventory/theme";
 import { threadsOrderInventory } from "./inventory/threads-order";
@@ -70,6 +72,8 @@ export const inventory: readonly InventoryEntry[] = [
   ...keyboardInventory,
   ...keyboardIssueInventory,
   ...keyboardPaletteInventory,
+  ...keyboardInboxInventory,
+  ...tableControlsInventory,
 ];
 
 function buildInventoryIndex(

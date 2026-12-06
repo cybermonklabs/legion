@@ -30,6 +30,26 @@ import { inboxList, inboxRow, readingViewOf, selectRow } from "./inbox-pane";
 import { isThreadRow, seedCommentThread } from "./inbox-threads";
 import { isPhone } from "./reading-pane";
 import { expandedState, settledState } from "./settled";
+import {
+  BOOKS_PROJECT,
+  PHONE_BAR,
+  type PhoneBarScene,
+  phoneBarQuestion,
+  SURFACE_ARTIFACTS,
+  SURFACE_LOOSE_WORK,
+  SURFACE_PARKED_WORK,
+  SURFACE_PRIORITY,
+  SURFACE_PRIORITY_WORK,
+  SURFACE_PROJECT,
+  SURFACE_SEARCH_TERM,
+  SURFACE_SESSION,
+  SURFACE_THREAD,
+  SURFACE_TITLES,
+  type SurfaceScene,
+  surfaceArtifactContent,
+  surfaceLabels,
+  surfaceQuestion,
+} from "./table-controls-texts";
 import { assertPageFits } from "./unclipped";
 
 /** The ten pages R8 names, spelled as a failure spells them. */
@@ -161,41 +181,6 @@ export const STRIP_CONTROLS: readonly ControlName[] = [
   CONTROL.chip,
 ];
 
-/** What the openers need of the seed: the project both project pages read, the issue whose
- *  Artifacts tab is read, the priority whose own page is read, and the query `/delivery` is
- *  opened on, where the caller has one. A scene recorded before the priority was seeded names
- *  none, and `openPriorityPage` throws `the seed named no priority to open` for that scene. */
-export interface SurfaceScene {
-  readonly project: string;
-  readonly issue: string;
-  readonly priority?: string;
-  readonly deliveryQuery?: string;
-}
-
-/** The session that asks the seed's questions, so each ask waits on the issue's own side and
- *  the reader's Inbox lists it. */
-export const SURFACE_SESSION = {
-  actor: { id: "e2e-table-controls", kind: "session" as const },
-  as: "agent" as const,
-};
-
-/** The word the search bar is driven with: it is in the title of two seeded issues and in the
- *  body of one seeded artifact, so the bar always has hits to list. */
-export const SURFACE_SEARCH_TERM = "rollout";
-
-/** The priority the seed writes. */
-const SURFACE_PRIORITY = { title: "Keep the books whole" } as const;
-
-/** The one issue that advances it, in a project of its own, and a word of its title the priority's
- *  own page is narrowed by. */
-const SURFACE_PRIORITY_WORK = { title: "Audit the books", word: "audit" } as const;
-
-/** The issue in flight under no priority, and a word of its title its fault tab is narrowed by. */
-const SURFACE_LOOSE_WORK = { title: "Ledger cleanup", word: "Ledger" } as const;
-
-/** The priority's work parked in backlog, and a word of its title its fault tab is narrowed by. */
-const SURFACE_PARKED_WORK = { title: "File the audit notes", word: "audit" } as const;
-
 /**
  * One project of six issues, every one of them holding an open ask and a label, and three
  * artifacts on the first: enough for each of the stubbable surfaces to have a list with a first
@@ -212,56 +197,44 @@ export async function seedSurfaces(): Promise<SurfaceScene> {
   // A row that seeds the Agents fixture beside this one has already made CORE, and the server
   // refuses a second one with `PROJECT_EXISTS`: the project is what both seeds need, not what
   // either of them owns.
-  await createProject({ key: "CORE", name: "Core" }).catch((cause: unknown) => {
+  await createProject(SURFACE_PROJECT).catch((cause: unknown) => {
     if (!String(cause).includes("PROJECT_EXISTS")) throw cause;
   });
-  const titles = [
-    "Rollout order",
-    "Rollout budget",
-    "Ledger mirror",
-    "Clock drift",
-    "Replay window",
-    "Lease handover",
-  ];
   const keys: string[] = [];
-  for (const [index, title] of titles.entries()) {
-    const issue = await createIssue({ project: "CORE", title });
-    await patchIssue(issue.key, {
-      labels: index % 2 === 0 ? ["frontend"] : ["backend"],
-      status: "todo",
-    });
+  for (const [index, title] of SURFACE_TITLES.entries()) {
+    const issue = await createIssue({ project: SURFACE_PROJECT.key, title });
+    await patchIssue(issue.key, { labels: surfaceLabels(index), status: "todo" });
     // One unread thread on the first issue, so the Inbox offers Mark all read in its bar's More.
     // It is the oldest row, so the Inbox's first row is an ask: a row a surface selects opens in
     // the reading column, and a thread opened there is read, which would take Mark all read away.
     if (index === 0) {
-      await seedCommentThread(
-        issue.key,
-        "Is the mirror still nightly?",
-        "It moved to the weekend."
-      );
+      await seedCommentThread(issue.key, SURFACE_THREAD.root, SURFACE_THREAD.reply);
     }
-    await createAsk(issue.key, { question: `${title}: what is the rule?` }, SURFACE_SESSION);
+    await createAsk(issue.key, { question: surfaceQuestion(title) }, SURFACE_SESSION);
     keys.push(issue.key);
   }
   const issue = keys[0] ?? "";
-  for (const name of ["plan.md", "notes.md", "budget.md"]) {
-    await createIssueArtifact(issue, {
-      content: `# ${name}\n\nThe rollout note this file holds.\n`,
-      name,
-    });
+  for (const name of SURFACE_ARTIFACTS) {
+    await createIssueArtifact(issue, { content: surfaceArtifactContent(name), name });
   }
-  await createProject({ key: "BOOKS", name: "Books" }).catch((cause: unknown) => {
+  await createProject(BOOKS_PROJECT).catch((cause: unknown) => {
     if (!String(cause).includes("PROJECT_EXISTS")) throw cause;
   });
-  const priority = await createPriority({ owner: "alice", title: SURFACE_PRIORITY.title });
-  const work = await createIssue({ project: "BOOKS", title: SURFACE_PRIORITY_WORK.title });
+  const priority = await createPriority(SURFACE_PRIORITY);
+  const work = await createIssue({
+    project: BOOKS_PROJECT.key,
+    title: SURFACE_PRIORITY_WORK.title,
+  });
   await patchIssue(work.key, { advances: [priority.id], status: "in_progress" });
   // And one in flight under no priority, so the priorities page's issues table has a row to mark.
-  const loose = await createIssue({ project: "BOOKS", title: SURFACE_LOOSE_WORK.title });
+  const loose = await createIssue({ project: BOOKS_PROJECT.key, title: SURFACE_LOOSE_WORK.title });
   await patchIssue(loose.key, { status: "in_progress" });
-  const parked = await createIssue({ project: "BOOKS", title: SURFACE_PARKED_WORK.title });
+  const parked = await createIssue({
+    project: BOOKS_PROJECT.key,
+    title: SURFACE_PARKED_WORK.title,
+  });
   await patchIssue(parked.key, { advances: [priority.id], status: "backlog" });
-  return { issue, priority: priority.id, project: "CORE" };
+  return { issue, priority: priority.id, project: SURFACE_PROJECT.key };
 }
 
 /** One surface, open and drawn, with the acts R1 measures across. */
@@ -337,25 +310,22 @@ const PHONE_BAR_HEIGHT = 44;
 const PHONE_WORDS_TOP = 56;
 const PHONE_ASK_BODY_TOP = 56;
 
-interface PhoneBarScene {
-  readonly count: number;
-  readonly id: string;
-  readonly issue: string;
-  readonly question: string;
-}
-
 /** The phone Inbox reads real asks, and an unread thread keeps Mark all read in Options. */
 export async function seedPhoneBar(count: number): Promise<PhoneBarScene> {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Phone rollout" });
-  await patchIssue(issue.key, { priority: 0 });
-  await seedCommentThread(issue.key, "Which mirror runs first?", "The ledger mirror.");
-  const question = "Which rollout starts first?";
-  const open = await createAsk(issue.key, { question, urgency: "high" }, SURFACE_SESSION);
+  await createProject(SURFACE_PROJECT);
+  const issue = await createIssue({ project: SURFACE_PROJECT.key, title: PHONE_BAR.title });
+  await patchIssue(issue.key, { priority: PHONE_BAR.priority });
+  await seedCommentThread(issue.key, PHONE_BAR.thread.root, PHONE_BAR.thread.reply);
+  const question = PHONE_BAR.question;
+  const open = await createAsk(
+    issue.key,
+    { question, urgency: PHONE_BAR.urgency },
+    SURFACE_SESSION
+  );
   for (let index = 1; index < count; index++) {
     await createAsk(
       issue.key,
-      { question: `Check rollout ${index}?`, urgency: "high" },
+      { question: phoneBarQuestion(index), urgency: PHONE_BAR.urgency },
       SURFACE_SESSION
     );
   }

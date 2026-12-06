@@ -77,7 +77,6 @@ import {
   openSurface,
   REMOVE_CHIP,
   resetScroll,
-  SURFACE_SESSION,
   seedPhoneBar,
   seedSurfaces,
   setBoardLanes,
@@ -97,6 +96,7 @@ import {
   sidewaysScrollers,
   WHEEL_STILL_FRAMES,
 } from "./table-controls-real";
+import { SURFACE_SESSION } from "./table-controls-texts";
 import { expect, type Page, test } from "./test";
 
 /** Twenty-two questions, so the list is longer than either window, with no credential request

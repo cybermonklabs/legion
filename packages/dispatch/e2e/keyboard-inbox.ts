@@ -1,7 +1,7 @@
 /** The Inbox the keyboard rows are read against: the asks they walk, the reading pane they step
  *  into, and the moves a row makes before it presses a key. Shared by `keyboard-inbox.e2e.ts`
- *  and the rows of that family which run against a recording
- *  (`keyboard-inbox.stub.e2e.ts`). */
+ *  and the stubbed rows of that family (`keyboard-inbox.stub.e2e.ts`), whose states write the
+ *  same words from `keyboard-inbox-texts.ts`. */
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import {
@@ -13,19 +13,25 @@ import {
   withOpenedAsk,
 } from "./api";
 import { askControls, paneScroller, selectRow } from "./inbox-pane";
+import {
+  HANDOVER,
+  INBOX_PROJECT,
+  INBOX_TITLES,
+  inboxQuestion,
+  PANE_PROJECT,
+  type PaneSeed,
+  RETRY,
+  RETRY_QUESTION,
+  session,
+} from "./keyboard-inbox-texts";
 import { hasReadingPane } from "./reading-pane";
-
-export const session = {
-  actor: { kind: "session" as const, id: "e2e-keyboard-inbox" },
-  as: "agent" as const,
-};
 
 /** Three asks on three issues, so each row's `Select <owner>` checkbox has its own name. */
 export async function seedInbox(): Promise<void> {
-  await createProject({ key: "CORE", name: "Core" });
-  for (const title of ["First", "Second", "Third"]) {
-    const issue = await createIssue({ project: "CORE", title });
-    await createAsk(issue.key, { question: `${title} decision` }, session);
+  await createProject(INBOX_PROJECT);
+  for (const title of INBOX_TITLES) {
+    const issue = await createIssue({ project: INBOX_PROJECT.key, title });
+    await createAsk(issue.key, { question: inboxQuestion(title) }, session);
   }
 }
 
@@ -71,43 +77,24 @@ export async function rowSnooze(page: Page, askId: string): Promise<Locator> {
   return (await askControls(page, askId)).locator("[data-inbox-snooze]");
 }
 
-/** A document taller than the pane: 80 paragraphs run several screens past the bottom of the
- *  column, so every scrolling key below has somewhere to go. */
-const handoverLines = Array.from(
-  { length: 80 },
-  (_, index) =>
-    `Handover note ${index + 1}: the ledger and the mirror each keep a clock of their own.`
-);
-const handoverSpec = ["# Ledger handover", "", ...handoverLines.flatMap((line) => [line, ""])].join(
-  "\n"
-);
-export const RETRY_QUESTION = "Should the mirror keep retrying after a refused lease?";
-
-export interface PaneSeed {
-  /** The approval request the pane draws as a document, which is the taller one. */
-  approvalAskId: string;
-  /** The question in no document, which the pane draws as a card. */
-  cardAskId: string;
-}
-
 /** Two questions, in the order the Inbox lists them (the issue's priority first): a request to
  *  approve a long document, and a question in no document. */
 export async function seedPane(): Promise<PaneSeed> {
-  await createProject({ key: "PANE", name: "Pane keyboard" });
+  await createProject(PANE_PROJECT);
   const handover = await createIssue({
-    project: "PANE",
-    spec: handoverSpec,
-    title: "Ledger handover",
+    project: PANE_PROJECT.key,
+    spec: HANDOVER.spec,
+    title: HANDOVER.title,
   });
-  await patchIssue(handover.key, { priority: 0 });
+  await patchIssue(handover.key, { priority: HANDOVER.priority });
   const approval = withOpenedAsk(
-    await requestApproval(handover.primary_artifact_id, { summary: "The handover draft." }, session)
+    await requestApproval(handover.primary_artifact_id, { summary: HANDOVER.summary }, session)
   );
-  const retry = await createIssue({ project: "PANE", title: "Retry budget" });
-  await patchIssue(retry.key, { priority: 1 });
+  const retry = await createIssue({ project: PANE_PROJECT.key, title: RETRY.title });
+  await patchIssue(retry.key, { priority: RETRY.priority });
   const card = await createAsk(
     retry.key,
-    { options: [{ label: "Yes" }, { label: "No" }], question: RETRY_QUESTION },
+    { options: RETRY.options.map(({ label }) => ({ label })), question: RETRY_QUESTION },
     session
   );
   return { approvalAskId: approval.ask.id, cardAskId: card.id };

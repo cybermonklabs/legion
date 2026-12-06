@@ -27,6 +27,18 @@ export const priorities = defineBuilder(
   }
 );
 
+/** `GET /api/v1/priorities/{id}/history`: a priority's own fields and the issues that took it up,
+ *  newest first; none by default. */
+export const priorityHistory = defineBuilder(
+  {
+    name: "priorityHistory",
+    route: "/api/v1/priorities/{id}/history",
+    method: "GET",
+    status: 200,
+  },
+  []
+);
+
 /** `GET /api/v1/projects/{key}/architecture-sources`: none by default. */
 export const architectureSources = defineBuilder(
   {
