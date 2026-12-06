@@ -2,8 +2,13 @@ package docs
 
 import (
 	"context"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,6 +28,11 @@ func TestTheBlockIndexTickReadsAResetEventLogFromItsFirstEvent(t *testing.T) {
 	if newTop := latestEventID(t, database); newTop >= oldTop || commentNamesItsNode(t, database, comment) {
 		t.Fatalf("the reset log ends at %d against the old cursor %d, comment names its node %t; want a lower top and no node",
 			newTop, oldTop, commentNamesItsNode(t, database, comment))
+	}
+	if _, err := database.Pool.Exec(context.Background(), `
+		update block_index_event_cursors set event_at = null where build_commit = $1
+	`, service.buildCommit); err != nil {
+		t.Fatalf("leave the lower-top cursor without a recorded timestamp: %v", err)
 	}
 	requireTheTicksReadTheResetLog(t, database, service, oldTop, comment)
 }
@@ -292,6 +302,131 @@ func TestTheBlockIndexTickHoldsTheEventLogWithoutAnXIDWhileWaitingForAnOwner(t *
 		t.Error("the released tick did not give the comment its node")
 	}
 	requireCursorTimestampMatches(t, database)
+}
+
+// A queued reset must not stop the tick that already holds the event log's read lock. The tracer
+// holds the tick after its first in-transaction events read, before any later horizon observation
+// could use another connection. The reset's ungranted lock request, not a delay, orders the race.
+func TestTheBlockIndexTickCommitsWhileAnEventLogResetWaits(t *testing.T) {
+	t.Parallel()
+	database, _ := blockIndexService(t)
+	gate := &blockIndexEventReadGate{held: make(chan uint32, 1), release: make(chan struct{})}
+	service := blockIndexProcess(t, storetest.TracedStore(t, database, gate), "")
+	ctx := testwait.Context(t)
+	appendIssueEvent(t, database)
+	awaitedBlockIndexTick(t, service)
+	next := appendIssueEvent(t, database)
+	if _, err := service.blockIndexHorizon().Await(ctx); err != nil {
+		t.Fatalf("prove the next event safe: %v", err)
+	}
+
+	release := sync.OnceFunc(func() { close(gate.release) })
+	tickCtx, cancelTick := context.WithCancel(ctx)
+	answered, tickDone := make(chan error, 1), make(chan struct{})
+	var tick BlockIndexTick
+	gate.armed.Store(true)
+	go func() {
+		defer close(tickDone)
+		_, _, err := service.readEventsAfterCursor(tickCtx, &tick)
+		answered <- err
+	}()
+	defer func() {
+		release()
+		cancelTick()
+		<-tickDone
+	}()
+	tickPID := testwait.Receive(t, "the tick's first in-transaction events read", gate.held)
+
+	resetter, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the event-log reset's transaction: %v", err)
+	}
+	defer resetter.Rollback(context.Background())
+	if _, err := resetter.Exec(ctx, `set local lock_timeout = 0`); err != nil {
+		t.Fatalf("let the reset's exclusive lock wait for the tick: %v", err)
+	}
+	resetPID := resetter.Conn().PgConn().PID()
+	lockCtx, cancelLock := context.WithCancel(ctx)
+	locked, lockDone := make(chan error, 1), make(chan struct{})
+	go func() {
+		defer close(lockDone)
+		_, err := resetter.Exec(lockCtx, `lock table events in access exclusive mode`)
+		locked <- err
+	}()
+	defer func() {
+		cancelLock()
+		<-lockDone
+	}()
+	testwait.Until(t, "the reset's ACCESS EXCLUSIVE request on events to queue behind the tick", func() (bool, bool) {
+		select {
+		case err := <-locked:
+			t.Fatalf("the reset's lock request returned before the held tick committed: %v", err)
+		default:
+		}
+		var waiting bool
+		if err := database.Pool.QueryRow(ctx, `
+			select exists (
+				select 1 from pg_locks
+				where pid = $1 and database = (select oid from pg_database where datname = current_database())
+				  and relation = 'events'::regclass and mode = 'AccessExclusiveLock' and not granted
+				  and $2 = any(pg_blocking_pids(pid)))
+		`, resetPID, tickPID).Scan(&waiting); err != nil {
+			t.Fatalf("read the reset's queued lock request on events: %v", err)
+		}
+		return waiting, waiting
+	})
+	t.Log("pg_locks reports the reset's ungranted ACCESS EXCLUSIVE request behind the held tick")
+
+	release()
+	if err := testwait.Receive(t, "the tick to commit while an ACCESS EXCLUSIVE event-log reset waits", answered); err != nil {
+		t.Fatalf("commit the tick while the reset waits: %v", err)
+	}
+	if tick.Events != 1 || blockIndexEventCursor(t, database, "") != next {
+		t.Fatalf("the tick read %d events and left cursor %d; want one event and cursor %d",
+			tick.Events, blockIndexEventCursor(t, database, ""), next)
+	}
+	if err := testwait.Receive(t, "the reset's exclusive lock to be granted after the tick committed", locked); err != nil {
+		t.Fatalf("grant the reset's exclusive lock after the tick committed: %v", err)
+	}
+	var granted bool
+	if err := database.Pool.QueryRow(ctx, `
+		select exists (
+			select 1 from pg_locks
+			where pid = $1 and database = (select oid from pg_database where datname = current_database())
+			  and relation = 'events'::regclass and mode = 'AccessExclusiveLock' and granted)
+	`, resetPID).Scan(&granted); err != nil {
+		t.Fatalf("read the reset's granted lock on events: %v", err)
+	}
+	if !granted {
+		t.Fatal("the reset holds no ACCESS EXCLUSIVE lock after the tick committed")
+	}
+	t.Log("the tick committed its event and cursor; the queued reset now holds ACCESS EXCLUSIVE")
+}
+
+// blockIndexEventReadGate holds the first EventCursorCheck in an explicit transaction once armed.
+// Pool checks run outside a transaction, and the Horizon observes in a batch, so neither stops here.
+type blockIndexEventReadGate struct {
+	armed   atomic.Bool
+	held    chan uint32
+	release chan struct{}
+}
+
+type blockIndexHeldEventRead struct{}
+
+func (g *blockIndexEventReadGate) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if conn.PgConn().TxStatus() == 'T' &&
+		strings.HasPrefix(strings.TrimSpace(data.SQL), "select coalesce((select max(id) from events)") &&
+		g.armed.CompareAndSwap(true, false) {
+		return context.WithValue(ctx, blockIndexHeldEventRead{}, true)
+	}
+	return ctx
+}
+
+func (g *blockIndexEventReadGate) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	if ctx.Value(blockIndexHeldEventRead{}) != nil && data.Err == nil {
+		g.held <- conn.PgConn().PID()
+		<-g.release
+	}
 }
 
 // resetUnderTheCursor advances a real tick's cursor to the old top, then resets the event log as

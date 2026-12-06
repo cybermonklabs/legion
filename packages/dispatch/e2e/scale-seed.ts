@@ -50,10 +50,11 @@
  * but where a tick finds the event log reset under it. So the seed waits for that cursor before
  * its first comment (`awaitBlockIndexCursor`), else the cursor would start past the events, and
  * each transaction moves `events_id_seq` past every build's cursor before it inserts, as the
- * release before lands its events after the index's cursor. Reset recovery is defined by
- * `docs/block_index_roll.go`'s `startAgainIfTheEventLogWasReset`, using the persisted cursor pair
- * across processes and restarts. The sequence move stays for older nullable cursor rows until
- * their timestamps are bootstrapped. After
+ * release before lands its events after the index's cursor. Reset handling is defined by
+ * `docs/block_index_roll.go`'s `startAgainIfTheEventLogWasReset`: `checkTheEventLogUnderTheCursor`
+ * checks the persisted pair through the pool or transaction, and `startAgainFromTheFirstEvent`
+ * recovers outside the transaction, across processes and restarts. The sequence move stays for
+ * older nullable cursor rows until their timestamps are bootstrapped. After
  * each transaction the seed reads back through the API what it wrote, and it stops where a count, a
  * `seq` or an event's comment differs, rather than let the row read a copy it did not write.
  */

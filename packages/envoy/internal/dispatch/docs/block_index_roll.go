@@ -224,6 +224,13 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 	if err := s.startAgainIfTheEventLogWasReset(ctx); err != nil {
 		return false, objectPassDebt{}, err
 	}
+	// Observe through the horizon's own connection before the transaction locks events. Use the
+	// coherent proven pair as the tick's limit; the transaction validates it against the locked log.
+	horizon := s.blockIndexHorizon()
+	if _, err := horizon.Safe(ctx); err != nil {
+		return false, objectPassDebt{}, fmt.Errorf("read the event log's safe horizon: %w", err)
+	}
+	safe, safeAt := horizon.ProvenEvent()
 	live, err := processes.Live(ctx, s.store.Pool)
 	if err != nil {
 		return false, objectPassDebt{}, err
@@ -237,41 +244,28 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 	}
 	defer tx.Rollback(ctx)
 	queued, ledger := queueWrites(ctx, tx)
-	// Recheck under the transaction's events lock before reading the horizon or capturing a
-	// timestamp (startAgainIfTheEventLogWasReset).
-	var checked int64
-	var checkedAt *time.Time
-	if err := tx.QueryRow(queued, `
-		select coalesce((select event_id from block_index_event_cursors where build_commit = $1), 0),
-		       (select event_at from block_index_event_cursors where build_commit = $1)
-	`, s.buildCommit).Scan(&checked, &checkedAt); err != nil {
-		return false, objectPassDebt{}, fmt.Errorf("read the block-index cursor inside the tick: %w", err)
-	}
-	newest, atCursor, err := events.EventCursorCheck(queued, tx, checked)
+	// Every statement from here to the commit runs in tx. The cursor and proof checks take the
+	// log's ACCESS SHARE lock, which tx holds to its end (startAgainIfTheEventLogWasReset).
+	evidence, err := s.checkTheEventLogUnderTheCursor(queued, tx)
 	if err != nil {
-		return false, objectPassDebt{}, fmt.Errorf("check the event log inside the block-index tick: %w", err)
+		return false, objectPassDebt{}, fmt.Errorf("recheck the event log inside the block-index tick: %w", err)
 	}
-	if newest < checked || checkedAt != nil && events.EventLogWasReset(checked, *checkedAt, newest, atCursor) {
+	if evidence.reset {
 		if err := tx.Rollback(ctx); err != nil {
 			return false, objectPassDebt{}, err
 		}
-		return false, objectPassDebt{}, s.startAgainIfTheEventLogWasReset(ctx)
+		return false, objectPassDebt{}, s.startAgainFromTheFirstEvent(ctx, evidence)
 	}
-	horizon := s.blockIndexHorizon()
-	safe, err := horizon.Safe(ctx)
-	if err != nil {
-		return false, objectPassDebt{}, fmt.Errorf("read the event log's safe horizon: %w", err)
-	}
-	proven, provenAt := horizon.ProvenEvent()
-	newest, atProven, err := events.EventCursorCheck(queued, tx, proven)
+	newest, atSafe, err := events.EventCursorCheck(queued, tx, safe)
 	if err != nil {
 		return false, objectPassDebt{}, fmt.Errorf("check the block-index horizon against the event log: %w", err)
 	}
-	if events.EventLogWasReset(proven, provenAt, newest, atProven) {
+	if events.EventLogWasReset(safe, safeAt, newest, atSafe) {
 		horizon.Reset()
-		if safe, err = horizon.Safe(ctx); err != nil {
-			return false, objectPassDebt{}, fmt.Errorf("read the reset event log's safe horizon: %w", err)
+		if err := tx.Rollback(ctx); err != nil {
+			return false, objectPassDebt{}, err
 		}
+		return false, objectPassDebt{}, nil
 	}
 	// A build's cursor is its own row, else where its first tick starts it: at the newest event_id
 	// a row of its own marking rule holds, else at the horizon the newest backfill of its own rule
@@ -410,45 +404,71 @@ const blockIndexResetMessage = "dispatch: the event log was reset under the bloc
 //
 // Recovery clears the id and timestamp only while both still match the evidence checked, so it
 // cannot rewind a row another process has already recovered and advanced. The separate update
-// precedes the tick's transaction, preserving its read-before-write and owner-lock/XID order.
+// runs outside the tick's transaction, preserving its read-before-write and owner-lock/XID order.
 // Then Horizon.Reset discards the old log's proof, even if another process moved the row first.
-// The tick rechecks the evidence inside its transaction before reading Safe: that read's ordinary
-// ACCESS SHARE lock excludes a truncate until timestamp capture and all queued writes commit.
-// A reset between the pool check and this read ends that tick without processing events, recovers
-// outside its transaction, and leaves the new log to the next tick. Each process also checks its
-// own Horizon's proven id and timestamp after Safe, under the same lock: another process may have
-// already repaired the cursor while this process still holds an old proof or pending observation.
-// A stale proof is forgotten and observed again before any event is read.
+//
+// The tick reads Safe and ProvenEvent before Begin: Safe observes through another connection.
+// It rechecks the cursor evidence and the proven pair inside its transaction. Those reads hold
+// ACCESS SHARE on events until timestamp capture and all queued writes commit. The tick must not
+// read events through another connection while it holds that lock. A queued ACCESS EXCLUSIVE
+// request would wait for the tick while blocking that second connection, which the tick awaits in Go.
+// A reset between the pool check and the transaction's recheck ends that tick without processing
+// events and recovers outside the transaction. A stale proof resets the Horizon, rolls back and
+// returns, so the next tick observes again. A peer may have repaired the shared cursor while this
+// process still held an old proof or pending observation.
 func (s *Service) startAgainIfTheEventLogWasReset(ctx context.Context) error {
-	var cursor int64
-	var cursorAt *time.Time
-	switch err := s.store.Pool.QueryRow(ctx, `
-		select event_id, event_at from block_index_event_cursors where build_commit = $1
-	`, s.buildCommit).Scan(&cursor, &cursorAt); {
-	case errors.Is(err, pgx.ErrNoRows):
-		return nil
-	case err != nil:
-		return fmt.Errorf("read this build's block-index event cursor to check the event log against it: %w", err)
-	}
-	newest, atCursor, err := events.EventCursorCheck(ctx, s.store.Pool, cursor)
+	evidence, err := s.checkTheEventLogUnderTheCursor(ctx, s.store.Pool)
 	if err != nil {
-		return fmt.Errorf("check the event log against this build's block-index event cursor: %w", err)
+		return err
 	}
-	reset := newest < cursor
-	if cursorAt != nil {
-		reset = events.EventLogWasReset(cursor, *cursorAt, newest, atCursor)
-	}
-	if !reset {
+	if !evidence.reset {
 		return nil
 	}
+	return s.startAgainFromTheFirstEvent(ctx, evidence)
+}
+
+// blockIndexCursorEvidence records the pair checked, the log's top and whether they prove a reset.
+type blockIndexCursorEvidence struct {
+	cursor, newest int64
+	cursorAt       *time.Time
+	reset          bool
+}
+
+// checkTheEventLogUnderTheCursor reads and judges this build's cursor evidence through the pool
+// before a tick and through its transaction under the event log's lock before processing events.
+func (s *Service) checkTheEventLogUnderTheCursor(ctx context.Context, q Queryer) (blockIndexCursorEvidence, error) {
+	var evidence blockIndexCursorEvidence
+	switch err := q.QueryRow(ctx, `
+		select event_id, event_at from block_index_event_cursors where build_commit = $1
+	`, s.buildCommit).Scan(&evidence.cursor, &evidence.cursorAt); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return evidence, nil
+	case err != nil:
+		return evidence, fmt.Errorf("read this build's block-index event cursor to check the event log against it: %w", err)
+	}
+	newest, atCursor, err := events.EventCursorCheck(ctx, q, evidence.cursor)
+	if err != nil {
+		return evidence, fmt.Errorf("check the event log against this build's block-index event cursor: %w", err)
+	}
+	evidence.newest = newest
+	evidence.reset = newest < evidence.cursor
+	if evidence.cursorAt != nil {
+		evidence.reset = events.EventLogWasReset(evidence.cursor, *evidence.cursorAt, newest, atCursor)
+	}
+	return evidence, nil
+}
+
+// startAgainFromTheFirstEvent recovers outside the tick's transaction, using the checked pair so
+// a cursor another process has repaired or advanced stays intact.
+func (s *Service) startAgainFromTheFirstEvent(ctx context.Context, evidence blockIndexCursorEvidence) error {
 	if _, err := s.store.Pool.Exec(ctx, `
 		update block_index_event_cursors set event_id = 0, event_at = null
 		where build_commit = $1 and event_id = $2 and event_at is not distinct from $3::timestamptz
-	`, s.buildCommit, cursor, cursorAt); err != nil {
+	`, s.buildCommit, evidence.cursor, evidence.cursorAt); err != nil {
 		return fmt.Errorf("move this build's block-index event cursor back to the start of the reset event log: %w", err)
 	}
 	s.blockIndexHorizon().Reset()
-	s.log().Warn(blockIndexResetMessage, "cursor", cursor, "newest", newest)
+	s.log().Warn(blockIndexResetMessage, "cursor", evidence.cursor, "newest", evidence.newest)
 	return nil
 }
 
