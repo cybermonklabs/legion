@@ -284,9 +284,11 @@ find_attempt() {
   finish
 }
 
+# Runner queues can exceed the run-discovery window. Wait for the run to start or finish instead
+# of letting queue time consume the opportunity to cancel it.
 cancel_when_in_progress() {
-  local deadline=$((SECONDS + 180)) status
-  while [ "$SECONDS" -lt "$deadline" ]; do
+  local status
+  while :; do
     status=$(gh run view "$RUN_ID" --repo "$REPO" --json status --jq .status || true)
     case "$status" in
       in_progress)
@@ -297,7 +299,7 @@ cancel_when_in_progress() {
         return 0
         ;;
     esac
-    sleep 3
+    sleep 15
   done
 }
 
