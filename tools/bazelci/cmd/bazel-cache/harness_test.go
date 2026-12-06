@@ -132,9 +132,7 @@ type githubFake struct {
 	compareStatus map[string]int
 	requests      []string
 	downloads     []string
-	// beforeDownload changes the case's disk before the program extracts this artifact.
-	beforeDownload func(name string) error
-	nextID         int64
+	nextID        int64
 }
 
 func newGitHub(t *testing.T) *githubFake {
@@ -301,13 +299,6 @@ func (g *githubFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			for _, a := range list {
 				if int64(a["id"].(float64)) == id {
 					g.downloads = append(g.downloads, a["name"].(string))
-					if g.beforeDownload != nil {
-						if err := g.beforeDownload(a["name"].(string)); err != nil {
-							g.t.Error(err)
-							http.Error(w, err.Error(), http.StatusInternalServerError)
-							return
-						}
-					}
 				}
 			}
 		}

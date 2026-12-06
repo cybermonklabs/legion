@@ -27,6 +27,16 @@ It pairs each `bazel-results-*` artifact with its `bazel-cache-*` partner of the
 What it cannot trust it refuses, writes nothing of, names in one `::warning::` line for each refused source, and goes on with the other pairs: an orphan cache payload, a partner whose `invocation-id.txt` is not the results' Bazel UUID, an artifact outside its attempt's window, a results artifact that does not validate or passes its bound, and a run's cache artifacts over theirs.
 A refused cache artifact gives no blob and no pass, and its results' failure records and index rows are still written, since a failure is always safe to record.
 No new try changes such a refusal, so none fails the upload.
+Before `archive/zip` builds its index, the program checks the end record's declared member count, the central-directory headers actually present, and their actual bytes, using a fixed-size buffer; a forged count or size cannot hide extra members or metadata.
+The central directory may hold 256 bytes for each member the archive's bound allows: a header is 46 bytes before its name, extra field and comment, and a cache object's path is 81 bytes, so the budget leaves room for ordinary extra fields while it bounds the metadata `archive/zip` keeps in memory, which a member count alone does not.
+A results archive may hold at most 50,000 members, and its extraction may create at most 50,000 distinct files and directories, including its root, with at most 2 GiB of file contents.
+The program checks these bounds before creating any extracted path.
+The run's cache payloads share a bound of 1,000,000 files and directories, including each payload's root, and 20 GiB of entries and blobs; each cache archive also has a 1,000,000-member bound before indexing.
+An object over the 2 GiB blob bound is skipped and named, and does not spend the run's byte budget.
+Only `invocation-id.txt` (at most 64 bytes) and `bazel-new/{ac,cas}/<2 lowercase hex>/<64 lowercase hex>` objects are extracted from a cache archive; an object's directory must match the first two digits of its hash.
+Other regular members are ignored.
+Directory members create nothing: only a kept file's parent directories are created, after every extraction bound holds.
+
 The upload fails when:
 
 - A required GitHub read fails.

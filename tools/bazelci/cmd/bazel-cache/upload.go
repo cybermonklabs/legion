@@ -487,7 +487,7 @@ var (
 // readResults downloads, validates and judges a pair's results artifact, whose origin must be the
 // selected run and attempt as GitHub's API names them, and removes it from the disk once judged.
 // It answers nil, with a problem, for one it cannot trust: one whose archive or files pass
-// maxResultsBytes, or that holds more than maxResultsFiles files, it refuses before it writes them.
+// maxResultsBytes, or whose members or files and directories pass maxResultsFiles.
 func (u *uploader) readResults(ctx context.Context, p pair) (*facts, error) {
 	if p.results.SizeInBytes > maxResultsBytes {
 		u.problem("the results artifact %s (%d) is an archive of %d bytes, over the %d a results artifact may hold: nothing of it is uploaded", p.results.Name, p.results.ID, p.results.SizeInBytes, int64(maxResultsBytes))
@@ -591,8 +591,9 @@ func (u *uploader) writeFailures(ctx context.Context, invocations []*invocationF
 // invocation-id.txt is not its results' Bazel UUID is removed whole, so the runner's disk holds
 // the payloads taken so far and one archive. It refuses every blob and pass of the run where its
 // cache archives, as GitHub lists them, pass maxRunBlobBytes, before it downloads any, and where
-// the entries and blobs their headers give (payloadBytes) pass it, as soon as they do. It writes
-// and reads no invocation-id.txt over maxInvocationIDBytes (payloadSkip).
+// the entries and blobs their headers give (payloadSize) pass it, as soon as they do. The run's
+// extracted files and directories also share maxRunPayloadFiles. It writes and reads no
+// invocation-id.txt over maxInvocationIDBytes (payloadSkip).
 func (u *uploader) readPayloads(ctx context.Context, invocations []*invocationFacts) error {
 	terminal := u.att.Conclusion == "failure" || u.att.Conclusion == "cancelled" || u.att.Conclusion == "timed_out"
 	var cached []*invocationFacts
@@ -614,16 +615,16 @@ func (u *uploader) readPayloads(ctx context.Context, invocations []*invocationFa
 		u.problem("the run's %d cache artifacts are archives of %d bytes, over the %d a run's blobs may hold: no blob or pass of the run is uploaded", len(cached), listed, int64(maxRunBlobBytes))
 		return nil
 	}
-	var total uint64
+	var total payloadUsage
 	for i, inv := range cached {
 		c := inv.pair.cache
 		archive := filepath.Join(u.work, c.Name+".zip")
 		if err := u.gh.Download(ctx, c.Artifact, archive); err != nil {
 			return err
 		}
-		n, over, err := payloadBytes(archive, maxRunBlobBytes-total)
-		if over && err == nil {
-			u.problem("the run's cache artifacts hold more than the %d bytes of entries and blobs a run may bring, %s passing it: no blob or pass of the run is uploaded", uint64(maxRunBlobBytes), c.Name)
+		n, over, err := payloadSize(archive, payloadUsage{bytes: maxRunBlobBytes - total.bytes, files: maxRunPayloadFiles - total.files})
+		if over {
+			u.problem("the run's cache artifacts exceed their extraction bounds (%d bytes of entries and blobs or %d files and directories), %s passing them: no blob or pass of the run is uploaded", uint64(maxRunBlobBytes), maxRunPayloadFiles, c.Name)
 			for _, taken := range cached[:i] {
 				if err := os.RemoveAll(taken.payload.dir); err != nil {
 					return err
@@ -635,8 +636,9 @@ func (u *uploader) readPayloads(ctx context.Context, invocations []*invocationFa
 		dir := filepath.Join(u.work, c.Name)
 		var refusals []string
 		if err == nil {
-			total += n
-			refusals, err = extract(archive, dir, extraction{skip: payloadSkip})
+			total.bytes += n.bytes
+			total.files += n.files
+			refusals, err = extract(archive, dir, extraction{skip: payloadSkip, maxFiles: maxRunPayloadFiles})
 		}
 		if rerr := os.Remove(archive); rerr != nil {
 			return errors.Join(err, rerr)

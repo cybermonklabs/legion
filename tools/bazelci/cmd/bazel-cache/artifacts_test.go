@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"compress/flate"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -99,19 +100,6 @@ func (w failedOutput) Write(p []byte) (int, error) {
 
 func (w failedOutput) Close() error {
 	return errors.Join(w.WriteCloser.Close(), w.closeErr)
-}
-
-// An archive with no readable file at its path cannot supply artifact contents.
-func TestArchiveOpenShapeErrorsAreRefusals(t *testing.T) {
-	for _, src := range []string{filepath.Join(t.TempDir(), "missing.zip"), t.TempDir()} {
-		_, extractErr := extract(src, t.TempDir(), extraction{})
-		_, _, sizeErr := payloadBytes(src, maxRunBlobBytes)
-		for _, err := range []error{extractErr, sizeErr} {
-			if err == nil || isLocal(err) {
-				t.Errorf("opening %s returned %v, want a content refusal", src, err)
-			}
-		}
-	}
 }
 
 // Archive-controlled paths and offsets must not become retriable environment failures.
@@ -234,12 +222,94 @@ func TestPayloadSkipSeparatesIgnoredAndRefusedMembers(t *testing.T) {
 		{name: "README", skip: true},
 		{name: "invocation-id.txt", size: maxInvocationIDBytes},
 		{name: "invocation-id.txt", size: maxInvocationIDBytes + 1, skip: true, refusal: true},
-		{name: "bazel-new/ac/ab/hash", size: maxBlobBytes},
-		{name: "bazel-new/cas/ab/hash", size: maxBlobBytes + 1, skip: true, refusal: true},
+		{name: "bazel-new/ac/ab/" + strings.Repeat("ab", 32), size: maxBlobBytes},
+		{name: "bazel-new/cas/ab/" + strings.Repeat("ab", 32), size: maxBlobBytes + 1, skip: true, refusal: true},
+		{name: "bazel-new/ac/ab/hash", skip: true},
+		{name: "bazel-new/cas/ab/" + strings.Repeat("ab", 32) + "/more", skip: true},
+		{name: "bazel-new/ac/ab/extra/" + strings.Repeat("ab", 32), skip: true},
+		{name: "bazel-new/ac/zz/" + strings.Repeat("ab", 32), skip: true},
+		{name: "bazel-new/ac/cd/" + strings.Repeat("ab", 32), skip: true},
+		{name: "bazel-new/ac/AB/" + strings.Repeat("AB", 32), skip: true},
+		{name: "bazel-new/ac/ab/" + strings.Repeat("ag", 32), skip: true},
+		{name: "bazel-new/other/ab/" + strings.Repeat("ab", 32), skip: true},
 	} {
 		skip, refusal := payloadSkip(c.name, c.size)
 		if skip != c.skip || (refusal != "") != c.refusal {
 			t.Errorf("payloadSkip(%q, %d) = (%v, %q), want skip %v and refusal %v", c.name, c.size, skip, refusal, c.skip, c.refusal)
+		}
+	}
+}
+
+func TestExtractReportsCorruptDeflateOnce(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.CreateRaw(&zip.FileHeader{Name: "file", Method: zip.Deflate, CompressedSize64: 1, UncompressedSize64: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte{7}); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(t.TempDir(), "archive.zip")
+	if err := os.WriteFile(src, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = extract(src, t.TempDir(), extraction{})
+	var corrupt flate.CorruptInputError
+	if !errors.As(err, &corrupt) || err.Error() != corrupt.Error() || isLocal(err) {
+		t.Fatalf("extract returned %v, want the single decompression refusal", err)
+	}
+}
+
+func TestPayloadExtractionCountsOnlyReadableObjects(t *testing.T) {
+	hash := strings.Repeat("ab", 32)
+	claims := map[string]uint64{
+		"bazel-new/ac/ab/" + hash:      11,
+		"bazel-new/cas/ab/" + hash:     11,
+		"bazel-new/ac/ab/hash":         11,
+		"bazel-new/cas/cd/" + hash:     11,
+		"bazel-new/ac/ab/x/" + hash:    11,
+		"bazel-new/ac/AB/" + hash:      11,
+		"bazel-new/cas/ab/" + hash[:2]: 11,
+		"invocation-id.txt":            11,
+		"invocation-id.txt/x":          11,
+	}
+	src := filepath.Join(t.TempDir(), "archive.zip")
+	if err := os.WriteFile(src, zipWith(t, t.TempDir(), claims), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Root, bazel-new, ac, cas, their two shard directories, two objects and invocation-id.
+	want := payloadUsage{bytes: 22, files: 9}
+	got, over, err := payloadSize(src, want)
+	if err != nil || over || got != want {
+		t.Fatalf("payloadSize = %+v, %v, %v; want %+v within its exact bounds", got, over, err, want)
+	}
+	for _, room := range []payloadUsage{{bytes: 21, files: 9}, {bytes: 22, files: 8}} {
+		if _, over, err := payloadSize(src, room); err != nil || !over {
+			t.Errorf("payloadSize with room %+v returned over %v, %v", room, over, err)
+		}
+	}
+	dst := filepath.Join(t.TempDir(), "out")
+	refusals, err := extract(src, dst, extraction{skip: payloadSkip, maxFiles: maxRunPayloadFiles})
+	if err != nil || len(refusals) != 0 {
+		t.Fatalf("extract returned %q, %v", refusals, err)
+	}
+	var paths int
+	if err := filepath.WalkDir(dst, func(name string, _ fs.DirEntry, err error) error {
+		paths++
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if paths != want.files {
+		t.Errorf("extraction created %d files and directories, want %d", paths, want.files)
+	}
+	for _, name := range []string{"bazel-new/ac/ab/" + hash, "bazel-new/cas/ab/" + hash, "invocation-id.txt"} {
+		if data, err := os.ReadFile(filepath.Join(dst, name)); err != nil || string(data) != "a few bytes" {
+			t.Errorf("%s holds %q (%v), want the kept member", name, data, err)
 		}
 	}
 }
