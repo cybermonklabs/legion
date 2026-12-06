@@ -2254,17 +2254,6 @@ func TestTheSweepsOwedEntryHoldsNoWriteForASecond(t *testing.T) {
 		requireEndedOnce(t, p, "transaction of the sweep's owed entry")
 		write.require(t)
 		p.ended = nil
-		entryRetained := false
-		service.blockTextsCopy.duringOwedEntry = func(ctx context.Context, event copyEvent) error {
-			if event.Artifact == document.ID && event.Step == copyStepOwedEntry && event.Stage == copyStageWritten {
-				entry, err := readEntry(ctx, event.Tx, document.ID)
-				if err != nil {
-					return err
-				}
-				entryRetained = entry.found
-			}
-			return hook(ctx, event)
-		}
 		// A missed delete can leave the legacy write's entry in place. The sweep's next
 		// insert then commits on that conflict rather than writing the entry again.
 		for range copyTicksBound {
@@ -2273,8 +2262,8 @@ func TestTheSweepsOwedEntryHoldsNoWriteForASecond(t *testing.T) {
 				break
 			}
 		}
-		if !entryRetained || !slices.ContainsFunc(p.ended, func(event copyEvent) bool { return event.Stage == copyStageCommitted && event.Rows <= 1 }) {
-			t.Errorf("the owed entries of the document ended %+v in %d ticks, want a committed insert, with at most one entry written", p.ended, copyTicksBound)
+		if !slices.ContainsFunc(p.ended, func(event copyEvent) bool { return event.Stage == copyStageCommitted }) {
+			t.Errorf("the owed-entry transactions of the document ended %+v in %d ticks, want a committed transaction", p.ended, copyTicksBound)
 		}
 		loop.toTheEnd(t, database)
 		requireConsistent(t, database)

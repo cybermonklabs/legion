@@ -301,36 +301,51 @@ func (r *spanRows) add(version int32, id string, text *string, span BlockSpan) {
 
 // recordedVersions is each version of textVersions once, in ascending order: the versions a pass
 // records texts at, which is its own alone on the request path, and more than one where it covers
-// versions no pass indexed (textSince).
+// versions no pass indexed (textSince). It sorts a copy and compacts adjacent versions, without
+// searching the versions already seen for each text or changing the write's order.
 func recordedVersions(textVersions []int32) []int32 {
-	var versions []int32
-	for _, version := range textVersions {
-		if !slices.Contains(versions, version) {
-			versions = append(versions, version)
-		}
+	versions := slices.Clone(textVersions)
+	if !slices.IsSorted(versions) {
+		slices.Sort(versions)
 	}
-	slices.Sort(versions)
-	return versions
+	return slices.Compact(versions)
 }
 
-// planSpans decides the rows the pass writes to document_block_spans: for each version it records
-// texts at (textVersions, recordedVersions), in ascending order, that version's stored form
-// (planVersionSpans), each row written at its version. A version's form holds its rows alone,
+// planSpans decides the rows the pass writes to document_block_spans. It groups the positions of
+// textVersions by version, ascending, keeping each group's positions in the write's order, then
+// plans each group's stored form (planVersionSpans). Already ordered positions, as on the request
+// path where every text is at one version, need no sort. Each version's form holds its rows alone,
 // since a row is held only in a row of its own version.
 func (b *BlockIndexing) planSpans() {
 	b.spans = spanRows{}
 	if b.asMain || len(b.textIDs) == 0 {
 		return
 	}
-	for _, version := range recordedVersions(b.textVersions) {
-		b.planVersionSpans(version)
+	positions := make([]int, len(b.textVersions))
+	for index := range positions {
+		positions[index] = index
+	}
+	byVersion := func(i, j int) int {
+		return cmp.Or(cmp.Compare(b.textVersions[i], b.textVersions[j]), cmp.Compare(i, j))
+	}
+	if !slices.IsSortedFunc(positions, byVersion) {
+		slices.SortFunc(positions, byVersion)
+	}
+	for start := 0; start < len(positions); {
+		version := b.textVersions[positions[start]]
+		end := start + 1
+		for end < len(positions) && b.textVersions[positions[end]] == version {
+			end++
+		}
+		b.planVersionSpans(version, positions[start:end])
+		start = end
 	}
 }
 
-// planVersionSpans adds the rows the pass writes to document_block_spans at version: the
-// version's stored form (HoldTexts) over every row of the version with a text, the write's rows
-// recorded at version (textIDs, texts and textVersions) and those the history holds outside it
-// (versionRows at version), as the stored form must hold across all of them. It writes:
+// planVersionSpans adds the rows the pass writes to document_block_spans at version. positions
+// names only that version's texts, in the write's order. Scratch is sized from that group and the
+// version's versionRows, not the whole write. The version's stored form (HoldTexts) covers those
+// texts and the history's rows outside the write (versionRows at version). It writes:
 //
 //   - each row of the write at version, as the form stores it, and a deleted block's row with no
 //     text;
@@ -349,16 +364,15 @@ func (b *BlockIndexing) planSpans() {
 // (Queue), so every held row finds its holder when the statement's foreign key checks run, and the
 // statement reads no holder's text before it changes: each row it writes carries its own storage,
 // decided here from the texts the plan read.
-func (b *BlockIndexing) planVersionSpans(version int32) {
+func (b *BlockIndexing) planVersionSpans(version int32, positions []int) {
 	versionRows := b.versionRows[version]
-	written := make(map[string]struct{}, len(b.textIDs))
-	ids := make([]string, 0, len(b.textIDs)+len(versionRows))
+	written := make(map[string]struct{}, len(positions))
+	ids := make([]string, 0, len(positions)+len(versionRows))
 	texts := make([]*string, 0, cap(ids))
-	for index, id := range b.textIDs {
-		if b.textVersions[index] == version {
-			written[id] = struct{}{}
-			ids, texts = append(ids, id), append(texts, b.texts[index])
-		}
+	for _, index := range positions {
+		id := b.textIDs[index]
+		written[id] = struct{}{}
+		ids, texts = append(ids, id), append(texts, b.texts[index])
 	}
 	writes := len(ids)
 	// outside is, beside each row after the write's, its index in versionRows.

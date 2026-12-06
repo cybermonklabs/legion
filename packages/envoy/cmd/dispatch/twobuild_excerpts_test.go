@@ -4,13 +4,13 @@
 // excerpt freshness (reference_excerpt_freshness, migration 20261204150510) and write-on-change
 // record rule keep GET /api/v1/references and GET /api/v2/references answering identically to the
 // previous build both when each build serves its own database alone and across every commit of a
-// rolling deploy, a restart of the previous build, and a rollback (dispatch://INFRA-7790). A
-// version too large to cut, or an unrendered one, owes its document in one row where no process of
-// a build before that row serves (reference_excerpt_owed, migration 20261205112557,
-// dispatch://INFRA-7808), so a mention is owed where its stamp is null or its document is owed
-// whole (excerptRowOwed), and the drift of a database the previous build alone migrated is read
-// with that build's query (driftedExcerptsOn). A rollback to the previous build after this build
-// alone owed a document whole answers as that build does on a database it served alone
+// rolling deploy, a restart of the previous build, and a rollback. A version too large to cut,
+// or an unrendered one, owes its document in one row where no process of a build before that row
+// serves (reference_excerpt_owed, migration 20261205112557), so a mention is owed where its stamp
+// is null or its document is owed whole (excerptRowOwed), and the drift of a database the previous
+// build alone migrated is read with that build's query (driftedExcerptsOn). A rollback to the
+// previous build after this build alone owed a document whole answers as that build does on a
+// database it served alone
 // (TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole).
 //
 // Every row uses the harness in twobuild_harness_test.go (openPreviousBuild, newTwoBuilds,
@@ -74,7 +74,7 @@ const (
 	excerptSettlementTimeout = 3 * docs.BlockIndexReconcileInterval
 
 	// excerptItemsOverBlockBound is 2,000 list items, 2,001 blocks: one over the 2,000 blocks of
-	// deferBlockIndexBlocks in a build before INFRA-7336, and over this build's 1,600
+	// deferBlockIndexBlocks in a build of the release before, and over this build's 1,600
 	// (docs/reference_excerpts.go), so each build of the pair defers the document's block index.
 	excerptItemsOverBlockBound = 2_000
 
@@ -804,8 +804,7 @@ func readStoredExcerptRow(t *testing.T, label string, database *store.Store, doc
 // excerpt: its stamp is null, as every build owes a row, or, where withOwed says the schema holds
 // reference_excerpt_owed, its document is owed whole, its owed row above its freshness, as this
 // build owes a version too large to cut, or an unrendered one, while no process of a build before
-// that row serves the database (dispatch://INFRA-7808). It fails the test where the document
-// writes no such mention.
+// that row serves the database. It fails the test where the document writes no such mention.
 func excerptRowOwed(t *testing.T, label string, database *store.Store, withOwed bool, docID, targetID string) bool {
 	t.Helper()
 	row, ok := readStoredExcerptRow(t, label, database, docID, "issue", targetID)
@@ -829,10 +828,10 @@ func excerptRowOwed(t *testing.T, label string, database *store.Store, withOwed 
 }
 
 // previousDriftedExcerptsAtQuery is the drift query of the releases before the owed row
-// (dispatch://INFRA-7790 at 9329b4b176af, as main before it): in id order and at most $1, the
-// documents some of whose mentions are owed, through refs_excerpt_drift, less those waiting out a
-// backoff of their latest version that is not due by $2 (the database's now() where null). It
-// names no reference_excerpt_owed, which a database the previous build alone migrated lacks.
+// (9329b4b176af, as main before it): in id order and at most $1, the documents some of whose mentions
+// are owed, through refs_excerpt_drift, less those waiting out a backoff of their latest version
+// that is not due by $2 (the database's now() where null). It names no reference_excerpt_owed, which
+// a database the previous build alone migrated lacks.
 const previousDriftedExcerptsAtQuery = `
 	select d.from_id,
 	       (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = d.from_id::uuid),
@@ -1933,9 +1932,9 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 		map[string]string{tKeep: keepText, tEdit: editV10, tSecond: secondV5})
 }
 
-// TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole proves the rollback half
-// of dispatch://INFRA-7808 R3, that after a rollback to the previous build every read of excerpts
-// answers as that build answers, for a document this build owed whole in its owed row alone. In
+// TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole proves that after a
+// rollback to the previous build every read of excerpts answers as that build answers, for a
+// document this build owed whole in its owed row alone. In
 // TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll the previous build's process is live at every
 // write, so a version that owes its document always sets its mention rows null as well
 // (processes.ExcerptsOwedByRow, refs.ClearExcerpts); here this build serves the shared database

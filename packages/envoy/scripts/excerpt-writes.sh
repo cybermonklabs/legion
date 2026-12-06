@@ -2,8 +2,8 @@
 # packages/envoy/scripts/excerpt-writes.sh
 #
 # Measures what a document version writes to refs under two builds of Dispatch on one seeded
-# database, the write measurement of dispatch://INFRA-7790: the base commit's server first, then
-# the head commit's, which migrates the database at its boot. On each server it creates, through
+# database: the base commit's server first, then the head commit's, which migrates the database at
+# its boot. On each server it creates, through
 # POST /api/v1/issues/SEED1-1/artifacts as a person, a document of a heading, one paragraph that
 # cites nothing and 50 paragraphs that each cite one other issue of the seed as dispatch://<key>,
 # then writes two versions of it the same way: version 2 edits only the paragraph that cites
@@ -94,11 +94,10 @@
 # deltas of refs' counters across the write. Each side's version 2 and version 3 are the lines the
 # pull request's table holds.
 #
-# The large mode (--large) measures what dispatch://INFRA-7808 changes: a version of more blocks
-# than either build indexes in its own request (docs' deferBlockIndexBlocks: 2,000 before
-# INFRA-7336, 1,600 from it), written through
-# the same upload route (docs.WriteDocumentText), which leaves its blocks to the block-index
-# reconciliation and cuts no excerpt in the request. On each server the document, named
+# The large mode (--large) measures a version of more blocks than either build indexes in its own
+# request (docs' deferBlockIndexBlocks: 2,000 in a build of the release before, 1,600 in this one),
+# written through the same upload route (docs.WriteDocumentText), which leaves its blocks to the
+# block-index reconciliation and cuts no excerpt in the request. On each server the document, named
 # excerpt-writes-large-<side>.md, is the one above followed by a list of 2,000 items, 2,053 blocks
 # (a list is one block and each item's paragraph another), and versions 2 and 3 edit what they
 # edit above. For each of the two the script fails unless the server's log carries the line of
@@ -153,8 +152,8 @@ done
 readonly large
 # list_items is how many items the list that ends the document holds: none by default, and under
 # --large 2,000, which with the list's own block, the heading and the 51 paragraphs makes 2,053
-# blocks, more than either build indexes in its own request (docs' deferBlockIndexBlocks: 2,000
-# before INFRA-7336, 1,600 from it).
+# blocks, more than either build indexes in its own request (docs' deferBlockIndexBlocks: 2,000 in
+# a build of the release before, 1,600 in this one).
 list_items=0
 if ((large)); then
   list_items=2000
