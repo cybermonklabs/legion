@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 
 import { expect, type Page } from "@playwright/test";
 
+import { nextFrames } from "./frames";
 import {
   LAYOUT_WIDTHS,
   type LayoutBreachKind,
@@ -298,6 +299,25 @@ export async function loadRetryingNetworkChange(
   }
 }
 
+/** Finishes the shown document's reads before a fresh load or the recorder closes it. A width
+ *  change can put a child's reference under the pointer and start its detail read after the last
+ *  layout reading. The route's settle wait reads only the Inbox number's requests, so it does
+ *  not cover that read. Move the pointer away, let the resize's handlers run, and wait for the
+ *  existing document tracker to hear loadingFinished or loadingFailed, with no idle window. */
+async function finishLayoutReads(page: Page, inFlight: InFlightRequests): Promise<void> {
+  await page.mouse.move(-1, -1);
+  for (;;) {
+    await expect
+      .poll(inFlight, {
+        message: "the layout document still has requests in flight before leaving",
+      })
+      .toEqual([]);
+    // An answer can start another read in the page; let its handlers run before leaving.
+    await nextFrames(page);
+    if ((await inFlight()).length === 0) return;
+  }
+}
+
 /** Loads `address` fresh and waits until `route` has settled, reading requests in flight from
  *  `inFlight`. The layout sheet is already in every document the page loads
  *  (`installLayoutSheet`), so a document the page replaces on its own after the load has it too,
@@ -308,6 +328,7 @@ async function loadSettled(
   address: string,
   inFlight: InFlightRequests
 ): Promise<void> {
+  await finishLayoutReads(page, inFlight);
   await loadRetryingNetworkChange(
     () => page.goto(address),
     async () =>
@@ -386,6 +407,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
       );
     }
   }
+  await finishLayoutReads(page, inFlight);
   expect(
     failures.map((failure) => failure.message),
     "layout breaches, missing required groups, and pages that drew too little"

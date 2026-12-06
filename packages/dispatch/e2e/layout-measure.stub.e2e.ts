@@ -14,15 +14,22 @@ import { fileURLToPath } from "node:url";
 
 import { expect, type Page, type Route } from "@playwright/test";
 
+import { nextFrames } from "./frames";
 import {
+  checkLayout,
   judgeReading,
   type LayoutFailure,
   PINNED_FACE_SHEET,
   PINNED_FAMILIES,
   pinFontFaces,
 } from "./layout-check";
-import { type LayoutBreach, type LayoutReading, measureLayout } from "./layout-measure";
-import { openCappedGroups } from "./layout-routes";
+import {
+  LAYOUT_WIDTHS,
+  type LayoutBreach,
+  type LayoutReading,
+  measureLayout,
+} from "./layout-measure";
+import { type LayoutSeed, openCappedGroups } from "./layout-routes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { trackDocumentRequests, waitForRouteSettled } from "./review-routes";
 import { stubbed } from "./stub/stub-test";
@@ -733,6 +740,96 @@ test("the settle wait waits on the shown document's Inbox count reads and on no 
   const settledAt = Date.now();
   await answer;
   expect(settledAt - answeredAt).toBeGreaterThanOrEqual(250);
+});
+
+// A resize can start a child's hover read after the previous layout reading. Its route-ready
+// locators and Inbox number are already settled, but replacing the document now would cancel
+// that read or leave the recorder with headers and no body. Drive the real layout loop and hold
+// that read until the next width is drawn; the next document must not be requested before its
+// requestfinished event, and the browser must have consumed the answer's actual body.
+// SLOW(>=2s): the layout loop loads and settles its control page at every original width.
+test("a layout width change finishes a late child read before replacing its document @pr", async ({
+  page,
+}) => {
+  const origin = "http://layout-recording-transition.test";
+  const child = `${origin}/api/v1/issues/CORE-1`;
+  const pending = Promise.withResolvers<Route>();
+  const nextDocument = Promise.withResolvers<void>();
+  let held: Route | undefined;
+  let answered = false;
+  let documents = 0;
+  let finished = false;
+  let leftBeforeFinish = false;
+  page.on("requestfinished", (request) => {
+    if (request.url() === child) finished = true;
+  });
+  await page.route(child, (route) => {
+    held = route;
+    pending.resolve(route);
+  });
+  await page.route(`${origin}/`, async (route) => {
+    documents += 1;
+    if (documents === 2) {
+      leftBeforeFinish = !finished;
+      nextDocument.resolve();
+    }
+    await route.fulfill({
+      contentType: "text/html",
+      body:
+        '<!doctype html><header>Inbox</header><nav aria-label="Navigation"><a href="/">Inbox</a></nav>' +
+        `<main data-testid="main-content">${entries(120)}</main>` +
+        `<script>
+          addEventListener("resize", () => {
+            if (innerWidth !== ${LAYOUT_WIDTHS[1]} || sessionStorage.getItem("child-sent")) return;
+            sessionStorage.setItem("child-sent", "yes");
+            fetch(${JSON.stringify(child)}).then(answer => answer.json()).then(body => {
+              sessionStorage.setItem("child-title", body.title);
+            });
+          });
+        </script>`,
+    });
+  });
+  const layout = checkLayout(
+    page,
+    {
+      name: "recording-transition-control",
+      path: () => `${origin}/`,
+      pattern: "/",
+      ready: (current) => [current.getByRole("main")],
+    },
+    // This control route reads no seeded data; the loop only needs the page's pinned clock.
+    { seededAt: "2026-11-09T00:00:00Z" } as LayoutSeed
+  );
+  try {
+    const read = await Promise.race([
+      pending.promise,
+      nextDocument.promise.then(() => {
+        throw new Error("the next document was requested before the late child read");
+      }),
+      layout.then(() => {
+        throw new Error("the layout loop never sent the late child read");
+      }),
+    ]);
+    // Advance real browser frames, not a delay: the width's handlers have run, and the read is
+    // still held while the layout loop decides whether it can replace this document.
+    await nextFrames(page);
+    expect(documents).toBe(1);
+    const ended = page.waitForEvent("requestfinished", {
+      predicate: (request) => request.url() === child,
+    });
+    await read.fulfill({ json: { key: "CORE-1", title: "The child answer was read." } });
+    answered = true;
+    await ended;
+    await layout;
+    expect(documents).toBe(LAYOUT_WIDTHS.length);
+    expect(leftBeforeFinish).toBe(false);
+    expect(await page.evaluate(() => sessionStorage.getItem("child-title"))).toBe(
+      "The child answer was read."
+    );
+  } finally {
+    if (held !== undefined && !answered) await held.abort();
+    await layout;
+  }
 });
 
 test("a layout reading fails on a blank page, and on any breach of a drawn one @pr", async ({
