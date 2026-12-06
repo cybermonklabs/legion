@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 )
 
 // The live-heap reading of a cold edit, which TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound
@@ -116,6 +117,8 @@ func (p *memoryServer) liveHeapAboveIdle(t *testing.T, during func()) int64 {
 	t.Helper()
 	release := p.holdBlockIndexLease(t)
 	defer release()
+	// The window opens once the lease is held (requireNoBlockIndexPass).
+	opened := time.Now()
 	// The trace is read from the moment the idle collection is asked for, not from its report: the
 	// runtime wakes runtime.GC's caller before it writes that collection's line, so a collection
 	// another goroutine's allocations start at once can end, and write its own line, before the
@@ -123,10 +126,10 @@ func (p *memoryServer) liveHeapAboveIdle(t *testing.T, during func()) int64 {
 	// as it starts). Collections up to the idle one are passed over below, so the earlier start
 	// reads nothing of before the window.
 	asked := p.output.Len()
-	idle, opened := p.collect(t)
+	idle, offset := p.collect(t)
 	during()
 	last, _ := p.collect(t)
-	requireNoBlockIndexPass(t, p.outputFrom(opened))
+	requireNoBlockIndexPass(t, p.outputFrom(offset), opened)
 	window := p.outputFrom(asked)
 	held := max(idle.live, last.live)
 	next := idle.number + 1
