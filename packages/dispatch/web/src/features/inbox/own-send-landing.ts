@@ -1,3 +1,4 @@
+import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import {
   type Context,
   createContext,
@@ -122,9 +123,10 @@ interface SendMark {
   settledAt: number | undefined;
 }
 
-/** The list rows a composer send on `thread` can remove: its reply row and its agent row. */
+/** The list rows a composer send on `thread` can remove: its row of each thread kind, its reply
+ *  row and its agent row, by the id `rowId` gives each (`list-row.ts`). */
 function composerRows(thread: string): readonly string[] {
-  return [`reply:${thread}`, `agent:${thread}`];
+  return INBOX_THREAD_KINDS.map((kind) => `${kind}:${thread}`);
 }
 
 /** Keeps the Inbox's own writes by the row they can remove, even when their controls unmount. */

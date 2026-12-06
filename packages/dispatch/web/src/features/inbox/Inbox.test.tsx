@@ -2199,48 +2199,57 @@ test.each([
   }
 });
 
-// An own Answer, or an own Reply on an ask's thread, sent from the column, whose row the list holds
-// past a live read once the reader has picked another row, keeps that row when the reader picks it
-// again: the write is still out, so the row stays where they saw it, with the focus the click gave
-// it, until the write lands. It then follows the read, and the focus goes to the column's own focus
-// stop rather than to the body.
-test.each(["Answer", "Reply"] as const)(
-  "an own %s's row the list held past a live read stays listed when the reader picks it again, until its write lands",
-  async (send) => {
-    const user = userEvent.setup();
-    const narrow = widenToReadingPane();
-    const asked = inboxIssue("ask-a", "CORE-1", "Which approach?", {
-      options: [{ label: "Ship" }],
-    });
-    const next = inboxIssue("ask-b", "CORE-2", "Which format?");
-    const settled = issueAsk({
-      answer: { at: "2026-09-11T03:00:00Z", selected: [], text: "Ship it.", user: "bob" },
-      id: "ask-done",
-      issue: { assignee: "bob", key: "CORE-3", title: "Bob's issue" },
-      issue_key: "CORE-3",
-      question: "Which approach?",
-      state: "answered",
-    });
-    const thread = replyRow("ask-done", {
-      issue: { key: "CORE-3", title: "Bob's issue" },
-      kind: "ask",
-      ref: "/issues/CORE-3/asks/ask-done",
-      subject: "Which approach?",
-    });
-    const sent = send === "Answer" ? asked.id : "reply:ask-done";
-    let served = send === "Answer" ? [asked, next] : [next];
-    const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
-    const getAsk = mockAskReads([asked, next, settled]);
-    const getIssue = mockIssueReads();
-    const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue(
-      threadsAnswer(send === "Reply" ? [thread] : [])
-    );
-    const answer = Promise.withResolvers<InboxRow>();
-    const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
-    const reply = Promise.withResolvers<Comment>();
-    const createComment = spyOn(api, "createComment").mockReturnValue(reply.promise);
-    const { queryClient, unmount } = renderInbox();
-    try {
+/** An own Send from the reading column on row X beside the other row Y, its write held until
+ *  `land`: an own Answer on the ask X, or an own Reply on X, the thread of an answered ask. The
+ *  case puts up its own `getInbox` and `listMyReplies` from what Dispatch lists at first (`asks`,
+ *  `threads`) before `render`. `pickAndSend` waits for X and Y in the list, picks X and sends from
+ *  its column, and answers the rows listed before that pick. `restore` unmounts the Inbox first. */
+function heldOwnSend(send: "Answer" | "Reply") {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const asked = inboxIssue("ask-a", "CORE-1", "Which approach?", {
+    options: [{ label: "Ship" }],
+  });
+  const next = inboxIssue("ask-b", "CORE-2", "Which format?");
+  const settled = issueAsk({
+    answer: { at: "2026-09-11T03:00:00Z", selected: [], text: "Ship it.", user: "bob" },
+    id: "ask-done",
+    issue: { assignee: "bob", key: "CORE-3", title: "Bob's issue" },
+    issue_key: "CORE-3",
+    question: "Which approach?",
+    state: "answered",
+  });
+  const thread = replyRow("ask-done", {
+    issue: { key: "CORE-3", title: "Bob's issue" },
+    kind: "ask",
+    ref: "/issues/CORE-3/asks/ask-done",
+    subject: "Which approach?",
+  });
+  const sent = send === "Answer" ? asked.id : "reply:ask-done";
+  const getAsk = mockAskReads([asked, next, settled]);
+  const getIssue = mockIssueReads();
+  const answer = Promise.withResolvers<InboxRow>();
+  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  const reply = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockReturnValue(reply.promise);
+  let unmount = () => {};
+  return {
+    asks: send === "Answer" ? [asked, next] : [next],
+    land: async () => {
+      if (send === "Answer") {
+        answer.resolve({
+          ...asked,
+          answer: { at: "2026-09-11T03:00:00Z", selected: ["Ship"], text: "", user: "alice" },
+          state: "answered",
+        });
+        await answer.promise;
+      } else {
+        reply.resolve(postedComment("CORE-3", "ask-done", "Thanks, shipping it."));
+        await reply.promise;
+      }
+    },
+    next,
+    pickAndSend: async (): Promise<string[]> => {
       await screen.findByTestId("inbox-pane");
       await waitFor(() => {
         expect(rowIds()).toContain(sent);
@@ -2260,6 +2269,43 @@ test.each(["Answer", "Reply"] as const)(
         await user.click(pane.getByRole("button", { name: "Reply" }));
         await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
       }
+      return listed;
+    },
+    render: () => {
+      const rendered = renderInbox();
+      unmount = rendered.unmount;
+      return rendered.queryClient;
+    },
+    restore: () => {
+      unmount();
+      narrow();
+      createComment.mockRestore();
+      answerAsk.mockRestore();
+      getIssue.mockRestore();
+      getAsk.mockRestore();
+    },
+    sent,
+    threads: send === "Reply" ? [thread] : [],
+    user,
+  };
+}
+
+// An own Answer, or an own Reply on an ask's thread, sent from the column, whose row the list holds
+// past a live read once the reader has picked another row, keeps that row when the reader picks it
+// again: the write is still out, so the row stays where they saw it, with the focus the click gave
+// it, until the write lands. It then follows the read, and the focus goes to the column's own focus
+// stop rather than to the body.
+test.each(["Answer", "Reply"] as const)(
+  "an own %s's row the list held past a live read stays listed when the reader picks it again, until its write lands",
+  async (send) => {
+    const own = heldOwnSend(send);
+    const { next, sent, user } = own;
+    let served = own.asks;
+    const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+    const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue(threadsAnswer(own.threads));
+    const queryClient = own.render();
+    try {
+      const listed = await own.pickAndSend();
 
       await user.click(shortRow("ask-b"));
       await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
@@ -2277,32 +2323,15 @@ test.each(["Answer", "Reply"] as const)(
       expect(selectedIds()).toEqual([sent]);
       expect(shortRow(sent)).toHaveFocus();
 
-      await act(async () => {
-        if (send === "Answer") {
-          answer.resolve({
-            ...asked,
-            answer: { at: "2026-09-11T03:00:00Z", selected: ["Ship"], text: "", user: "alice" },
-            state: "answered",
-          });
-          await answer.promise;
-        } else {
-          reply.resolve(postedComment("CORE-3", "ask-done", "Thanks, shipping it."));
-          await reply.promise;
-        }
-      });
+      await act(own.land);
       await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
       await afterFrameAndTasks();
       expect(rowIds()).toEqual(["ask-b"]);
       expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
       expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
     } finally {
-      unmount();
-      narrow();
-      createComment.mockRestore();
-      answerAsk.mockRestore();
+      own.restore();
       listMyReplies.mockRestore();
-      getIssue.mockRestore();
-      getAsk.mockRestore();
       getInbox.mockRestore();
     }
   }
@@ -2310,9 +2339,10 @@ test.each(["Answer", "Reply"] as const)(
 
 /** A step of the reader's after an own Send from row X in the reading column, its write held: a
  *  pick of the other row Y; a way back to X, a pick of its row or Escape from its pane; a live
- *  read that leaves X out; and the write's answer, whose read-back still lists X (`land`), or
- *  leaves X out as the server's own dismissal at the write does (`land dropping X`), or is held
- *  (`answer`) until it answers without X (`read-back dropping X`). */
+ *  read that leaves X out; and the write's answer, at which the server drops nothing itself
+ *  (`land`), or whose read-back leaves X out as the server's own dismissal at the write does
+ *  (`land dropping X`), or whose read-back is held (`answer`) until it answers without X
+ *  (`read-back dropping X`). */
 type OwnSendStep =
   | "pick Y"
   | "pick X"
@@ -2380,8 +2410,9 @@ function ownSendListing(order: readonly OwnSendStep[]): boolean[] | null {
 
 /** Every order of the steps the reader can take, each way back to X, with where the rules list X
  *  after each step (`ownSendListing`), for an own Answer and for an own Reply on an ask's thread:
- *  with a live read and a write's answer whose read-back still lists X, with a write's answer
- *  whose read-back is the read that leaves X out, and with that read-back held past the answer. */
+ *  with a live read and a write's answer at which the server drops nothing itself, with a write's
+ *  answer whose read-back is the read that leaves X out, and with that read-back held past the
+ *  answer. */
 const ownSendOrders = (["Answer", "Reply"] as const).flatMap((send) =>
   ([["read", "land"], ["land dropping X"], ["answer", "read-back dropping X"]] as const).flatMap(
     (ends) =>
@@ -2400,65 +2431,23 @@ const ownSendOrders = (["Answer", "Reply"] as const).flatMap((send) =>
 test.each(ownSendOrders)(
   "an own %s from the reading column keeps the focus off the body and lists its row by the rules through %s",
   async (send, _title, order, listed) => {
-    const user = userEvent.setup();
-    const narrow = widenToReadingPane();
-    const asked = inboxIssue("ask-a", "CORE-1", "Which approach?", {
-      options: [{ label: "Ship" }],
-    });
-    const next = inboxIssue("ask-b", "CORE-2", "Which format?");
-    const settled = issueAsk({
-      answer: { at: "2026-09-11T03:00:00Z", selected: [], text: "Ship it.", user: "bob" },
-      id: "ask-done",
-      issue: { assignee: "bob", key: "CORE-3", title: "Bob's issue" },
-      issue_key: "CORE-3",
-      question: "Which approach?",
-      state: "answered",
-    });
-    const thread = replyRow("ask-done", {
-      issue: { key: "CORE-3", title: "Bob's issue" },
-      kind: "ask",
-      ref: "/issues/CORE-3/asks/ask-done",
-      subject: "Which approach?",
-    });
-    const sent = send === "Answer" ? asked.id : "reply:ask-done";
-    let served = send === "Answer" ? [asked, next] : [next];
-    let threadRows = send === "Reply" ? [thread] : [];
+    const own = heldOwnSend(send);
+    const { next, sent, user } = own;
+    let served = own.asks;
+    let threadRows = own.threads;
     /** The reads the write's answer brings, held from `answer` to `read-back dropping X`. */
     let readBack: ReturnType<typeof Promise.withResolvers<void>> | undefined;
     const getInbox = spyOn(api, "getInbox").mockImplementation(async () => {
       await readBack?.promise;
       return served;
     });
-    const getAsk = mockAskReads([asked, next, settled]);
-    const getIssue = mockIssueReads();
     const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () => {
       await readBack?.promise;
       return threadsAnswer(threadRows);
     });
-    const answer = Promise.withResolvers<InboxRow>();
-    const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
-    const reply = Promise.withResolvers<Comment>();
-    const createComment = spyOn(api, "createComment").mockReturnValue(reply.promise);
-    const { queryClient, unmount } = renderInbox();
+    const queryClient = own.render();
     try {
-      await screen.findByTestId("inbox-pane");
-      await waitFor(() => {
-        expect(rowIds()).toContain(sent);
-        expect(rowIds()).toContain("ask-b");
-      });
-      await user.click(shortRow(sent));
-      await waitFor(() => expect(selectedIds()).toEqual([sent]));
-      const pane = within(screen.getByTestId("inbox-pane"));
-      if (send === "Answer") {
-        await user.click(await pane.findByRole("radio", { name: "Ship" }));
-        await user.click(pane.getByRole("button", { name: "Answer" }));
-        await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
-      } else {
-        await user.click(await pane.findByRole("textbox", { name: "Reply" }));
-        await user.paste("Thanks, shipping it.");
-        await user.click(pane.getByRole("button", { name: "Reply" }));
-        await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
-      }
+      await own.pickAndSend();
       expect(screen.getByTestId("inbox-pane").contains(document.activeElement)).toBe(true);
 
       for (const [at, step] of order.entries()) {
@@ -2485,24 +2474,8 @@ test.each(ownSendOrders)(
             if (step === "answer") readBack = Promise.withResolvers<void>();
             const reads = getInbox.mock.calls.length;
             await act(async () => {
-              if (step === "read") {
-                await queryClient.invalidateQueries();
-              } else if (send === "Answer") {
-                answer.resolve({
-                  ...asked,
-                  answer: {
-                    at: "2026-09-11T03:00:00Z",
-                    selected: ["Ship"],
-                    text: "",
-                    user: "alice",
-                  },
-                  state: "answered",
-                });
-                await answer.promise;
-              } else {
-                reply.resolve(postedComment("CORE-3", "ask-done", "Thanks, shipping it."));
-                await reply.promise;
-              }
+              if (step === "read") await queryClient.invalidateQueries();
+              else await own.land();
             });
             await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(reads));
           }
@@ -2517,13 +2490,8 @@ test.each(ownSendOrders)(
         });
       }
     } finally {
-      unmount();
-      narrow();
-      createComment.mockRestore();
-      answerAsk.mockRestore();
+      own.restore();
       listMyReplies.mockRestore();
-      getIssue.mockRestore();
-      getAsk.mockRestore();
       getInbox.mockRestore();
     }
   }

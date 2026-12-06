@@ -1939,8 +1939,12 @@ function InboxBody({
   /** The list row that holds the reader's focus: what the hand-off of a row its own Send takes
    *  out of the list reads once a commit has taken the row away (below `paneScroller`). Noted by
    *  the document's `focusin` below, since a focus moved into the row the column already shows -
-   *  a pick of that row, Escape from the column - commits nothing, and again after each commit;
-   *  null while no row holds the focus. */
+   *  a pick of that row, Escape from the column - commits nothing, and again after each commit.
+   *  It is null once no row holds the focus by a focus move the Inbox sees: a `focusin` outside
+   *  the rows, a commit with no row focused, or the Escape that blurs the focused row (`back`).
+   *  It can still name a row the focus left with no focus event, such as a click on nothing
+   *  outside the list; the hand-off then moves the focus only while `focusLost()` holds and the
+   *  row's own Send lets it leave (`ownSend.leaving`). */
   const rowFocus = useRef<HTMLElement | null>(null);
   // The column shows another question, so the record is spent: the row it names belongs to a
   // question the reader has been carried off, whichever route carried them. Read after every
@@ -2439,7 +2443,9 @@ function InboxBody({
         }
         const row = rowAround(document.activeElement);
         if (row === focusedRow()) {
+          // The focus falls to the body, which takes no `focusin`, so `rowFocus` is cleared here.
           row?.blur();
+          rowFocus.current = null;
         } else {
           row?.focus();
         }
