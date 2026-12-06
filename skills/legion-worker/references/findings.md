@@ -47,7 +47,7 @@ An open ask about it (`dispatch open-asks --project <PROJECT>`) gets your eviden
 
 1. A pull request delivering an issue requirement stays attributed to that issue, including a part.
    Each `before_merge` check gates its required heads, except qualifying parts.
-   Every required check gates issue review and acceptance at its required heads.
+   The same gate, with its exception, holds for issue review and acceptance.
    A repair or part label removes no gate for missing or failed evidence.
 
 2. The architect records each part and the completing pull request on the issue.
