@@ -16,6 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// notDispatchWrites names each write the server mounts that changes no Dispatch state, with why:
+// it opens no transaction, so no conflict can start a second attempt of it.
+var notDispatchWrites = map[string]string{
+	"POST " + rumForwardPath: "the browser posts RUM batches to a fixed intake; it changes no Dispatch state",
+}
+
 func TestEveryWriteMountRunsAsAttempts(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -79,7 +85,7 @@ func TestEveryWriteMountRunsAsAttempts(t *testing.T) {
 			}
 			continue
 		}
-		if !slices.Contains(methods, method) || strings.HasPrefix(pattern, "/_test/") {
+		if !slices.Contains(methods, method) || strings.HasPrefix(pattern, "/_test/") || notDispatchWrites[mount] != "" {
 			continue
 		}
 		checked++

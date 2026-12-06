@@ -54,6 +54,7 @@ var attemptReworkReasons = map[guardSite]string{
 	{"delivery", "fetchAttributionFacts"}:           "Gets a token to read attribution facts from GitHub; it does not change the repository.",
 	{"delivery", "fetchCommitMessages"}:             "Gets a token to read commit messages; the call does not write GitHub state.",
 	{"delivery", "Intake.recordPullRequestHead"}:    "Gets a read token to fetch pull request facts before recording its head.",
+	{"delivery", "notifyDeployFanOut"}:              "Postgres sends this only when the transaction that recorded the deploy commits, which makes the attempt durable; a rollback sends none, and the fan-out worker reads the owed deploys from their rows.",
 	{"docs", "roomQueries.askMembers"}:              "Asks peers to flush only their still-pending updates. A fresh query ID separates replies, and a peer that already flushed cannot append those updates again.",
 	{"api", "testHookFanout.call"}:                  "The attempt records the fanout before sending a call; no second attempt can repeat a hook whose peers may have started it.",
 	{"docs", "AnnounceDocumentRemoved"}:             "Postgres sends this only when the transaction that deleted the document commits; the deletion already makes the attempt durable.",

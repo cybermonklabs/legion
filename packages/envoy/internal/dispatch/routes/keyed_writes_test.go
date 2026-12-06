@@ -18,6 +18,7 @@ import (
 // why it takes no Idempotency-Key: each is the browser's, and no agent client calls it.
 var browserWrites = map[string]string{
 	"POST /auth/logout":               "the sign-out resolves its caller and refuses one it cannot, and a second run revokes nothing more",
+	"POST /api/v2/rum/forward":        "the browser posts RUM batches to a fixed intake; it changes no Dispatch state",
 	"POST /_test/write-conflicts":     "this private test hook edits only its process's fault cases",
 	"POST /_test/room-recovery-holds": "this private test hook delays only its process's room recovery",
 	githubapi.Prefix:                  "the GitHub proxy answers every method but GET 405 and writes nothing",
