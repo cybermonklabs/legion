@@ -52,6 +52,7 @@ type InputTransform uint8
 const (
 	LowerBTrim             InputTransform = iota + 1 // PostgreSQL lower(btrim(input))
 	LowerRepoAndPullNumber                           // PostgreSQL lower(repo) || '#' || number::text
+	RepoAndProgram                                   // PostgreSQL repo || ':' || program
 )
 
 // Key has one bigint part, or two int4 parts when Second is nonzero.
@@ -148,7 +149,7 @@ const (
 	testHookSQL              = `select pg_try_advisory_lock($1, $2)`
 	dashboardAssetsShared    = `select pg_advisory_xact_lock_shared(hashtext($1))`
 	dashboardAssetsExclusive = `select pg_advisory_xact_lock(hashtext($1))`
-	deployRepositorySQL      = `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1, 0))`
+	deployProgramSQL         = `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0))`
 	deliverySessionGroupsSQL = `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`
 	conditionalEditQueueSQL  = `select pg_advisory_xact_lock($1, hashtext($2))`
 	projectCopiesSQL         = `select pg_advisory_xact_lock($1, hashtext($2))`
@@ -284,10 +285,13 @@ var (
 		Why:        "Builds share assets; a prune must not delete an asset between any publish's existence check and its link.",
 		Statements: []Statement{{Exclusive, Transaction, dashboardAssetsExclusive}, {Shared, Transaction, dashboardAssetsShared}},
 	}
-	DeployRepository = Row{
-		Name: "deploy-repository", Key: single(extendedHash("deploy:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards: "Deploy writes and the generation assigned within a repository.", ChanceMeeting: chance64,
-		Statements: []Statement{{Exclusive, Transaction, deployRepositorySQL}},
+	DeployProgram = Row{
+		Name: "deploy-program", Key: single(KeyPart{Form: ExtendedHashInput, Text: "deploy:", Transform: RepoAndProgram}),
+		Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The deploy writes of one program of a repository and the generation assigned within that program.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "87ea56b8",
+		Statements:    []Statement{{Exclusive, Transaction, deployProgramSQL}},
 	}
 	DeliverySessionGroups = Row{
 		Name: "delivery-session-groups", Key: single(hashName("delivery-session-groups")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
@@ -426,7 +430,7 @@ var Rows = []*Row{
 	&OwnerIssue, &OwnerArtifact, &OwnerProject, &SessionOwner, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies,
 	&DeploymentIssueDependencies, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &DashboardAssets,
-	&DeployRepository, &DeliverySessionGroups, &ConditionalEditQueue, &ProjectCopies, &DecisionStep,
+	&DeployProgram, &DeliverySessionGroups, &ConditionalEditQueue, &ProjectCopies, &DecisionStep,
 	&DecisionRestore, &ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill,
 	&PriorityRank, &ProcessRegistry, &BuildAnnounce, &RepoRename, &Migration, &DeliveryChangeLog,
 	&LegionObservations, &SearchItems, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,

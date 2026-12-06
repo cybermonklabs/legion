@@ -144,8 +144,10 @@ func LockDashboardAssets(mode Mode) Take {
 	return take(&DashboardAssets, mode, Transaction, "", DashboardAssetsName)
 }
 
-func LockDeployRepository(repo string) Take {
-	return take(&DeployRepository, Exclusive, Transaction, repo, repo)
+// LockDeployProgram orders the deploy writes of program of repo; two programs of one repository
+// take two keys.
+func LockDeployProgram(repo, program string) Take {
+	return take(&DeployProgram, Exclusive, Transaction, repo+":"+program, repo, program)
 }
 
 func LockDeliverySessionGroups() Take {

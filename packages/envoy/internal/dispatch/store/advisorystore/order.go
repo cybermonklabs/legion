@@ -492,7 +492,7 @@ var Order = []string{
 	SessionOwner.Name,
 	TestHook.Name,
 	DashboardAssets.Name,
-	DeployRepository.Name,
+	DeployProgram.Name,
 	DeliverySessionGroups.Name,
 	DeliveryChangeLog.Name,
 	LegionObservations.Name,

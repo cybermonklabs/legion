@@ -23,17 +23,36 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
+// Only packages linked by cmd/dispatch are server code. Fixture-only packages can hold locks in
+// the administrative postgres database, but no Dispatch request reaches them.
 func TestNoAdvisoryLockOutsideTheRegistry(t *testing.T) {
 	t.Parallel()
+	serverPackages := advisoryLockServerPackages(t)
 	for _, source := range moduleSources(t) {
 		path, err := filepath.Rel(moduleRoot, source.path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, offence := range advisoryLockOffences(filepath.ToSlash(path), source) {
+		for _, offence := range advisoryLockOffences(serverPackages, filepath.ToSlash(path), source) {
 			t.Error(offence)
 		}
 	}
+}
+
+// advisoryLockServerPackages reads package membership from the existing server import graph,
+// not from file names: a fixture imported by the server becomes guarded automatically.
+func advisoryLockServerPackages(t *testing.T) map[string]bool {
+	t.Helper()
+	graph := copyLockGraph(t)
+	packages := map[string]bool{}
+	for _, source := range graph.sources {
+		dir, err := filepath.Rel(graph.root, filepath.Dir(source.path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		packages[filepath.ToSlash(dir)] = true
+	}
+	return packages
 }
 
 // advisoryLockSpelling matches an advisory lock function of Postgres, or a call of each SQL function
@@ -46,8 +65,9 @@ var advisoryLockSpelling = func() *regexp.Regexp {
 
 // Scan literals, not whole expressions: a literal in a concatenation or a fmt.Sprintf
 // argument is visible, but a name split in the middle of a word is a review matter.
-func advisoryLockOffences(path string, source moduleSource) []string {
-	if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") ||
+func advisoryLockOffences(serverPackages map[string]bool, path string, source moduleSource) []string {
+	if !serverPackages[filepath.ToSlash(filepath.Dir(path))] ||
+		!strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") ||
 		(!strings.HasPrefix(path, "internal/dispatch/") && !strings.HasPrefix(path, "cmd/dispatch/")) ||
 		strings.HasPrefix(path, "internal/dispatch/store/advisorystore/") {
 		return nil
@@ -115,6 +135,7 @@ func advisoryLockOffences(path string, source moduleSource) []string {
 
 func TestTheAdvisoryLockGuardSeesWhatItGuards(t *testing.T) {
 	t.Parallel()
+	serverPackages := advisoryLockServerPackages(t)
 	const handler = "internal/dispatch/api/handler.go"
 	for _, tt := range []struct {
 		name      string
@@ -143,13 +164,38 @@ func TestTheAdvisoryLockGuardSeesWhatItGuards(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := advisoryLockOffences(tt.path, moduleSource{file: file, positions: positions})
+			got := advisoryLockOffences(serverPackages, tt.path, moduleSource{file: file, positions: positions})
 			var want []string
 			if tt.line != 0 {
 				want = []string{fmt.Sprintf("%s:%d: %s: advisory lock outside the registry: %q", tt.path, tt.line, tt.enclosing, tt.literal)}
 			}
 			if !slices.Equal(got, want) {
 				t.Errorf("offences = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestTheAdvisoryLockGuardChecksOnlyServerPackages(t *testing.T) {
+	t.Parallel()
+	serverPackages := advisoryLockServerPackages(t)
+	const code = "package planted\nfunc handle() { exec(`select pg_advisory_xact_lock(42)`) }"
+	for _, tt := range []struct {
+		path string
+		want int
+	}{
+		{"internal/dispatch/api/handler.go", 1},
+		{"internal/dispatch/store/storetest/server_template.go", 0},
+	} {
+		t.Run(tt.path, func(t *testing.T) {
+			positions := token.NewFileSet()
+			file, err := parser.ParseFile(positions, tt.path, code, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := advisoryLockOffences(serverPackages, tt.path, moduleSource{file: file, positions: positions})
+			if len(got) != tt.want {
+				t.Errorf("offences = %q, want %d for the same planted lock in %s", got, tt.want, tt.path)
 			}
 		})
 	}
