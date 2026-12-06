@@ -62,9 +62,10 @@ func (s *server) createDelivery(w http.ResponseWriter, r *http.Request) {
 // as the store holds it, and logs one WARN line naming the message and the attempt and nothing of
 // the error, as storedMessageSendCut does (answerCommittedAttemptCut). A settle the bound ended is
 // finished by the server's background work once it can take the owner lock
-// (finishCutSettle); an attempt it ended before its send went out stays pending, and the
-// delivery sweep (delivery_sweep.go, resumeOwedDeliveries, owedMessageAttempt) sends it once its
-// claim lapses within contracts.DeliveryDuplicateWindow.
+// (finishCutSettle); after any other step it ended, that work gives back the claim of an attempt
+// still pending under it, which the delivery sweep (delivery_sweep.go, resumeOwedDeliveries,
+// owedMessageAttempt) then sends within contracts.DeliveryDuplicateWindow, and otherwise appends
+// the receipt a reply left owed (giveBackMessageDelivery).
 func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, actor model.Actor, delivery string) {
 	if !validDelivery(delivery) {
 		writeError(w, r, apicode.MessageInput, "delivery must be one of btw, aside, steer")
@@ -944,11 +945,13 @@ func (s *server) deliverMessageResuming(
 		},
 	)
 	if err != nil {
+		s.finishCutMessageGiveBack(ctx, err, message, actor, pending)
 		return model.MessageDelivery{}, afterAttemptCommitted(pending.attempt, err)
 	}
 	if held && outcome.roleNotKept {
 		waiting, ok, err := s.awaitRoleHolder(ctx, message, pending)
 		if err != nil {
+			s.finishCutMessageGiveBack(ctx, err, message, actor, pending)
 			return model.MessageDelivery{}, afterAttemptCommitted(pending.attempt, err)
 		}
 		if ok {
@@ -964,39 +967,63 @@ func (s *server) deliverMessageResuming(
 		// stands and appends whatever receipt that row still owes.
 		pending, held, err = s.holdMessageDeliveryClaim(ctx, message, pending, pending)
 		if err != nil {
+			s.finishCutMessageGiveBack(ctx, err, message, actor, pending)
 			return model.MessageDelivery{}, afterAttemptCommitted(pending.attempt, err)
 		}
 		if held {
 			var cutoff error
 			outcome, cutoff = s.queueForUnknownSession(ctx, message, pending, key, wanted, outcome.failure)
 			if cutoff != nil {
-				waiting, released, err := s.releaseMessageDeliveryClaim(ctx, message, pending, 0)
-				if err != nil || released {
-					return waiting, afterAttemptCommitted(pending.attempt, err)
-				}
-				// The row changed while the publish was in flight. Read it under the receipt's
-				// owner lock, without attempting to settle it using the publish result. A read that
-				// a bound of the server's on the caller's wait ended is run again by the server's
-				// background work (finishCutSettle): the delivery sweep owes only a pending attempt,
-				// so nothing else would append a receipt the row still owes.
-				receipt := messageDeliveryReceipt(message, actor, model.MessageDelivery{
-					MessageID: message.ID, Attempt: pending.attempt, Delivery: pending.resolved.Delivery,
-					SessionID: pending.resolved.attemptSessionID, State: model.DeliveryStatePending,
-				}, pending.resolved.title)
-				settled, err := s.settleMessageDelivery(ctx, message, actor, pending, receipt, nil, nil)
-				if err != nil {
-					message, actor, pending, receipt := message, actor, pending, receipt
-					s.finishCutSettle(ctx, err, func(finishing context.Context) error {
-						_, err := s.settleMessageDelivery(finishing, message, actor, pending, receipt, nil, nil)
-						return err
-					}, "message", message.ID, "attempt", pending.attempt)
-				}
-				return settled, afterAttemptCommitted(pending.attempt, err)
+				given, err := s.giveBackMessageDelivery(ctx, message, actor, pending)
+				return given, afterAttemptCommitted(pending.attempt, err)
 			}
 		}
 	}
 	settled, err := s.completeMessageDelivery(ctx, message, actor, pending, outcome)
 	return settled, afterAttemptCommitted(pending.attempt, err)
+}
+
+// giveBackMessageDelivery ends this sender's part in an attempt it sends nothing more of: one
+// whose queued publish the exit deadline cut off (deliverMessageResuming), or one whose renew,
+// re-check of its claim or role-holder release a bound of the server's ended
+// (finishCutMessageGiveBack). It gives back the claim pending holds where the row is still pending
+// under it (releaseMessageDeliveryClaim), so the delivery sweep owes the attempt, and answers the
+// row as that leaves it. A row that changed meanwhile - a reply settled it, another sender took
+// it over, or its message's delete settled it - is read under the receipt's owner lock, without
+// being settled with anything this sender's send did (settleMessageDelivery with no settle):
+// that read appends the receipt a reply under this sender's claim left owed and changes nothing
+// else. A step of it that a bound of the server's on the caller's wait ended is run again, from
+// the release, by the server's background work (finishCutMessageGiveBack): the delivery sweep
+// owes only a pending attempt, so nothing else would append a receipt the row still owes.
+func (s *server) giveBackMessageDelivery(
+	ctx context.Context, message model.Message, actor model.Actor, pending pendingMessageDelivery,
+) (model.MessageDelivery, error) {
+	given, released, err := s.releaseMessageDeliveryClaim(ctx, message, pending, 0)
+	if err == nil && !released {
+		receipt := messageDeliveryReceipt(message, actor, model.MessageDelivery{
+			MessageID: message.ID, Attempt: pending.attempt, Delivery: pending.resolved.Delivery,
+			SessionID: pending.resolved.attemptSessionID, State: model.DeliveryStatePending,
+		}, pending.resolved.title)
+		given, err = s.settleMessageDelivery(ctx, message, actor, pending, receipt, nil, nil)
+	}
+	if err != nil {
+		s.finishCutMessageGiveBack(ctx, err, message, actor, pending)
+	}
+	return given, err
+}
+
+// finishCutMessageGiveBack hands giveBackMessageDelivery of pending to the server's background
+// work where err, the error of a step this sender took after its attempt committed, is a bound of
+// the server's on the caller's wait (finishCutSettle). Its callers call it only on that error, and
+// its parameters are the copies the finish runs on, so a step that succeeds moves none of them to
+// the heap.
+func (s *server) finishCutMessageGiveBack(
+	ctx context.Context, err error, message model.Message, actor model.Actor, pending pendingMessageDelivery,
+) {
+	s.finishCutSettle(ctx, err, func(finishing context.Context) error {
+		_, err := s.giveBackMessageDelivery(finishing, message, actor, pending)
+		return err
+	}, "message", message.ID, "attempt", pending.attempt)
 }
 
 // renewMessageDeliveryClaim prepares one more try of an attempt this sender holds, after a try a

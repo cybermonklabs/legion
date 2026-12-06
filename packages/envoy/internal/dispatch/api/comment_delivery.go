@@ -850,6 +850,7 @@ func (s *server) deliverResolvedCommentMention(
 	target, resolveError := s.mentionResolutionFor(ctx, target, claimed.pending)
 	recorded, held, mine, err := s.recordCommentDeliveryResolution(ctx, stored, target, claimed.attemptClaim, resolveError)
 	if err != nil {
+		s.finishCutCommentGiveBack(ctx, err, stored, target.Target, actor, held)
 		return model.CommentDelivery{}, nil, afterAttemptCommitted(claimed.attempt, err)
 	}
 	// The statement that recorded the resolution is scoped to this sender's claim, and it is the
@@ -940,10 +941,12 @@ func (s *server) deliverResolvedCommentMention(
 			return renewed, err
 		})
 		if err != nil {
+			s.finishCutCommentGiveBack(ctx, err, stored, target.Target, actor, held)
 			return model.CommentDelivery{}, nil, afterAttemptCommitted(claimed.attempt, err)
 		}
 	}
 	if claimErr != nil {
+		s.finishCutCommentGiveBack(ctx, claimErr, stored, target.Target, actor, held)
 		return model.CommentDelivery{}, nil, afterAttemptCommitted(claimed.attempt, claimErr)
 	}
 	if !mine {
@@ -965,8 +968,12 @@ func (s *server) deliverResolvedCommentMention(
 	}
 	if outcome.roleNotKept {
 		waiting, released, err := s.awaitMentionRoleHolder(ctx, recorded, held)
-		if err != nil || released {
-			return waiting, nil, afterAttemptCommitted(claimed.attempt, err)
+		if err != nil {
+			s.finishCutCommentGiveBack(ctx, err, stored, target.Target, actor, held)
+			return model.CommentDelivery{}, nil, afterAttemptCommitted(claimed.attempt, err)
+		}
+		if released {
+			return waiting, nil, nil
 		}
 	}
 	settled, err := s.completeCommentDelivery(ctx, stored, recorded, actor, held, outcome)
@@ -987,6 +994,16 @@ func (s *server) deliverResolvedCommentMention(
 // awaitMentionRoleHolder gives back this sender's claim on a refused role mention. The sweep
 // retries the same attempt under the mention's original key, with no extra receipt or copy.
 func (s *server) awaitMentionRoleHolder(ctx context.Context, attempt model.CommentDelivery, claim attemptClaim) (model.CommentDelivery, bool, error) {
+	return s.releaseCommentDeliveryClaim(ctx, attempt.CommentID, attempt.Target, claim, roleHolderWait)
+}
+
+// releaseCommentDeliveryClaim gives up only the claim this sender holds on a pending attempt of
+// comment's mention of target, the comment twin of releaseMessageDeliveryClaim. maxAge bounds the
+// role-holder wait; zero leaves age to the sweep's own predicate. If the claim or age no longer
+// matches, it returns released=false and no error.
+func (s *server) releaseCommentDeliveryClaim(
+	ctx context.Context, comment, target string, claim attemptClaim, maxAge time.Duration,
+) (model.CommentDelivery, bool, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.CommentDelivery{}, false, err
@@ -996,9 +1013,9 @@ func (s *server) awaitMentionRoleHolder(ctx context.Context, attempt model.Comme
 		update comment_deliveries set claimed_at = null
 		where comment_id = $1 and target = $2 and attempt = $3
 		  and state = 'pending' and claimed_at = $4
-		  and created_at > now() - make_interval(secs => $5)
+		  and ($5::float8 = 0 or created_at > now() - make_interval(secs => $5))
 		returning `+commentDeliveryColumns,
-		attempt.CommentID, attempt.Target, claim.attempt, claim.claimedAt, roleHolderWait.Seconds(),
+		comment, target, claim.attempt, claim.claimedAt, maxAge.Seconds(),
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.CommentDelivery{}, false, nil
@@ -1010,6 +1027,60 @@ func (s *server) awaitMentionRoleHolder(ctx context.Context, attempt model.Comme
 		return model.CommentDelivery{}, false, err
 	}
 	return waiting, true, nil
+}
+
+// giveBackCommentDelivery is the comment twin of giveBackMessageDelivery, for an attempt of
+// comment's mention of target whose sender's step after the attempt committed a bound of the
+// server's on the caller's wait ended (finishCutCommentGiveBack): the record of its resolution,
+// the re-check of its claim before a try, the renew after a try a listener take-over failed, or
+// the release of a role no session holds live. It gives back claim where the row is still pending
+// under it (releaseCommentDeliveryClaim), so the delivery sweep owes the attempt. A row that
+// changed meanwhile is read under the comment owner's lock with no outcome to settle
+// (settleDeliveryAttempt with no settle), which appends the receipt a reply under this claim left
+// owed and changes nothing on a row another sender holds or a delete settled; the settle of an
+// empty outcome (completeCommentDelivery with sendOutcome{}) would instead record a row still
+// pending under this claim sent, though nothing was sent.
+func (s *server) giveBackCommentDelivery(
+	ctx context.Context, comment model.Comment, target string, actor model.Actor, claim attemptClaim,
+) (model.CommentDelivery, error) {
+	given, released, err := s.releaseCommentDeliveryClaim(ctx, comment.ID, target, claim, 0)
+	if err != nil || released {
+		return given, err
+	}
+	// The receipt supplies only the owner to lock: a receipt is owed only where the row carries a
+	// reply, and it is built from that row.
+	owner := commentDeliveryReceipt(comment, actor, model.CommentDelivery{
+		CommentID: comment.ID, Target: target, Attempt: claim.attempt, State: model.DeliveryStatePending,
+	})
+	return settleDeliveryAttempt(ctx, s, owner, nil,
+		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, bool, *string, error) {
+			var mine bool
+			answered, err := scanCommentDelivery(tx.QueryRow(ctx, `
+				select `+commentDeliveryColumns+`, claimed_at is not distinct from $4
+				from comment_deliveries
+				where comment_id = $1 and target = $2 and attempt = $3
+			`, comment.ID, target, claim.attempt, claim.claimedAt), &mine)
+			return answered, mine, answered.ReplyID, err
+		},
+		func(answered model.CommentDelivery) model.Event {
+			return commentDeliveryReceipt(comment, actor, answered)
+		},
+		nil,
+	)
+}
+
+// finishCutCommentGiveBack hands giveBackCommentDelivery of claim to the server's background work
+// where err, the error of a step this sender took after its attempt committed, is a bound of the
+// server's on the caller's wait (finishCutSettle). Its callers call it only on that error, and its
+// parameters are the copies the finish runs on, so a step that succeeds moves none of them to the
+// heap.
+func (s *server) finishCutCommentGiveBack(
+	ctx context.Context, err error, comment model.Comment, target string, actor model.Actor, claim attemptClaim,
+) {
+	s.finishCutSettle(ctx, err, func(finishing context.Context) error {
+		_, err := s.giveBackCommentDelivery(finishing, comment, target, actor, claim)
+		return err
+	}, "comment", comment.ID, "target", target, "attempt", claim.attempt)
 }
 
 // mentionWaitsFailure is what a try that waited for an earlier event answers the take-over loop:
@@ -1318,10 +1389,11 @@ func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 // as the store holds it, and logs one WARN line naming the comment and the attempt and nothing of
 // the error, as storedMessageSendCut does (answerCommittedAttemptCut). A settle the bound ended
 // is finished by the server's background work once it can take the owner lock
-// (finishCutSettle); an attempt it ended before its send went out stays pending, and the
-// delivery sweep (delivery_sweep.go, resumeOwedDeliveries, owedCommentAttempt /
-// model.OwedMentionAttemptSQL) sends it once its claim lapses within model.MentionSweepWindow, or
-// settles it superseded if a later attempt delivers the comment first.
+// (finishCutSettle); after any other step it ended, that work gives back the claim of an attempt
+// still pending under it, which the delivery sweep (delivery_sweep.go, resumeOwedDeliveries,
+// owedCommentAttempt / model.OwedMentionAttemptSQL) then sends within model.MentionSweepWindow, or
+// settles superseded if a later attempt delivers the comment first, and otherwise appends the
+// receipt a reply left owed (giveBackCommentDelivery).
 func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, actor model.Actor, input createCommentDeliveryInput) {
 	if !validDelivery(input.Delivery) {
 		writeError(w, r, apicode.MentionInput, "delivery must be one of btw, aside, steer")

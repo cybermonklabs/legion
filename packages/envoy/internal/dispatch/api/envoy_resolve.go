@@ -547,35 +547,41 @@ func settleDeliveryAttempt[T any](
 	return attempt, nil
 }
 
-// finishCutSettle hands the settle of a sent delivery attempt that err ended to the server's
-// background work, where err is a bound of the server's on the caller's wait (cutByABound). Such a
-// bound ends the settle transaction (settleDeliveryAttempt) at its wait for a write slot or for
-// the owner lock, before it has written anything and after the send it records went out. Nothing
-// else would settle that attempt: the delivery sweep owes only a pending one, so an attempt the
-// session answered meanwhile would keep its reply and never carry its receipt. So finish, the same
-// settle again (completeMessageDelivery, completeCommentDelivery, or deliverMessageResuming's read
-// of an attempt after its queued publish's exit cutoff), runs on detachedFrom and a hold
-// mark of its own (store.ForConcurrentWorker, since the caller goes on reading), whose waits are
-// on its own context alone, and the caller is still handed the error, on which it answers what is
-// stored (answerCommittedAttemptCut, storedMessageSendCut). That context carries no caller's write
-// mark, so that run is never handed off itself: it settles the row this sender's claim still
-// names, appends the receipt a reply left owed, or changes nothing on an attempt another sender
-// has taken over since. A failure of it is logged once, with attempt, which names the attempt as
-// the delivery sweep's lines do.
+// finishCutSettle hands to the server's background work what is left of sending a delivery
+// attempt once err ended a step its sender took after the attempt committed, where err is a bound
+// of the server's on the caller's wait (cutByABound). Such a bound ends a transaction at its wait
+// for a write slot or for the owner lock, before it has written anything: the settle transaction
+// (settleDeliveryAttempt), after the send it records went out, or a step before it that records
+// the resolution, renews or re-checks this sender's claim, or gives that claim back. Nothing else
+// would finish that attempt: the delivery sweep owes only a pending one, so an attempt the session
+// answered meanwhile would keep its reply and never carry its receipt. So finish runs again on
+// detachedFrom and a hold mark of its own (store.ForConcurrentWorker, since the caller goes on
+// reading), whose waits are on its own context alone: the same settle (completeMessageDelivery,
+// completeCommentDelivery), or, for any other step, the give-back of this sender's claim
+// (giveBackMessageDelivery, which deliverMessageResuming also runs after its queued publish's exit
+// cutoff, and giveBackCommentDelivery). The caller is still handed the error, on which it answers
+// what is stored (answerCommittedAttemptCut, storedMessageSendCut). That context carries no
+// caller's write mark, so that run is never handed off itself: it settles the row this sender's
+// claim still names, or gives that claim back where the row is still pending under it, appends the
+// receipt a reply left owed, or changes nothing on an attempt another sender has taken over since.
+// A failure of it is logged once, with attempt, which names the attempt as the delivery sweep's
+// lines do.
 //
-// Only a caller's settle is handed off, one whose context carries the caller's write mark
+// Only a caller's step is handed off, one whose context carries the caller's write mark
 // (store.CallerWriteDeadline), a cut by the shutdown included: the hand-off is counted before the
 // call returns, and a stopping server waits for its background work before its pool closes
-// (waitBackground), so the settle still lands; a process that dies first leaves a pending attempt
-// to the delivery sweep. The server's own senders carry no such mark, and what ends their settle
-// is their own context's end, a mention lane's drain deadline, after which nothing waits for the
-// background work. A supersede (supersedeCommentDelivery) is not handed off: an attempt whose
-// supersede a bound ended stays pending, and once no sender holds it the delivery sweep settles it
-// superseded (settleSupersededMentions).
+// (waitBackground), so the finish still lands. A process that dies first leaves the attempt as the
+// cut left it: one still pending under this sender's claim is sent again by the delivery sweep once
+// that claim lapses, and one a reply settled keeps its reply and never carries its receipt. The
+// server's own senders carry no such mark, and what ends their step is their own context's end, a
+// mention lane's drain deadline, after which nothing waits for the background work. A supersede
+// (supersedeCommentDelivery) is not handed off: an attempt whose supersede a bound ended stays
+// pending, and once no sender holds it the delivery sweep settles it superseded
+// (settleSupersededMentions).
 //
-// Its callers call it only once the settle failed, so a settle that succeeds reads no context
-// value, and build finish there on copies of their inputs, so a settle that succeeds moves none
-// of them to the heap.
+// Its callers call it only once the step failed, so a step that succeeds reads no context value,
+// and build finish there on copies of their inputs, so a step that succeeds moves none of them to
+// the heap.
 func (s *server) finishCutSettle(ctx context.Context, err error, finish func(context.Context) error, attempt ...any) {
 	if _, caller := store.CallerWriteDeadline(ctx); !caller || !s.cutByABound(ctx, err) {
 		return
@@ -629,11 +635,11 @@ func (s *server) committedAttemptCut(call context.Context, err error) (int, bool
 // number (load), logs one WARN line naming the Retry's item (id) and the attempt and nothing of
 // the error, and answers 201 with the attempt as the store holds it. A bound that ended the
 // attempt's settle left that settle to the server's background work, which records what the send
-// did once it can take the owner lock (finishCutSettle); one that ended an earlier step,
-// before the send it would settle went out, left the attempt pending, which the delivery sweep
-// sends once its claim lapses. A read that fails is answered as every other failure of a handler
-// is (writeHandlerError). For any other err it writes nothing and answers false, and the caller
-// refuses the Retry. retry names the Retry in the WARN line.
+// did once it can take the owner lock (finishCutSettle); one that ended any other step left that
+// work to give back the claim of an attempt still pending under it, which the delivery sweep then
+// sends, or to append the receipt a reply left owed. A read that fails is answered as every other
+// failure of a handler is (writeHandlerError). For any other err it writes nothing and answers
+// false, and the caller refuses the Retry. retry names the Retry in the WARN line.
 func answerCommittedAttemptCut[T any](
 	s *server, w http.ResponseWriter, r *http.Request, err error,
 	retry string, id slog.Attr, load func(attempt int) (T, error),
