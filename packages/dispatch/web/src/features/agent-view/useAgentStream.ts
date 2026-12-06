@@ -37,6 +37,7 @@ import {
   type AgentConversation,
   applyFrame,
   EMPTY_CONVERSATION,
+  isRenderableFrame,
   resetStreamedTurns,
 } from "./conversation";
 
@@ -78,6 +79,10 @@ export interface AgentHistoryView {
 
 export interface AgentStreamState {
   readonly conversation: AgentConversation;
+  /** Message IDs supplied by the last replay, not incremental frames received with it, and the
+   *  turns a history page has added (`AgentConversation.historyMessages`): each is older than the
+   *  replay that started its walk, so `placeSendRows` keeps it on the replayed side of a Send. */
+  readonly replayedIds: ReadonlySet<string>;
   readonly status: AgentStreamStatus;
   /** Counts each replay that reaches the transcript, so the scroll hook can keep the reader's place. */
   readonly replays: number;
@@ -95,6 +100,7 @@ export interface AgentStreamState {
 /** What the view has heard on its subscription to one session. */
 interface Heard {
   readonly conversation: AgentConversation;
+  readonly replayedIds: ReadonlySet<string>;
   readonly replays: number;
   readonly responding: boolean | undefined;
   /** Whether any of the session's frames has arrived since the view subscribed. */
@@ -110,6 +116,7 @@ const NOTHING_HEARD: Heard = {
   answered: false,
   conversation: EMPTY_CONVERSATION,
   history: EMPTY_HISTORY,
+  replayedIds: new Set<string>(),
   refused: false,
   replays: 0,
   responding: undefined,
@@ -244,6 +251,13 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           if (next !== undefined && activeChain !== undefined && next.seq < activeChain.seq) {
             return;
           }
+          // The IDs this replay's own frames supply, not the frames that arrive with it.
+          const replayedIds = new Set<string>();
+          for (const frame of frames) {
+            if (isRenderableFrame(frame) && frame.kind === "message") {
+              replayedIds.add(frame.message.id);
+            }
+          }
           const boundary = next !== undefined && observeConversation(next) ? next.seq : undefined;
           let freshRecovery = false;
           if (
@@ -278,6 +292,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
               ...previous,
               answered: true,
               ...rebuilt,
+              replayedIds,
               replays,
             };
           });
@@ -504,6 +519,16 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           },
         }
       : target;
+  // A fetched turn is older than the replay that started its walk, so it counts as replayed.
+  const { historyMessages } = heard.conversation;
+  const { replayedIds: lastReplay } = heard;
+  const replayedIds = useMemo(
+    () =>
+      historyMessages === undefined || historyMessages.size === 0
+        ? lastReplay
+        : new Set([...lastReplay, ...historyMessages]),
+    [historyMessages, lastReplay]
+  );
   return {
     conversation: heard.conversation,
     hasReplayOrCommands: replays > 0 || heard.conversation.commands !== undefined,
@@ -512,6 +537,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       gaps,
       pages: history.pages,
     },
+    replayedIds,
     replays,
     responding: heard.responding,
     status,

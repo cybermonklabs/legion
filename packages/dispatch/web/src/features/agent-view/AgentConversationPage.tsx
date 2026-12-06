@@ -272,7 +272,7 @@ export function AgentConversationPage({
   const pinned = usePinnedAgents().includes(sessionId);
   const writePin = useAgentPinWrite();
 
-  const { conversation, hasReplayOrCommands, history, replays, responding, status } =
+  const { conversation, hasReplayOrCommands, history, replayedIds, replays, responding, status } =
     useAgentStream(sessionId);
   const { turn } = conversation;
   let stopUnavailable: string | undefined;
@@ -625,6 +625,7 @@ export function AgentConversationPage({
               : `Message ${label} — delivered as ${MODE_LABELS[mode]}${shellHint}${slashHint(commands !== undefined)}…`
           }
           replayCount={replays}
+          replayedIds={replayedIds}
           resetKey={sessionId}
           sendAgain={{ pending: sendingAgain, press: onSend }}
           sendDisabled={switchPending}
@@ -641,6 +642,8 @@ export function AgentConversationPage({
             unavailable: stopUnavailable,
           }}
           stored={stored.data}
+          storedPending={stored.isPending}
+          streamStatus={status}
           viewer={viewer?.kind === "user" ? viewer.login : undefined}
         />
       </ErrorBoundary>

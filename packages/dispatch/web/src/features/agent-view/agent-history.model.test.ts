@@ -1441,7 +1441,11 @@ function journalWalk(records: readonly JournalRecord[], pageBreaks: readonly str
       }
       previous = index;
     }
-    expect(actual.conversation.messages).toEqual(turns);
+    // `firstSequence` is the view's record of when it first saw a turn (`applyFrame`), not part
+    // of the turn the host's journal holds.
+    expect(
+      actual.conversation.messages.map(({ firstSequence: _seenAt, ...message }) => message)
+    ).toEqual(turns);
     expect(actual.conversation.results).toEqual(results);
   }
 

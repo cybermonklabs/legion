@@ -1030,9 +1030,12 @@ test("a failed native restore leaves a pageable gap before the first new live tu
       "t5",
       "t6",
     ]);
-    expect(result.current.conversation.messages.find(({ id }) => id === "t5")).toEqual(
-      snapshot.message
-    );
+    // The held turn keeps the live snapshot and the sequence it was first seen at: neither the
+    // replayed snapshot nor the page's transcript copy moves it (`firstSequence`).
+    expect(result.current.conversation.messages.find(({ id }) => id === "t5")).toEqual({
+      ...snapshot.message,
+      firstSequence: snapshot.seq,
+    });
   } finally {
     read.mockRestore();
   }
