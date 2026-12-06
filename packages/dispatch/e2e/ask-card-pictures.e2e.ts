@@ -690,33 +690,32 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
       picture(DESKTOP, async (page, shoot) => {
         await open(page, "/issues/PANE-5/spec", documentEditor(page));
         await expect(connectedDot(page)).toBeVisible();
-        // The coverage read draws each requirement's check line and its Referenced by toggle
-        // (`requirement-marks.tsx`) after the editor connects, which moves R3's words down; the
-        // editor's bar is placed at the selection and does not follow a move of the text under
-        // it, so the words are selected once every requirement holds its toggle.
-        const references = documentEditor(page).locator('[data-requirement-slot="references"]');
-        await expect(references.first()).toBeAttached();
-        await expect(references.filter({ hasText: "Referenced by" })).toHaveCount(
-          await references.count()
-        );
+        // The words stand in the middle of the viewport, so the editor's bar and Define's answer
+        // are drawn whole beside them. Left at the page's foot, past its edge, the bar was placed
+        // again during the screenshot, 112 px away from them.
+        const words = documentEditor(page).getByText("Flip audit").first();
+        await words.evaluate((element) => element.scrollIntoView({ block: "center" }));
         await selectTextIn(page, documentEditor(page), "Flip audit");
         if (name === "ask-card-11-define-document-edit-bar") {
           const bar = page.locator(".dispatch-action-bar").filter({ visible: true });
           await expect(bar.getByRole("button", { exact: true, name: "Define" })).toBeVisible();
-          // The bar stands just above the selected words: its bottom above their top, and no
-          // more than 40 px from it.
-          await expect(async () => {
-            const box = await bar.boundingBox();
-            const wordsTop = await page.evaluate(
-              () => window.getSelection()?.getRangeAt(0).getBoundingClientRect().top ?? null
-            );
-            expect(box).not.toBeNull();
-            expect(wordsTop).not.toBeNull();
-            const gap = (wordsTop ?? 0) - ((box?.y ?? 0) + (box?.height ?? 0));
-            expect(gap).toBeGreaterThanOrEqual(0);
-            expect(gap).toBeLessThanOrEqual(40);
-          }).toPass();
+          // The bar stands just above the selected words, its bottom above their top and no more
+          // than 40 px from it, before the picture and in the page the picture was taken of.
+          const barAboveWords = () =>
+            expect(async () => {
+              const box = await bar.boundingBox();
+              const wordsTop = await page.evaluate(
+                () => window.getSelection()?.getRangeAt(0).getBoundingClientRect().top ?? null
+              );
+              expect(box).not.toBeNull();
+              expect(wordsTop).not.toBeNull();
+              const gap = (wordsTop ?? 0) - ((box?.y ?? 0) + (box?.height ?? 0));
+              expect(gap).toBeGreaterThanOrEqual(0);
+              expect(gap).toBeLessThanOrEqual(40);
+            }).toPass();
+          await barAboveWords();
           await shoot(name);
+          await barAboveWords();
           return;
         }
         // The editor's own key for Define: Ctrl+Alt+Y, Cmd+Alt+Y on a Mac.
