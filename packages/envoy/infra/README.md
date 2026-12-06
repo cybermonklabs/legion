@@ -1970,14 +1970,17 @@ App id: `aws:WebhookListener`'s `verdictAppId`, or its `reviewerAppId` where `ve
 given, since the listener then reads `ENVOY_REVIEWER_APP_ID` as its verdict App, so Dispatch's CI
 reconcile pass accepts the same App's `tester` and `architect` check runs as the listener.
 
-`mergeGroupCancels`, `cancelAppClientId`, `cancelAppId` (the cancel App's numeric ID, as a string of digits), `cancelAppPrivateKeySecretName` and `cancelAppPrivateKeySecretKey` (all plain) turn on Dispatch's merge-group cancel together.
+`mergeGroupCancels`, `cancelAppClientId`, `cancelAppId` (the cancel App's numeric ID), `cancelAppPrivateKeySecretName` and `cancelAppPrivateKeySecretKey` (all plain) turn on Dispatch's merge-group cancel.
 Each entry of `mergeGroupCancels` is `<owner>/<repo>/<workflow file>`, such as `acme/widgets/ci.yaml`: a workflow whose runs of a replaced or removed merge group Dispatch cancels from GitHub's `merge_group` webhook.
 The component renders the list in `DISPATCH_MERGE_GROUP_CANCELS`, in order, as given and separated by commas.
 The cancel runs under a GitHub App of its own, never the App above: `DISPATCH_CANCEL_APP_CLIENT_ID` and `DISPATCH_CANCEL_APP_ID` are plain env vars, and `DISPATCH_CANCEL_APP_PEM_B64` is a `secretKeyRef` to the key `cancelAppPrivateKeySecretKey` of the existing Kubernetes Secret `cancelAppPrivateKeySecretName` in the component's namespace, which holds that App's PEM private key or the base64 of that PEM.
 As with the App's key, the component never creates that Secret, the Deployment does not wait on it, and the key never enters Pulumi config, an output or the state: the component holds the Secret's name and key alone.
-The four variables follow the App's three (and `DISPATCH_VERDICT_APP_ID` when given) on the app's `envoy-dispatch` container alone, and render only when the inputs are set; unset, the app's pod template is unchanged.
-The cancel takes no App of Dispatch's own: it renders the same four without one.
-A list needs all four cancel App inputs, and the four need a list, without which the cancel App would be a credential nothing uses.
+The cancel App's three variables follow the App's three (and `DISPATCH_VERDICT_APP_ID` when given) on the app's `envoy-dispatch` container alone, after the list when it is given, and render only when the cancel App's inputs are set; unset, the app's pod template is unchanged.
+The four cancel App inputs are set all four or none, and a list needs them.
+The cancel App renders without a list too, as Dispatch reads it and builds nothing from it, so unsetting `mergeGroupCancels` alone turns the cancel off.
+The component refuses what Dispatch's boot refuses of these variables and takes what it takes: the boot trims each value, counts a blank one as unset and takes a repeated entry once.
+It also refuses a `mergeGroupCancels` element that is blank or holds a comma, since each element of Pulumi's list is one entry, though the boot would read a lone blank element as no list and split one at its commas.
+The component renders these inputs whether or not the App above is set, but the cancel runs only where the Dispatch process also has its primary GitHub App, from the App's inputs or the data dir's `app.json`: that App's delivery intake records the `merge_group` events the cancel acts on, and without it the process logs `dispatch: merge group cancel off` and starts no cancel.
 `clusterOnly` refuses each of the five.
 
 The Azure embedder's inputs are another optional group, which takes no secret value either, and
@@ -2096,8 +2099,8 @@ others (each missing input named), an `appId` that is not digits or is 0, an
 `appPrivateKeySecretName` that is not a DNS subdomain, an `appPrivateKeySecretKey` that is no
 Secret's key (as `seedSecretKey`'s rule above), a `verdictAppId` without the App, blank, or not a
 GitHub App id (a whole number above 0 with no leading zero),
-a `mergeGroupCancels` entry (named by its index) that is blank, that is not `<owner>/<repo>/<workflow file>`, whose repository `mergeWindowRepos` would refuse, whose workflow is no file name ending in `.yaml` or `.yml` (letters, digits, `_`, `.` and `-`, starting with neither `.` nor `-`), or that repeats an entry before it (the repository compared without case, the workflow file with case),
-a `mergeGroupCancels` without the cancel App, a cancel App input without `mergeGroupCancels`, a cancel App set in part (each missing input named), a `cancelAppId` that is not digits or is 0, a `cancelAppPrivateKeySecretName` that is not a DNS subdomain, a `cancelAppPrivateKeySecretKey` that is no Secret's key,
+a `mergeGroupCancels` entry (named by its index) that is blank, that is not `<owner>/<repo>/<workflow file>`, whose repository `mergeWindowRepos` would refuse, or whose workflow is no file name ending in `.yaml` or `.yml` (letters, digits, `_`, `.` and `-`, starting with neither `.` nor `-`, with at most 251 characters before that ending), each checked with the whitespace around it trimmed,
+a `mergeGroupCancels` without the cancel App, a cancel App set in part (each missing input named, a blank value counting as unset), a `cancelAppId` that Dispatch does not read as a decimal number from 1 to 9223372036854775807 (a signed 64-bit integer), a `cancelAppPrivateKeySecretName` that is not a DNS subdomain, a `cancelAppPrivateKeySecretKey` that is no Secret's key,
 and an `agentSecretsUrl` that is not an absolute http(s) URL with no path; and,
 of the Azure embedder's group, any `azureEmbed` input without `azureEmbedEndpoint`, an endpoint
 without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither,

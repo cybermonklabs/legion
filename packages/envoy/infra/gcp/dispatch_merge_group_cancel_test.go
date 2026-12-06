@@ -82,17 +82,14 @@ func isCancelEnv(name string) bool {
 // resource of its own and puts nothing in the component's Secret, since the key stays in the
 // consumer's Secret, which the variable names by name and key. Unset, the container carries none
 // of the four. The cancel takes no App of Dispatch's own, and renders the same four without one.
-// Every input goes through the plugin's Construct, so each reaches the component under its schema
-// name.
+// The cancel App without a list renders its three variables and no list. Every input goes through
+// the plugin's Construct, so each reaches the component under its schema name.
 func TestDispatchRendersMergeGroupCancelCredentials(t *testing.T) {
-	render := func(t *testing.T, app, cancel bool) *pulumitest.Mocks {
+	render := func(t *testing.T, edits ...func(map[string]property.Value)) *pulumitest.Mocks {
 		t.Helper()
 		inputs := dispatchConstructBaseInputs()
-		if app {
-			setConstructApp(inputs)
-		}
-		if cancel {
-			setConstructMergeGroupCancel(inputs)
+		for _, edit := range edits {
+			edit(inputs)
 		}
 		m, _, err := constructDispatch(t, inputs, false)
 		require.NoError(t, err)
@@ -106,7 +103,7 @@ func TestDispatchRendersMergeGroupCancelCredentials(t *testing.T) {
 	}
 
 	t.Run("unset", func(t *testing.T) {
-		env := appEnv(t, render(t, true, false))
+		env := appEnv(t, render(t, setConstructApp))
 		for name := range dispatchCancelEnv {
 			require.NotContains(t, env, name)
 		}
@@ -114,7 +111,7 @@ func TestDispatchRendersMergeGroupCancelCredentials(t *testing.T) {
 	})
 
 	t.Run("set beside the App", func(t *testing.T) {
-		without, with := render(t, true, false), render(t, true, true)
+		without, with := render(t, setConstructApp), render(t, setConstructApp, setConstructMergeGroupCancel)
 		env := appEnv(t, with)
 		requireEnv(t, env, dispatchCancelEnv)
 		requireEnv(t, env, dispatchAppEnv)
@@ -165,23 +162,33 @@ func TestDispatchRendersMergeGroupCancelCredentials(t *testing.T) {
 	})
 
 	t.Run("set without the App", func(t *testing.T) {
-		env := appEnv(t, render(t, false, true))
+		env := appEnv(t, render(t, setConstructMergeGroupCancel))
 		requireEnv(t, env, dispatchCancelEnv)
 		for name := range dispatchAppEnv {
 			require.NotContains(t, env, name)
 		}
 	})
+
+	t.Run("the cancel App without a list", func(t *testing.T) {
+		m := render(t, setConstructApp, setConstructMergeGroupCancel, func(inputs map[string]property.Value) {
+			delete(inputs, "mergeGroupCancels")
+		})
+		env := appEnv(t, m)
+		require.NotContains(t, env, "DISPATCH_MERGE_GROUP_CANCELS")
+		want := maps.Clone(dispatchCancelEnv)
+		delete(want, "DISPATCH_MERGE_GROUP_CANCELS")
+		requireEnv(t, env, want)
+		requireEnv(t, env, dispatchAppEnv)
+
+		names := appEnvNames(t, m)
+		at := slices.Index(names, "DISPATCH_APP_PEM_B64")
+		require.GreaterOrEqual(t, at, 0, "the app carries the App's key")
+		require.GreaterOrEqual(t, len(names), at+4)
+		require.Equal(t, []string{"DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANCEL_APP_ID", "DISPATCH_CANCEL_APP_PEM_B64"}, names[at+1:at+4],
+			"the cancel App's three follow the App's three")
+	})
 }
 
-// Each refusal of the merge-group cancel is a core.InputError naming the input to correct, from
-// the resolver, before anything registers. The cancel App's four inputs are set together, so each
-// of the fourteen ways to set them in part beside a list names the first one still unset and lists
-// every one; a list without the cancel App names the list, and the cancel App without a list, a
-// credential nothing would use, names its first input given. The cancel App's id, Secret name and
-// key are held to the App's own rules, and each entry of the list to <owner>/<repo>/<workflow
-// file>, with the repository rule mergeWindowRepos keeps (TestDispatchMergeGroupCancelRepositoryRule
-// holds the whole of it), a workflow file ending in .yaml or .yml, and no repeat, each entry named
-// by its index.
 func TestDispatchRefusesPartialCancelCredentials(t *testing.T) {
 	type row struct {
 		name, input string
@@ -190,28 +197,36 @@ func TestDispatchRefusesPartialCancelCredentials(t *testing.T) {
 	}
 	const together = "cancelAppClientId, cancelAppId, cancelAppPrivateKeySecretName and cancelAppPrivateKeySecretKey are set together or not at all"
 	var rows []row
-	for mask := 1; mask < (1<<len(dispatchCancelAppGroup))-1; mask++ {
-		var given []dispatchInput
-		var set, missing []string
-		for i, in := range dispatchCancelAppGroup {
-			if mask&(1<<i) != 0 {
-				given = append(given, in)
-				set = append(set, in.input)
-			} else {
-				missing = append(missing, in.input)
-			}
-		}
-		rows = append(rows, row{
-			name:  "the cancel App with only " + strings.Join(set, ", "),
-			input: missing[0],
-			edit: func(a *gcp.DispatchArgs) {
-				a.MergeGroupCancels = slices.Clone(dispatchMergeGroupCancels)
-				for _, in := range given {
-					in.set(a)
+	for _, listed := range []bool{true, false} {
+		for mask := 1; mask < (1<<len(dispatchCancelAppGroup))-1; mask++ {
+			var given []dispatchInput
+			var set, missing []string
+			for i, in := range dispatchCancelAppGroup {
+				if mask&(1<<i) != 0 {
+					given = append(given, in)
+					set = append(set, in.input)
+				} else {
+					missing = append(missing, in.input)
 				}
-			},
-			err: []string{strings.Join(missing, ", ") + " required when " + set[0] + " is set: " + together},
-		})
+			}
+			name := "the cancel App with only " + strings.Join(set, ", ")
+			if !listed {
+				name += ", without a list"
+			}
+			rows = append(rows, row{
+				name:  name,
+				input: missing[0],
+				edit: func(a *gcp.DispatchArgs) {
+					if listed {
+						a.MergeGroupCancels = slices.Clone(dispatchMergeGroupCancels)
+					}
+					for _, in := range given {
+						in.set(a)
+					}
+				},
+				err: []string{strings.Join(missing, ", ") + " required when " + set[0] + " is set: " + together},
+			})
+		}
 	}
 	// withCancel is the whole cancel, then edit; entries is the whole cancel with list as its list.
 	withCancel := func(edit func(*gcp.DispatchArgs)) func(*gcp.DispatchArgs) {
@@ -225,21 +240,32 @@ func TestDispatchRefusesPartialCancelCredentials(t *testing.T) {
 	}
 	const notEntry = "must be <owner>/<repo>/<workflow file>, such as acme/widgets/ci.yaml"
 	const notRepository = "must be a GitHub owner/name (owner up to 39 characters, name up to 100)"
-	const notWorkflow = `must be a file name ending in .yaml or .yml, of letters, digits, "_", "." and "-", starting with neither "." nor "-"`
+	const notWorkflow = `must be a file name ending in .yaml or .yml, of letters, digits, "_", "." and "-", starting with neither "." nor "-", with at most 251 characters before that ending`
+	// blank is whitespace alone, which Dispatch reads as an unset value.
+	const blank = " \t"
+	tooLong := strings.Repeat("a", 252) + ".yaml"
 	rows = append(rows, []row{
 		{name: "a list without the cancel App", input: "mergeGroupCancels", edit: func(a *gcp.DispatchArgs) {
 			a.MergeGroupCancels = slices.Clone(dispatchMergeGroupCancels)
 		}, err: []string{"mergeGroupCancels needs the cancel App", "set cancelAppClientId, cancelAppId, cancelAppPrivateKeySecretName and cancelAppPrivateKeySecretKey, or leave mergeGroupCancels out"}},
-		{name: "the cancel App without a list", input: "cancelAppClientId", edit: withCancel(func(a *gcp.DispatchArgs) { a.MergeGroupCancels = nil }),
-			err: []string{"cancelAppClientId is set without mergeGroupCancels", "a credential nothing uses"}},
-		{name: "the cancel App beside an empty list", input: "cancelAppClientId", edit: withCancel(func(a *gcp.DispatchArgs) { a.MergeGroupCancels = []string{} }),
-			err: []string{"cancelAppClientId is set without mergeGroupCancels"}},
-		{name: "a cancel App key alone without a list", input: "cancelAppPrivateKeySecretKey", edit: func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretKey = dispatchCancelAppKeyKey },
-			err: []string{"cancelAppPrivateKeySecretKey is set without mergeGroupCancels"}},
+		{name: "a cancel App client ID of whitespace", input: "cancelAppClientId", edit: withCancel(func(a *gcp.DispatchArgs) { a.CancelAppClientId = blank }),
+			err: []string{"cancelAppClientId required when cancelAppId is set: " + together}},
+		{name: "a cancel App ID of whitespace", input: "cancelAppId", edit: withCancel(func(a *gcp.DispatchArgs) { a.CancelAppId = blank }),
+			err: []string{"cancelAppId required when cancelAppClientId is set: " + together}},
+		{name: "a cancel App private key secret name of whitespace", input: "cancelAppPrivateKeySecretName", edit: withCancel(func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretName = blank }),
+			err: []string{"cancelAppPrivateKeySecretName required when cancelAppClientId is set: " + together}},
+		{name: "a cancel App private key secret key of whitespace", input: "cancelAppPrivateKeySecretKey", edit: withCancel(func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretKey = blank }),
+			err: []string{"cancelAppPrivateKeySecretKey required when cancelAppClientId is set: " + together}},
+		{name: "a list beside a cancel App of whitespace", input: "mergeGroupCancels", edit: withCancel(func(a *gcp.DispatchArgs) {
+			a.CancelAppClientId, a.CancelAppId, a.CancelAppPrivateKeySecretName, a.CancelAppPrivateKeySecretKey = blank, blank, blank, blank
+		}), err: []string{"mergeGroupCancels needs the cancel App"}},
 		{name: "a non-numeric cancel App ID", input: "cancelAppId", edit: withCancel(func(a *gcp.DispatchArgs) { a.CancelAppId = "12ab" }),
-			err: []string{"cancelAppId must be the cancel GitHub App's numeric ID: digits only, not 0 (not echoed)"}},
+			err: []string{"cancelAppId must be the cancel GitHub App's numeric ID: a decimal number from 1 to 9223372036854775807, as Dispatch reads DISPATCH_CANCEL_APP_ID (not echoed)"}},
 		{name: "a zero cancel App ID", input: "cancelAppId", edit: withCancel(func(a *gcp.DispatchArgs) { a.CancelAppId = "0" }), err: []string{"cancelAppId", "numeric"}},
 		{name: "a negative cancel App ID", input: "cancelAppId", edit: withCancel(func(a *gcp.DispatchArgs) { a.CancelAppId = "-1" }), err: []string{"cancelAppId", "numeric"}},
+		{name: "a cancel App ID past a signed 64-bit integer", input: "cancelAppId", edit: withCancel(func(a *gcp.DispatchArgs) { a.CancelAppId = "9223372036854775808" }),
+			err: []string{"cancelAppId", "numeric"}},
+		{name: "a cancel App ID with a fraction", input: "cancelAppId", edit: withCancel(func(a *gcp.DispatchArgs) { a.CancelAppId = "1.0" }), err: []string{"cancelAppId", "numeric"}},
 		{name: "an invalid cancel App private key secret name", input: "cancelAppPrivateKeySecretName", edit: withCancel(func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretName = "Example_Key" }),
 			err: []string{`cancelAppPrivateKeySecretName "Example_Key" must be a DNS subdomain`}},
 		{name: "an invalid cancel App private key secret key", input: "cancelAppPrivateKeySecretKey", edit: withCancel(func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretKey = "bad/key" }),
@@ -261,11 +287,8 @@ func TestDispatchRefusesPartialCancelCredentials(t *testing.T) {
 		{name: "an entry whose workflow starts with a dot", input: "mergeGroupCancels", edit: entries("acme/widgets/.ci.yaml"), err: []string{`workflow ".ci.yaml" ` + notWorkflow}},
 		{name: "an entry whose workflow is the suffix alone", input: "mergeGroupCancels", edit: entries("acme/widgets/.yml"), err: []string{`workflow ".yml" ` + notWorkflow}},
 		{name: "an entry whose workflow holds a comma", input: "mergeGroupCancels", edit: entries("acme/widgets/ci.yaml,merge.yaml"), err: []string{`workflow "ci.yaml,merge.yaml" ` + notWorkflow}},
-		{name: "an entry with trailing whitespace", input: "mergeGroupCancels", edit: entries("acme/widgets/ci.yaml "), err: []string{`workflow "ci.yaml " ` + notWorkflow}},
-		{name: "a repeated entry", input: "mergeGroupCancels", edit: entries("acme/widgets/ci.yaml", "acme/gadgets/ci.yaml", "acme/widgets/ci.yaml"),
-			err: []string{`mergeGroupCancels[2] "acme/widgets/ci.yaml" repeats mergeGroupCancels[0] "acme/widgets/ci.yaml": list each workflow once`}},
-		{name: "an entry repeated with its repository in capitals", input: "mergeGroupCancels", edit: entries("acme/widgets/ci.yaml", "Acme/Widgets/ci.yaml"),
-			err: []string{`mergeGroupCancels[1] "Acme/Widgets/ci.yaml" repeats mergeGroupCancels[0] "acme/widgets/ci.yaml"`}},
+		{name: "an entry whose workflow is one character past the bound", input: "mergeGroupCancels", edit: entries("acme/widgets/" + tooLong),
+			err: []string{`mergeGroupCancels[0] "acme/widgets/` + tooLong + `": workflow "` + tooLong + `" ` + notWorkflow}},
 	}...)
 	for _, c := range rows {
 		t.Run(c.name, func(t *testing.T) {
@@ -281,20 +304,41 @@ func TestDispatchRefusesPartialCancelCredentials(t *testing.T) {
 	}
 }
 
-// Entries that name different workflows are no repeat, though they share a repository or a file
-// name: two files of one repository, the same file in two repositories, ci.yml beside ci.yaml, and
-// a file name in another case, since GitHub's paths are case-sensitive.
-func TestDispatchTakesMergeGroupCancelsOfDifferentWorkflows(t *testing.T) {
-	for _, list := range [][]string{
-		{"acme/widgets/ci.yaml", "acme/widgets/merge-queue.yaml"},
-		{"acme/widgets/ci.yaml", "acme/gadgets/ci.yaml"},
-		{"acme/widgets/ci.yaml", "acme/widgets/ci.yml"},
-		{"acme/widgets/ci.yaml", "acme/widgets/CI.yaml"},
+// Dispatch's boot takes each of these (cmd/dispatch's mergeGroupCancels and cancelApp), so the
+// component takes it too.
+func TestDispatchTakesMergeGroupCancelsTheBootTakes(t *testing.T) {
+	longest := "acme/widgets/" + strings.Repeat("a", 251)
+	entries := func(list ...string) func(*gcp.DispatchArgs) {
+		return func(a *gcp.DispatchArgs) { a.MergeGroupCancels = list }
+	}
+	appID := func(id string) func(*gcp.DispatchArgs) {
+		return func(a *gcp.DispatchArgs) { a.CancelAppId = id }
+	}
+	for _, row := range []struct {
+		name string
+		edit func(*gcp.DispatchArgs)
+	}{
+		{"two files of one repository", entries("acme/widgets/ci.yaml", "acme/widgets/merge-queue.yaml")},
+		{"one file in two repositories", entries("acme/widgets/ci.yaml", "acme/gadgets/ci.yaml")},
+		{"ci.yml beside ci.yaml", entries("acme/widgets/ci.yaml", "acme/widgets/ci.yml")},
+		{"a file name in another case", entries("acme/widgets/ci.yaml", "acme/widgets/CI.yaml")},
+		{"a repeated entry", entries("acme/widgets/ci.yaml", "acme/gadgets/ci.yaml", "acme/widgets/ci.yaml")},
+		{"an entry repeated with its repository in capitals", entries("acme/widgets/ci.yaml", "Acme/Widgets/ci.yaml")},
+		{"entries with whitespace around them", entries(" acme/widgets/ci.yaml\t", "acme/gadgets/ci.yaml ")},
+		{"the longest workflow file names", entries(longest+".yaml", longest+".yml")},
+		{"the cancel App without a list", entries()},
+		{"the cancel App beside an empty list", entries([]string{}...)},
+		{"a cancel App client ID with whitespace around it", func(a *gcp.DispatchArgs) { a.CancelAppClientId = " " + dispatchCancelAppClientID + "\t" }},
+		{"a cancel App ID of 1", appID("1")},
+		{"a cancel App ID with a leading zero", appID("01")},
+		{"a cancel App ID with a plus sign", appID("+" + dispatchCancelAppID)},
+		{"a cancel App ID with whitespace around it", appID(" " + dispatchCancelAppID + "\t")},
+		{"the largest cancel App ID", appID("9223372036854775807")},
 	} {
-		t.Run(strings.Join(list, ","), func(t *testing.T) {
+		t.Run(row.name, func(t *testing.T) {
 			args := dispatchArgs()
 			setMergeGroupCancel(args)
-			args.MergeGroupCancels = list
+			row.edit(args)
 			_, err := gcp.ResolveDispatch(args)
 			require.NoError(t, err)
 		})

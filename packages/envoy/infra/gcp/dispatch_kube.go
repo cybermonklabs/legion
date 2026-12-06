@@ -947,13 +947,13 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			appEnv = append(appEnv, valueEnv("DISPATCH_VERDICT_APP_ID", s.verdictAppID))
 		}
 	}
-	// The merge-group cancel follows the App, only when set, so a deployment without it renders
-	// what it rendered before the inputs: its list, then its own App's three variables. That App
-	// is not the one above, and its key, like that App's, is one key of a Kubernetes Secret this
-	// component never creates, so the Deployment does not wait on it either.
-	if cancel := s.mergeGroupCancel; len(cancel.workflows) > 0 {
-		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_GROUP_CANCELS", strings.Join(cancel.workflows, ",")),
-			valueEnv("DISPATCH_CANCEL_APP_CLIENT_ID", cancel.appClientID), valueEnv("DISPATCH_CANCEL_APP_ID", cancel.appID),
+	if cancel := s.mergeGroupCancel; cancel.appClientID != "" {
+		if len(cancel.workflows) > 0 {
+			appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_GROUP_CANCELS", strings.Join(cancel.workflows, ",")))
+		}
+		// The cancel App's key is one key of another Kubernetes Secret this component never
+		// creates, so the Deployment does not wait on it either.
+		appEnv = append(appEnv, valueEnv("DISPATCH_CANCEL_APP_CLIENT_ID", cancel.appClientID), valueEnv("DISPATCH_CANCEL_APP_ID", cancel.appID),
 			secretEnv("DISPATCH_CANCEL_APP_PEM_B64", cancel.keySecretName, cancel.keySecretKey))
 	}
 	if s.azure.embedder {
