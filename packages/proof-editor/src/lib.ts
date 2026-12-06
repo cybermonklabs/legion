@@ -131,6 +131,18 @@ import {
   pulseHighlight,
   setActiveHighlights,
 } from "./editor-highlights";
+import { menuKeyDown } from "./editor-menu";
+import {
+  type EditorInsertHost,
+  fileIntakePlugin,
+  insertPendingPicture,
+  type PendingPicture,
+  type RetryPlace,
+  removePendingPicture,
+  resolvePendingPicture,
+  setEditorInsertHost,
+} from "./file-insertion";
+import { insertMenuPlugin } from "./insert-menu";
 import { configureListTab, listTabPlugin } from "./list-tab";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
@@ -173,6 +185,8 @@ import {
   withSharedUndoKeys,
 } from "./shared-undo";
 import { DOCUMENT_LOAD_META, proofTableEditingPlugin } from "./table-editing";
+import { tableMenuPlugin } from "./table-menu";
+import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
 import { keepTheEditableInItsBox } from "./view-container";
@@ -215,6 +229,12 @@ export {
   blockIdOf,
   isIdentifiedBlock,
 } from "./editor/schema/block-ids";
+export type {
+  EditorInsertHost,
+  FileInsertion,
+  PendingPicture,
+  RetryPlace,
+} from "./file-insertion";
 export { createProofDoc } from "./proof-doc";
 export type {
   RemarkOutcome,
@@ -456,6 +476,14 @@ export interface ProofEditorHandle extends TypedBlockCommands {
    *  transaction, and answers whether it did: an insertion the document has moved under is
    *  refused and changes nothing. See ./reference-picker.ts. */
   insertReference(insertion: ReferenceInsertion): boolean;
+  /** Enables the document menus with this file host. Null removes the host. */
+  setInsertHost(host: EditorInsertHost | null): void;
+  /** Replaces pending images with the stored picture address or a bare file reference. */
+  resolvePendingPicture(address: string, markdown: string): boolean;
+  /** Removes pending images and keeps the first image's place for Retry. */
+  removePendingPicture(address: string): RetryPlace | undefined;
+  /** Re-inserts a pending image at its kept place for Retry. */
+  insertPendingPicture(place: RetryPlace, picture: PendingPicture): boolean;
   /** The stable id of the block containing the selection head, if any. */
   blockIdAtSelection(): string | null;
   /**
@@ -846,6 +874,10 @@ async function theConstruction(
     .use(outlinerControlsPlugin)
     .use(placeholderPlugin)
     .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
+    .use(tableRepairPlugin)
+    .use(tableMenuPlugin)
+    .use(insertMenuPlugin)
+    .use(fileIntakePlugin)
     .use(sharedUndo ? sharedUndoBatchPlugin : [])
     .config((ctx) => {
       ctx.update(remarkStringifyOptionsCtx, (prev) => ({
@@ -869,7 +901,18 @@ async function theConstruction(
   const view = editor.ctx.get(editorViewCtx);
   keepTheEditableInItsBox(editor.ctx, view); // a plugin change leaves the editable in its box (./view-container.ts)
 
-  view.setProps((sharedUndo ? withSharedUndoKeys : withLocalUndoKeys)(brokenAskInputGuards)); // no input throws in an off-rule ask (./ask-content-plugin.ts), and an Undo or Redo key, shared or local, goes first (./shared-undo.ts)
+  // No input throws in an off-rule ask (./ask-content-plugin.ts), the menus take their keys before
+  // the ask guard (./editor-menu.ts), and an Undo or Redo key, shared or local, goes before both
+  // (./shared-undo.ts).
+  view.setProps(
+    (sharedUndo ? withSharedUndoKeys : withLocalUndoKeys)({
+      ...brokenAskInputGuards,
+      handleKeyDown(view, event) {
+        if (menuKeyDown(view, event)) return true;
+        return brokenAskInputGuards.handleKeyDown?.(view, event) ?? false;
+      },
+    })
+  );
   let currentAccess: ProofEditorAccess = opts.access ?? "edit";
   const applyAccess = (access: ProofEditorAccess) => {
     currentAccess = access;
@@ -892,6 +935,7 @@ async function theConstruction(
   // Before the shared document renders: an ask or a decision two collaborators left off its
   // content rule must not be deleted from it (see ./ask-content.ts).
   relaxAskContentCheck(editor.ctx.get(schemaCtx));
+  relaxTableContentCheck(editor.ctx.get(schemaCtx));
   collabService.bindDoc(opts.ydoc);
   collabService.mergeOptions({
     yCursorOpts: { cursorBuilder: collabCursorBuilder, selectionBuilder: collabSelectionBuilder },
@@ -1071,6 +1115,18 @@ async function theConstruction(
         (transaction) => view.dispatch(transaction),
         insertion
       );
+    },
+    setInsertHost(host: EditorInsertHost | null): void {
+      if (alive) setEditorInsertHost(view, host);
+    },
+    resolvePendingPicture(address, markdown) {
+      return alive && resolvePendingPicture(view, editor.ctx.get(parserCtx), address, markdown);
+    },
+    removePendingPicture(address) {
+      return alive ? removePendingPicture(view, address) : undefined;
+    },
+    insertPendingPicture(place, picture) {
+      return alive && insertPendingPicture(view, place, picture);
     },
     blockIdAtSelection(): string | null {
       const $head = view.state.selection.$head;

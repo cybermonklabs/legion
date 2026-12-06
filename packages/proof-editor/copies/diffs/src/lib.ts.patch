@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -21,83 +21,172 @@
+@@ -21,83 +21,186 @@
   * any app-shell singleton.
   */
  
@@ -175,6 +175,18 @@
 +  pulseHighlight,
 +  setActiveHighlights,
 +} from "./editor-highlights";
++import { menuKeyDown } from "./editor-menu";
++import {
++  type EditorInsertHost,
++  fileIntakePlugin,
++  insertPendingPicture,
++  type PendingPicture,
++  type RetryPlace,
++  removePendingPicture,
++  resolvePendingPicture,
++  setEditorInsertHost,
++} from "./file-insertion";
++import { insertMenuPlugin } from "./insert-menu";
 +import { configureListTab, listTabPlugin } from "./list-tab";
 +import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 +import type { MermaidDrawer } from "./mermaid-svg";
@@ -217,6 +229,8 @@
 +  withSharedUndoKeys,
 +} from "./shared-undo";
 +import { DOCUMENT_LOAD_META, proofTableEditingPlugin } from "./table-editing";
++import { tableMenuPlugin } from "./table-menu";
++import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
 +import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 +import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
 +import { keepTheEditableInItsBox } from "./view-container";
@@ -235,7 +249,7 @@
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +194,74 @@ export type {
+@@ -105,22 +208,80 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
@@ -263,6 +277,13 @@
 -  setBlockIdGenerator,
  } from "./editor/schema/block-ids";
 -export { createTypedBlockCommands } from "./typed-block-commands";
+ export type {
+-  TypedBlockAttributeValue,
++  EditorInsertHost,
++  FileInsertion,
++  PendingPicture,
++  RetryPlace,
++} from "./file-insertion";
 +export { createProofDoc } from "./proof-doc";
 +export type {
 +  RemarkOutcome,
@@ -282,8 +303,7 @@
 +  ReferenceInsertion,
 +  ReferencePickerCaret,
 +} from "./reference-picker";
- export type {
--  TypedBlockAttributeValue,
++export type {
    TypedBlockAttributes,
 +  TypedBlockAttributeValue,
    TypedBlockCommandContext,
@@ -314,7 +334,7 @@
  
  export interface ProofEditorUser {
    name: string;
-@@ -137,11 +278,19 @@ export interface CreateProofEditorOptions {
+@@ -137,11 +298,19 @@ export interface CreateProofEditorOptions {
    awareness?: Awareness | null;
    /** Local user identity for cursor labels. */
    user: ProofEditorUser;
@@ -337,7 +357,7 @@
     *  Reply/Resolve/Unresolve/Accept/Reject/Delete on the mark popover (no
     *  local mutation is applied for these — the host's server is expected to
     *  mutate and the change arrives back through the shared Y.Doc). */
-@@ -157,18 +306,89 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +326,89 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -430,7 +450,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +397,83 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +417,91 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -495,6 +515,14 @@
 +   *  transaction, and answers whether it did: an insertion the document has moved under is
 +   *  refused and changes nothing. See ./reference-picker.ts. */
 +  insertReference(insertion: ReferenceInsertion): boolean;
++  /** Enables the document menus with this file host. Null removes the host. */
++  setInsertHost(host: EditorInsertHost | null): void;
++  /** Replaces pending images with the stored picture address or a bare file reference. */
++  resolvePendingPicture(address: string, markdown: string): boolean;
++  /** Removes pending images and keeps the first image's place for Retry. */
++  removePendingPicture(address: string): RetryPlace | undefined;
++  /** Re-inserts a pending image at its kept place for Retry. */
++  insertPendingPicture(place: RetryPlace, picture: PendingPicture): boolean;
    /** The stable id of the block containing the selection head, if any. */
    blockIdAtSelection(): string | null;
 -  /** Tear down the editor and any collab bindings. */
@@ -518,7 +546,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +489,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +517,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -532,7 +560,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +520,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +548,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -549,7 +577,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,40 +534,261 @@ function installCollabCursorsWhenReady(
+@@ -244,40 +562,261 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -824,7 +852,7 @@
      .use(blockIdPlugins)
      .use(history)
      .use(listener)
-@@ -285,16 +796,13 @@ export async function createProofEditor(
+@@ -285,16 +824,13 @@ export async function createProofEditor(
      .use(cursor)
      .use(clipboard)
      // Register proof mark schemas, plus this library's own dispatchAsk mark
@@ -844,7 +872,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,24 +812,41 @@ export async function createProofEditor(
+@@ -304,24 +840,45 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -888,11 +916,15 @@
 +    .use(outlinerControlsPlugin)
      .use(placeholderPlugin)
 +    .use(keepUnselectedAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
++    .use(tableRepairPlugin)
++    .use(tableMenuPlugin)
++    .use(insertMenuPlugin)
++    .use(fileIntakePlugin)
 +    .use(sharedUndo ? sharedUndoBatchPlugin : [])
      .config((ctx) => {
        ctx.update(remarkStringifyOptionsCtx, (prev) => ({
          ...prev,
-@@ -336,17 +861,26 @@ export async function createProofEditor(
+@@ -336,17 +893,37 @@ export async function createProofEditor(
      .create();
  
    editor.action((ctx) => {
@@ -909,7 +941,18 @@
 -  const setReadOnly = (readOnly: boolean) => {
 -    currentReadOnly = readOnly;
 -    view.setProps({ editable: () => !currentReadOnly });
-+  view.setProps((sharedUndo ? withSharedUndoKeys : withLocalUndoKeys)(brokenAskInputGuards)); // no input throws in an off-rule ask (./ask-content-plugin.ts), and an Undo or Redo key, shared or local, goes first (./shared-undo.ts)
++  // No input throws in an off-rule ask (./ask-content-plugin.ts), the menus take their keys before
++  // the ask guard (./editor-menu.ts), and an Undo or Redo key, shared or local, goes before both
++  // (./shared-undo.ts).
++  view.setProps(
++    (sharedUndo ? withSharedUndoKeys : withLocalUndoKeys)({
++      ...brokenAskInputGuards,
++      handleKeyDown(view, event) {
++        if (menuKeyDown(view, event)) return true;
++        return brokenAskInputGuards.handleKeyDown?.(view, event) ?? false;
++      },
++    })
++  );
 +  let currentAccess: ProofEditorAccess = opts.access ?? "edit";
 +  const applyAccess = (access: ProofEditorAccess) => {
 +    currentAccess = access;
@@ -924,7 +967,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,53 +888,99 @@ export async function createProofEditor(
+@@ -354,53 +931,100 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -946,6 +989,7 @@
 +  // Before the shared document renders: an ask or a decision two collaborators left off its
 +  // content rule must not be deleted from it (see ./ask-content.ts).
 +  relaxAskContentCheck(editor.ctx.get(schemaCtx));
++  relaxTableContentCheck(editor.ctx.get(schemaCtx));
 +  collabService.bindDoc(opts.ydoc);
 +  collabService.mergeOptions({
 +    yCursorOpts: { cursorBuilder: collabCursorBuilder, selectionBuilder: collabSelectionBuilder },
@@ -1051,7 +1095,7 @@
      },
      markOffsets(): Map<string, number> {
        const offsets = new Map<string, number>();
-@@ -411,34 +991,86 @@ export async function createProofEditor(
+@@ -411,34 +1035,98 @@ export async function createProofEditor(
        }
        return offsets;
      },
@@ -1146,10 +1190,22 @@
 +        (transaction) => view.dispatch(transaction),
 +        insertion
 +      );
++    },
++    setInsertHost(host: EditorInsertHost | null): void {
++      if (alive) setEditorInsertHost(view, host);
++    },
++    resolvePendingPicture(address, markdown) {
++      return alive && resolvePendingPicture(view, editor.ctx.get(parserCtx), address, markdown);
++    },
++    removePendingPicture(address) {
++      return alive ? removePendingPicture(view, address) : undefined;
++    },
++    insertPendingPicture(place, picture) {
++      return alive && insertPendingPicture(view, place, picture);
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1080,147 @@ export async function createProofEditor(
+@@ -448,16 +1136,147 @@ export async function createProofEditor(
        }
        return null;
      },

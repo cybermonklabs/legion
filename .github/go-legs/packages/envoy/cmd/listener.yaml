@@ -806,9 +806,7 @@
   - TestDeregistrationOfTheSessionsOwnInstanceDeletesItsConsumer  # 0.4 s
   - TestDeregistrationWithNoConditionDeletesTheSessionsConsumer  # 0.3 s
   - TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled  # 0.8 s
-  - TestDispatchClientReadsTheLegionAgentRegistry  # 0.1 s
   - TestDispatchClientSendFrameModeIsGuardedEndToEnd  # 0.3 s
-  - TestDispatchIssueCollaboratorsReadTheListenersLegionAgentRegistry  # 0.3 s
   - TestDispatchMentionResolvesASessionTheCacheHasNotRefilled  # 0.9 s
   - TestDispatchQueuesATargetedMessageForASessionNoStoreHolds  # 30.5 s
   - TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills  # 1.0 s
