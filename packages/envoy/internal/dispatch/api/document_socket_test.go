@@ -470,12 +470,14 @@ func TestADocumentSocketOpensReadOnlyForATokenThatNamesNoPerson(t *testing.T) {
 // (projects.visibility), its upgrade is refused 404, the answer GET /api/v1/artifacts/{id} gives
 // the same token, so no socket opens to write through: the socket reads its room under the viewer
 // the API resolves for the token (docs.SocketCaller.Credentialed), whose list does not name PRIV.
-// The token's person is on PRIV's access list, so only the token's own list keeps the socket out.
+// The token's person is on PRIV's access list, and the signed-in person, who created PRIV, opens
+// the same room's socket (openedDoor), so only the token's own list keeps the socket out.
 //
 // Controls: the socket's own-project rule (the token writes only a document of the project it
 // names) answers the public case readonly where read-write is due; the room read under the
 // browser of the token's person (model.BrowserActor), who sees PRIV, opens the socket in the
-// private case.
+// private case; the door sent to a room nobody holds (uuid.NewString()) fails the private case at
+// the signed-in person's 101 (openedDoor), so the token's 404 is not a missing room's.
 func TestADocumentSocketFollowsTheEditsRouteForATokenOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	rig := newDocumentSocketTokenRig(t, time.Hour, nil)
@@ -509,8 +511,7 @@ func TestADocumentSocketFollowsTheEditsRouteForATokenOfAnotherProject(t *testing
 		if read := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/artifacts/"+room, token, nil)); read.Code != http.StatusNotFound {
 			t.Fatalf("GET /api/v1/artifacts/%s with the token answered %d %s, want 404: the token's list does not name %s, and the row proves nothing", room, read.Code, read.Body.String(), privateTestProject)
 		}
-		door := socketDoor{room: room, path: "/ws/doc/" + room}
-		door.url = rig.server.URL + door.path
+		door := openedDoor(t, rig.server, room, rig.cookie)
 		if answer := door.knock(t, door.presenting(t, caller, token)); answer.opened || answer.status != http.StatusNotFound {
 			t.Fatalf("the token's socket to a document of %s was answered %d (opened %t) %q, want 404, the answer GET /api/v1/artifacts/{id} gives the same token: its list does not name %s",
 				privateTestProject, answer.status, answer.opened, strings.TrimSpace(answer.body), privateTestProject)
