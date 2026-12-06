@@ -29,16 +29,15 @@
  * one whose room holds its header row and no body row and one with no column, which takes the
  * table's kept node past the lookahead of prosemirror-tables' `changedDescendants`, which the walk
  * of the tables a change changed copies (`src/table-editing.ts`, `eachChangedTable`). The table of
- * rows after those (`FIRST_EDITS`, under each
- * of `LOADS`) holds that every table an open editor holds unrepaired is safe to edit: the
- * header-only table and two with a short body row (`table-short-row`,
- * `table-short-row-after-a-full-row`), each after `setMarkdown`, after the first sync and after
- * another writer's change. A key or a drag takes no cell and no caret from a slot of the table's
- * grid that no cell fills, and writes nothing; the edit after it changes the cells it selected
- * alone, keeps both columns, and repairs the table. The next holds that the wrapped
- * `tableEditing` keeps a whole table node-selected as the preset's own did. The last holds the
- * writer: what the live editor writes is what the engine writes, so a document it saves and loads
- * again reads as the engine reads it.
+ * rows after those (`FIRST_EDITS`, under each of `LOADS`) holds that every table an open editor
+ * holds unrepaired is safe to edit: the header-only table and two with a short body row
+ * (`table-short-row`, `table-short-row-after-a-full-row`), each after `setMarkdown`, after the
+ * first sync and after another writer's change. A key or a drag takes no cell and no caret from a
+ * slot of the table's grid that no cell fills, and writes nothing; the edit after it changes the
+ * cells it selected alone, keeps both columns, and repairs the table. The next holds that the
+ * wrapped `tableEditing` keeps a whole table node-selected as the preset's own did. The last holds
+ * the writer: what the live editor writes is what the engine writes, so a document it saves and
+ * loads again reads as the engine reads it.
  */
 
 import { expect, spyOn, test } from "bun:test";
@@ -385,6 +384,12 @@ function headerRowAloneTable(schema: Schema, paragraph: Paragraphs): ProseMirror
   );
 }
 
+/** A table of `schema` with no column (`NO_COLUMN`): an empty header row and an empty body row. */
+function noColumnTable(schema: Schema): ProseMirrorNode {
+  const { table, table_header_row, table_row } = schema.nodes;
+  return table.create(null, [table_header_row.create(), table_row.create()]);
+}
+
 test("the live document's first sync of a table whose room holds its header row and no body row writes nothing, and the first edit inside it gives it a body row of empty cells", async () => {
   // The room's state after concurrent deletes of a table's body rows, which the live reader holds
   // as it is: the table's header row and no body row, between two paragraphs.
@@ -482,6 +487,25 @@ function startIntoStarted(fragment: Y.XmlFragment): void {
   text.insert("Start".length, "ed");
 }
 
+/** Makes `change`, another writer's change, which the Yjs document takes as one update, and then a
+ *  transaction of `view` that only moves the caret, neither of them an edit; answers how many
+ *  updates this editor wrote back to the Yjs document after each. `updates` counts the Yjs
+ *  document's updates and has counted none before `change`. */
+function writtenBackAround(
+  view: EditorView,
+  updates: () => number,
+  change: () => void
+): { afterTheChange: number; afterTheCaretMove: number } {
+  change();
+  // Their change is the one update the Yjs document takes from them; any other is this editor's.
+  const writtenBack = () => updates() - 1;
+  const afterTheChange = writtenBack();
+  // A transaction that only moves the caret, at which the binding writes a repair the editor made
+  // of their change and the Yjs document does not hold.
+  view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
+  return { afterTheChange, afterTheCaretMove: writtenBack() };
+}
+
 test("a header-only table another writer sends to the open editor writes nothing back, and the first edit inside it repairs the empty body row", async () => {
   const { markdown } = headerOnlyTable();
   const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
@@ -565,13 +589,12 @@ test("a reader's undo, through y-prosemirror's undo manager, of deleting a heade
 
 test("a header-only table another writer sends beside a table with no column, which the open left and their change does not change, writes nothing back", async () => {
   const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
-  const { table, table_header_row, table_row } = engine.schema.nodes;
   // The room's state as the server holds it: a table with no column, an empty header row and an
   // empty body row, among paragraphs. `TableMap` reads it as zero-sized, which `fixTables` mends
   // by removing the table, and the open, a load, leaves it as it is.
   const ydoc = stampedRoom(engine.schema, (paragraph) => [
     paragraph("Start."),
-    table.create(null, [table_header_row.create(), table_row.create()]),
+    noColumnTable(engine.schema),
     paragraph("Middle."),
     paragraph("End."),
   ]);
@@ -589,22 +612,17 @@ test("a header-only table another writer sends beside a table with no column, wh
       // corpus's header-only table after `End.`. y-prosemirror brings it to the editor as a whole
       // new document that keeps the node of each block the change did not touch, the table with
       // no column among them.
-      appendAsAnotherWriter(ydoc, engine.parseMarkdown(headerOnlyTable().markdown), {
-        alongside: startIntoStarted,
-      });
-      // Their change is the one update the Yjs document takes from them; any other is this
-      // editor's.
-      const writtenBack = () => updates() - 1;
-      const afterTheChange = writtenBack();
-      // A transaction that only moves the caret, at which the binding writes a repair the editor
-      // made of their change and the Yjs document does not hold.
-      view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
+      const writtenBack = writtenBackAround(view, updates, () =>
+        appendAsAnotherWriter(ydoc, engine.parseMarkdown(headerOnlyTable().markdown), {
+          alongside: startIntoStarted,
+        })
+      );
 
       expect(
         {
           first: view.state.doc.firstChild?.textContent,
           tables: rowsOfEachTable(view.state.doc),
-          writtenBack: { afterTheChange, afterTheCaretMove: writtenBack() },
+          writtenBack,
         },
         "the editor wrote back to the Yjs document as the other writer's change arrived, or at the caret move after it, neither of them an edit, or gave their header-only table a body row of cells their document does not hold: the table with no column beside it, which their change did not change, decided the repair; or their change did not arrive as one that edits Start. and adds their table"
       ).toEqual({
@@ -642,21 +660,16 @@ test("another writer's change around a table whose room holds its header row and
       // paragraph after `End.`, so the table lies between the first block their change changed and
       // the last. y-prosemirror brings it to the editor as a whole new document that keeps the
       // node of each block the change did not touch, the table among them.
-      appendAsAnotherWriter(ydoc, engine.parseMarkdown("After."), { alongside: startIntoStarted });
-      // Their change is the one update the Yjs document takes from them; any other is this
-      // editor's.
-      const writtenBack = () => updates() - 1;
-      const afterTheChange = writtenBack();
-      // A transaction that only moves the caret, at which the binding writes a repair the editor
-      // made of their change and the Yjs document does not hold.
-      view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
+      const writtenBack = writtenBackAround(view, updates, () =>
+        appendAsAnotherWriter(ydoc, engine.parseMarkdown("After."), { alongside: startIntoStarted })
+      );
 
       expect(
         {
           first: view.state.doc.firstChild?.textContent,
           last: view.state.doc.lastChild?.textContent,
           tables: rowsOfEachTable(view.state.doc),
-          writtenBack: { afterTheChange, afterTheCaretMove: writtenBack() },
+          writtenBack,
         },
         "the editor gave the table, which the other writer's change did not change, a body row of empty cells, or wrote back to the Yjs document as their change arrived or at the caret move after it, neither of them an edit; or their change did not arrive as one that edits Start. and adds a paragraph after End."
       ).toEqual({
@@ -684,10 +697,7 @@ const TABLES_AFTER_THREE_DELETED_BLOCKS: {
     rows: HEADER_ROW_ALONE,
   },
   {
-    make: (schema) => {
-      const { table, table_header_row, table_row } = schema.nodes;
-      return table.create(null, [table_header_row.create(), table_row.create()]);
-    },
+    make: noColumnTable,
     name: "a table with no column",
     rows: NO_COLUMN,
   },
@@ -721,20 +731,15 @@ for (const { make, name, rows: held } of TABLES_AFTER_THREE_DELETED_BLOCKS) {
         // change did not touch, the table among them, which now stands three blocks earlier than
         // it stood: past the lookahead of prosemirror-tables' `changedDescendants`, which looks
         // for a block's old node no more than two blocks after its new index.
-        changeAsAnotherWriter(ydoc, (fragment) => fragment.delete(0, 3));
-        // Their change is the one update the Yjs document takes from them; any other is this
-        // editor's.
-        const writtenBack = () => updates() - 1;
-        const afterTheChange = writtenBack();
-        // A transaction that only moves the caret, at which the binding writes a repair the editor
-        // made of their change and the Yjs document does not hold.
-        view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
+        const writtenBack = writtenBackAround(view, updates, () =>
+          changeAsAnotherWriter(ydoc, (fragment) => fragment.delete(0, 3))
+        );
 
         expect(
           {
             first: view.state.doc.firstChild?.textContent,
             tables: rowsOfEachTable(view.state.doc),
-            writtenBack: { afterTheChange, afterTheCaretMove: writtenBack() },
+            writtenBack,
           },
           "the editor repaired or removed the table, which the other writer's change did not change, or wrote back to the Yjs document as their change arrived or at the caret move after it, neither of them an edit; or their change did not arrive as one that deletes P1, P2 and P3"
         ).toEqual({

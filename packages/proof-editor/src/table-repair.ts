@@ -36,8 +36,8 @@ function changedTables(
     });
   };
   if (transactions.some(isTheDocumentsOwn)) {
-    // y-prosemirror replaces the entire document even when the peer changed one cell, so the walk
-    // reads only the tables the change changed, never one it did not (`eachChangedTable`).
+    // y-prosemirror replaces the entire document even when the peer changed one cell, so the step
+    // maps would cover every table; `eachChangedTable` reads only the tables the change changed.
     eachChangedTable(before, doc, (table, pos) => {
       tables.set(pos, table);
       return true;

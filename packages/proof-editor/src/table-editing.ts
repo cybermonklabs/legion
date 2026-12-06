@@ -27,12 +27,12 @@
  * `isChangeOrigin` too, with `isUndoRedoOperation` beside it, so the skip reads both: a table a
  * local undo or redo brings back, such as one the reader deleted, is repaired as after any local
  * change. Another writer's change waits for this reader's edit only where each table the change
- * changed, each table `fixTables` repairs, lacks nothing but cells, in which `TableMap` finds no
- * problem but a `missing` slot: a table it changed and left broken otherwise, with no column or
- * with two cells in one slot, is repaired as it arrives, as `tableEditing` alone repairs it, which
- * ./table-repair.ts relies on to remove a table whose columns concurrent deletes took. A table the
- * change did not change decides nothing, however broken, since the walk of the changed tables
- * never visits it (`eachChangedTable`).
+ * changed (`eachChangedTable`) lacks nothing but cells, in which `TableMap` finds no problem but a
+ * `missing` slot: a table it changed and left broken otherwise, with no column or with two cells in
+ * one slot, is repaired as it arrives, as `tableEditing` alone repairs it, which ./table-repair.ts
+ * relies on to remove a table whose columns concurrent deletes took. A table the change did not
+ * change decides nothing, however broken, since the walk of the changed tables never visits it
+ * (`eachChangedTable`).
  *
  * ProseMirror calls `appendTransaction` again with only the transactions appended since its last
  * call, each naming the transaction it was appended to as `appendedTransaction`
@@ -140,21 +140,27 @@ function eachTableOfChangedDescendants(
   return true;
 }
 
+/** The set of each `before`'s tables that `eachChangedTable` has made. Two plugins read each change
+ *  of another writer against the same `before` (`proofTableEditingPlugin` and ./table-repair.ts,
+ *  `changedTables`), so they share one set. ProseMirror nodes are immutable, so the set for a
+ *  `before` never changes, and the map frees it with the old document. */
+const tablesOfBefore = new WeakMap<ProseMirrorNode, Set<ProseMirrorNode>>();
+
 /** Calls `visit` with each table `doc` changed against `before`, and the table's position, until
- *  `visit` answers false; answers whether it went through. The walk is prosemirror-tables' own
- *  (`eachTableOfChangedDescendants`), and a table `before` holds by identity is never visited:
- *  y-prosemirror keeps the node of each Yjs type a change did not touch, so a table another
- *  writer's change did not change is never visited. The copied walk alone would visit such a
- *  table as changed where a deletion of three or more blocks before it moved it out of the walk's
+ *  `visit` answers false; answers whether it went through. A table counts as changed where `before`
+ *  does not hold it by identity: y-prosemirror keeps the node of each Yjs type a change did not
+ *  touch. prosemirror-tables' walk (`eachTableOfChangedDescendants`) alone would visit a table
+ *  `before` holds where a deletion of three or more blocks before it moved it out of the walk's
  *  range, since the walk looks for a block's node in `before` no more than two blocks past the
- *  block's index in `doc`. The set of `before`'s tables is made when the walk first reaches a
- *  table it would visit. */
+ *  block's index in `doc`. With the identity check the walk decides no visit: it only skips the
+ *  blocks it finds unchanged, so the set of `before`'s tables is made only when the walk first
+ *  reaches a table, once per `before` (`tablesOfBefore`). */
 export function eachChangedTable(
   before: ProseMirrorNode,
   doc: ProseMirrorNode,
   visit: (table: ProseMirrorNode, pos: number) => boolean
 ): boolean {
-  let kept: Set<ProseMirrorNode> | undefined;
+  let kept = tablesOfBefore.get(before);
   return eachTableOfChangedDescendants(before, doc, 0, (table, pos) => {
     if (kept === undefined) {
       const tables = new Set<ProseMirrorNode>();
@@ -162,23 +168,24 @@ export function eachChangedTable(
         tables.add(old);
         return true;
       });
+      tablesOfBefore.set(before, tables);
       kept = tables;
     }
     return kept.has(table) || visit(table, pos);
   });
 }
 
-/** Whether each table that `doc` changed against `before`, each one `fixTables` repairs, lacks
- *  nothing but cells (`tableLacksOnlyCells`), true where it changed none. A table the change did
- *  not change is not read however broken it is (`eachChangedTable`). */
+/** Whether each table that `doc` changed against `before` (`eachChangedTable`) lacks nothing but
+ *  cells (`tableLacksOnlyCells`), true where it changed none. A table the change did not change is
+ *  not read however broken it is. */
 function lacksOnlyCells(before: ProseMirrorNode, doc: ProseMirrorNode): boolean {
   return eachChangedTable(before, doc, tableLacksOnlyCells);
 }
 
 /** Whether the repair waits for this reader's first edit after `transactions`, which took the
  *  document from `before` to `doc`, read off each one or off the transaction it was appended to:
- *  after a document load, or after another writer's change where each table the change changed,
- *  each one `fixTables` repairs, lacks nothing but cells (`lacksOnlyCells`). */
+ *  after a document load, or after another writer's change where each table the change changed
+ *  (`eachChangedTable`) lacks nothing but cells (`lacksOnlyCells`). */
 function waitsForAnEdit(
   transactions: readonly Transaction[],
   before: ProseMirrorNode,
@@ -306,10 +313,10 @@ const missingSlotArrows = keydownHandler({
 });
 
 /** `tableEditing({ allowTableNodeSelection: true })` with its key, state and props, whose
- *  `appendTransaction` does nothing after a load, or after another writer's change where each
- *  table the change changed, the tables `fixTables` repairs, lacks nothing but cells
- *  (`waitsForAnEdit`), and whose `handleKeyDown` offers each key to `missingSlotArrows` first, so
- *  that a key it answers reaches neither prosemirror-tables nor the browser. */
+ *  `appendTransaction` does nothing after a load, or after another writer's change where each table
+ *  the change changed (`eachChangedTable`) lacks nothing but cells (`waitsForAnEdit`), and whose
+ *  `handleKeyDown` offers each key to `missingSlotArrows` first, so that a key it answers reaches
+ *  neither prosemirror-tables nor the browser. */
 export const proofTableEditingPlugin = $prose(() => {
   const tables = tableEditing({ allowTableNodeSelection: true });
   const repair = tables.spec.appendTransaction;
