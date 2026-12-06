@@ -63,6 +63,24 @@ Dispatch and the listener export distinct-live-token peak gauges independently o
 Keep capacity at least twice the measured peak.
 The metrics are described in `cmd/dispatch/README.md` and the docs site's Dispatch/Envoy page.
 
+`POST /v1/oauth/introspect/batch` reads up to 50,000 access tokens for the same listed callers as scalar introspection.
+Its JSON body is `{"tokens":[...]}`, limited to 32 MiB.
+The broker streams the array and refuses the first excess token before reading the remainder.
+Invalid JSON, a wrong shape, an excess token or an oversized body returns `400 INVALID_REQUEST`.
+Each call spends the introspection address bucket once, before caller verification.
+
+The response is `{"results":[...]}`, with one item per input position, including duplicates.
+Each item contains either `answer`, the full scalar answer with `valid_for`, or `error` with `status`, `code` and `message`.
+An uncheckable hold is a per-position `503 HOLD_UNCHECKABLE`, never an inactive answer.
+A malformed stored claim is `500 STORED_CLAIM_MALFORMED`.
+A row that cannot decode, an unregistered client or a malformed CI run is `503 DATABASE_UNAVAILABLE`.
+One primary array statement reads ordinary and narrowed token state.
+The existing hold gate then decides once per distinct canonical person, including machine operators.
+A failed shared statement returns a whole-request `503 DATABASE_UNAVAILABLE`, with no results.
+Authentication and rate refusals also apply to the whole request.
+No answer or refusal echoes a token, and batch introspection never tries refresh-token storage.
+The route uses the existing 45-second request deadline.
+
 `envoy-broker` with no argument serves.
 It takes four subcommands in place of serving; one of them, `envoy-broker versions`, is in the
 operate page's "A migration recorded under another file".

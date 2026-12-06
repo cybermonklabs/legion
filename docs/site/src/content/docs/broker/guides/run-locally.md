@@ -155,10 +155,10 @@ instead.
 
 The broker lists a second caller too, and a caller's name decides which of its named-caller routes
 that account reaches. `dispatch` reaches all of them: the approval, denial and listing routes
-Dispatch's server calls, the machine-login and grant revocations beside them, and the two OAuth
+Dispatch's server calls, the machine-login and grant revocations beside them, and the OAuth
 routes below. `listener`, whose token is `$DEV_BROKER_DIR/listener-token`, reaches
-`POST /v1/oauth/introspect` alone, since the Envoy listener reads a token back and relays nobody's
-decision. On any other of those routes it is refused by name. `curl -H @-` reads the header from
+`POST /v1/oauth/introspect` and `POST /v1/oauth/introspect/batch` alone, since the Envoy listener
+reads tokens and relays nobody's decision. On any other of those routes it is refused by name. `curl -H @-` reads the header from
 standard input, so the token is in no command line another process can read:
 
 ```console

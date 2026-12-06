@@ -72,15 +72,24 @@ import (
 // and a failure, carry none.
 func (p *Provider) Introspect(ctx context.Context, token string) (oauthwire.Introspection, error) {
 	answer, err := p.introspect(ctx, token)
-	if err != nil || !answer.Active {
+	if err != nil {
 		return answer, err
+	}
+	return p.withValidity(answer), nil
+}
+
+// withValidity counts validity only after the token and hold checks. Both introspection routes
+// use this computation and the provider's configured clock.
+func (p *Provider) withValidity(answer oauthwire.Introspection) oauthwire.Introspection {
+	if !answer.Active {
+		return answer
 	}
 	now := p.introspectionNow
 	if now == nil {
 		now = time.Now
 	}
 	answer.ValidFor = new(validFor(answer, now()))
-	return answer, nil
+	return answer
 }
 
 // validForSkew is the margin a live answer keeps under its token's expiry: it holds until one
@@ -123,6 +132,20 @@ func (p *Provider) introspect(ctx context.Context, token string) (oauthwire.Intr
 	if kind != oauth2.AccessToken {
 		return oauthwire.Introspection{}, nil
 	}
+	answer, err := introspectionAnswer(request)
+	if err != nil || !answer.Active {
+		return answer, err
+	}
+	session, ok := request.GetSession().(*oauthstore.ExchangeSession)
+	if !ok || session.DefaultSession == nil {
+		return answer, nil
+	}
+	return p.withHold(ctx, answer, session)
+}
+
+// introspectionAnswer constructs the scalar answer from a validated access request, before
+// applying the person's hold or counting validity. Batch introspection uses the same mapping.
+func introspectionAnswer(request oauth2.Requester) (oauthwire.Introspection, error) {
 	answer := oauthwire.Introspection{Active: true, Scope: strings.Join(request.GetGrantedScopes(), " ")}
 	if client := request.GetClient(); client != nil {
 		answer.ClientID = client.GetID()
@@ -174,7 +197,7 @@ func (p *Provider) introspect(ctx context.Context, token string) (oauthwire.Intr
 			// login's own token, which no exchange decided, carries neither claim.
 			return oauthwire.Introspection{}, nil
 		}
-		return p.withHold(ctx, answer, session)
+		return answer, nil
 	}
 	// The stored claim is the list's space-joined spelling (ClaimProjects), which the store
 	// hands back as the string it wrote; one that is not a string or does not parse is a row this
@@ -190,21 +213,27 @@ func (p *Provider) introspect(ctx context.Context, token string) (oauthwire.Intr
 		return oauthwire.Introspection{}, fmt.Errorf("%w: %s stores projects that do not parse: %w", ErrStoredClaimMalformed, malformedClaimOwner(session, answer.Session), err)
 	}
 	answer.Projects = projects
-	return p.withHold(ctx, answer, session)
+	return answer, nil
 }
 
 // withHold is answer with the hold gate's Verdict on the person it names mapped onto it
 // (HoldAnswer): its person or, for a machine login's own token, which names none, the login's
 // operator (session's extraOperator).
 func (p *Provider) withHold(ctx context.Context, answer oauthwire.Introspection, session *oauthstore.ExchangeSession) (oauthwire.Introspection, error) {
-	person := answer.Person
-	if person == "" {
-		person, _ = session.Extra[extraOperator].(string)
-	}
+	person := introspectionPerson(answer, session)
 	if person == "" {
 		return answer, nil
 	}
 	return HoldAnswer(answer, p.exchange.Hold.Decide(ctx, person))
+}
+
+// introspectionPerson is the person both introspection routes ask the gate about.
+func introspectionPerson(answer oauthwire.Introspection, session *oauthstore.ExchangeSession) string {
+	if answer.Person != "" {
+		return answer.Person
+	}
+	person, _ := session.Extra[extraOperator].(string)
+	return person
 }
 
 // HoldAnswer is answer with v, the hold gate's verdict on the person it names, mapped onto it as

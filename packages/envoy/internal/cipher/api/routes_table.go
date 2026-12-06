@@ -391,6 +391,12 @@ func routes() []apiRoute {
 		// Mounted only when the broker runs its OAuth provider. Its declared readsTokensBack
 		// power selects the separate introspection bucket, once per request before verification.
 		{http.MethodPost, "/v1/oauth/introspect", accountAuth(readsTokensBack, (*server).introspect)},
+		// Read up to 50,000 access tokens in one primary statement, then ask the hold gate once
+		// per distinct person. Results preserve every input position, including duplicates,
+		// as an answer or a scalar refusal. The streamed JSON body is at most 32 MiB, with
+		// invalid input or an excess token refused 400. This spends the introspection bucket
+		// once before verification and runs under the existing 45-second request deadline.
+		{http.MethodPost, "/v1/oauth/introspect/batch", accountAuth(readsTokensBack, (*server).introspectBatch)},
 		// End one of the broker's own access tokens (RFC 7009), an exchanged pod's or workflow
 		// run's included, which nothing else can end before its own expiry: the form names the
 		// token, the client it was issued to, and optionally which kind to look for first. It

@@ -104,6 +104,19 @@ A passed not-held deadline remains a separate unavailable outcome, and a live he
 The absolute `exp` and `not_held_until` fields describe the answer but set no local admission timer.
 NATS still uses those fields to bound its user's protocol expiry.
 
+The same listed resource servers can read many access tokens through `POST /v1/oauth/introspect/batch`.
+The body contains a `tokens` array of at most 50,000 strings, within a 32 MiB JSON body.
+One call spends the introspection address bucket once.
+One statement reads token state from the primary database, for ordinary and narrowed access tokens.
+The existing hold gate then decides once per distinct person, using the machine operator where scalar introspection does.
+The ordered `results` array contains one `answer` or `error` per input position, duplicates included.
+An answer is the full scalar introspection body, including `valid_for`.
+An error contains the scalar refusal's `status`, `code` and safe `message`.
+An uncheckable hold stays `503 HOLD_UNCHECKABLE`, not inactive.
+If the shared database statement fails, the whole call returns `503 DATABASE_UNAVAILABLE` with no partial results.
+The broker never echoes the tokens or tries refresh-token storage.
+This endpoint adds no NATS credential source and changes no consumer renewal path.
+
 The shared verifier retains 44,000 answers, removing expired entries through an expiry index.
 Its distinct-live-token peak counts tokens even when the retained cache is full.
 Dispatch and the listener export that peak and capacity without token labels.

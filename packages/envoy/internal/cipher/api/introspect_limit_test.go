@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -28,6 +29,7 @@ type bucketIsolationRow struct {
 func bucketIsolationRows() []bucketIsolationRow {
 	return []bucketIsolationRow{
 		{method: "POST", pattern: "/v1/oauth/introspect", body: "token=unknown", contentType: "application/x-www-form-urlencoded", introspection: true},
+		{method: "POST", pattern: "/v1/oauth/introspect/batch", body: `{"tokens":["unknown"]}`, introspection: true},
 		{method: "POST", pattern: "/v1/oauth/revoke", body: "token=unknown", contentType: "application/x-www-form-urlencoded"},
 		{method: "GET", pattern: "/v1/pending", query: "?approver=" + testApprover},
 		{method: "POST", pattern: "/v1/credential-requests/{record}/approve", body: `{"approver":"` + testApprover + `"}`},
@@ -138,7 +140,15 @@ func TestEveryAccountAndPageRouteHasABucketIsolationRow(t *testing.T) {
 		t.Run(row.method+" "+row.pattern, func(t *testing.T) {
 			got := row.call(t, ts, client, address)
 			if row.introspection {
-				if got.status != http.StatusOK || decode[map[string]any](t, got.body)["active"] != false {
+				active := decode[map[string]any](t, got.body)["active"]
+				if row.pattern == "/v1/oauth/introspect/batch" && got.status == http.StatusOK {
+					results := decode[oauthwire.IntrospectionBatch](t, got.body).Results
+					if len(results) != 1 || results[0].Answer == nil || results[0].Error != nil {
+						t.Fatalf("batch after the account drain = %d %s, want one answer", got.status, got.body)
+					}
+					active = results[0].Answer.Active
+				}
+				if got.status != http.StatusOK || active != false {
 					t.Fatalf("introspection after the account drain = %d %s, want 200 inactive", got.status, got.body)
 				}
 				return

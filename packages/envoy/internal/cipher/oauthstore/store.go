@@ -784,9 +784,9 @@ func (s *Store) clampNarrowed(ctx context.Context, exchanged *ExchangeSession, s
 // revoke both end the credential, a revoke of the login's token deactivates that token, and a
 // retire deletes it, on every broker build, so each of them ends the narrowed token too.
 //
-// It is the one text of that rule. Introspection reads it (GetAccessTokenSession), and so does the
-// count of the tokens a sign-in revoke ends (store.RevokePersonSignInTx), so a change to it changes
-// both alike.
+// It is the one text of that rule. Introspection reads it (accessTokenRow, which
+// GetAccessTokenSession and GetAccessTokenSessions share), and so does the count of the tokens a
+// sign-in revoke ends (store.RevokePersonSignInTx), so a change to it changes all of them alike.
 const NarrowedLive = `n.active and n.expires_at > now()
 	and (n.credential_id is null or exists (select 1 from launcher_credentials c
 		where c.id = n.credential_id and c.revoked_at is null and c.expires_at > now()))
@@ -801,9 +801,70 @@ const NarrowedLive = `n.active and n.expires_at > now()
 // or a sweep made by a broker build before migration 0042, which never touches this table, ends
 // it too, and the broker rolls one replica at a time.
 func (s *Store) GetAccessTokenSession(ctx context.Context, signature string, session oauth2.Session) (oauth2.Requester, error) {
-	return s.getToken(ctx, `select request, active from oauth_access_tokens where signature = $1
+	return s.getToken(ctx, accessTokenRow("$1"), signature, session)
+}
+
+// accessTokenRow is the query that reads the row of the access token whose signature is the SQL
+// expression signature, from either table: its stored request and whether it is live, by the
+// liveness rule of its table (GetAccessTokenSession). It is the one text of that read, which a
+// single token's read (GetAccessTokenSession) and a batch's (GetAccessTokenSessions) share. A
+// signature names at most one row: each is the HMAC of a token's own random key.
+func accessTokenRow(signature string) string {
+	return `select a.request, a.active from oauth_access_tokens a where a.signature = ` + signature + `
 		union all
-		select n.request, `+NarrowedLive+` from oauth_narrowed_access_tokens n where n.signature = $1`, signature, session)
+		select n.request, ` + NarrowedLive + ` from oauth_narrowed_access_tokens n where n.signature = ` + signature
+}
+
+// TokenSession is what GetAccessTokenSessions reads for one signature: what GetAccessTokenSession
+// answers for it alone. Err is oauth2.ErrNotFound for a signature no row holds; the request with
+// oauth2.ErrInactiveToken for a row that is no longer live; and the row's own decode error, which
+// never wraps oauth2.ErrNotFound (hydrate), for a row the store cannot read back.
+type TokenSession struct {
+	Request oauth2.Requester
+	Err     error
+}
+
+// GetAccessTokenSessions is GetAccessTokenSession for each of signatures, in one statement: an
+// array parameter read with its ordinality, joined to the same read of each signature
+// (accessTokenRow), so the rows of both tables and each liveness rule are the ones a single
+// token's read reads. Its answer holds one TokenSession for each signature, at the signature's
+// position, each row decoded into a session of its own (newSession, called once a row) through
+// the store's one decode (hydrate). A failure of the statement itself is its error, with no
+// answer: a reader that sent many tokens learns of none rather than of some.
+func (s *Store) GetAccessTokenSessions(ctx context.Context, signatures []string, newSession func() oauth2.Session) ([]TokenSession, error) {
+	read := make([]TokenSession, len(signatures))
+	for i := range read {
+		read[i].Err = oauth2.ErrNotFound
+	}
+	if len(signatures) == 0 {
+		return read, nil
+	}
+	rows, err := s.db(ctx).Query(ctx, `select t.position, state.request, state.active
+		from unnest($1::text[]) with ordinality as t(signature, position)
+		cross join lateral (`+accessTokenRow("t.signature")+` limit 1) state`, signatures)
+	if err != nil {
+		return nil, fmt.Errorf("read token sessions: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			position int64
+			raw      []byte
+			active   bool
+		)
+		if err := rows.Scan(&position, &raw, &active); err != nil {
+			return nil, fmt.Errorf("read token sessions: %w", err)
+		}
+		if position < 1 || position > int64(len(read)) {
+			return nil, fmt.Errorf("read token sessions: the statement answered position %d of %d signatures", position, len(read))
+		}
+		at := &read[position-1]
+		at.Request, at.Err = s.tokenOf(ctx, raw, active, newSession())
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read token sessions: %w", err)
+	}
+	return read, nil
 }
 
 // DeleteAccessTokenSession removes an access token's session from either table, in one statement;
@@ -864,6 +925,12 @@ func (s *Store) getToken(ctx context.Context, query, signature string, session o
 	if err != nil {
 		return nil, fmt.Errorf("read token session: %w", err)
 	}
+	return s.tokenOf(ctx, raw, active, session)
+}
+
+// tokenOf decodes one token row and applies its liveness result. Both scalar and batch reads
+// hydrate before testing active, so an unreadable stored row is never reported as inactive.
+func (s *Store) tokenOf(ctx context.Context, raw []byte, active bool, session oauth2.Session) (oauth2.Requester, error) {
 	request := oauth2.NewRequest()
 	if err := s.hydrate(ctx, raw, session, &storedRequest{Request: request}); err != nil {
 		return nil, err

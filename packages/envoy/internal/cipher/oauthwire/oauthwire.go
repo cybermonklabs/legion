@@ -5,8 +5,9 @@
 // token by, the header of a read trade's holder proof, the fields the broker adds to a token
 // answer, the run a result entry's token carries and the one reading of it every reader holds it
 // to (ParseCIRun), the session prefix a Legion daemon's own entry fixes, the longest an
-// introspection answer says it holds (MaxValidFor), and the one grammar of a token's list of
-// projects. It imports nothing of the broker — only the standard library and the project-key
+// introspection answer says it holds (MaxValidFor), the body, answer and bounds of a batch
+// introspection (IntrospectionBatch), and the one grammar of a token's list of projects. It
+// imports nothing of the broker — only the standard library and the project-key
 // rule internal/contracts generates — so the agent-secrets helper reads it without the broker's
 // storage.
 package oauthwire
@@ -864,4 +865,55 @@ type Introspection struct {
 	// It is what makes a stolen token useless: whoever reads this answer checks the caller's
 	// proof against it.
 	Thumbprint string `json:"jkt,omitempty"`
+}
+
+// MaxIntrospectionBatchTokens is the most tokens one batch introspection (POST
+// /v1/oauth/introspect/batch) names: 50,000, so one edge replica can renew every connection it
+// holds at ten times today's load while another replica stops. A body that names one more is
+// refused whole, at that token, before the rest of it is read.
+const MaxIntrospectionBatchTokens = 50_000
+
+// MaxIntrospectionBatchBytes is the most bytes the body of one batch introspection may hold: 32
+// MiB. MaxIntrospectionBatchTokens of the broker's 87-character tokens, each character written
+// as JSON's longest escape (\u00XX), take 26,250,012 bytes with their quotes, commas and the
+// object around them, so the longest list the count admits fits however a client escapes it.
+const MaxIntrospectionBatchBytes = 32 << 20
+
+// IntrospectionBatchRequest is the body of a batch introspection: the tokens to read back, each
+// answered as POST /v1/oauth/introspect answers it.
+type IntrospectionBatchRequest struct {
+	// Tokens are the access tokens to read back: 0 to MaxIntrospectionBatchTokens strings, in the
+	// order the answer keeps. A token named twice is answered at each of its positions.
+	Tokens []string `json:"tokens"`
+}
+
+// IntrospectionBatch is the answer of a batch introspection: one item for each token the request
+// named, at that token's position. The items name no token.
+type IntrospectionBatch struct {
+	// Results holds one item for each token of the request, in the request's order, a token named
+	// twice included; empty, never null, for a request that named none.
+	Results []IntrospectionBatchItem `json:"results"`
+}
+
+// IntrospectionBatchItem is one position of a batch introspection's answer: exactly one of Answer
+// and Error.
+type IntrospectionBatchItem struct {
+	// Answer is the token's introspection answer, the body POST /v1/oauth/introspect answers the
+	// same token with, its valid_for counted the same way; absent when Error is set.
+	Answer *Introspection `json:"answer,omitempty"`
+	// Error is the refusal POST /v1/oauth/introspect answers the same token with, in place of an
+	// answer: 503 HOLD_UNCHECKABLE, 500 STORED_CLAIM_MALFORMED or 503 DATABASE_UNAVAILABLE for a
+	// row the broker could not read back; absent when Answer is set.
+	Error *IntrospectionBatchError `json:"error,omitempty"`
+}
+
+// IntrospectionBatchError is the refusal one position of a batch introspection carries: the
+// status, code and message POST /v1/oauth/introspect refuses the same token with.
+type IntrospectionBatchError struct {
+	// Status is the HTTP status POST /v1/oauth/introspect refuses the token with.
+	Status int `json:"status"`
+	// Code is that refusal's code.
+	Code string `json:"code"`
+	// Message is that refusal's message, which names no token.
+	Message string `json:"message"`
 }

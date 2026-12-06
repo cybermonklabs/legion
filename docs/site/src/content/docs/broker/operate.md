@@ -156,9 +156,9 @@ its people sign in sets `BROKER_SIGNIN=off` instead, and that broker approves no
 A caller's **name** decides which of those routes its account reaches, so listing an account is
 not one authority but a choice between them. The broker knows three names: `dispatch`, which
 reaches every route Dispatch's server calls — the approval, denial, revocation and listing
-routes, `POST /v1/oauth/revoke`, and `POST /v1/oauth/introspect`; `listener`, which reaches
-`POST /v1/oauth/introspect` alone, for a resource server such as the Envoy listener that reads
-one of the broker's access tokens back and relays nobody's decision; and `access-review`, which
+routes, `POST /v1/oauth/revoke`, `POST /v1/oauth/introspect` and `POST /v1/oauth/introspect/batch`;
+`listener`, which reaches the two introspection routes alone, for a resource server such as the
+Envoy listener that reads the broker's access tokens and relays nobody's decision; and `access-review`, which
 reaches `GET /v1/grant-log` alone, for the quarterly review that reads the broker's record of
 who asked for what and who said yes, and changes nothing in it. The grant log is no part of what
 `dispatch` and `listener` carry, and neither of them reaches it. A listed caller on a route its
@@ -184,6 +184,31 @@ An exhausted answer admits nobody, without a same-request retry. Zero is expired
 A passed not-held deadline keeps its separate unavailable outcome, and a live held token stays held.
 The absolute `exp` and `not_held_until` fields remain readable.
 They set no local admission timer, but still bound a NATS user's protocol expiry.
+
+For many tokens, the same callers can use `POST /v1/oauth/introspect/batch` with `{"tokens":[...]}`.
+The route streams at most 50,000 strings under a 32 MiB body bound.
+This fits 50,000 current 87-character opaque tokens even when every character uses a six-byte JSON escape.
+Invalid input, an oversized body or token 50,001 returns `400 INVALID_REQUEST`.
+The broker refuses the first excess token without reading the remainder.
+Each request spends the introspection address bucket once, before caller verification.
+The route runs under the existing 45-second request deadline.
+
+The HTTP 200 body contains `results` in input order, with duplicates preserved.
+Each position contains exactly one of `answer` or `error`.
+An answer is the full scalar body, including its computed `valid_for`.
+An error contains `status`, `code` and the scalar refusal's safe `message`.
+An uncheckable hold is `503 HOLD_UNCHECKABLE`.
+A malformed stored project claim is `500 STORED_CLAIM_MALFORMED`.
+A row that cannot decode, an unregistered client or a malformed CI run is `503 DATABASE_UNAVAILABLE`.
+Other positions retain their own results.
+An empty input array returns an empty results array.
+
+One primary statement reads ordinary and narrowed access-token state using an array parameter with ordinality.
+The existing gate then decides once per distinct canonical person, including each machine operator.
+Four concurrent workers bound the gate calls, which inherit the request deadline and the gate's read reserve.
+If the shared statement fails, the whole request returns `503 DATABASE_UNAVAILABLE` without partial results.
+Authentication and rate refusals remain whole-request refusals.
+The broker echoes no token and performs no refresh-token fallback lookup.
 
 The verifier retains 44,000 answers through an expiry index.
 Its distinct-live-token peak is independent of retained occupancy, counting digests even when the cache is full.

@@ -503,7 +503,7 @@ func (g *graph) collect(file *ast.File, body ast.Node, params *ast.FieldList) (f
 				}
 			case g.funcs.declares(fun.Name):
 				s.kind, s.callee = siteCall, fun.Name
-				if (fun.Name == "readJSON" || fun.Name == "readCarriedBody" || fun.Name == "readHoldBody") && len(call.Args) > 2 {
+				if (fun.Name == "readJSON" || fun.Name == "readCarriedBody" || fun.Name == "readHoldBody" || fun.Name == "readIntrospectionBatchBody") && len(call.Args) > 2 {
 					if u, ok := call.Args[2].(*ast.UnaryExpr); ok {
 						if id, ok := u.X.(*ast.Ident); ok {
 							s.bodyType = locals[id.Name]

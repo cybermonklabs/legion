@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  Dispatch, the Envoy listener and the NATS auth service now admit a broker token only within the
+  `valid_for` its introspection answer names, counted on their own monotonic clocks from the moment
+  they sent that introspection: at most eight seconds, whatever the answer's `exp` and
+  `not_held_until` say. The deadline is checked for the request that opened the introspection, for
+  each request that waited on it, for each cached use, and again after the proof's replay record
+  or the NATS hold row is read. An answer that names no `valid_for`, as every answer of a broker
+  built before it does, or names a count outside 0 to 8, admits nobody and is answered as a broker
+  that could not be reached (503 `BROKER_UNAVAILABLE`, NATS `broker_unreachable`); so is an answer
+  that ran out before admission. An answer of 0 is an expired token, or, where the person's
+  not-held deadline has passed, the existing deadline-passed refusal. The broker that writes
+  `valid_for` must be deployed before this release. The verifier's answer cache now holds 44,000
+  answers, and Dispatch and the listener export the most distinct live tokens they have seen at
+  once (`envoy_dispatch_broker_token_live_peak`, `envoy_listener_broker_token_live_peak`) beside
+  that capacity (`envoy_dispatch_broker_token_cache_capacity`,
+  `envoy_listener_broker_token_cache_capacity`).
+time: 2026-12-06T19:55:42Z
+custom:
+    Issue: INFRA-7125
