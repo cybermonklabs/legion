@@ -493,9 +493,7 @@ test("the INFRA-1196-shaped issue's paragraphs hold its requirements and questio
   const requirements = censusCount(census, "largest_issue.requirements");
   const questions = censusCount(census, "largest_issue.questions");
   const paragraphs = requirements + questions - 1;
-  expect(() =>
-    shapesFromCensus(withCount(census, "largest_issue.paragraphs", paragraphs))
-  ).toThrow(
+  expect(() => shapesFromCensus(withCount(census, "largest_issue.paragraphs", paragraphs))).toThrow(
     `largest_issue holds ${paragraphs} paragraphs, ${requirements} requirements and ` +
       `${questions} questions`
   );

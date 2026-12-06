@@ -17,7 +17,7 @@
  *  when this module loads. */
 
 import { readFileSync } from "node:fs";
-import type { BlockAttributeValue } from "@legion/contracts/dispatch-api-v2";
+import type { BlockAttributeValue } from "@legion/contracts";
 
 /** A query value that names a row: an id or a key, sent as itself and recorded as `{id}` or
  *  `{key}`. It is the contract's name and value pair (`BlockAttributeValue`), its name narrowed to
