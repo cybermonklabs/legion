@@ -1702,10 +1702,10 @@ every merge group whatever its job's time
 job already runs on both with Go set up, so the step adds no job, no runner allocation and no queue
 wait, and repeats no checkout or setup.
 
-It runs under the notices step's condition: when the go_notices filter matched, which it does for
-every Go and module file of the repository, or when `changes` did not succeed. A change with no Go
-file cannot add an import. It runs after the go-notices restore, since its go commands write the
-module cache that restore names
+It runs under the notices step's condition: when the changes job's `go_notices` output is true,
+which the first job answers from the targets of lint's go-notices unit (below), or when `changes`
+did not succeed. A change with no Go file cannot add an import. It runs after the go-notices
+restore, since its go commands write the module cache that restore names
 (.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names),
 and so reads the modules that entry holds, those the release builds of this same module use among
 them, rather than downloading them. The entry holds no golangci-lint: ci-caches.yaml's notices job,
@@ -1721,17 +1721,28 @@ the quality report later in the same job runs that version from, under its cache
 binary is there (`tools/quality/internal/tools/golangci.go#golangciInstall`), so a pull-request
 run builds golangci-lint once.
 
-Rule 4 of .github/scripts/check-ci-filters.sh needs a Run of a gate on the job to claim each go
-command a step starts. The version read, the install and the run are outside the simple form, so
-`.github/ci-gates/lint.go_notices.py#GATE` pins the step whole, to
-`.github/scripts/ci_job_reads.py#BOUNDARY_SCRIPT`, with one Run that stands for what golangci-lint
-loads: a build (mode `build`) of those two patterns in packages/envoy, which loads their packages
-without their tests and runs nothing, as golangci-lint loads them with `run.tests` false. The gate
-reads the configuration and the pin file too, so a change to either selects the step. The cost of
-the shared filter: it now also selects every file that sits beside the Go files of the packages
-Dispatch's server builds from and every file they embed (cmd/dispatch/README.md among them), so a
-change to one of those, or to the configuration, also runs the notices step and the release-path
-check.
+Its reads are a target of their own, `//.github/ci/jobs:lint_boundary_steps`, one of the three
+targets of lint's go-notices unit (`.github/workflows/ci-job-lint.yaml#BAZEL_TARGETS`), so the
+first job answers `go_notices` true when Bazel reaches it. It holds two aggregates of each of
+packages/envoy/internal/dispatch and packages/envoy/cmd/dispatch, which `bazel/tree-aggregates.sh`
+writes and holds to the packages under each directory, so a package added there fails the
+tree-aggregates-complete case of `.github/scripts/ci-bazel-jobs.test.sh` until the script writes
+it in. The `tree` aggregates (`//packages/envoy/internal/dispatch:tree`,
+`//packages/envoy/cmd/dispatch:tree`) hold every file under the two directories, the files where a
+denied import or a raw NATS handle would be written, tests and test data among them. The `go_tree`
+aggregates (`//packages/envoy/internal/dispatch:go_tree`, `//packages/envoy/cmd/dispatch:go_tree`)
+are go_srcs over every Go package under them, so they hold the sources of every package of this
+repository those packages import, which golangci-lint loads to type-check them. The target also
+holds the workspace and module files the host go reads (`//:go_work`), the configuration and the
+pin file. A change to any of those selects the step, a change to a test file under the two
+directories too, though `run.tests` false keeps the step from reading tests. The cost of the
+shared output: such a change also runs the notices step and the release-path check, as a change to
+their targets runs the boundary step. The step-transitive-reads case of
+`.github/scripts/ci-bazel-jobs.test.sh` holds every file git tracks under the two directories, a
+source of a package the server imports and no release command of the notices step does
+(internal/pgmigrate), one of a package that among the step's packages only the test helpers under
+internal/dispatch import (internal/testpg/testdb), the configuration, the pin file and go.work to
+the target.
 
 ## Why every Biome step prints every warning and error
 
@@ -2267,7 +2278,7 @@ the merge queue's full lane holds these rows already, and a pull request that se
 (.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane), whose `chromium` project
 holds every one of them.
 
-Budget. The shard job's 40 minutes hold both lanes: the full lane's browser step carries 18, and
+Budget. The shard job's 56 minutes hold both lanes: the full lane's browser step carries 34, and
 the pull-request lane's carries 14 in its own step, since the lane's own rows took 155 s at most
 over the 18 legs named above, with 3 more for the reference rows' step, the 92 s step's hang guard
 (.github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step has the sum).

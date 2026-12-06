@@ -58,12 +58,13 @@ jobs:
     timeout-minutes: 30
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      # Step-gate unit: ci.yaml's first job answers the go_notices output from these two targets
-      # (bazel/bazel-select.sh). lint runs on every change and runs those two steps directly below.
+      # Step-gate unit: ci.yaml's first job answers the go_notices output from these three targets
+      # (bazel/bazel-select.sh). lint runs on every change and runs those three steps directly below.
       BAZEL_UNIT: lint/go-notices
       BAZEL_TARGETS: >-
         //.github/ci/jobs:lint_go_notices_steps
         //.github/ci/jobs:lint_release_paths_steps
+        //.github/ci/jobs:lint_boundary_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
