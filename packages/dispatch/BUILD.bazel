@@ -178,6 +178,16 @@ bun_script_test(
     script = "check:programs",
 )
 
+# What the web app's build reads: what every target reads, and every test file of web/. Tailwind
+# scans the build's root (web/, web/vite.config.ts), test files among its files, for the classes
+# and the `--color-*` tokens it writes: a `@theme` token of web/src/styles.css that a test file
+# alone names (web/src/theme/page-colours.test.ts) is in the built sheet, and the CSS class check
+# (web/src/theme/classes-in-build-css.ts) holds the sheet to every token styles.css declares.
+_BUILD_DATA = _LANE_DATA + glob([
+    "web/**/*.test.ts",
+    "web/**/*.test.tsx",
+])
+
 # Job dispatch-ui (unit dispatch-ui/dispatch-ui): the dashboard's build, its chunk-rule check, its
 # CSS class check and its asset-size check, in that order (scripts/build-checks.sh).
 bun_script_test(
@@ -186,7 +196,7 @@ bun_script_test(
         "bash",
         "scripts/build-checks.sh",
     ],
-    data = _LANE_DATA,
+    data = _BUILD_DATA,
 )
 
 # What the web app's build (:build) reads from the sources, without the Bun toolchain and the
@@ -196,7 +206,7 @@ bun_script_test(
 # (and //:bun_install_inputs) and not the target, whose data would fetch @bun and install @bun_deps.
 filegroup(
     name = "build_inputs",
-    srcs = _LANE_DATA,
+    srcs = _BUILD_DATA,
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//docs/site:__pkg__",

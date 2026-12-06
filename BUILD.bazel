@@ -156,6 +156,10 @@ filegroup(
         ".github/workflows/dispatch-browser.yaml",
         # e2e/__tests__/unit-repeat-budgets.test.ts and unit-repeat.test.ts read its budgets and steps.
         ".github/workflows/dispatch-unit-repeat.yaml",
+        # e2e/__tests__/census-scripts.test.ts runs the census's scripts group over this
+        # repository, which reads the guide of both packages' tests for the commands it names
+        # (web/scripts/census/groups/scripts.ts).
+        "docs/testing.md",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
