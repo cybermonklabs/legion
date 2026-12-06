@@ -15,7 +15,10 @@
  *    (`table`, `role=table`, `role=grid`), a board's lanes (a box marked
  *    `data-layout-scroll="board"`) or one picture (`img`, `picture`, `video`, `canvas`) the box
  *    scrolls no further than (with its own padding), or when the box is a code block scrolling its
- *    own lines, a data table's own box or the board box. Anything else that overflows - a row of
+ *    own lines, a data table's own box, the board box or a display formula's own box (the preview
+ *    `[data-math="block"] > [data-math-preview]` that `packages/proof-editor/src/math-katex.css`
+ *    lets scroll). A display formula is exempt only as that box: a box around it that scrolls for
+ *    it, and an inline formula's preview, are breaches. Anything else that overflows - a row of
  *    chips next to a table, a strip of pictures narrow or wide, a picture pushed past the box by
  *    what stands beside it, an icon's `svg`, the box's own text - makes it a breach.
  *  - `clipped`: something is cut off at a side with no sign of it, in one of four ways.
@@ -108,7 +111,13 @@ export function measureLayout(): LayoutReading {
   const PICTURE = "img, picture, video, canvas";
   const PICTURE_OR_ICON = `${PICTURE}, svg`;
   const CODE_OR_PICTURE = `pre, ${PICTURE_OR_ICON}`;
-  const SCROLLS_FOR = "pre, table, [role='table'], [role='grid'], [data-layout-scroll='board']";
+  /** What a box may scroll for when everything past its edges is, or sits in, one of them. */
+  const HOLDS_WIDE = "pre, table, [role='table'], [role='grid'], [data-layout-scroll='board']";
+  /** A display formula's own box, which scrolls itself and nothing around it may scroll for: an
+   *  inline formula's preview and the formula's wrapper match nothing here. */
+  const FORMULA_BOX = "[data-math='block'] > [data-math-preview]";
+  /** The boxes that may scroll sideways inside their own box. */
+  const SCROLLS_FOR = `${HOLDS_WIDE}, ${FORMULA_BOX}`;
   /** A line's or a box's horizontal extent. */
   type Span = { readonly left: number; readonly right: number };
   /** One pixel of slack on every edge: a box's edges are fractional, its scroll sizes whole. */
@@ -366,9 +375,10 @@ export function measureLayout(): LayoutReading {
     );
     const ownText = textRunsPast(el);
     // Exempt only what a code block, a data table or a board's lanes inside this box hold: a
-    // strip in a table's cell or a board's card is no table and no board scrolling in its own box.
+    // strip in a table's cell or a board's card is no table and no board scrolling in its own box,
+    // and a display formula scrolls in its own box alone, so no box around it scrolls for it.
     const isExemptOverflowSource = (inner: Element): boolean => {
-      const holder = inner.closest(SCROLLS_FOR);
+      const holder = inner.closest(HOLDS_WIDE);
       if (holder !== null && el.contains(holder)) return true;
       const picture = inner.closest(PICTURE);
       if (picture === null) return false;

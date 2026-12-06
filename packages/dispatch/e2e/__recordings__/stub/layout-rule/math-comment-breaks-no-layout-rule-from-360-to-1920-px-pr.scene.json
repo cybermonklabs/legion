@@ -1,0 +1,29 @@
+{
+  "broadcast": "e5ba83e0-800c-4a70-9b6f-e2c93c88e053",
+  "deliveryQuery": "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z",
+  "issue": "CORE-1",
+  "issueArtifactSlug": "requirements-md",
+  "machine": "build-host",
+  "person": "alice",
+  "pipelineAt": "2026-10-02T12:00:00Z",
+  "readMarks": {
+    "agents": {
+      "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01": [
+        "346767da-0f7b-4489-8351-4175306d761a"
+      ]
+    },
+    "documents": {
+      "a1a7ad39-5a6a-416d-8bc6-6ca9b613a0cc": 1
+    }
+  },
+  "priority": "every-change-that-reaches-the-build-fleet-is-verified-before-a-person-reads-it",
+  "project": "CORE",
+  "projectDocumentSlug": "runbook",
+  "agentArtifactSlug": "layout-stress-screenshot-of-the-issue-header-at-1280-png",
+  "agentSession": "019a5200-0008-7a00-8000-000000000008",
+  "inboxApproval": "7f9172b0-e781-483c-87c0-d74a5c4c115e",
+  "mathComment": "47448ee8-3ea5-4680-9262-1f3e5822b22c",
+  "mathDocumentSlug": "wide-formula-md",
+  "mathIssue": "STRESS-1",
+  "seededAt": "2026-12-06T06:48:39.919Z"
+}

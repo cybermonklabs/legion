@@ -360,6 +360,26 @@ const defects: readonly {
     name: "a strip of chips that scrolls in a board's card",
   },
   {
+    // An inline formula keeps its per-piece clip and may not scroll: its preview is no display
+    // formula's own box, so a preview made to scroll is a box that scrolls sideways.
+    body:
+      '<span data-math="inline"><span data-math-preview data-testid="inline-formula" style="display: inline-block; overflow-x: auto; white-space: nowrap; width: 100px">' +
+      `${LONG}</span></span>`,
+    kind: "box-scroll",
+    locator: '[data-testid="inline-formula"]',
+    name: "an inline formula's preview that scrolls sideways",
+  },
+  {
+    // A display formula scrolls in its own box alone: the formula's wrapper, scrolling for a
+    // formula box wider than itself, is a box that scrolls sideways.
+    body:
+      '<div data-math="block" data-testid="formula-wrapper" style="overflow-x: auto; width: 200px">' +
+      '<div data-math-preview style="height: 20px; width: 400px"></div></div>',
+    kind: "box-scroll",
+    locator: '[data-testid="formula-wrapper"]',
+    name: "a display formula's wrapper that scrolls for the formula's box",
+  },
+  {
     // A chip inside an inline span the box's ellipsis excuses: the span's text is the ellipsis's
     // to stand in for, the chip is still pushed out of its row.
     body:
@@ -432,6 +452,9 @@ const allowed = [
   // An icon's own drawing past its box: the svg cuts it, as a picture may.
   '<svg height="20" width="20"><rect height="10" width="40" x="-10" y="0"></rect></svg>',
   '<div data-layout-scroll="board" style="overflow-x: auto; width: 200px"><div style="display: flex; height: 20px; width: 800px"></div></div>',
+  // A display formula's own box scrolling for the formula it holds, as
+  // `packages/proof-editor/src/math-katex.css` lets it.
+  '<div data-math="block"><div data-math-preview style="overflow: auto hidden"><span style="display: inline-block; height: 20px; width: 800px"></span></div></div>',
   `<div data-layout-group="labels" data-layout-open>${entries(15)}<button data-layout-more type="button">Show fewer</button></div>`,
   `<div data-layout-group="components">${entries(10)}<button data-layout-more type="button">+5</button></div>`,
   `<div style="position: relative">A label<span style="clip: rect(0, 0, 0, 0); height: 1px; overflow: hidden; position: absolute; white-space: nowrap; width: 1px">${LONG}</span></div>`,

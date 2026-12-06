@@ -31,6 +31,10 @@
  *  - six open asks for the reader with long questions and long options, two of them replied to
  *    by an agent (the Inbox's reply chip), and a mention reply from a session with a long title;
  *  - a project with an 80-character name, the server's cap (the Settings forms' project pickers);
+ *  - in that project, an issue whose document and comment each hold a display formula wider than
+ *    its column between two paragraphs (the math routes), which the server reads as math nodes
+ *    only under staged creation (`DISPATCH_TEST_CREATE_STAGED=1`): `requireFormulaAsMath` refuses
+ *    a seed whose server read the formula as text, for the rows that read it;
  *  - twelve sessions on the machine `/machines/:machine` opens, each in a tmux window of its own,
  *    the first holding fourteen roles (the machine page's window strip, the Agents page's rows,
  *    its roles list and its chosen agents);
@@ -60,6 +64,7 @@ import {
   createPriority,
   createProject,
   editArtifact,
+  getComment,
   getIssue,
   listIssueArtifacts,
   listPriorities,
@@ -81,6 +86,7 @@ import {
   ARCHITECTURE_REPO,
   type LayoutSeed,
   STRESS_LABELS,
+  WIDE_FORMULA_MARKDOWN,
 } from "./layout-routes";
 import { seedReviewRoutes } from "./review-seed";
 import { dateIssueBack, setNextIssueNumber } from "./seed";
@@ -311,6 +317,21 @@ async function seedGithub(issue: string): Promise<void> {
       pulls,
     },
   });
+}
+
+/** Refuses a stress seed whose server read the math routes' formula as text rather than as a
+ *  math node, which an ordinary server does: the math rows would then read pages with no formula
+ *  on them. A comment's display tree is the server's own reading of its text, as the dashboard
+ *  asks for it (`Dispatch-Trees: 1`). */
+export async function requireFormulaAsMath(seed: LayoutSeed): Promise<void> {
+  const comment = await getComment(seed.mathComment, { headers: { "Dispatch-Trees": "1" } });
+  if (!JSON.stringify(comment).includes('"type":"math_block"')) {
+    throw new Error(
+      "the server reads the math routes' formula as text, not as a math node: record the " +
+        "layout rows against a server started with DISPATCH_TEST_CREATE_STAGED=1 " +
+        "(e2e/layout-rule.stub.e2e.ts)"
+    );
+  }
 }
 
 /** Seeds the review corpus and the stress layer on top of it into an empty database; the caller
@@ -560,6 +581,20 @@ export async function seedLayoutStress({
     ),
   });
 
+  // The math routes' document and comment (`math-document`, `math-comment` in
+  // `e2e/layout-routes.ts`), each a paragraph, a display formula wider than its column and a
+  // paragraph.
+  const mathIssue = await createIssue({
+    force: true,
+    project: "STRESS",
+    title: "A display formula wider than its column, in a document and in a comment",
+  });
+  const { artifact: mathDocument } = await createIssueArtifact(mathIssue.key, {
+    content: WIDE_FORMULA_MARKDOWN,
+    name: "wide-formula.md",
+  });
+  const mathComment = await createComment(mathIssue.key, { body: WIDE_FORMULA_MARKDOWN });
+
   // The agent pages: a replayed conversation and a picture of the live session.
   const live = stressSession(7);
   await publishAgentStreamFrame(
@@ -669,6 +704,9 @@ export async function seedLayoutStress({
     agentArtifactSlug,
     agentSession: live.session_id,
     inboxApproval: approvalRequest.ask.id,
+    mathComment: mathComment.id,
+    mathDocumentSlug: mathDocument.slug,
+    mathIssue: mathIssue.key,
     // A clock read, after every write: the rows pin the page clock a minute past it.
     seededAt: new Date().toISOString(),
   };

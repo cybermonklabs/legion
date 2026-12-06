@@ -1,10 +1,12 @@
 /** The pages the layout layer reads against the layout rule: every reviewed page of
  *  `e2e/review-routes.ts`, the pages that list excludes only because a pixel comparison or a scan
  *  would not read them the same twice, two pages a reader's choice in this browser draws another
- *  way - the new issue page and the project's board - and the project page and its Architecture
- *  tab, which draw from the architecture source the stress layer syncs on the server. A route may
- *  also carry states - what the page draws once the reader has acted on it - each read at every
- *  width after the plain load.
+ *  way - the new issue page and the project's board - the project page and its Architecture
+ *  tab, which draw from the architecture source the stress layer syncs on the server, and a
+ *  document and a comment that each hold a display formula wider than its column (the math
+ *  routes). A route may also carry states - what the page draws once the reader has acted on it -
+ *  each read at every width after the plain load, and facts each of its readings must show beyond
+ *  the rule (`holds`).
  *
  *  `e2e/layout-rule.stub.e2e.ts` reads them all, against a recording of their HTTP answers and of
  *  the document and live sockets they draw from (`e2e/layout-sockets.ts`), on every pull request.
@@ -40,6 +42,13 @@ export interface LayoutSeed extends ReviewSeed {
    *  after it, so every relative time a page draws ("2 minutes ago") reads the same gap on every
    *  run, and a replay of an old recording does not widen it to "3 weeks ago". */
   readonly seededAt: string;
+  /** The issue the two math routes open (`math-document`, `math-comment`), whose document and
+   *  comment each hold `WIDE_FORMULA_MARKDOWN`. */
+  readonly mathIssue: string;
+  /** That document's slug. */
+  readonly mathDocumentSlug: string;
+  /** That comment's id. */
+  readonly mathComment: string;
 }
 
 /** The name of that picture, which its page draws as its heading. */
@@ -69,6 +78,25 @@ export const STRESS_LABELS = [
   // A label of 40 wide characters with no break, the most the server takes (`maxIssueLabel16`).
   "mw".repeat(20),
 ];
+
+/** The display formula the math routes' document and comment hold, on lines of their own: forty
+ *  fractions and powers in one sum, which KaTeX draws on one line wider than the widest column
+ *  the five widths draw, so it scrolls sideways in its own box at every width. */
+export const WIDE_FORMULA = Array.from(
+  { length: 40 },
+  (_, index) => String.raw`\frac{a_{${index + 1}}}{b_{${index + 1}}} x^{${index + 1}}`
+).join(" + ");
+/** The paragraphs before and after that formula, each long enough that its column wraps it at
+ *  every width, and each with no character markdown reads as a mark. */
+export const FORMULA_PROSE = [
+  "Above the formula: a display formula wider than its column scrolls sideways inside its own box, at the size its author wrote it, and nothing else moves for it. These words wrap inside the same column at every width from a phone to a wide screen, so no line of them runs past the edge of the column however wide the formula below them draws.",
+  "Below the formula: the column keeps the width the page gives it, and the words after the formula wrap inside it as the words before it do. Neither the thread nor the document around the formula scrolls sideways, and the page itself never grows wider than the window the reader set, at any of the five widths the layout rule reads.",
+] as const;
+/** The text of the math routes' document and comment: a paragraph, the formula, a paragraph. */
+export const WIDE_FORMULA_MARKDOWN = `${FORMULA_PROSE[0]}\n\n$$\n${WIDE_FORMULA}\n$$\n\n${FORMULA_PROSE[1]}\n`;
+/** A display formula's own box: the preview `packages/proof-editor/src/math-katex.css` lets
+ *  scroll sideways, the one box `measureLayout` lets scroll for a formula (its `SCROLLS_FOR`). */
+const FORMULA_BOX = "[data-math='block'] > [data-math-preview]";
 
 /** Opens every closed `CappedGroup` in `scope`, one "+N" press at a time, until none is closed,
  *  and answers how many presses that took. It reads the component's own contract: a closed group
@@ -155,6 +183,16 @@ export interface LayoutRoute {
    *  where it is fewer than `MIN_ELEMENTS` (`e2e/layout-check.ts`), with why. The route's ready
    *  locators still have to be on the screen first, so a sign-in page or a skeleton still fails. */
   readonly minElements?: { readonly count: number; readonly reason: string };
+  /** What each reading of the route must show beyond the rule, read on the settled page after
+   *  its layout reading (`checkLayout` in `e2e/layout-check.ts`). */
+  readonly holds?: (page: Page) => Promise<RouteFacts>;
+}
+
+/** What a route's `holds` read: its readings, as the words of the row's printed line, and a
+ *  sentence for each fact the page does not show. */
+export interface RouteFacts {
+  readonly read: string;
+  readonly unheld: readonly string[];
 }
 
 /** The Peek drawer, the Inbox over the page it is opened from: the compact header's Peek below
@@ -481,6 +519,196 @@ const reviewed: readonly LayoutRoute[] = reviewRoutes
     ...additions[name],
   }));
 
+/** What `readWideFormula` reads of a page that holds a display formula wider than its column,
+ *  every length in CSS pixels. */
+interface WideFormulaReading {
+  /** Each display formula's own box the page draws: how wide the box is, how wide what it holds
+   *  is (its scroll width), how wide the formula is laid out alone, with no column around it, and
+   *  the box's two edges. */
+  readonly formulas: readonly {
+    readonly alone: number;
+    readonly box: number;
+    readonly content: number;
+    readonly left: number;
+    readonly right: number;
+  }[];
+  /** Each drawn paragraph whose words are one of the prose paragraphs, by its index among them:
+   *  its own box's edges, which are its column's, the leftmost and rightmost edge of its lines,
+   *  its widest line and how many lines it takes. */
+  readonly prose: readonly {
+    readonly paragraph: number;
+    readonly left: number;
+    readonly right: number;
+    readonly linesLeft: number;
+    readonly linesRight: number;
+    readonly widestLine: number;
+    readonly lines: number;
+  }[];
+  /** Every other box that scrolls sideways, as its tag and test id. */
+  readonly otherScrollers: readonly string[];
+  /** How wide the document is, and the viewport. */
+  readonly page: number;
+  readonly viewport: number;
+}
+
+/** Reads the page's display formulas in their own boxes (`box`) and the paragraphs of
+ *  `paragraphs` around them (`WideFormulaReading`). Runs in the page, so it closes over nothing.
+ *  A formula is laid out alone for one measure - a copy of what its box holds, at the box's type
+ *  size, in a box as wide as its content under `body`, outside every box of the page - and the
+ *  copy is removed in the same task, so no frame draws it. */
+function readWideFormula({
+  box,
+  paragraphs,
+}: {
+  readonly box: string;
+  readonly paragraphs: readonly string[];
+}): WideFormulaReading {
+  const shown = (el: Element): boolean =>
+    el.getClientRects().length > 0 && el.checkVisibility({ visibilityProperty: true });
+  const formulas = [...document.querySelectorAll(box)].filter(shown).map((formula) => {
+    const edges = formula.getBoundingClientRect();
+    const alone = document.createElement("div");
+    alone.style.cssText = `font-size: ${getComputedStyle(formula).fontSize}; left: 0; position: absolute; top: 0; visibility: hidden; width: max-content`;
+    alone.append(...[...formula.childNodes].map((child) => child.cloneNode(true)));
+    document.body.append(alone);
+    const width = alone.getBoundingClientRect().width;
+    alone.remove();
+    return {
+      alone: width,
+      box: formula.clientWidth,
+      content: formula.scrollWidth,
+      left: edges.left,
+      right: edges.right,
+    };
+  });
+  const words = (el: Element): string => (el.textContent ?? "").replace(/\s+/g, " ").trim();
+  const prose = [...document.querySelectorAll("p")]
+    .filter((p) => shown(p) && paragraphs.includes(words(p)))
+    .map((p) => {
+      const edges = p.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(p);
+      const lines = [...range.getClientRects()].filter((rect) => rect.width > 0);
+      return {
+        left: edges.left,
+        lines: new Set(lines.map((rect) => Math.round(rect.top))).size,
+        linesLeft: Math.min(...lines.map((rect) => rect.left)),
+        linesRight: Math.max(...lines.map((rect) => rect.right)),
+        paragraph: paragraphs.indexOf(words(p)),
+        right: edges.right,
+        widestLine: Math.max(...lines.map((rect) => rect.width)),
+      };
+    });
+  const otherScrollers = [...document.body.querySelectorAll("*")]
+    .filter((el) => {
+      const overflow = getComputedStyle(el).overflowX;
+      return (
+        (overflow === "auto" || overflow === "scroll") &&
+        shown(el) &&
+        el.scrollWidth > el.clientWidth + 1 &&
+        !el.matches(box)
+      );
+    })
+    .map((el) => {
+      const testId = el instanceof HTMLElement ? el.dataset.testid : undefined;
+      return `${el.tagName.toLowerCase()}${testId === undefined ? "" : `[data-testid="${testId}"]`}`;
+    });
+  const root = document.documentElement;
+  return {
+    formulas,
+    otherScrollers,
+    page: Math.max(root.scrollWidth, document.body.scrollWidth),
+    prose,
+    viewport: root.clientWidth,
+  };
+}
+
+/** One pixel of slack on every edge, as `measureLayout` allows: a box's edges are fractional,
+ *  its scroll sizes whole. */
+const SLACK_PX = 1;
+
+/** What a page that holds `WIDE_FORMULA_MARKDOWN` shows at every width (the Verification of
+ *  dispatch://LINUX-2768, c-staged step 8): the formula draws at its full size - what its box
+ *  holds is as wide as the formula laid out alone - and is wider than that box, so it scrolls
+ *  sideways inside it; the box stands in the column of the paragraphs around it, and their lines
+ *  fit that column; and no other box and not the page scroll sideways. */
+async function holdsWideFormula(page: Page): Promise<RouteFacts> {
+  // Read after the route settled and its layout reading was taken, as `measureLayout` reads the
+  // page: the formula, the paragraphs and every box are drawn by then.
+  const reading = await page.evaluate(readWideFormula, {
+    box: FORMULA_BOX,
+    paragraphs: [...FORMULA_PROSE],
+  });
+  const px = (length: number): string => `${Math.round(length)}px`;
+  const unheld: string[] = [];
+  if (reading.formulas.length === 0) unheld.push("the page draws no display formula's box");
+  for (const formula of reading.formulas) {
+    if (Math.abs(formula.content - formula.alone) > SLACK_PX) {
+      unheld.push(
+        `the formula's box holds ${px(formula.content)} of a formula ${px(formula.alone)} wide alone, so the formula does not draw at its full size`
+      );
+    }
+    if (formula.content <= formula.box + SLACK_PX) {
+      unheld.push(
+        `the formula is ${px(formula.content)} in its ${px(formula.box)} box, no wider than its column, so the reading shows no scroll inside its own box`
+      );
+    }
+  }
+  const undrawn = FORMULA_PROSE.filter(
+    (_, index) => !reading.prose.some((paragraph) => paragraph.paragraph === index)
+  );
+  if (undrawn.length > 0) {
+    unheld.push(`the page draws ${undrawn.length} of the paragraphs around the formula nowhere`);
+  }
+  for (const paragraph of reading.prose) {
+    const column = `${px(paragraph.left)}-${px(paragraph.right)}`;
+    if (
+      paragraph.linesLeft < paragraph.left - SLACK_PX ||
+      paragraph.linesRight > paragraph.right + SLACK_PX
+    ) {
+      unheld.push(
+        `the lines of a paragraph span ${px(paragraph.linesLeft)}-${px(paragraph.linesRight)}, past its ${column} column`
+      );
+    }
+    for (const formula of reading.formulas) {
+      if (formula.left < paragraph.left - SLACK_PX || formula.right > paragraph.right + SLACK_PX) {
+        unheld.push(
+          `the formula's box spans ${px(formula.left)}-${px(formula.right)}, outside the ${column} column of the paragraphs around it`
+        );
+      }
+    }
+  }
+  if (reading.otherScrollers.length > 0) {
+    unheld.push(
+      `boxes other than a display formula's own scroll sideways: ${reading.otherScrollers.join(", ")}`
+    );
+  }
+  if (reading.page > reading.viewport + SLACK_PX) {
+    unheld.push(`the page is ${px(reading.page)} wide in a ${px(reading.viewport)} viewport`);
+  }
+  const read = [
+    ...reading.formulas.map(
+      (formula) =>
+        `formula box=${px(formula.box)} content=${px(formula.content)} alone=${px(formula.alone)}`
+    ),
+    ...reading.prose.map(
+      (paragraph) =>
+        `prose${paragraph.paragraph + 1} widest-line=${px(paragraph.widestLine)} lines-span=${px(paragraph.linesRight - paragraph.linesLeft)} column=${px(paragraph.right - paragraph.left)} lines=${paragraph.lines}`
+    ),
+    `other-scrollers=${reading.otherScrollers.length}`,
+    `page=${px(reading.page)} viewport=${px(reading.viewport)}`,
+  ].join(" ");
+  return { read, unheld };
+}
+
+/** The wide formula drawn by KaTeX in its own box, and the paragraph after it. */
+function wideFormulaDrawn(page: Page): Locator[] {
+  return [
+    page.locator(`${FORMULA_BOX} .katex-display`).filter({ visible: true }).first(),
+    page.getByText(FORMULA_PROSE[1], { exact: true }).filter({ visible: true }).first(),
+  ];
+}
+
 /** The routes the review table excludes that this layer does not read either, each with why.
  *  Every other excluded route is read below; `e2e/__tests__/layout-routes.test.ts` holds the two
  *  lists to the table. */
@@ -582,5 +810,35 @@ export const layoutRoutes: readonly LayoutRoute[] = [
       page.getByRole("heading", { name: AGENT_PICTURE }),
       page.getByRole("img", { name: `${AGENT_PICTURE} version 1` }),
     ],
+  },
+  // The math routes: a display formula wider than its column between two paragraphs, in a
+  // document and in a comment (the Verification of dispatch://LINUX-2768, c-staged step 8). The
+  // formula may scroll sideways in its own box alone, and each reading also holds it to its full
+  // size, the paragraphs to their column, and every other box and the page to no sideways scroll
+  // (`holdsWideFormula`). The page is the ordinary dashboard, which draws a stored formula; only
+  // staged creation stores one, so the recording run's server is a staged one
+  // (`e2e/layout-rule.stub.e2e.ts`).
+  {
+    holds: holdsWideFormula,
+    name: "math-document",
+    // The document in its editor, as `issue-artifact` reads it.
+    path: (seed) => `/issues/${seed.mathIssue}/artifacts/${seed.mathDocumentSlug}`,
+    pattern: "/issues/:key/*",
+    // The connection dot, and the header with its arrival ring gone, as the issue-artifact row
+    // waits for them; then the formula KaTeX drew and the paragraph after it.
+    ready: (page) => [
+      page.getByRole("status", { name: "connected" }),
+      page.locator('[data-testid="artifact-header"]:not([data-highlighted])'),
+      ...wideFormulaDrawn(page),
+    ],
+  },
+  {
+    holds: holdsWideFormula,
+    name: "math-comment",
+    // The comment's own address, which opens its thread as the page lands: in the Conversation's
+    // list from 768 px up, and in the thread view that takes the screen below it.
+    path: (seed) => `/issues/${seed.mathIssue}/comments/${seed.mathComment}`,
+    pattern: "/issues/:key/*",
+    ready: wideFormulaDrawn,
   },
 ];
