@@ -1,18 +1,22 @@
 kind: Fixed
 body: |-
-  A read of the deployed stream's subjects that a `bus.Client` starts again for a judgement while
-  nats.go holds its connection lock, as a reconnect's handshake holds it, now lands once the lock
-  is let go. nats.go arms the read's two-second bound before the read's request waits for that
-  lock, so such a read spent its whole bound waiting and failed. A publish whose transport joined
-  the read, which a publish does once the read is two seconds old, then went over core NATS on the
-  subjects the client held: a topic only a newer build's stream subject captures was stored with
-  no `Nats-Msg-Id` and no acknowledgement. A fresh judgement that waited for the read
-  (`SubjectsAsk.Uncaptured`) had no read to answer on and answered the topic captured. The read
-  now reads the connection's status first, on its own goroutine, which waits out a hold of the
-  lock already in progress, and its bound starts after that, so it no longer spends its bound
-  behind the lock; a publish or judgement that waits for the read still ends at its own context.
-  A reconnect that begins after that wait can still end the read, which then fails as any other
-  read does.
+  A `bus.Client` now waits for an existing hold of nats.go's connection lock before starting a
+  judgement's subjects-read bound. This wait runs on the read's own goroutine.
+  Previously, nats.go started the two-second bound before the request waited for the lock.
+  A hold longer than that bound made the read fail once the lock was released.
+  An unanswered reconnect handshake can hold the lock that long.
+  A publish joins the read once the read is two seconds old.
+  When that read failed, the publish used core NATS and the subjects the client already held.
+  A topic only a newer build's stream subject captures was then stored with no `Nats-Msg-Id`
+  and no acknowledgement.
+  A fresh judgement (`SubjectsAsk.Uncaptured`) had no read to answer on.
+  It answered a topic no stream captures as captured.
+  The listener therefore did not refuse a publish to that topic or warn about a registration
+  naming it.
+  The read now reads the connection's status first, so its bound starts after the existing
+  connection-lock hold ends.
+  A publish or judgement waiting for the read still ends at its own context.
+  A failed reconnect attempt or a reconnect after the status read can still make the read fail.
 time: 2026-12-06T15:31:21Z
 custom:
     Issue: pr7561

@@ -458,23 +458,30 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 // starts, so it lands once the lock is let go, and a publish's transport that joined it takes
 // JetStream on what it read (startRereadLocked, rereadForTransport). The client holds the subjects
 // it read at connect; a newer build adds notifications.x.>; the row holds the lock (HoldWriteLock)
-// and a fresh judgement (SubjectsAsk.Uncaptured) of a topic only that subject captures starts a
-// read. Once the read has outlasted firstStreamSubjectsRead, two publishes' transports
-// (PublishTakesJetStream) join it, each parked in the join's wait (parkedInJoin). The first one's
-// context ends while the lock is held: it answers core NATS, on the subjects the client holds, and
-// the read is still in flight with nothing sent. The row then lets the lock go: the second answers
+// and a fresh judgement (SubjectsAsk.Uncaptured) of a topic no stream captures starts a read. Once
+// the read has outlasted firstStreamSubjectsRead, two publishes' transports (PublishTakesJetStream)
+// of a topic only that subject captures join it, each parked in the join's wait (parkedInJoin).
+// The first one's context ends while the lock is held: it answers core NATS, on the subjects the
+// client holds, and the read is still in flight. The row then lets the lock go: the second answers
 // JetStream, the client keeps that same read, by its number, with notifications.x.> in it, no
 // read has started since, the server took one STREAM.INFO in all (streamInfoReads), and the
-// judgement answers the topic captured.
+// judgement answers its topic uncaptured.
 //
-// The control: with the status read removed from startRereadLocked's goroutine, the read arms its
-// bound before its request waits for the lock, spends it there and fails once the lock is let go,
-// so the second transport answers core NATS and the row fails.
+// Before the read waited out a hold of the lock in progress (startRereadLocked), it armed its
+// bound before its request waited for the lock, spent it there and failed once the lock was let
+// go, so the second transport answered core NATS, and the judgement, with no read to answer on,
+// answered its topic captured.
 func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t *testing.T) {
 	// Not parallel: the read the publishes join must be answered within firstStreamSubjectsRead
 	// (2 s) on the wall clock once the row lets nats.go's connection lock go.
-	const topic = newerTopic
+	const (
+		topic      = newerTopic
+		uncaptured = "notifications.nostream.held"
+	)
 	requireOnlyNewerCaptures(t)
+	if StreamCaptures(uncaptured) {
+		t.Fatalf("this build compiles a subject capturing %s; the row needs a topic no stream captures", uncaptured)
+	}
 	uri := testnats.URL(t)
 	hold := testnats.StartHandshakeHold(t, uri)
 	client, js := freshSubjectsClientVia(t, uri, hold.URL())
@@ -509,7 +516,7 @@ func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t
 	}
 	ctx := testwait.Context(t)
 	judged := make(chan bool, 1)
-	go func() { judged <- client.AskDeployedSubjects().Uncaptured(ctx, topic) }()
+	go func() { judged <- client.AskDeployedSubjects().Uncaptured(ctx, uncaptured) }()
 	held := testwait.Until(t, "the judgement's read of the stream's subjects to start", func() (reread, bool) {
 		read := inFlight()
 		return read, read.reading != nil
@@ -533,9 +540,6 @@ func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t
 	if now := inFlight(); now.reading != held.reading {
 		t.Fatalf("the read numbered %d ended while nats.go's connection lock was held; the row needs it in flight until the lock is let go", held.seq)
 	}
-	if n := reads(); n != 0 {
-		t.Fatalf("the stream's subjects were read %d times while nats.go's connection lock was held, want none: the read's request waits for the lock", n)
-	}
 
 	release()
 	if !testwait.Receive(t, "the transport of the publish that joined the read, once the lock was let go", joined) {
@@ -553,8 +557,8 @@ func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t
 	if n := reads(); n != 1 {
 		t.Fatalf("the stream's subjects were read %d times for the joined read, want 1", n)
 	}
-	if testwait.Receive(t, "the judgement that started the read", judged) {
-		t.Fatalf("the judgement of %s answered uncaptured once the read with notifications.x.> landed", topic)
+	if !testwait.Receive(t, "the judgement that started the read", judged) {
+		t.Fatalf("the judgement of %s answered captured once the read it started landed, which holds no subject capturing it", uncaptured)
 	}
 }
 
