@@ -103,6 +103,30 @@ const keptTables: readonly { table: string; why: string }[] = [
     table: "outbox_kept_expiry_cursor",
     why: "The stream sequence of the last kept-copy expiry notice the outbox read, beside the identity of the stream it counts in (migration 20261124134448). That stream is the stack's NATS stream, which a bus run keeps across every reset (e2e/harness-bus.ts), so the sequence names a place in a log the reset does not restart. With the row gone, the next read starts at the stream's first notice (outbox.keptExpiryStart) and records each one again against the event its id names in the restarted event log (recordKeptExpiry, routedToRole): an event of the next scenario that takes that id and was routed to the same role would have its delivery to that role reopened for another scenario's copy.",
   },
+  // The four tables below are the question-map revisions (migration 20261203165018): each key's
+  // revision is the sum of its rows' weights, 0 where it has none, and the migration deletes no
+  // row but by a fold, so a key that is deleted and taken again keeps rising from where it stood.
+  // A server relies on that: the poll's tag and the parsed-blocks cache take an unchanged
+  // revision to mean an unchanged input. The reset deletes the rows of every key and the next
+  // scenario takes the same issue keys, project keys and seeded documents again, so emptying
+  // these would start those keys at 0 again, where a revision an earlier scenario's writes
+  // reached already stands for other content.
+  {
+    table: "question_document_revisions",
+    why: "Each document's revision, which every write of its versions, its address, its ask blocks and the asks on them moves (migration 20261203165018). The question-map poll seals it into its tag and answers 304 while it reads the same number (api/question_map_etag.go, questionMapTagState; refs/question_map.go, documentRevisionSQL), so a document key whose revision the reset started at 0 again would read, after as many writes as an earlier scenario made, a number a tag of that scenario's map already names.",
+  },
+  {
+    table: "question_owner_revisions",
+    why: "The revision of each owner of a source, an issue by its key or a document no issue owns (migration 20261203165018), which the poll's tag seals beside the document's (refs/question_map.go, ownerRevisionSQL). Every scenario seeds its issues under the same keys, so this is the table whose keys the reset hands to new content most: started at 0 again, an issue key's revision would climb back through numbers that named the earlier scenario's issue.",
+  },
+  {
+    table: "question_project_revisions",
+    why: "The revision of each project's access rule (migration 20261203165018), which the poll's tag seals beside the others (refs/question_map.go, projectRevisionSQL). The scenarios create the same project keys again, so the reason the owner revisions stay holds for it too.",
+  },
+  {
+    table: "question_version_revisions",
+    why: "The stamp of each stored version of a document (migration 20261203165018), which the process-wide parsed-blocks cache keeps beside each version's parsed question blocks and trusts while it reads the same stamp (refs/question_blocks_cache.go, QuestionBlocksCache, versionBlocks). A server lives across every reset, so a version key whose stamp the reset started at 0 again could read a stamp the cache already holds for another markdown and answer the earlier scenario's question blocks.",
+  },
 ];
 
 // Beside the rows a scenario itself wrote, the reset empties the tables below, and what
@@ -648,16 +672,18 @@ async function resetDatabaseOnce(): Promise<void> {
         -- source, a delete of an issue, a text or a document queues search_items_queue and
         -- search_term_queue, and a delete of a counted row writes its minus count into
         -- search_coverage_deltas. So a pass that emptied a table whose deletion fires one
-        -- (pg_trigger's tgtype bit 8) probes again; none of those tables has such a trigger, so
-        -- the second pass ends them. A deferred trigger writes later, at the block's commit,
-        -- after every pass, so no pass sees what it writes: events_issue_sessions_deleted
-        -- (20261204124951) recomputes the issue_sessions row of each session event a pass
-        -- deleted, and with no event of that issue and session left it deletes the row, so
-        -- issue_sessions is as empty at the commit as the passes left it. Its table, events,
-        -- still counts as one whose deletion fires a trigger, so a reset that empties events
-        -- probes a second time. comments_watermark (20261106020619) is deferred too, and writes
-        -- again the counter of each comment list a pass deleted a comment of (comment_watermarks,
-        -- in the comment under keptTables).
+        -- (pg_trigger's tgtype bit 8) probes again. Of those tables only refs_forms_owed has such
+        -- a trigger (refs_forms_owed_decisions_relay, migration 20261126040100), and its relay
+        -- writes refs_decisions_forms_owed only for a source that still exists, so once the
+        -- sources are gone a later pass empties what it wrote and the passes end. A deferred
+        -- trigger writes later, at the block's commit, after every pass, so no pass sees what it
+        -- writes: events_issue_sessions_deleted (20261204124951) recomputes the issue_sessions row
+        -- of each session event a pass deleted, and with no event of that issue and session left
+        -- it deletes the row, so issue_sessions is as empty at the commit as the passes left it.
+        -- Its table, events, still counts as one whose deletion fires a trigger, so a reset that
+        -- empties events probes a second time. comments_watermark (20261106020619) is deferred
+        -- too, and writes again the counter of each comment list a pass deleted a comment of
+        -- (comment_watermarks, in the comment under keptTables).
         SELECT coalesce(array_agg(DISTINCT t.tgrelid::regclass), '{}') INTO logging
           FROM pg_trigger t
           WHERE t.tgrelid = ANY (targets::oid[]) AND NOT t.tgisinternal AND (t.tgtype & 8) <> 0;
