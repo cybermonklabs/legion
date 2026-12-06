@@ -12,60 +12,64 @@ import (
 
 func TestALegionGhLineCountsChargedRevalidatedAndRefusedByRoute(t *testing.T) {
 	t.Parallel()
-	env, proxy := ghRelayRig(t)
-	env["LEGION_GH_SESSION_REST_BUDGET"] = "2"
-	read := ghRelayRequest{Method: "GET", Host: "api.github.com", URI: "/repos/acme/widgets/issues/1"}
-	write := ghRelayRequest{Method: "POST", Host: "api.github.com", URI: "/repos/acme/widgets/issues"}
-	proxy.relayReplies(read.Host, read.Method, read.URI, ghRelayOK())
-	proxy.relayReplies(write.Host, write.Method, write.URI, ghRelayReply{Body: `{}`})
-	ghRelaySetRequests(t, env, read, read, write, write)
-	run := ghRelayRun(t, env, "api", "repos/acme/widgets/issues/1")
-	if run.code != 1 {
-		t.Errorf("missing intended budget refusal: exit %d, want gh's HTTP 429 exit 1; stderr %q", run.code, run.stderr)
-	}
-	line := ghOneCallLine(t, run)
-	ghRelayWantTotals(t, []map[string]any{line}, 2, 1, 1)
-	if line["session"] != env["DISPATCH_SESSION_ID"] {
-		t.Errorf("session=%v, want the caller's agent session", line["session"])
-	}
-	if line["counted"] != true || number(line, "rest") != 3 {
-		t.Errorf("line does not count the three requests that reached GitHub: %v", line)
-	}
-	for _, removed := range []string{"cached", "uncounted"} {
-		if _, ok := line[removed]; ok {
-			t.Errorf("obsolete %s field remains on the line", removed)
-		}
-	}
-	paths, ok := line["rest_paths"].(map[string]any)
-	if !ok {
-		t.Fatalf("missing intended route object: %v", line["rest_paths"])
-	}
-	for route, counts := range map[string]map[string]int{
-		"issues/*": {"charged": 1, "revalidated": 1}, "issues": {"charged": 1, "refused": 1},
-	} {
-		got, ok := paths[route].(map[string]any)
-		if !ok {
-			t.Errorf("route %q is %v, want an object of charge outcomes", route, paths[route])
-			continue
-		}
-		for _, key := range []string{"charged", "revalidated", "refused"} {
-			if want := counts[key]; want > 0 {
-				if number(got, key) != want {
-					t.Errorf("%s.%s=%v, want %d", route, key, got[key], want)
+	ghBudgetWithinOneHour(t, func() func() {
+		env, proxy := ghRelayRig(t)
+		env["LEGION_GH_SESSION_REST_BUDGET"] = "2"
+		read := ghRelayRequest{Method: "GET", Host: "api.github.com", URI: "/repos/acme/widgets/issues/1"}
+		write := ghRelayRequest{Method: "POST", Host: "api.github.com", URI: "/repos/acme/widgets/issues"}
+		proxy.relayReplies(read.Host, read.Method, read.URI, ghRelayOK())
+		proxy.relayReplies(write.Host, write.Method, write.URI, ghRelayReply{Body: `{}`})
+		ghRelaySetRequests(t, env, read, read, write, write)
+		run := ghRelayRun(t, env, "api", "repos/acme/widgets/issues/1")
+		return func() {
+			if run.code != 1 {
+				t.Errorf("missing intended budget refusal: exit %d, want gh's HTTP 429 exit 1; stderr %q", run.code, run.stderr)
+			}
+			line := ghOneCallLine(t, run)
+			ghRelayWantTotals(t, []map[string]any{line}, 2, 1, 1)
+			if line["session"] != env["DISPATCH_SESSION_ID"] {
+				t.Errorf("session=%v, want the caller's agent session", line["session"])
+			}
+			if line["counted"] != true || number(line, "rest") != 3 {
+				t.Errorf("line does not count the three requests that reached GitHub: %v", line)
+			}
+			for _, removed := range []string{"cached", "uncounted"} {
+				if _, ok := line[removed]; ok {
+					t.Errorf("obsolete %s field remains on the line", removed)
 				}
-			} else if _, ok := got[key]; ok {
-				t.Errorf("%s has zero-valued member %s", route, key)
+			}
+			paths, ok := line["rest_paths"].(map[string]any)
+			if !ok {
+				t.Fatalf("missing intended route object: %v", line["rest_paths"])
+			}
+			for route, counts := range map[string]map[string]int{
+				"issues/*": {"charged": 1, "revalidated": 1}, "issues": {"charged": 1, "refused": 1},
+			} {
+				got, ok := paths[route].(map[string]any)
+				if !ok {
+					t.Errorf("route %q is %v, want an object of charge outcomes", route, paths[route])
+					continue
+				}
+				for _, key := range []string{"charged", "revalidated", "refused"} {
+					if want := counts[key]; want > 0 {
+						if number(got, key) != want {
+							t.Errorf("%s.%s=%v, want %d", route, key, got[key], want)
+						}
+					} else if _, ok := got[key]; ok {
+						t.Errorf("%s has zero-valued member %s", route, key)
+					}
+				}
+			}
+			if got := len(proxy.relayTake()); got != 3 {
+				t.Errorf("upstream saw %d requests, want three; refused request must not leave the relay", got)
+			}
+			for _, observation := range ghRelaySeen(t, env) {
+				if observation.Debug != "" {
+					t.Errorf("relay still asks gh for GH_DEBUG=%q", observation.Debug)
+				}
 			}
 		}
-	}
-	if got := len(proxy.relayTake()); got != 3 {
-		t.Errorf("upstream saw %d requests, want three; refused request must not leave the relay", got)
-	}
-	for _, observation := range ghRelaySeen(t, env) {
-		if observation.Debug != "" {
-			t.Errorf("relay still asks gh for GH_DEBUG=%q", observation.Debug)
-		}
-	}
+	})
 }
 
 func TestALegionGhLineWithEveryRouteFitsInOneWrite(t *testing.T) {
@@ -191,25 +195,29 @@ func TestAGuardCountsFileCarriesTheRelaysCountsAndReadsAnOlderOne(t *testing.T) 
 
 func TestACurlReadPastTheBudgetIsRefusedAndCounted(t *testing.T) {
 	t.Parallel()
-	env, proxy := ghRelayRig(t)
-	env["LEGION_GH_SESSION_REST_BUDGET"] = "1"
-	env[testCurlEnv] = ghRelayCurlProgram(t, proxy)
-	uri := "/repos/outside-author/sample-project"
-	proxy.relayReplies("api.github.com", "GET", uri, ghRelayReply{Body: ghRelayForkBody})
-	for i := range 2 {
-		_, wait := ghShim(t, t.TempDir(), "", env, forkRequest("outside-author/sample-project.git"), "auth", "git-credential", "get")
-		run := wait()
-		if i == 0 && run.code != 0 {
-			t.Fatalf("first credential read failed: %s", run.stderr)
+	ghBudgetWithinOneHour(t, func() func() {
+		env, proxy := ghRelayRig(t)
+		env["LEGION_GH_SESSION_REST_BUDGET"] = "1"
+		env[testCurlEnv] = ghRelayCurlProgram(t, proxy)
+		uri := "/repos/outside-author/sample-project"
+		proxy.relayReplies("api.github.com", "GET", uri, ghRelayReply{Body: ghRelayForkBody})
+		var runs []ghShimRun
+		for i := range 2 {
+			_, wait := ghShim(t, t.TempDir(), "", env, forkRequest("outside-author/sample-project.git"), "auth", "git-credential", "get")
+			run := wait()
+			if i == 0 && run.code != 0 {
+				t.Fatalf("first credential read failed: %s", run.stderr)
+			}
+			runs = append(runs, run)
 		}
-		if i == 1 {
-			if run.code == 0 || !strings.Contains(run.stderr, "budget") {
+		return func() {
+			if run := runs[1]; run.code == 0 || !strings.Contains(run.stderr, "budget") {
 				t.Errorf("missing intended curl budget refusal: exit %d, stderr %q", run.code, run.stderr)
 			}
-			ghRelayWantTotals(t, run.lines(t), 0, 0, 1)
+			ghRelayWantTotals(t, runs[1].lines(t), 0, 0, 1)
+			if got := len(proxy.relayTake()); got != 1 {
+				t.Errorf("curl sent %d requests, want one before refusal", got)
+			}
 		}
-	}
-	if got := len(proxy.relayTake()); got != 1 {
-		t.Errorf("curl sent %d requests, want one before refusal", got)
-	}
+	})
 }

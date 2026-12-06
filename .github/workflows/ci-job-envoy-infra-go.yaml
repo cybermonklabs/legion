@@ -100,7 +100,7 @@ jobs:
         run: scripts/natslive.sh ./core ./seed ./gcp
         working-directory: packages/envoy/infra
       # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
@@ -195,7 +195,7 @@ jobs:
         run: scripts/race-unit.sh run
         working-directory: packages/envoy/infra
       # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
