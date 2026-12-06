@@ -861,7 +861,7 @@ export async function checkPhase({
     const watch = check.dispatch?.watch;
     const aboveSend = watch?.insertions.filter((insertion) => insertion.aboveSend) ?? [];
     // Checked: drawn once the reader had settled into its window's place, and that place read
-    // again two frames later in the same window.
+    // again after the second frame's layout, in the same window.
     const whileScrolled = aboveSend.filter((insertion) => insertion.window !== null);
     // The pinned baseline's viewer predates the pending Send row, so only the head is held to it.
     if (watch && !baseline) {
