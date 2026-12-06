@@ -399,6 +399,8 @@ start_server() {
       DISPATCH_IDENTITY_HEADER_TRUSTED=1
       DISPATCH_NATS_DISABLED=1
       DISPATCH_LISTEN_HOST=127.0.0.1
+      # A build from before the testhooks tag takes the hold below only with this switch;
+      # dispatchd-test takes it and ignores it.
       DISPATCH_TEST_HOOKS=1
       DISPATCH_TEST_HOLD_DECISIONS_STEP=1
     )
