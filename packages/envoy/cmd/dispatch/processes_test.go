@@ -209,24 +209,32 @@ const earlierBuildStamp = "1149114911491149114911491149114911491149"
 
 // ───── the API a row drives ─────────────────────────────────────────────────
 
-// uniqueProjectKey is prefix with six random characters after it, within the project key's own
-// grammar (contracts.ProjectKeyPattern). Every topic a row publishes on carries its project key,
-// and it has to be this run's alone: a NATS server the harness keeps running outlives the run,
-// and the notification stream recognises a repeat by its dedupe key and topic for
-// DeliveryDuplicateWindow, three days. A fresh database always numbers its events from one, so a
-// second run against a fixed project key would publish the very dedupe keys the stream still
-// holds, have every JetStream publish suppressed as a duplicate, and read back nothing.
+// uniqueProjectKey is as much of prefix as leaves room for six random characters, and those six
+// after it, so the key holds at most the ten characters of the project key's own grammar
+// (contracts.ProjectKeyPattern, "an uppercase letter, then 1 to 9 uppercase letters or digits"):
+// a prefix longer than four characters, such as ORDER, is cut to its first four, and the six
+// random characters are kept whole, since they are what makes the key this run's alone. Every
+// topic a row publishes on carries its project key, and it has to be this run's alone: a NATS
+// server the harness keeps running outlives the run, and the notification stream recognises a
+// repeat by its dedupe key and topic for DeliveryDuplicateWindow, three days. A fresh database
+// always numbers its events from one, so a second run against a fixed project key would publish
+// the very dedupe keys the stream still holds, have every JetStream publish suppressed as a
+// duplicate, and read back nothing.
 func uniqueProjectKey(t *testing.T, prefix string) string {
 	t.Helper()
-	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-	suffix := make([]byte, 6)
+	const (
+		alphabet  = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+		keyLength = 10
+		random    = 6
+	)
+	suffix := make([]byte, random)
 	if _, err := rand.Read(suffix); err != nil {
 		t.Fatalf("pick a project key: %v", err)
 	}
 	for i, b := range suffix {
 		suffix[i] = alphabet[int(b)%len(alphabet)]
 	}
-	return prefix + string(suffix)
+	return prefix[:min(len(prefix), keyLength-random)] + string(suffix)
 }
 
 // createProject creates the project key, which the rows that make issues need first.

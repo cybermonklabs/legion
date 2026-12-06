@@ -376,7 +376,8 @@ func TestCreateNotifyPaysSpecIndexWithinTwoSeconds(t *testing.T) {
 // own ask.opened - with the ask's block reading that ask. The ordinary spec index stays owed. No
 // settlement runs before those reads (settle is an hour, and no block-index loop runs), so a create
 // that left the ask's opening to the settlement fails them. The document settlement and the full
-// index then leave every one of those rows as it was, and open no second ask.
+// index then leave every one of those rows as it was, open no second ask, and add to the typed
+// blocks only the block index's in_document tuple of each, caused by issue.created.
 func TestACreatedSpecWritesItsTypedNodesBeforeSettlement(t *testing.T) {
 	t.Parallel()
 	var lines logtest.Buffer
@@ -527,7 +528,12 @@ func TestACreatedSpecWritesItsTypedNodesBeforeSettlement(t *testing.T) {
 		t.Fatalf("the live spec's ask blocks = %+v, text:\n%s\nwant the opened ask at a1 with no invalid marker", live.Asks, live.Markdown)
 	}
 	// Capture row identity as well as the entire immutable tuple history: a second assertion
-	// or any retraction during either settlement changes this snapshot.
+	// or any retraction during either settlement changes this snapshot. The block index's
+	// settlement writes each typed block's in_document tuple after the commit (R1a leaves the
+	// spec's block graph to it), so the snapshot leaves those out; the create writes none of
+	// them, and the settlement's are read whole below. Any other tuple a settlement adds,
+	// restates or retracts still changes the snapshot.
+	typedBlocks := []string{spec.address("d1"), spec.address("g1")}
 	snapshot := func() string {
 		t.Helper()
 		var result string
@@ -536,7 +542,8 @@ func TestACreatedSpecWritesItsTypedNodesBeforeSettlement(t *testing.T) {
 			 'nodes', (select jsonb_agg(jsonb_build_array(to_jsonb(n), n.xmin::text) order by n.kind, n.id)
 			           from graph_nodes n where n.kind = 'block' and n.id = any($1::text[]) or n.kind = 'ask' and n.id = $2),
 			 'tuples', (select jsonb_agg(to_jsonb(t) order by t.seq) from graph_tuples t
-			            where t.from_kind = 'block' and t.from_id = any($1::text[]) or t.from_kind = 'ask' and t.from_id = $2),
+			            where t.from_kind = 'block' and t.from_id = any($1::text[]) and t.kind <> $4
+			               or t.from_kind = 'ask' and t.from_id = $2),
 			 'ask', (select to_jsonb(q) from asks q where q.id = $2::uuid),
 			 'followers', (select jsonb_agg(to_jsonb(f) order by f.session_id) from ask_followers f where f.ask_id = $2::uuid),
 			 'parts', (select jsonb_agg(to_jsonb(b) order by b.block_id) from ask_blocks b where b.ask_id = $2::uuid),
@@ -545,10 +552,36 @@ func TestACreatedSpecWritesItsTypedNodesBeforeSettlement(t *testing.T) {
 			                  r.created_version, r.created_at) order by r.block_id, r.kind, r.to_id)
 			          from block_refs r where r.artifact_id = $3::text::uuid and r.kind in ('decided_by', 'shaped', 'from_ask'))
 			)::text
-		`, []string{spec.address("d1"), spec.address("g1")}, askID, spec.id).Scan(&result); err != nil {
+		`, typedBlocks, askID, spec.id, refs.TupleInDocument).Scan(&result); err != nil {
 			t.Fatal(err)
 		}
 		return result
+	}
+	type documentTie struct {
+		From, ToKind, ToID string
+		Cause              int64
+		Asserted           bool
+	}
+	// blockDocumentTies is every in_document tuple of the typed blocks, assertions and
+	// retractions alike, in the order they were written.
+	blockDocumentTies := func() []documentTie {
+		t.Helper()
+		rows, err := database.Pool.Query(t.Context(), `
+			select from_id, to_kind, to_id, source_event, asserted from graph_tuples
+			where from_kind = 'block' and from_id = any($1::text[]) and kind = $2
+			order by from_id, seq
+		`, typedBlocks, refs.TupleInDocument)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held, err := pgx.CollectRows(rows, pgx.RowToStructByPos[documentTie])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	if held := blockDocumentTies(); len(held) != 0 {
+		t.Fatalf("create wrote the typed blocks' in_document tuples %+v, want none: they are the block index's", held)
 	}
 	before := snapshot()
 	if n := countRows(t, database, `
@@ -568,6 +601,15 @@ func TestACreatedSpecWritesItsTypedNodesBeforeSettlement(t *testing.T) {
 	requireIndexedAt(t, database, spec.id, 1)
 	if after := snapshot(); after != before {
 		t.Fatalf("settlement changed typed nodes, tuples or native ask initialization:\nbefore %s\nafter  %s", before, after)
+	}
+	// The only rows the settlement adds to the typed blocks are the block index's own: one
+	// asserted in_document tuple per typed block, to the spec, caused by issue.created.
+	wantTies := []documentTie{
+		{From: spec.address("d1"), ToKind: graphstore.KindArtifact, ToID: spec.refKey, Cause: created, Asserted: true},
+		{From: spec.address("g1"), ToKind: graphstore.KindArtifact, ToID: spec.refKey, Cause: created, Asserted: true},
+	}
+	if held := blockDocumentTies(); !reflect.DeepEqual(held, wantTies) {
+		t.Fatalf("the typed blocks' in_document tuples after settlement = %+v, want %+v", held, wantTies)
 	}
 	if n := countRows(t, database, `select count(*) from asks where block_artifact_id = $1 and block_id = 'a1'`, spec.id); n != 1 {
 		t.Fatalf("settlement left %d asks of a1, want the original one", n)

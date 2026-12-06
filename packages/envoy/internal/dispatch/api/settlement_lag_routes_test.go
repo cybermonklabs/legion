@@ -116,9 +116,23 @@ func TestCreatedSpecReadersAnswerCleanlyBeforeAndAfterIndexSettlement(t *testing
 		}
 	}
 	check(false)
+	// The create opened the spec's ask in its own transaction (R1a): it is listed before any
+	// settlement runs.
+	var askID string
+	for id, ask := range issueAsks(t, handler, issue.Key) {
+		if ask.BlockID != nil && *ask.BlockID == "launch" {
+			askID = id
+		}
+	}
+	if askID == "" {
+		t.Fatal("the create opened no ask for the spec's launch block")
+	}
+	// So search finds that ask while the spec is owed, but its block is not in the index yet:
+	// the hit links the ask itself, not the launch block.
 	askQuery := "q=astrolabe&keywords_only=true"
-	if got := searchResponse(t, handler, askQuery).Results; slices.ContainsFunc(got, func(hit model.SearchResult) bool { return hit.Kind == "ask" }) {
-		t.Fatalf("ask search while the spec is owed = %+v; want no ask hit", got)
+	if hits := askHits(searchResponse(t, handler, askQuery)); len(hits) != 1 || hits[askID].BlockID != nil ||
+		hits[askID].Href != "/issues/"+issue.Key+"/spec?ask="+askID {
+		t.Fatalf("ask search while the spec is owed = %+v; want only the create's ask %s, linking itself and not its unindexed block", hits, askID)
 	}
 	if got := searchResponse(t, handler, "q="+query).Results; len(got) != 0 {
 		t.Fatalf("covered-text search while the spec is owed = %+v; want no hit", got)
@@ -128,16 +142,7 @@ func TestCreatedSpecReadersAnswerCleanlyBeforeAndAfterIndexSettlement(t *testing
 	requireIndexedAt(t, database, issue.PrimaryArtifactID, 1)
 	check(true)
 
-	// The room settlement opens the ask; the block index gives the result its block address.
-	service.SettleNow(issue.PrimaryArtifactID)
-	askID := testwait.Until(t, "the spec's launch ask to open", func() (string, bool) {
-		for id, ask := range issueAsks(t, handler, issue.Key) {
-			if ask.BlockID != nil && *ask.BlockID == "launch" {
-				return id, true
-			}
-		}
-		return "", false
-	})
+	// The block index gives the create's ask hit its block address.
 	ask := searchHit(t, searchResponse(t, handler, askQuery), "ask", askID)
 	if !strings.HasSuffix(ask.Href, "#b-launch") {
 		t.Errorf("ask search hit links to %s; want the launch block", ask.Href)

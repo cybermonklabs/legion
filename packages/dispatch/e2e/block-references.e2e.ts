@@ -433,6 +433,8 @@ for (const { outline, title } of [
       await expect(row.locator(`[data-dispatch-ref="${address}"]`)).toHaveCount(0);
       await expect(row.getByRole("link", { exact: true, name: address })).toHaveCount(0);
     }
+    // The handle is taken once on purpose, of the row the waits above found drawn: it names that
+    // element, which the row checks after the first index is still the one connected.
     const mounted = await row.elementHandle();
     expect(mounted).not.toBeNull();
     await testInfo.attach("before-first-index", {
