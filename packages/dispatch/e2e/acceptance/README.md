@@ -395,20 +395,21 @@ whole read is in.
 it measures in production the server's time for the read the priority page draws its first rows
 from, the page's own first request for its table's rows, which it sends itself through the API,
 as `priority-list-production.sh` above sends its forms. On the live priority with the most open
-issues it sends `GET /api/v1/issues?advances=<id>&open=true&limit=<ISSUE_PAGE_ROWS>&offset=0`, its
-parameters in the page's order and `ISSUE_PAGE_ROWS` read from this checkout's
-`web/src/api/issue-pages.ts` (its test builds that request through `advancesIssuePage` and
-compares the two), with the `Dispatch-Trees: 1` header the web app sends, 200 times, one at a
-time, each with the
-User-Agent `priority-page-production/<probe id>`, and reads back from the container logs the
-`elapsed_ms` of each read. It opens no browser: production signs in no agent's browser, and the
-page itself, its first rows, paging, filters and sort, is `c-paged-page`'s in the lab. It takes the
-inputs, waits and resumes of `priority-list-production.sh`, whose fleet and probe steps it shares
-through `e2e/acceptance/lib.sh`: it stops after 21 reads took over 1,000 ms by `curl`'s clock
+issues it sends `GET /api/v1/issues?advances=<id>&open=true&limit=<rows>&offset=0`, its parameters
+in the page's order, with the `Dispatch-Trees: 1` header the web app sends, as the fixture beside
+it, `priority-page-request.json`, holds them: its rows per page, its path and query with
+`{priority}` and `{rows}` in place, and its headers. This directory imports nothing of the web
+package; `packages/dispatch/web/src/api/issue-pages.test.ts` holds the fixture equal to
+`ISSUE_PAGE_ROWS` and to the request `advancesIssuePage` sends. It sends that request 200 times, one
+at a time, each with the User-Agent `priority-page-production/<probe id>`, and reads back from the
+container logs the `elapsed_ms` of each read. It opens no browser: production signs in no agent's
+browser, and the page itself, its first rows, paging, filters and sort, is `c-paged-page`'s in the
+lab. It takes the inputs, waits and resumes of `priority-list-production.sh`, whose fleet and probe
+steps it shares through `lib.sh`: it stops after 21 reads took over 1,000 ms by `curl`'s clock
 (`PROBE_STOPPED=reads:<n>`), prints `the first rows: p90 N ms over M reads, at most 200 ms` or
-`…, over 200 ms`, and exits as that driver does, and 2 where `ISSUE_PAGE_ROWS` cannot be read.
-`BEFORE_DEPLOY=1` sends in place of the page's request the one `main`'s page sends first, the
-unpaged `GET /api/v1/issues?advances=<id>&open=true`, and reads no `ISSUE_PAGE_ROWS`.
+`…, over 200 ms`, and exits as that driver does, and 2 where the fixture holds no first-page
+request. `BEFORE_DEPLOY=1` sends in place of the fixture's path the one `main`'s page sends first,
+the unpaged `GET /api/v1/issues?advances=<id>&open=true`, with the fixture's headers.
 `cd packages/dispatch && bun test e2e/__tests__/priority-page-production.test.ts` runs it against
 stand-ins of `curl`, `gh`, `gcloud` and `sleep` that reach nothing past the host.
 

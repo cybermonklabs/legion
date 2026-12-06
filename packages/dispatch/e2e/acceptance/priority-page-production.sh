@@ -11,13 +11,19 @@
 # result are checked in the lab by priority-page-lab.sh.
 #
 # The request is the one the page at this checkout sends first for its table's rows, its first page
-# (`useListingRead` in PriorityPage.tsx, `advancesIssuePage` in web/src/api/queries.ts):
-# `GET /api/v1/issues?advances=<id>&open=true&limit=<ISSUE_PAGE_ROWS>&offset=0`, its parameters in
-# the page's order, ISSUE_PAGE_ROWS read from this checkout's web/src/api/issue-pages.ts, with the
-# `Dispatch-Trees: 1` header the web app sends on every request (DispatchApiClient#answered). The
-# page's session stands where this script's bearer does, and its build header is only logged.
-# BEFORE_DEPLOY=1 sends in its place the request `main`'s page sends first, the unpaged
-# `GET /api/v1/issues?advances=<id>&open=true`.
+# (`useListingRead` in PriorityPage.tsx, `advancesIssuePage` in
+# packages/dispatch/web/src/api/queries.ts):
+# `GET /api/v1/issues?advances=<id>&open=true&limit=<rows>&offset=0`, its parameters in the page's
+# order, with the `Dispatch-Trees: 1` header the web app sends on every request
+# (DispatchApiClient#answered). This script reads that request from the fixture beside it,
+# priority-page-request.json: its rows per page (`rows`), its path and query with `{priority}` and
+# `{rows}` where the priority's id and the rows go (`path`), and the headers sent with it
+# (`headers`, `Name: value` each). This directory imports nothing of the web package; the web
+# package's own test, packages/dispatch/web/src/api/issue-pages.test.ts, holds the fixture equal to
+# `ISSUE_PAGE_ROWS` and to the request `advancesIssuePage` sends. The page's session stands where
+# this script's bearer does, and its build header is only logged. BEFORE_DEPLOY=1 sends in place
+# of the fixture's path the one `main`'s page sends first, the unpaged
+# `GET /api/v1/issues?advances=<id>&open=true`, with the fixture's headers.
 #
 # Inputs, as priority-list-production.sh takes them: DISPATCH_URL (the deployed Dispatch),
 # DISPATCH_TOKEN or DISPATCH_TOKEN_FILE (an agent bearer, read here and never printed), MERGE_SHA
@@ -42,11 +48,11 @@
 # priority-list-production.sh's.
 #
 # Exit codes: 0 the first rows' read at most 200 ms; 1 over 200 ms, a line whose status is not 200,
-# or a first answer that holds no issue; 2 the look cannot measure (an input unset or malformed, no
-# ISSUE_PAGE_ROWS in web/src/api/issue-pages.ts, a first answer that is not 200, a `gcloud logging
-# read` that fails, an announcement of the fleet's commit whose entry holds no time as Logging
-# writes one, no line of the probe after 10 minutes, a probe id of another build); 3 a look that
-# waits. Exit 1 comes before exit 3.
+# or a first answer that holds no issue; 2 the look cannot measure (an input unset or malformed, a
+# fixture that holds no first-page request, a first answer that is not 200, a `gcloud logging read`
+# that fails, an announcement of the fleet's commit whose entry holds no time as Logging writes one,
+# no line of the probe after 10 minutes, a probe id of another build); 3 a look that waits. Exit 1
+# comes before exit 3.
 
 set -euo pipefail
 set +x
@@ -83,9 +89,26 @@ readonly forms=(reads)
 readonly reads_per_form=200 stop_after=21 slow_read_us=1000000 bound_ms=200
 readonly max_time_s=60 fleet_wait_s=10800 log_window_s=7200 log_pause_s=30 log_pauses=20
 readonly agent_prefix=priority-page-production
-# The module that holds how many rows the first page of the web app's paged issue reads asks for.
-page_module="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/web/src/api/issue-pages.ts"
-readonly page_module
+# The fixture of the page's first-page request, beside this script.
+page_request="$(dirname "${BASH_SOURCE[0]}")/priority-page-request.json"
+readonly page_request
+
+# read_page_request: the page's first-page request from `page_request`: page_rows, its rows per
+# page; page_form, its path and query with `{priority}` and `{rows}` where the priority's id and
+# page_rows go; and page_headers, the headers sent with it, `-H` and `Name: value` each. A fixture
+# that holds no such request cannot measure (exit 2).
+read_page_request() {
+  local header
+  jq -e '(.rows | type == "number" and . >= 1 and . == floor)
+    and (.path | type == "string" and startswith("/api/v1/issues?") and contains("{priority}"))
+    and (.headers | type == "array" and all(type == "string" and test("^[A-Za-z0-9-]+: .")))' \
+    "$page_request" >/dev/null 2>&1 ||
+    cannot_measure "$page_request holds no first-page request: a count of rows (rows), a path of /api/v1/issues that names {priority} (path) and the headers sent with it (headers)"
+  page_rows="$(jq -r '.rows' "$page_request")"
+  page_form="$(jq -r '.path' "$page_request")"
+  page_headers=()
+  while IFS= read -r header; do page_headers+=(-H "$header"); done < <(jq -r '.headers[]' "$page_request")
+}
 
 work_dir
 trap 'rm -rf "$work"' EXIT
@@ -100,13 +123,11 @@ if ((replay)); then
   # A look that reads back an earlier probe: it sends nothing.
   probe_replays
 else
-  # The page's rows per page, read before anything is sent: a checkout that cannot say what its
-  # page asks for cannot measure that request. BEFORE_DEPLOY=1 sends `main`'s, which names none.
-  page_rows=''
-  if ((!before_deploy)); then
-    read_issue_page_rows "$page_module"
-  fi
-  readonly page_rows
+  # The page's first-page request, read before anything is sent: a fixture that cannot say what
+  # the page asks for cannot measure that request. BEFORE_DEPLOY=1 sends `main`'s path, which
+  # names no rows, with the fixture's headers.
+  read_page_request
+  readonly page_rows page_form page_headers
 
   # First and second: the commit every live server process serves carries the merge, and the fleet
   # has served it for three hours, which BEFORE_DEPLOY=1 skips (`fleet_serves_merge`).
@@ -123,14 +144,15 @@ else
   if ((before_deploy)); then
     path="/api/v1/issues?advances=$quoted&open=true"
   else
-    path="/api/v1/issues?advances=$quoted&open=true&limit=$page_rows&offset=0"
+    path="${page_form//\{priority\}/"$quoted"}"
+    path="${path//\{rows\}/"$page_rows"}"
   fi
   readonly path
   printf "the first rows' request: GET %s\n" "$path"
   stopped=none slow=0 client_reads=0
   : >"$work/client"
   for ((i = 1; i <= reads_per_form; i++)); do
-    fetch "$work/body" "$base$path" -H "@$work/auth" -H 'Dispatch-Trees: 1' -A "$agent_prefix/$probe_id"
+    fetch "$work/body" "$base$path" -H "@$work/auth" "${page_headers[@]}" -A "$agent_prefix/$probe_id"
     client_reads=$i
     if ((i == 1)); then
       [[ "$code" == 200 ]] ||

@@ -501,10 +501,10 @@ export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
 
 /** The first page of an advances listing, its first `ISSUE_PAGE_ROWS` issues
  *  (`GET /api/v1/issues?advances=<id>&limit=…&offset=0`), which a table read in pages draws while
- *  its whole read is out (`listingFirstPageQuery`). The production probe's test builds the first
- *  page through it, so the probe sends the request this page sends, and the lab's check
- *  c-paged-page sends it beside `listAll`, as the page sends its first page beside its whole read
- *  (`listall_spans` in `e2e/acceptance/lib.sh`). */
+ *  its whole read is out (`listingFirstPageQuery`). The production probe's fixture of this request
+ *  is held equal to what it sends (`issue-pages.test.ts`), so the probe sends the request this page
+ *  sends, and the lab's check c-paged-page sends it beside `listAll`, as the page sends its first
+ *  page beside its whole read (`listall_spans` in `packages/dispatch/e2e/acceptance/lib.sh`). */
 export const advancesIssuePage = (listing: AdvancesListing, open: boolean) =>
   api.listIssuePage({ ...advancesIssuesParams(listing, open), limit: ISSUE_PAGE_ROWS, offset: 0 });
 

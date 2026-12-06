@@ -9,18 +9,16 @@
  *  `gh`, which answers GitHub's compare; `gcloud`, which answers the read of the fleet's
  *  announcement with the row's entries and each read of the access log with the row's lines, the
  *  probe id its filter names put in each; `sleep`, which records its argument and returns at once;
- *  and, where a row names one, `date`, the host's clock, and `bun`, which answers the read of the
- *  page's rows per page. Every other row reads those with the real `bun`, from this checkout's
- *  `web/src/api/issue-pages.ts`, and the request the probe must send is the first page this
- *  checkout's `advancesIssuePage` builds (`pageFirstRequest`). */
+ *  and, where a row names one, `date`, the host's clock. The request the probe must send is the
+ *  one the fixture beside the script holds (`priority-page-request.json`), which this file reads
+ *  as data (`pageRequest`); the web package's `web/src/api/issue-pages.test.ts` holds that fixture
+ *  equal to the page's own first-page request. This file imports nothing of the web package. */
 
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { ISSUE_PAGE_ROWS } from "../../web/src/api/issue-pages";
-import { advancesIssuePage } from "../../web/src/api/queries";
-import { withNoDocument } from "../acceptance/no-document";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import {
   type Announcement,
@@ -76,32 +74,19 @@ const priorities = JSON.stringify({
   ],
 });
 
-/** The first page's request on `largest-priority` as this checkout's web app builds it:
- *  `advancesIssuePage` through the client's own request path, with `fetch` answering an empty
- *  page. The e2e lane loads no DOM, so a document with no script stands in for the page's
- *  (`withNoDocument`), and the request names no build. Its path and headers are what the probe
- *  must send. */
-async function pageFirstRequest(): Promise<{ path: string; headers: [string, string][] }> {
-  const sent: { path: string; headers: [string, string][] }[] = [];
-  const fetched = spyOn(globalThis, "fetch").mockImplementation((async (
-    input: RequestInfo | URL,
-    init?: RequestInit
-  ) => {
-    sent.push({ path: String(input), headers: [...new Headers(init?.headers)] });
-    return Response.json({ issues: [], total: 0, limit: ISSUE_PAGE_ROWS, offset: 0 });
-  }) as typeof fetch);
-  try {
-    await withNoDocument(() => advancesIssuePage({ advances: "largest-priority" }, true));
-  } finally {
-    fetched.mockRestore();
-  }
-  const [request, ...more] = sent;
-  if (request === undefined || more.length > 0)
-    throw new Error(`advancesIssuePage sent ${sent.length} requests, not 1`);
-  return request;
-}
-const pageRequest = await pageFirstRequest();
-const pagedPath = pageRequest.path;
+/** The script's directory, from the package root. */
+const acceptance = "e2e/acceptance";
+
+/** The page's first-page request as the fixture beside the script holds it, read as data: its rows
+ *  per page, its path and query with `{priority}` and `{rows}` where the priority's id and the rows
+ *  go, and the headers sent with it, `Name: value` each. */
+const pageRequest = JSON.parse(
+  readFileSync(join(dispatchPackage, acceptance, "priority-page-request.json"), "utf8")
+) as { readonly rows: number; readonly path: string; readonly headers: readonly string[] };
+/** The first page's request on `largest-priority`, as the probe must send it. */
+const pagedPath = pageRequest.path
+  .replace("{priority}", "largest-priority")
+  .replace("{rows}", String(pageRequest.rows));
 /** The request `main`'s page sends first, unpaged (`advancesIssuesQuery`), which only
  *  BEFORE_DEPLOY=1 sends. */
 const unpagedPath = "/api/v1/issues?advances=largest-priority&open=true";
@@ -130,16 +115,16 @@ interface Production {
   readonly logRefused?: boolean;
   /** What the host's clock answers `date -u +%s`, where a row names it; else the clock's own. */
   readonly clock?: string;
-  /** What a stand-in `bun` prints for the page's rows per page, where a row names one; else the
-   *  real `bun` reads them. */
-  readonly bun?: string;
+  /** The text of the fixture beside the script, where a row names one: the look then runs the
+   *  script from a directory of its own that holds it. Else the script's own fixture. */
+  readonly fixture?: string;
 }
 
 function standIns(dir: string, production: Production): Record<string, string> {
   const time = production.slow ? "1.500000" : "0.040000";
   const status = production.issueStatus ?? 200;
   const issues = production.noIssue ? [] : [{ key: "ACME-1", title: "One issue" }];
-  const page = JSON.stringify({ issues, total: issues.length, limit: ISSUE_PAGE_ROWS, offset: 0 });
+  const page = JSON.stringify({ issues, total: issues.length, limit: pageRequest.rows, offset: 0 });
   const list = JSON.stringify(issues);
   const curl = [
     // Every argument, the headers among them, before `curlArguments` reads them away.
@@ -169,29 +154,35 @@ function standIns(dir: string, production: Production): Record<string, string> {
   const sleep = [`printf '%s\\n' "$*" >>'${join(dir, "sleeps")}'`];
   const date: Record<string, string[]> =
     production.clock === undefined ? {} : { date: [`echo '${production.clock}'`] };
-  const bun: Record<string, string[]> =
-    production.bun === undefined
-      ? {}
-      : {
-          bun: [`printf '%s\\n' "$*" >>'${join(dir, "bun-calls")}'`, `echo '${production.bun}'`],
-        };
   return standInFunctions(
     dir,
-    { curl, gh: gh(dir, production.compare), gcloud, sleep, ...date, ...bun },
+    { curl, gh: gh(dir, production.compare), gcloud, sleep, ...date },
     production.log
   );
 }
 
 /** What one look did: what it printed, and what the stand-ins recorded in the row's directory:
- *  each request `curl` was asked for and its arguments, the arguments of each `gh`, `gcloud` and
- *  stand-in `bun` call, and each pause `sleep` was asked for. */
+ *  each request `curl` was asked for and its arguments, the arguments of each `gh` and `gcloud`
+ *  call, and each pause `sleep` was asked for. */
 interface Look extends Printed {
   readonly requests: readonly { readonly agent: string; readonly url: string }[];
   readonly argv: readonly string[];
   readonly gh: readonly string[];
   readonly gcloud: readonly (readonly string[])[];
-  readonly bun: readonly string[];
   readonly sleeps: readonly string[];
+}
+
+/** The script to run: the package's own, or, where `production` names a fixture, the script and
+ *  `lib.sh` linked into a directory of `dir`'s beside that fixture. */
+function scriptOf(dir: string, production: Production): string {
+  const script = join(acceptance, "priority-page-production.sh");
+  if (production.fixture === undefined) return script;
+  const own = join(dir, "acceptance");
+  mkdirSync(own);
+  for (const name of ["priority-page-production.sh", "lib.sh"])
+    symlinkSync(join(dispatchPackage, acceptance, name), join(own, name));
+  writeFileSync(join(own, "priority-page-request.json"), production.fixture);
+  return join(own, "priority-page-production.sh");
 }
 
 /** One look: the script run from the package root with the stand-ins of `production` in its
@@ -204,7 +195,7 @@ async function look(
 ): Promise<Look> {
   const dir = directories();
   const run = await runBounded({
-    argv: ["bash", "e2e/acceptance/priority-page-production.sh"],
+    argv: ["bash", scriptOf(dir, production)],
     bound: "short",
     cwd: dispatchPackage,
     env: lookEnv(label, standIns(dir, production), { ...required, ...inputs }),
@@ -219,7 +210,6 @@ async function look(
     argv: recorded(dir, "curl-argv"),
     gh: recorded(dir, "gh-calls"),
     gcloud: gcloudCalls(dir),
-    bun: recorded(dir, "bun-calls"),
     sleeps: recorded(dir, "sleeps"),
   };
 }
@@ -382,22 +372,33 @@ for (const [label, inputs, reason] of [
   );
 }
 
-test(
-  "a checkout whose web app names no rows per page cannot say what its page asks for: the look cannot measure, and sends nothing",
-  async () => {
-    const run = await look("no page rows", { sendsNothing: true, bun: "" });
-    expect(
-      {
-        code: run.code,
-        reason: run.stderr.includes("exports no ISSUE_PAGE_ROWS count of rows"),
-        asked: run.bun.length,
-        reads: run.requests.length + run.gcloud.length,
-      },
-      said(run)
-    ).toEqual({ code: 2, reason: true, asked: 1, reads: 0 });
-  },
-  rowLimit("short")
-);
+for (const [label, fixture] of [
+  [
+    "a fixture that names no rows per page",
+    JSON.stringify({ path: pageRequest.path, headers: pageRequest.headers }),
+  ],
+  [
+    "a fixture whose path names no priority",
+    JSON.stringify({ ...pageRequest, path: "/api/v1/issues?open=true&limit={rows}&offset=0" }),
+  ],
+  ["a fixture that is no JSON", "rows: 200\n"],
+] as const) {
+  test(
+    `${label} cannot say what the page asks for: the look cannot measure, and sends nothing`,
+    async () => {
+      const run = await look(`fixture ${label}`, { sendsNothing: true, fixture });
+      expect(
+        {
+          code: run.code,
+          reason: run.stderr.includes("priority-page-request.json holds no first-page request"),
+          reads: run.requests.length + run.gcloud.length,
+        },
+        said(run)
+      ).toEqual({ code: 2, reason: true, reads: 0 });
+    },
+    rowLimit("short")
+  );
+}
 
 test(
   "a fleet that does not carry the merge waits, and reads no issue list",
@@ -490,22 +491,20 @@ test(
 );
 
 test(
-  "the probe sends the first page as advancesIssuePage builds it: its path and the headers the client adds",
+  "the probe sends the fixture's first-page request: its path and the headers the web app sends with it",
   async () => {
     const log = [...distinct.map((ms) => line(ms)), ...otherLines];
     const run = await look("page request", { announcement: servedLong(), log });
     const sends = (argv: string) =>
-      pageRequest.headers.every(([name, value]) =>
-        argv.toLowerCase().includes(`-h ${name}: ${value}`.toLowerCase())
-      );
+      pageRequest.headers.every((header) => argv.includes(`-H ${header}`));
     expect(
       {
-        clientHeaders: pageRequest.headers.length > 0,
+        headers: pageRequest.headers.length > 0,
         paths: [...new Set(readsOf(run))],
-        headers: [...new Set(run.argv.slice(2).map(sends))],
+        sent: [...new Set(run.argv.slice(2).map(sends))],
       },
       said(run)
-    ).toEqual({ clientHeaders: true, paths: [pageRequest.path], headers: [true] });
+    ).toEqual({ headers: true, paths: [pagedPath], sent: [true] });
   },
   rowLimit("short")
 );
@@ -603,11 +602,9 @@ test(
   "the negative control: before the deploy, BEFORE_DEPLOY=1 probes main's unpaged first-rows request on the fleet that does not carry the head, without the wait, and fails; after it, the replay sends nothing and reads the same",
   async () => {
     const log = times(200, line(254));
-    // The stand-in `bun` answers no rows per page: BEFORE_DEPLOY=1 sends `main`'s request, which
-    // names none, so the look never asks.
     const before = await look(
       "control before",
-      { compare: "diverged", bun: "", log },
+      { compare: "diverged", log },
       { BEFORE_DEPLOY: "1" }
     );
     const probe = probeOf(before);
@@ -619,7 +616,6 @@ test(
         verdict: verdict(before),
         stopped: probe.stopped,
         reads: readsOf(before),
-        asked: before.bun.length,
         sleeps: before.sleeps,
         logReads: before.gcloud,
       },
@@ -631,7 +627,6 @@ test(
       verdict: ["the first rows: p90 254 ms over 200 reads, over 200 ms"],
       stopped: "none",
       reads: times(200, unpagedPath),
-      asked: 0,
       sleeps: [],
       logReads: [probeRead(probe.id, probe.at)],
     });

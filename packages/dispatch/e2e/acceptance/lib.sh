@@ -628,10 +628,10 @@ load_reads() {
   done
 }
 
-# read_issue_page_rows MODULE [FORM]: the shared page-size import for both checks. FORM=whole
-# allows a checkout with no export, but refuses one that exports the count, whose app draws a
-# first page beside the whole read.
-# Every failed paged import uses the same failure report.
+# read_issue_page_rows MODULE [FORM]: the lab check's page-size import (priority-page-lab.sh), into
+# page_rows. FORM=whole allows a checkout with no export, but refuses one that exports the count,
+# whose app draws a first page beside the whole read. Every failed paged import uses the same
+# failure report.
 read_issue_page_rows() {
   local module="$1" form="${2:-paged}" valid=0
   require_commands bun
