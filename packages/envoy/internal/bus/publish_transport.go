@@ -58,9 +58,11 @@ func (c *Client) publishTakesJetStream(ctx context.Context, topic string) bool {
 
 // rereadForTransport is a publish transport's read of the deployed subjects again
 // (PublishTakesJetStream): it starts one on the connection the client is connected over unless
-// the last ended within streamSubjectsRereadGap, joins a read in flight only once that read has
-// outlasted firstStreamSubjectsRead, and waits for the read it starts or joins to end or for ctx
-// to. It reads nothing on a client whose NATS user may not read the stream (subjectsRefused).
+// the last ended within streamSubjectsRereadGap. It joins a read in flight once
+// firstStreamSubjectsRead has passed since subjectsRereadStarted. That age includes the
+// connection-lock wait, before the read's own bound starts (startRereadLocked). It waits for the
+// read it starts or joins to end or for ctx to. It reads nothing on a client whose NATS user may
+// not read the stream (subjectsRefused).
 func (c *Client) rereadForTransport(ctx context.Context) {
 	if c.subjectsRefused.Load() {
 		return
