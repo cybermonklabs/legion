@@ -1,3 +1,9 @@
+/** A list the page reads whole is read a page at a time at the route's own default limit, until
+ *  it holds every row the route counts (`readWholeList`, web/src/api/client.ts): an issue's
+ *  comments at 50 a page, so 250 of them are five reads, and its Activity a page of 200 at a time
+ *  behind Load older.
+ *  @stack real the rows read lists the server pages and counts - 250 comments and 450 events of
+ *  one issue - and read the stack's access log for each page the reader's tab asked for */
 import {
   createComment,
   createIssue,
@@ -10,11 +16,6 @@ import {
 import { accessLines, accessLogReadable } from "./harness-logs";
 import { expect, test } from "./test";
 import { asUser } from "./users";
-
-// A list the page reads whole is read a page at a time at the route's own default limit, until it
-// holds every row the route counts (`readWholeList`, web/src/api/client.ts): an issue's comments
-// at 50 a page, so 250 of them are five reads, and its Activity a page of 200 at a time behind
-// Load older.
 
 const COMMENTS = 250;
 const EVENTS = 450;
