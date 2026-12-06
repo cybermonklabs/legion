@@ -12,12 +12,13 @@
 // page reopens at once, with a fresh assertion, and shows nothing of it. The socket's address names
 // the page's build, since a browser sets no header on a websocket, and Dispatch closes the socket of
 // a retired build with 4002: the page stops reconnecting and asks the shell for a reload.
+
+import type { AgentStreamResponder } from "@legion/contracts";
+import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import {
-  type AgentStreamResponder,
   LIVE_SOCKET_BUILD_RETIRED_CLOSE,
-  LIVE_SOCKET_MAX_AGE_CLOSE,
   LIVE_SOCKET_WEB_BUILD_PARAM,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-limits";
 import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 

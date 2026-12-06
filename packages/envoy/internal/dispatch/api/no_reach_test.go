@@ -471,7 +471,9 @@ func readRepositoryFile(t *testing.T, root, path string) string {
 //     decoder reads (decoded), which refuses every query key its row does not declare (R4),
 //     must answer that refusal, 400 QUERY_KEY_UNKNOWN naming one of the words.
 func threeBadRequests(t *testing.T) {
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	// The store of the dashboard builds' files holds one source map, which the traversal probe's
+	// read of GET /api/v2/source-maps/{file} answers (seededProbePath).
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{dashboardAssets: holdingSourceMap(storedSourceMapName)})
 	// The production table: a test hook is mounted only where Deps.TestHooksEnabled is set, and
 	// a route the server does not serve answers 404 to every caller rather than refusing one.
 	rows := routesBeforeThisChild(t, false)
@@ -687,7 +689,7 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/machine-logins":                                         "the agent-secrets broker",
 	"GET /api/v1/signins":                                                "the agent-secrets broker",
 	"GET /api/v1/artifacts/{id}/changes":                                 "two stored versions of one document",
-	"GET /api/v1/projects/{key}/results":                                 "a stored result of a spec check, which only a CI run's results token writes, and the commit it is read by (?commit=)",
+	"GET /api/v1/projects/{key}/results":                                 "a stored result of a spec check, which a CI run's results token or Dispatch's read of a CI-results run writes, and the commit it is read by (?commit=)",
 
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "a GitHub App private key",
 	"GET /api/v2/delivery/timeline":                            "delivery settings",
@@ -712,7 +714,12 @@ var routesNoSeedAnswers = map[string]string{
 // request that names nothing.
 func routeProbeQueries(owned crossProject) map[string]string {
 	spec := "dispatch://" + owned.issue + "/spec"
+	// The search records' window, which the read requires: the hour on each side of the probe,
+	// so the records of the probe's own searches above are in it.
+	now := time.Now().UTC()
+	searchedWindow := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
 	return map[string]string{
+		"GET /api/v1/search-records":       searchedWindow,
 		"GET /api/v1/search":               url.Values{"q": {"project"}}.Encode(),
 		"GET /api/v1/search/results":       url.Values{"q": {"project"}}.Encode(),
 		"GET /api/v1/references":           url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
@@ -738,6 +745,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/nodes":             url.Values{"person": {"alice"}}.Encode(),
 		"GET /api/v2/known-sessions":    url.Values{"id": {sessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v2/deploys":           url.Values{"repo": {owned.deployRepo}}.Encode(),
+		"GET /api/v2/search-records":    searchedWindow,
 	}
 }
 
@@ -798,7 +806,8 @@ func eventLogBound(answered []byte) (string, bool) {
 // wildcard no seeded object fills takes routeProbePath's placeholder. A route under
 // /artifacts/{id} reads the project's own document, which every such route answers for; one of an
 // issue's documents is read through the issue's routes, which is where those send a reader. The
-// /api/v2 read of one mark reads the caller's mark of the project's own issue.
+// /api/v2 read of one mark reads the caller's mark of the project's own issue, and the read of a
+// source map the one map threeBadRequests' store of the dashboard builds' files holds.
 func seededProbePath(pattern string, owned crossProject) string {
 	path := pattern
 	for _, replacement := range []struct{ from, to string }{
@@ -815,6 +824,7 @@ func seededProbePath(pattern string, owned crossProject) string {
 		{"/near-copy-checks/{id}", "/near-copy-checks/" + owned.nearCopyCheck},
 		{"{block_id}", owned.documentBlock},
 		{"/me/marks/{kind}/{id}", "/me/marks/issue/" + owned.issue},
+		{"/source-maps/{file}", "/source-maps/" + storedSourceMapName},
 	} {
 		path = strings.ReplaceAll(path, replacement.from, replacement.to)
 	}
@@ -1047,7 +1057,8 @@ func firstBlockOf(t *testing.T, handler http.Handler, artifactID string) string 
 //   - {number} beside either: 1, the first version, which each of the two documents holds;
 //   - {id} of /issues/{key}/messages/{id}: the issue's message;
 //   - {id} of /issues/{key}/steps/{id}: the run of a step of the issue its project's daemon
-//     wrote, which the experiment write's path, /issues/{key}/steps/{id}/experiment, takes too;
+//     wrote, which the experiment write's path, /issues/{key}/steps/{id}/experiment, and the
+//     commits write's, /issues/{key}/steps/{id}/commit-set, take too;
 //   - {id} of /issues/{key}/steps/{id}/rating: the run of the issue's retro its project's daemon
 //     wrote, the one kind of run the rating write rates;
 //   - {id} of /issues/{key}/plans/{id}: the plan of a run of the issue its project's daemon
@@ -1129,20 +1140,20 @@ func crossProjectPath(t *testing.T, route apiRoute, owned crossProject) (string,
 // as alice, a person, with its probe body (routeProbeBody), but these, read by their version-free
 // pattern (unversionedRoute):
 //
-//   - the step write, its rating, its experiment and the plan write each record only for the
-//     session of the Legion daemon of the key's project and refuse any other writer 403
-//     STEP_WRITER before they read the id (putIssueStep, the rating's, the experiment's and
-//     putIssuePlan's requireIssueDaemon, and their /api/v2 handlers alike), so each is sent over
-//     the deployment's shared agent credential, which proves no session, naming the session of
-//     the other project's daemon, with a body each accepts: the rating carries one, the
-//     experiment write an experiment and its variant, and the plan write the default plan of a
-//     run (defaultPlanBody);
+//   - the step write, its commits write, its rating, its experiment and the plan write each record
+//     only for the session of the Legion daemon of the key's project and refuse any other writer
+//     403 STEP_WRITER before they read the id (putIssueStep, putIssueStepCommits, the rating's,
+//     the experiment's and putIssuePlan's requireIssueDaemon, and the /api/v2 handlers alike),
+//     so each is sent over the deployment's shared agent credential, which proves no session,
+//     naming the session of the other project's daemon, with a body each accepts: the rating
+//     carries one, the experiment write an experiment and its variant, and the plan write the
+//     default plan of a run (defaultPlanBody);
 //   - a named version requires a summary and refuses a body without one 400 INVALID_VERSION before
 //     it reads the slug (createNamedVersion), so its body carries one.
 func crossProjectRequest(t *testing.T, handler http.Handler, route apiRoute, target string, owned crossProject) *httptest.ResponseRecorder {
 	t.Helper()
 	switch unversionedRoute(route) {
-	case "PUT /issues/{key}/steps/{id}":
+	case "PUT /issues/{key}/steps/{id}", "PUT /issues/{key}/steps/{id}/commit-set":
 		return sessionRequest(t, handler, route.Method, target, map[string]any{"actor": daemonSessionOf(owned.otherKey)})
 	case "PUT /issues/{key}/steps/{id}/rating":
 		return sessionRequest(t, handler, route.Method, target, map[string]any{

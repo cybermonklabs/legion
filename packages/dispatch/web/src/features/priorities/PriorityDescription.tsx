@@ -1,16 +1,11 @@
-import { dispatchWritingBox } from "@legion/contracts";
-import type { DocumentJSON } from "@legion/proof-editor";
+import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import type { DocumentJSON, YDoc } from "@legion/proof-editor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
-import type { Doc } from "yjs";
 import { whoAmIQuery } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
-import {
-  borderDefault,
-  dangerText,
-  hasFocusVisibleRing,
-  textMutedOnCanvas,
-} from "../../theme/classes";
+import { hasFocusVisibleRing, textMutedOnCanvas } from "../../theme/classes";
+import { borderDefault, dangerText } from "../../theme/shell-classes";
 import { colorForLogin } from "../doc/connection";
 import { DocumentRefPicker } from "../doc/DocumentRefPicker";
 import { DocumentReferences, useReferenceClick } from "../doc/document-references";
@@ -386,7 +381,7 @@ export function PriorityDescription({
     const parent = root.current;
     if (!drawn || parent === null || login === undefined) return;
     let mounted = true;
-    let ydoc: Doc | undefined;
+    let ydoc: YDoc | undefined;
     let handle: EditorHandle | undefined;
     // Every edit reaches the editor's Yjs document, the reader's and a draw of the server's text
     // alike; `save` writes only what differs from that text, and the editor then moves to the
@@ -435,6 +430,9 @@ export function PriorityDescription({
         timer: undefined,
       };
       take(current, latest.current.description, latest.current.reading);
+      // A description's text goes in after the build, which had no blocks to show, so the
+      // editor's root is shown here (`@legion/proof-editor`'s `reveal`), with its text in it.
+      created.reveal();
       seen.current = latest.current.description;
       held.current = current;
       doc.on("update", onUpdate);

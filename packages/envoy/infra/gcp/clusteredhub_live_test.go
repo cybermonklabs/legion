@@ -45,13 +45,17 @@ import (
 
 // The tests in this file run what gcp:ClusteredNatsHub deploys on this machine, so they carry the
 // natslive tag. They need no container runtime: each installs the tools it runs with go install,
-// at the versions the hub runs, into its own temporary directory, and a tool that does not install
-// fails the test. The chart is the vendored archive, so no test reaches the chart repository.
+// at the versions chart 2.15.1 runs by default, into its own temporary directory, and a tool that
+// does not install fails the test. The chart is the vendored archive, so no test reaches the chart
+// repository.
 //
 // The tools are the helm pulumi-kubernetes v4.34.2's provider renders charts with (its
 // provider/go.mod), and the nats-server, config reloader and exporter chart 2.15.1 runs by default
 // (values.yaml: container.image.tag 2.15.1-alpine, reloader.image.tag 0.24.0,
-// promExporter.image.tag 0.20.2), the versions the hub's pinned images hold.
+// promExporter.image.tag 0.20.2). So these tests run nats-server 2.15.1, the chart's default and
+// the release packages/envoy/go.mod links; a deployment's natsImage may pin a later 2.15 release in
+// its place, and the clustered hub's 2.15.3 (testnats.HubImage) is run by the core natslive tests
+// of the rendered authorization, not by these.
 const (
 	helmTool       = "helm.sh/helm/v3/cmd/helm@v3.20.2"
 	natsServerTool = "github.com/nats-io/nats-server/v2@v2.15.1"
@@ -59,8 +63,7 @@ const (
 	exporterTool   = "github.com/nats-io/prometheus-nats-exporter@v0.20.2"
 
 	// clusteredHubChartSHA256 is the SHA-256 the chart index
-	// (https://nats-io.github.io/k8s/helm/charts/index.yaml) publishes for nats 2.15.1, whose
-	// archive is vendored in testdata.
+	// (https://nats-io.github.io/k8s/helm/charts/index.yaml) publishes for nats 2.15.1.
 	clusteredHubChartSHA256 = "b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1"
 )
 
@@ -179,10 +182,7 @@ func newLiveHubKeys(t *testing.T) liveHubKeys {
 	return keys
 }
 
-// renderClusteredHubArgs renders the hub's chart for args, whose users hold keys: it runs the hub
-// under the mocks for args, writes the values its chart registration holds to a file, and runs helm
-// template on the vendored archive of the chart and version the registration names, under its
-// release name and namespace, after checking the archive's SHA-256.
+// renderClusteredHubArgs uses the same registered inputs as the Kubernetes provider.
 func renderClusteredHubArgs(t *testing.T, keys liveHubKeys, args *gcp.ClusteredNatsHubArgs) *clusteredHubRender {
 	t.Helper()
 	settings, err := gcp.ResolveClusteredNatsHub(args)
@@ -191,7 +191,8 @@ func renderClusteredHubArgs(t *testing.T, keys liveHubKeys, args *gcp.ClusteredN
 	m := runClusteredHub(t, args)
 	chart := m.One(t, chartType)
 	release, namespace := chart.Inputs["name"].StringValue(), chart.Inputs["namespace"].StringValue()
-	archive := filepath.Join("testdata", chart.Inputs["chart"].StringValue()+"-"+chart.Inputs["version"].StringValue()+".tgz")
+	archive := chart.Inputs["chart"].StringValue()
+	require.True(t, filepath.IsAbs(archive), "the Kubernetes provider needs an absolute path to the bundled chart")
 	require.Equal(t, clusteredHubChartSHA256, fileSHA256(t, archive), "%s is the archive the chart index publishes", archive)
 
 	r := &clusteredHubRender{

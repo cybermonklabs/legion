@@ -145,8 +145,9 @@ func ownerKeyedSteps(role string, typ plan.Type) []string {
 // plan.BuiltinRoles lists but acceptance, built from the roles themselves so that a new role gets
 // its row (ownerKeyedSteps), (b1) acceptance with no key, (b2) acceptance with another key, (c) no
 // step implementer, (d) a review step before any implementer and (f) an acceptance with no step
-// before it. A project's default_steps names no role a plan defines, and this release's
-// configuration defines no role of the deployment, so family (a) has no row of either.
+// before it. A project's default_steps names no role a plan defines, and readDefaultSteps judges
+// default_steps against Legion's own roles alone (plan.BuiltinRoles), so a role of `roles` named
+// there is refused as one nobody defines: family (a) has no row of either.
 //
 // The control: the causes of these families deleted from plan.stepReasons, on a scratch copy, make
 // each row load.

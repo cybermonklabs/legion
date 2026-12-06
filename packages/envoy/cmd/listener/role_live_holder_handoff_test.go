@@ -98,7 +98,7 @@ func TestAMarkedSendToAFinishedRoleWhoseHolderLookupFailsIsRefusedAndNotHandedOf
 	// failure meant for the holder (a loaded run of the package on 2026-11-23: that repair read
 	// took it, and the send was answered 202).
 	claimRoleBeyondTheSessionCache(t, rig.harness, holder, role)
-	failed := failTheNextSessionReadOf(t, rig.harness.sessions, holder)
+	failed := failTheNextSessionReadOf(t, rig.deps.consumers, rig.harness.sessions, holder)
 	client := rig.harness.client
 
 	got := sendMarkedByDispatch(t, rig.mux, principal, agent, role, "what did the review find?")

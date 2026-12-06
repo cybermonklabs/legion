@@ -11,13 +11,10 @@
  */
 
 export interface CountingStorage {
-  /** Every `setItem` the page made, in order, as its key and its value. */
   readonly writes: readonly (readonly [string, string])[];
-  /** Puts the window's own storage back. */
   readonly restore: () => void;
 }
 
-/** Swaps the window's storage for a counting one that starts out holding `items`. */
 export function installCountingStorage(
   items: Readonly<Record<string, string>> = {}
 ): CountingStorage {

@@ -1,4 +1,7 @@
-import { type DispatchWritingBoxRow, dispatchWritingBox } from "@legion/contracts";
+import {
+  type DispatchWritingBoxRow,
+  dispatchWritingBox,
+} from "@legion/contracts/dispatch-writing-boxes";
 import type {
   EditorReferencePicker,
   ReferenceInsertion,

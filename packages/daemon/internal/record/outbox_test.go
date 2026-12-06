@@ -71,12 +71,16 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Task: "a wake", WakeKind: pods.WakeChecks},
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Task: "a wake", WakeKind: pods.WakeChecks,
 			WakeDetail: "head1 failed build"},
+		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Task: "a followed topic's wake",
+			WakeKind: pods.WakeFollowedTopic, WakeDetail: "notifications.team.x"},
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 3, WakeKind: pods.WakePause, Pause: 7},
 		GateSeed{ArtifactID: "artifact-208", Version: 4},
 		PendingBasisSeed{Step: DesignStepSpec, ArtifactID: "artifact-208", BasisArtifactID: "artifact-100", BasisVersion: 3, Ask: "ask-100",
 			Generation: 2, RegisteredAt: now.Add(-time.Hour + 123*time.Microsecond)},
 		ReparentSeed{Parent: "LEGION-301", Tree: "LEGION-300", Ran: "it ran as a tree of its own from 2026-11-01"},
 		Notice{Kind: "basis-changes-requested", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-100/spec", Reason: "name the rollback path"},
+		Notice{Kind: BranchRefusedNotice, Role: claim.RoleArchitect,
+			Reason: "Legion could not create branch legion/LEGION-208 on GitHub, and this create is not retried. Ask a person to fix the refusal."},
 		LingerClose{Generation: 7},
 		WorkspaceRemove{Linger: 3},
 		GatedStepsPublish{Project: "LEGION", Steps: []DesignStep{DesignStepCriteria, DesignStepSpec}},
@@ -87,6 +91,20 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		ClaimRelease{},
 		ClaimRelease{Session: "ses-1"},
 		IssueBranch{Generation: 2},
+		IssueBranch{Generation: 4, From: &BranchFrom{Base: "main", MergedHead: strings.Repeat("a", 40)}},
+		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 4, Phase: phase.Planning, Task: "Plan the next change.",
+			StartAt: &StartAt{Bookmark: "legion/LEGION-208", Base: "main"}},
+		CloseRead{Generation: 3},
+		CloseWaitPublish{Generation: 3},
+		MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: "issue.updated todo by user:a-person"},
+		MergeRead{Issue: "LEGION-208", Generation: 3, Requester: claim.RoleController, Request: "set_status todo",
+			Progress: MergeReadProgress{Stage: MergeReadStageCandidates, Cursor: "https://api.github.com/repositories/1/commits/c0de/pulls?page=2",
+				Resolved: "acme/widgets",
+				Bases:    []MergeReadBase{{Repo: "acme/widgets", SHA: "c0de", Source: MergeReadSourceResults, Done: true}},
+				Candidates: []MergeReadCandidate{{Repo: "acme/widgets", Number: 41, Source: MergeReadSourceLink,
+					Answer: &MergeReadAnswer{Merged: true, Names: true, Head: "h1", SHA: "c0de", Base: "main", MergedAt: now}}},
+				Attempts: 4, Failures: 1, Cause: "502 Bad Gateway", RetryAt: now.Add(time.Minute), Reserved: true, Uncertain: 1,
+				MetadataReads: 1, Refreshes: 2, RefreshesRead: 1}},
 		SuperviseRequest{Op: "issue_close", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Reason: "LEGION-209 is done"},
 		IssueSuspend{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7},
 		// A release's workspace check, and a left pod's close's, which names the roles it closes and
@@ -199,6 +217,39 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 				t.Fatalf("payload = %#v, want %#v", got, payload)
 			}
 		})
+	}
+}
+
+// Every branch row is built by IssueBranchOf. A generation that is a next change of the issue
+// (Issue.NextChange) starts its branch at the base its last pull request merged into and names the
+// head that merged, from the merge snapshot. Any other generation carries no start: the first run
+// of the issue, a generation after a next change ended, and a next change of an issue with no
+// snapshot. A working copy's start on anything but a supervise start is refused.
+func TestTheBranchRowOfANextChangeCarriesFrom(t *testing.T) {
+	merge := Merge{Number: 41, Head: strings.Repeat("a", 40), SHA: strings.Repeat("b", 40), Base: "release/v7", Repo: "acme/widgets"}
+	for _, tc := range []struct {
+		name  string
+		issue Issue
+		want  IssueBranch
+	}{
+		{"a next change", Issue{Key: "ACME-1", Generation: 4, NextChange: 4, Merge: merge},
+			IssueBranch{Generation: 4, From: &BranchFrom{Base: "release/v7", MergedHead: merge.Head}}},
+		{"the first run", Issue{Key: "ACME-1", Generation: 1}, IssueBranch{Generation: 1}},
+		{"a generation after a next change", Issue{Key: "ACME-1", Generation: 5, NextChange: 4, Merge: merge}, IssueBranch{Generation: 5}},
+		{"a merged issue that runs no next change", Issue{Key: "ACME-1", Generation: 4, Merge: merge}, IssueBranch{Generation: 4}},
+		{"a next change with no snapshot", Issue{Key: "ACME-1", Generation: 4, NextChange: 4}, IssueBranch{Generation: 4}},
+	} {
+		if got := IssueBranchOf(tc.issue); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: IssueBranchOf = %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+	if _, err := NewOutboxRow("ACME-1", SuperviseRequest{Op: "suspend", Tree: "ACME-1", Role: claim.RolePlanner, Generation: 4,
+		StartAt: &StartAt{Bookmark: "legion/ACME-1", Base: "main"}}, time.Now()); err == nil {
+		t.Error("a suspend that names where the working copy starts was taken, want it refused")
+	}
+	if _, err := NewOutboxRow("ACME-1", SuperviseRequest{Op: "start", Tree: "ACME-1", Role: claim.RolePlanner, Generation: 4,
+		StartAt: &StartAt{Bookmark: "legion/ACME-1"}}, time.Now()); err == nil {
+		t.Error("a start whose working copy names no base was taken, want it refused")
 	}
 }
 
@@ -335,11 +386,12 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 // both the count of lanes and the count of kinds.
 func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	every := []OutboxKind{OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
-		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindIssueBranch,
+		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindIssueBranch, OutboxKindTaskBranch,
 		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk,
-		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
+		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
 		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPlanRecord,
+		OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound}
 	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneDocuments, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
@@ -411,17 +463,19 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindPendingBasisSeed: "",
 		// A re-parent seed reads Dispatch for a root's new parent and starts no turn
 		// (dispatch://INFRA-3320).
-		OutboxKindReparentSeed:       "",
-		OutboxKindLingerClose:        "",
-		OutboxKindIssueSuspend:       "",
-		OutboxKindWorkspaceRemove:    "",
-		OutboxKindIssueBranch:        "",
-		OutboxKindIssueBundle:        "",
-		OutboxKindIssueRelease:       "",
-		OutboxKindGatedStepsPublish:  "",
-		OutboxKindClaimRelease:       "",
-		OutboxKindDesignGatesPublish: "",
-		OutboxKindMergeQueueRead:     "",
+		OutboxKindReparentSeed:             "",
+		OutboxKindLingerClose:              "",
+		OutboxKindIssueSuspend:             "",
+		OutboxKindWorkspaceRemove:          "",
+		OutboxKindIssueBranch:              "",
+		OutboxKindTaskBranch:               "",
+		OutboxKindIssueBundle:              "",
+		OutboxKindIssueRelease:             "",
+		OutboxKindGatedStepsPublish:        "",
+		OutboxKindProjectControllerPublish: "", // A pause must not prevent controller revocation.
+		OutboxKindClaimRelease:             "",
+		OutboxKindDesignGatesPublish:       "",
+		OutboxKindMergeQueueRead:           "",
 		// A conflict's second read reads the pull request from GitHub and starts no turn; the merge
 		// forward its fact queues is held.
 		OutboxKindConflictConfirm: "",
@@ -442,6 +496,14 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// supervise start the pause holds (op start above), so the pause lets the reconcile run,
 		// and at the resume each held start carries what it recorded.
 		OutboxKindDesignChanges: "",
+		// The read of an issue's checks for the judge of its close reads Dispatch and starts no
+		// turn, and the document of what the close waits for is a write to Dispatch: the pause lets
+		// both run, as it lets a status write.
+		OutboxKindCloseRead:        "",
+		OutboxKindCloseWaitPublish: "",
+		// The read of whether a closed issue's work merged reads Dispatch and GitHub and applies
+		// what it read as a fact, as the close read does, and starts no turn.
+		OutboxKindMergeRead: "",
 		// A retro's bound ends a retro nobody reported: a stop that starts no turn, so the pause lets
 		// it run, as it lets a stop of any other kind.
 		OutboxKindRetroBound: "",
@@ -518,6 +580,20 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a re-parent seed of no parent", payload: ReparentSeed{Tree: "LEGION-300", Ran: "it ran as a tree of its own"}, reason: "a re-parent seed names"},
 		{name: "a re-parent seed of no tree", payload: ReparentSeed{Parent: "LEGION-301", Ran: "it ran as a tree of its own"}, reason: "a re-parent seed names"},
 		{name: "a re-parent seed of no reason", payload: ReparentSeed{Parent: "LEGION-301", Tree: "LEGION-300"}, reason: "a re-parent seed names"},
+		{name: "a merge read of another issue", payload: MergeRead{Issue: "LEGION-209", Generation: 3, Requester: RequesterPerson, Request: "todo"}, reason: "names its row's issue"},
+		{name: "a merge read of no generation", payload: MergeRead{Issue: "LEGION-208", Requester: RequesterPerson, Request: "todo"}, reason: "names the generation"},
+		{name: "a merge read asked by a reviewer", payload: MergeRead{Issue: "LEGION-208", Generation: 3, Requester: claim.RoleReviewer, Request: "todo"}, reason: "asked by a person, the controller or an architect"},
+		{name: "a merge read of no request", payload: MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: " "}, reason: "carries the text of the request"},
+		{name: "a merge read at no stage it runs", payload: MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: "todo",
+			Progress: MergeReadProgress{Stage: "guess"}}, reason: "stands at no stage it runs"},
+		{name: "a merge read in no state it knows", payload: MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: "todo",
+			Progress: MergeReadProgress{State: "done"}}, reason: "is in no state it knows"},
+		{name: "a merge read past its third failure", payload: MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: "todo",
+			Progress: MergeReadProgress{Failures: 4}}, reason: "counts 4 failed attempts"},
+		{name: "a merge read's base of no commit", payload: MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: "todo",
+			Progress: MergeReadProgress{Bases: []MergeReadBase{{Repo: "acme/widgets", Source: MergeReadSourceResults}}}}, reason: "base names its repository"},
+		{name: "a merge read's candidate of pull request 0", payload: MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: "todo",
+			Progress: MergeReadProgress{Candidates: []MergeReadCandidate{{Repo: "acme/widgets", Source: MergeReadSourceLink}}}}, reason: "candidate names its repository"},
 		{name: "a decision on an architect's notice", payload: Notice{Kind: "design-approved", Decision: DecisionDesignApproved}, reason: "only a parked-decision controller notice does"},
 		{name: "a root on an architect's notice", payload: Notice{Kind: "design-approved", Root: "LEGION-1"}, reason: "only a parked-decision controller notice does"},
 		{name: "a review's document on a phase-finished notice",
@@ -1463,6 +1539,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: string(HoldEscalated)},
 		{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "pull request #42 is blocked: ci is red at head", Resends: 1},
 		{Kind: "pr-merged", Role: claim.RoleArchitect, Reason: "pull request #42 merged at c0de"},
+		{Kind: PRMergedIntoBaseNotice, Role: claim.RoleArchitect, Reason: "pull request #42 merged into legion/LEGION-208"},
 		{Kind: BaseMergedNotice, Role: claim.RoleArchitect,
 			Reason: "pull request #12 of LEGION-300 merged at c0de, and pull request #34 of LEGION-410 is still based on its branch legion/LEGION-300"},
 		{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect, Reason: "pull request #42 was closed without a merge"},
@@ -1517,14 +1594,30 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "plan-not-taken", Role: claim.RoleArchitect,
 			Reason: "The first step of LEGION-209 took no plan of an earlier owner: version 1 of document 6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80, given by legion-legion-legion-208-architect. It runs the default steps. To run a plan it did not take, give it again with register_plan as your own."},
 		{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro,
-			Reason: "LEGION-208 passed its last step, and Legion holds it before its retro while these issues beneath it are still in the workflow: LEGION-209. A parent is accepted only once no issue beneath it is still in the workflow. Run each one to done, or end it; Legion starts the retro when the last one leaves. " +
+			Reason: "LEGION-208 passed its last step, and Legion holds it before its retro while these issues beneath it are still in the workflow: LEGION-209. A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it; Legion starts the retro when the last one leaves. " +
 				StatusNotTakenYet + " " + EndChildRule},
+		{Kind: "next-change-workspace", Role: claim.RoleImplementer, Phase: phase.Implementing,
+			Reason: "The implementer's task of the next change of LEGION-208, written before the change's working copy was started at legion/LEGION-208, waits. Its shim did not start the working copy there. The shim answered: Bookmark legion/LEGION-208 is conflicted."},
+		{Kind: "close-waits", Role: claim.RoleArchitect, Reason: "ACME-1 merged and waits for its checks before it closes. Read close-wait.md for the wait."},
+		{Kind: "check-failed", Role: claim.RoleArchitect, Reason: "Check c-done of ACME-1 failed: result result-7 at commit c0de."},
+		{Kind: "check-unknown", Role: claim.RoleArchitect, Reason: "Check c-done of ACME-1 has a pass and a fail at the same commit."},
+		{Kind: "defect-reported", Role: claim.RoleArchitect, Reason: "The merger reported a defect of ACME-1: the retry never stops."},
+		{Kind: "next-change", Role: claim.RoleArchitect, Reason: "ACME-1 starts its next change at generation 4 for check c-done."},
+		{Kind: "close-wait-no-result", Role: claim.RoleArchitect, Reason: "The production check of ACME-1 closed, and check c-done still has no result."},
+		{Kind: "close-wait-standing", Role: claim.RoleArchitect, Reason: "ACME-1 still waits for check c-done, which has no result since 2026-11-08."},
+		{Kind: "checks-unapproved", Role: claim.RoleArchitect, Reason: "The approved Verification document of ACME-1 no longer holds check c-done."},
+		{Kind: "next-change-count", Role: claim.RoleArchitect, Reason: "ACME-1 started its fourth next change, for check c-done."},
 		{Kind: WorkspaceKeptNotice, Role: claim.RoleArchitect,
 			Reason: "The daemon did not delete the pod of LEGION-209 (pod pod-uid). No role process runs in this pod, so the pod's launcher read its workspace before the delete."},
 		{Kind: WorkspaceTakenNotice, Role: claim.RoleArchitect,
 			Reason: "The daemon replaced the pod of LEGION-209 (pod pod-uid). The read of the workspace before the replacement found one commit that no branch or tag on origin holds."},
 		{Kind: HookPromptUndeliveredNotice, Role: claim.RoleArchitect,
 			Reason: "Legion hook back-to-implementing's prompt to the implementer of LEGION-208 was not delivered, because the implementer's claim is failed."},
+		{Kind: BranchRefusedNotice, Role: claim.RoleArchitect,
+			Reason: "Legion could not create branch legion/LEGION-208 on GitHub, and this create is not retried. The refusal is forbidden. " +
+				"The error of the write, in quotes, is: \"GitHub answered POST /git/refs with 403\". The issue's next branch row — its first " +
+				"phase's start or a re-admission — tries the create again, and until one passes a role's first push must create the branch. " +
+				"Ask a person to fix the refusal."},
 		{Kind: VolumeNearFullNotice, Role: claim.RoleArchitect,
 			Reason: "the volume LEGION-208's roles share on pod pod-uid was still above its low mark when the sweep ended",
 			Volume: &VolumeNearFull{PodUID: "pod-uid", Trimmer: "trim-1", Episode: 2, RaisedBy: "rise",
@@ -1698,12 +1791,12 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 	roles := append([]claim.Role{claim.RoleController}, claim.Roles...)
 	for _, at := range phase.Order {
 		for _, role := range roles {
-			if got, want := MergeForwardHolds(asked(head, at), at, role), held[at] == role; got != want {
+			if got, want := MergeForwardHolds(asked(head, at), Issue{}, at, role), held[at] == role; got != want {
 				t.Errorf("an ask of the head made in %s holds the %s in %s = %t, want %t", at, role, at, got, want)
 			}
 			closed := asked(head, at)
 			closed.State = PullRequestClosed
-			if MergeForwardHolds(closed, at, role) {
+			if MergeForwardHolds(closed, Issue{}, at, role) {
 				t.Errorf("a pull request closed with its ask of %s standing holds the %s in %s, want no hold: it gets no push and no landing", at, role, at)
 			}
 		}
@@ -1712,7 +1805,7 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 		role claim.Role
 		at   phase.Phase
 	}{{claim.RoleImplementer, phase.Implementing}, {claim.RoleImplementer, phase.Retro}, {claim.RoleArchitect, phase.Accepting}} {
-		if MergeForwardHolds(asked(head, named.at), named.at, named.role) {
+		if MergeForwardHolds(asked(head, named.at), Issue{}, named.at, named.role) {
 			t.Errorf("an ask of the head made in %s holds the %s, want no hold: the hold does not reach it", named.at, named.role)
 		}
 	}
@@ -1720,7 +1813,7 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 	// there (classify.MergeForwardStands). An ask the record names at admitted holds no role, the architect
 	// included, since the hold reaches the planner, the tester, the reviewer and the merger alone.
 	for _, role := range roles {
-		if MergeForwardHolds(asked(head, phase.Admitted), phase.Admitted, role) {
+		if MergeForwardHolds(asked(head, phase.Admitted), Issue{}, phase.Admitted, role) {
 			t.Errorf("an ask of the head made in admitted holds the %s, want no hold: the hold reaches no role that works admitted", role)
 		}
 	}
@@ -1730,10 +1823,10 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 	for at, role := range held {
 		pullRequest := asked(head, at)
 		pullRequest.HeadSHA, pullRequest.MergeForward.Landed = landed, landed
-		if MergeForwardHolds(pullRequest, at, role) {
+		if MergeForwardHolds(pullRequest, Issue{}, at, role) {
 			t.Errorf("an ask made in %s that landed at %s still holds the %s, want no hold", at, landed, role)
 		}
-		if MergeForwardHolds(asked(older, at), at, role) {
+		if MergeForwardHolds(asked(older, at), Issue{}, at, role) {
 			t.Errorf("an ask of head %s made in %s holds the %s while the pull request stands at %s, want no hold", older, at, role, head)
 		}
 		// An ask of the implementer made in any other phase of the line but implementing, a
@@ -1743,19 +1836,19 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 			if other == at || at == phase.Merging {
 				continue
 			}
-			if got, want := MergeForwardHolds(asked(head, other), at, role), other != phase.Implementing; got != want {
+			if got, want := MergeForwardHolds(asked(head, other), Issue{}, at, role), other != phase.Implementing; got != want {
 				t.Errorf("an ask made in %s holds the %s in %s = %t, want %t", other, role, at, got, want)
 			}
 		}
-		if MergeForwardHolds(nil, at, role) {
+		if MergeForwardHolds(nil, Issue{}, at, role) {
 			t.Errorf("no pull request holds the %s in %s, want no hold", role, at)
 		}
-		if MergeForwardHolds(&PullRequest{State: PullRequestOpen, Number: 42, HeadSHA: head}, at, role) {
+		if MergeForwardHolds(&PullRequest{State: PullRequestOpen, Number: 42, HeadSHA: head}, Issue{}, at, role) {
 			t.Errorf("a pull request with no ask holds the %s in %s, want no hold", role, at)
 		}
 		withdrawn := asked(head, at)
 		withdrawn.MergeForward.Withdrawn = true
-		if MergeForwardHolds(withdrawn, at, role) {
+		if MergeForwardHolds(withdrawn, Issue{}, at, role) {
 			t.Errorf("an ask made in %s that the implementer was told is withdrawn holds the %s in %s, want no hold", at, role, at)
 		}
 	}
@@ -1793,9 +1886,51 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 		{name: "an ask that records no asked role, made in merging, of another head", pr: askedOf(older, "", phase.Merging)},
 	} {
 		for _, role := range roles {
-			if got, want := MergeForwardHolds(merging.pr, phase.Merging, role), merging.held && role == claim.RoleMerger; got != want {
+			if got, want := MergeForwardHolds(merging.pr, Issue{}, phase.Merging, role), merging.held && role == claim.RoleMerger; got != want {
 				t.Errorf("%s holds the %s in merging = %t, want %t", merging.name, role, got, want)
 			}
+		}
+	}
+}
+
+// At step the worker a merge forward's hold reaches is the role of the running step, which the
+// issue names (Issue.WorkerAt, MergeForwardWorker) and the phase alone cannot: an ask of the
+// implementer made after implementing, in step or carried into it, holds the checker of a task at
+// the checker's step and no other role, another role of the deployment and Legion's tester
+// included. A landed ask, an ask of another head and an ask made in implementing hold it not, as
+// they hold no worker of any other phase; and an issue at step that runs no step there
+// holds nobody. The owed route, the idle view and a backstop's writer read this rule at step
+// (api's owedBy, FillIdleClaims, internal/daemon's getsBackstop).
+func TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep(t *testing.T) {
+	const head, landed, older = "c0de", "d00d", "beef"
+	asked := func(of string, in phase.Phase) *PullRequest {
+		return &PullRequest{State: PullRequestOpen, Number: 42, HeadSHA: head,
+			MergeForward: &MergeForward{Head: of, Base: "main", Phase: in, Role: claim.RoleImplementer, Why: ConflictCheckNotGreen}}
+	}
+	atChecker := Issue{Key: "LEGION-208", Phase: phase.Step,
+		Running: []RunningStep{{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 2}, Role: "checker", Phase: phase.Step, Agent: "checker"}}}
+	roles := append([]claim.Role{claim.RoleController, "checker", "linter"}, claim.Roles...)
+	for _, in := range []phase.Phase{phase.Step, phase.Testing} {
+		for _, role := range roles {
+			if got, want := MergeForwardHolds(asked(head, in), atChecker, phase.Step, role), role == "checker"; got != want {
+				t.Errorf("an ask of the implementer made in %s holds the %s at the checker's step = %t, want %t", in, role, got, want)
+			}
+			if MergeForwardHolds(asked(head, in), Issue{Key: "LEGION-208", Phase: phase.Step}, phase.Step, role) {
+				t.Errorf("an ask made in %s holds the %s at a step whose role the issue does not name, want no hold", in, role)
+			}
+		}
+	}
+	landedAsk := asked(head, phase.Step)
+	landedAsk.HeadSHA, landedAsk.MergeForward.Landed = landed, landed
+	for name, pullRequest := range map[string]*PullRequest{
+		"an ask that landed":          landedAsk,
+		"an ask of another head":      asked(older, phase.Step),
+		"an ask made in implementing": asked(head, phase.Implementing),
+		"no pull request":             nil,
+		"a pull request with no ask":  {State: PullRequestOpen, Number: 42, HeadSHA: head},
+	} {
+		if MergeForwardHolds(pullRequest, atChecker, phase.Step, "checker") {
+			t.Errorf("%s holds the checker at its step, want no hold", name)
 		}
 	}
 }

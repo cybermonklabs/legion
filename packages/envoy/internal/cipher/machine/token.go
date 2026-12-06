@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -45,7 +46,7 @@ var (
 // token's claims, the service it logs in as, the host its credential names, and the person it
 // acts for.
 type ServiceAccount struct {
-	enroll.AccountClaims
+	identity.AccountClaims
 	Service string
 	// Host is the account's <namespace>/<name>.
 	Host string
@@ -77,7 +78,10 @@ type TokenCredential struct {
 // POST /v1/oauth/exchange/pod-sessions and POST /v1/oauth/exchange/pod-sessions/release), so
 // they refuse the same accounts for the same reasons. With no Kubernetes issuer it is
 // ErrTokenLoginsOff. The other refusals are ErrTokenExpired, ErrTokenInvalid,
-// ErrTokenTooLongLived and ErrAccountNotListed; none repeats the token.
+// ErrTokenTooLongLived and ErrAccountNotListed; none repeats the token. A token whose check
+// reached no verdict because the issuer's key set could not be read is none of them: its error is
+// the verifier's, matching oidc.ErrIssuerUnavailable and carrying the key set's wait
+// (oidc.RetryAfter), since the token may be sound and its caller sends it again.
 //
 // The answer also names the person that BROKER_POD_OPERATORS maps the account to
 // (ServiceAccount.Person), as the setting is at this call. It names no person for an account that
@@ -96,9 +100,14 @@ func (s *Service) VerifyServiceToken(ctx context.Context, token string) (Service
 }
 
 // tokenRefusal is a ServiceAccount token that did not verify: ErrTokenExpired for one past its
-// expiry, else ErrTokenInvalid, each naming why.
+// expiry, else ErrTokenInvalid, each naming why. A check that reached no verdict because the
+// issuer's key set could not be read (oidc.ErrIssuerUnavailable) is no refusal: err comes back as
+// it came, with the key set's wait it carries, never as ErrTokenInvalid.
 func tokenRefusal(err error) error {
-	if errors.Is(err, oidc.ErrExpired) {
+	switch {
+	case errors.Is(err, oidc.ErrIssuerUnavailable):
+		return err
+	case errors.Is(err, oidc.ErrExpired):
 		return fmt.Errorf("%w (%v)", ErrTokenExpired, err)
 	}
 	return fmt.Errorf("%w (%v)", ErrTokenInvalid, err)
@@ -106,7 +115,7 @@ func tokenRefusal(err error) error {
 
 // lifetimeProblem says why a verified token is ErrTokenTooLongLived: it names no issue time, or
 // lives longer than MaxTokenLoginLifetime from it. "" is a token that is not.
-func (s *Service) lifetimeProblem(claims enroll.AccountClaims) string {
+func (s *Service) lifetimeProblem(claims identity.AccountClaims) string {
 	if claims.IssuedAt.IsZero() {
 		return "names no issue time (iat)"
 	}
@@ -120,7 +129,7 @@ func (s *Service) lifetimeProblem(claims enroll.AccountClaims) string {
 // service it logs in as, and through BROKER_POD_OPERATORS to the person it acts for
 // (ServiceAccount.Person, "" for an account that the setting does not map). It reads both settings
 // at each login, so a removed or moved entry takes effect at the pod's next login.
-func (s *Service) verifyKubernetes(claims enroll.AccountClaims) (ServiceAccount, error) {
+func (s *Service) verifyKubernetes(claims identity.AccountClaims) (ServiceAccount, error) {
 	if problem := s.lifetimeProblem(claims); problem != "" {
 		return ServiceAccount{}, fmt.Errorf("%w: it %s", ErrTokenTooLongLived, problem)
 	}
@@ -143,7 +152,7 @@ func (s *Service) verifyKubernetes(claims enroll.AccountClaims) (ServiceAccount,
 //
 // A pod-bound token (account.PodUID) of an account that BROKER_POD_OPERATORS maps logs in with
 // that person (account.Person) as the credential's operator. The credential is then a person's
-// pod login (enroll.PersonPodLogin), which makes that pod's enrollment act as the person on the
+// pod login (enroll.Service.PersonPodLogin), which makes that pod's enrollment act as the person on the
 // terms of the person's dev box. A token bound to no pod, such as one `kubectl create token`
 // mints, logs in with no operator, also for a mapped account. An account that the setting does
 // not map logs in with no operator. Each login writes the operator again, from the setting as

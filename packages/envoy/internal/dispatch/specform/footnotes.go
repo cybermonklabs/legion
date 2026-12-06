@@ -11,9 +11,6 @@ import (
 // maxSentences is how many sentences a statement has at most (R49).
 const maxSentences = 2
 
-// holdsWords marks each footnote of notes that holds words, or refers to a footnote that does,
-// directly or in turn (Footnote.words). Each footnote that holds words marks the footnotes that
-// refer to it, and a marked one stops the walk, so each footnote is marked once.
 func holdsWords(notes []*Footnote) {
 	referrers := map[*Footnote][]*Footnote{}
 	for _, note := range notes {
@@ -67,8 +64,6 @@ type footnoteJudge struct {
 	gives   map[*Footnote]ste.Verbs
 }
 
-// footnoteJudgment is one footnote judged: the findings of the form rules, the findings of the
-// reference rules, the count of its sentences and the verbs of the synonym groups that it uses.
 type footnoteJudgment struct {
 	form, references []broken
 	sentences        int
@@ -99,7 +94,6 @@ type footnotesHeld struct {
 	verbs   []ste.Verbs
 }
 
-// sentencesAdded is a footnote, by its label, and how many sentences it adds to a statement.
 type sentencesAdded struct {
 	label     string
 	sentences int
@@ -121,8 +115,6 @@ func newFootnoteJudge(c Context, people [][]string, texts []Text) *footnoteJudge
 	return judge
 }
 
-// judgment is note judged, the first time that a text asks for it: each finding of the form rules
-// and of the reference rules, the count of its sentences and the verbs that it uses.
 func (j *footnoteJudge) judgment(note *Footnote) *footnoteJudgment {
 	if judged, ok := j.judged[note]; ok {
 		return judged
@@ -134,8 +126,6 @@ func (j *footnoteJudge) judgment(note *Footnote) *footnoteJudgment {
 	return judged
 }
 
-// owned is the findings of each footnote that text is the first text to hold, for each of the two
-// kinds of rule that judge text: the form rules for a text of prose, then the reference rules.
 func (j *footnoteJudge) owned(text Text) []broken {
 	var found []broken
 	if prose(text.Kind) {
@@ -149,8 +139,6 @@ func (j *footnoteJudge) owned(text Text) []broken {
 	return found
 }
 
-// form is the findings of the form rules of note: those of its words (judgment), then each synonym
-// group that it rotates with the footnotes that it refers to (rotations).
 func (j *footnoteJudge) form(note *Footnote) []broken {
 	if j.counted == nil {
 		j.carry()
@@ -187,7 +175,6 @@ func (j *footnoteJudge) walk(text Text, given map[*Footnote]bool, visit func(via
 	}
 }
 
-// placed is found, the findings of note, with the place in front of each detail (placeWords).
 func (j *footnoteJudge) placed(via, note *Footnote, found []broken) []broken {
 	if len(found) == 0 {
 		return nil
@@ -220,7 +207,6 @@ func (j *footnoteJudge) placeWords(via, note *Footnote) string {
 	return place
 }
 
-// others says how many other texts also refer to what, when any do.
 func others(count int, what string) string {
 	switch {
 	case count <= 0:
@@ -231,7 +217,6 @@ func others(count int, what string) string {
 	return fmt.Sprintf(" (%d other texts also refer to %s)", count, what)
 }
 
-// textCount is count texts, in words.
 func textCount(count int) string {
 	if count == 1 {
 		return "1 text refers"
@@ -239,9 +224,6 @@ func textCount(count int) string {
 	return fmt.Sprintf("%d texts refer", count)
 }
 
-// held is what the footnotes that text holds add to it (footnotesHeld): for a statement, the
-// footnotes with sentences of each footnote that it refers to (carry), each once; for a text of
-// prose, the verbs that each footnote that it refers to holds (carry).
 func (j *footnoteJudge) held(text Text) footnotesHeld {
 	var noted footnotesHeld
 	if !prose(text.Kind) || len(text.Notes) == 0 {

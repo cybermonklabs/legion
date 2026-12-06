@@ -28,7 +28,6 @@ type TailnetIdentityArgs struct {
 	GoogleServiceAccount string `pulumi:"googleServiceAccount"`
 }
 
-// Annotate names the type gcp:TailnetIdentity in the schema, for the reason NATSUserArgs's gives.
 func (i *TailnetIdentityArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "TailnetIdentity")
 }
@@ -43,8 +42,6 @@ const gkeServiceAccountAnnotation = "iam.gke.io/gcp-service-account"
 // only lowercase letters, digits and hyphens in between.
 var tailnetGoogleServiceAccountRule = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$`)
 
-// tailnetIdentitySeedFields are the identity's plain strings by their input paths, for a
-// component's seed check, as calloutSeedFields gives the callout's; none for no identity.
 func tailnetIdentitySeedFields(i *TailnetIdentityArgs) []struct{ path, value string } {
 	if i == nil {
 		return nil
@@ -56,8 +53,6 @@ func tailnetIdentitySeedFields(i *TailnetIdentityArgs) []struct{ path, value str
 	}
 }
 
-// checkTailnetIdentity refuses an identity whose identifiers cannot be used verbatim, each as a
-// core.InputError naming the field's path. Nil is no identity, the key mode, and passes.
 func checkTailnetIdentity(i *TailnetIdentityArgs) error {
 	if i == nil {
 		return nil
@@ -74,9 +69,6 @@ func checkTailnetIdentity(i *TailnetIdentityArgs) error {
 	return nil
 }
 
-// tailnetIdentityAccountMeta is meta, a tailnet node's ServiceAccount's metadata, with the
-// identity's Google service account in gkeServiceAccountAnnotation, so GKE gives the node's pods
-// that account's tokens; meta unchanged without an identity, as the key mode renders it.
 func tailnetIdentityAccountMeta(meta *metav1.ObjectMetaArgs, i *TailnetIdentityArgs) *metav1.ObjectMetaArgs {
 	if i != nil {
 		meta.Annotations = pulumi.StringMap{gkeServiceAccountAnnotation: pulumi.String(i.GoogleServiceAccount)}

@@ -589,18 +589,19 @@ func TestAMachineLoginDecisionNamesTheActingAgentOnItsAccessLogLine(t *testing.T
 func TestAnsweringAnApprovalAskNeedsTheApproveScope(t *testing.T) {
 	t.Parallel()
 	for _, credential := range []struct {
-		name string
+		name    string
+		approve bool
 		// holding readies the credential on rig and answers what sending an ask's answer under it
 		// answers: the ask's id and the answer's body.
 		holding func(t *testing.T, rig *brokerTokenRig) func(askID string, body map[string]any) *httptest.ResponseRecorder
 	}{
-		{"a personal token narrowed to person", func(t *testing.T, rig *brokerTokenRig) func(string, map[string]any) *httptest.ResponseRecorder {
+		{"a personal token narrowed to person", false, func(t *testing.T, rig *brokerTokenRig) func(string, map[string]any) *httptest.ResponseRecorder {
 			narrow := mintPersonalToken(t, rig.handler, brokerTestPerson, "planner", []string{model.ScopePerson})
 			return func(askID string, body map[string]any) *httptest.ResponseRecorder {
 				return answerAsToken(t, rig.handler, askID, narrow.Token, actingSession, body)
 			}
 		}},
-		{"a broker-issued token acting for its person", func(t *testing.T, rig *brokerTokenRig) func(string, map[string]any) *httptest.ResponseRecorder {
+		{"a broker-issued token acting for its person", false, func(t *testing.T, rig *brokerTokenRig) func(string, map[string]any) *httptest.ResponseRecorder {
 			caller := newBrokerCaller(t)
 			const token = "a-dev-box-token-that-would-answer-an-approval"
 			rig.broker.Says(token, personScopedTokenAnswer(caller.jkt))
@@ -609,10 +610,28 @@ func TestAnsweringAnApprovalAskNeedsTheApproveScope(t *testing.T) {
 				return rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/asks/"+askID+"/answer", token, body))
 			}
 		}},
-		{"a broker-issued token acting for its person, on /api/v2", func(t *testing.T, rig *brokerTokenRig) func(string, map[string]any) *httptest.ResponseRecorder {
+		{"a broker-issued token acting for its person, on /api/v2", false, func(t *testing.T, rig *brokerTokenRig) func(string, map[string]any) *httptest.ResponseRecorder {
 			caller := newBrokerCaller(t)
 			const token = "a-dev-box-token-that-would-answer-an-approval-on-v2"
 			rig.broker.Says(token, personScopedTokenAnswer(caller.jkt))
+			return func(askID string, body map[string]any) *httptest.ResponseRecorder {
+				body["state"], body["expected_edited_at"] = "answered", nil
+				return rig.serve(caller.presenting(t, http.MethodPut, "/api/v2/asks/"+askID+"/state", token, body))
+			}
+		}},
+		{"a confirmed box sign-in, on /api/v1", true, func(t *testing.T, rig *brokerTokenRig) func(string, map[string]any) *httptest.ResponseRecorder {
+			caller := newBrokerCaller(t)
+			const token = "confirmed-box-answer-v1"
+			rig.broker.Says(token, signInApproveAnswer(caller.jkt))
+			return func(askID string, body map[string]any) *httptest.ResponseRecorder {
+				body["expected_edited_at"] = nil
+				return rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/asks/"+askID+"/answer", token, body))
+			}
+		}},
+		{"a confirmed box sign-in, on /api/v2", true, func(t *testing.T, rig *brokerTokenRig) func(string, map[string]any) *httptest.ResponseRecorder {
+			caller := newBrokerCaller(t)
+			const token = "confirmed-box-answer-v2"
+			rig.broker.Says(token, signInApproveAnswer(caller.jkt))
 			return func(askID string, body map[string]any) *httptest.ResponseRecorder {
 				body["state"], body["expected_edited_at"] = "answered", nil
 				return rig.serve(caller.presenting(t, http.MethodPut, "/api/v2/asks/"+askID+"/state", token, body))
@@ -636,6 +655,15 @@ func TestAnsweringAnApprovalAskNeedsTheApproveScope(t *testing.T) {
 			}](t, requested).Ask.ID
 
 			refused := answer(approvalAsk, map[string]any{"selected": []string{docs.ApprovalOptionApprove}})
+			if credential.approve {
+				if refused.Code != http.StatusOK {
+					t.Fatalf("answer an approval ask with the confirmed box sign-in: status=%d body=%s, want 200", refused.Code, refused.Body.String())
+				}
+				if got := storedAskAnswer(t, rig.database, approvalAsk); !slices.Equal(got.Selected, []string{docs.ApprovalOptionApprove}) {
+					t.Fatalf("stored approval ask answer = %+v, want the approve option", got)
+				}
+				return
+			}
 			if refused.Code != http.StatusForbidden {
 				t.Fatalf("answer an approval ask without approve: status=%d body=%s, want 403", refused.Code, refused.Body.String())
 			}

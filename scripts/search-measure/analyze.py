@@ -9,10 +9,12 @@ how often the issue's own document comes back while the issue does not; and the 
 run, the server's own `took_ms` and the client's wall clock.
 
 Then the check: every floor (FLOORS, ABSENT_CEILING, DEFECT_DEPTHS) with the n it was computed
-over, the keyword path's own latency budget (LATENCY_BUDGET, read off the --serial run), and an
-exit status. A run that misses a floor or goes over the budget exits non-zero naming each one it
-missed and by how much; a run that measured too few cases of a kind to say anything (MINIMUM_N)
-is void and exits non-zero saying so, so a handful of cases can never read as a pass.
+over. A keyword-only --serial run must also meet LATENCY_BUDGET; a full-search serial run
+reports latency without asserting a budget. Rows without a mode are keyword-only. Mixed modes
+within one file or between the main and serial runs are refused.
+
+A run that misses a floor or an asserted budget exits non-zero naming the miss. A run that
+measured too few cases of a kind (MINIMUM_N) is void and exits non-zero saying so.
 """
 
 import argparse
@@ -107,11 +109,18 @@ def main():
     parser.add_argument("--serial", default="", help="a one-request-at-a-time run's rows")
     arguments = parser.parse_args()
 
-    measured = read(arguments.rows)
+    measured, mode = read_run(arguments.rows)
+    serial = None
+    if arguments.serial:
+        serial_rows, serial_mode = read_run(arguments.serial)
+        if serial_mode != mode:
+            parser.error(f"main run mode {mode} differs from --serial run mode {serial_mode}")
+        serial = [row for row in serial_rows if "rank" in row]
+
     rows = [row for row in measured if "rank" in row]
     refused = [row for row in measured if "refused" in row]
     errors = [row for row in measured if "error" in row]
-    print(f"{len(rows)} runs, {len(refused)} cases refused, {len(errors)} errored")
+    print(f"mode: {mode}, {len(rows)} runs, {len(refused)} cases refused, {len(errors)} errored")
     if errors:
         print("  errors: " + str(Counter(row["error"][:60] for row in errors).most_common(3)))
     print(f"  degraded: {dict(Counter(row.get('degraded') for row in rows))}")
@@ -143,18 +152,16 @@ def main():
               f" (the issue is not in the page; {len(reachable)} have some other item of the issue in it)")
 
     latency(rows, "this run")
-    serial = None
-    if arguments.serial:
-        serial = [row for row in read(arguments.serial) if "rank" in row]
+    if serial is not None:
         latency(serial, "serial, one request at a time")
         print(f"  baseline serial (hybrid, took_ms): p50 {BASELINE_SERIAL['p50']} ms,"
               f" p95 {BASELINE_SERIAL['p95']} ms, n={BASELINE_SERIAL['n']}")
 
-    return check(rows, serial)
+    return check(rows, serial, mode)
 
 
-def check(rows, serial=None):
-    """The floors, the keyword path's latency budget, and what the run owes.
+def check(rows, serial, mode):
+    """The floors, the serial latency check for keyword mode, and what the run owes.
 
     The numbers are this tree's own measurement (FLOORS), so this passes by construction on the
     run they were read off: a later run failing here is the regression they exist to catch.
@@ -183,29 +190,37 @@ def check(rows, serial=None):
                 missed += bound_line(f"kind {kind}  document but not the issue @{depth}",
                                      defect(kind_rows, depth) / len(kind_rows),
                                      "ceiling", 0.0, len(kind_rows))
-    missed += budget_lines(serial)
+    missed += budget_lines(serial, mode)
     if missed:
         print("\n== this run does not pass ==")
         for line in missed:
             print(f"  {line}")
         return 1
     held = "every floor held"
-    if any(row.get("took_ms") is not None for row in serial or []):
+    if mode == "keywords_only" and any(row.get("took_ms") is not None for row in serial or []):
         held += ", and the keyword path is inside its budget"
     print(f"\n  {held}.")
     return 0
 
 
-def budget_lines(serial):
-    """The keyword path's own latency, printed with the n it was read over.
+def budget_lines(serial, mode):
+    """Report the serial run's latency and assert the keyword budget only in keyword mode.
 
     The serial run is the measurement: one request at a time, which is how a person's search is
     served, and the server's own took_ms rather than the client's wall clock, so a loaded pod's
     scheduling is not read as the route being slow. LATENCY_BUDGET says which percentiles are
     asserted - the median alone - and LATENCY_REPORTED which are printed beside it and held to
-    nothing. A run that made no serial pass measured no latency at all; it says so and asserts
-    nothing, since a budget nobody measured can be neither held nor missed.
+    nothing. Without a serial run, there is no budget measurement.
     """
+    if mode == "full":
+        print("\n== full-search latency: serial measurement ==")
+        if serial and any(row.get("took_ms") is not None for row in serial):
+            latency_line(serial, "took_ms", "full search")
+        else:
+            print("  no serial took_ms to report")
+        print("  the budget is the keyword path's and is not asserted for a full-search run")
+        return []
+
     print("\n== the keyword path's latency: the median asserted, the tail reported ==")
     values = sorted(row["took_ms"] for row in serial or [] if row.get("took_ms") is not None)
     if not values:
@@ -316,9 +331,17 @@ def percentile(values, fraction):
     return values[index]
 
 
-def read(path):
+def read_run(path):
+    """Read one run, including the mode of refused and errored rows."""
     with open(path) as handle:
-        return [json.loads(line) for line in handle if line.strip()]
+        rows = [json.loads(line) for line in handle if line.strip()]
+    modes = {row.get("mode", "keywords_only") for row in rows}
+    if len(modes) > 1:
+        raise SystemExit(f"{path}: mixed modes: {', '.join(sorted(modes))}")
+    mode = next(iter(modes), "keywords_only")
+    if mode not in ("keywords_only", "full"):
+        raise SystemExit(f"{path}: unknown mode: {mode}")
+    return rows, mode
 
 
 if __name__ == "__main__":

@@ -173,12 +173,19 @@ func deliveryModes(fields map[string]any) map[string]any {
 
 // stop ends sessionID the way a session that shuts down cleanly does, through the real route: its
 // session entry goes, its consumer after it, and its known-session record stays, moved to the
-// store's clock.
+// store's clock. The route answers before its delete of the consumer ends (deleteAfterAnswer runs
+// it off the handler's goroutine), so stop waits for that delete within the shared give-up: the
+// delete reads the session registry (deleteConsumer, repairRegistered), and a row that faults or
+// swaps the registry's reads after the stop must not meet that read. A rig with no session
+// consumers starts no delete.
 func (rig *knownSessionRig) stop(t *testing.T, sessionID string) {
 	t.Helper()
 	stopSession(t, rig.mux, sessionID, "")
 	if _, err := rig.deps.sessions.Get(sessionID); err == nil {
 		t.Fatalf("%s still holds a session entry, so it did not stop", sessionID)
+	}
+	if delivery := rig.deps.consumers; delivery != nil && !delivery.deletes.wait(testwait.Context(t)) {
+		t.Fatalf("the consumer delete of %s that its stop started did not end within the shared give-up", sessionID)
 	}
 }
 

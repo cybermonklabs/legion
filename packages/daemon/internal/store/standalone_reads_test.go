@@ -67,6 +67,10 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, err := s.SchemaVersion(ctx)
 			return err
 		}},
+		{name: "FleetAlertLines", run: func(ctx context.Context, s *Store) error {
+			_, err := s.FleetAlertLines(ctx, "legion")
+			return err
+		}},
 		{name: "Boots", run: func(ctx context.Context, s *Store) error {
 			_, _, err := s.Boots(ctx, "legion")
 			return err

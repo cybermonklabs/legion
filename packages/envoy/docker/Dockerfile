@@ -36,6 +36,7 @@ COPY packages/pi-legion/package.json packages/pi-legion/package.json
 COPY packages/pi-shared/package.json packages/pi-shared/package.json
 COPY packages/claude-envoy/package.json packages/claude-envoy/package.json
 COPY packages/dispatch/package.json packages/dispatch/package.json
+COPY packages/dispatch/e2e/package.json packages/dispatch/e2e/package.json
 COPY packages/proof-editor/package.json packages/proof-editor/package.json
 # proof-sdk-upstream is file:./proof-sdk-<commit>.tgz, a dependency of that manifest rather than a
 # registry fetch: the upstream editor sources, which the install below reads from the context.
@@ -90,6 +91,9 @@ WORKDIR /src
 # go.sum holds each module's hash either way, so this is a second path, not a weaker check
 # (sjawhar/legion#2512).
 ENV GOPROXY=https://proxy.golang.org|direct
+
+# The direct fallback uses Git, which the Alpine Go image does not include.
+RUN apk add --no-cache git
 
 # The image's third-party notices: go-licenses (pinned in go-third-party-notices.sh) is built in a
 # layer of its own, before the module files, so neither a source change nor a dependency bump

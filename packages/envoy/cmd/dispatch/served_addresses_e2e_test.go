@@ -51,7 +51,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -454,10 +454,11 @@ func requireObservations(t *testing.T, observed []e2eObservation) {
 }
 
 // The answers the rows want: a cookie write the origin check lets through mints a personal token,
-// one it refuses is the check's 403, and a proof the broker-token check refuses names its code.
+// and a cookie write the origin check refuses and a proof the broker-token check refuses each name
+// the check's code.
 const (
 	e2eWritten        = "201"
-	e2eOriginRefused  = "403 invalid request origin"
+	e2eOriginRefused  = "403 ORIGIN_REFUSED"
 	e2eProofRefused   = "401 BROKER_TOKEN_PROOF_INVALID"
 	e2eWhoamiAnswered = "200"
 )
@@ -1011,7 +1012,7 @@ func TestServedAddressesLive(t *testing.T) {
 				header.Set("Authorization", authorization)
 			}
 			address := "ws" + strings.TrimPrefix(server.process.url("/ws/doc/"+document.Artifact.ID), "http") + "?schema_version=" + version
-			peer, err := docstest.DialContext(context.Background(), address, header, document.Artifact.ID, crdt.New())
+			peer, err := docspeer.DialContext(context.Background(), address, header, document.Artifact.ID, crdt.New())
 			if err != nil {
 				return "refused: " + err.Error()
 			}

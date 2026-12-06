@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -29,12 +30,13 @@ import (
 // the count read as a negative wait, which any run had time for, and the call was made again at
 // once. A negative Retry-After reads as no wait, an ordinary value of each header as itself, and
 // an answer naming none waits defaultRetryWait. Every wait is read against the one moment the
-// row hands retryable, a whole second, so each is exact. The test counts the rows it drove and
+// rows' fake clock holds, a whole second, so each is exact. The test counts the rows it drove and
 // fails under the number the table must hold.
 func TestRetryableBoundsTheWaitTheEndpointNames(t *testing.T) {
 	const rowsToDrive = 6
 	now := fakeStart
 	end := now.Add(2 * time.Minute)
+	c := clocktest.New(now)
 	exhausted := func(reset string) http.Header {
 		return http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}}
 	}
@@ -57,11 +59,11 @@ func TestRetryableBoundsTheWaitTheEndpointNames(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			driven++
-			wait, retry := retryable(&http.Response{StatusCode: row.status, Header: row.header}, nil, now)
+			wait, retry := retryable(&http.Response{StatusCode: row.status, Header: row.header}, nil, c)
 			if !retry || wait != row.want {
 				t.Errorf("retryable = %s (retry %t), want %s and a retry", wait, retry, row.want)
 			}
-			if again := waitable(t.Context(), now, end, wait); again != row.again {
+			if again := waitable(t.Context(), wait, c, end); again != row.again {
 				t.Errorf("a run with two minutes left makes the call again after %s: %t, want %t", wait, again, row.again)
 			}
 		})
@@ -100,8 +102,40 @@ func TestARetryWaitsOnlyWhereTheCallersDeadlineAndTheRunsEndBothLeaveTheWait(t *
 		{name: "a deadline two hours off and the run's end thirty minutes off", ctx: reporting(2 * time.Hour), end: 30 * time.Minute, want: false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if got := waitable(row.ctx, fakeStart, fakeStart.Add(row.end), wait); got != row.want {
+			if got := waitable(row.ctx, wait, clocktest.New(fakeStart), fakeStart.Add(row.end)); got != row.want {
 				t.Errorf("waitable for a wait of %s = %t, want %t", wait, got, row.want)
+			}
+		})
+	}
+}
+
+// TestWaitableReadsTheRunsEndOnItsClock: the retry holds its pause to the run's end on the run's
+// own clock as well as to its context's deadline. A context a clocktest.Fake made reports no
+// deadline, as a judge's run on the fake does, so read by its context alone a run whose end is a
+// second away would wait out a 3 s Retry-After past its end. It refuses that wait, and a run whose
+// end is 5 seconds away takes it.
+func TestWaitableReadsTheRunsEndOnItsClock(t *testing.T) {
+	fake := clocktest.New(time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC))
+	wait, retry := retryable(&http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{"Retry-After": {"3"}}}, nil, fake)
+	if !retry || wait != 3*time.Second {
+		t.Fatalf("retryable = %s (retry %t), want the 3s the response names and a retry", wait, retry)
+	}
+	for _, row := range []struct {
+		name  string
+		left  time.Duration
+		again bool
+	}{
+		{"a run whose end is a second away", time.Second, false},
+		{"a run whose end is 5 seconds away", 5 * time.Second, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx, cancel := fake.WithTimeout(t.Context(), row.left)
+			defer cancel()
+			if deadline, reported := ctx.Deadline(); reported {
+				t.Fatalf("the run's context on the fake reports the deadline %s; want none, so the run's end is read on its clock alone", deadline)
+			}
+			if again := waitable(ctx, wait, fake, fake.Now().Add(row.left)); again != row.again {
+				t.Errorf("a run %s from its end waits out the %s the response names: %t, want %t", row.left, wait, again, row.again)
 			}
 		})
 	}
@@ -122,7 +156,7 @@ func TestARetryPastTheCallersDeadlineIsNotWaitedFor(t *testing.T) {
 	})
 	f := newFixture(t, s, AnthropicMessages, 1)
 	fake := clocktest.New(fakeStart)
-	f.req.clock, f.req.Bounds.Time = fake, 2*time.Hour
+	f.req.Clock, f.req.Bounds.Time = fake, 2*time.Hour
 	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(10*time.Minute))
 	defer cancel()
 	done := runApart(ctx, f.req)
@@ -352,10 +386,9 @@ func TestAMessagesBodyThatOffersAToolIsSentWithoutItsSchema(t *testing.T) {
 			transport := newModelTransport(Endpoint{
 				Kind:  c.kind,
 				Token: func(context.Context) (string, error) { return "key", nil },
-			}, json.RawMessage(final), slog.New(logs), clocktest.New(fakeStart), base)
-			ctx, cancel := transport.bound(t.Context(), time.Hour)
-			defer cancel()
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://model.example/v1/call", strings.NewReader(c.body))
+			}, json.RawMessage(final), slog.New(logs), clock.Real(), time.Time{})
+			transport.base = base
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://model.example/v1/call", strings.NewReader(c.body))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -489,10 +522,9 @@ func TestTheRetryAndTheRereadCarryTheSchemaInFinalsOrder(t *testing.T) {
 	transport := newModelTransport(Endpoint{
 		Kind:  AnthropicMessages,
 		Token: func(context.Context) (string, error) { return "key", nil },
-	}, json.RawMessage(final), nil, clocktest.New(fakeStart), base)
-	ctx, cancel := transport.bound(t.Context(), time.Hour)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://model.example/v1/messages", strings.NewReader(sent))
+	}, json.RawMessage(final), nil, clock.Real(), time.Time{})
+	transport.base = base
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://model.example/v1/messages", strings.NewReader(sent))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -566,10 +598,9 @@ func TestASchemaNotPutBackIsSentAsItCameWithOneWarning(t *testing.T) {
 			transport := newModelTransport(Endpoint{
 				Kind:  c.kind,
 				Token: func(context.Context) (string, error) { return "key", nil },
-			}, json.RawMessage(cmp.Or(c.final, final)), slog.New(logs), clocktest.New(fakeStart), base)
-			ctx, cancel := transport.bound(t.Context(), time.Hour)
-			defer cancel()
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://model.example/v1/call", strings.NewReader(c.body))
+			}, json.RawMessage(cmp.Or(c.final, final)), slog.New(logs), clock.Real(), time.Time{})
+			transport.base = base
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://model.example/v1/call", strings.NewReader(c.body))
 			if err != nil {
 				t.Fatal(err)
 			}

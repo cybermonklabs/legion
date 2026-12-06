@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 )
 
-// Set is what ReadSet read of one directory: each file that it keeps by its name inside the
-// directory, with its content, and each entry that it does not keep, in name order.
 type Set struct {
 	Files    map[string][]byte
 	Rejected []Rejected

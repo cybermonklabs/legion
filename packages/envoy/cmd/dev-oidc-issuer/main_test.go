@@ -18,7 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	cipheridentity "github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -86,10 +87,17 @@ func TestTheTokenFileVerifiesAgainstTheIssuerAndIsRewrittenBeforeItLapses(t *tes
 	})
 
 	issuerURL := awaitListening(t, &stderr)
-	verifier, err := oidc.NewOn(context.Background(), issuerURL, testAudience, fake)
+	keys, err := oidc.NewKeys(context.Background(), issuerURL)
 	if err != nil {
-		t.Fatalf("oidc.NewOn(%s): %v", issuerURL, err)
+		t.Fatalf("oidc.NewKeys(%s): %v", issuerURL, err)
 	}
+	// The broker's own verifier of a projected token, the kubernetes identity provider's, judging
+	// exp on the row's fake, the clock the issuer stamps its tokens on.
+	pods, err := kubernetes.New(kubernetes.Config{Issuer: issuerURL, Keys: keys, Clock: fake})
+	if err != nil {
+		t.Fatalf("kubernetes.New: %v", err)
+	}
+	verifier := pods.PodVerifier([]string{testAudience})
 	readRaw := func() string {
 		t.Helper()
 		raw, err := os.ReadFile(file)
@@ -98,9 +106,9 @@ func TestTheTokenFileVerifiesAgainstTheIssuerAndIsRewrittenBeforeItLapses(t *tes
 		}
 		return strings.TrimSpace(string(raw))
 	}
-	verify := func(token string) enroll.AccountClaims {
+	verify := func(token string) cipheridentity.AccountClaims {
 		t.Helper()
-		claims, err := enroll.K8sPodVerifier{Verifier: verifier}.VerifyAccount(context.Background(), token)
+		claims, err := verifier.VerifyAccount(context.Background(), token)
 		if err != nil {
 			t.Fatalf("the token in %s does not verify against the issuer it names: %v", file, err)
 		}

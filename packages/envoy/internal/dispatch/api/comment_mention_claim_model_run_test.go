@@ -320,7 +320,7 @@ func (r *cmRun) runTry(try *cmTry) {
 	try.took = true
 	if by, waits := r.holder(c); waits {
 		item.claimed = row.claim
-		item.held(&mentionHeldForOrder{target: item.mention, claim: attemptClaim{attempt: 1, claimedAt: row.claim}, by: by})
+		item.held(&mentionHeldForOrder{target: item.mention, claim: attemptClaim{attempt: 1, claimedAt: row.claim}, by: by}, r.sender.sendClock().Now())
 		try.answer = cmAnswer{item: item, waits: true}
 		r.log("%s's try claims its attempt %s and waits behind event %d", cmComments[c], r.name(row.claim), by.EventID)
 		return
@@ -344,7 +344,7 @@ func (r *cmRun) sweepClaims(c int) {
 	}
 	item := cmItem(c)
 	item.claimed = row.claim
-	item.held(&mentionHeldForOrder{target: item.mention, claim: attemptClaim{attempt: 1, claimedAt: row.claim}, by: by})
+	item.held(&mentionHeldForOrder{target: item.mention, claim: attemptClaim{attempt: 1, claimedAt: row.claim}, by: by}, r.sender.sendClock().Now())
 	r.sweeps[c] = &cmSweep{item: item}
 	r.log("the delivery sweep claims %s's owed attempt %s, which waits behind event %d", cmComments[c], r.name(row.claim),
 		by.EventID)

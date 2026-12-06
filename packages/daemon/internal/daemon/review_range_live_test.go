@@ -26,9 +26,10 @@
 // the entry the reviewer's phases row stands at records its head as the commit the reviewer read,
 // and no time is compared. The implementer's push and GitHub's synchronize move that head before
 // the second round (publishPushOf, publishSynchronizeOf), so the commit the second round is told is
-// not the head it reviews. GitHub's REST API is reviewRangeGitHub; no agent runs. The three issues
-// and their pull requests are seeded in testing through the store (seedIssues), each with its
-// tester's launch for the boot to relaunch.
+// not the head it reviews, and the daemon starts the reviewer again at that head before its round-2
+// task (roundTwo, relaunchClaimant). GitHub's REST API is reviewRangeGitHub; no agent runs. The
+// three issues and their pull requests are seeded in testing through the store (seedIssues), each
+// with its tester's launch for the boot to relaunch.
 //
 // Each check reads the reviewer's task of its round, and first holds that it is that task: it says
 // `Phase: reviewing.` and names the tester's handoff of that round by its version. Without that, a
@@ -270,10 +271,10 @@ func (r *reviewRangeLive) entryNamedIn(task string) int64 {
 	return 0
 }
 
-// roundTwo walks issue's second round from implementing: the implementer pushes the second head,
-// which GitHub's synchronize moves the pull request to, writes its handoff and completes at that
-// head; the tester passes; and the reviewer is prompted again. It returns that task, held to be the
-// reviewing task naming the tester's handoff of round 2.
+// roundTwo walks the issue's second round from implementing. The implementer pushes the new head
+// and completes there, and the tester passes. The daemon starts the reviewer again at the new head
+// before it sends the round-2 task. The proof registers the relaunched reviewer on the same session
+// and returns its reviewing task, which must name the tester's handoff of round 2.
 func (r *reviewRangeLive) roundTwo(issue *reviewRangeIssue) string {
 	t := r.t
 	implementer := r.claimant(claim.RoleImplementer, issue.key, "ses_"+issue.name+"_implementer")
@@ -295,6 +296,8 @@ func (r *reviewRangeLive) roundTwo(issue *reviewRangeIssue) string {
 	r.note("the implementer completed at %s naming %s; read back: %s is in testing", issue.second, implement.line, issue.key)
 	issue.tester.awaitPrompt("Phase: testing.", handoffLine(issue.key, "implement", implement.version))
 	test := r.pass(issue, 2)
+	issue.reviewer = r.relaunchClaimant(issue.reviewer)
+	r.note("round 2: %s's reviewer is ready after relaunch at generation %d", issue.key, issue.reviewer.generation)
 	issue.task = issue.reviewer.awaitPrompt("Phase: reviewing.", handoffLine(issue.key, "test", test.version)).Message
 	r.note("round 2: the reviewer's shim was prompted: %q", issue.task)
 	return issue.task

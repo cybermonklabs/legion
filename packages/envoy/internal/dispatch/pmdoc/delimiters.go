@@ -7,8 +7,6 @@ import (
 	"github.com/yuin/goldmark/parser"
 )
 
-// delimitersKey holds, while a textblock's inline markdown is read, the delimiter runs no pair has
-// used up yet (delimiterList).
 var delimitersKey = parser.NewContextKey()
 
 // delimiterList is a textblock's delimiter runs, which pmdoc pairs itself rather than through
@@ -54,10 +52,6 @@ type delimiterList struct {
 	slab []listedRun
 }
 
-// listedRun is a run on delimiterList: the delimiter goldmark's inline parser placed among the
-// textblock's nodes, the order it was pushed in (seq, from 1), its neighbours on the list, and
-// those in the bucket of openers it is filed in (bucket, that bucket's last-run slot, nil while it
-// is filed in none).
 type listedRun struct {
 	delimiter                *parser.Delimiter
 	seq                      int
@@ -92,7 +86,6 @@ const (
 	runKinds
 )
 
-// delimitersOf is the delimiter list of the textblock pc is reading, made on first use.
 func delimitersOf(pc parser.Context) *delimiterList {
 	list, _ := pc.Get(delimitersKey).(*delimiterList)
 	if list == nil {
@@ -111,8 +104,6 @@ func (l *delimiterList) tokenized(group runGroup) {
 	}
 }
 
-// push adds d, which the inline parser has placed among the textblock's nodes, as the last run,
-// grouped and kinded by rules.
 func (l *delimiterList) push(d *parser.Delimiter, rules delimiterRules) {
 	if len(l.slab) == cap(l.slab) {
 		l.slab = make([]listedRun, 0, 64)
@@ -146,10 +137,6 @@ func (l *delimiterList) push(d *parser.Delimiter, rules delimiterRules) {
 	l.lastInGroup[run.group] = run
 }
 
-// pairTextblock pairs the runs a textblock leaves once its inline markdown is all read: the group
-// whose run the textblock tokenized first is paired first, then the other. Under storedRules and
-// flankingRules every run is an emphasisRuns run, so that group is first and the other's pass
-// finds no run.
 func (l *delimiterList) pairTextblock() {
 	if l.first == tildeRuns {
 		l.pair(0, tildeRuns, emphasisRuns)
@@ -158,13 +145,10 @@ func (l *delimiterList) pairTextblock() {
 	l.pair(0, emphasisRuns, tildeRuns)
 }
 
-// openLabel records that a link or image label opened once bottom runs had been pushed.
 func (l *delimiterList) openLabel(bottom int) {
 	l.bottoms = append(l.bottoms, bottom)
 }
 
-// closeLabel takes off the innermost label open and returns how many runs had been pushed when it
-// opened, or reports that no label is open, as on a nil list.
 func (l *delimiterList) closeLabel() (bottom int, open bool) {
 	if l == nil || len(l.bottoms) == 0 {
 		return 0, false
@@ -182,8 +166,6 @@ func (l *delimiterList) pairLabel(bottom int) {
 	l.pair(bottom, tildeRuns, emphasisRuns)
 }
 
-// pairingPass is one pass pairing the runs of group whose seq lies above bottom and below top.
-// closer is the next run it tries as a closer.
 type pairingPass struct {
 	group       runGroup
 	bottom, top int
@@ -385,7 +367,6 @@ func ruleLength(run *listedRun) int {
 	return run.delimiter.OriginalLength
 }
 
-// enlist files run, which can open, as the last of its bucket of openers.
 func (l *delimiterList) enlist(run *listedRun) {
 	canClose := 0
 	if run.delimiter.CanClose {
@@ -399,7 +380,6 @@ func (l *delimiterList) enlist(run *listedRun) {
 	*run.bucket = run
 }
 
-// delist takes run out of the bucket of openers it is filed in, if any.
 func (l *delimiterList) delist(run *listedRun) {
 	if run.bucket == nil {
 		return

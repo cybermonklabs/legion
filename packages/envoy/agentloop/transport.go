@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/httpoutage"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/serverwait"
 )
@@ -37,33 +36,25 @@ type modelTransport struct {
 	// log takes the warning for a call whose schema inFinalOrder could not put back. It is
 	// never nil: newModelTransport puts slog.Default() in place of a nil one.
 	log *slog.Logger
-	// clock is the clock the run's time bound and the retry's wait run on, and end the moment
-	// on it the run's time runs out, which bound sets as the run arms that bound.
-	clock clock.Clock
-	end   time.Time
+	// clock is what the retry's pause runs on and what the wait a response names is read
+	// against: the run's Request.Clock, or the decision's DecideRequest.clock.
+	clock Clock
+	// end is the end of the run or the decision on clock, which the retry's pause must come
+	// before (waitable), and zero where a caller sets none, whose context reports its deadline.
+	end time.Time
 }
 
 // newModelTransport is the transport one Run or one Decide makes its model calls through, over
-// base, the request's base transport, and on c, the request's clock, for the endpoint whose
-// protocol, token and query parameters it carries, the run's Final, which a decision has none of,
-// and log, the run's Request.Log, which a decision passes as nil since its transport never warns.
-// A nil log is slog.Default(), a nil c clock.Real() and a nil base http.DefaultTransport, each
-// resolved here once for both callers.
-func newModelTransport(endpoint Endpoint, final json.RawMessage, log *slog.Logger, c clock.Clock, base http.RoundTripper) *modelTransport {
+// the default transport, which Run and Decide replace with the request's base where it names one,
+// for the endpoint whose protocol, token and query parameters it carries, the run's Final, which
+// a decision has none of, and log, the run's Request.Log, which a decision passes as nil since its
+// transport never warns. A nil log is slog.Default(), resolved here once for both callers. c is
+// the clock the waits of the run or the decision run on and end its end on that clock.
+func newModelTransport(endpoint Endpoint, final json.RawMessage, log *slog.Logger, c Clock, end time.Time) *modelTransport {
 	return &modelTransport{
-		base: cmp.Or(base, http.DefaultTransport), kind: endpoint.Kind, token: endpoint.Token, query: endpoint.Query,
-		final: final, log: cmp.Or(log, slog.Default()), clock: cmp.Or(c, clock.Real()),
+		base: http.DefaultTransport, kind: endpoint.Kind, token: endpoint.Token, query: endpoint.Query,
+		final: final, log: cmp.Or(log, slog.Default()), clock: c, end: end,
 	}
-}
-
-// bound arms the time bound of the run or the decision whose calls the transport carries, d from
-// now on the transport's clock: the context the calls are made under, which ends with
-// context.DeadlineExceeded at the run's end, and that end, which the retry reads beside the
-// request's context (waitable), since a context a clocktest.Fake made keeps its deadline to
-// itself. Run and Decide call it once, before the first call.
-func (t *modelTransport) bound(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
-	t.end = t.clock.Now().Add(d)
-	return t.clock.WithDeadline(ctx, t.end)
 }
 
 // client is the HTTP client one Run or one Decide makes its model calls with: this transport,
@@ -148,17 +139,17 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			r.URL.RawQuery = q.Encode()
 		}
 		resp, err := t.base.RoundTrip(r)
-		now := t.clock.Now()
-		if wait, retry := retryable(resp, err, now); retry && attempt == 0 && waitable(ctx, now, t.end, wait) {
+		if wait, retry := retryable(resp, err, t.clock); retry && attempt == 0 && waitable(ctx, wait, t.clock, t.end) {
 			if resp != nil {
 				_, _ = io.Copy(io.Discard, resp.Body)
 				_ = resp.Body.Close()
 			}
-			// The wait runs on the run's clock, and ends with the request's context.
-			if err := t.clock.Sleep(ctx, wait); err != nil {
-				return nil, err
+			select {
+			case <-t.clock.After(wait):
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
 			}
-			continue
 		}
 		if err != nil {
 			return nil, err
@@ -441,37 +432,37 @@ func jsonParts(value []byte, kind jsontext.Kind) (all []jsonPart, ok bool) {
 
 // retryable is whether a model call's outcome is retried, and after how long: a transport error,
 // or an outage (httpoutage.Is, RFC 9110: a 408, a 429 or a 5xx), after the wait the response
-// names, read through serverwait.Read against now, the run's clock as the answer came, or a
-// second when it names none. A wait of an hour is one a run bounded under an hour, such as the
-// judge's 20 s modelBound, has no time for, so the call is not made again (waitable). The
-// providers this package speaks to name their own limits under other headers (OpenAI's
-// x-ratelimit-reset-requests and -tokens, Anthropic's anthropic-ratelimit-*), which Read does not
-// read, so for them the wait is Retry-After's or the second.
-func retryable(resp *http.Response, err error, now time.Time) (time.Duration, bool) {
+// names, read through serverwait.Read against c's now, or a second when it names none. A wait of
+// an hour is one a run bounded under an hour, such as the judge's 20 s modelBound, has no time
+// for, so the call is not made again (waitable). The providers this package speaks to name their
+// own limits under other headers (OpenAI's x-ratelimit-reset-requests and -tokens, Anthropic's
+// anthropic-ratelimit-*), which Read does not read, so for them the wait is Retry-After's or the
+// second.
+func retryable(resp *http.Response, err error, c Clock) (time.Duration, bool) {
 	if err != nil {
 		return defaultRetryWait, !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 	}
 	if !httpoutage.Is(resp.StatusCode) {
 		return 0, false
 	}
-	if wait, named := serverwait.Read(resp.Header, now); named {
+	if wait, named := serverwait.Read(resp.Header, c.Now()); named {
 		return wait, true
 	}
 	return defaultRetryWait, true
 }
 
-// waitable is whether a call has the time to wait out a retry: its context is not already done,
-// the deadline the context reports, where it reports one, is more than wait off on the wall clock,
-// as a caller's own deadline is, and the run's end is more than wait past now on the run's clock,
-// so the earlier of the two decides. The run's end is read beside the context, not from it: a
-// context a clocktest.Fake made reports its parent's deadline and never its own, and on the real
-// clock the context reports that end too, so there the two agree.
-func waitable(ctx context.Context, now, end time.Time, wait time.Duration) bool {
+// waitable is whether the run has the time to wait out a retry: its context is not already done,
+// the context either carries no deadline or has more than wait left, and where end is set, the
+// run's end on c is more than wait away. A context a clock other than the wall clock made need
+// not report its deadline (a clocktest.Fake's does not), so without that reading of end a run on
+// such a clock would wait past its own end.
+func waitable(ctx context.Context, wait time.Duration, c Clock, end time.Time) bool {
 	if ctx.Err() != nil {
 		return false
 	}
-	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= wait {
+	if !end.IsZero() && end.Sub(c.Now()) <= wait {
 		return false
 	}
-	return end.Sub(now) > wait
+	deadline, ok := ctx.Deadline()
+	return !ok || time.Until(deadline) > wait
 }

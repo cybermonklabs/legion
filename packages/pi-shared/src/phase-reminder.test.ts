@@ -9,7 +9,12 @@ import {
 } from "@legion/envoy-client/transport";
 import { createLegionDaemonClient, type OwedInput } from "./daemon-client";
 import type { ClaimCapability } from "./legion-phase-ops";
-import { createPhaseReminder, type EnvoyPublish, type PhaseReminder } from "./phase-reminder";
+import {
+  createPhaseReminder,
+  type EnvoyPublish,
+  ompReminderSender,
+  type PhaseReminder,
+} from "./phase-reminder";
 import { type PhaseStallEntry, phaseStallEntryFrom, reminderText } from "./phase-stall";
 import { DEFAULT_STALL_LIMITS } from "./stall-limits";
 
@@ -300,6 +305,29 @@ test("a claim the daemon says owes nothing is reminded of nothing, at the contin
 
   expect(sent).toEqual([]);
   expect(asked()).toBe(3);
+});
+
+// An architect works no phase of its own, and the daemon answers its claim that it owes nothing
+// without reading anything (`claimOwed` in packages/daemon/internal/api/owed.go). So the check
+// gives that answer itself, at the continuation and at a timer, and asks the daemon nothing: here
+// a daemon that would answer that the claim owes work is never asked.
+test("an architect's claim is reminded of nothing, and the daemon is never asked what it owes", async () => {
+  const architect: ClaimCapability = {
+    ...implementer,
+    role: "architect",
+    claimToken: "legion-legion-legion-208-architect",
+  };
+  const { reminder, timers, sent, asked, warnings } = rig({ claim: () => architect });
+
+  expect(await reminder.settle(said("Pushed."))).toBeUndefined();
+  expect(await reminder.settle(said("Still here."))).toBeUndefined();
+  expect(await reminder.settle(said("WAITING on the children."))).toBeUndefined();
+  expect(timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.waitingMs]);
+  await fireLast(timers);
+
+  expect(sent).toEqual([]);
+  expect(asked()).toBe(0);
+  expect(warnings).toEqual([]);
 });
 
 // Where the daemon's answer does not arrive, the worker is reminded of nothing, at its settle or
@@ -781,6 +809,35 @@ test("the architect notice names the work the daemon gave", async () => {
     reminders: 2,
     lastMessage: "Still pushing the change.",
   });
+});
+
+// Oh My Pi's `pi.sendMessage` resolves only once the turn the reminder starts ends, and the runner
+// awaits what the sender returns before it tells the architect (GPT-6.1 Sol's finding 1 on
+// cybermonklabs/legion#6963 at c77f4e04,
+// dispatch://LINUX-2309/comment/97c3cb77-6db0-4866-b5dc-25b0d189c80c). Oh My Pi's sender sends and
+// returns nothing, so the notice at the threshold goes out while that turn still runs.
+test("Oh My Pi's sender returns nothing, so the notice at the threshold does not wait for the turn its reminder starts", async () => {
+  const sends: unknown[] = [];
+  const sendReminder = ompReminderSender({
+    sendMessage: (message, options) => {
+      sends.push({ message, options });
+      // The reminder's whole turn, which does not end within this row.
+      return new Promise<void>(() => {});
+    },
+  });
+  const run = rig({ sendReminder });
+  expect(await run.reminder.settle(said("Pushed."))).toBeString();
+  expect(await run.reminder.settle(said("Still pushing the change."))).toBeUndefined();
+  await fireLast(run.timers);
+
+  expect(sends).toEqual([
+    {
+      message: { customType: "legion-phase-reminder", content: run.sent[0], display: true },
+      options: { deliverAs: "steer", triggerTurn: true },
+    },
+  ]);
+  expect(run.published).toHaveLength(1);
+  expect(run.published[0]?.topic).toBe("notifications.role.legion-legion-legion-208-architect");
 });
 
 /** The settles of a run that, were every one of them reminded, reaches `architectAfter` (2 in the

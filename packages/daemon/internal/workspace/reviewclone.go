@@ -181,8 +181,22 @@ const reviewUploadPack = "git -c uploadpack.allowFilter=true upload-pack"
 // (`remote.github.gh-resolved base`, the line `gh repo set-default` writes).
 const ReviewGitHubRemote = "github"
 
-// reviewStagingSuffix ends the name of the temporary sibling a review clone is made in.
-const reviewStagingSuffix = ".review-"
+// reviewStagingSuffix, then os.MkdirTemp's digits, ends the name of the temporary sibling a review
+// clone is made in. The review clones of an issue's tasks stand side by side, `<key>` and
+// `<key>.<part>`, and each clone makeReviewClone makes first removes every sibling named its
+// clone's name, this suffix and digits; a slug holds no underscore (claim.IsTaskSlug), so no
+// task's clone is such a sibling.
+const reviewStagingSuffix = ".review_"
+
+// oldReviewStagingPrefix, then os.MkdirTemp's digits, ends the name os.MkdirTemp gave a review
+// clone's temporary sibling while the staging suffix was `.review-`. Each clone makeReviewClone
+// makes also removes every sibling named its clone's name, this prefix and digits alone, so
+// `<key>.review-x`, the review clone of the task whose slug is review-x, stays. A slug can be
+// review- and digits alone (claim.IsTaskSlug takes review-17), and that task's review clone,
+// `<key>.review-17`, would be removed: this sweep is safe only while nothing makes a task's review
+// clone, and code that makes one must keep it off every name a task of the issue holds. This
+// constant is no suffix, so TestNoTaskBranchIsAnotherWithASuffixOfAWorkingCopy does not read it.
+const oldReviewStagingPrefix = ".review-"
 
 // ProvisionReviewClone makes the reviewer's own clone at request.Dir, or brings the one there to
 // the head. A new one is a partial clone of the shared clone over its file:// URL, `git clone
@@ -197,7 +211,8 @@ const reviewStagingSuffix = ".review-"
 // first read. Then origin's branches as the shared clone records them (its refs/remotes/origin,
 // which the clone alone does not copy), and the head (reviewHead): a head the shared clone does not
 // hold is fetched from request.Origin straight into the new clone, whose configuration only this
-// provision has written so far, reading nothing of the shared clone (fetchFromOrigin). Then
+// provision has written so far, its git reading no configuration of the shared clone's, and of the
+// shared clone's objects only the delta bases origin's pack names (fetchFromOrigin). Then
 // GitHub's remote beside origin (ReviewGitHubRemote), a checkout of the head, detached, which
 // fetches the head's blobs in one transfer, and jj colocated with it, since the shim's adoption of
 // the working copy and every role's prompt run jj in the workspace. It is made under a temporary
@@ -311,16 +326,27 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return fmt.Errorf("make the review clone's parent: %w", err)
 	}
-	abandoned, err := filepath.Glob(filepath.Join(parent, filepath.Base(request.Dir)+reviewStagingSuffix+"*"))
+	base := filepath.Base(request.Dir)
+	abandoned, err := filepath.Glob(filepath.Join(parent, base+reviewStagingSuffix+"*"))
 	if err != nil {
 		return err
+	}
+	old, err := filepath.Glob(filepath.Join(parent, base+oldReviewStagingPrefix+"*"))
+	if err != nil {
+		return err
+	}
+	for _, dir := range old {
+		digits := strings.TrimPrefix(filepath.Base(dir), base+oldReviewStagingPrefix)
+		if digits != "" && strings.Trim(digits, "0123456789") == "" {
+			abandoned = append(abandoned, dir)
+		}
 	}
 	for _, dir := range abandoned {
 		if err := rolefile.RemoveTree(dir); err != nil {
 			return fmt.Errorf("remove an abandoned review clone %s: %w", dir, err)
 		}
 	}
-	temporary, err := os.MkdirTemp(parent, filepath.Base(request.Dir)+reviewStagingSuffix)
+	temporary, err := os.MkdirTemp(parent, base+reviewStagingSuffix)
 	if err != nil {
 		return fmt.Errorf("make the review clone's temporary directory: %w", err)
 	}
@@ -694,25 +720,34 @@ func reviewHead(ctx context.Context, run Runner, request ReviewRequest, dir stri
 // fetchFromOrigin fetches request.Head straight into the review clone at dir, one this provision
 // has just made, from request.Origin.URL, the issue's recorded repository, with request.Origin's
 // credential, made for this fetch and removed after it, and answers why it could not, "" where git
-// fetched it. Nothing of the shared clone is read: neither the URL its configuration names nor any
-// other key of it, so no url.<base>.insteadOf, http.proxy or credential helper another role
-// planted there sees the fetch or its credential. The fetch reads the new clone's configuration
-// alone, which this provision made and nothing else has written, and no global or system
-// configuration, with the fsmonitor off and no hook (the runner's pins), every credential helper
-// configured before request.Origin's reset, and that URL's one transport alone: https for GitHub,
-// the file transport for a local repository, and nothing else, so a URL that names a command
-// (ext::) or any other transport is never fetched from. It writes no FETCH_HEAD and starts no gc.
-// The four pack settings are on its command line (isolatedGit), since its credential carries
-// GIT_CONFIG pairs of its own. origin is no promisor of the clone's, so it sends every object of
-// the head the clone lacks.
+// fetched it. The fetch's own git reads no configuration of the shared clone's: neither the URL it
+// names nor any other key of it, so no url.<base>.insteadOf, http.proxy or credential helper
+// another role planted there sees the fetch or its credential. It reads the new clone's
+// configuration alone, which this provision made and nothing else has written, and no global or
+// system configuration, with the fsmonitor off and no hook (the runner's pins), every credential
+// helper configured before request.Origin's reset, and two transports alone. One is that URL's
+// own: https for GitHub, the file transport for a local repository, and nothing else, so a URL
+// that names a command (ext::) or any other transport is never fetched from. The other is the file
+// transport of the clone's promisor, the shared clone. Origin knows nothing of the partial clone:
+// it sends the head as a pack thin against the commits the clone holds, whose deltas can name a
+// blob of those commits that the clone lacks, and git reads each such base from the shared clone,
+// through the new clone's own origin and its upload-pack (reviewUploadPack), as it takes the pack
+// in. That upload-pack reads the shared clone's configuration, as every transfer from the shared
+// clone does, and runs no command it names (ProvisionReviewClone), and it fetches no object the
+// shared clone lacks from a promisor of the shared clone's own: git 2.45.1, and the security
+// releases from 2.39.4 that carry the same fix, run upload-pack with lazy fetching off (the worker
+// image's git is 2.47.3). The fetch recurses into no submodule (--recurse-submodules=no). So the
+// file transport reaches the shared clone alone. It writes no FETCH_HEAD and starts no gc. The four
+// pack settings are on its command line (isolatedGit), since its credential carries GIT_CONFIG
+// pairs of its own.
 func fetchFromOrigin(ctx context.Context, run Runner, request ReviewRequest, dir string) string {
 	url := request.Origin.URL
-	protocol := ""
+	protocols := ""
 	switch {
 	case strings.HasPrefix(url, "https://"):
-		protocol = "https"
+		protocols = "https:file"
 	case filepath.IsAbs(url):
-		protocol = "file"
+		protocols = "file"
 	default:
 		return fmt.Sprintf("origin %q is neither GitHub over https nor a local repository, so nothing was fetched from it", url)
 	}
@@ -722,8 +757,8 @@ func fetchFromOrigin(ctx context.Context, run Runner, request ReviewRequest, dir
 	}
 	defer func() { _ = credential.remove() }()
 	argv := slices.Concat(isolatedGit, []string{"-c", "core.fsmonitor=false", "--git-dir=" + filepath.Join(dir, ".git"), "fetch", "--quiet", "--no-tags",
-		"--no-write-fetch-head", "--no-auto-gc", url, request.Head})
-	env := slices.Concat(isolatedGitConfig, []string{"GIT_ALLOW_PROTOCOL=" + protocol}, credential.env)
+		"--no-write-fetch-head", "--no-auto-gc", "--recurse-submodules=no", url, request.Head})
+	env := slices.Concat(isolatedGitConfig, []string{"GIT_ALLOW_PROTOCOL=" + protocols}, credential.env)
 	result, err := runCommandTimeout(ctx, run, argv, env, dir, CloneTimeout)
 	result.Stderr = credential.scrub(result.Stderr)
 	if err := answered(argv, result, err); err != nil {

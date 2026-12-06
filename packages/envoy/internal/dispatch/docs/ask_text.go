@@ -232,9 +232,11 @@ func (s *Service) storedAskedText(ctx context.Context, artifactID string, stored
 // blocks as it is stored, with no parse, as askedText serves such a document. Every other read
 // reads the markdown back into a tree (pmdoc.ParseRendering) once and serves it from that tree
 // (servedText): rendered again where withBlocks, with its blocks, which for a version that holds
-// no ask block are the version's rendering and its blocks (VersionRenderingBlocks), or where an
-// ask block of it held an attribute the read takes off (servedAskTree), and with the asks of the
-// tree it serves (textAsks). A version that this read cannot read back is refused as its blocks
+// no ask block are the version's rendering and its blocks as VersionRenderingBlocks gives them but
+// for the id of a block whose stored text names none, which this parse mints from the process's
+// generator rather than from the version's text, or where an ask block of it held an attribute
+// the read takes off (servedAskTree), and with the asks of the tree it serves (textAsks). A
+// version that this read cannot read back is refused as its blocks
 // are (documentSchemaError): a NewerContentError for an element this build does not know, an
 // OutsideSchemaError for any other schema refusal. A version that holds an ask block is never
 // served its stored bytes in place of that refusal, since they can hold an answer's words and
@@ -502,13 +504,19 @@ func ownerIssueClosed(ctx context.Context, tx pgx.Tx, owner artifactOwner) (bool
 // show says it changed one: each container on the way to such a block is a fresh node, and every
 // other node is the tree's own. A tree none of whose ask blocks show changes is answered as it is.
 func withAskBlocks(tree *pmdoc.Node, show func(*pmdoc.Node) (*pmdoc.Node, bool)) *pmdoc.Node {
-	next, _ := withAskBlocksChanged(tree, show)
+	next, _ := withBlocksOfTypeChanged(tree, "ask", show)
 	return next
 }
 
-func withAskBlocksChanged(tree *pmdoc.Node, show func(*pmdoc.Node) (*pmdoc.Node, bool)) (*pmdoc.Node, bool) {
+// withBlocksOfTypeChanged is a copy of tree in which each block of blockType is the node show
+// answers for it, where show says it changed one, and whether it did. Each container on the way to
+// such a block is a fresh node, and every other node is the tree's own. A tree none of whose blocks
+// of the type show changes is answered as it is. show answers a shallow copy whose attributes
+// changed and mutates neither the block it is given nor its children: the walk goes on into the
+// block's own children and sets them on the copy.
+func withBlocksOfTypeChanged(tree *pmdoc.Node, blockType string, show func(*pmdoc.Node) (*pmdoc.Node, bool)) (*pmdoc.Node, bool) {
 	node, changed := tree, false
-	if tree.Type == "ask" {
+	if tree.Type == blockType {
 		node, changed = show(tree)
 	}
 	if tree.Type == "text" || len(tree.Children) == 0 {
@@ -516,7 +524,7 @@ func withAskBlocksChanged(tree *pmdoc.Node, show func(*pmdoc.Node) (*pmdoc.Node,
 	}
 	var children []*pmdoc.Node
 	for index, child := range tree.Children {
-		next, took := withAskBlocksChanged(child, show)
+		next, took := withBlocksOfTypeChanged(child, blockType, show)
 		if !took {
 			continue
 		}

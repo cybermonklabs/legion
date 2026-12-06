@@ -146,6 +146,7 @@ func (c *heldWrite) Write(p []byte) (int, error) {
 
 func (c *heldWrite) Close() error {
 	err := c.Conn.Close()
+	// The response reader may resume as soon as letGo sees closed.
 	c.closeOnce.Do(func() { close(c.closed) })
 	return err
 }

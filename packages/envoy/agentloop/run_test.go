@@ -1490,7 +1490,7 @@ func TestARunPastItsTimeBoundIsAFault(t *testing.T) {
 	s := newStandIn(t, reply{hold: arrived})
 	f := newFixture(t, s, AnthropicMessages, 1)
 	fake := clocktest.New(fakeStart)
-	f.req.clock, f.req.Bounds.Time = fake, 200*time.Millisecond
+	f.req.Clock, f.req.Bounds.Time = fake, 200*time.Millisecond
 	done := runApart(context.Background(), f.req)
 	testwait.Receive(t, "the model call's arrival at the stand-in", arrived)
 	fake.Advance(f.req.Bounds.Time)
@@ -1523,7 +1523,7 @@ func TestARunPastItsTimeBoundKeepsEachFinishedStepsOutputItems(t *testing.T) {
 	)
 	f := newFixture(t, s, OpenAIResponses, 3)
 	fake := clocktest.New(fakeStart)
-	f.req.clock, f.req.Bounds.Time = fake, 2*time.Second
+	f.req.Clock, f.req.Bounds.Time = fake, 2*time.Second
 	done := runApart(context.Background(), f.req)
 	testwait.Receive(t, "the second model call's arrival at the stand-in", arrived)
 	fake.Advance(f.req.Bounds.Time)
@@ -1774,7 +1774,7 @@ func TestACallThatLosesItsConnectionIsRetriedOnce(t *testing.T) {
 			}
 			f := newFixture(t, s, AnthropicMessages, 1)
 			fake := clocktest.New(fakeStart)
-			f.req.clock = fake
+			f.req.Clock = fake
 			done := runApart(context.Background(), f.req)
 			fake.AwaitArmedAt(t, "the wait before the retry of the dropped call", fakeStart.Add(defaultRetryWait))
 			fake.Advance(defaultRetryWait)
@@ -1839,7 +1839,7 @@ func TestARedirectIsNotFollowedAndItsTargetIsNeverCalled(t *testing.T) {
 			call: func(t *testing.T, s *standIn) (Fault, string) {
 				f := newFixture(t, s, AnthropicMessages, 1)
 				fake := clocktest.New(fakeStart)
-				f.req.clock = fake
+				f.req.Clock = fake
 				done := runApart(context.Background(), f.req)
 				// Where the drop falls on the run's call, the transport waits defaultRetryWait on
 				// the run's clock before its one retry, and the row moves that clock once the
@@ -1965,7 +1965,7 @@ func TestAFailedCallsDetailHoldsNoPartOfTheBasesPassword(t *testing.T) {
 	run := func(kind Kind) func(*testing.T, string, *clocktest.Fake) <-chan called {
 		return func(t *testing.T, base string, c *clocktest.Fake) <-chan called {
 			f := newFixture(t, newStandIn(t), kind, 1)
-			f.req.Model.Endpoint.BaseURL, f.req.clock = base, c
+			f.req.Model.Endpoint.BaseURL, f.req.Clock = base, c
 			done := make(chan called, 1)
 			go func() {
 				result, err := Run(context.Background(), f.req)

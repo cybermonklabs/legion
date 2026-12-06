@@ -12,7 +12,8 @@ import {
 } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { LegionHealthResponse } from "@legion/contracts/legion-api";
-import { deliverSubject, RelayHeader } from "@legion/envoy-client/consumer-delivery";
+import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
+import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import {
   type Block,

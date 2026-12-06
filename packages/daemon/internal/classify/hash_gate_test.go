@@ -31,8 +31,6 @@ const (
 	hashGateReviewText = "name the rollback path"
 )
 
-// hashGateBase is the time a mark's sequence counts from: the plan's mark mN is the sequence N at
-// hashGateBase plus N seconds (hashGateMark), and tN that time alone (hashGateAt).
 var hashGateBase = time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
 
 func hashGateMark(n int64) record.EventMark {
@@ -196,9 +194,6 @@ func TestHashGateAppliesFactsInOrder(t *testing.T) {
 		return fact
 	}
 
-	// A step open on ancestor ACME-1's approval, registered at version 3 of the root's own
-	// document, which a person approved at version 2 (m9) before the basis: the basis keeps that
-	// approval apart (KeptPerson).
 	basis := record.GateBasis{Issue: "ACME-1", ArtifactID: "artifact-1", Version: 4, Approval: m(5), Approver: "user:person",
 		Reason: "the root's checks serve r1", Session: "ses_architect_7", RegisteredAt: hashGateBase}
 	onBasis := record.OpenOnBasis(approved(row(3), 2, m(9)), basis)
@@ -213,7 +208,6 @@ func TestHashGateAppliesFactsInOrder(t *testing.T) {
 	preMigration := basisOwed
 	preMigration.Basis = new(*basisOwed.Basis)
 	preMigration.Basis.RootVersion = 0
-	// CB3 and CB6: the step open on the basis in hash mode, its own verdict true at version 3.
 	basisHashed := hashed(onBasis, 3, true, "", m(9), true)
 	basisFalse := basisHashed
 	basisFalse.Verdict = &record.GateVerdict{Version: 3, Current: false, Digest: notCurrentDigest, Mark: m(30)}
@@ -226,8 +220,6 @@ func TestHashGateAppliesFactsInOrder(t *testing.T) {
 	pendingOpened := withApprovedDigest(hashed(approved(row(3), 1, m(9)), 3, true, currentDigest, m(30), true), currentApproved)
 	pendingFalse := pending
 	pendingFalse.Verdict = &record.GateVerdict{Version: 3, Current: false, Digest: notCurrentDigest, Mark: m(30)}
-	// CB5 and CB5b: a pending row written before the hash gate's migration (no root version), in
-	// version mode at 3 with the person's approval of 2.
 	pendingOld := record.PendOnBasis(approved(row(3), 2, m(9)), basis, "ask-1")
 	pendingOld.Basis = new(*pendingOld.Basis)
 	pendingOld.Basis.RootVersion = 0
@@ -244,7 +236,6 @@ func TestHashGateAppliesFactsInOrder(t *testing.T) {
 	basisAt4Kept := record.OpenOnBasis(row(4), basis)
 	basisAt4Kept.KeptPerson = &record.PersonApproval{Version: 4, Mark: m(9)}
 
-	// C4 and C5: approved at 6 (m10), open, then versions 7 and 8 owe their digests.
 	owedTwice := hashed(approved(row(8), 6, m(10)), 6, true, "", m(10), true)
 	afterC4 := hashed(approved(row(8), 6, m(10)), 7, false, notCurrentDigest, m(30), true)
 	hashOpen := hashed(approved(row(6), 6, m(10)), 6, true, "", m(10), true)
@@ -326,8 +317,6 @@ func TestHashGateAppliesFactsInOrder(t *testing.T) {
 			want: hashed(approved(row(6), 6, m(60)), 6, true, "", m(60), true), open: true, told: true, changed: true},
 		{id: "C13", before: hashOpen, fact: review(DesignGateApproved, 8, m(40)),
 			want: hashed(approved(row(8), 8, m(40)), 8, true, "", m(40), true), open: true, told: true, changed: true},
-		// C15a: a read whose digest is owed records an approval below the latest version and gives
-		// no verdict, so the verdict at 6 takes that approval's mark.
 		{id: "C15a", before: hashed(approved(row(6), 6, m(20)), 6, true, "", m(20), true),
 			fact: read(DesignGateApproved, 7, m(40), 8, owed, nil, record.EventMark{}),
 			want: hashed(approved(row(8), 7, m(40)), 6, true, "", m(40), true), owed: true, told: true, changed: true},
@@ -368,7 +357,6 @@ func TestHashGateAppliesFactsInOrder(t *testing.T) {
 			if open, owes, told := record.GateOpen(got.Gate), record.DigestOwed(got.Gate), record.ToldStanding(got.Gate); open != tc.open || owes != tc.owed || told != tc.told {
 				t.Errorf("the row after reads open %t, owed %t, told open %t; want %t, %t, %t", open, owes, told, tc.open, tc.owed, tc.told)
 			}
-			// The fact changed the row when the row after is not the row before.
 			changed := !reflect.DeepEqual(tc.before, got.Gate)
 			if got.SeedWanted != tc.seed || got.Settled != tc.settled || changed != tc.changed {
 				t.Errorf("the fact asks the gate seed %t, settles the row %t, changes it %t; want %t, %t, %t",
@@ -402,8 +390,6 @@ func TestHashGateAppliesFactsInOrder(t *testing.T) {
 			if err := json.Unmarshal(recorded.Input, &input); err != nil {
 				t.Fatalf("decode the input of %s: %v", path, err)
 			}
-			// The cases replayDispatchDecision applies ApplyDesignGateEvent to, with its kind, its
-			// version and its mark.
 			held, found := input.State.Gates[input.Event.Key]
 			if !found || input.State.Issues[input.Event.Key] == nil || held.ArtifactID != stringValue(input.Event.Payload, "artifact_id") {
 				continue

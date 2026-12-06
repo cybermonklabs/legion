@@ -136,10 +136,6 @@ type containerIndex struct {
 	hashes []uint64
 }
 
-// newContainerIndex is the placement index of outer (containerIndex), made in time that grows
-// with len(outer): one count of outer's newlines, which sizes ends and hashes, and one pass over
-// its bytes, which takes each into the hash of the bytes before it and notes each newline's place
-// with the hash of the bytes before it, and then outer's end with the hash of the whole.
 func newContainerIndex(outer string) *containerIndex {
 	lines := strings.Count(outer, "\n") + 1
 	index := &containerIndex{
@@ -232,26 +228,17 @@ func (index *containerIndex) place(text string, left *int) (prefix string, ambig
 	if first < 0 || len(text) >= len(outer) {
 		return "", false, false
 	}
-	// later is the length of text from its first newline on, and lines how many newlines it holds.
 	later, lines := len(text)-first, strings.Count(text[first:], "\n")
-	// Each place's line ends at a newline of starts, and text from it would end at the line end
-	// as many lines on, at the same index of ends: text holds at least one newline, so starts holds
-	// no end of outer's last line, which no newline ends, and where outer holds fewer newlines than
-	// text, no place holds text, and place answers before it hashes text's later lines.
 	if lines >= len(index.ends) {
 		return "", false, false
 	}
 	starts, ends, hashes := index.ends[:len(index.ends)-lines], index.ends[lines:], index.hashes
-	// want is the hash of text from its first newline on, and weight placementHashBase to the
-	// power later.
 	var want uint64
 	weight := uint64(1)
 	for at := first; at < len(text); at++ {
 		want = placementHashStep(want, text[at])
 		weight = placementTimes(weight, placementHashBase)
 	}
-	// found is whether the first place whose bytes are text's is found, whose lead's prefix is
-	// prefix.
 	found := false
 	for at, newline := range starts {
 		end := int(ends[at])
@@ -360,24 +347,10 @@ func placementTimes(a, b uint64) uint64 {
 	return product
 }
 
-// lineStart is where the line of text that holds the byte at starts.
 func lineStart(text string, at int) int {
 	return strings.LastIndexByte(text[:at], '\n') + 1
 }
 
-// rangedPrefix is what the containers of a document's block write before each of its lines after
-// the first, where text is the block's stored text at a version, markdown that version's markdown
-// and nested the byte ranges in it of the blocks that stand in a container and hold more than one
-// line (footnoteParse.Nested): containerPrefix of the lead of the first range whose bytes are
-// text, and found, whether one is. No range's bytes are text for a block at the document's top
-// level, nor for any block where nested holds none, as a parse that works out no ranges holds
-// none, and one whose rendering is not markdown byte for byte (footnoteParseOf). calledFootnotes
-// reads so the containers of each block whose placement leaves them to its document's parse
-// (drawnText): an ambiguous block, whose bytes stand at two or more starts that container syntax
-// allows in its outermost container's text, where two of those starts write different prefixes,
-// and an unplaced one, whose placement passed the request's placementWorkMax
-// (containerIndex.place), or a pin's block at a version older than the graph store's parent
-// tuples, which state none of its containers then (readGraphPrefixes).
 func rangedPrefix(markdown string, nested [][2]int, text string) (prefix string, found bool) {
 	for _, span := range nested {
 		if markdown[span[0]:span[1]] == text {
@@ -417,16 +390,6 @@ func fencePrefix(whole string) string {
 	return last[:len(last)-len(fence)]
 }
 
-// blockPlacement is what the placement of a document's block in its outermost container answers
-// (documentBlockPrefix): prefix, what the block's containers write before each of its lines after
-// the first; ambiguous, whether the block's bytes stand at two or more starts that container
-// syntax allows in the container's text, where two of those starts write different prefixes,
-// which that text alone cannot tell apart, prefix then being the first start's; and unplaced,
-// whether the block's placement passed what its request had left of placementWorkMax, prefix then
-// being the one the block takes where the block index records no container of it. The read of an
-// ambiguous or an unplaced block takes its prefix from its document's parse instead, where that
-// parse gives the block a range (calledFootnotes, rangedPrefix), and keeps this one where it gives
-// none or the request reads no more documents (footnoteDocumentsMax). A block is never both.
 type blockPlacement struct {
 	prefix              string
 	ambiguous, unplaced bool
@@ -463,10 +426,6 @@ func documentBlockPrefix(container *containerIndex, whole string, left *int) blo
 	return blockPlacement{prefix: fencePrefix(whole)}
 }
 
-// heldContainer is the placement index of outer (containerIndex) where held is true, outer then
-// being the stored text of the outermost container the block index records for one block, whose
-// texts are placed in it alone (documentBlockPrefix), and nil where held is false, where the
-// index records none.
 func heldContainer(outer string, held bool) *containerIndex {
 	if !held {
 		return nil
@@ -489,8 +448,6 @@ func heldContainer(outer string, held bool) *containerIndex {
 // index does not record.
 func containerPlacements(outermost refs.Outermost, blocks []refs.DocumentBlock, texts []string, left *int) []blockPlacement {
 	placed := make([]blockPlacement, len(blocks))
-	// containers is each container that holds one of blocks, in the order in which blocks first
-	// names one of its blocks, and held the places in blocks of each one's blocks, in order.
 	var containers []refs.DocumentBlock
 	held := map[refs.DocumentBlock][]int{}
 	for at, block := range blocks {
@@ -559,11 +516,6 @@ func withoutPrefix(whole, prefix string) string {
 	return written.String()
 }
 
-// carriedSegments is how many bytes of line the segments of prefix that it carries span, where
-// prefix is a run of spaces and `>`: prefix and line are walked from their starts, segment by
-// segment as withoutPrefix takes them off, while line carries each segment of prefix, a `>` where
-// prefix has one, taken with the one space after it in each where it has one, and at least as
-// many spaces as a run of prefix holds, of which that many are taken.
 func carriedSegments(prefix, line string) int {
 	at, on := 0, 0
 	for at < len(prefix) {
@@ -589,7 +541,6 @@ func carriedSegments(prefix, line string) int {
 	return on
 }
 
-// spacesAt is how many spaces text holds from at on.
 func spacesAt(text string, at int) int {
 	return len(text[at:]) - len(strings.TrimLeft(text[at:], " "))
 }

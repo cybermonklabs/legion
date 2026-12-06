@@ -1,0 +1,12 @@
+# The tar-check: lines of `setpriv --reuid=1000 --regid=1000 --clear-groups openat2-enosys run sh packages/daemon/docker/tar/tar-check.sh /usr/bin/tar enosys debian-enosys` on Debian 13's stock tar 1.35+dfsg-3.1, captured from the evidence of https://github.com/cybermonklabs/legion/actions/runs/46685542027/job/142782768856 (scripts/e2e/tar-pin.sh at 47eb6d37e3b1, e2e.yaml workflow_dispatch)
+tar-check: debian-enosys create pass
+tar-check: debian-enosys extract pass
+tar-check: debian-enosys create-gzip pass
+tar-check: debian-enosys extract-gzip pass
+tar-check: debian-enosys create-nested pass
+tar-check: debian-enosys list-nested pass
+tar-check: debian-enosys tree-plain pass
+tar-check: debian-enosys tree-gzip pass
+tar-check: debian-enosys jail-rel escaped
+tar-check: debian-enosys jail-abs escaped
+tar-check: debian-enosys FAIL
