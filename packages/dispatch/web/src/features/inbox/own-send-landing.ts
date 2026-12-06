@@ -47,10 +47,10 @@ interface InboxOwnSend {
   readonly onAskSendStart: (press: AskPress) => void;
   readonly onAskSendRefused: (press: AskPress) => void;
   readonly onAskSendLanded: (press: AskPress, readBack: Promise<void>) => void;
-  /** Below 1280 px, the reading view's own focus stop as the page draws it now, where a form that
-   *  the reader's own Send took away with no row around it hands its focus (`landAfterOwnSend`);
-   *  null beside the list, whose column's own hand-off (`Inbox.tsx`) places that focus, and
-   *  wherever no view is drawn. */
+  /** The page's own focus stop as the page draws it now, which a form that the reader's own Send
+   *  took away with no row around it reads (`landAfterOwnSend`): below 1280 px the reading view's
+   *  scroller, beside the list null while the reading column is drawn, and the list wherever the
+   *  page draws neither. */
   readonly viewStop: () => HTMLElement | null;
 }
 
@@ -360,8 +360,7 @@ export function useInboxOwnSend({
       };
     },
     // Give the selection one commit to attribute the departed row to the write before dropping
-    // its mark. The reading column's own focus hand-off (`Inbox.tsx`) lands the focus after an
-    // own Send from the column, as after every other way its question leaves.
+    // its mark. The focus an own Send took lands as `landAfterOwnSend` says.
     afterSelection: () => {
       for (const [id, mark] of sentHere.current) {
         if (
@@ -386,17 +385,21 @@ export function placeAmongRows(list: Element | null, row: Element | null): numbe
 /** Lands the focus that a row of `list` took away with it, by the row's place among the list's
  *  rows before the commit that took it (`ordinal`): on the row now at that place, else on each
  *  row before it, walking back, the first the reader can see taking it, else on the list's own
- *  stop. The browser scrolls nothing on focus; a candidate cut at the edge of sight is scrolled
- *  whole into it (`landFirstInSight`). A focus on a row itself lands on such a row's own stop
- *  (`rows`): the Inbox's hand-off of a focused short row its own Send took away below 1280 px
- *  (`Inbox.tsx`). A focus in a row's form lands on such a row's controls that take no typed text
- *  (`controls`): the first of the row at the place, else the last of each row before it
- *  (`landAfterOwnSend`). */
+ *  stop. An ordinal below 0, a row whose place is not known, lands on the list's own stop. The
+ *  browser scrolls nothing on focus; a candidate cut at the edge of sight is scrolled whole into
+ *  it (`landFirstInSight`). A focus on a row itself lands on such a row's own stop (`rows`): the
+ *  Inbox's hand-off of a focused short row its own Send took away below 1280 px (`Inbox.tsx`). A
+ *  focus in a row's form lands on such a row's controls that take no typed text (`controls`): the
+ *  first of the row at the place, else the last of each row before it (`landAfterOwnSend`). */
 export function landWhereRowStood(
   list: HTMLElement,
   ordinal: number,
   stops: "controls" | "rows"
 ): void {
+  if (ordinal < 0) {
+    focusOwnStop(list);
+    return;
+  }
   const remaining = [...list.querySelectorAll<HTMLElement>(ROW_SELECTOR)];
   const next = remaining[ordinal];
   const earlier = remaining.slice(0, ordinal).reverse();
@@ -411,13 +414,47 @@ export function landWhereRowStood(
   if (!landFirstInSight(candidates)) focusOwnStop(list);
 }
 
-/** Lands, once the commit is in, the focus the reader's own Send took away with its form. A form
- *  in a list's row hands it to its own row while that row stays, else where the row stood
- *  (`landWhereRowStood`), by the list's old ordinal. A form with no row around it hands it to the
- *  reading view's own stop as the page draws it then (`viewStop`): the commit that takes the open
- *  row off the list below 1280 px draws no view, and the view of the row the selection is handed
- *  on to is drawn in the same task. Beside the list the column's own hand-off (`Inbox.tsx`)
- *  places it, and `viewStop` answers null. A focus already placed elsewhere is never taken back. */
+/** The one rule for a focus that a leave took with what held it, once the commit that takes the
+ *  row away draws neither a reading column nor a reading view stop and the list holds no row.
+ *  Where the reader caused the loss and the focus is lost (`focusLost`), it lands on the list's own
+ *  stop, the last place `landWhereRowStood` lands on. The reader caused it where their press is
+ *  armed at what lost the focus (`causedByReader` of `lost`), or where their own write took the
+ *  row away (`readerWrite`): their Dismiss, Move to Inbox, snooze, Assign to me or hand-on
+ *  (`leftByReader` in `Inbox.tsx`), or their own Answer or Reply, whose record stays armed from
+ *  the press until the first read after its write is adopted (`useInboxOwnSend`'s `leaving` and
+ *  `landed`). A loss with nothing of the reader's armed, as a live read that takes the last row
+ *  away once the own Send's read is in, leaves the focus on the body and scrolls nothing
+ *  (`focus-place.ts`). Its hand-offs: a form an own Send took away with no row around it
+ *  (`landAfterOwnSend`), the reading column's or view's own hand-off, and the hand-off of a
+ *  focused list row (both in `Inbox.tsx`). */
+export function focusEmptyList(
+  list: HTMLElement | null,
+  lost: Element,
+  readerWrite: boolean
+): void {
+  if (
+    list !== null &&
+    focusLost() &&
+    (readerWrite || causedByReader(lost)) &&
+    list.querySelector(ROW_SELECTOR) === null
+  ) {
+    focusOwnStop(list);
+  }
+}
+
+/** Lands, once the commit is in, the focus the reader's own Send took away with its form; a focus
+ *  already placed elsewhere is never taken back. A form in a list's row hands it to its own row
+ *  while that row stays, else where the row stood (`landWhereRowStood`), by the list's old
+ *  ordinal. A form with no row around it, in the reading view or the reading column, reads the
+ *  page as it is drawn then (`viewStop`):
+ *
+ *  - below 1280 px, a reading view drawn then takes it at its own stop: the commit that takes the
+ *    open row off the list draws no view, and where the selection is handed on to another row,
+ *    that row's view is drawn in the same task;
+ *  - beside the list, while the reading column is drawn or the list holds a row, the column's own
+ *    hand-off (`Inbox.tsx`) places it;
+ *  - where the page draws neither a column nor a view and the list holds no row, below 1280 px or
+ *    beside the list, it lands on the list's own stop (`focusEmptyList`). */
 function landAfterOwnSend(
   form: HTMLElement,
   oldOrdinal: number | undefined,
@@ -428,7 +465,10 @@ function landAfterOwnSend(
   const row = form.closest(ROW_SELECTOR);
   if (row === null) {
     queueMicrotask(() => {
-      if (focusLost()) viewStop()?.focus({ preventScroll: true });
+      if (!focusLost()) return;
+      const stop = viewStop();
+      if (stop?.matches(`[${LIST_ATTRIBUTE}]`)) focusEmptyList(stop, lost, true);
+      else stop?.focus({ preventScroll: true });
     });
     return;
   }

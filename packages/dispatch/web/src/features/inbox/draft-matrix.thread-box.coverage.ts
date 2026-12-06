@@ -447,10 +447,9 @@ export const coverage: readonly CoverageEntry[] = [
     'InboxBody | - | form | if (stop === null && lost && mode === "columns" && presented.current.length > 0) return …',
     { reason: REASONS[13] }
   ),
-  ...answers(
-    "InboxBody | - | form | if (stop !== null && (paneSelection.id !== question || (question !== undefined && ownSend.leaving(question))))",
-    { reason: REASONS[13] }
-  ),
+  ...answers("InboxBody | - | form | if (paneSelection.id !== question || ownLeave)", {
+    reason: REASONS[13],
+  }),
   // The row hand-off reads the layout to choose where a focused row its own Send took away hands
   // the focus: the column's stop beside the list, the row's place in the list below it. It draws
   // nothing, so no box moves with it.
@@ -461,7 +460,6 @@ export const coverage: readonly CoverageEntry[] = [
     'InboxBody | - | form | if (leaves && mode === "list" && list !== null && focusLost())',
     { reason: REASONS[13] }
   ),
-  ...answers('InboxBody | - | form | (mode === "list") ? …', { reason: REASONS[13] }),
   ...answers(
     "InboxBody | - | form | if (keysOnShownRow && paneSelection.selectedNow.current === id)",
     {
@@ -484,6 +482,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[13] }
   ),
   ...answers("useReadingViewLanding | - | form | if (!columns)", { reason: REASONS[13] }),
+  ...answers('InboxBody | - | form | (mode === "list") ? …', { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | if (mode === "list") return …', { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | (mode === "reading") ? …', { reason: REASONS[13] }),
   // The selection bar's hand-off reads the row open in the reading view below the column's width

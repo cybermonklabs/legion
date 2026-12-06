@@ -167,6 +167,7 @@ import {
   useOutstandingAnswerWrites,
 } from "./outstanding-answers";
 import {
+  focusEmptyList,
   InboxOwnSendContext,
   landWhereRowStood,
   placeAmongRows,
@@ -1724,6 +1725,16 @@ function InboxBody({
     },
     [dismissedRowIndex]
   );
+  /** Whether the reader's own write took the row with this id out of the list - their answer,
+   *  snooze, dismiss, Assign to me or hand-on - rather than the server on its own: what the
+   *  selection reads (`usePaneSelection`), and what tells the hand-offs below that a last row's
+   *  going is the reader's (`focusEmptyList`). */
+  const leftByReader = (id: string): boolean =>
+    writtenHere.current.has(id) ||
+    bulkSnoozing.has(id) ||
+    dismissedHere(id) ||
+    dismissWrite.pending.has(id) ||
+    ownSend.landed(id);
   const paneSelection = usePaneSelection({
     bulkSnoozing,
     candidates,
@@ -1738,12 +1749,7 @@ function InboxBody({
       handle.focusRow(id, index, "center");
       return true;
     },
-    leftByReader: (id) =>
-      writtenHere.current.has(id) ||
-      bulkSnoozing.has(id) ||
-      dismissedHere(id) ||
-      dismissWrite.pending.has(id) ||
-      ownSend.landed(id),
+    leftByReader,
     listRef,
     // The status line is for a row gone from the reader's Inbox, not one that only left this
     // list's filter or section - a priority changed elsewhere, say - which is still there.
@@ -1770,8 +1776,11 @@ function InboxBody({
     retained: paneSelection.retained,
     shownId: pane ? paneSelection.id : undefined,
     threads: threads.rows,
-    // Below 1280 px the reading view's scroller, as the page draws it when a form asks for it.
-    viewStop: () => (columns ? null : paneScroller()),
+    // The page's own stop as it draws it when a form asks for it (`InboxOwnSend.viewStop`).
+    viewStop: () => {
+      const stop = paneScroller();
+      return stop === null ? listScroller.current : columns ? null : stop;
+    },
   });
   // After the selection has settled on this render (`usePaneSelection`'s effect runs first), a
   // write that had ended before this render was made has had its one render to take its row
@@ -2002,11 +2011,9 @@ function InboxBody({
   // card's form hands the focus to the column's stop from its own (`useAnswerFormFocus`'s
   // `handOffFocus`), a stop that goes with the column. That focus is no reader leaving the
   // column, so the note stands for the column drawn next to hand the focus to its own stop. A
-  // form whose own Send from the reader has landed hands off nothing as it goes
-  // (`useSendFormRef`): the focus falls to the body, which raises no `focusin`, so the note
-  // stands the same way, and the column's hand-off below places the focus. Below 1280 px, where
-  // the commit that takes the open row off the list draws no view, the form hands the focus to
-  // the stop of the view drawn after that commit (`viewStop`).
+  // form that the reader's own Send took away hands off through `useSendFormRef`
+  // (`own-send-landing.ts`): the focus falls to the body, which raises no `focusin`, so the note
+  // stands the same way.
   //
   // One listener for this component's life, not one put up and taken down around each record:
   // the record is a ref precisely so that `l` commits nothing, so there is no render to hang a
@@ -2196,7 +2203,9 @@ function InboxBody({
   // the column lost, whichever element held it. The form of that Send is one: a Send whose
   // read-back still lists the question lets its form go with the column still showing it, and
   // that form hands off nothing itself (`useSendFormRef`). `focusLost`, not the body alone, so an
-  // engine that names a removed element focused until its focus fixup is read the same way.
+  // engine that names a removed element focused until its focus fixup is read the same way. Where
+  // the commit draws no column or view stop, it moves only a loss the reader caused, to the list's
+  // own stop where the list holds no row (`focusEmptyList`).
   useLayoutEffect(() => {
     const noted = paneFocus.current;
     if (noted === null || noted.element.isConnected) return;
@@ -2204,10 +2213,11 @@ function InboxBody({
     if (stop === undefined) return;
     paneFocus.current = null;
     const question = noted.question;
-    if (
-      stop !== null &&
-      (paneSelection.id !== question || (question !== undefined && ownSend.leaving(question)))
-    ) {
+    const ownLeave = question !== undefined && ownSend.leaving(question);
+    if (stop === null) {
+      const readerWrite = ownLeave || (question !== undefined && leftByReader(question));
+      focusEmptyList(listScroller.current, noted.element, readerWrite);
+    } else if (paneSelection.id !== question || ownLeave) {
       stop.focus({ preventScroll: true });
     }
   });
@@ -2227,7 +2237,9 @@ function InboxBody({
   // column, it keeps the decision (`rowGone`) for the commit that draws one and reads no own-Send
   // mark there: the mark can go in between (`afterSelection`), as it does when the motion hold
   // adopts a read after its read-back settled. A focus the reader has placed somewhere else by
-  // then is left there.
+  // then is left there. Where the commit draws no column or view stop, it moves only a loss the
+  // reader caused, whatever took the row away, to the list's own stop where the list holds no row
+  // (`focusEmptyList`).
   /** The row the hand-off below found gone at a commit that drew no column yet, its own Send
    *  letting it leave: the decision that hand-off keeps for the commit that draws the column's
    *  focus stop. Null at every other commit. */
@@ -2251,6 +2263,10 @@ function InboxBody({
       stop?.focus({ preventScroll: true });
     } else if (leaves && mode === "list" && list !== null && focusLost()) {
       landWhereRowStood(list, rowFocusPlace.current, "rows");
+    }
+    if (noted?.isConnected === false && paneScroller() === null) {
+      const readerWrite = leaves || (id !== undefined && leftByReader(id));
+      focusEmptyList(list, noted, readerWrite);
     }
     rowFocus.current = rowAround(document.activeElement);
     rowFocusPlace.current = mode === "list" ? placeAmongRows(list, rowFocus.current) : -1;
