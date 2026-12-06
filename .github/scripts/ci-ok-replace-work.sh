@@ -153,9 +153,11 @@ def rw_names($inv):
     reduce (($e.value.names // []) | .[]) as $n (.;
       if has($n) and (.[$n].left_out | not) then .
       else .[$n] = {cid: ($e.value.caller // $e.value.id), def: $e.key, left_out: ($e.value.left_out == true)} end));
-# Of CI_OK_EXEMPT, pr-title alone is classed (WK18), and no exempt job, and no job the limit
-# reader leaves out (the second verdict job among them), is judged.
-def rw_enrich($inv):
+# In the run before, pr-title alone of CI_OK_EXEMPT is classed (WK18). In a replacement run
+# ($replacement) every job is classed, its own ci-ok and pr-title (dispatch) among them, since a CL4
+# on any job of it proves the run was cancelled whole (WK12d); such a job counts nothing else. No
+# exempt job, and no job the limit reader leaves out (the second verdict job among them), is judged.
+def rw_enrich($inv; $replacement):
   rw_names($inv) as $names
   | ($inv.exempt // []) as $exempt
   | to_entries | map(.key as $i | .value as $j
@@ -164,7 +166,7 @@ def rw_enrich($inv):
     | (($n.left_out // false) or ($cid | IN($exempt[])) or $cid == "ci-ok-merge-group") as $out
     | {i: $i, name: $j.name, id: $j.id, status: $j.status, conclusion: $j.conclusion,
        started_at: $j.started_at, completed_at: $j.completed_at, cid: $cid, def: ($n.def // null),
-       classed: (($out | not) or $cid == "pr-title"), judged: (($out or $cid == "pr-title") | not)});
+       classed: ($replacement or ($out | not) or $cid == "pr-title"), judged: (($out or $cid == "pr-title") | not)});
 def rw_needs($inv): [$inv.defs[] | select(.caller == null) | {key: .id, value: .needs}] | from_entries;
 def rw_waits($inv): ($inv.map // {}) | with_entries(.value |= rw_arr);
 # The ci.yaml jobs that the outputs of a changes that succeeded do not select (none without them).
@@ -221,8 +223,11 @@ def rw_owed($w; $start; $judged_ids; $inv; $cl9):
 # The works of the run before (its jobs, the input): the work of each lost job, in the order of
 # the jobs file, with its own ids, owed ids, owed jobs and lost jobs; the works of the state that
 # are folded into another; the owed ids of each work of the state; and the failures of the entry
-# (WK2): each judged job that failed, and pr-title, which no work owes but which the ruleset of
-# main requires, so a failed pr-title fails the group as surely.
+# (WK2), each as the words of its cause (replace_work_cause): each judged job that failed
+# (`failed <job>`), and pr-title, which no work owes but which the ruleset of main requires, so a
+# pr-title that ended neither success nor skipped fails the group as surely, by its conclusion and
+# not its class: `failed pr-title` where it ended failure, else `ended pr-title <conclusion>`, a
+# cancel from outside among them. A pr-title still running stops nothing, and a CL4 one is WK19.
 def rw_plan($inv; $classes; $out; $stored):
   . as $jobs
   | [$jobs[] | select(.judged)] as $judged
@@ -248,7 +253,11 @@ def rw_plan($inv; $classes; $out; $stored):
        | select(.value.dispatches != null and $into != null and $into != $name and ($name | IN($order[]) | not))
        | .value = $into)),
      stored_owed: ($stored | with_entries(.value = rw_owed(.key; ((.value.ids // []) + [.key]); $judged_ids; $inv; $cl9))),
-     failures: [$jobs[] | select(.classed and rw_failure) | .name],
+     failures: [$jobs[]
+       | if .judged and rw_failure then ["failed", .name]
+         elif .cid == "pr-title" and .status == "completed" and (.conclusion | IN("success", "skipped") | not) then
+           (if .conclusion == "failure" then ["failed", .name] else ["ended", .name, .conclusion] end)
+         else empty end],
      changes: ([$jobs[] | select(.name == "changes")] | first)};
 # How the jobs of a replacement run stand for an owed job of the run before ($b): the job of the
 # same name; for a caller listed under its own id, its leaves, whose result is ended over them, and
@@ -296,8 +305,9 @@ def rw_ran($x; $r; $inv):
           missing: (if ($cdefs | length) > 0 and any($mine[]; .name != $x) then rw_missing($cdefs; $by) else [] end)} end;
 # What one replacement run (its jobs, the input) holds for a work: its first owed job, or changes,
 # that is lost (the run is spent, WK14 and WK15) and that failed as an entry (WK14b), its first job
-# that is CL4 (the run was cancelled whole, WK12d), its changes, its lost jobs (for attempt 2), how
-# it stands for each owed job of the run before, and how it ran each owed ci.yaml job (rw_ran).
+# of any kind that is CL4, its own ci-ok and pr-title (dispatch) among them (the run was cancelled
+# whole, WK12d), its changes, its lost jobs (for attempt 2), how it stands for each owed job of the
+# run before, and how it ran each owed ci.yaml job (rw_ran).
 def rw_analysis($inv; $owed_ids; $before; $owed; $classes; $out):
   . as $r
   | [$r[] | select(.judged and ((.cid | IN($owed_ids[])) or .name == "changes"))] as $rel
@@ -368,6 +378,7 @@ replace_work_cause() {
     not-run) echo "replacement run $2 did not run $3" ;;
     no-artifact) echo "replacement run $2 has no changes-outputs artifact" ;;
     failed) echo "the group fails already: $2 failed" ;;
+    ended) echo "the group fails already: $2 ended $3" ;;
     replacement-failed) echo "the group fails already: $2 of replacement run $3 ended $4" ;;
     replacement-changes) echo "the group fails already: changes of replacement $2 ended $3" ;;
     lost) echo "the group fails already: $2 has no replacement: $3" ;;
@@ -447,10 +458,11 @@ _replace_work_lock() {
 }
 
 # _replace_work_classes <jobs file> <facts file> [<run id>]: the facts of every job of the file
-# (rw_enrich), each ended job that the verdict classes with its class. The class line of a job of
-# the run before goes to stderr; a replacement run's jobs (<run id>) get a line of the verdict's
-# own account instead. A job that ended success or skipped is CL2 or CL3 by its record alone. The
-# class of any other ended job does not change (a re-run gets a job id of its own), so the
+# (rw_enrich), each ended job that the verdict classes with its class: in the run before those
+# rw_enrich names, in a replacement run (<run id>) every one. The class line of a job of the run
+# before goes to stderr; a replacement run's jobs get a line of the verdict's own account instead,
+# its own ci-ok among them. A job that ended success or skipped is CL2 or CL3 by its record alone.
+# The class of any other ended job does not change (a re-run gets a job id of its own), so the
 # classifier's answer for it (its row and kind, and a CL9 job's producer) is kept in
 # replace/classes/<job id> for every later read, as the classifier keeps it within one. Returns 1
 # when the classifier could not read a job.
@@ -458,7 +470,7 @@ _replace_work_classes() {
   local file=$1 facts=$2 run=${3:-} i id name conclusion job class row kind producer pcid memo
   local replace_jobs=$file
   local -a objects=()
-  _replace_work_jqr 'rw_enrich($inv[0])' -c --slurpfile inv "$_rw_inv" "$file" > "$facts.base" || return 1
+  _replace_work_jqr 'rw_enrich($inv[0]; $run != "")' -c --slurpfile inv "$_rw_inv" --arg run "$run" "$file" > "$facts.base" || return 1
   mapfile -t objects < <(jq -c '.[]' "$file")
   mkdir -p "$_rw_dir/classes" || return 1
   : > "$facts.rows"
@@ -833,10 +845,10 @@ _replace_work_verdict() {
     '' | "$replace_scratch"/*) export RUNNER_SHUTDOWN_CACHE=$_rw_dir/cache ;;
   esac
 
-  # The class of every ended job of the run before; WK19: a judged job of a whole run cancelled
-  # gets no line, and nothing is dispatched.
+  # The class of every ended job of the run before; WK19: a CL4 on any job the verdict classes,
+  # pr-title among them, is a whole run cancelled: no job gets a line, and nothing is dispatched.
   _replace_work_classes "$jobs_file" "$_rw_tmp/before.json" || return 1
-  if jq -e 'any(.[]; .judged and .row == "CL4")' "$_rw_tmp/before.json" > /dev/null; then
+  if jq -e 'any(.[]; .row == "CL4")' "$_rw_tmp/before.json" > /dev/null; then
     _replace_work_say "the whole run was cancelled (CL4), so no job gets a line (WK19)"
     rm -f "$_rw_dir/replaced-changes.json"
     return 0
@@ -864,13 +876,17 @@ _replace_work_verdict() {
   fi
   outputs=$(jq -c '.before_outputs.outputs // null' <<<"$state")
 
-  # A failure of the entry in the run before fails the group (WK2, WK22), on this read and every
-  # later one; a consumer's work whose producer is now found lost is folded into the producer's
-  # work.
-  local first_failure
-  first_failure=$(jq -r '.failures[0] // empty' <<<"$plan")
-  _replace_work_put --argjson folded "$(jq -c .folded <<<"$plan")" \
-    --arg c "$([ -z "$first_failure" ] || replace_work_cause failed "$first_failure")" \
+  # A failure of the entry in the run before, or a pr-title that ended neither success nor
+  # skipped, fails the group (WK2, WK22), on this read and every later one; a consumer's work whose
+  # producer is now found lost is folded into the producer's work.
+  local first_failure group_failure=''
+  local -a failure_words=()
+  first_failure=$(jq -r '.failures[0] // empty | @tsv' <<<"$plan")
+  if [ -n "$first_failure" ]; then
+    IFS=$'\t' read -r -a failure_words <<<"$first_failure"
+    group_failure=$(replace_work_cause "${failure_words[@]}") || return 1
+  fi
+  _replace_work_put --argjson folded "$(jq -c .folded <<<"$plan")" --arg c "$group_failure" \
     'reduce ($folded | to_entries[]) as $f (.; .works[$f.key].folded_into = $f.value)
      | if $c != "" and (.group_cause // "") == "" then .group_cause = $c else . end' || return 1
 
@@ -994,8 +1010,9 @@ _replace_work_verdict() {
 
 # _replace_work_decide <work> <plan work> <dispatches> <analyses> <classes>: prints the result of a
 # work with a dispatch, one JSON object ({work, state, run, cause, lines, bad, replaced_changes}),
-# or `post 2` for attempt 2 (WK14). The rows: WK14 and WK15 while its latest run is spent; WK11
-# while it runs; once it completed, WK12d, WK12c, WK13b, WK12b, WK13 and WK12, in that order.
+# or `post 2` for attempt 2 (WK14). The rows: WK12d first, whenever its latest run holds a CL4 job;
+# then WK14 and WK15 while that run is spent; WK11 while it runs; once it completed, WK12c, WK13b,
+# WK12b, WK13 and WK12, in that order.
 _replace_work_decide() {
   local work=$1 wjson=$2 dispatches=$3 analyses=$4 classes=$5
   local last attempt run analysis spent runjson changes cause must waits='' extra outcome out_r
@@ -1007,6 +1024,17 @@ _replace_work_decide() {
     return 0
   fi
   analysis=$(jq -c --arg w "$work" --arg r "$run" '.[$w][$r]' <<<"$analyses")
+  # WK12d: the run was cancelled whole, a job of it CL4, its own ci-ok and pr-title (dispatch)
+  # among them, which the work does not owe and which count nothing else. It decides before WK14
+  # and WK15, since a run cancelled whole often holds a lost owed job too, and no attempt 2 is
+  # dispatched for it. Its conclusion `cancelled` is no such proof: GitHub concludes a run
+  # `cancelled` when one job of it was cancelled and none failed.
+  if [ "$(jq '.whole != null' <<<"$analysis")" = true ]; then
+    jq -n -c --arg w "$work" --arg c "$(replace_work_cause cancelled "$run")" '{work: $w, state: "no", cause: $c}'
+    return 0
+  fi
+  # An owed job cancelled from outside spends the run (WK14, WK15); one the work does not owe (the
+  # replacement's own pr-title (dispatch) or ci-ok) counts nothing: the owed jobs decide.
   spent=$(jq -r '.spent.name // empty' <<<"$analysis")
   if [ -n "$spent" ]; then
     if [ "$attempt" -eq 1 ]; then
@@ -1024,13 +1052,7 @@ _replace_work_decide() {
   fi
   changes=$(jq -c '.changes // null' <<<"$analysis")
   cause=
-  # WK12d: the run was cancelled whole, a job of it CL4. Its conclusion `cancelled` is no such
-  # proof: GitHub concludes a run `cancelled` when one job of it was cancelled and none failed. An
-  # owed job cancelled from outside spent the run above (WK14, WK15), and one the work does not owe
-  # (the replacement's own pr-title (dispatch) or ci-ok) counts nothing: the owed jobs decide.
-  if [ "$(jq '.whole != null' <<<"$analysis")" = true ]; then
-    cause=$(replace_work_cause cancelled "$run")
-  elif [ "$changes" = null ]; then
+  if [ "$changes" = null ]; then
     cause=$(replace_work_cause no-changes "$run")
   elif [ "$(jq -r .conclusion <<<"$changes")" != success ]; then
     cause=$(replace_work_cause changes "$run" "$(jq -r '.conclusion // .status' <<<"$changes")")

@@ -87,8 +87,8 @@ The folded run must still finish, and its failure still fails the group.
 
 | Row | Event | Decision |
 | --- | --- | --- |
-| WK19 | The whole original run was cancelled. | No state lines or dispatch. |
-| WK2 | Another judged original job failed, or `pr-title` failed: main's ruleset requires it, though no work owes it. | Fail the group with `the group fails already: <job> failed`; dispatch nothing. A `pr-title` that succeeded, was skipped or still runs stops nothing, and one cancelled from outside is WK18's. |
+| WK19 | The whole original run was cancelled: a CL4 on any job the verdict classes, `pr-title` among them. | No state lines or dispatch. |
+| WK2 | Another judged original job failed, or `pr-title` ended neither success nor skipped: main's ruleset requires it, though no work owes it. | Fail the group with `the group fails already: <job> failed`, or, for a `pr-title` that ended any conclusion but `failure` (`cancelled`, `timed_out`, `neutral`, …), with `the group fails already: pr-title ended <conclusion>`; dispatch nothing, and make each ended owed job of every work `no-replacement`. `pr-title` decides by its conclusion, not its class: one cancelled from outside keeps WK18's diagnostic class and still stops every dispatch, and a CL4 one is WK19's. A `pr-title` that succeeded, was skipped or still runs stops nothing. |
 | WK1 | The tree declares no `replaces-run`, `job` or `attempt` input. | Name the missing inputs and make no request. |
 | WK3 | The queue branch no longer names the recorded head. | Make no request. |
 | WK4 | Original `changes` succeeded without its attempt-1 output artifact, or that artifact holds no base output (missing or empty); or it did not succeed, and its `changes-base` is in one of four unknown states: the read of the run's artifact list failed, a listed `changes-base` cannot be downloaded (expired or no URL, with no request; failed at every attempt; or no zip), its zip holds no `changes-base.txt`, or that file holds no commit sha. | Fail with that state's own cause: the missing artifact, the missing output base, the failed list read, the unavailable or failed download, the missing base file or the missing sha; write no record. |
@@ -98,7 +98,7 @@ The folded run must still finish, and its failure still fails the group.
 | WK11 | The replacement is queued or running without lost work. | Keep its jobs `replacing`. |
 | WK12 | It completed, its own `changes` succeeded, and every owed original instance and covering run ended. | Use the replacement's results. |
 | WK12b | An original instance, a spent or folded run, or an accepted dispatch is outstanding. | Keep `replacing`, even after the current replacement passes. |
-| WK12c–WK12d | Replacement `changes` is absent or did not succeed, or its run was cancelled whole (a CL4 job in it). | Fail with that cause. |
+| WK12c–WK12d | Replacement `changes` is absent or did not succeed, or its run was cancelled whole: a CL4 on any job of it, its own `ci-ok` and `pr-title (dispatch)` among them. | Fail with that cause. WK12d decides before WK14 and WK15, so a run cancelled whole gets no attempt 2. |
 | WK13 | A required lost instance is absent or skipped in the replacement. | Fail and name the instance. |
 | WK13b | Recovered `changes` has no attempt-1 output artifact. | Fail; write no recovered-selection file. |
 | WK14 | Replacement 1 loses owed work or its own `changes`. | Dispatch attempt 2 at once; leave attempt 1 running. |
@@ -111,9 +111,10 @@ The folded run must still finish, and its failure still fails the group.
 | WK22 | Original or replacement evidence decides the group as failed. | Stop dispatching; make each ended owed job `no-replacement`. Never overwrite a genuine original failure. |
 
 A replacement's conclusion `cancelled` alone is no whole cancel: GitHub concludes a run `cancelled` when one job of it was cancelled and none failed.
+A CL4 on any job of the replacement, its own `ci-ok` and `pr-title (dispatch)` included, proves the whole cancel (WK12d), and WK12d decides before WK14 and WK15, since a run cancelled whole often holds a lost owed job too.
+The verdict classes every job of the replacement for that proof, its own `ci-ok` among them, though `CI_OK_EXEMPT` holds it; of the original run's exempt jobs it classes `pr-title` alone (WK18).
 A CL7 or CL8 job of the replacement that the work owes is one more outside cancel of that work, under WK14 and WK15.
-One that the work does not owe, such as the replacement's own `pr-title (dispatch)`, counts nothing, and the owed jobs' results decide.
-The replacement's own `ci-ok` is never classed and counts nothing: it is in `CI_OK_EXEMPT`, of which the verdict classes `pr-title` alone (WK18).
+One that the work does not owe, such as the replacement's own `pr-title (dispatch)` or `ci-ok`, counts nothing but a CL4, and the owed jobs' results decide.
 
 An owed job's original run must end before a line can claim that job ended.
 A caller skipped whole can be represented by its replacement's concrete leaves.
@@ -211,3 +212,12 @@ The verdict reads `toJSON(needs)`, the class maps and, when the replacement wait
 The reader uses the job object and its annotations together, and reads the log only for a form that needs it; it recognizes all three lost-runner forms (#the-lost-runner-forms) without a commit-wide check-run guess.
 `RUNNER_SHUTDOWN_CACHE` names the directory where the replacement action's two waits keep the annotations and logs of the ended jobs they read, so the reader takes each from there and reads it once for the job; on a run with no wait it starts empty.
 The reconciliation step separately reads and updates this head's ci-ok check runs.
+
+## What stays open
+
+- A test that fails in the same moment as the cancel and leaves no mark in the log runs again once; the replacement shows its failure, and a replacement that fails fails the group (WK14b), so the cost is one more run of that job and no failure passes.
+
+- A Playwright `✘` line before the cancel stays a failure marker, even where Playwright's own retry passed, as the classification rule says (#the-classification-rule).
+
+- `worker-image` runs on a merge group's first attempt alone, since its `if:` holds `github.event_name == 'merge_group' && github.run_attempt == '1'` (`.github/workflows/ci.yaml#worker-image`), so a replacement run, a `workflow_dispatch`, never runs it: a lost `worker-image`, or a lost `changes` whose replacement owes it, fails the group under WK13 with the instance named.
+  The selector of replacement runs, a change of its own, gives that condition the term a replacement run satisfies.

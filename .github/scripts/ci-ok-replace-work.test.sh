@@ -183,6 +183,33 @@ wk_dispatched
 check "the work test is dispatched: replacing replacement 1, one dispatch" \
   "$(is "$(wk_posts)|$(wk_line 'test / test')" "1|replacing	$wk_r1")"
 
+wk_case "work: WK2 a pr-title cancelled from outside beside a lost test / test stops every dispatch"
+# Stated mutation: pr-title was cancelled from outside before it started, with F-a's annotations,
+# as "work: WK18" builds it, beside F-i's test / test cancelled from outside: a check the ruleset of
+# main requires ended cancelled and no work owes it, so the group fails whatever a replacement
+# would give, and none is dispatched.
+wk_before 'small | set("pr-title"; never_ran)'
+wk_annotate 144766717498 $wk_fa
+wk_serve $wk_fa
+wk_before_artifact
+wk_answer 1 200 $wk_r1
+for read in 1 2; do
+  wk_verdict "$([ "$read" = 1 ] || echo success)"
+  check "read $read: no-replacement naming pr-title's conclusion for each job of the work, and no dispatch" \
+    "$(is "$(wk_lines no-replacement)|$(wk_line 'test / test')|$(wk_posts)" "$wk_test_jobs|no-replacement	the group fails already: pr-title ended cancelled|0")"
+  wk_tick
+done
+check "pr-title keeps its diagnostic class, CL7, and its own conclusion: no line" \
+  "$(is "$(wk_is_class pr-title CL7)|$(wk_line pr-title)" 'true|')"
+
+wk_case "work: WK2 a skipped pr-title beside a lost test / test stops no dispatch"
+# Stated mutation: pr-title of the run before was skipped.
+wk_before 'small | job("pr-title"; "skipped")'
+wk_serve $wk_fa
+wk_dispatched
+check "the work test is dispatched: replacing replacement 1, one dispatch" \
+  "$(is "$(wk_posts)|$(wk_line 'test / test')" "1|replacing	$wk_r1")"
+
 wk_case "work: WK3 a branch gone before attempt 1"
 wk_before small
 wk_serve $wk_fa
@@ -535,7 +562,7 @@ check "the owed jobs decide: replaced with their conclusions, and no second disp
   "$(is "$(wk_states)|$(wk_line 'test / test')|$(wk_line 'test / tooling-checks')|$(wk_posts)" \
     "replaced|replaced	success	$wk_r1|replaced	skipped	$wk_r1|1")"
 
-wk_case "work: WK12d a cancelled ci-ok of the replacement, which the verdict never classes, is no cancel of the run"
+wk_case "work: WK12d a cancelled ci-ok of the replacement, which no CL4 marks, is no cancel of the run"
 wk_cancelled_not_whole 'set("ci-ok"; never_ran)'
 wk_tick
 wk_verdict success
