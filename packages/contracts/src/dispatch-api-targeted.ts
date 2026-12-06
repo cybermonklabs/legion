@@ -60,7 +60,6 @@ export const DispatchTargetedDeliverySchema = z.union([
   DispatchTargetedMessageDeliverySchema,
 ]);
 
-/** Whether a targeted delivery line names a comment's attempt (a mention) rather than a message's. */
 export function isCommentTargetedDelivery(
   delivery: z.infer<typeof DispatchTargetedDeliverySchema>
 ): delivery is z.infer<typeof DispatchTargetedCommentDeliverySchema> {
@@ -154,11 +153,9 @@ export type DispatchPayloadReading =
   | { readonly kind: "raw"; readonly targeted: boolean };
 
 export function readDispatchPayload(value: unknown): DispatchPayloadReading {
-  // A targeted frame requires `delivery`, so only a payload carrying the key can be one.
   if (typeof value === "object" && value !== null && "delivery" in value) {
     const targeted = DispatchTargetedFrameSchema.safeParse(value);
     if (targeted.success) {
-      // The schema has just read `value.event` as an event, so the payload holds it as an object.
       const { event: wireEvent } = value as {
         readonly delivery: unknown;
         readonly event: Readonly<Record<string, unknown>>;
@@ -175,7 +172,6 @@ export function readDispatchPayload(value: unknown): DispatchPayloadReading {
     return { kind: "raw", targeted: true };
   }
   const parsed = DispatchEventSchema.safeParse(value);
-  // The schema has just read `value` as an event, so it is an object.
   return parsed.success
     ? { kind: "event", event: parsed.data, wireEvent: value as Readonly<Record<string, unknown>> }
     : { kind: "raw", targeted: false };

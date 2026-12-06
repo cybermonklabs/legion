@@ -104,6 +104,7 @@ const malformedAsOf = "yesterday"
 // cut lost to its as_of, whose as_of was read at all, or that was answered the present, answers
 // otherwise.
 func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
+	t.Parallel()
 	rig := newAsOfRig(t)
 	world := seedAsOfWorld(t, rig.handler)
 	rig.settle(t)
@@ -215,8 +216,8 @@ func cutTokenAnswerDifference(want, got asOfAnswer) string {
 // TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken builds every row's own chain as register
 // does (routeHandler), test hooks in, and sends each its probe body and a valid Idempotency-Key
 // under a read-only token cut an hour before the database's clock. The rows are read off the
-// table, not listed, and their kinds off their declarations (declaredClass), not off the row
-// (apiRoute.Read). The walk runs four times: with no as_of, with an as_of half an hour after the
+// table, not listed, and their kinds off their declarations (declaredClass), not off the mounted
+// route. The walk runs four times: with no as_of, with an as_of half an hour after the
 // token's cut, with an as_of an hour after the database's clock, and with an as_of that is no
 // time (yesterday). A token with no cut is refused each of the last two 400 INVALID_AS_OF on a
 // row of kind answers. On every pass:
@@ -236,6 +237,7 @@ func cutTokenAnswerDifference(want, got asOfAnswer) string {
 // A row is counted once its assertions have run, and the count is held to the rows the
 // registered server mounts, so a walk that skipped a row fails.
 func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
+	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
 	caller := newBrokerCaller(t)
 	clock := databaseClock(t, rig)
@@ -357,6 +359,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 // what a client is answered. The control is the same token with no cut, the machine login's read
 // token: the same chain answers it 403 READ_ONLY_TOKEN, so the cut decides the code.
 func TestTheLiveSocketRefusesACutTokenNamingTheCut(t *testing.T) {
+	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
 	cut := asof.CutAt(databaseClock(t, rig).Add(-time.Hour))

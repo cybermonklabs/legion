@@ -2,11 +2,11 @@ package docs
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A peer's update the room refuses leaves the room's document as every other peer of the room holds
@@ -34,8 +35,9 @@ func TestARefusedPeerUpdateLeavesTheRoomAsItsOtherPeersHoldIt(t *testing.T) {
 	testcleanup.Add(t, server.Close)
 	alpha := connectPeer(t, server.URL, artifactID, "alice")
 	beta := connectPeer(t, server.URL, artifactID, "alice")
-	waitFor(t, 10*time.Second, "both peers to hold the room's document", func() bool {
-		return strings.TrimSpace(peerMarkdown(alpha)) == "hello world" && strings.TrimSpace(peerMarkdown(beta)) == "hello world"
+	testwait.Until(t, "both peers to hold the room's document", func() (string, bool) {
+		a, b := strings.TrimSpace(peerMarkdown(alpha)), strings.TrimSpace(peerMarkdown(beta))
+		return fmt.Sprintf("alpha %q, beta %q", a, b), a == "hello world" && b == "hello world"
 	})
 
 	// The keystroke sent after the refused update is made on a copy of the room's document as the
@@ -75,8 +77,9 @@ func TestARefusedPeerUpdateLeavesTheRoomAsItsOtherPeersHoldIt(t *testing.T) {
 	if err := alpha.Write(ygsync.EncodeUpdate(after)); err != nil {
 		t.Fatalf("send the keystroke after it: %v", err)
 	}
-	waitFor(t, 10*time.Second, "the other peer to receive the keystroke sent after the refused update", func() bool {
-		return strings.HasPrefix(peerMarkdown(beta), "after")
+	testwait.Until(t, "the other peer to receive the keystroke sent after the refused update", func() (string, bool) {
+		other := peerMarkdown(beta)
+		return other, strings.HasPrefix(other, "after")
 	})
 
 	room := currentLiveMarkdown(t, service, artifactID)

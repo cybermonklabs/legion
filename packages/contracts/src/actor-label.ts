@@ -45,8 +45,6 @@ export function shortSessionId(id: string): string {
   return id.startsWith("legion-daemon:") ? id : `session:${id.slice(0, 8)}…`;
 }
 
-/** The one session label: the live registry title, else the title stamped on the write, else
- *  `shortSessionId`. */
 export function sessionLabel(sessionId: string, title: string | undefined): string {
   const trimmed = title?.trim() ?? "";
   return trimmed === "" ? shortSessionId(sessionId) : trimmed;
@@ -80,7 +78,6 @@ export function actorAttribution(actor: Actor): string {
   return actor.service === undefined ? "" : ` (as ${serviceSubjectLabel(actor.service)})`;
 }
 
-/** An actor's whole label: `actorName` followed by `actorAttribution`. */
 export function actorLabel(actor: Actor, titles?: ReadonlyMap<string, string>): string {
   return `${actorName(actor, titles)}${actorAttribution(actor)}`;
 }

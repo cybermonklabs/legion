@@ -65,13 +65,18 @@ var storeCases = []storeCase{{
 	cuts: [][2]string{{"fs.configure -locationPrefix=/", "fs.configurx -locationPrefix=/"}},
 	step: "prepare", want: "::error::the filer holds no rule putting every path into tests3",
 }, {
-	// The check before the first write cut too, so only check's own reading of the log can
-	// see that the write grew the collection; the log is read before the collections are.
-	name:  "a write grew storage: check fails by the server's log",
-	cuts:  [][2]string{growElsewhere, {"\n  alone_before_writes\n", "\n"}},
-	write: true,
-	step:  "check",
-	want:  "::error::a write grew the store's storage: the master grew a collection for a write that found no writable volume",
+	// Suppress the first marker event, so prepare must issue another. Cut the check before the
+	// first write, so only check's reading of the log can see that the write grew the collection.
+	name: "a write grew storage: check fails by the server's log",
+	cuts: [][2]string{
+		growElsewhere,
+		{`-apply" "fs.mkdir /etc/seaweedfs/$marker"`, `-apply"`},
+		{"\n  alone_before_writes\n", "\n"},
+	},
+	write:    true,
+	step:     "check",
+	want:     "::error::a write grew the store's storage: the master grew a collection for a write that found no writable volume",
+	alsoWant: `"collection":"tests3"`,
 }, {
 	// check pointed at a log that does not exist: a log that cannot be read must not read as one
 	// with no growth in it.
@@ -120,7 +125,7 @@ var storeCases = []storeCase{{
 	// later, by the rule read back; with no bound it would wait for ever and meet runScript's
 	// deadline.
 	name:   "a shell that hangs: prepare fails by its bound",
-	cuts:   [][2]string{noGrow, {"timeout -s KILL 60 weed shell -master=127.0.0.1:9333 ", "timeout -s KILL 3 weed shell -master=127.0.0.1:1 "}},
+	cuts:   [][2]string{noGrow, {`shell 60 "$work/rule.txt"`, `shell 3 "$work/rule.txt"`}, {"weed shell -master=127.0.0.1:9333 ", "weed shell -master=127.0.0.1:1 "}},
 	shared: true,
 	step:   "prepare", want: "::error::weed shell could not run",
 }, {
@@ -133,7 +138,11 @@ var storeCases = []storeCase{{
 	// A filer that never logs the marker, with the wait's minute cut to 3 s: it ends by name. Its
 	// own server: it stores the rule, and the filer's next log file then grows tests3 (shared).
 	name: "the rule never in force: prepare fails at the end of its wait",
-	cuts: [][2]string{noGrow, {`within 60 "the filer did not put the rule for $collection in force within a minute" "$work/rule.txt" grep -q "procesing.*$marker"`, `within 3 "the filer did not put the rule for $collection in force within a minute" "$work/rule.txt" grep -q "a line no filer logs.*$marker"`}},
+	cuts: [][2]string{
+		noGrow,
+		{`within 60 "the filer did not put the rule`, `within 3 "the filer did not put the rule`},
+		{`grep -q "procesing.*name:\"$marker\""`, `grep -q "a line no filer logs.*$marker"`},
+	},
 	step: "prepare", want: "::error::the filer did not put the rule for tests3 in force within a minute",
 }, {
 	// A step that never ends, which the script cannot bound: runScript's deadline ends it, here

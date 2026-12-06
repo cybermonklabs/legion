@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -129,7 +131,8 @@ func (s requestSender) mayRead(held contracts.Envelope) bool {
 // so neither answers its own envelope for a copy its sender may read, or names another sender's
 // words: a route answers *item. It publishes through publishPastInProcess, so a refusal of the
 // publish as still in process under an earlier one is made again until the stream names that
-// one's copy.
+// one's copy. The pause before each such send is waited on the real clock (clock.Real), on which
+// the route's own window already runs.
 //
 // A publish the stream stored as a new copy leaves *item as it was, and duplicate false. A
 // duplicate verdict names the copy the stream holds under the same message id, at its sequence
@@ -149,12 +152,12 @@ func (s requestSender) mayRead(held contracts.Envelope) bool {
 // stored, so that error is bus.ErrUnacknowledged too (mayBeOwnUnread), and its 503 says
 // maybe_stored as every answer that may have stored the message does (mayHaveStored).
 func publishHeld(ctx context.Context, reader storedReader, publish storedPublish, record *requestRecord, sender requestSender, item *contracts.Envelope) (duplicate bool, err error) {
-	ack, err := publishPastInProcess(ctx, func() (bus.StoredAck, error) { return publish(ctx, *item) })
+	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) { return publish(ctx, *item) })
 	record.charge.published(ack, err)
 	if err != nil || !ack.Duplicate {
 		return false, err
 	}
-	held, err := storedCopy(ctx, reader, item.Topic, *item, ack.Sequence)
+	held, _, err := storedCopy(ctx, reader, item.Topic, *item, ack.Sequence)
 	if err != nil {
 		if ack.Resent {
 			return false, mayBeOwnUnread{err}
@@ -180,7 +183,7 @@ func (rec *requestRecord) answerStored(item *contracts.Envelope, held contracts.
 
 // mayBeOwnUnread is a stored copy that could not be read when it may be the request's own: after a
 // resend's duplicate verdict (publishHeld), and after a role forward of the same send that failed
-// with no refusal (roleSend.deliveredHeld). It is the read's own error, whose text it keeps, and
+// with no refusal (roleSend.heldCopy). It is the read's own error, whose text it keeps, and
 // bus.ErrUnacknowledged, since an earlier send went unanswered and may have stored the copy the
 // verdict names.
 type mayBeOwnUnread struct{ error }
@@ -189,8 +192,9 @@ func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnackn
 
 // storedCopy reads, through reader, the copy a duplicate verdict on item's publish to subject
 // named at seq: the message the stream holds at seq on subject, item's own topic for a send or a
-// topic publish and the holder's agent subject for a role forward (roleSend.deliveredHeld). Its
-// message id is made of its dedupe key and the subject it was stored on (bus.ForwardMsgID), and
+// topic publish and the holder's agent subject for a role forward (roleSend.heldCopy). Its
+// message id is made of its dedupe key and the subject it was stored on (bus.ForwardMsgID, or the
+// id a role forward takes past a withdrawn frame, withdrawnForwardMsgID), and
 // the read is of that subject alone, so the message is that copy only when it is at seq itself and
 // carries item's dedupe key. Its envelope's own topic is not compared: a role forward stored on a
 // holder's agent subject under that holder's own send key (contracts.RoleForwardDedupeKey) keeps
@@ -209,25 +213,32 @@ func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnackn
 //     remember an id whose copy has aged out: the next message on subject, or none, is no copy
 //     of this message, whatever dedupe key it carries;
 //   - a message there that does not decode, or carries another dedupe key.
-func storedCopy(ctx context.Context, reader storedReader, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, error) {
-	if seq == 0 {
-		return contracts.Envelope{}, fmt.Errorf("%w: the stream's duplicate verdict on %s named no sequence", errStoredCopyUnread, subject)
-	}
-	stored, err := reader.NextStoredMessage(ctx, subject, seq)
+func storedCopy(ctx context.Context, reader storedReader, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, time.Time, error) {
+	stored, err := readStoredAt(ctx, reader, subject, seq)
 	if err != nil {
-		return contracts.Envelope{}, fmt.Errorf("%w: read sequence %d of %s: %v", errStoredCopyUnread, seq, subject, err)
-	}
-	if stored.Sequence != seq {
-		return contracts.Envelope{}, fmt.Errorf("%w: the stream holds nothing at sequence %d of %s, and its next message there is at %d",
-			errStoredCopyUnread, seq, subject, stored.Sequence)
+		return contracts.Envelope{}, time.Time{}, fmt.Errorf("%w: %v", errStoredCopyUnread, err)
 	}
 	var held contracts.Envelope
 	if err := json.Unmarshal(stored.Data, &held); err != nil {
-		return contracts.Envelope{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyUnread, seq, subject, err)
+		return contracts.Envelope{}, time.Time{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyUnread, seq, subject, err)
 	}
 	if held.DedupeKey != item.DedupeKey {
-		return contracts.Envelope{}, fmt.Errorf("%w: sequence %d of %s holds dedupe key %q, not %q",
+		return contracts.Envelope{}, time.Time{}, fmt.Errorf("%w: sequence %d of %s holds dedupe key %q, not %q",
 			errStoredCopyUnread, seq, subject, held.DedupeKey, item.DedupeKey)
 	}
-	return held, nil
+	return held, stored.Time, nil
+}
+
+func readStoredAt(ctx context.Context, reader storedReader, subject string, seq uint64) (bus.StoredMessage, error) {
+	if seq == 0 {
+		return bus.StoredMessage{}, fmt.Errorf("the stream's duplicate verdict on %s named no sequence", subject)
+	}
+	stored, err := reader.NextStoredMessage(ctx, subject, seq)
+	if err != nil {
+		return bus.StoredMessage{}, fmt.Errorf("read sequence %d of %s: %w", seq, subject, err)
+	}
+	if stored.Sequence != seq {
+		return bus.StoredMessage{}, fmt.Errorf("the stream holds nothing at sequence %d of %s, and its next message there is at %d", seq, subject, stored.Sequence)
+	}
+	return stored, nil
 }

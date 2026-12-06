@@ -333,6 +333,7 @@ func TestTheCheckTaskRoutesADefectAsTheTesterPromptDoes(t *testing.T) {
 		task := checkTaskFor(wakeMerge, "merge-43", last)
 		for _, want := range []string{
 			"a defect that needs a person's decision, a deploy window or work much larger than your own, and any other finding that needs a person's authority, taste or risk appetite, is a dispatch ask",
+			"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.",
 		} {
 			if !strings.Contains(task, want) {
 				t.Errorf("the check task (last %t) = %q, want it to say %q", last, task, want)

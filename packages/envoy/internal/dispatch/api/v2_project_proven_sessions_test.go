@@ -44,6 +44,7 @@ func v2ListedProvenSessions(t *testing.T, handler http.Handler, project string) 
 // event names the person. A PUT on /api/v1 and a patch on /api/v2 read back the same setting in
 // both versions.
 func TestV2PatchWritesAndRemovesTheProvenSessionsSetting(t *testing.T) {
+	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	const project, writer = "PROVENV2", "ses-turns-proven-sessions-on-v2"
 	path := "/api/v2/projects/" + project

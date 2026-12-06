@@ -149,8 +149,9 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/issues/{key}/references": {target: "/api/v1/issues/$issue/references", statement: statementOf(regexp.QuoteMeta(refs.ClosureTag))},
 	"GET /api/v1/issues/{key}/collaborators": {target: "/api/v1/issues/$issue/collaborators",
 		statement: statementOf(`\bselect\s+assignee\s+from\s+issues\s+where\s+key\b`)},
-	"GET /api/v1/references":           {target: "/api/v1/references?to=$issueRef&since=0", statement: statementOf(`\bfrom\s+graph_edges\s+g\b`)},
-	"GET /api/v1/references/questions": {target: "/api/v1/references/questions?kind=artifact&id=$spec", statement: statementOf(`\bfrom\s+artifact_versions\s+where\s+artifact_id\s*=\s*\$1::uuid\s+and\s+markdown\s+is\s+not\s+null\b`)},
+	"GET /api/v1/references": {target: "/api/v1/references?to=$issueRef&since=0", statement: statementOf(`\bfrom\s+graph_edges\s+g\b`)},
+	// refs.questionMap's one statement, which starts from the document's id as a one-row values list.
+	"GET /api/v1/references/questions": {target: "/api/v1/references/questions?kind=artifact&id=$spec", statement: statementOf(`\bfrom\s+\(values\s+\(\$1::uuid\)\)\s+d\s+\(id\)`)},
 	"GET /api/v1/reference-targets":    {target: "/api/v1/reference-targets?ref=$issueRef&ref=$specRef", statement: statementOf(`\ba\.ref_key,\s*a\.issue_key\b`)},
 	"GET /api/v1/block-links":          {target: "/api/v1/block-links?from=$decisionsRef&to=$specRef", statement: statementOf(`\bblock_refs\b`)},
 	"GET /api/v1/issues/{key}/subscribers": {target: "/api/v1/issues/$issue/subscribers",
@@ -167,6 +168,8 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/issues/{key}/messages":      {target: "/api/v1/issues/$issue/messages", statement: statementOf(`\bfrom\s+messages\s+where\s+issue_key\s*=\s*\$1\s+and\s+in_reply_to\s+is\s+null\b`)},
 	"GET /api/v1/issues/{key}/messages/{id}": {target: "/api/v1/issues/$issue/messages/$message", statement: statementOf(`\bfrom\s+messages\s+where\s+id\s*=\s*\$1\s+and\s+issue_key\s*=\s*\$2\b`)},
 	"GET /api/v1/issues/{key}/handoffs":      {target: "/api/v1/issues/$issue/handoffs", statement: statementOf(`\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+order\s+by\b`)},
+	"GET /api/v1/issues/{key}/handoffs/bodies": {target: "/api/v1/issues/$issue/handoffs/bodies?ids=$handoff",
+		statement: statementOf(`\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\s+id\s*=\s*any\b`)},
 	"GET /api/v1/issues/{key}/handoffs/{phase}/latest": {target: "/api/v1/issues/$issue/handoffs/$phase/latest",
 		statement: statementOf(`\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\s+phase\b`)},
 	"GET /api/v1/issues/{key}/steps":        {target: "/api/v1/issues/$issue/steps", statement: statementOf(`\bfrom\s+workflow_tuples\s+t\s+join\s+workflow_nodes\s+n\b`)},
@@ -323,7 +326,7 @@ func holdsReadAndNotApprove(answer map[string]any) string {
 func TestEveryGETRowHasADrive(t *testing.T) {
 	t.Parallel()
 	// Each GET route's pattern and class, as the read-only gate reads it: a route file's declared
-	// Read, and a routeRow mount's entry of v2ReadClasses (stampV2ReadClasses).
+	// Read, and a routeRow mount's own row's Read (mountRow).
 	patterns := map[string]string{}
 	classes := map[string]readWrites{}
 	var problems []string

@@ -123,6 +123,8 @@ and the production check after the close.
 
 - gh's variables, a credential, a resource that looks unreachable: `skill://legion-worker/references/gh-and-credentials.md`.
 
+- Reading CI, many pull requests or a repository's files, and a subagent's task that reads GitHub: `skill://legion-worker/references/github-reads.md`.
+
 - A problem outside your issue, a to-do only a person may do, another agent that needs an action, or a failed production check: `skill://legion-worker/references/findings.md`.
 
 - Text that reaches a person outside the company: `skill://outside-message`.

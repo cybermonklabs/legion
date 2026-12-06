@@ -421,8 +421,9 @@ func refuseRoleHoldersQueue(t *testing.T, s *Store) {
 // A claim write that changes the role holder and the queue of its publication commit together or
 // not at all: when the outbox refuses the row, each of the four writes fails and the claim row is
 // the row it was, so no change of a holder stands that nothing owes a publication. The machine
-// owes such a write as it owes any other (supervise's writeOwed), and its repair queues the row
-// when it lands. A write that changes no holder queues nothing, so the refusal does not reach it.
+// owes such a write as it owes any other (supervise.SortClaimWriteFailure), and its repair queues
+// the row when it lands. A write that changes no holder queues nothing, so the refusal does not
+// reach it.
 func TestAClaimWriteAndThePublicationItQueuesCommitTogether(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -472,21 +473,18 @@ func TestAClaimWriteAndThePublicationItQueuesCommitTogether(t *testing.T) {
 	}
 }
 
-// A queue that meets the row under a lane's lease marks that lease (requeuedLease), and only the
-// run that holds the marked lease makes the row due again once it ends (RedueRoleHolders): a
-// second queue inside the same run keeps the one mark, and the run's redue clears the lease and
-// leaves the row due now, with its attempts. A queue of a row no lane holds leaves it unleased. A
-// redue under any other lease changes nothing: a lane that never held the row, the same run's
-// redue a second time, over the unleased row, and the run whose lease lapsed and that another lane
-// leased the row from.
-//
-// The control is the queue before this change, which gave a live lease a fresh random token: the
-// read after the two queues under lane-a's run finds a token that names no lane, and the run's
-// redue matches nothing.
+// A queue that meets the row under a lane's lease marks that lease queued again (queueAgainLeaseSQL),
+// and only the run that holds the marked lease frees the row at its end (record's FinishLeasedOutbox):
+// a second queue inside the same run keeps the one mark, and the run's end clears the lease and
+// leaves the row due now, with no attempt and no error, since that run succeeded or was refused for
+// good. A queue of a row no lane holds leaves it unleased. An end under any other lease changes
+// nothing: a lane that never held the row, the same run's end a second time, over the unleased row,
+// and the run whose lease lapsed and that another lane leased the row from.
 func TestOnlyTheRunWhoseLeaseAQueueMarkedMakesTheRowDueAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := migratedStore(t)
+	records := record.NewStore()
 	queue := func(what string) {
 		t.Helper()
 		if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -522,18 +520,20 @@ func TestOnlyTheRunWhoseLeaseAQueueMarkedMakesTheRowDueAgain(t *testing.T) {
 			t.Fatalf("lease the publication of %s as %s: %v", holderIssue, token, err)
 		}
 	}
-	redue := func(what, token string, want bool) {
+	end := func(what, token string, want bool) {
 		t.Helper()
-		var redued bool
-		if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			redued, err = RedueRoleHolders(ctx, tx, id, token, time.Now().UTC())
-			return err
-		}); err != nil {
-			t.Fatalf("%s: make the publication due again under %s: %v", what, token, err)
+		var err error
+		if txErr := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			err = records.FinishLeasedOutbox(ctx, tx, id, token)
+			return nil
+		}); txErr != nil {
+			t.Fatalf("%s: end the run of the publication under %s: %v", what, token, txErr)
 		}
-		if redued != want {
-			t.Fatalf("%s: the redue under %s made the row due again = %t, want %t", what, token, redued, want)
+		if err != nil && !errors.Is(err, record.ErrOutboxLeaseLost) {
+			t.Fatalf("%s: end the run of the publication under %s: %v", what, token, err)
+		}
+		if freed := err == nil; freed != want {
+			t.Fatalf("%s: the end under %s freed the row = %t (%v), want %t", what, token, freed, err, want)
 		}
 	}
 
@@ -544,15 +544,15 @@ func TestOnlyTheRunWhoseLeaseAQueueMarkedMakesTheRowDueAgain(t *testing.T) {
 	lease("lane-a")
 	queue("a queue under lane-a's run")
 	queue("a second queue under lane-a's run")
-	if row := read("two queues under lane-a's run"); row.token != requeuedLease+"lane-a" || !row.held {
-		t.Fatalf("two queues under lane-a's run left the lease %q (held %t), want %q, still held", row.token, row.held, requeuedLease+"lane-a")
+	if row := read("two queues under lane-a's run"); row.token != "lane-a+queued-again" || !row.held {
+		t.Fatalf("two queues under lane-a's run left the lease %q (held %t), want %q, still held", row.token, row.held, "lane-a+queued-again")
 	}
-	redue("a lane that never held the row", "lane-b", false)
-	redue("lane-a's run once it settled", "lane-a", true)
-	if row := read("lane-a's redue"); row.token != "" || row.held || !row.due || row.attempts != 2 {
-		t.Fatalf("lane-a's redue left the row %+v, want it unleased, due now and its 2 attempts kept", row)
+	end("a lane that never held the row", "lane-b", false)
+	end("lane-a's run", "lane-a", true)
+	if row := read("lane-a's end"); row.token != "" || row.held || !row.due || row.attempts != 0 {
+		t.Fatalf("lane-a's end left the row %+v, want it unleased, due now and with no attempt", row)
 	}
-	redue("lane-a's redue a second time", "lane-a", false)
+	end("lane-a's end a second time", "lane-a", false)
 	queue("a queue of the row no lane holds")
 	if row := read("a queue of the row no lane holds"); row.token != "" || row.held {
 		t.Fatalf("a queue of the row no lane holds left it leased %q (held %t), want it unleased", row.token, row.held)
@@ -561,8 +561,8 @@ func TestOnlyTheRunWhoseLeaseAQueueMarkedMakesTheRowDueAgain(t *testing.T) {
 	lease("lane-c")
 	queue("a queue under lane-c's run")
 	lease("lane-d")
-	redue("lane-c's run, whose lease lane-d took after it lapsed", "lane-c", false)
-	if row := read("lane-c's late redue"); row.token != "lane-d" || !row.held {
-		t.Fatalf("lane-c's late redue left the lease %q (held %t), want lane-d's, still held", row.token, row.held)
+	end("lane-c's run, whose lease lane-d took after it lapsed", "lane-c", false)
+	if row := read("lane-c's late end"); row.token != "lane-d" || !row.held {
+		t.Fatalf("lane-c's late end left the lease %q (held %t), want lane-d's, still held", row.token, row.held)
 	}
 }

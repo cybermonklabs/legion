@@ -133,10 +133,10 @@ func TestAnAttributionThatMovesIsRecordedOnBothIssues(t *testing.T) {
 }
 
 // TestAnAttributionThatStaysIsRecordedNowhere: a write that stores the issue the row already
-// holds appends nothing, and neither does a write that carries no issue at all. The reconcile
-// re-reads every open row at every pass of one process, each starting at most five minutes after
-// the one before it ended, and as PullRequestHeadStaleAfter says with several, so an event per
-// write would bury each issue's timeline under the pass's own heartbeat.
+// holds appends nothing, and neither does a write that carries no issue at all. Every
+// `pull_request` event of a pull request writes its row, and the reconcile reads each row a write
+// leaves unread, so an event per write would bury each issue's timeline under writes that moved
+// nothing.
 func TestAnAttributionThatStaysIsRecordedNowhere(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -192,7 +192,7 @@ func TestTheMergedArmTakesARowAnOlderRuleCredited(t *testing.T) {
 	}
 	stampLegacyAttributionRule(t, ctx, pool, "acme/widgets", 173)
 
-	batch, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, time.Now())
+	batch, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
 	if err != nil {
 		t.Fatalf("list the stale heads: %v", err)
 	}
@@ -213,11 +213,10 @@ func TestTheMergedArmTakesARowAnOlderRuleCredited(t *testing.T) {
 	}
 }
 
-// One pass offers at most RejudgedHeadsPerPass of the merged rows a raised rule brings back, and
-// the rest of the batch goes to the rows a reader meets now. A raised rule offers every merged
-// row of a deployment once, and those rows sort first — a merged row was read days ago and an
-// open row five minutes ago — so without the bound the backfill fills every pass until it drains
-// and no open head is re-read meanwhile.
+// One pass offers at most RejudgedHeadsPerPass of the rows a raised rule brings back, and the rest
+// of the batch goes to the rows a reader meets now, the rows a write left unread. A raised rule
+// offers every row of a deployment once, so without the bound the backfill would fill every pass
+// until it drained, and no row an event left unread would be read meanwhile.
 func TestOnePassOffersBoundedlyManyRowsARaisedRuleBroughtBack(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -232,13 +231,14 @@ func TestOnePassOffersBoundedlyManyRowsARaisedRuleBroughtBack(t *testing.T) {
 		}
 		stampLegacyAttributionRule(t, ctx, pool, "acme/widgets", number)
 	}
+	// An open row an event left unread: its read is what a reader of its head waits on.
 	open := attributedHeadRow(400, &issue, sourceTitleBody)
-	open.State, open.EventAt, open.CheckedAt = "open", &eventAt, &read
+	open.State, open.EventAt = "open", &eventAt
 	if err := UpsertPullRequestHead(ctx, pool, nil, open); err != nil {
 		t.Fatalf("store the open head: %v", err)
 	}
 
-	batch, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, time.Now())
+	batch, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
 	if err != nil {
 		t.Fatalf("list the stale heads: %v", err)
 	}
@@ -254,7 +254,7 @@ func TestOnePassOffersBoundedlyManyRowsARaisedRuleBroughtBack(t *testing.T) {
 		t.Errorf("the pass offered %d rows a raised rule brought back, want %d", rejudged, RejudgedHeadsPerPass)
 	}
 	if !openOffered {
-		t.Errorf("the batch = %+v, want the open head among them: the backfill never takes the whole pass", batch)
+		t.Errorf("the batch = %+v, want the unread open head among them: the backfill never takes the whole pass", batch)
 	}
 }
 

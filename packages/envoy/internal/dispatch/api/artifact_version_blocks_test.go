@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -94,6 +95,43 @@ func TestAVersionReadCarriesThatVersionsBlocks(t *testing.T) {
 	}
 	live := decodeBody[versionBlocksAnswer](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/text?blocks=true", nil, "alice"))
 	assertPlanTask(t, live, "a", "planner implementer", "Do it again.")
+}
+
+// A version written by a build that creates merges lists the attribute when this build reads it.
+func TestAVersionReadListsATaskThatMerges(t *testing.T) {
+	// Not parallel: the writer installs a process-wide manifest at the version that creates merges.
+	merges, declared := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "merges"}.Versions()
+	if !declared {
+		t.Fatal("this build's manifest does not declare plan_task's merges")
+	}
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice")
+	next, err := pmdoc.ManifestAsOfForTest(merges.CreatableSince)
+	if err != nil {
+		t.Fatalf("build the manifest at version %d: %v", merges.CreatableSince, err)
+	}
+	restore, err := pmdoc.UseManifestForTest(next)
+	if err != nil {
+		t.Fatalf("install the manifest at version %d: %v", merges.CreatableSince, err)
+	}
+	t.Cleanup(restore)
+	writer, stopWriter := versionBlocksProcess(t, database)
+	issue := createArtifactIssue(t, writer)
+	plan := createIssueDocument(t, writer, issue.Key, "plan.md", ":::plan_task{#b merges=\"true\" steps=\"implementer reviewer\"}\nDo the change.\n:::\n")
+	stopWriter()
+	restore()
+
+	reader, _ := versionBlocksProcess(t, database)
+	version := readVersionBlocks(t, reader, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true")
+	block := onlyPlanTask(t, version)
+	if block.ID != "b" {
+		t.Fatalf("version 1 lists task %q, want b", block.ID)
+	}
+	if !slices.ContainsFunc(block.Attributes, func(attribute model.BlockAttributeValue) bool {
+		return attribute.Name == "merges" && attribute.Value == "true"
+	}) {
+		t.Fatalf("version 1 lists task b with attributes %+v, want merges=\"true\"", block.Attributes)
+	}
 }
 
 // The blocks of a version index the markdown its answer carries. A version an earlier renderer
@@ -281,6 +319,7 @@ func manifestAsOf(t *testing.T, version int) []byte {
 // the plan's version 409 DOC_NEWER_CONTENT. The test changes the manifest, a package variable, so
 // it stays serial.
 func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
+	// Not parallel: it changes pmdoc's schema manifest, a package variable, for the whole process.
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice")
 	const parent = "dispatch://ACME-1/artifact/plan-md#b-default"
@@ -377,6 +416,7 @@ func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
 // build at N-1, whose manifest declares no owner, answers the plan's version 409
 // DOC_NEWER_CONTENT. The test changes the manifest, a package variable, so it stays serial.
 func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
+	// Not parallel: it changes pmdoc's schema manifest, a package variable, for the whole process.
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice")
 	const parent = "dispatch://ACME-1/artifact/plan-md#b-f"

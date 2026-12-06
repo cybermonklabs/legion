@@ -101,10 +101,9 @@ how_ended() {
 # this workflow already holds it.
 # This run's attempt's jobs, read once here and read again by reading three below.
 # The call writes $RUNNER_TEMP/jobs.json: the array of {id, name, conclusion, leg}
-# that both readings take. The jobs API lists the caller's jobs too, and the jobs of ci.yaml's
-# other callers of this workflow that share the run - dispatch-browser beside
-# dispatch-browser-pr on a pull request labelled full-ci, dispatch-references beside
-# dispatch-browser-pr on one that changes what the reference rows test - so the script holds the
+# that both readings take. The jobs API also lists other callers of this workflow, such as
+# dispatch-references beside dispatch-browser-pr when a pull request changes the reference
+# rows' inputs. The script therefore holds the
 # name to `<caller> / `, or `<outer> / <caller> / ` where ci.yaml is itself called (as
 # `.github/workflows/large-pr-lanes.yaml#approval` calls it), and one of this workflow's seven -
 # binaries, shard, alone, multiprocess, embedder, visual and merge - with a matrix leg in brackets

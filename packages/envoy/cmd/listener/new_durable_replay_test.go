@@ -1,12 +1,8 @@
 package main
 
-// Check l24 of dispatch://INFRA-3589: a listener whose durable is created new does not replay the
-// stream. It reports no wake and forwards no role message for a message stored before it started,
-// and a listener whose durable exists resumes from that durable's cursor.
-//
-// This file uses only what the listener package had at the commit before that change, and names
-// each log line by its text, so it compiles against that commit and fails there on its
-// assertions.
+// A listener whose durable is created new does not replay the stream. It reports no wake and
+// forwards no role message for a message stored before it started, and a listener whose durable
+// exists resumes from that durable's cursor.
 
 import (
 	"encoding/json"
@@ -223,9 +219,6 @@ func deliverPolicyName(policy natsgo.DeliverPolicy) string {
 	return string(name)
 }
 
-// Serial (listenerTestParallelism): it holds a wall-clock bound within a second or two of what it
-// waits for: a wake stored inside 2 s past the latest time the agent wait allows (aloneLatest).
-//
 // TestANewListenerDurableDoesNotReplayTheStream is check l24. Its rows run in order on one rig,
 // each on what the row before it left.
 //
@@ -256,6 +249,8 @@ func deliverPolicyName(policy natsgo.DeliverPolicy) string {
 // "listener received" line is there, and takes no agent message its durable had already
 // acknowledged.
 func TestANewListenerDurableDoesNotReplayTheStream(t *testing.T) {
+	// Not parallel: it holds a wall-clock bound within a second or two of what it waits for: a wake
+	// stored inside 2 s past the latest time the agent wait allows (aloneLatest).
 	rig := startReplayRig(t)
 	stale := "ses_l24_stale_" + id.New()
 	staleItem, _, _ := rig.storeAgent(t, stale)

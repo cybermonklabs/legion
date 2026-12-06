@@ -249,6 +249,27 @@ export const KNOWN_SESSIONS_MAX = 100;
 export const REFERENCE_TARGETS_MAX = 256;
 
 /**
+ * The most handoff ids one `GET /api/v1/issues/{key}/handoffs/bodies` names in `ids`; past it the
+ * server answers `400 INVALID_QUERY`. It is the most entries the issue page's history asks for
+ * in one request: the entries within one screen of the view on its first load, and the next ones
+ * as the reader scrolls. Generated into Go as `contracts.HandoffBodiesMaxIDs`, which the route
+ * enforces, and the page's loader reads it, so the server's refusal and the page's batches are
+ * one number.
+ */
+export const HANDOFF_BODIES_MAX_IDS = 20;
+
+/**
+ * The most bytes the entries of one `GET /api/v1/issues/{key}/handoffs/bodies` answer come to.
+ * The route adds each entry's size as it is sent to a count: its body as a JSON string, each `<`,
+ * `>` and `&` written as six bytes by Dispatch's encoder, and its `field_trees` where it carries
+ * them. It answers no entry that would take the count past this, and names that id and every id
+ * after it in `left`, for a later request. The first id asked is always answered, so a body made
+ * mostly of escaped characters is the one answer that can pass it. Generated into Go as
+ * `contracts.HandoffBodiesMaxBytes`, which the route enforces.
+ */
+export const HANDOFF_BODIES_MAX_BYTES = 1_048_576;
+
+/**
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it, optionally, on every `POST` and `PATCH`
  * route (`PUT` and `DELETE` are idempotent already): a repeat with the same key and the same
@@ -513,9 +534,9 @@ export const IDEMPOTENCY_LEASE_MS = 60 * 1000;
  * as `contracts.DeliveryDuplicateWindow`, which `bus/stream.go` uses for both the stream's
  * duplicate window and its retention.
  *
- * It also bounds webhook redelivery dedupe: a GitHub, Slack or Ghost Wispr envelope is stored
- * under a MsgId of its delivery id, and GitHub redelivers deliveries up to three days old, so a
- * window shorter than that lets a GitHub redelivery be stored, and handed to a host, twice.
+ * It also bounds webhook redelivery dedupe: a GitHub or Slack envelope is stored under a MsgId
+ * of its delivery id, and GitHub redelivers deliveries up to three days old, so a window shorter
+ * than that lets a GitHub redelivery be stored, and handed to a host, twice.
  *
  * This window bounds a *delivery* retry, not a repeated *write*: a write's `Idempotency-Key`
  * (`IDEMPOTENCY_KEY_HEADER`) is recognised for `IDEMPOTENCY_KEY_TTL_MS`, however late within
@@ -611,12 +632,11 @@ export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
 ];
 
-/** `SearchResponse.degraded`'s one value today: meaning search could not run for this request (no
- * embedder configured, the query's own embedding timed out, or the model service answered an
- * error) and search fell back to keyword-only ranking. Generated into Go as
- * `contracts.SearchDegradedEmbedderUnavailable` so the string Dispatch writes and the string
- * `search-answer.ts` compares against cannot drift apart. */
+/** `SearchResponse.degraded` when search could not obtain a query embedding. */
 export const SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE = "embedder_unavailable";
+
+/** `SearchResponse.degraded` when the meaning statement timed out and keyword search found hits. */
+export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
 
 /** The operator forms `GET /api/v1/search` reads in the words a person wrote: a `"phrase"` in
  *  quotes, the `OR` between two words, and a `-word` the search leaves out. Each is generated

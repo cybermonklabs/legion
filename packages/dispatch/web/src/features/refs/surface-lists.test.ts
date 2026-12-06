@@ -2237,6 +2237,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "action.text",
   },
   {
+    file: `${FEATURES}/issue-page/LegionBlock.tsx`,
+    holds:
+      "the Legion block's heading, the page's own word (`CONTROL_LABELS.legion.heading`), as its region's name and its heading",
+    written: "LEGION.heading",
+  },
+  {
     file: `${FEATURES}/issue-page/NodeRow.tsx`,
     holds: "whether the reader picked this option: a boolean, drawn nowhere",
     written: "picks.includes(option.label)",
@@ -2287,6 +2293,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     file: `${FEATURES}/priorities/PriorityDescription.tsx`,
     holds: "the documents' editor's own error for a description it could not draw",
     written: "failed",
+  },
+  {
+    file: `${FEATURES}/project/issues-table-actions.ts`,
+    holds:
+      "the notice `IssuesTable.tsx` draws for what a table action did: the List's own line, which names the epic the action moved rows into or out of by its title, joined to the List's words for a list read that has not settled (`ISSUES_NOT_LOADED`) and the server's own reason for it",
+    written: "notice.text",
   },
   {
     file: `${FEATURES}/project/IssuesTable.tsx`,

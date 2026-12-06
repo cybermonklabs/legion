@@ -228,13 +228,6 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 		"description": "refused whenever present (400 INVALID_JSON): a broadcast's idempotency " +
 			"key is the Idempotency-Key header and never a body member",
 	}},
-	// The waiting_on of GET /api/v1/issues/{key}/legion and of the legion member GET
-	// /api/v2/issues/{key} answers with include=legion (legion_issue.go): null is an issue that waits
-	// on nothing, and an object is the daemon's own as the intake stored it, which the answer
-	// sends unparsed so that a field a later daemon adds reaches the page. The fragment names the
-	// fields the daemon writes today and leaves the object open, so the generated type has them.
-	// The answer always carries the field, which its `required:"true"` says.
-	{reflect.TypeOf(legionIssueState{}), "waiting_on"}: rawField{Fragment: openAPILegionWaitingOn, Nullable: true},
 	// expectedValues (priorities.go): absent or null is no precondition on the attribute, a string
 	// the value the edit began from, and a list the values the write may go over.
 	{reflect.TypeOf(patchPriorityExpected{}), "title"}:       rawField{Fragment: openAPIExpectedValues, Nullable: true},
@@ -287,44 +280,6 @@ var (
 			map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1},
 		},
 		"description": "the value the edit began from, or a list of the values the write may go over",
-	}
-	// The daemon's api.WaitingOnView (packages/daemon/internal/api/state.go), what a root in
-	// awaiting_person waits on from a person: kind is `ask`, with the ask's id, or `gate`, with the
-	// spec version of a document no person reviewed; since is when the wait began; answeredAt and
-	// answeredBy come once the wait was answered. The daemon writes kind on every wait and each
-	// other field only where it has a value, and the object is open: a field a later daemon adds
-	// is sent as stored.
-	openAPILegionWaitingOn = map[string]any{
-		"type": "object",
-		"description": "what the issue waits on from a person - a question of its tree still with a " +
-			"person (an ask), or a document version no person has reviewed (a gate) - with when the wait " +
-			"began and, once it was answered, when and how",
-		"properties": map[string]any{
-			"kind": map[string]any{
-				"type":        "string",
-				"description": "the kind of wait: ask, gate, or a kind a later daemon names",
-			},
-			"ask": map[string]any{
-				"type":        "string",
-				"description": "for an ask, the id of the oldest question of the issue's tree still with a person",
-			},
-			"gateVersion": map[string]any{
-				"type":        "integer",
-				"description": "for a gate, the spec version no person has reviewed",
-			},
-			"artifactId": map[string]any{
-				"type":        "string",
-				"description": "for a gate, the id of the document whose version no person has reviewed",
-			},
-			"since":      openAPITimestamp,
-			"answeredAt": openAPITimestamp,
-			"answeredBy": map[string]any{
-				"type":        "string",
-				"description": "how the wait was answered, once it was, and not always by a person",
-			},
-		},
-		"required":             []string{"kind"},
-		"additionalProperties": true,
 	}
 )
 

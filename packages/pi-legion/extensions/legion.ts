@@ -34,7 +34,11 @@ import {
   LEGION_PLUGIN_LOADED_KEY,
   readEnvoyPluginInterface,
 } from "@legion/pi-shared/interface";
-import { createPhaseReminder, type EnvoyPublish } from "@legion/pi-shared/phase-reminder";
+import {
+  createPhaseReminder,
+  type EnvoyPublish,
+  OWED_READ_BOUND_MS,
+} from "@legion/pi-shared/phase-reminder";
 import {
   assistantRanTool,
   isInbound,
@@ -42,7 +46,12 @@ import {
   restorePhaseStallEntry,
   turnEndOf,
 } from "@legion/pi-shared/phase-stall";
-import type { CommandContext, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
+import type {
+  CommandContext,
+  PiApi,
+  SessionContext,
+  SessionStopEventResult,
+} from "@legion/pi-shared/pi-types";
 import { legionRoleClaimBridge } from "@legion/pi-shared/role-claim-bridge";
 import {
   asyncJobKinds,
@@ -233,6 +242,38 @@ export default function legionExtension(pi: PiApi): void {
     const role = claimSession.capability(context.sessionManager.getSessionId())?.role;
     return role !== undefined && role !== "architect";
   };
+  // An architect whose own issue stands in accepting is the owner of that acceptance: its session
+  // arms the phase reminder after a `WAITING` answer, as a phase worker's does, so its activity
+  // report holds the time of its next reminder (`nextReminderAt`), which the daemon reads before it
+  // tells the owner its acceptance again. The
+  // daemon's record of the claim's own issue says whether it stands there, read at each turn end
+  // of an architect (`readOwnerAccepting`) within the owed read's bound; a read that fails counts
+  // as no acceptance. At every other place an architect's report holds no such time. The owed
+  // check answers that an architect owes nothing, so no reminder is sent to it: the reminder's one
+  // use here is the time it reports.
+  let ownerAccepting = false;
+  const readOwnerAccepting = async (context: SessionContext): Promise<boolean> => {
+    const claim = claimSession.capability(context.sessionManager.getSessionId());
+    if (claim === undefined || claim.role !== "architect") return false;
+    try {
+      const record = await roleDaemon().record(claim.issue, {
+        signal: AbortSignal.timeout(OWED_READ_BOUND_MS),
+      });
+      return record?.phase === "accepting";
+    } catch {
+      return false;
+    }
+  };
+  // remindedSession is a session whose phase reminder runs: a phase worker's, and an architect's
+  // while its own issue stands in accepting (`ownerAccepting`). Each input of the reminder (a turn
+  // start, an inbound message, a tool call, an answered update) and its report read this one
+  // rule, so an architect's reminder sees the turns that follow its `WAITING` answer, as a
+  // worker's does, and stops waiting when one of them works.
+  const remindedSession = (context: SessionContext): boolean => {
+    if (phaseWorkerSession(context)) return true;
+    const claim = claimSession.capability(context.sessionManager.getSessionId());
+    return ownerAccepting && claim?.role === "architect";
+  };
   // Every Legion role falls back down Oh My Pi's model chain when a provider's content filter
   // refuses its turn (INFRA-956 R1), the architect and the controller included, so the model
   // fallback gates on the session holding a Legion claim of any kind rather than on
@@ -358,7 +399,12 @@ export default function legionExtension(pi: PiApi): void {
   // What a role does when OpenAI refuses its turn under `cyber_policy` (src/cyber-policy-ladder.ts):
   // retry, retry with a message, compact and retry, then a weaker model of the same family from the
   // model fallback above, each inside the turn so the daemon's prompt reads the last rung's
-  // outcome. Each rung's send is input from outside the session, so Oh My Pi's hold ends for it.
+  // outcome. The first request of each rung's continuation the host took sends input from outside
+  // the session, so Oh My Pi's hold ends for that request, and for no rung the host did not take.
+  // The hidden turn's pre-prompt compaction comes before that request, so the host holds each of
+  // that compaction's requests to OpenAI: a held method fails and the host tries the next one, and
+  // a local method or an armed speculative summary can still compact with no request. Either way
+  // the turn goes on, and its first request ends the hold (`CyberPolicyLadder.request`).
   const cyberPolicyLadder = createCyberPolicyLadder<SessionContext>({
     settings: cyberPolicyLadderSettings(process.env, logger),
     cyberPolicyRefusal,
@@ -412,10 +458,11 @@ export default function legionExtension(pi: PiApi): void {
    *
    * The turn-end report is sent under `ACTIVITY_REPORT_BOUND_MS` (`reportActivityWithin`), because
    * `session_stop` awaits it: a daemon that does not answer holds the turn end here for at most
-   * 3 s, so the handler stays inside Oh My Pi's 30 s limit. It goes whether or not a report sent
-   * between turns is still open: the store keeps the newest report by its `at`
-   * (`PutClaimActivity`, `packages/daemon/internal/store/claims.go`), so a report that lands late
-   * after a newer one changes nothing.
+   * 3 s, so the handler stays inside Oh My Pi's 30 s limit. The `agent_end` path uses the same
+   * bound so a report the host does not await still cannot wait indefinitely. The turn-end report
+   * goes whether or not a report sent between turns is still open: the store keeps the newest
+   * report by its `at` (`PutClaimActivity`, `packages/daemon/internal/store/claims.go`), so a
+   * report that lands late after a newer one changes nothing.
    *
    * No handler waits for a report sent between turns, the reading's or the one after a timer
    * clears the reminder wake (`wakeChanged`), so it is sent under `ACTIVITY_BETWEEN_TURNS_BOUND_MS`
@@ -450,11 +497,11 @@ export default function legionExtension(pi: PiApi): void {
     if (!options.turnEnd && betweenTurnsOpen) return;
     const claim = claimSession.capability(context.sessionManager.getSessionId());
     if (claim === undefined) return;
-    // An architect arms no phase reminder, so it waits on no reminder of its own; what it
-    // reports is its background work.
+    // An architect arms no phase reminder but at its own acceptance (`ownerAccepting`), so
+    // elsewhere it waits on no reminder of its own; what it reports is its background work.
     const report = sessionActivity(
       asyncJobKinds(context.getAsyncJobSnapshot?.() ?? null),
-      phaseWorkerSession(context) ? phaseReminder.phaseWake() : { nextReminderAt: null }
+      remindedSession(context) ? phaseReminder.phaseWake() : { nextReminderAt: null }
     );
     if (
       !options.turnEnd &&
@@ -485,6 +532,26 @@ export default function legionExtension(pi: PiApi): void {
     } finally {
       if (!options.turnEnd) betweenTurnsOpen = false;
     }
+  };
+
+  const settleTurn = async (
+    reply: unknown,
+    context: SessionContext
+  ): Promise<SessionStopEventResult | undefined> => {
+    if (!phaseWorkerSession(context)) {
+      // An architect has no phase of its own to settle but its own acceptance, and its pod is
+      // released on the same rule as a worker's, so its turn ends with a report of its own.
+      ownerAccepting = await readOwnerAccepting(context);
+      if (!ownerAccepting) {
+        await reportActivity(context, { turnEnd: true });
+        return undefined;
+      }
+    }
+    const reminder = await phaseReminder.settle(turnEndOf(reply));
+    // After the settle, so the report carries the wake that settle armed: the daemon releases no
+    // claim whose last report is older than its last turn, so this one goes whatever it says.
+    await reportActivity(context, { turnEnd: true });
+    return reminder === undefined ? undefined : { continue: true, additionalContext: reminder };
   };
 
   let daemonClient: LegionDaemonClient | undefined;
@@ -900,6 +967,9 @@ export default function legionExtension(pi: PiApi): void {
     // it sends its first turn and claims its role after it (`src/controller-session.ts`), and
     // this signal reaches a claim session that booted nothing there.
     if (!subagentEvent(context)) claimSession.firstTurnStarted();
+    // A run of a session whose ends the model fallback reads: no end after this start is the
+    // host's republish of an end before it (`src/turn-end.ts`).
+    if (await modelFallbackSession(context)) modelFallback.runStarted();
   });
   pi.on("session_shutdown", async (_event, context) => {
     // The session's stop has begun: its claim boot claims nothing from here on, and a claim that
@@ -953,7 +1023,14 @@ export default function legionExtension(pi: PiApi): void {
   // idle pane (`ModelFallback.maybeRestore`).
   pi.on("agent_end", async (event, context) => {
     if (!(await modelFallbackSession(context))) return;
-    await modelFallback.turnSettled(event, context);
+    const refused = cyberPolicyLadder.runEnded(event);
+    if (refused === undefined) {
+      await modelFallback.turnSettled(event, context);
+      return;
+    }
+    // The host took no rung, so settle the turn that `session_stop` left open. Run the model
+    // fallback independently so it does not wait on the daemon's answer to the activity report.
+    await Promise.all([modelFallback.turnSettled(event, context), settleTurn(refused, context)]);
   });
 
   // Mirrors envoy.ts: only a switch reports why the session changed; a branch or a tree
@@ -995,7 +1072,7 @@ export default function legionExtension(pi: PiApi): void {
   // change during its `sendUserInput`), which then puts no count back at zero. Every message,
   // classified or not, says a turn is running and leaves every armed reminder timer stale.
   pi.on("message_start", async (event, context) => {
-    if (!phaseWorkerSession(context)) return;
+    if (!remindedSession(context)) return;
     phaseReminder.turnStarted();
     const injected =
       matchInjectedUserTurn(context.sessionManager.getSessionId(), event.message) !== undefined;
@@ -1020,12 +1097,13 @@ export default function legionExtension(pi: PiApi): void {
   // at all, and a green run after the first deletion is no licence for the second.
   pi.on("message_end", async (event, context) => {
     if (!subagentEvent(context)) stallWatch?.assistantMessage(event.message);
-    if (!phaseWorkerSession(context)) return;
+    if (!remindedSession(context)) return;
     if (assistantRanTool(event.message)) phaseReminder.apply({ kind: "tool-call" });
   });
 
-  // Every turn this pane's claim ends, as the daemon counts them: `agent_end` is the one event
-  // that says how a turn ended, so it is where the outcome is reported (`src/turn-outcome.ts`).
+  // Every turn this pane's claim ends, as the daemon counts them: `agent_end` is where the
+  // outcome is reported, and `session_stop` tells whether the run produced a reply of its own
+  // (`src/turn-outcome.ts`).
   // The host does not await this handler and nothing of the turn waits on the report, but the
   // report is awaited inside it all the same, so its failure is the handler's own promise rather
   // than a floating one, and the reporter never rejects. What it reads of which runs a prompt of
@@ -1046,25 +1124,21 @@ export default function legionExtension(pi: PiApi): void {
   // own continuation, one more turn of this same session; every one after it is a timer, so the
   // run settles and the daemon sees the turn end (src/phase-reminder.ts).
   pi.on("session_stop", async (event, context) => {
+    // Even an aborted stop pass identifies whether the run has its own reply. The run's end can
+    // carry an older reply in its transcript (`src/turn-end.ts`).
+    turnOutcomes.stopPassed(context.sessionManager.getSessionId(), event.last_assistant_message);
+    const fallbackSession = await modelFallbackSession(context);
+    if (fallbackSession) modelFallback.stopPassed(event.last_assistant_message);
     if (event.signal.aborted) return undefined;
     // A cyber_policy refusal climbs the ladder's next rung inside this same turn
-    // (src/cyber-policy-ladder.ts), and only a refusal of its last rung settles the turn, which
-    // the reminder below then leaves alone, as it leaves every refused turn.
-    if (await modelFallbackSession(context)) {
+    // (src/cyber-policy-ladder.ts), and only a refusal of its last rung settles the turn here,
+    // which the reminder then leaves alone, as it leaves every refused turn. Where the host takes
+    // no continuation for the rung, the run's terminal `agent_end` settles the turn (above).
+    if (fallbackSession) {
       const rung = await cyberPolicyLadder.settle(event, context);
       if (rung !== undefined) return rung;
     }
-    if (!phaseWorkerSession(context)) {
-      // An architect has no phase of its own to settle, and its pod is released on the same rule
-      // as a worker's, so its turn ends with a report of its own.
-      await reportActivity(context, { turnEnd: true });
-      return undefined;
-    }
-    const reminder = await phaseReminder.settle(turnEndOf(event.last_assistant_message));
-    // After the settle, so the report carries the wake that settle armed: the daemon releases no
-    // claim whose last report is older than its last turn, so this one goes whatever it says.
-    await reportActivity(context, { turnEnd: true });
-    return reminder === undefined ? undefined : { continue: true, additionalContext: reminder };
+    return settleTurn(event.last_assistant_message, context);
   });
 
   // A successful `ready_for_update`: the worker has pushed what it wants kept and waits for the
@@ -1072,7 +1146,7 @@ export default function legionExtension(pi: PiApi): void {
   // in — the work that continuation did would go with the pod, and the daemon would see no turn
   // end.
   const onUpdateAnswered = (context: SessionContext): void => {
-    if (phaseWorkerSession(context)) phaseReminder.apply({ kind: "update-answered" });
+    if (remindedSession(context)) phaseReminder.apply({ kind: "update-answered" });
   };
 
   const activateLegionTool = async (): Promise<void> => {

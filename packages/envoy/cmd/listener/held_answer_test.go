@@ -3,16 +3,15 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // heldAnswer is a send's or a publish's answer as these tests read it: the limitedAnswer (status,
@@ -33,13 +32,11 @@ func held(t *testing.T, answer limitedAnswer) heldAnswer {
 	return read
 }
 
-// heldCopy is the one copy the stream holds on subject, read with client, and fails the test
-// unless the stream holds exactly one.
+// heldCopy is the one copy the stream holds on subject, read with client under the shared wait's
+// context, and fails the test unless the stream holds exactly one.
 func heldCopy(t *testing.T, client *bus.Client, subject string) contracts.Envelope {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	stored, err := readStored(ctx, client, subject)
+	stored, err := readStored(testwait.Context(t), client, subject)
 	if err != nil {
 		t.Fatalf("read what the stream holds on %s: %v", subject, err)
 	}

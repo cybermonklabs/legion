@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // censusRoleHolder is the session that holds every role this file's outbox resolves.
@@ -28,15 +29,25 @@ const censusRoleHolder = "ses_census_role_holder"
 // censusRoles is the role claim store and the session reader of this file's outbox, standing in
 // for Envoy's role and session buckets, which this package has none of: every role is claimed by
 // censusRoleHolder, a live session that subscribed itself, so a role route is forwarded to it. It
-// judges that session on the windows roles.Buckets judges one on (roles.Windows).
+// judges that session on the windows roles.Buckets judges one on (roles.Windows), at one moment of
+// its own, which the windows' Now answers: the holder's record is stamped at that moment too, so
+// the liveness the outbox reads and the stamp it judges stand on one clock, the stand-in's. Its
+// users take that moment once from the wall clock as they build it (newCensusRoles), and no
+// verdict compares it with another clock.
 type censusRoles struct{ roles.Windows }
+
+// newCensusRoles is a censusRoles at the moment at: its windows judge its holder's record at that
+// moment, and the record is stamped at it.
+func newCensusRoles(at time.Time) censusRoles {
+	return censusRoles{roles.Windows{Now: func() time.Time { return at }}}
+}
 
 func (censusRoles) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
 	return envoystore.RoleClaim{HolderSessionID: censusRoleHolder}, nil
 }
 
-func (censusRoles) Holder(context.Context, string) (session.SessionEntry, error) {
-	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
+func (holders censusRoles) Holder(context.Context, string) (session.SessionEntry, error) {
+	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: holders.Now().UnixMilli()}, nil
 }
 
 func (censusRoles) LastSeen(string) int64 { return 0 }
@@ -285,12 +296,13 @@ type roleCensusRig struct {
 func newRoleCensusRig(t *testing.T) *roleCensusRig {
 	t.Helper()
 	writes := newAddressingWrites(t)
+	holders := newCensusRoles(time.Now())
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		outbox.New(outbox.Deps{
 			Store: writes.database, Publisher: censusStream{}, Broker: writes.broker,
-			Listen: writes.database.Pool.Listener, RoleClaims: censusRoles{}, Sessions: censusRoles{},
+			Listen: writes.database.Pool.Listener, RoleClaims: holders, Sessions: holders,
 		}).Run(ctx)
 		close(done)
 	}()
@@ -302,11 +314,7 @@ func newRoleCensusRig(t *testing.T) *roleCensusRig {
 		}
 		stopped = true
 		cancel()
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("the outbox did not stop")
-		}
+		testwait.Receive(t, "the outbox to stop once its context ended", done)
 	}
 	t.Cleanup(rig.stop)
 	return rig
@@ -314,24 +322,18 @@ func newRoleCensusRig(t *testing.T) *roleCensusRig {
 
 // published waits until the outbox has published every event the log holds. The record that
 // marks an event published is the statement that writes what the event states in the store
-// (the outbox's recordBatch), so the store holds all of it then.
+// (the outbox's recordBatch), so the store holds all of it then. The wait's reading is the count
+// of events the outbox has not published yet.
 func (rig *roleCensusRig) published(t *testing.T) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
+	testwait.Until(t, "the outbox to publish every event the log holds (the count of unpublished events last read)", func() (int, bool) {
 		var unpublished int
 		if err := rig.database.Pool.QueryRow(context.Background(),
 			`select count(*) from events where published_at is null`).Scan(&unpublished); err != nil {
 			t.Fatalf("count the events the outbox has not published: %v", err)
 		}
-		if unpublished == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the outbox left %d event(s) unpublished", unpublished)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return unpublished, unpublished == 0
+	})
 }
 
 // The store census holds the people and agents of the store to every role a row addresses now and

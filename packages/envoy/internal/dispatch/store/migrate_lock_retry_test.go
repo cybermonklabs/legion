@@ -57,8 +57,8 @@ func holdWrite(t *testing.T, store *Store) (pgx.Tx, uint32) {
 // what the lock watch read, and its reading must land inside the wait (watchReadsTheWait). Under a
 // shorter Timeout a runner whose wait gives up sooner passes - one that sets a shorter lock_timeout
 // after its pin, locks NOWAIT, or bounds the wait by anything else short of 5 s - and no assertion
-// that ends sooner fails on each of those. So the test waits out the 5 s, an exception to the 1 s
-// bar: the first attempt's wait for the writer, read on the database's clock from the moment
+// that ends sooner fails on each of those. So the test waits out the 5 s:
+// the first attempt's wait for the writer, read on the database's clock from the moment
 // pg_locks gives as its start (lockWaitBegan) to the runner's pause after it (waitedSince), lasts
 // at least 5 s, which each of those fails. The wall clock from migrate's start would not do: it
 // also counts what the runner does before that wait begins, so a slow start lets a shorter wait

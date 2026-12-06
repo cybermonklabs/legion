@@ -38,9 +38,8 @@ export default {
       loading_history: "Loading activity…",
       history_unreadable: "Could not load the activity.",
       loading_older: "Loading older",
-      /** What Details' list of the runs of the issue's steps says while its read, which Details
-       *  opening asks for, is out, and when it could not be read (`DetailsSteps.tsx`). */
-      loading_steps: "Loading steps…",
+      /** What the history in Details says, with Retry, when the runs of the issue's steps, which
+       *  Details opening reads, could not be read (`history-tasks.tsx`'s `HistoryTasks`). */
       steps_unreadable: "Could not load the steps.",
       /** What the list of who worked the issue says while its read, which the reader opened, is
        *  out, and when it failed (`IssueCollaboratorList.tsx`): the Collaborators tab's words. */
@@ -97,13 +96,15 @@ export default {
        *  carries now, in place of that id and the word before it (`history-model.ts`): an id is no
        *  name, so the line says what the block is rather than which one. */
       history_gone_block: "a block that is gone",
-      /** Details' list of the runs Legion made of the issue's steps, under the history
-       *  (`DetailsSteps.tsx`), where today's page has a Steps tab: its heading, which its count of
-       *  runs follows, "Steps (4)"; the heading of each task's runs, before the task's own name,
-       *  "Task default"; the label of each field of a run, the tab's columns, and of the step a
-       *  failed or stopped run sent its task back to; and how a run ended, or that it runs, in the
-       *  tab's words. */
-      steps: "Steps",
+      /** What names a run's entry of the history, before its task and its step, "Run: Task
+       *  default, Step 2" (`history-entries.tsx`'s `Entry`): the entry takes the focus Show more
+       *  hands to it where it holds no control, and is heard by that name. */
+      history_run: "Run",
+      /** What a run of the issue's steps, an entry of the history (`history-entries.tsx`), calls
+       *  its task, before the task's own name, and so does the heading of a task's group above
+       *  the entries (`history-tasks.tsx`); the label of each field of a run, the Steps tab's
+       *  columns, and of the step a failed or stopped run sent its task back to; and how a run
+       *  ended, or that it runs, in the tab's words. */
       steps_task: "Task",
       step_fields: {
         agent: "Agent",
@@ -124,8 +125,9 @@ export default {
         stopped: "stopped",
       },
       /** Where a step the plan gives a task stands before any run of it, after the step's place
-       *  and name in Details' list of the task's planned steps (`DetailsSteps.tsx`); a step a run
-       *  has reached stands where that run does, in `step_results`' words. The Steps tab's words. */
+       *  and name in the list of the task's planned steps in its group above the history's entries
+       *  (`history-tasks.tsx`'s `PlannedSteps`); a step a run has reached stands where that run
+       *  does, in `step_results`' words. The Steps tab's words. */
       step_not_started: "not started",
       /** Draws the next entries of the history under the last one drawn, which reads the next
        *  page of the issue's log first where 20 or fewer entries read are left to draw and an

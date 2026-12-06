@@ -1,8 +1,8 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -10,17 +10,21 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // windowRig is a relayRig - the listener's /v1 routes, its session consumers relayed to the
 // stand-ins of the sessions it serves as main relays them - whose session registry judges every
 // record on the compiled windows (session.LiveWindow, session.GoneHorizon) at a clock the test
-// moves (stateClock), with the publish route's confirmation record and the role lane's own
+// holds and moves (a clocktest fake, which reads the moment the rig was built until the test
+// advances it), with the publish route's confirmation record and the role lane's own
 // connection as main opens them (bus.ConnectRoleLane over the harness's role-lane handler), so a
-// core publish on a role topic reaches the lane as it does in production.
+// core publish on a role topic reaches the lane as it does in production. A record's age is that
+// clock against the registry's own stamp, so no real time passes on it however long a row takes.
 //
 // The session bucket keeps a record for windowBucketAge, past the gone horizon, which is the
 // deployed shape (ENVOY_SESSION_MAX_AGE past the gone horizon) in which a holder past the live
@@ -29,7 +33,7 @@ import (
 // live window has passed, and the same holder reads gone.
 type windowRig struct {
 	*relayRig
-	clock *stateClock
+	clock *clocktest.Fake
 }
 
 // windowBucketAge is how long a windowRig's session bucket keeps a record: past the compiled gone
@@ -44,17 +48,14 @@ func newWindowRig(t *testing.T) *windowRig {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	clock := &stateClock{}
+	clock := clocktest.New(time.Now())
 	consumers := newSessionConsumerRigOn(t, client, url, session.WithSessionTTL(windowBucketAge), session.WithSessionClock(clock.Now))
 	relays, err := startSessionRelays(consumers.deps.consumers, consumers.harness.config)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		relays.stop(ctx)
-	})
+	// The relays' stop waits for every run to return under the shared wait's bound alone.
+	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
 	// Set before the first relay starts, which gaining the binding is what does.
 	relays.pauseFirst, relays.pauseMax, relays.receiptWait = relayPauseFirst, relayPauseMax, relayReceiptWait
 	relays.setOwned(true)
@@ -146,24 +147,22 @@ func heldEventIDs(held []contracts.Envelope) []string {
 	return ids
 }
 
-// awaitHeldForSession waits until the stream holds a message of eventID on sessionID's own subject
-// and returns it, and fails the row when it holds none within 10 s: a forward off the route's own
-// goroutine (the role lane's forwarder, a claim's handover) is stored after the call that started
-// it has returned.
+// awaitHeldForSession waits, through the shared wait, until the stream holds a message of eventID
+// on sessionID's own subject, and returns it: a forward off the route's own goroutine (the role
+// lane's forwarder, a claim's handover) is stored after the call that started it has returned. A
+// wait that gives up prints the event ids the stream held on that subject at its last read.
 func (rig *windowRig) awaitHeldForSession(t *testing.T, sessionID, eventID, what string) contracts.Envelope {
 	t.Helper()
-	deadline := time.Now().Add(listenerWaitBound(t))
-	for {
+	var found contracts.Envelope
+	testwait.Until(t, fmt.Sprintf("%s: event %s on %s's own subject", what, eventID, sessionID), func() ([]string, bool) {
 		held := rig.heldForSession(t, sessionID)
-		if index := slices.IndexFunc(held, func(item contracts.Envelope) bool { return item.EventID == eventID }); index >= 0 {
-			return held[index]
+		index := slices.IndexFunc(held, func(item contracts.Envelope) bool { return item.EventID == eventID })
+		if index >= 0 {
+			found = held[index]
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: the stream holds %v on %s's own subject in the time it was given, want event %s among them",
-				what, heldEventIDs(held), sessionID, eventID)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return heldEventIDs(held), index >= 0
+	})
+	return found
 }
 
 // A role's holder is judged by the age of its last registration alone, on every role route: a
@@ -272,7 +271,7 @@ func TestARoleHolderInsideTheLiveWindowReadsLiveOnEveryRoleRoute(t *testing.T) {
 
 	// Past the live window from here on: the registry judges the same record at a clock moved
 	// past session.LiveWindow, and well inside session.GoneHorizon.
-	rig.clock.advance(session.LiveWindow + 30*time.Second)
+	rig.clock.Advance(session.LiveWindow + 30*time.Second)
 	if age := rig.clock.Now().Sub(time.UnixMilli(entry.UpdatedAt)); age <= session.LiveWindow || age >= session.GoneHorizon {
 		t.Fatalf("the holder's last registration is %s old for the rows past the live window, want more than %s and less than %s", age, session.LiveWindow, session.GoneHorizon)
 	}

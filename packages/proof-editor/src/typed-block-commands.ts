@@ -24,13 +24,9 @@ export interface TypedBlockMenuItem {
 }
 
 export interface TypedBlockCommands {
-  /** Inserts a typed block containing an empty paragraph at the selection. */
   insertTypedBlock(typeName: string, attrs?: TypedBlockAttributes): boolean;
-  /** Replaces one block with a typed block while preserving its stable block id. */
   retypeBlock(blockId: string, typeName: string, attrs?: TypedBlockAttributes): boolean;
-  /** Updates client-owned attributes of a typed block. */
   setBlockAttributes(blockId: string, attrs: TypedBlockAttributes): boolean;
-  /** Items a host can render in its block menu for the current selection. */
   blockMenuItems(): readonly TypedBlockMenuItem[];
 }
 
@@ -46,7 +42,6 @@ function findType(schema: BlockSchema, typeName: string): BlockTypeSchema {
   return type;
 }
 
-/** The typed block `typeName`, which this editor makes a new block of: one it may create. */
 function findCreatableType(schema: BlockSchema, typeName: string): BlockTypeSchema {
   const type = findType(schema, typeName);
   if (!creatable(schema.version, type)) throw new Error(`this editor cannot create typed block ${JSON.stringify(typeName)} yet`);

@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider, QueryObserver, useQuery } from "@tanstack/react-query";
+import {
+  type InfiniteData,
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+  useQuery,
+} from "@tanstack/react-query";
 import {
   act,
   type RenderResult,
@@ -13,9 +19,12 @@ import type { ReactNode } from "react";
 import { api } from "../api/client";
 import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { liveSocketFor } from "../api/live-socket";
+import { GITHUB } from "../api/queries";
+import * as queryClientModule from "../api/query-client";
 import { DispatchQueryClient } from "../api/query-client";
 import type { AuthenticatedUser, DispatchEvent, LiveServerFrame } from "../api/types";
 import { credentialPendingQuery } from "../features/credentials/pending";
+import { DeploymentResilience } from "../features/shell/DeploymentResilience";
 import { quietConsoleError } from "./act-warnings";
 import { realClock, tick } from "./fake-clock";
 import {
@@ -117,11 +126,6 @@ function quietEvent(id: number): DispatchEvent {
   } as unknown as DispatchEvent;
 }
 
-/** An event of a type this build does not know. */
-function futureEvent(id: number): { readonly id: number } {
-  return { id, type: "future.event", payload: {} } as { readonly id: number };
-}
-
 /** Dispatch's frame for `event` on the feed's subscription `sub`. */
 function eventFrame(sub: string, event: { readonly id: number }): LiveServerFrame {
   return { type: "event", sub, id: String(event.id), event: event as DispatchEvent };
@@ -159,7 +163,7 @@ function signIn(queryClient: QueryClient, eventHead = "0"): void {
   queryClient.setQueryData(["whoami"], user);
 }
 
-test("a drop resumes from the cursor and, when the replay misses the gap, refreshes everything", async () => {
+test("a drop resumes from the cursor and a missed gap refreshes Dispatch, not GitHub", async () => {
   jest.useFakeTimers();
   // No jitter below the base: the first retry waits 750 ms.
   const random = spyOn(Math, "random").mockReturnValue(0);
@@ -168,13 +172,14 @@ test("a drop resumes from the cursor and, when the replay misses the gap, refres
   const fetches = { checks: 0, issues: 0 };
 
   // An infinite `staleTime` keeps TanStack's own refetch-on-reconnect out of the result: these
-  // queries are never stale by time, so any refetch below is the feed's doing. The checks key is
-  // one no hand-maintained list of keys ever named - a pull request's check rows on an open issue.
+  // queries are never stale by time, so any refetch below is the feed's doing. GitHub's answer
+  // is independent of Dispatch's log and must stay out of the catch-all refresh.
   function Probe(): ReactNode {
     useEventFeed();
     useQuery({
+      meta: GITHUB.meta,
       queryFn: async () => ++fetches.checks,
-      queryKey: ["github-link-checks", "https://github.com/sjawhar/legion/pull/1", "c0ffee"],
+      queryKey: ["github-link-checks", "https://github.com/acme/widgets/pull/1", "c0ffee"],
       staleTime: Number.POSITIVE_INFINITY,
     });
     useQuery({
@@ -216,10 +221,9 @@ test("a drop resumes from the cursor and, when the replay misses the gap, refres
     });
     // While no socket carried the feed, Dispatch's log was reset: the resume is above its head, so
     // Dispatch starts at the head and replays nothing the page missed. Once the feed starts again
-    // every query the app holds refreshes - not only the ones some list names - each within a
-    // second of its own last fetch.
+    // Dispatch queries refresh within a second of their last fetch; GitHub's answer stays fresh.
     receive(again, { type: "events_start", sub, since: "3", replay_complete: false });
-    await waitFor(() => expect(fetches).toEqual({ checks: 2, issues: 2 }));
+    await waitFor(() => expect(fetches).toEqual({ checks: 1, issues: 2 }));
     expect(wholeCache.count()).toBe(1);
   } finally {
     view.unmount();
@@ -303,80 +307,123 @@ test("an out-of-order lower id never lowers the cursor", () => {
 /** Moves the fake clock `ms` on, in steps fine enough for the windows this file pins. */
 const advance = (ms: number) => tick(ms, 50);
 
-// On the fake clock, at the production window: the burst, the trailing refresh and the event
-// after the window are each read at the moment they are due, not waited out for real.
-test("an unknown event type refreshes everything, at most once per window", async () => {
+// An unknown write must never invalidate a query outside the identifiers its JSON names. Which
+// identifiers name which reads is `unknownEventTargets`'s, tested in api/event-compatibility.test.ts;
+// these rows test the feed's two branches that hand an event to it.
+const compatibilityKeys = [
+  ["issue", "CORE-1"],
+  ["issue-summary", "CORE-1"],
+  ["asks", "CORE-1"],
+  ["comments", "CORE-1"],
+  ["issue", "CORE-2"],
+  ["issue-summary", "CORE-2"],
+  ["asks", "CORE-2"],
+  ["comments", "CORE-2"],
+  ["project", "OTHER", "artifacts"],
+  ["github-link-checks", "unrelated"],
+] as const;
+const CORE_1_READS = [
+  ["issue", "CORE-1"],
+  ["issue-summary", "CORE-1"],
+  ["asks", "CORE-1"],
+  ["comments", "CORE-1"],
+];
+
+/**
+ * Renders the feed and the shell's notice over `compatibilityKeys`, delivers `event` as event 8
+ * after event 7, and answers which keys it refreshed, whether Reload shows and whether the event
+ * log is as it was. Every delivery must leave the whole cache alone and the cursor at event 8.
+ */
+async function deliverToFeed(
+  event: object,
+  { completeReplay = false } = {}
+): Promise<{ refreshed: readonly (readonly string[])[]; reload: boolean; logKept: boolean }> {
   jest.useFakeTimers();
   const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
-  for (const key of [["issues"], ["inbox"], ["user-state"], ["user-agent-state"]]) {
-    queryClient.setQueryData(key, { loaded: true });
-  }
-  const isStale = (key: readonly unknown[]) =>
-    queryClient.getQueryCache().find({ queryKey: key, exact: true })?.isStale();
-  // Nothing else in this test asks for a whole-cache refresh, so the count is exactly the
-  // unknown-event refreshes.
+  for (const key of compatibilityKeys) queryClient.setQueryData(key, { loaded: true });
+  const log = { pages: [[issueUpdated(7)]], pageParams: [undefined] };
+  queryClient.setQueryData(["events", "CORE-1"], log);
   const wholeCache = countWholeCacheRefreshes(queryClient);
-  const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
+  const logged = quietConsoleError();
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <CompatibilityProbe />
+    </QueryClientProvider>
+  );
   try {
-    const { socket, sub } = openFeed();
-
-    // The server may add an event this client cannot parse: rather than leave a rendered field
-    // stale until the next gap, every query refreshes, a key no hand-written list named included.
-    receive(socket, eventFrame(sub, futureEvent(1)));
-    await advance(200);
-    expect(isStale(["issues"])).toBe(true);
-    expect(isStale(["inbox"])).toBe(true);
-    expect(isStale(["user-state"])).toBe(true);
-    expect(isStale(["user-agent-state"])).toBe(true);
-
-    // Forty-nine more inside one window. Unthrottled this is fifty whole-cache refreshes, each of
-    // which reaches the GitHub proxy queries.
-    for (let index = 2; index <= 50; index += 1) {
-      receive(socket, eventFrame(sub, futureEvent(index)));
-      await advance(20);
+    let { socket, sub } = openFeed();
+    if (completeReplay) {
+      act(() => socket.restart());
+      await advance(RESTART_RECONNECT_MS);
+      ({ socket, sub } = openFeed("7", true));
     }
-    await advance(500);
-    expect(wholeCache.count()).toBe(1);
-
-    // One trailing refresh carries everything the burst asked for, once the window is out.
-    await advance(WHOLE_CACHE_REFRESH_MS);
-    expect(wholeCache.count()).toBe(2);
-    await advance(500);
-    expect(wholeCache.count()).toBe(2);
-
-    // And an event after the window refreshes again: a second change of that same new type is one
-    // this tab would otherwise never learn.
-    await advance(WHOLE_CACHE_REFRESH_MS);
-    receive(socket, eventFrame(sub, futureEvent(99)));
+    const delivered = { ...event, id: 8, seq: 8 };
+    receive(socket, eventFrame(sub, delivered));
     await advance(200);
-    expect(wholeCache.count()).toBe(3);
+    expect(wholeCache.count()).toBe(0);
+    expect(rotate().subscribed("events").resume).toEqual({ since: "8" });
+    return {
+      logKept: Bun.deepEquals(queryClient.getQueryData(["events", "CORE-1"]), log),
+      refreshed: compatibilityKeys.filter(
+        (key) => queryClient.getQueryState(key)?.isInvalidated === true
+      ),
+      reload: within(view.container).queryByRole("button", { name: "Reload" }) !== null,
+    };
   } finally {
-    hook.unmount();
+    view.unmount();
+    logged.mockRestore();
     wholeCache.restore();
     realClock();
   }
+}
+
+for (const [branch, event] of [
+  ["an unknown type", { type: "future.event", issue_key: "CORE-1", project: "CORE", payload: {} }],
+  [
+    "a known type whose payload this build cannot read",
+    { type: "project.created", issue_key: "CORE-1", payload: {} },
+  ],
+] as const) {
+  test(`${branch} refreshes only the reads its ids name and immediately offers Reload`, async () => {
+    expect(await deliverToFeed(event)).toEqual({
+      logKept: true,
+      refreshed: CORE_1_READS,
+      reload: true,
+    });
+  });
+}
+
+test("an unknown type a complete replay delivers refreshes only the reads its ids name", async () => {
+  const event = { type: "future.event", issue_key: "CORE-1", project: "CORE", payload: {} };
+  expect(await deliverToFeed(event, { completeReplay: true })).toEqual({
+    logKept: true,
+    refreshed: CORE_1_READS,
+    reload: true,
+  });
 });
 
-test("an event this page cannot read is skipped and refreshes everything", async () => {
-  const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
-  const wholeCache = countWholeCacheRefreshes(queryClient);
-  const logged = quietConsoleError();
-  const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
+// A fault in this page's own cache writes is no sign of a newer server: the event was read, so its
+// own reads refresh, and no Reload is offered for it.
+test("a known event whose cache write fails refreshes its reads and offers no Reload", async () => {
+  const hear = spyOn(queryClientModule, "hearLiveEvent").mockImplementation(() => {
+    throw new Error("a fault of this page");
+  });
   try {
-    const { socket, sub } = openFeed();
-    // A project event names its project; one that does not is not an event this page can map.
-    const unreadable = { ...quietEvent(8), type: "project.created", payload: {} };
-    receive(socket, eventFrame(sub, unreadable));
-    await waitFor(() => expect(wholeCache.count()).toBe(1));
-    expect(logged).toHaveBeenCalled();
-    // The cursor moved past it before it was read, so no resume replays it.
-    expect(rotate().subscribed("events").resume).toEqual({ since: "8" });
+    const { refreshed, reload } = await deliverToFeed(issueUpdated(8));
+    expect(hear).toHaveBeenCalledTimes(1);
+    expect({ reload, summary: refreshed.some((key) => key[0] === "issue-summary") }).toEqual({
+      reload: false,
+      summary: true,
+    });
   } finally {
-    hook.unmount();
-    logged.mockRestore();
-    wholeCache.restore();
+    hear.mockRestore();
   }
 });
+
+function CompatibilityProbe(): ReactNode {
+  useEventFeed();
+  return <DeploymentResilience />;
+}
 
 test("repeated gaps cost one refresh plus a trailing one", async () => {
   jest.useFakeTimers();
@@ -387,7 +434,7 @@ test("repeated gaps cost one refresh plus a trailing one", async () => {
     openFeed();
     // Dispatch restarting node by node closes the socket again and again (1012), and every
     // socket after it reports a gap whose replay Dispatch does not say is complete (`openFeed`);
-    // each gap's refresh is unfiltered and reaches the GitHub proxy queries.
+    // each gap asks the scheduler for a whole-cache refresh.
     for (let index = 0; index < 6; index += 1) {
       act(() => sockets.latest().restart());
       await advance(RESTART_RECONNECT_MS);
@@ -515,7 +562,7 @@ test("the first subscription resumes from the sign-in check's event head", async
   signIn(queryClient, "41");
   queryClient.setQueryData(["issue", "CORE-1"], { key: "CORE-1" });
   // A key no event below names: only a whole-cache refresh would reach it.
-  const unnamed = ["github-link-checks", "https://github.com/sjawhar/legion/pull/1", "c0ffee"];
+  const unnamed = ["unrelated-query"];
   queryClient.setQueryData(unnamed, { loaded: true });
   const wholeCache = countWholeCacheRefreshes(queryClient);
   const hook = renderHook(() => useEventFeed(), { wrapper: wrapperFor(queryClient) });
@@ -863,18 +910,22 @@ test("a backwards system-clock step does not park the whole-cache throttle", asy
   });
 
   try {
-    const { socket, sub } = openFeed();
-    receive(socket, eventFrame(sub, futureEvent(1)));
+    openFeed();
+    act(() => sockets.latest().restart());
+    await advance(RESTART_RECONNECT_MS);
+    openFeed();
     await waitFor(() => expect(wholeCache.count()).toBe(1));
 
     // An NTP correction, a daylight-saving change, or someone setting the clock: the wall clock
     // steps an hour backwards. Read on a wall clock the last refresh is then an hour in the
     // future and the next one is scheduled an hour out; on a monotonic clock the window is
-    // unaffected and this second event still refreshes.
+    // unaffected and this second incomplete replay still refreshes.
     const stepped = originalNow() - 60 * 60 * 1_000;
     Date.now = () => stepped;
 
-    receive(socket, eventFrame(sub, futureEvent(2)));
+    act(() => sockets.latest().restart());
+    await advance(RESTART_RECONNECT_MS);
+    openFeed();
     await waitFor(() => expect(wholeCache.count()).toBe(2));
   } finally {
     Date.now = originalNow;

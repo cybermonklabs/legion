@@ -23,14 +23,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The limits the listener reads a request body to, written here as numbers so that this file
-// compiles at the commit before them: the one every /v1 route reads to (apiBodyLimit), and each
-// webhook route's own (webhook's githubMaxBody, slackMaxBody and ghostWisprMaxBody).
+// The limits the listener reads a request body to: the one every /v1 route reads to (apiBodyLimit),
+// and each webhook route's own (webhook's githubMaxBody and slackMaxBody).
 const (
-	v1BodyLimit         = 4 << 20
-	githubBodyLimit     = 25 << 20
-	slackBodyLimit      = 1 << 20
-	ghostWisprBodyLimit = 1 << 20
+	v1BodyLimit     = 4 << 20
+	githubBodyLimit = 25 << 20
+	slackBodyLimit  = 1 << 20
 )
 
 // bodyLimitRig is a listener's /v1 routes and its webhook routes, every webhook configured, over the
@@ -70,7 +68,6 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 	hooks := webhookRoutes(&webhook.WebhookConfig{
 		GitHub:     &webhook.GitHubWebhook{Secret: webhookSecret, MentionTrigger: "@legion"},
 		Slack:      &webhook.SlackWebhook{Secret: webhookSecret},
-		GhostWispr: &webhook.GhostWisprWebhook{Secret: webhookSecret},
 		BodyBudget: webhook.DefaultBodyBudget,
 	}, nil)
 	gate := newStartingGate("webhook", logging.New("test"))
@@ -178,7 +175,7 @@ type bodyLimitRow struct {
 // come near NATS's 1 MiB max payload, about 2 MiB, since the envelope carries the payload and only
 // a one-line summary of the message. Each webhook route has its own. The rows are every route that
 // reads a body: /v1/messages/send and publish, /v1/interests/subscribe and unsubscribe,
-// /v1/roles/set, the two Legion agent PUTs, and the GitHub, Slack and Ghost Wispr webhooks. The
+// /v1/roles/set, the two Legion agent PUTs, and the GitHub and Slack webhooks. The
 // listener's other routes read no body. A /v1 body is read to the limit whole, past its first JSON
 // value too: a small send followed by more than the limit of spaces is refused as a body past it.
 // A body past the limit is refused whatever it holds: one that is not JSON, sent with its
@@ -257,13 +254,6 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 			`"event":{"type":"message","channel":"C01234567","user":"U01234567","text":"` + text + `",` +
 			`"blocks":[{"type":"rich_text","block_id":"b","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"` + text + `"}]}]}],` +
 			`"ts":"1700000000.000100"}}`
-	}
-	summary := func(session string) string {
-		return `{"event_type":"summary_ready","created_at":"2026-11-16T04:16:29Z","payload":{"session_id":"` + session + `","type":"summary_ready",` +
-			`"started_at":"2026-11-16T03:00:00Z","ended_at":"2026-11-16T04:00:00Z","duration":3600,` +
-			`"drive_folder_url":"https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQrStUvWxYz012345",` +
-			`"session_url":"https://ghostwispr.example.com/sessions/` + session + `","status":"completed",` +
-			`"summary_preset":"meeting","summary_model":"model-1","timestamp":"2026-11-16T04:16:29Z","version":"1","payload_type":"summary_ready"}}`
 	}
 
 	rows := []bodyLimitRow{
@@ -390,16 +380,6 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 			// escape, in its text and again in its blocks.
 			real: func(t *testing.T) *http.Request {
 				return slackDelivery(slackEvent(next("Ev_body_limit_real"), strings.Repeat(`\u00e9`, 40_000)))
-			},
-		},
-		{
-			name: "ghostwispr webhook", path: "/webhook/ghostwispr", limit: ghostWisprBodyLimit, webhook: true,
-			build: func(t *testing.T, size int) *http.Request {
-				return ghostWisprDelivery(next("gw-body-limit"), padded(t, summary(next("2026111603")), size))
-			},
-			// A summary_ready event carrying every field the envelope copies (ghostWisprPayload).
-			real: func(t *testing.T) *http.Request {
-				return ghostWisprDelivery(next("gw-body-limit-real"), summary(next("2026111604")))
 			},
 		},
 	}

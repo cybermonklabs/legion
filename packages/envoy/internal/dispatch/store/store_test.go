@@ -51,13 +51,8 @@ func openTestStore(t *testing.T) *Store {
 func openEmptyTestStore(t *testing.T) *Store {
 	t.Helper()
 	ctx := context.Background()
-	baseURL, err := url.Parse(testDatabaseURL(t))
-	if err != nil {
-		t.Fatalf("parse test database URL: %v", err)
-	}
-	adminURL := *baseURL
-	adminURL.Path = "/postgres"
-	store, err := Open(ctx, testdb.DatabaseOn(t, adminURL.String(), "dispatch_test"))
+	adminURL := adminDatabaseURL(t)
+	store, err := Open(ctx, testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_test"))
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
 	}
@@ -97,8 +92,8 @@ const firstWindowSpan = 10 * time.Millisecond
 
 // lastWindowSpan is the longest span a window row on the database's clock (judgedAroundTheCall)
 // stages its cutoff past that clock for the inside verdict, however many tries straddled the
-// cutoff: a minute, the margin main's rows dated a cutoff from the database's clock with, so a
-// statement that judges its window a minute or more late fails the row on any machine.
+// cutoff: a minute, so a statement that judges its window a minute or more late fails the row on
+// any machine.
 const lastWindowSpan = time.Minute
 
 // windowTry is one try of a window row on the database's clock (judgedAroundTheCall): the span
@@ -113,8 +108,7 @@ type windowTry struct {
 }
 
 // judgedAroundTheCall checks a statement that judges a window, run as every deployment runs it
-// (judgeAt nil), against the database's clock as it read around the call, in the form
-// dispatch://INFRA-6349/comment/9f10a7f6-d63a-4b9e-9442-eb2f5a14b815 (item 1) rules. Each try
+// (judgeAt nil), against the database's clock as it read around the call. Each try
 // stages the row afresh with stage, which dates its cutoff span past clock_timestamp() as the
 // staging reads it and answers that cutoff as the database holds it; reads clock_timestamp() on
 // pool just before and just after call, which runs the statement and answers its verdict; and
@@ -184,10 +178,11 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 	// An empty database of the test's own: the rows read only pgx's parse of the URL, and the
 	// last opens a pool and pings, which needs a database but no schema.
 	admin := adminDatabaseURL(t)
-	base := testdb.DatabaseOn(t, admin.String(), "dispatch_test")
+	base := testdb.DatabaseOn(t, admin.String(), "", "dispatch_test")
 	withPoolSize, err := url.Parse(base)
 	if err != nil {
-		t.Fatalf("parse test database URL: %v", err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the test database URL does not parse")
 	}
 	query := withPoolSize.Query()
 	query.Set(poolSizeParam, "4")
@@ -823,7 +818,7 @@ func TestMigrateRecordsTheVersionUnderTheValuesResetGives(t *testing.T) {
 func openIsolatedStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
-	return storeWithPool(t, testdb.DatabaseOn(t, admin.String(), "dispatch_test"), configure)
+	return storeWithPool(t, testdb.DatabaseOn(t, admin.String(), "", "dispatch_test"), configure)
 }
 
 // openTestStoreWithPool is openTestStore on a pool built as openIsolatedStoreWithPool builds its
@@ -837,17 +832,15 @@ func openTestStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *Store
 	return storeWithPool(t, copyOfTemplate(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), template), configure)
 }
 
-// storeWithPool is a store on databaseURL whose pool is built as the shared pool is
-// (scanTimestampsInUTC on each connection), so a test can hold every connection the pool can give
-// and read each one. configure is given the pool's config before it opens, for the size a test
-// needs (MaxConns) or a tracer of its own.
+// storeWithPool is a store on databaseURL whose pool is built as the shared pool is (PoolConfig),
+// so a test can hold every connection the pool can give and read each one. configure is given the
+// pool's config before it opens, for the size a test needs (MaxConns) or a tracer of its own.
 func storeWithPool(t *testing.T, databaseURL string, configure func(*pgxpool.Config)) *Store {
 	t.Helper()
-	config, err := pgxpool.ParseConfig(databaseURL)
+	config, err := PoolConfig(databaseURL)
 	if err != nil {
 		t.Fatalf("parse the isolated database's URL: %v", err)
 	}
-	config.AfterConnect = scanTimestampsInUTC
 	configure(config)
 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
@@ -875,7 +868,7 @@ const appliedCheck = `select name, checksum, applied_checksum from "schema_migra
 // connectForTest opens one connection of its own to store's database, closed when t ends.
 func connectForTest(t *testing.T, ctx context.Context, store *Store) *pgx.Conn {
 	t.Helper()
-	conn, err := pgx.Connect(ctx, store.Pool.Config().ConnString())
+	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect to the test database: %v", err)
 	}
@@ -1023,8 +1016,8 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 // The store runs under production's Timeout, 5 s, on a fake clock. Under a shorter Timeout an
 // alter that gives up sooner passes - one under a shorter lock_timeout set after the pin, one
 // that locks NOWAIT, or one bounded by anything else short of 5 s - and no assertion that ends
-// sooner fails on each of those. So each row waits out the 5 s of each attempt that times out, an
-// exception to the 1 s bar. Read on the database's clock from the moment pg_locks gives as the
+// sooner fails on each of those. So each row waits out the 5 s of each attempt that times out.
+// Read on the database's clock from the moment pg_locks gives as the
 // start of the first attempt's wait for the holder's lock (lockWaitBegan) to prepareVersionTable's
 // return (waitedSince), prepareVersionTable returns, where the holder stays, no sooner than every
 // attempt's 5 s after that wait began, which each of those fails, and no later than 5 s past them,
@@ -1274,7 +1267,7 @@ const latestVersion = math.MaxInt
 // answers at once. The ladder's mutex guards its entries and its list, and is never held through a
 // build or a wait: with one lock held through every build, four of ten tests that asked for a
 // template already built waited 1.0 to 9.8 s behind builds of other versions, 49.6 s of 131 s of
-// test time blocked on that lock (a block profile in the pod, INFRA-6349).
+// test time blocked on that lock (a block profile in the pod).
 type templateLadder struct {
 	// migrations is the set the ladder applies: the shipped set for the package's ladder
 	// (migratedTemplates), a set of a test's own for a ladder that test builds.
@@ -1312,9 +1305,8 @@ func newTemplateLadder(migrations func(t *testing.T) []pgmigrate.Migration) *tem
 }
 
 // migratedTemplates is the package's ladder, over the shipped set. openMigratedTestStore clones
-// one of its templates for each test that starts from a migrated schema, where the test used to
-// create an empty database and apply the whole history to it itself: 97 tests did, 63% of the
-// package's time (a run on 4 CPUs, 2026-11-22). TestMain drops its templates (dropAll).
+// one of its templates for each test that starts from a migrated schema. TestMain drops its
+// templates (dropAll).
 var migratedTemplates = newTemplateLadder(shippedMigrations)
 
 // openMigratedTestStore returns a store on a database of the test's own, dropped when the test
@@ -1338,8 +1330,8 @@ func adminDatabaseURL(t *testing.T) url.URL {
 	t.Helper()
 	admin, err := url.Parse(testdb.WithConnectDeadline(t, testDatabaseURL(t)))
 	if err != nil {
-		// url.Parse's own error quotes the URL it was given, so only the error it wraps is printed.
-		t.Fatalf("parse test database URL: %v", errors.Unwrap(err))
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the test database URL does not parse")
 	}
 	admin.Path = "/postgres"
 	return *admin

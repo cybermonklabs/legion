@@ -137,10 +137,9 @@ func namedWith[O any](j namedRequests, err error, opts []O) error {
 // requestContext is the context nats.go makes a request with opts under: the one the last
 // nats.Context among opts gives, since nats.go applies the options in order, and
 // context.Background() when they give none. The callers that bound a legacy JetStream request by
-// their own deadline give it that way: the takeover and kept-lane reads (TakeoverRecords,
-// KeptRoleLanes), the leader read of a key (KeyValue.GetFromLeader), the stream ensure's requests
-// (requestsUnder), and callers outside this package, such as the listener's /healthz read of its
-// durable.
+// their own deadline give it that way: the takeover records' read (TakeoverRecords), the leader
+// read of a key (KeyValue.GetFromLeader), the stream ensure's requests (requestsUnder), and
+// callers outside this package, such as the listener's /healthz read of its durable.
 func requestContext[O any](opts []O) context.Context {
 	for i := len(opts) - 1; i >= 0; i-- {
 		if given, ok := any(opts[i]).(nats.ContextOpt); ok {
@@ -465,4 +464,11 @@ func connecting(conn *nats.Conn) bool {
 	default:
 		return true
 	}
+}
+
+// GetMsg is the stream message get of one sequence (KeyValue.GetRevisionFromLeader), named as
+// GetLastMsg is.
+func (j namedRequests) GetMsg(stream string, seq uint64, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+	message, err := j.JetStreamContext.GetMsg(stream, seq, opts...)
+	return message, namedWith(j, err, opts)
 }

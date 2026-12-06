@@ -25,7 +25,7 @@ type route struct {
 	event []byte
 }
 
-// routes are the three webhook routes, each signing as its sender does.
+// routes are the two webhook routes, each signing as its sender does.
 var routes = []route{
 	{
 		name: "slack",
@@ -66,25 +66,6 @@ var routes = []route{
 		},
 		event: []byte(`{"ref":"refs/heads/main","after":"` + strings.Repeat("a", 40) +
 			`","repository":{"name":"legion","owner":{"login":"sjawhar"},"full_name":"sjawhar/legion"}}`),
-	},
-	{
-		name: "ghostwispr",
-		handler: func(secret string, publisher Publisher, bodies *BodyBudget) http.Handler {
-			return GhostWisprHandler(secret, publisher, bodies)
-		},
-		request: func(secret string, body io.Reader, size int) *http.Request {
-			data, signed := readSigned(body, secret != "")
-			req := httptest.NewRequest(http.MethodPost, "/webhook/ghostwispr", body)
-			req.Header.Set("X-GhostWispr-Delivery", "d-budget")
-			req.Header.Set("X-GhostWispr-Event", "summary_ready")
-			if signed {
-				req.Header.Set("X-GhostWispr-Signature", ghostWisprSign(secret, data))
-				req.Body = io.NopCloser(bytes.NewReader(data))
-			}
-			req.ContentLength = int64(size)
-			return req
-		},
-		event: []byte(`{"event_type":"summary_ready","payload":{"session_id":"20261122060000","type":"summary_ready"}}`),
 	},
 }
 
@@ -153,20 +134,18 @@ func signEmpty(name string, req *http.Request, body []byte) {
 		req.Header.Set("X-Slack-Signature", slackSign("", req.Header.Get("X-Slack-Request-Timestamp"), body))
 	case "github":
 		req.Header.Set("X-Hub-Signature-256", githubSign("", body))
-	case "ghostwispr":
-		req.Header.Set("X-GhostWispr-Signature", ghostWisprSign("", body))
 	}
 	req.Body = io.NopCloser(bytes.NewReader(body))
 }
 
-// Slack and Ghost Wispr bodies draw from the one budget GitHub bodies draw from, on the terms
+// Slack bodies draw from the one budget GitHub bodies draw from, on the terms
 // TestGitHubHandlerServesADeliveryBehindSlowSenders holds the GitHub route to: a body is charged as
 // it arrives, at most twice what it has sent, and given back when its handler returns. Here three
 // trickling GitHub senders and one that sent only headers hold their part of the budget when a
-// Slack event and a Ghost Wispr event arrive on a slow link, each pausing after 4 KiB: each adds
-// twice what it sent to the same budget, both are served once they resume, both give their part
-// back, and a signed GitHub push is still served at once.
-func TestSlackAndGhostWisprBodiesDrawFromTheBudgetGitHubBodiesDo(t *testing.T) {
+// Slack event arrives on a slow link, pausing after 4 KiB: it adds twice what it sent to the same
+// budget, is served once it resumes, gives its part back, and a signed GitHub push is still served
+// at once.
+func TestSlackBodiesDrawFromTheBudgetGitHubBodiesDo(t *testing.T) {
 	const (
 		secret = "s"
 		sent   = 4096
@@ -187,54 +166,44 @@ func TestSlackAndGhostWisprBodiesDrawFromTheBudgetGitHubBodiesDo(t *testing.T) {
 	const trickling = 3 * 2 * sent
 	awaitBudget(t, bodies, trickling, false)
 
+	// The Slack event, padded so that it pauses with more of it still to come. The copy keeps the
+	// route's own event as it is.
+	slack := routeNamed(t, "slack")
 	resume := make(chan struct{})
-	var answered sync.WaitGroup
-	held := int64(trickling)
-	var recorders []*httptest.ResponseRecorder
-	for _, r := range routes {
-		if r.name == "github" {
-			continue
-		}
-		// The event, padded so that it pauses with more of it still to come. The copy keeps the
-		// route's own event as it is.
-		body := append(bytes.Clone(bytes.TrimSuffix(r.event, []byte("}"))), []byte(`,"pad":"`+strings.Repeat("p", 3*sent)+`"}`)...)
-		req := r.request(secret, bytes.NewReader(body), len(body))
-		req.Body = io.NopCloser(&pausedBody{data: body, pauseAt: sent, resume: resume})
-		rr := httptest.NewRecorder()
-		recorders = append(recorders, rr)
-		answered.Add(1)
-		go func() {
-			defer answered.Done()
-			r.handler(secret, pub, bodies).ServeHTTP(rr, req)
-		}()
-		held += 2 * sent
-		awaitBudget(t, bodies, held, false)
-		t.Logf("a %s body paused after %d bytes: the budget holds %d bytes", r.name, sent, held)
-	}
+	body := append(bytes.Clone(bytes.TrimSuffix(slack.event, []byte("}"))), []byte(`,"pad":"`+strings.Repeat("p", 3*sent)+`"}`)...)
+	req := slack.request(secret, bytes.NewReader(body), len(body))
+	req.Body = io.NopCloser(&pausedBody{data: body, pauseAt: sent, resume: resume})
+	rr := httptest.NewRecorder()
+	answered := make(chan struct{})
+	go func() {
+		defer close(answered)
+		slack.handler(secret, pub, bodies).ServeHTTP(rr, req)
+	}()
+	held := int64(trickling + 2*sent)
+	awaitBudget(t, bodies, held, false)
+	t.Logf("a slack body paused after %d bytes: the budget holds %d bytes", sent, held)
 	close(resume)
-	answered.Wait()
-	for i, rr := range recorders {
-		if rr.Code != http.StatusOK {
-			t.Fatalf("event %d: status %d %q, want 200", i, rr.Code, strings.TrimSpace(rr.Body.String()))
-		}
+	<-answered
+	if rr.Code != http.StatusOK {
+		t.Fatalf("the Slack event: status %d %q, want 200", rr.Code, strings.TrimSpace(rr.Body.String()))
 	}
 	awaitBudget(t, bodies, trickling, false)
 	pub.mu.Lock()
 	published := len(pub.published)
 	pub.mu.Unlock()
-	if published != 2 {
-		t.Fatalf("published %d envelopes, want the Slack event's and the Ghost Wispr event's", published)
+	if published != 1 {
+		t.Fatalf("published %d envelopes, want the Slack event's", published)
 	}
-	took := requireServedPushes(t, github, secret, "three trickling senders, one that sent only headers and two served events", 1)
+	took := requireServedPushes(t, github, secret, "three trickling senders, one that sent only headers and a served event", 1)
 	t.Logf("push served in %s", took.Round(time.Millisecond))
 }
 
 // shortRoomWaits shortens every route's room wait to wait for the rest of the test.
 func shortRoomWaits(t *testing.T, wait time.Duration) {
 	t.Helper()
-	slack, github, ghost := slackRoomWait, githubRoomWait, ghostWisprRoomWait
-	slackRoomWait, githubRoomWait, ghostWisprRoomWait = wait, wait, wait
-	t.Cleanup(func() { slackRoomWait, githubRoomWait, ghostWisprRoomWait = slack, github, ghost })
+	slack, github := slackRoomWait, githubRoomWait
+	slackRoomWait, githubRoomWait = wait, wait
+	t.Cleanup(func() { slackRoomWait, githubRoomWait = slack, github })
 }
 
 // A delivery whose body does not fit the budget waits its route's room wait for room, and is then
@@ -282,7 +251,7 @@ func TestADeliveryThatFindsNoRoomIsAnswered503AfterItsRoomWait(t *testing.T) {
 	}
 	scrape := httptest.NewRecorder()
 	refusedCount.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	for _, path := range []string{"/webhook/slack", "/webhook/github", "/webhook/ghostwispr"} {
+	for _, path := range []string{"/webhook/slack", "/webhook/github"} {
 		if want := `refused{path="` + path + `"} 1`; !strings.Contains(scrape.Body.String(), want) {
 			t.Fatalf("the refusal counter reads\n%s\nwant a line %s", scrape.Body.String(), want)
 		}

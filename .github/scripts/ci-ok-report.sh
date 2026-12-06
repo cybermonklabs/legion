@@ -88,8 +88,8 @@
 # the post, is retried on gh-read.sh's one ladder, whose GH_RETRY_SECONDS is the tests' knob for
 # the delay (that file says when it stops sooner); a post refused at every attempt fails the step
 # with nothing posted, and the run's other jobs run on — the ci-ok job then posts the verdict at
-# the end of the run, unless .github/workflows/dequeued.yaml force-cancels the run first, which
-# leaves every `if: always()` step skipped.
+# the end of the run, unless .github/workflows/merge-group-removed.yaml force-cancels the run first,
+# when the queue deletes the group's branch, which leaves every `if: always()` step skipped.
 #
 # The verdict is ci-ok.sh's, over the NEEDS this script builds: `changes`' result and outputs as
 # `toJSON(needs.changes)` gave them to the reporting job, and every other job's result as above.

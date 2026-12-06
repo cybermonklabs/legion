@@ -525,12 +525,13 @@ test("a draft's bare key and #id get the titled pills a reader of the stored tex
 
 // The record the write will have decides which question map a draft's `#id` reads, and nothing
 // else does (`draftSource`): a reply to a comment on an issue is in its parent's scope, so its
-// `#q2` gets the pill that scope declares, never the one the issue's spec would.
+// `#q2` gets the pill that scope declares, never the one the issue's spec would. The reply's
+// source names its document, `notes-1`, whose map the draft then reads (`useQuestionMap`).
 test("a reply's #id gets the pill its parent comment's scope declares, not the spec's", async () => {
   const user = userEvent.setup();
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockImplementation(
-    async (kind) =>
-      kind === "comment"
+    async (kind, id) =>
+      (kind === "comment" && id === "comment-9") || (kind === "artifact" && id === "notes-1")
         ? {
             document: "notes-1",
             questions: [{ ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" }],
@@ -555,7 +556,10 @@ test("a reply's #id gets the pill its parent comment's scope declares, not the s
         { href: "/issues/CORE-1/asks/ask-2", name: "Which way round?" },
       ])
     );
-    expect(getReferenceQuestions.mock.calls).toEqual([["comment", "comment-9"]]);
+    expect(getReferenceQuestions.mock.calls).toEqual([
+      ["comment", "comment-9"],
+      ["artifact", "notes-1"],
+    ]);
   } finally {
     view.unmount();
     getReferenceQuestions.mockRestore();

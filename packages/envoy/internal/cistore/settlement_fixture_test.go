@@ -185,7 +185,7 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 	}
 	// The reconcile's writer, which records the statuses Dispatch reads of GitHub into the same
 	// bucket the listener's store settles from.
-	writer, err := cistore.OpenWriter(client.Connection(), client.JS(), logging.New("reconcile"))
+	writer, err := cistore.OpenWriter(client.Connection(), client.JS(), logging.New("reconcile"), cistore.NewVerifyWatch(logging.New("reconcile")))
 	if err != nil {
 		t.Fatalf("open the reconcile's writer: %v", err)
 	}

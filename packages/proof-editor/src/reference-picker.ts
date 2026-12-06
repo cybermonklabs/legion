@@ -37,7 +37,6 @@ import { $prose } from "@milkdown/kit/utils";
  *  inside them: the picker never opens over the mention it has just written. */
 const LEAF_CHAR = "\ufffc";
 
-/** What stands before the caret, as the host's picker reads a draft. */
 export interface ReferencePickerCaret {
   /** The text of the block the caret stands in, up to the caret. The host reads its open door
    *  and its query from these characters, and answers with offsets into them. */
@@ -49,8 +48,6 @@ export interface ReferencePickerCaret {
   readonly bottom: number;
 }
 
-/** The host's side of the picker, the whole of it in one value, as `EditorReferences` is:
- *  `ProofEditorHandle.setReferencePicker` replaces the last one. */
 export interface EditorReferencePicker {
   /** Called whenever what stands before the caret changes, and with `undefined` whenever there
    *  is nothing to pick for: no focus, a selection that is not a caret, or a caret in code,
@@ -62,8 +59,6 @@ export interface EditorReferencePicker {
   pressKey(key: string): boolean;
 }
 
-/** A pick, in the text the editor last reported: the words to write, and the stretch of that
- *  text they replace - the trigger the reader typed through the caret. */
 export interface ReferenceInsertion {
   readonly text: string;
   readonly start: number;
@@ -83,7 +78,6 @@ export interface ReferenceInsertion {
 }
 
 interface ReferencePickerState {
-  /** What the host last set, or `null` while it has set none. */
   readonly picker: EditorReferencePicker | null;
   readonly focused: boolean;
 }
@@ -94,15 +88,11 @@ type PickerChange =
 
 const pickerKey = new PluginKey<ReferencePickerState>("dispatch-reference-picker");
 
-/** Where the caret's own text block's text starts in the document, and what it holds up to the
- *  caret. */
 interface CaretText {
   readonly start: number;
   readonly text: string;
 }
 
-/** The caret's text block read, or undefined when the selection is not a caret standing in text
- *  a reference may be written in. The words of a link are masked (`LEAF_CHAR`). */
 function caretText(state: EditorState): CaretText | undefined {
   const { empty, $head } = state.selection;
   if (!empty) return undefined;
@@ -145,7 +135,6 @@ function insertionTransaction(
   // as the words with the address dropped. Today's commonmark schema has the mark.
   if (href !== undefined && link === undefined) return undefined;
   const transaction = state.tr.insertText(text, from, to);
-  // Where the caret lands is the write's own doing: the reader types on after the reference.
   const after = from + text.length;
   if (link !== undefined) transaction.addMark(from, after, link);
   transaction.setSelection(TextSelection.create(transaction.doc, after));
@@ -154,11 +143,6 @@ function insertionTransaction(
   return link === undefined ? transaction : transaction.setStoredMarks(marks);
 }
 
-/**
- * Writes `insertion` into the document as one transaction and dispatches it, answering whether
- * it did. Nothing is dispatched for an insertion the document no longer fits, so a refused pick
- * leaves the document exactly as it was.
- */
 export function insertReference(
   state: EditorState,
   dispatch: (transaction: Transaction) => void,
@@ -189,8 +173,6 @@ function sameCaret(
   );
 }
 
-/** What the host is told about the caret as the view stands, with the place to draw by read
- *  from the view itself. */
 function readCaret(view: EditorView): ReferencePickerCaret | undefined {
   const caret = caretText(view.state);
   if (caret === undefined) return undefined;
@@ -257,7 +239,6 @@ export const referencePickerPlugin = $prose(
     })
 );
 
-/** Hosts `picker` in the document, in place of whatever was hosted before; `null` hosts none. */
 export function setReferencePicker(view: EditorView, picker: EditorReferencePicker | null): void {
   const current = pickerKey.getState(view.state);
   if (current === undefined || current.picker === picker) return;

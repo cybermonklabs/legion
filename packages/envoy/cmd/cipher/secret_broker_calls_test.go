@@ -48,7 +48,7 @@ func recordBrokerCalls(t *testing.T) func() []string {
 // for its settings and for a reread and for nothing else: no request (POST /v1/requests) and no
 // grant route, which is how a credential leaves the broker.
 func TestNoSecretFormAsksTheBrokerForACredential(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.recordBrokerCalls, t.Setenv at secret_broker_calls_test.go:39); it signals the test process or changes its signal handling (main.onEachStore, main.useGCPIdentity, main.userinfoOf, (gcloudToken).Token, main.runGcloud, main.runRecorded, main.watchSignalsWhileGcloudRuns, signal.Notify at secret_gcp.go:558); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:385).
+	// Not parallel: it sets environment variables of the whole process (main.recordBrokerCalls, t.Setenv at secret_broker_calls_test.go:39); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		store.put(t, "HELD_TEST", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent}, "v1")
 		calls := recordBrokerCalls(t)
@@ -67,7 +67,7 @@ func TestNoSecretFormAsksTheBrokerForACredential(t *testing.T) {
 			t.Run(form.args[0], func(t *testing.T) {
 				before := len(calls())
 				useStdin(t, form.stdin)
-				if _, stderr, code := runSecret(form.args...); code != 0 {
+				if _, stderr, code := runSecretOn(t, store.stores(), form.args...); code != 0 {
 					t.Fatalf("exit %d, stderr %q; want 0", code, stderr)
 				}
 				made := calls()[before:]

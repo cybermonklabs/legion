@@ -19,6 +19,7 @@ import (
 // the live token is taken and not counted; and a token the document has moved past is still 409
 // PRECONDITION_FAILED naming the live token and version, and the field the token goes in.
 func TestV2UploadReplacingADocumentChecksTheBaseItNames(t *testing.T) {
+	t.Parallel()
 	registry := metrics.New()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry})
 	issue := createArtifactIssue(t, handler)
@@ -105,6 +106,7 @@ func TestV2UploadReplacingADocumentChecksTheBaseItNames(t *testing.T) {
 // counted, as /api/v1 takes it (INFRA-4980). A first upload of a name, which replaces no version,
 // is refused a token as /api/v1 refuses it.
 func TestV2MultipartUploadNamesItsBaseInItsForm(t *testing.T) {
+	t.Parallel()
 	registry := metrics.New()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry})
 	issue := createArtifactIssue(t, handler)
@@ -159,6 +161,7 @@ func TestV2MultipartUploadNamesItsBaseInItsForm(t *testing.T) {
 // and writes nothing. A document's version carries no token on that list: a document's token is
 // its live text's.
 func TestV2FileReplacementNamesTheTokenTheVersionsListAnswers(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	issue := createArtifactIssue(t, handler)
 	target := "/api/v2/issues/" + issue.Key + "/artifacts"

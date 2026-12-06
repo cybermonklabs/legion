@@ -845,9 +845,9 @@ echo "zombie: [$(proc_start "$zombie")]"
 echo "live: [$(proc_start "$parent")] [$(start_of "$parent")]"
 `);
       expect(r.err).toBe("");
-      const live = /^live: \[(\d+)\] \[(\d+)\]$/m.exec(r.out);
-      expect(r.out).toStartWith("zombie: []\n");
-      expect(live?.[1]).toBe(live?.[2]);
+      // One match, so a proc_start that printed nothing for the live parent fails too: the zombie
+      // has no start, and the parent's start is a number equal to its stat field 22.
+      expect(r.out).toMatch(/^zombie: \[\]\nlive: \[(\d+)\] \[\1\]\n$/);
     },
     slow
   );

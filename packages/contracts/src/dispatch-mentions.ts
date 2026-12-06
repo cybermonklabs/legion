@@ -78,8 +78,6 @@ export function wordsPieceUnder(
   };
 }
 
-/** How the words `pieces` make up are formatted (`WordsFormatting`): mixed where two of them
- *  differ, and otherwise whatever every one of them is. */
 export function wordsFormatting(pieces: readonly WordsPiece[]): WordsFormatting {
   const [first, ...rest] = pieces;
   if (first === undefined) {
@@ -98,15 +96,10 @@ export function wordsFormatting(pieces: readonly WordsPiece[]): WordsFormatting 
  *  both sides as the one link they are. */
 export const HARD_BREAK_PIECE: WordsPiece = { code: false, formatting: "hard break" };
 
-/** A reference as its text writes it, which is everything its reading depends on. */
 export interface WrittenReference {
-  /** The address as its author wrote it: a link's destination, or the reference standing on its
-   *  own. */
   readonly address: string;
   /** Whether the address names a party, by the caller's own reading of it. */
   readonly party: boolean;
-  /** The words of the link that holds the address, as a reader of the parsed text sees them, or
-   *  undefined for an address standing on its own. */
   readonly words?: string;
   /** How those words are formatted (`WordsFormatting`); plain where it is left out. */
   readonly wordsFormatting?: WordsFormatting;

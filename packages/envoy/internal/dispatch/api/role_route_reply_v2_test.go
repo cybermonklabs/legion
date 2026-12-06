@@ -37,6 +37,7 @@ func (rig *roleRouteReplies) replyCommentV2(t *testing.T, comment mentionedComme
 // it is not live, is refused 403 REPLY_FORBIDDEN; a role lookup the listener does not answer is 503
 // ENVOY_UNAVAILABLE; and a failed read of the attempt's route is 500, never a refusal.
 func TestAV2ReplyToARoleRouteAttemptComesFromTheRolesHolder(t *testing.T) {
+	t.Parallel()
 	const holderA, holderB, other = "ses_role_a", "ses_role_b", "ses_role_other"
 
 	t.Run("a different session takes R: its reply and its error callback are accepted", func(t *testing.T) {

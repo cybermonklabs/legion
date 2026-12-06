@@ -6,6 +6,8 @@
 # a job that runs dependency code holds no credential and ends in the no-credential
 # tripwire; every checkout persists no credential, and a checkout comes before the step that runs
 # release-push.sh;
+# a step's local composite actions are read once each per walk, and one outside the checkout is
+# refused, never read;
 # release_publish stays in its concurrency group; and a job condition downstream of a skippable job
 # calls `always()` and tests the result of every job whose outputs it reads. The check is a tripwire
 # over named patterns (the commands, actions and paths its lists hold), not a proof that no other
@@ -46,7 +48,7 @@ fixture() {
 run_check() {
   local root=$1
   set +e
-  out=$(cd "$root" && "./.github/scripts/check-release-credentials.sh" 2>&1)
+  out=$(cd "$root" && "./.github/scripts/check-release-credentials.sh" 2>&1 | tr -d '\000')
   status=$?
   set -e
 }
@@ -1181,6 +1183,202 @@ run_check "$root"
 check "an action whose step runs a cd and then the bare path: exits 1" "$(is "$status" 1)"
 check "names the action's step and the script it runs" \
   "$(contains "$out" "whose step 'Scan' runs '.github/scripts/check-private-names.sh'")"
+
+echo "case: one walk reads each local composite action once, through a diamond 13 deep and a cycle"
+# The verdict is how many times the check opens an action.yml, its work, not a time: a walk that
+# read an action once for each path to it would read d13 2^12 times, and a cycle a walk did not end
+# would never finish.
+# record_reads <root>: a sitecustomize.py in the fixture's .github/scripts, which Python imports at
+# its start since the script puts that folder on PYTHONPATH: an audit hook that notes each open of
+# a file named action.yml or action.yaml and, at exit, writes each one's path, a line each, to
+# <root>/action-reads.
+record_reads() {
+  cat > "$1/.github/scripts/sitecustomize.py" <<'PY'
+import atexit
+import os
+import sys
+
+out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "action-reads")
+opened = []
+
+
+def note(event, args):
+    if event == "open" and isinstance(args[0], (str, bytes, os.PathLike)):
+        path = os.fsdecode(args[0])
+        if os.path.basename(path) in ("action.yml", "action.yaml"):
+            opened.append(path)
+
+
+def write():
+    with open(out, "w") as file:
+        file.writelines(path + "\n" for path in opened)
+
+
+sys.addaudithook(note)
+atexit.register(write)
+PY
+}
+# reads_of <root>: how many opens the hook of record_reads noted, or `none` when the hook wrote no
+# file, so a check for 0 cannot pass on a hook that never ran.
+reads_of() {
+  if [ -f "$1/action-reads" ]; then
+    echo $(($(wc -l <"$1/action-reads")))
+  else
+    echo none
+  fi
+}
+# diamond <root>: composite actions d01 … d13 in the fixture. Each of d01 … d12 uses the next one
+# twice; d13 runs a command and uses d01 again, its folder spelled through `..`, closing a cycle.
+diamond() {
+  local dir=$1/.github/actions name next n
+  for n in {1..12}; do
+    printf -v name 'd%02d' "$n"
+    printf -v next 'd%02d' $((n + 1))
+    mkdir -p "$dir/$name"
+    printf 'name: %s\nruns:\n  using: composite\n  steps:\n    - uses: ./.github/actions/%s\n    - uses: ./.github/actions/%s\n' \
+      "$name" "$next" "$next" > "$dir/$name/action.yml"
+  done
+  mkdir -p "$dir/d13"
+  printf 'name: d13\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: echo leaf\n    - uses: ./.github/actions/../actions/d01\n' \
+    > "$dir/d13/action.yml"
+}
+root=$(fixture walk-diamond)
+diamond "$root"
+record_reads "$root"
+mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/actions/d01\n'
+run_check "$root"
+reads=$(reads_of "$root")
+check "a plain job's step: exits 0" "$(is "$status" 0)"
+check "one walk reads each of the 13 actions once (read: $reads)" "$(is "$reads" 13)"
+
+root=$(fixture walk-diamond-names)
+diamond "$root"
+record_reads "$root"
+mutate "$root/$NOTES_NAMES" $'      - name: Check the entries name nothing private\n' $'      - uses: ./.github/actions/d01\n      - name: Check the entries name nothing private\n'
+run_check "$root"
+reads=$(reads_of "$root")
+check "a names job's step: exits 0" "$(is "$status" 0)"
+check "its two walks, for dependency code and for actions, each read each of the 13 once (read: $reads)" \
+  "$(is "$reads" 26)"
+
+echo "case: a local action outside the checkout is refused and never read"
+# A valid composite action in a folder beside the fixtures' roots, so `./../beside-checkout` from a
+# root names it: the check refuses a folder by where it resolves, before it opens anything there.
+mkdir -p "$work/beside-checkout"
+printf 'name: outside\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: echo outside\n' \
+  > "$work/beside-checkout/action.yml"
+
+root=$(fixture outside-dotdot)
+record_reads "$root"
+mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./../beside-checkout\n'
+run_check "$root"
+reads=$(reads_of "$root")
+check "./../ in a plain job's step: exits 1" "$(is "$status" 1)"
+check "makes the job a build job, naming the folder outside the checkout" \
+  "$(contains "$out" "job 'changes' runs dependency code (step './../beside-checkout' uses './../beside-checkout', which is outside the repository's checkout)")"
+check "never reads its action.yml (read: $reads)" "$(is "$reads" 0)"
+
+root=$(fixture outside-symlink)
+record_reads "$root"
+mkdir -p "$root/.github/actions"
+ln -s "$work/beside-checkout" "$root/.github/actions/beside"
+mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/actions/beside\n'
+run_check "$root"
+reads=$(reads_of "$root")
+check "a symbolic link in the checkout to a folder outside it: exits 1" "$(is "$status" 1)"
+check "names the linked folder as outside the checkout" \
+  "$(contains "$out" "uses './.github/actions/beside', which is outside the repository's checkout")"
+check "never reads its action.yml (read: $reads)" "$(is "$reads" 0)"
+
+root=$(fixture outside-action-file)
+record_reads "$root"
+mkdir -p "$root/.github/actions/linked"
+ln -s "$work/beside-checkout/action.yml" "$root/.github/actions/linked/action.yml"
+mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/actions/linked\n'
+run_check "$root"
+reads=$(reads_of "$root")
+check "a symbolic link for action.yml to a file outside the checkout: exits 1" "$(is "$status" 1)"
+check "names the linked action.yml as outside the checkout" \
+  "$(contains "$out" "uses './.github/actions/linked', which has an action.yml outside the repository's checkout")"
+check "never reads its action.yml (read: $reads)" "$(is "$reads" 0)"
+
+root=$(fixture outside-names)
+record_reads "$root"
+mutate "$root/$NOTES_NAMES" $'      - name: Check the entries name nothing private\n' $'      - uses: ./../beside-checkout\n      - name: Check the entries name nothing private\n'
+run_check "$root"
+reads=$(reads_of "$root")
+check "./../ in a names job's step: exits 1" "$(is "$status" 1)"
+check "the names job's walk refuses it as an action off the allow-list" \
+  "$(contains "$out" "which brings in './../beside-checkout (is outside the repository's checkout)', which is not on the checker's allow-list")"
+check "neither walk reads its action.yml (read: $reads)" "$(is "$reads" 0)"
+
+echo "case: a symbolic link that loops, or a chain of links too long to follow, is refused as an action with no action.yml, not a crash"
+root=$(fixture loop-symlink)
+mkdir -p "$root/.github/actions"
+ln -s loop "$root/.github/actions/loop"
+mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/actions/loop\n'
+run_check "$root"
+check "a symbolic link that loops: exits 1" "$(is "$status" 1)"
+check "names it as an action with no action.yml" \
+  "$(contains "$out" "uses './.github/actions/loop', which has no action.yml in the checkout for this check to read")"
+check "reports it, not a traceback" "$(is "$(contains "$out" "Traceback")" false)"
+
+# Python 3.12's realpath recurses once per link, so a long chain raises RecursionError.
+root=$(fixture link-chain)
+mkdir -p "$root/.github/actions"
+python3 -c '
+import os, sys
+for i in range(1, 1501):
+    os.symlink(f"c{i + 1}", os.path.join(sys.argv[1], f"c{i}"))
+' "$root/.github/actions"
+mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/actions/c1\n'
+run_check "$root"
+check "a chain of 1500 symbolic links: exits 1" "$(is "$status" 1)"
+check "names it as an action with no action.yml" \
+  "$(contains "$out" "uses './.github/actions/c1', which has no action.yml in the checkout for this check to read")"
+check "reports it, not a traceback" "$(is "$(contains "$out" "Traceback")" false)"
+
+echo "case: a .. after a symbolic link is taken as text, as GitHub's runner takes it, so the check judges the action the step runs"
+# The runner removes a `..` as text before the kernel follows links (.NET's Path.GetFullPath), so
+# `hop/../evil` is `evil`.
+root=$(fixture dotdot-after-link)
+record_reads "$root"
+mkdir -p "$root/tools/inner" "$root/tools/evil" "$root/.github/actions"
+printf 'name: inside\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: echo inside\n' \
+  > "$root/tools/evil/action.yml"
+ln -s ../../tools/inner "$root/.github/actions/hop"
+ln -s "$work/beside-checkout" "$root/.github/actions/evil"
+mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/actions/hop/../evil\n'
+run_check "$root"
+reads=$(reads_of "$root")
+check "a .. after a link into the checkout, and a link outside it: exits 1" "$(is "$status" 1)"
+check "names the folder the step runs as outside the checkout" \
+  "$(contains "$out" "uses './.github/actions/hop/../evil', which is outside the repository's checkout")"
+check "never reads an action.yml (read: $reads)" "$(is "$reads" 0)"
+
+# The `..` removes the loop as text, so the step runs `evil`'s target outside the checkout.
+root=$(fixture loop-dotdot-outside)
+record_reads "$root"
+mkdir -p "$root/.github/actions"
+ln -s loop "$root/.github/actions/loop"
+ln -s "$work/beside-checkout" "$root/.github/actions/evil"
+mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/actions/loop/../evil\n'
+run_check "$root"
+reads=$(reads_of "$root")
+check "a looping link followed by .. and a link outside the checkout: exits 1" "$(is "$status" 1)"
+check "names the folder the step runs as outside the checkout" \
+  "$(contains "$out" "uses './.github/actions/loop/../evil', which is outside the repository's checkout")"
+check "never reads an action.yml (read: $reads)" "$(is "$reads" 0)"
+check "reports it, not a traceback" "$(is "$(contains "$out" "Traceback")" false)"
+
+echo "case: a uses: path holding a NUL byte is refused as an action with no action.yml, not a crash"
+root=$(fixture nul-uses)
+mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: "./.github/actions/x\\0y"\n'
+run_check "$root"
+check "a uses: path holding a NUL byte: exits 1" "$(is "$status" 1)"
+check "names it as an action with no action.yml" \
+  "$(contains "$out" "which has no action.yml in the checkout for this check to read")"
+check "reports it, not a traceback" "$(is "$(contains "$out" "Traceback")" false)"
 
 echo "case: the term list in a build job's verify-build step is refused, as any secret but GITHUB_TOKEN is"
 root=$(fixture terms-in-build-job)

@@ -822,7 +822,7 @@ func newTestServiceInstanceTo(t *testing.T, database *store.Store, logger *slog.
 		Logger:   logger,
 	})
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})

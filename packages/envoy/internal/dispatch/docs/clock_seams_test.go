@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,7 +31,7 @@ func newSeamService(t *testing.T, deps Deps) *Service {
 	t.Helper()
 	service := New(deps)
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -61,7 +62,7 @@ func requireDueAt(t *testing.T, fake *clocktest.Fake, what string, due time.Time
 // zero is DefaultSettle. A clock a test hands is the one the service's timers run on, and the
 // reconciliation's moment is its reading; two moments stay the wall clock's whatever the clock
 // (the drain deadline and the excerpt retry's due time, the last two rows of this file), and so do
-// the timers duty runs until it takes a clock (INFRA-6392).
+// the timers duty runs until it takes a clock.
 func TestDepsClockIsTheRealClockUnlessATestHandsOne(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

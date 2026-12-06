@@ -668,6 +668,7 @@ func TestAnsweringAnApprovalAskNeedsTheApproveScope(t *testing.T) {
 // refused 403 OAUTH_SCOPE_REQUIRED naming approve, with its challenge,
 // rather than told its approval stands.
 func TestTheV2NoOpAnswerOfAnApprovalAskNeedsTheApproveScope(t *testing.T) {
+	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	handler, database := rig.handler, rig.database
 	issue := createInteractionIssue(t, handler, "ACT", "Approving again needs approve", "A spec")

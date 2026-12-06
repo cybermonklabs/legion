@@ -69,7 +69,6 @@ export function mintBlockId(): string {
   return generator();
 }
 
-/** True for a node that carries a block id: every block node except the document root. */
 export function isIdentifiedBlock(node: ProseMirrorNode): boolean {
   return node.isBlock && node.type.name !== 'doc' && BLOCK_ID_ATTR in node.type.spec.attrs!;
 }
@@ -106,7 +105,6 @@ function withParsedBlockId(rule: TagParseRule): TagParseRule {
   } as TagParseRule;
 }
 
-/** Extends a block NodeSchema with the `blockId` attribute and its DOM round-trip. */
 export function withBlockIdSpec(spec: NodeSchema): NodeSchema {
   const toDOM = spec.toDOM;
   return {
@@ -121,10 +119,6 @@ function extend<T extends string>(schema: $NodeSchema<T>): $NodeSchema<T> {
   return schema.extendSchema((prev) => (ctx: Ctx) => withBlockIdSpec(prev(ctx)));
 }
 
-/**
- * Every block schema is re-registered with `blockId`, including the upstream
- * code-block and frontmatter schemas the consumer imports.
- */
 export const blockIdSchemas = [
   codeBlockSchemaExt,
   frontmatterSchema,
@@ -146,7 +140,6 @@ export const blockIdSchemas = [
 
 export const blockIdsPluginKey = new PluginKey<BlockIdCounts>('proof-block-ids');
 
-/** Receives the number of nodes a stamping pass read - see `createBlockIdsPlugin`. */
 export type BlockIdVisitCounter = (read: number) => void;
 
 let visitCounter: BlockIdVisitCounter | null = null;
@@ -171,13 +164,11 @@ interface Span {
   to: number;
 }
 
-/** The spans a batch changed: `before` in the old document, `after` in the new one. */
 interface ChangedSpans {
   before: Span[];
   after: Span[];
 }
 
-/** `spans` clamped to a document of `size`, sorted, and joined where they meet or overlap. */
 function mergeSpans(spans: Span[], size: number): Span[] {
   const clamp = (pos: number): number => Math.min(Math.max(pos, 0), size);
   const sorted = spans
@@ -192,10 +183,6 @@ function mergeSpans(spans: Span[], size: number): Span[] {
   return merged;
 }
 
-/**
- * Every node `spans` touch and every ancestor of one, each handed to `f` once however many
- * spans reach it. Every visit is counted, the repeats included: that is the work done.
- */
 function forEachInSpans(
   doc: ProseMirrorNode,
   spans: readonly Span[],
@@ -222,7 +209,6 @@ function diffSpans(before: ProseMirrorNode, after: ProseMirrorNode): ChangedSpan
   const start = before.content.findDiffStart(after.content);
   const end = start === null ? null : before.content.findDiffEnd(after.content);
   if (start === null || end === null) return { before: [], after: [] };
-  // The two ends may run back past the shared start; the overlap is pushed onto both.
   const overlap = start - Math.min(end.a, end.b);
   const grow = overlap > 0 ? overlap : 0;
   return {
@@ -231,12 +217,6 @@ function diffSpans(before: ProseMirrorNode, after: ProseMirrorNode): ChangedSpan
   };
 }
 
-/**
- * The spans `transactions` changed, each expressed against the one old and the one new
- * document the pass compares: every `[oldStart, oldEnd, newStart, newEnd]` a step's own map
- * reports, the old end mapped back through the steps before it and the new end forward
- * through the steps after it.
- */
 function changedSpans(
   before: ProseMirrorNode,
   after: ProseMirrorNode,
@@ -287,7 +267,6 @@ function changedSpans(
  */
 interface BlockIdCounts {
   counts: Map<string, number>;
-  /** Nodes visited since the state was created; a pass reads its own cost as the difference. */
   read: number;
   spent: boolean;
 }
@@ -301,7 +280,6 @@ function adjustCount(counts: Map<string, number>, node: ProseMirrorNode, by: num
   else counts.delete(id);
 }
 
-/** The blocks-per-id of a whole document: the load's walk, and the rebuild of a spent value. */
 function countEveryBlock(doc: ProseMirrorNode, visits: VisitCount): Map<string, number> {
   const counts = new Map<string, number>();
   doc.descendants((node) => {
@@ -316,7 +294,6 @@ interface MissingBlock {
   node: ProseMirrorNode;
 }
 
-/** No position of a document: the id's holder is a block outside every changed span. */
 const OUTSIDE = -1;
 
 /**
@@ -471,7 +448,6 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
       const after = blockIdsPluginKey.getState(newState);
       // This plugin's own state, so both are there; the key's type does not know it.
       if (before === undefined || after === undefined) return null;
-      // What the state's walks have already read for this batch.
       const visits: VisitCount = { read: after.read - before.read };
       if (transactions.some((tr) => isRemote(tr) || tr.getMeta('document-load'))) {
         visitCounter?.(visits.read);

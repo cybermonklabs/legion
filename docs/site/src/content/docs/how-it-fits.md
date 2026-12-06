@@ -65,8 +65,8 @@ Legion's coordinator works only the issues handed to it, which are the ones carr
 label `legion`. That lets Legion share a project with people and other agents. A person sets the
 label from the issue header, or asks Legion's own **controller** agent to set it for them; the
 controller never hands over work on its own. An agent that finds a problem outside its own issue
-files no issue: it fixes a defect with a clear fix itself, in its own pull request or a separate
-pull request of its tree. The controller files for Legion a defect in a repository the agent's
+files no issue: it fixes a defect with a clear fix itself, in a separate pull request of its tree,
+from `main`. The controller files for Legion a defect in a repository the agent's
 token does not reach, and passes no message on. A problem that needs a decision goes to a person
 in a Dispatch ask.
 

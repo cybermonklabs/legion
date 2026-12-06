@@ -29,7 +29,7 @@ import (
 // The write is the daemon's alone, as a step record's is (403 STEP_WRITER), appends no issue
 // event and reads the issue with no open check. The read writes nothing, reads the project, then
 // all its finished issues in one statement whatever their number, and is a read of the read
-// class (routeDecl.Read at /api/v1, v2ReadClasses at /api/v2), which a read-only credential may
+// class (routeDecl.Read at /api/v1, routeRow.Read at /api/v2), which a read-only credential may
 // call.
 //
 // The refusals of a plan write, beside the step write's STEP_WRITER, the package's own decode

@@ -15,6 +15,9 @@ def is_one_array($slurped): ($slurped | length) == 1 and ($slurped[0] | type) ==
 def one_array($slurped; $what):
   if is_one_array($slurped) then $slurped[0]
   else error("\($what) is not one JSON array: the file holds \($slurped | length) value(s)") end;
+# once_by_key: an array of rights, as rights_json writes them, each right once by its key, in the
+# order the array holds them; where two hold one key, the earlier stays.
+def once_by_key: reduce .[] as $r ([]; if any(.[]; .key == $r.key) then . else . + [$r] end);
 # objs: the objects of a render (a List, an array or a stream of objects) or of a cluster's list,
 # as code-rbac.jq and broker-fence.jq read them.
 def objs: if type == "array" then .[] | objs

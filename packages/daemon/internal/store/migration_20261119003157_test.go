@@ -172,7 +172,7 @@ func TestAPullRequestKeepsItsConflictReadAndMergeForwardFrom20261119003157(t *te
 		Base: "main", HeadSHA: "h7", Failing: []string{}, State: record.PullRequestOpen, ConflictingHead: "h6",
 		ConflictRead: &record.ConflictRead{Head: "h7", Base: "main", At: firstRead},
 		MergeForward: &record.MergeForward{Head: "h6", Base: "main", Phase: phase.Accepting, Why: "merge-next",
-			AskedAt: firstRead.Add(-time.Hour), Landed: "h7", ReviewAsked: true}}
+			AskedAt: firstRead.Add(-time.Hour), Landed: "h7"}}
 	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, written)
 	}); err != nil {

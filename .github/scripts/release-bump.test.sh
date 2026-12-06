@@ -13,6 +13,15 @@
 # The leading-zero case uses the feature range, where `1.010.0` would read its minor field as
 # octal 8 and come back as `1.9.0`, lower than the version it bumps.
 #
+# Case 3 reads a --patch-path over the docs: commit, which bumps nothing on its own, so the
+# --patch-path read alone decides between a patch and none. A stub git first on PATH runs the
+# real one, and fails that read (`git log -1`) as git fails in a repository it cannot read when
+# GIT_FAIL_PATCH_READ is set: the failure must refuse, since none skips the release.
+#
+# Case 4 gives commits that touch pkg/ a message with no text to classify: U+2003 alone, which
+# the shell's [:space:] matches under C.UTF-8, the runner's locale, and an empty one. Each still
+# touches the paths, so it is never empty: none without a --patch-path, a patch with one.
+#
 # Run from anywhere: .github/scripts/release-bump.test.sh
 # CI runs it in ci.yaml's test job.
 set -euo pipefail
@@ -95,5 +104,59 @@ refused 'a pre-release' '1.2.3-rc.1'
 refused 'two fields' '1.2'
 refused 'a leading zero, read as octal' '1.010.0' "$fix..$feat"
 refused 'a leading zero in the major field' '01.2.3'
+
+echo
+echo "Case 3: a --patch-path commit bumps the patch version, and a failed read of them is refused, never none"
+mkdir -p "$work/git-bin"
+cat > "$work/git-bin/git" <<'GIT'
+#!/usr/bin/env bash
+if [ -n "${GIT_FAIL_PATCH_READ:-}" ] && [ "${1:-}" = log ] && [ "${2:-}" = -1 ]; then
+  echo "fatal: the stub git failed this read" >&2
+  exit 128
+fi
+exec "$REAL_GIT" "$@"
+GIT
+chmod +x "$work/git-bin/git"
+REAL_GIT=$(command -v git)
+export REAL_GIT
+# patch_bump <range> <arg>...: runs the script under test from 1.2.3 over <range>, with the <arg>s
+# (its --patch-path options and paths) and the stub git first on PATH; leaves rc, out and err.
+patch_bump() {
+  local range=$1
+  shift
+  set +e
+  out=$(cd "$repo" && PATH="$work/git-bin:$PATH" "$release_bump" 1.2.3 "$range" "$@" 2>"$work/err")
+  rc=$?
+  set -e
+  err=$(<"$work/err")
+}
+patch_bump "$breaking..$docs" --patch-path pkg/ -- pkg/
+check "a docs: commit in a --patch-path, read through the stub: patch" "$(is "$rc $out" "0 1.2.4")"
+patch_bump "$breaking..$docs" --patch-path other/ -- pkg/ other/
+check "no commit in the --patch-path, read through the stub: none" "$(is "$rc $out" "0 none")"
+GIT_FAIL_PATCH_READ=1 patch_bump "$breaking..$docs" --patch-path pkg/ -- pkg/
+check "the --patch-path read failing: exits 1 printing no token" "$(is "$rc|$out" "1|")"
+check "the --patch-path read failing: the error says whether a commit bumps the patch version is unknown" \
+  "$(contains "$err" "^::error::release-bump\.sh: reading the commits in $breaking\.\.$docs that touch a --patch-path failed, so whether one bumps the patch version is unknown")"
+GIT_FAIL_PATCH_READ=1 patch_bump "$fix..$feat" --patch-path pkg/ -- pkg/
+check "a feat: in the range decides alone, and the --patch-path is never read: minor" "$(is "$rc $out" "0 1.3.0")"
+
+echo
+echo "Case 4: a commit that touches the paths is never empty, whatever its message"
+# U+2003 (EM SPACE) as its UTF-8 bytes, so the message does not depend on the test's own locale.
+em=$(printf '\342\200\203')
+check "C.UTF-8's [:space:] matches U+2003, so this case reads that message as the runner's shell does" \
+  "$(LC_ALL=C.UTF-8 bash -c '[[ $1 == [[:space:]] ]]' _ "$em" && echo true || echo false)"
+blank=$(commit pkg "$em")
+printf 'an empty message\n' >> "$repo/pkg/file"
+git -C "$repo" add -A
+git -C "$repo" commit -q --allow-empty-message -m ''
+unsaid=$(git -C "$repo" rev-parse HEAD)
+LC_ALL=C.UTF-8 bump 1.2.3 "$other..$blank"
+check "a message of U+2003 alone, no --patch-path: none, never empty" "$(is "$rc $out" "0 none")"
+LC_ALL=C.UTF-8 patch_bump "$other..$blank" --patch-path pkg/ -- pkg/
+check "a message of U+2003 alone in a --patch-path: patch, never empty, which skips the release" "$(is "$rc $out" "0 1.2.4")"
+LC_ALL=C.UTF-8 patch_bump "$blank..$unsaid" --patch-path pkg/ -- pkg/
+check "an empty message in a --patch-path: patch, never empty" "$(is "$rc $out" "0 1.2.4")"
 
 summary "release-bump.sh"

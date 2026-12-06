@@ -804,9 +804,12 @@ What a reader sees while two servers are serving:
   it indexes then, can keep a record that names no project: `envoy-dispatch census --store` then
   names it `unscoped`. Once every server runs this version, run
   `envoy-dispatch backfill-graph-store` again, which gives it its project.
-- The dashboard's **A new version is available** notice waits until every server runs one
-  version: while two versions are serving, nobody is told to reload. A page that fails to load one
-  of its files reloads itself, at most three times in five minutes.
+- The dashboard's build check offers **A new version is available** only once every server runs
+  one version, so while two versions are serving it tells nobody to reload. A page that receives
+  an event it cannot read offers the same notice at once, even during the rollout; a Reload then
+  can load the earlier version again, which offers it again at the next such event, and nothing
+  is lost. A page that fails to load one of its files reloads itself, at most three times in five
+  minutes.
 - Signing in works whichever server each step reaches, and a sign-in made on one server is good on
   the other.
 

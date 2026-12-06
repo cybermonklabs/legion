@@ -53,6 +53,13 @@ describe("searchAnswer: degraded wording", () => {
     expect(details.degraded).toBe(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE);
   });
 
+  test("labels keyword results after the meaning statement times out", () => {
+    const search = { ...fakeSearchResponse([hit]), degraded: "meaning_timeout" };
+    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+    expect(text).toContain("Searched by keyword only: meaning search timed out.");
+    expect(details.degraded).toBe("meaning_timeout");
+  });
+
   test("names the degraded reason even when the fallback finds nothing", () => {
     const search = degradedResponse([]);
     const { text, details } = searchAnswer(
@@ -129,6 +136,24 @@ describe("searchAnswer: where an ask hit stands", () => {
       askHit({
         state: "answered",
         answer: { user: "ada@example.com", selected: [], text: "The silvered one.", at: "t1" },
+      })
+    );
+
+    expect(lines).toEqual([
+      askHeader,
+      askLine,
+      "  Answered by ada@example.com at t1 · options chosen: none",
+      "  Answer text: The silvered one.",
+    ]);
+  });
+
+  // A server may send `selected: null` rather than an empty list; the hit reads as one with no
+  // option chosen, and still shows the answer's text.
+  test("an answered ask whose selected is null reads as none chosen and keeps its text", () => {
+    const lines = searchText(
+      askHit({
+        state: "answered",
+        answer: { user: "ada@example.com", selected: null, text: "The silvered one.", at: "t1" },
       })
     );
 

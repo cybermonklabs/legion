@@ -676,10 +676,11 @@ func TestReconcileWorkflowStopsAtTheFirstRateLimitAndCapsLastError(t *testing.T)
 // The head pass keeps a `before_merge` result's answer honest, and it reads no delivery
 // setting: the stored heads, the issues and the App are all it needs. A Dispatch whose
 // delivery is not configured still has pull requests, checks and results, so a pass there
-// must still move a head a push moved — otherwise every result recorded at the head before it
-// stands at no basis for good. Driven through runOnce, the entry point that reads the
-// settings. reconcilePullRequestHeads never sees them, so calling it would prove nothing. The
-// population steps, which are the settings' own, must stay idle in the same pass.
+// must still read a row an event left unread and move the head a push moved — otherwise every
+// result recorded at the head before it stands at no basis for good. Driven through runOnce,
+// the entry point that reads the settings. reconcilePullRequestHeads never sees them, so
+// calling it would prove nothing. The population steps, which are the settings' own, must stay
+// idle in the same pass.
 func TestReconcileRefreshesAPullRequestHeadWithNoDeliverySettings(t *testing.T) {
 	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
@@ -705,13 +706,13 @@ func TestReconcileRefreshesAPullRequestHeadWithNoDeliverySettings(t *testing.T) 
 		mustEncode(t, w, []any{})
 	})
 
-	stale := time.Now().Add(-2 * PullRequestHeadStaleAfter)
+	// The row as a write that carried no read of GitHub leaves it: at the head it held, and unread.
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 		Repo: "acme/widgets", Number: 55, HeadSHA: headWas, HeadRef: "legion/" + key, BaseRef: "main",
 		State: "open", IssueKey: &key, AttributionSource: "title_body", AttributionComplete: true,
-		Title: key + " the work", URL: "https://github.com/acme/widgets/pull/55", CheckedAt: &stale,
+		Title: key + " the work", URL: "https://github.com/acme/widgets/pull/55",
 	}); err != nil {
-		t.Fatalf("store the stale head: %v", err)
+		t.Fatalf("store the unread head: %v", err)
 	}
 
 	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed()).runOnce(ctx)
@@ -879,7 +880,7 @@ func TestReconcileReadsAMergedHeadItReJudgedOnlyOnce(t *testing.T) {
 		t.Fatalf("the two passes read the merged pull request from GitHub %d times, want once: the rule that judged the row is the current one now",
 			reads)
 	}
-	stale, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, time.Now())
+	stale, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch)
 	if err != nil {
 		t.Fatalf("list the stale heads: %v", err)
 	}

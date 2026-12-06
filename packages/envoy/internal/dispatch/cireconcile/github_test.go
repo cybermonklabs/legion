@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/url"
@@ -49,14 +50,16 @@ type fakeGitHub struct {
 	runs     map[string][]object
 	suites   map[string][]object
 	statuses map[string][]object
-	// tokenPermissions is what every token the stand-in mints from now on holds, as GitHub's
-	// mint answers it, and minted what each token it has minted holds: a read of commit statuses
-	// with a token that holds no Commit statuses is refused, as GitHub refuses it.
-	// refusedStatuses is the commits whose statuses are refused whatever the token holds, which
-	// is a grant of Commit statuses taken away while a token minted with it lives.
-	tokenPermissions map[string]string
-	minted           map[string]map[string]string
-	refusedStatuses  map[string]struct{}
+	// granted is the App installation's grant, which the installation lookup answers, as GitHub
+	// answers it beside the installation's id. A mint that asks for a permission beyond it is
+	// refused, and a token holds what its mint asked for, or the whole grant where the mint names
+	// no permission, as GitHub mints one. minted is what each token the stand-in has minted holds:
+	// a read of commit statuses with a token that holds no Commit statuses is refused, as GitHub
+	// refuses it. refusedStatuses is the commits whose statuses are refused whatever the token
+	// holds, which is a grant of Commit statuses taken away while a token minted with it lives.
+	granted         map[string]string
+	minted          map[string]map[string]string
+	refusedStatuses map[string]struct{}
 	// etags is the ETag the stand-in last answered each URL with, so a test can read one.
 	etags map[string]string
 	// requests is every request the stand-in received, oldest first.
@@ -152,28 +155,28 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		runs:      map[string][]object{},
 		suites:    map[string][]object{},
 		statuses:  map[string][]object{},
-		// The permissions the installation lookup below answers, with metadata, which GitHub
-		// gives every token: no Commit statuses, so a pass reads no status unless a test grants
-		// one (setTokenPermissions).
-		tokenPermissions: map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read"},
-		minted:           map[string]map[string]string{},
-		refusedStatuses:  map[string]struct{}{},
-		etags:            map[string]string{},
-		limitOnce:        map[string]int{},
-		failOnce:         map[string]int{},
-		stalls:           map[string]time.Duration{},
-		answerCodes:      map[string]int{},
-		refusedChecks:    map[string]struct{}{},
-		nulled:           map[string]nulledHead{},
-		refusedPages:     map[string]map[int]struct{}{},
-		graphQLStalls:    map[string]time.Duration{},
-		cursorsGiven:     map[string]queryAfter{},
+		// The installation's grant, with metadata, which GitHub grants every installation: no
+		// Commit statuses, so a pass reads no status unless a test grants it (setGrant).
+		granted:         map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read"},
+		minted:          map[string]map[string]string{},
+		refusedStatuses: map[string]struct{}{},
+		etags:           map[string]string{},
+		limitOnce:       map[string]int{},
+		failOnce:        map[string]int{},
+		stalls:          map[string]time.Duration{},
+		answerCodes:     map[string]int{},
+		refusedChecks:   map[string]struct{}{},
+		nulled:          map[string]nulledHead{},
+		refusedPages:    map[string]map[int]struct{}{},
+		graphQLStalls:   map[string]time.Duration{},
+		cursorsGiven:    map[string]queryAfter{},
 	}
 	f.mux.HandleFunc(graphQLRoute, f.answerQuery)
 	f.mux.HandleFunc(installationRoute, func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		_, known := f.repos[r.PathValue("owner")+"/"+r.PathValue("repo")]
 		installID := f.installID
+		granted := maps.Clone(f.granted)
 		f.mu.Unlock()
 		if !known {
 			// GitHub answers 404 for a repository the App is not installed on, which the client
@@ -184,14 +187,40 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		f.encode(w, map[string]any{
 			"id":          installID,
 			"app_slug":    "cireconcile-test",
-			"permissions": map[string]string{"checks": "read", "pull_requests": "read", "contents": "read"},
+			"permissions": granted,
 		})
 	})
 	f.mux.HandleFunc(tokenRoute, func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			f.t.Errorf("read the access_tokens body: %v", err)
+			http.Error(w, `{"message":"Problems parsing JSON"}`, http.StatusBadRequest)
+			return
+		}
+		var asked struct {
+			Permissions map[string]string `json:"permissions"`
+		}
+		if len(body) > 0 {
+			if err := json.Unmarshal(body, &asked); err != nil {
+				http.Error(w, `{"message":"Problems parsing JSON"}`, http.StatusBadRequest)
+				return
+			}
+		}
 		f.mu.Lock()
+		permissions := maps.Clone(f.granted)
+		if len(asked.Permissions) > 0 {
+			for permission, access := range asked.Permissions {
+				if held := f.granted[permission]; held != access && (access != "read" || held != "write") {
+					f.mu.Unlock()
+					// GitHub refuses the whole mint when it asks for more than the installation grants.
+					http.Error(w, `{"message":"The permissions requested are not granted to this installation."}`, http.StatusUnprocessableEntity)
+					return
+				}
+			}
+			permissions = maps.Clone(asked.Permissions)
+		}
 		f.mints++
 		token := fmt.Sprintf("ghs_fake_%s_%d", r.PathValue("id"), f.mints)
-		permissions := maps.Clone(f.tokenPermissions)
 		f.minted[token] = permissions
 		f.mu.Unlock()
 		w.WriteHeader(http.StatusCreated)
@@ -469,13 +498,13 @@ func (f *fakeGitHub) setStatuses(repository, sha string, statuses ...object) {
 	f.statuses[repository+"@"+sha] = statuses
 }
 
-// setTokenPermissions makes every token the stand-in mints from now on hold exactly these
-// permissions, as GitHub's mint answers them: the permissions the App's installation grants. A
-// token minted before keeps the permissions it was minted with.
-func (f *fakeGitHub) setTokenPermissions(permissions map[string]string) {
+// setGrant makes the App's installation grant exactly these permissions from now on. The
+// installation lookup answers them, and a token minted from now on holds what its mint asks of
+// them. A token minted before keeps the permissions it was minted with.
+func (f *fakeGitHub) setGrant(permissions map[string]string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.tokenPermissions = maps.Clone(permissions)
+	f.granted = maps.Clone(permissions)
 }
 
 // refuseStatuses makes GitHub refuse one commit's statuses whatever the token holds: the query

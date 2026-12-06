@@ -13,6 +13,7 @@ import (
 // SIGN_IN_REQUIRED, and false for an account entry's token naming no person, whose /api/v2 write
 // is recorded under its account, and for a person at a browser.
 func TestTheV2MeSaysWhetherTheCredentialMustSignInToWrite(t *testing.T) {
+	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
 	const machine, account = "a-machine-token-naming-no-person", "an-account-token-naming-no-person"

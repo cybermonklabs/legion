@@ -60,8 +60,9 @@ const todaysHeadsQuery = `query($owner: String!, $name: String!, $after: String)
   }
 }`
 
-// The permissions GitHub's mint answers for a token of the App's installation, written out in
-// full: one installation that granted the App Commit statuses, and one that did not.
+// The permissions the App's installation grants, written out in full: one installation that
+// granted the App Commit statuses, and one that did not. A mint asks for each of these reads, so
+// GitHub's mint answers its token with the same permissions.
 var (
 	tokenWithStatuses    = map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"}
 	tokenWithoutStatuses = map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read"}
@@ -85,13 +86,13 @@ func commitStatus(id int64, context, state, createdAt string) object {
 }
 
 // headWithStatuses makes the harness's repository a project's default and gives its one head a
-// completed check run under a completed check suite and these commit statuses, and every token the
-// stand-in mints these permissions.
+// completed check run under a completed check suite and these commit statuses, and makes the App's
+// installation grant these permissions.
 func (h *harness) headWithStatuses(permissions map[string]string, statuses ...object) {
 	h.t.Helper()
 	h.seedProjectDefault(rowRepository)
 	h.listHead()
-	h.github.setTokenPermissions(permissions)
+	h.github.setGrant(permissions)
 	h.github.setCheckRuns(gitHubRepository, headSHA,
 		checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-17T05:00:00Z"),
 	)
@@ -351,7 +352,7 @@ func TestReconcileKeepsAHeadsChecksWhenItsStatusesAreRefused(t *testing.T) {
 
 		// The same pass with the query of before: a Reconciler of its own, holding nothing of the
 		// head, whose token holds no Commit statuses.
-		h.github.setTokenPermissions(tokenWithoutStatuses)
+		h.github.setGrant(tokenWithoutStatuses)
 		h.github.forgetRequests()
 		h.github.forgetQueries()
 		h.replica().Pass(h.ctx)
@@ -382,7 +383,7 @@ func TestReconcileKeepsAHeadsChecksWhenItsStatusesAreRefused(t *testing.T) {
 		if refused[checkRunsRoute] != 1 || refused[statusRoute] != 0 {
 			t.Fatalf("the pass sent %v, want the head's check runs read over REST and no status read", refused)
 		}
-		h.github.setTokenPermissions(tokenWithoutStatuses)
+		h.github.setGrant(tokenWithoutStatuses)
 		h.github.forgetRequests()
 		h.replica().Pass(h.ctx)
 		if today := h.github.byRoute(); !maps.Equal(refused, today) {
@@ -399,7 +400,7 @@ func TestReconcileKeepsAHeadsChecksWhenItsStatusesAreRefused(t *testing.T) {
 		h.seedProjectDefault(rowRepository)
 		refused, read := head(7), head(8)
 		h.listHeads(refused, read)
-		h.github.setTokenPermissions(tokenWithStatuses)
+		h.github.setGrant(tokenWithStatuses)
 		for _, pull := range []fakePull{refused, read} {
 			h.github.setCheckRuns(gitHubRepository, pull.sha,
 				atHead(gitHubRepository, pull.sha, checkRun(10+pull.number, "ci-ok", "completed", "success", otherApp, "2026-11-17T05:00:00Z")),

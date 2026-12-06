@@ -461,9 +461,10 @@ func TestAnOrdinaryCatchUpAndAHandOversAreNotDelayed(t *testing.T) {
 	assertDueAtOnce(t, pool, now, "the catch-up of a launch's ready")
 
 	// The hand-over's, which drops the ready's as every catch-up does (DropCatchUps): the composer
-	// every released decision's catch-up goes through (workflow.HandOverKept, CatchUpTheTreesOwed).
+	// every released decision's catch-up goes through (workflow.Engine.HandOverKept,
+	// CatchUpTheTreesOwed).
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return workflow.CatchUpTheTreesOwed(ctx, tx, records, config.DesignGateRootIssues.Steps(), []string{"LEGION-1"}, now)
+		return engine.CatchUpTheTreesOwed(ctx, tx, []string{"LEGION-1"}, now)
 	}); err != nil {
 		t.Fatalf("write the hand-over's catch-up: %v", err)
 	}
@@ -805,7 +806,7 @@ func TestHeldCatchUpsRejoinInIDOrderAndADeletedRowGivesUpItsPlace(t *testing.T) 
 		}
 	}
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := records.DropCatchUps(ctx, tx, keys[1], clock.Now())
+		_, err := records.DropCatchUps(ctx, tx, keys[1])
 		return err
 	}); err != nil {
 		t.Fatal(err)

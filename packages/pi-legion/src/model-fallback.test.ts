@@ -6,7 +6,7 @@ import {
   LEGION_FALLBACK_ENTRY,
   recordedFallbackCooldown,
 } from "@legion/pi-shared/fallback-cooldown";
-import type { HostModel } from "@legion/pi-shared/pi-types";
+import type { AgentEndEvent, HostModel } from "@legion/pi-shared/pi-types";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import {
@@ -39,6 +39,11 @@ const REFUSED = {
     { role: "assistant", stopReason: "error", errorMessage: "Refusal (reasoning_extraction): no" },
   ],
 } as const;
+/** The same refusal ending another run: a new message object, as each run's own reply is. A run
+ * whose end carries the run before's reply object appended none (`createRunEnds`). */
+function refusedAgain(): AgentEndEvent {
+  return { messages: REFUSED.messages.map((message) => ({ ...message })) };
+}
 const CLEAN = { messages: [{ role: "assistant", stopReason: "stop" }] } as const;
 const OVERLOADED = {
   messages: [{ role: "assistant", stopReason: "error", errorMessage: "529 Overloaded" }],
@@ -320,6 +325,23 @@ describe("a fallback the host applied", () => {
     expect(pane.setModelCalls).toEqual([OPUS]);
   });
 
+  // The host republishes the original refusal if the retry it scheduled after a fallback drops
+  // (`session/agent-session.ts:6650-6667, 7277-7284, 7309-7324` at the pinned tag).
+  test("does not step down again when the host walked for a refusal and dropped its retry", async () => {
+    const pane = fixture();
+    pane.chain.set(SONNET, GPT);
+    pane.runner.runStarted();
+    pane.hostFallback(SONNET);
+    pane.runner.armFromEvent(applied(OPUS, SONNET, "default", REFUSAL_REASON), pane.ctx);
+
+    await pane.runner.turnSettled({ ...REFUSED, willContinue: true }, pane.ctx);
+    expect(pane.setModelCalls).toEqual([]);
+
+    pane.runner.stopPassed(REFUSED.messages[0]);
+    await pane.runner.turnSettled({ messages: [...REFUSED.messages] }, pane.ctx);
+    expect(pane.setModelCalls).toEqual([]);
+  });
+
   // The reviewer's own case (dispatch://INFRA-956 R1, round 1): `opus-5-5` refused before any
   // text, which the host walked itself, and then `opus-5` refused after text, which the host
   // leaves where it is. Both refusals land in one turn, and the session must end up one step
@@ -481,7 +503,8 @@ describe("a refusal the host did not walk", () => {
     await pane.runner.turnSettled(REFUSED, pane.ctx);
 
     // The next turn, on the model the first walk moved the session to, is refused as well.
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    pane.runner.runStarted();
+    await pane.runner.turnSettled(refusedAgain(), pane.ctx);
 
     expect(pane.setModelCalls).toEqual([SONNET, GPT]);
     expect(pane.last()?.arming).toEqual({
@@ -496,6 +519,72 @@ describe("a refusal the host did not walk", () => {
     expect(pane.last()?.levels).toEqual({ [OPUS]: 3 });
   });
 
+  // A run that appended no reply ends on the run before's refusal; the fallback walked for that
+  // refusal already, so it takes no step and leaves the cooldown as it was.
+  test("a run stopped before replying leaves the model and cooldown unchanged", async () => {
+    const pane = fixture();
+    pane.chain.set(OPUS, SONNET);
+    pane.chain.set(SONNET, GPT);
+    pane.runner.restore({ levels: { [SONNET]: 2 } }, pane.ctx);
+    pane.runner.runStarted();
+    pane.runner.stopPassed(REFUSED.messages[0]);
+    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    expect(pane.setModelCalls).toEqual([SONNET]);
+    expect(pane.last()?.levels[SONNET]).toBe(2);
+    const saves = [...pane.saved];
+
+    pane.runner.runStarted();
+    pane.runner.stopPassed(undefined);
+    await pane.runner.turnSettled({ messages: [...REFUSED.messages] }, pane.ctx);
+    expect({ modelSwitches: pane.setModelCalls, saves: pane.saved }).toEqual({
+      modelSwitches: [SONNET],
+      saves,
+    });
+  });
+
+  // The host removes the reply it retries. The retry appends no reply and waits on a background
+  // job, so its first end carries an older refusal before any stop pass.
+  test("a deferred retry with no reply does not step down for the refusal before the reply the host removed", async () => {
+    const pane = fixture();
+    pane.chain.set(OPUS, SONNET);
+    pane.chain.set(SONNET, GPT);
+    const retryable = { role: "assistant", stopReason: "error", errorMessage: "529 Overloaded" };
+    pane.runner.runStarted();
+    pane.runner.stopPassed(REFUSED.messages[0]);
+    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    expect(pane.setModelCalls).toEqual([SONNET]);
+    const saves = [...pane.saved];
+
+    pane.runner.runStarted();
+    await pane.runner.turnSettled(
+      { messages: [...REFUSED.messages, retryable], willContinue: true },
+      pane.ctx
+    );
+
+    pane.runner.runStarted();
+    await pane.runner.turnSettled(
+      { messages: [...REFUSED.messages], willContinue: true, awaitingAsyncWork: true },
+      pane.ctx
+    );
+    expect({ modelSwitches: pane.setModelCalls, saves: pane.saved }).toEqual({
+      modelSwitches: [SONNET],
+      saves,
+    });
+  });
+
+  // The first run after restoring a session stops before making a model call. The fallback has
+  // not seen the restored refusal before, so only the stop pass says no new refusal occurred.
+  test("a stop pass with no reply prevents a step for a restored refusal", async () => {
+    const pane = fixture();
+    pane.chain.set(OPUS, SONNET);
+    pane.runner.runStarted();
+    pane.runner.stopPassed(undefined);
+    await pane.runner.turnSettled(REFUSED, pane.ctx);
+
+    expect(pane.setModelCalls).toEqual([]);
+    expect(pane.saved).toEqual([]);
+  });
+
   test("walked after another model change arms a fresh return on the model it leaves", async () => {
     const pane = fixture();
     pane.chain.set(OPUS, SONNET);
@@ -504,8 +593,8 @@ describe("a refusal the host did not walk", () => {
     // The operator's own `/model` onto a third model, which is then refused: the walk that
     // follows continues no walk of this plugin's, so it arms on the model it leaves.
     pane.modelChange(GPT);
-
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    pane.runner.runStarted();
+    await pane.runner.turnSettled(refusedAgain(), pane.ctx);
 
     expect(pane.setModelCalls).toEqual([SONNET, SONNET]);
     expect(pane.last()?.arming).toEqual({
@@ -580,6 +669,97 @@ describe("a refusal the host did not walk", () => {
     });
     expect(pane.last()?.levels).toEqual({ [OPUS]: 2 });
   });
+
+  // When the wait ends with no wake, the pinned host publishes the same run's end again, terminal
+  // (docs/rpc.md, "agent_end", at v18.18.6-sami.20261128-225428): it is no second refusal.
+  test("a republished async-wait refusal steps the model down only once", async () => {
+    const pane = fixture();
+    pane.chain.set(OPUS, SONNET);
+    pane.chain.set(SONNET, GPT);
+    pane.runner.runStarted();
+
+    await pane.runner.turnSettled(
+      { ...REFUSED, willContinue: true, awaitingAsyncWork: true },
+      pane.ctx
+    );
+    expect(pane.setModelCalls).toEqual([SONNET]);
+
+    pane.runner.stopPassed(REFUSED.messages[0]);
+    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    expect(pane.setModelCalls).toEqual([SONNET]);
+  });
+
+  // The host can abort the first run for manual compaction without publishing its end.
+  test("a republished async-wait refusal steps down once after a run with no end", async () => {
+    const pane = fixture();
+    pane.chain.set(OPUS, SONNET);
+    pane.chain.set(SONNET, GPT);
+    pane.runner.runStarted();
+    pane.runner.runStarted();
+
+    await pane.runner.turnSettled(
+      { ...REFUSED, willContinue: true, awaitingAsyncWork: true },
+      pane.ctx
+    );
+    expect(pane.setModelCalls).toEqual([SONNET]);
+
+    pane.runner.stopPassed(REFUSED.messages[0]);
+    await pane.runner.turnSettled({ messages: [...REFUSED.messages] }, pane.ctx);
+    expect(pane.setModelCalls).toEqual([SONNET]);
+  });
+
+  // A scheduled retry that drops before it starts leaves the original refusal as the terminal end.
+  test("a refusal whose scheduled retry drops steps down only at the terminal end", async () => {
+    const pane = fixture();
+    pane.chain.set(OPUS, SONNET);
+    pane.runner.runStarted();
+
+    await pane.runner.turnSettled({ ...REFUSED, willContinue: true }, pane.ctx);
+    expect(pane.setModelCalls).toEqual([]);
+
+    pane.runner.stopPassed(REFUSED.messages[0]);
+    await pane.runner.turnSettled({ messages: [...REFUSED.messages] }, pane.ctx);
+    expect(pane.setModelCalls).toEqual([SONNET]);
+  });
+
+  // A job's result that wakes the session starts a run of its own, whose refusal is a new one.
+  test("a refusal in a new run after an async wait can step down again", async () => {
+    const pane = fixture();
+    pane.chain.set(OPUS, SONNET);
+    pane.chain.set(SONNET, GPT);
+    pane.runner.runStarted();
+
+    await pane.runner.turnSettled(
+      { ...REFUSED, willContinue: true, awaitingAsyncWork: true },
+      pane.ctx
+    );
+    expect(pane.setModelCalls).toEqual([SONNET]);
+
+    pane.runner.runStarted();
+    const reply = { ...REFUSED.messages[0] };
+    pane.runner.stopPassed(reply);
+    await pane.runner.turnSettled({ messages: [...REFUSED.messages, reply] }, pane.ctx);
+    expect(pane.setModelCalls).toEqual([SONNET, GPT]);
+  });
+
+  // The host can start a continuation's run before the end it continues reaches the plugin: its
+  // retry of an empty stop is scheduled before that end is published, so the retry's `agent_start`
+  // comes first (seen in RPC mode at v18.18.6-sami.20261128-225428). The retried end goes on, so
+  // the retry's refusal is the first settled end of its run, and it steps the session down.
+  test("a refusal of a run whose start reached the plugin before the end it continues steps down", async () => {
+    const pane = fixture();
+    pane.chain.set(OPUS, SONNET);
+
+    // The run a background job's result started, then the host's retry of its empty stop.
+    pane.runner.runStarted();
+    pane.runner.runStarted();
+    // The retried end, which the host goes on from, reaches the plugin after the retry started.
+    await pane.runner.turnSettled({ ...CLEAN, willContinue: true }, pane.ctx);
+    // The retry is refused, and the host does not continue it.
+    await pane.runner.turnSettled(REFUSED, pane.ctx);
+
+    expect(pane.setModelCalls).toEqual([SONNET]);
+  });
 });
 
 describe("a turn that no content filter ended", () => {
@@ -588,10 +768,27 @@ describe("a turn that no content filter ended", () => {
     pane.chain.set(OPUS, SONNET);
     await pane.runner.turnSettled(REFUSED, pane.ctx);
     pane.modelChange(OPUS);
-
+    pane.runner.runStarted();
     await pane.runner.turnSettled(CLEAN, pane.ctx);
 
     expect(pane.last()?.levels).toEqual({ [OPUS]: 1 });
+  });
+
+  // The host starts its retry of an empty stop before publishing the retried end. The cost cap
+  // ends the retry before its first model call, so its pass has no reply and its end still carries
+  // the original empty reply. The retry did not earn a reset of the cooldown.
+  test("a retry stopped before its first model call does not reset the cooldown", async () => {
+    const pane = fixture();
+    pane.runner.restore({ levels: { [OPUS]: 2 } }, pane.ctx);
+    const saves = [...pane.saved];
+
+    pane.runner.runStarted();
+    pane.runner.runStarted();
+    await pane.runner.turnSettled({ ...CLEAN, willContinue: true }, pane.ctx);
+    pane.runner.stopPassed(undefined);
+    await pane.runner.turnSettled({ messages: [...CLEAN.messages] }, pane.ctx);
+
+    expect(pane.saved).toEqual(saves);
   });
 
   test("leaves the level alone after a provider error that is no content filter", async () => {
@@ -601,6 +798,7 @@ describe("a turn that no content filter ended", () => {
     pane.modelChange(OPUS);
     const saves = pane.saved.length;
 
+    pane.runner.runStarted();
     await pane.runner.turnSettled(OVERLOADED, pane.ctx);
 
     expect(pane.saved.length).toBe(saves);
@@ -675,7 +873,8 @@ describe("the return to the session's own model", () => {
     await pane.runner.turnSettled(REFUSED, pane.ctx);
     // The fallback model is refused too: the walk goes one step further and the wait doubles.
     pane.live.now += 1_000;
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    pane.runner.runStarted();
+    await pane.runner.turnSettled(refusedAgain(), pane.ctx);
     const dueAt = pane.last()?.arming?.dueAt ?? 0;
     expect(pane.timers).toHaveLength(2);
 
@@ -817,6 +1016,7 @@ describe("the return to the session's own model", () => {
 
     // The turn ends waiting on a background job, as the host settles it, and sends no request
     // after the timer, so no hook makes the return.
+    pane.runner.runStarted();
     await pane.runner.turnSettled(
       { ...CLEAN, willContinue: true, awaitingAsyncWork: true },
       pane.ctx
@@ -999,7 +1199,7 @@ describe("the thinking level the return sets", () => {
   });
 
   // A session that starts on `auto` writes no level entry until a turn resolves it
-  // (`sdk.ts:5581-5585` at the pinned tag), and a session on any other level writes one at once.
+  // (`sdk.ts:5594-5598` at the pinned tag), and a session on any other level writes one at once.
   test("is `auto` for a session that started on auto and wrote no level before the walk", async () => {
     const pane = fixture(SOL);
     pane.modelChange(SOL);
@@ -1137,7 +1337,8 @@ describe("the thinking level the return sets", () => {
     // that level and not the one the walk started at.
     pane.defaultLevels.set(SONNET, "low");
     await pane.runner.turnSettled(REFUSED, pane.ctx);
-    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    pane.runner.runStarted();
+    await pane.runner.turnSettled(refusedAgain(), pane.ctx);
     expect(pane.setModelCalls).toEqual([SONNET, GPT]);
     expect(pane.last()?.arming?.thinkingLevel).toBe("high");
 

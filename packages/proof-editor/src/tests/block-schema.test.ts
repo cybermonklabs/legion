@@ -299,7 +299,6 @@ const decision: BlockTypeSchema = {
   },
 };
 
-/** A schema holding the typed block `type`, its spec built with `renderBlock` when given. */
 function typedSchema(type: BlockTypeSchema, renderBlock?: Parameters<typeof typedBlockSpec>[1]) {
   return new Schema({
     nodes: {
@@ -311,13 +310,11 @@ function typedSchema(type: BlockTypeSchema, renderBlock?: Parameters<typeof type
   });
 }
 
-/** The attributes a rendered DOMOutputSpec array puts on its outermost element. */
 function outerAttrs(spec: unknown): Record<string, unknown> {
   assert(Array.isArray(spec) && typeof spec[1] === 'object', `toDOM = ${JSON.stringify(spec)}`);
   return (spec as [string, Record<string, unknown>])[1];
 }
 
-/** A stand-in for the pasted section element parseDOM reads. */
 function section(attrs: Record<string, string>) {
   return { getAttribute: (name: string) => attrs[name] ?? null } as unknown as HTMLElement;
 }
@@ -398,7 +395,6 @@ const planTaskSchema = {
   ],
 } as const;
 
-/** The error `run` throws, or undefined when it returns. */
 function thrownBy(run: () => unknown): Error | undefined {
   try {
     run();
@@ -491,7 +487,6 @@ await test('typed-block commands refuse a block pointer to a block of their docu
 await test('a retype into a type whose block pointer allows fewer targets refuses a pointer the old type held', async () => {
   const documentRef = 'dispatch://CORE-1/spec';
   const callout = `${documentRef}#b-k1`;
-  // A loose block points at any block; a claim, which may hold it, points only at requirements.
   const retypeSchema = {
     version: 1,
     types: [

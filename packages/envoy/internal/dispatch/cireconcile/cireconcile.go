@@ -153,7 +153,9 @@ type Reconciler struct {
 	// bucket. Every pass calls it and writes through the writer it answers with, binding afresh
 	// rather than keeping one. It fails while NATS is not connected, and while the listener has
 	// not made the bucket; a pass it fails for reads GitHub nothing and leaves the binding to a
-	// later one.
+	// later one. Every writer it binds lists the verify requests from one watch of them that its
+	// caller keeps for the process's life (cistore.VerifyWatch), so a verify pass makes no watch
+	// of its own.
 	Open func() (Writer, error)
 	// ReviewerAppID is the review App's id, Dispatch's DISPATCH_REVIEWER_APP_ID. A verdict check
 	// (`tester`, `architect`) is recorded only when that App created it

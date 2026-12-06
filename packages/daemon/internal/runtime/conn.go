@@ -89,22 +89,13 @@ func RefusalReason(err error) string {
 // an unknown command. Asking the same shim again changes neither.
 var ErrTokenRefused = errors.New("runtime: the shim did not read its projected token")
 
-// WorkspaceWorkTimeout is how long the agent's side is given to read whether its workspace holds
-// work origin does not hold (WorkspaceWorkReader): two jj reads, one of which snapshots the
-// working copy; nothing is packed or pushed. It is the runtimes' budget for the request, not a
-// setting: a read that cannot finish in this long is one the caller is told about rather than one
-// the daemon waits longer for. It is half of the daemon's one-minute sweep, which bounds the
-// sweep's runtime calls, so a jj that runs out of time is answered by the shim's own timeout
-// inside that bound rather than by the caller's deadline.
-const WorkspaceWorkTimeout = 30 * time.Second
-
 // CompactTimeout is how long Oh My Pi is given to shorten a session: the operation's own bound,
 // not worker_rpc_timeout_seconds, because the handoff that shortens it is a model call over the
 // whole transcript where every other request on this interface is a frame the far side answers
-// at once. It is a constant rather than a setting for the reason WorkspaceWorkTimeout is one: a
-// compaction that cannot finish in this long is one the caller is told about rather than one the
-// daemon waits longer for. Ten minutes is the ladder's own widest step (supervise's
-// promptRetryMax), so a compaction never outlasts the wait the stuck claim is already in.
+// at once. It is a constant rather than a setting: a compaction that cannot finish in this long is
+// one the caller is told about rather than one the daemon waits longer for. Ten minutes is the
+// ladder's own widest step (supervise's promptRetryMax), so a compaction never outlasts the wait
+// the stuck claim is already in.
 const CompactTimeout = 10 * time.Minute
 
 // Conn is one agent's live connection, as everything above the transport sees it: a way to ask

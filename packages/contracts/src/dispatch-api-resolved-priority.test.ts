@@ -32,8 +32,6 @@ import {
  * and the document are both written from the one route declaration.
  */
 
-/** ACME-2 as an issue read answers it: every field `IssueSchema` requires, under ACME-1, with no
- *  priority of its own and none of the two fields a Dispatch older than the walk does not send. */
 const ISSUE = {
   key: "ACME-2",
   project: "ACME",
@@ -70,7 +68,6 @@ const READINGS = [
   ["neither field, as a Dispatch older than the walk sends it", {}],
 ] as const;
 
-/** What a parse answered, as a row reads it: the problems zod named, and the value it gave. */
 function parsed(schema: { safeParse(input: unknown): unknown }, input: unknown) {
   const answer = schema.safeParse(input) as {
     readonly data?: unknown;
@@ -125,11 +122,8 @@ describe("the contract's issue schemas carry the priority an issue takes", () =>
   });
 });
 
-/** The document's response shapes, read once by name. */
 const SCHEMAS: Record<string, Record<string, unknown>> = document.components.schemas;
 
-/** The types one declared property takes: its own `type`, a string or a list, and the type of
- *  each member of an `anyOf` or a `oneOf` it is built from. */
 function typesOf(property: unknown): string[] {
   if (property === null || typeof property !== "object") return [];
   const types: string[] = [];
@@ -145,14 +139,12 @@ function typesOf(property: unknown): string[] {
   return [...new Set(types)].sort();
 }
 
-/** One declared shape's property, or undefined where the shape declares none of that name. */
 function propertyOf(schema: string, field: string): unknown {
   const properties = SCHEMAS[schema]?.properties;
   if (properties === null || typeof properties !== "object") return undefined;
   return (properties as Record<string, unknown>)[field];
 }
 
-/** The fields one declared shape requires. */
 function requiredOf(schema: string): string[] {
   const required = SCHEMAS[schema]?.required;
   return Array.isArray(required) ? required.filter((item) => typeof item === "string") : [];
@@ -190,10 +182,8 @@ const NO_PRIORITY = /\bno priority\b/i;
 const READS_P0 = /\bP0\b|\b[Pp]riority (?:of )?0\b/;
 const ARCHITECT = /\barchitect\b/i;
 
-/** The document's operations, read once by path. */
 const PATHS: Record<string, Record<string, unknown>> = document.paths;
 
-/** The description the committed document gives one operation, or "" where it gives none. */
 function descriptionOf(method: string, path: string): string {
   const operation = PATHS[path]?.[method.toLowerCase()];
   if (operation === null || typeof operation !== "object" || !("description" in operation)) {
@@ -215,7 +205,6 @@ describe("the committed OpenAPI document says when a move, a clear or a new chil
   ] as const)("%s %s's description says that %s", (method, path, says, words) => {
     const description = descriptionOf(method, path);
     expect(description, `the committed document describes ${method} ${path}`).not.toBe("");
-    // A sentence is the text cut at each full stop, as the route index test cuts it.
     const sentences = description.split(/[.!?](?:\s+|$)/);
 
     const saying = sentences.filter((sentence) => words.every((word) => word.test(sentence)));

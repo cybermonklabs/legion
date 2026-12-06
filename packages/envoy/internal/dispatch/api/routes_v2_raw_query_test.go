@@ -103,6 +103,7 @@ func declaringFunction(fn *lockFunction) string {
 // function no handler reaches at all - a layer of the chain, a helper - is named until it is
 // listed, so every reader of the raw query outside a handler is one the list states a reason for.
 func TestNoV2HandlerReadsTheRawQuery(t *testing.T) {
+	t.Parallel()
 	graph := copyLockGraph(t)
 	bound := map[string]bool{}
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {

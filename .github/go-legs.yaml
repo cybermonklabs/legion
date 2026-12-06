@@ -137,7 +137,6 @@ packages/daemon:
       - internal/testbuild
       - internal/testlog
       - internal/testnkeys
-      - internal/testparallel
       - internal/testtypes
       - internal/tlsalert
       - internal/treelifecycle
@@ -215,6 +214,7 @@ packages/envoy:
       - internal/cipher/store                   # 62 s
       - internal/cipherclient                   # 49 s
       - internal/cipherclient/repeatprobe
+      - internal/cipher/secretstore/gcp         # 35 s (locally, with a database)
       - internal/cipher/approval                # 33 s
       - internal/cipher/judge                   # 30 s
       - internal/cipher/proxy                   # 18 s
@@ -223,6 +223,7 @@ packages/envoy:
       - internal/cipher/oauthstore              # 12 s
       - internal/ciphertoken                    # 8 s
       - cmd/cipher-helper                       # 5 s
+      - internal/cipher/secretstore/backends    # 3 s (locally)
       - internal/cipher/secrets                 # 3 s
       - internal/cipher/e2e                     # 2 s
       - internal/cipher/projectrepos            # 2 s
@@ -230,6 +231,16 @@ packages/envoy:
       - internal/cipher/policy                  # 2 s
       - internal/cipher/proxyrules/proxyrulestest  # 1 s
       - internal/cipher/natshold                # 1 s
+      - internal/cipher/secretstore/memory      # 1 s (locally)
+      - internal/cipher/secretstore/secretstoretest  # 1 s (locally)
+      - internal/cipher/secretstore/aws         # 1 s (locally)
+      - internal/cipher/secretstore
+      - internal/cipher/secretstore/aws/awstest
+      - internal/cipher/secretstore/gcp/gcptest
+      - internal/cipher/awssdk
+      - internal/cipher/settingsfields
+      - internal/procgroup
+      - internal/shellword
       - cmd/cipher-devrelay
       - cmd/cipher-refgen
       - internal/cipher/leasetime
@@ -348,9 +359,13 @@ packages/envoy:
       - internal/pgmigrate                      # 84 s
       - loadtest                                # 41 s
       - internal/cistore                        # 25 s
+      - internal/dispatch/mergewindow/conflicts # 21 s (run 46279011553)
+      - internal/dispatch/mergewindow           # 18 s (run 46279011553)
       - clitest                                 # 16 s
       - internal/pglisten                       # 14 s
       - internal/dispatch/asof                  # 10 s (run 46107251772)
+      - cmd/merge-window
+      - internal/dispatch/mergewindow/mergewindowtest
       - cmd/dev-oidc-issuer                     # 5 s
       - internal/roles                          # 5 s
       - internal/legionagents                   # 4 s
@@ -442,6 +457,7 @@ packages/envoy:
       - internal/clock
       - internal/clock/clocktest
       - internal/shapetest
+      - testparallel
       - testpool
       - fileerr
       - githubrate
@@ -461,13 +477,15 @@ packages/envoy:
       - cmd/listener: 1
     2:
       - cmd/listener: 2
-    # The bus, the registry store, the session cache, kvwatch and the NATS credentials.
+    # The bus, the registry store, the session cache, kvwatch, the NATS credentials and the test
+    # NATS servers. internal/testnats took 16 s alone under the detector on 8 CPUs (a build Job).
     3:
       - internal/bus                            # 458 s
       - internal/store                          # 308 s
       - internal/session                        # 168 s
       - internal/kvwatch                        # 98 s
       - natscred                                # 32 s
+      - internal/testnats
       - internal/kvwatch/kvwatchtest
     # Dispatch's delivery, with the packages under it and under the Dispatch store, beside the NATS
     # auth service and the sign-in code flow; the times beside them are their Elapsed in throwaway
@@ -521,9 +539,12 @@ packages/envoy:
       - internal/dispatch/docs: 3               # 444 s modelled
   # The NATS auth service runs in a plain leg and a race leg: its hold rows read the broker's hold
   # row from Postgres and skip without it, and the plain leg's database-skips.sh counts those skips,
-  # where the race leg's go test counts none.
+  # where the race leg's go test counts none. The test NATS servers run in both as well: their
+  # reload tests fail only under the detector, and envoy-go-natslive's natslive step takes its -run
+  # from the plain leg's untagged run of the package (ci_job_reads.py's ENVOY_RACE_AND_PLAIN).
   twice:
     internal/cipher/natscallout: the plain leg counts its hold rows' skips, the race leg runs it under the detector
+    internal/testnats: the natslive step's -run leans on the plain leg's untagged run, the race leg runs its reload tests under the detector
   # Packages of the module no leg runs, each with the job that does.
   elsewhere:
     internal/integration: envoy-go-natslive

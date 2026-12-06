@@ -285,8 +285,6 @@ test("read-only draws each carriage-return directive's own lines only", async ()
     ["paragraph", ":::a"],
     ["paragraph", ":::"],
   ]);
-  // Each opening line used to run to the next "\n", here the end of the body, so the drawn text
-  // grew with the square of the body's length.
   const source = ":::a\r:::\r".repeat(3555);
   expect((await readOnlyServerParse(source)).textContent.length).toBeLessThan(2 * source.length);
 });

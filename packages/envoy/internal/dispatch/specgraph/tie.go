@@ -11,12 +11,11 @@ import (
 
 // Tie is the files that a check's test reads (R18), as repository paths in three forms: a path,
 // "<dir>/*" (the files directly in dir) and "<dir>/**" (every file under dir). Known is false when
-// no tie could be derived, and Why says why (R18: "A tie that Dispatch cannot derive reads as
-// unknown, not as none").
+// no tie could be derived (R18: "A tie that Dispatch cannot derive reads as unknown, not as
+// none").
 type Tie struct {
 	Paths []string `input:"zero: a tie that is not known has no path; Input.check refuses a known tie with none, and a tie that is not known with one"`
-	Known bool     `input:"zero: a tie that is not known, which carries no result (R18); Input.check refuses one that holds a path"`
-	Why   string   `input:"zero: no reason is given; no rule reads it"`
+	Known bool     `input:"zero: a tie that is not known, which limits no planted fault (R18); Input.check refuses one that holds a path"`
 }
 
 // NewTie is the known tie of paths, sorted and unique. It refuses an entry in any other form, naming

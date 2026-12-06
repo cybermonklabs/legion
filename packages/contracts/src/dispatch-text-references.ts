@@ -15,7 +15,6 @@ const COMMENT = "dispatch://CORE-1/comment/3b8e2d01-2a5f-4b3c-8d4e-6f70819a2b3c"
 const MESSAGE = "dispatch://CORE-1/message/4c9f3e12-3b60-4c4d-9e5f-70819a2b3c4d";
 const BLOCK = "dispatch://CORE-1/spec#b-5da04f23-4c71-4d5e-8f60-819a2b3c4d5e";
 
-/** The ask, comment, message and document block the prefix rows below shorten. */
 const ITEMS = {
   "2a7f1c90-1f4e-4a2b-9c3d-5e6f70819a2b": ASK,
   "3b8e2d01-2a5f-4b3c-8d4e-6f70819a2b3c": COMMENT,
@@ -115,9 +114,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     body: "Nothing: dispatch://CORE-42//, dispatch://CORE-42/notes, dispatch://CORE-42/artifact/, dispatch://CORE-42/ask/ and https://dispatch.test/issues/CORE-42/.",
     refs: [],
   },
-  // A link's address in angle brackets may hold a space: the reference before the space names
-  // nothing, and a head cut inside such a link, ending at the address's trailing slash, names the
-  // issue.
   { body: "See [the notes](<dispatch://CORE-43/a b>) now.", refs: [] },
   { body: "Cut at [the notes](<dispatch://CORE-44/", refs: ["dispatch://CORE-44"] },
   // A tab of an issue's page whose route is the tab itself (`PLAIN_ISSUE_TABS`) reads as the
@@ -236,7 +232,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     refs: ["dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551/artifact/shot-png@v3"],
   },
   { body: "Not an owner: dispatch://agent/a/b/artifact/shot-png here.", refs: [] },
-  // Any other character is part of the id, punctuation included.
   {
     body: "Pasted: dispatch://agent/pi.worker_2~a:b@host/artifact/shot-png here.",
     refs: ["dispatch://agent/pi.worker_2~a:b@host/artifact/shot-png"],
@@ -323,12 +318,8 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     refs: ["dispatch://LEGION-1/artifact/shot-png"],
   },
   { body: "[w](dispatch://agent/a(b)c)tail", refs: ["dispatch://agent/a(b)c"] },
-  // A bare address keeps its own reading: a `)` it ends in that opens nowhere in it is dropped,
-  // and one a word follows is part of the address, which then names nothing.
   { body: "(see dispatch://CORE-1)", refs: ["dispatch://CORE-1"] },
   { body: "dispatch://CORE-1)word", refs: [] },
-  // A block of a document: its id is read with any percent-encoding and written as
-  // `encodeBlockId` writes it.
   {
     body: "see dispatch://CORE-1/spec#b-d%C3%A9cision%3A1.",
     refs: ["dispatch://CORE-1/spec#b-d%C3%A9cision%3A1"],
@@ -528,17 +519,14 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     body: "dispatch://CORE-1/message/a0001-a0002-a0003-a0004-a0005-a0006-a0007-a0008-a0009-a0010-a0011-a0012-a0013-a0014-a0015-a0016-a0017-a0018-a0019-a0020-a0021-a0022-a0023-a0024-a0025-a0026-a0027-a0028-a0029-a0030-a0031-a0032-a0033-a0034-a0035-a0036-a0037-a0038-a0039-a0040-a0041-a0042-a0043-a0044-a0045-a0046-a0047-a0048-a0049-a0050-a0051-a0052-a0053-a0054-a0055-a0056-a0057-a0058-a0059-a0060-a0061-a0062-a0063-a0064-a0065-a0066-a0067-a0068-a0069-a0070-a0071-a0072-a0073-a0074-a0075-a0076-a0077-a0078-a0079-a0080-a0081-a0082-a0083-a0084-a0085-a0086-a0087-a0088-a0089-a0090-a0091-a0092-a0093-a0094-a0095-a0096-a0097-a0098-a0099-a0100-a0101-a0102-a0103-a0104-a0105-a0106-a0107-a0108-a0109-a0110-a0111-a0112-a0113-a0114-a0115-a0116-a0117-a0118-a0119-a0120-a0121-a0122-a0123-a0124-a0125-a0126-a0127-a0128-a0129-a0130-a0131-a0132-a0133-a0134-a0135-a0136-a0137-a0138-a0139-a0140-a0141-a0142-a0143-a0144-a0145-a0146-a0147-a0148-a0149-a0150-a0151-a0152-a0153-a0154-a0155-a0156-a0157-a0158-a0159-a0160-a0161-a0162-a0163-a0164-a0165-a0166-a0167-a0168-a0169-a0170-a0171-a0172-a0173-a0174-a0175-a0176-a0177-a0178-a0179-a0180-a0181-a0182-a0183-a0184-a0185-a0186-a0187-a0188-a0189-a0190-a0191-a0192-a0193-a0194-a0195-a0196-a0197-a0198-a0199-a0200-a0201-a0202-a0203-a0204-a0205-a0206-a0207-a0208-a0209-a0210-a0211-a0212-a0213-a0214-a0215-a0216-a0217-a0218-a0219-a0220-a0221-a0222-a0223-a0224-a0225-a0226-a0227-a0228-a0229-a0230-a0231-a0232-a0233-a0234-a0235-a0236-a0237-a0238-a0239-a0240-a0241-a0242-a0243-a0244-a0245-a0246-a0247-a0248-a0249-a0250-a0251-a0252-a0253-a0254-a0255-a0256-a0257-a0258-a0259-a0260-a0261-a0262-a0263-a0264-a0265-a0266-a0267-a0268-a0269-a0270-a0271-a0272-a0273-a0274-a0275-a0276-a0277-a0278-a0279-a0280-a0281-a0282-a0283-a0284-a0285-a0286-a0287-a0288-a0289-a0290-a0291-a0292-a0293-a0294-a0295-a0296-a0297-a0298-a0299-a0300-a0301-a0302-a0303-a0304-a0305-a0306-a0307-a0308-a0309-a0310-a0311-a0312-a0313-a0314-a0315-a0316-a0317-a0318-a0319-a0320-a0321-a0322-a0323-a0324-a0325-a0326-a0327-a0328-a0329-a0330-a0331-a0332-a0333-a0334-a0335-a0336-a0337-a0338-a0339-a0340-a12345678",
     refs: [],
   },
-  // A dashboard page's `#b-` fragment names the block it lands on.
   {
     body: "https://dispatch.test/issues/CORE-1/spec#b-ship-it",
     refs: ["dispatch://CORE-1/spec#b-ship-it"],
   },
-  // A `block[]` attribute's value: both readers end the second reference at the `"`.
   {
     body: ':::callout{#d1 affects="dispatch://CORE-1/spec#b-a dispatch://CORE-1/spec#b-b"}',
     refs: ["dispatch://CORE-1/spec#b-a", "dispatch://CORE-1/spec#b-b"],
   },
-  // A block pinned to version N of its document: `@v` and N without a sign or a leading zero.
   {
     body: "dispatch://CORE-1/spec#b-ship-it@v2",
     refs: ["dispatch://CORE-1/spec#b-ship-it@v2"],
@@ -554,22 +542,16 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     refs: ["dispatch://CORE-1/spec#b-ship-it@v9223372036854775807"],
   },
   { body: "dispatch://CORE-1/spec#b-ship-it@v9223372036854775808", refs: [] },
-  // A malformed pin, or a raw `@` that starts no pin, names nothing.
   { body: "dispatch://CORE-1/spec#b-ship-it@v", refs: [] },
   { body: "dispatch://CORE-1/spec#b-ship-it@v0", refs: [] },
   { body: "dispatch://CORE-1/spec#b-ship-it@v01", refs: [] },
   { body: "dispatch://CORE-1/spec#b-ship-it@vx", refs: [] },
   { body: "dispatch://CORE-1/spec#b-a@b", refs: [] },
-  // An `@` in the id is written `%40`: the block `it@v2`, unpinned.
   { body: "dispatch://CORE-1/spec#b-it%40v2", refs: ["dispatch://CORE-1/spec#b-it%40v2"] },
-  // A version page is the versioned document whatever its fragment: pins are written only as
-  // `dispatch://` references.
   {
     body: "https://dispatch.test/issues/CORE-1/artifacts/notes-md?v=2#b-ship-it",
     refs: ["dispatch://CORE-1/artifact/notes-md@v2"],
   },
-  // A bare key that names an existing issue cites it, at each boundary it may stand after: the
-  // start of the text, a space, and the marks a mention may open against.
   { body: "CORE-1 is blocked.", issues: ["CORE-1"], refs: ["dispatch://CORE-1"], grammar: true },
   {
     body: "Blocked on CORE-1 today.",
@@ -652,7 +634,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     refs: ["dispatch://CORE-1"],
     grammar: true,
   },
-  // A key of two to ten characters, and two keys in one text.
   { body: "See XCORE-1 here.", issues: ["XCORE-1"], refs: ["dispatch://XCORE-1"], grammar: true },
   {
     body: "Both CORE-1 and ACME-12 are blocked.",
@@ -660,7 +641,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     refs: ["dispatch://CORE-1", "dispatch://ACME-12"],
     grammar: true,
   },
-  // What may trail a key: an apostrophe, and the sentence punctuation no letter or digit follows.
   {
     body: "CORE-1's spec is done.",
     issues: ["CORE-1"],
@@ -683,8 +663,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     links: [],
     grammar: true,
   },
-  // A key that stands after another character, that runs on, or that names no issue, cites
-  // nothing.
   { body: "See legion/CORE-1 here.", issues: ["CORE-1"], refs: [] },
   {
     body: "See owner/repo#1 here.",
@@ -706,7 +684,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
   },
   { body: "Blocked on CORE-404.", issues: ["CORE-1"], refs: [] },
   { body: "Blocked on CORE-1, which no issue holds.", refs: [] },
-  // `#` and the id of a question block of the text's document cite that question's ask.
   { body: "See #q2 for the rollout.", questions: QUESTIONS, refs: [QUESTIONS.q2], grammar: true },
   { body: "As agreed, _see #q2_.", questions: QUESTIONS, refs: [QUESTIONS.q2], grammar: true },
   { body: "Answered in #q2.", questions: QUESTIONS, refs: [QUESTIONS.q2], grammar: true },
@@ -717,10 +694,8 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     links: [],
     grammar: true,
   },
-  // An escaped `#` is no candidate, and neither is the numeric reference that writes one.
   { body: "See \\#q2 and #q3 here.", questions: QUESTIONS, refs: [QUESTIONS.q3], grammar: true },
   { body: "See &#35;q2 here.", questions: QUESTIONS, refs: [] },
-  // A question whose id no one wrote by hand is shortened as an item's id is.
   {
     body: "See #7b2c9d04 for the rollout.",
     questions: QUESTIONS,
@@ -728,20 +703,14 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     grammar: true,
   },
   { body: "See #deadbeef here.", questions: QUESTIONS, refs: [] },
-  // An id no question holds, a `#` that stands after another character, and the declaration of a
-  // question block itself cite nothing.
   { body: "See #nope here.", questions: QUESTIONS, refs: [] },
   { body: ":::ask{#q2}\nWhich region first?\n:::", questions: QUESTIONS, refs: [] },
-  // A key or a `#id` inside an address is part of that address.
   {
     body: "See https://example.com/search?q=(CORE-1) and https://example.com/docs(#q2).",
     issues: ["CORE-1"],
     questions: QUESTIONS,
     refs: [],
   },
-  // The id a reference names may be a prefix of the id of an ask, a comment, a message or a
-  // document block: eight or more hex characters and hyphens, read without case, that the whole
-  // id starts with. The reference is then stored with the whole id.
   { body: "See dispatch://CORE-1/ask/2a7f1c90 here.", items: ITEMS, refs: [ASK], grammar: true },
   {
     body: "See dispatch://CORE-1/ask/2a7f1c90-1f4e here.",
@@ -804,8 +773,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     refs: [BLOCK],
     grammar: true,
   },
-  // A text that holds a hyphen the id does not, and one of seven characters, which is no prefix:
-  // each is stored as written, as a reference to a missing target is.
   {
     body: "See dispatch://CORE-1/ask/2a7f1c-90 here.",
     items: ITEMS,
@@ -846,7 +813,6 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     items: ITEMS,
     refs: ["dispatch://CORE-1/spec#b-5da04f2"],
   },
-  // A prefix two ids share, and one no id starts with: stored as written too.
   {
     body: "See dispatch://CORE-1/ask/7e1a9b04 here.",
     items: {

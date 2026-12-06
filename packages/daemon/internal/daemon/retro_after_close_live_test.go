@@ -171,6 +171,7 @@ type retroLive struct {
 // INFRA-3570's branch is merged in. Steps 19 to 23 are the tester's live probes of the fixes of
 // review rounds 1 to 4, which the architect made steps of the proof.
 func TestTheRetroRunsAfterTheCloseLive(t *testing.T) {
+	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newRetroLive(t)
 	r.run("grandchild-closed", r.grandchildClosed)

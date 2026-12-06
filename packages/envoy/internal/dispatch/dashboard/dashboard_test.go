@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -70,20 +72,20 @@ func errorRecords(t *testing.T, logs *bytes.Buffer) []string {
 	return paths
 }
 
-// requireAsset fails the test unless the store answers key with want.
+// requireAsset fails the test unless the store answers key, asked alone, with want.
 func requireAsset(t *testing.T, assets *Store, key string, want []byte) {
 	t.Helper()
-	got, err := assets.GetAsset(context.Background(), key)
-	if err != nil || !bytes.Equal(got, want) {
-		t.Fatalf("GetAsset(%q) = %d bytes, %v; want the %d bytes published", key, len(got), err, len(want))
+	answered, got, err := assets.GetAsset(context.Background(), []string{key})
+	if err != nil || answered != key || !bytes.Equal(got, want) {
+		t.Fatalf("GetAsset(%q) = %q, %d bytes, %v; want the %d bytes published", key, answered, len(got), err, len(want))
 	}
 }
 
 // requireNoAsset fails the test unless the store holds nothing under key.
 func requireNoAsset(t *testing.T, assets *Store, key string) {
 	t.Helper()
-	if got, err := assets.GetAsset(context.Background(), key); !errors.Is(err, routes.ErrAssetNotFound) {
-		t.Fatalf("GetAsset(%q) = %d bytes, %v; want ErrAssetNotFound", key, len(got), err)
+	if answered, got, err := assets.GetAsset(context.Background(), []string{key}); !errors.Is(err, routes.ErrAssetNotFound) {
+		t.Fatalf("GetAsset(%q) = %q, %d bytes, %v; want ErrAssetNotFound", key, answered, len(got), err)
 	}
 }
 
@@ -155,6 +157,47 @@ func TestGetAssetOfAKeyNoTextCanHoldIsNotFound(t *testing.T) {
 	assets := NewStore(storetest.Open(t).Pool)
 	requireNoAsset(t, assets, "assets/\xff.js")
 	requireNoAsset(t, assets, "assets/foo\x00.js")
+}
+
+// A browser that takes brotli asks for an asset's brotli sibling first and for the asset itself
+// after it, in one read: the store answers the first key of the list that a build published, in
+// whichever order the list names them, and leaves out a key no text value can hold, which Postgres
+// would refuse for the whole read.
+func TestGetAssetAnswersTheFirstKeyItHolds(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	files := map[string][]byte{
+		"index.html":            page("/assets/index-b1.js", "b"),
+		"assets/index-b1.js":    []byte("console.log('b1')"),
+		"assets/index-b1.js.br": []byte("console.log('b1') in brotli"),
+	}
+	if _, err := Publish(context.Background(), pool, writeDist(t, files), ""); err != nil {
+		t.Fatal(err)
+	}
+	assets := NewStore(pool)
+	for _, test := range []struct {
+		keys []string
+		want string
+	}{
+		{keys: []string{"assets/index-b1.js.br", "assets/index-b1.js"}, want: "assets/index-b1.js.br"},
+		{keys: []string{"assets/index-b1.js", "assets/index-b1.js.br"}, want: "assets/index-b1.js"},
+		{keys: []string{"assets/index-b1.js.br", "assets/index-b1.js.gz", "assets/index-b1.js"}, want: "assets/index-b1.js.br"},
+		{keys: []string{"assets/index-b1.js.gz", "assets/index-b1.js"}, want: "assets/index-b1.js"},
+		{keys: []string{"assets/\xff.js", "assets/index-b1.js"}, want: "assets/index-b1.js"},
+	} {
+		answered, content, err := assets.GetAsset(context.Background(), test.keys)
+		if err != nil || answered != test.want || !bytes.Equal(content, files[test.want]) {
+			t.Errorf("GetAsset(%q) = %q, %q, %v; want %q, %q", test.keys, answered, content, err, test.want, files[test.want])
+		}
+	}
+	for _, keys := range [][]string{
+		{"assets/index-b1.js.gz", "assets/never-built.js"},
+		{"assets/\xff.js", "assets/foo\x00.js"},
+		{},
+	} {
+		if answered, content, err := assets.GetAsset(context.Background(), keys); !errors.Is(err, routes.ErrAssetNotFound) {
+			t.Errorf("GetAsset(%q) = %q, %d bytes, %v; want ErrAssetNotFound", keys, answered, len(content), err)
+		}
+	}
 }
 
 // A process restarted on a build already stored writes no asset: it neither reads nor sends a file
@@ -295,6 +338,94 @@ func TestPublishSharesAStoredPathAndKeepsItsBytes(t *testing.T) {
 	}
 }
 
+// A compressed copy the build writes beside an asset (packages/dispatch/web/src/precompressed-assets.ts)
+// is named for the asset, not for its own bytes, and two compressors write different bytes for one
+// input: Node's zlib and Bun's do for every shared chunk of the dashboard. So two builds that share an
+// unchanged asset can hold different copies of it under one path, and that is no content-hash
+// collision: the asset itself is the same. Publishing the second build logs no ERROR for the copy,
+// and the stored copy, which decodes to the same asset, stays.
+func TestPublishOfAnotherCompressorsCopyOfASharedAssetIsNoCollision(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	ctx := context.Background()
+	shared := bytes.Repeat([]byte("export const yjs = true;\n"), 200)
+	gzipAt := func(level int) []byte {
+		var out bytes.Buffer
+		writer, err := gzip.NewWriterLevel(&out, level)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Write(shared); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return out.Bytes()
+	}
+	firstCopy, secondCopy := gzipAt(gzip.BestCompression), gzipAt(gzip.BestSpeed)
+	if bytes.Equal(firstCopy, secondCopy) {
+		t.Fatal("the two compressors wrote the same bytes, so the row tests nothing")
+	}
+	first := writeDist(t, map[string][]byte{
+		"index.html":         page("/assets/index-g1.js", "g1"),
+		"assets/index-g1.js": []byte("console.log('g1')"),
+		"assets/yjs-0.js":    shared,
+		"assets/yjs-0.js.gz": firstCopy,
+		"assets/clash-0.js":  []byte("the first build's bytes"),
+	})
+	if _, err := Publish(ctx, pool, first, ""); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureLogs(t)
+	second := writeDist(t, map[string][]byte{
+		"index.html":         page("/assets/index-g2.js", "g2"),
+		"assets/index-g2.js": []byte("console.log('g2')"),
+		"assets/yjs-0.js":    shared,
+		"assets/yjs-0.js.gz": secondCopy,
+		"assets/clash-0.js":  []byte("the second build's bytes"),
+	})
+	if _, err := Publish(ctx, pool, second, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// The row's control: a real collision still names itself.
+	if paths := errorRecords(t, logs); len(paths) != 1 || paths[0] != "assets/clash-0.js" {
+		t.Errorf("ERROR records for %q, want one for assets/clash-0.js and none for the compressed copy assets/yjs-0.js.gz", paths)
+	}
+	requireAsset(t, NewStore(pool), "assets/yjs-0.js.gz", firstCopy)
+}
+
+// The exception for a compressed copy holds only beside an asset stored with this build's bytes: a
+// copy of an asset that is itself a collision decodes to other bytes than the stored copy does, so
+// it is a collision of its own, and both are named.
+func TestPublishNamesTheCompressedCopyOfACollidingAsset(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	ctx := context.Background()
+	first := writeDist(t, map[string][]byte{
+		"index.html":           page("/assets/index-c1.js", "c1"),
+		"assets/index-c1.js":   []byte("console.log('c1')"),
+		"assets/clash-0.js":    []byte("the first build's bytes"),
+		"assets/clash-0.js.gz": []byte("the first build's bytes, compressed"),
+	})
+	if _, err := Publish(ctx, pool, first, ""); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureLogs(t)
+	second := writeDist(t, map[string][]byte{
+		"index.html":           page("/assets/index-c2.js", "c2"),
+		"assets/index-c2.js":   []byte("console.log('c2')"),
+		"assets/clash-0.js":    []byte("the second build's bytes"),
+		"assets/clash-0.js.gz": []byte("the second build's bytes, compressed"),
+	})
+	if _, err := Publish(ctx, pool, second, ""); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"assets/clash-0.js", "assets/clash-0.js.gz"}
+	if paths := errorRecords(t, logs); !slices.Equal(paths, want) {
+		t.Errorf("ERROR records for %q, want %q", paths, want)
+	}
+}
+
 // publishNumbered publishes build n, holding its own chunk and the shared one, and dates its last
 // start age before now on the database's clock.
 func publishNumbered(t *testing.T, pool *store.Pool, n int, age time.Duration, shared []byte) Published {
@@ -432,9 +563,9 @@ func TestPublishAndPruneTogetherLeaveThePublishedBuildReadable(t *testing.T) {
 			t.Fatalf("round %d: publish %v, prune %v", round, publishErr, pruneErr)
 		}
 		for name, content := range files {
-			got, err := assets.GetAsset(ctx, name)
-			if err != nil || !bytes.Equal(got, content) {
-				t.Fatalf("round %d: GetAsset(%q) = %q, %v; want %q", round, name, got, err, content)
+			answered, got, err := assets.GetAsset(ctx, []string{name})
+			if err != nil || answered != name || !bytes.Equal(got, content) {
+				t.Fatalf("round %d: GetAsset(%q) = %q, %q, %v; want %q", round, name, answered, got, err, content)
 			}
 		}
 	}

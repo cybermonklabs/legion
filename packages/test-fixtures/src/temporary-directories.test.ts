@@ -110,7 +110,6 @@ test("removed the one-shot directory when its suite ended", () => {
   expect(existsSync(fromTheOneShot)).toBe(false);
 });
 
-/** The path the describe under a given root below made, which the row after it finds removed. */
 let fromTheGivenRoot = "";
 
 // The root is itself a one-shot directory, made by the outer `beforeAll` before the inner one
@@ -137,7 +136,6 @@ describe("a one-shot directory under a root it is given", () => {
   });
 });
 
-/** A mountinfo file holding the root mount, then `mounts`, each a line of `/proc/self/mountinfo`. */
 function mountinfo(...mounts: string[]): string {
   const file = join(makeDirectory("mountinfo"), "mountinfo");
   const lines = ["26 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw", ...mounts];
@@ -296,7 +294,6 @@ describe("a pathological prefix", () => {
 describe("the removal", () => {
   const makeDirectory = temporaryDirectories("test-fixtures-removal");
   const outside = temporaryDirectory("test-fixtures-outside");
-  /** The read-only tree the first row makes, which the second finds gone. */
   let readOnlyTree = "";
   /**
    * The tree holding a symlink out of itself, the file that symlink points into, and a read-only

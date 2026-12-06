@@ -72,22 +72,14 @@ import type { CreateProofEditorOptions, ProofEditorHandle } from "../src/lib";
 type NotAny<T> = 0 extends 1 & T ? false : true;
 type Assert<T extends true> = T;
 
-/** Every name this package imports across the upstream boundary, and the two the public API
- *  re-exports. A row resolves to `never` — which fails to compile — when its name is `any`. */
 export type UpstreamBoundaryIsTyped = [
-  // editor/actor
   Assert<NotAny<typeof setCurrentActor>>,
-  // editor/plugins/agent-cursor
   Assert<NotAny<typeof agentCursorCtx>>,
   Assert<NotAny<typeof agentCursorPlugin>>,
-  // editor/plugins/arrow-comment
   Assert<NotAny<typeof arrowCommentPlugin>>,
-  // editor/plugins/authored-tracker
   Assert<NotAny<typeof authoredTrackerPlugin>>,
-  // editor/plugins/collab-cursors
   Assert<NotAny<typeof collabCursorBuilder>>,
   Assert<NotAny<typeof collabSelectionBuilder>>,
-  // editor/plugins/find-highlights
   Assert<NotAny<typeof findHighlightsPlugin>>,
   // editor/plugins/heatmap-decorations
   Assert<NotAny<HeatMapMode>>,
@@ -112,28 +104,17 @@ export type UpstreamBoundaryIsTyped = [
   Assert<NotAny<StoredMark>>,
   Assert<NotAny<typeof suggestReplace>>,
   Assert<NotAny<typeof unresolve>>,
-  // editor/plugins/mermaid-diagrams
   Assert<NotAny<typeof renderProofMermaidSvg>>,
-  // editor/plugins/placeholder
   Assert<NotAny<typeof placeholderPlugin>>,
-  // editor/plugins/suggestions
   Assert<NotAny<typeof suggestionsPlugins>>,
-  // editor/plugins/table-keyboard
   Assert<NotAny<typeof tableKeyboardPlugin>>,
-  // editor/plugins/task-checkboxes
   Assert<NotAny<typeof taskCheckboxesPlugin>>,
-  // editor/schema/code-block-ext
   Assert<NotAny<typeof codeBlockExtPlugins>>,
   Assert<NotAny<typeof codeBlockSchemaExt>>,
-  // editor/schema/frontmatter
   Assert<NotAny<typeof frontmatterSchema>>,
-  // editor/schema/proof-marks
   Assert<NotAny<typeof proofMarkPlugins>>,
-  // editor/schema/remark-proof-marks-plugin
   Assert<NotAny<typeof remarkProofMarksPlugin>>,
-  // formats/marks
   Assert<NotAny<typeof generateMarkId>>,
-  // formats/remark-proof-marks
   Assert<NotAny<typeof proofMarkHandler>>,
   Assert<NotAny<typeof remarkProofMarks>>,
   // The public API, as Dispatch reads it.

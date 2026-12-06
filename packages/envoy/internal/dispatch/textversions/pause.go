@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 )
 
@@ -36,9 +37,14 @@ type pauser struct {
 	logger *slog.Logger
 }
 
-// newPauser is the pause on latency's reads, logging to logger, on the process's clock.
-func newPauser(latency *sessionanswers.Latency, logger *slog.Logger) pauser {
-	return pauser{latency: latency, now: time.Now, wait: sleep, logger: logger}
+// newPauser is the pause on latency's reads, logging to logger, on clock c: it asks Slow at
+// c.Now and waits between its asks on c.Sleep. Latency.Slow compares that now with the times
+// latency records on its own clock, so the two must be one clock. In a serving process both are
+// the wall clock (cmd/dispatch builds sessionanswers.NewLatency(time.Now) and leaves Config.clock
+// nil); a test that gives the fill a fake clock and records reads on latency gives latency that
+// clock too.
+func newPauser(latency *sessionanswers.Latency, logger *slog.Logger, c clock.Clock) pauser {
+	return pauser{latency: latency, now: c.Now, wait: c.Sleep, logger: logger}
 }
 
 // waitUntilFast returns at once while the answers reads are fast. Otherwise it logs that the fill

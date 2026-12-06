@@ -341,10 +341,21 @@ func newReadRig(t *testing.T, seed func(*testing.T, *store.Pool), answer func(re
 // readRigWait is the runtime's wait between reads in a readRig (workflowRuntime.mergeStateRetry).
 const readRigWait = 10 * time.Millisecond
 
-// captureInTesting seeds CAPTURE-1 in testing, where a second read's tests stand it.
+// captureInTesting seeds CAPTURE-1 in testing, where a confirmed conflict asks nobody whatever the
+// base's rules (classify.ConflictNeedsMerge).
 func captureInTesting(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	seedCapture(t, pool, phase.Testing, "testing")
+}
+
+// captureInImplementing seeds CAPTURE-1 in implementing, where a second read whose answer confirms
+// the conflict stands it. There R0's decision on the conflict asks the implementer to merge the
+// base forward when a check the base requires is not green (classify.ConflictNeedsMerge), so the
+// record's ask shows that the second read reached the decision. In testing the decision asks
+// nobody whatever the base's rules, which would show nothing.
+func captureInImplementing(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	seedCapture(t, pool, phase.Implementing, "in_progress")
 }
 
 // firstRead applies a first read of the head that found it conflicting with main, read at at, as
@@ -381,17 +392,18 @@ var (
 // One CONFLICTING read acts on nothing (dispatch://INFRA-4374 R2): it queues a second read of the
 // same head a minute on (record.ConflictConfirm), and that row reads GitHub again. It reads once
 // when GitHub answers, and its answer decides: CONFLICTING again confirms the conflict, which R0
-// decides on with the base's rules that read carried. GitHub's UNKNOWN is read again, the runtime's
-// wait later, five attempts in all, and so is a read that failed; after the last, the row releases
-// the first read, so the next conflicting read starts the two reads again. A row whose head the
-// record has left, or whose first read a later read already released, reads nothing.
+// decides on with the base's rules that read carried, asking the implementer of an issue in
+// implementing to merge the base forward (captureInImplementing). GitHub's UNKNOWN is read again,
+// the runtime's wait later, five attempts in all, and so is a read that failed; after the last, the
+// row releases the first read, so the next conflicting read starts the two reads again. A row whose
+// head the record has left, or whose first read a later read already released, reads nothing.
 func TestAConflictSecondReadRowReadsTheHeadAgain(t *testing.T) {
 	t.Parallel()
 	// The record keeps the times to the microsecond.
 	first := time.Now().UTC().Truncate(time.Microsecond)
 
 	t.Run("a first read queues it a minute on, and it reads once", func(t *testing.T) {
-		rig := newReadRig(t, captureInTesting, func(int32) pullAnswer { return conflictingPull })
+		rig := newReadRig(t, captureInImplementing, func(int32) pullAnswer { return conflictingPull })
 		rig.firstRead(t, first)
 		if due, _, found := secondReadRow(t, rig.pool); !found || !due.Equal(first.Add(time.Minute)) {
 			t.Fatalf("the second read is due at %s (queued %t), want a minute after the first read, %s", due, found, first.Add(time.Minute))
@@ -412,8 +424,8 @@ func TestAConflictSecondReadRowReadsTheHeadAgain(t *testing.T) {
 		if pr.ConflictingHead != "code" || pr.ConflictRead != nil {
 			t.Fatalf("the record holds %q conflicting with first read %+v, want the conflict of code confirmed", pr.ConflictingHead, pr.ConflictRead)
 		}
-		if asked := pr.MergeForward; asked == nil || asked.Head != "code" || asked.Why != record.ConflictCheckNotGreen || asked.Phase != phase.Testing {
-			t.Fatalf("the record holds merge forward %+v, want one asked of code in testing for %s: lint is required and green nowhere",
+		if asked := pr.MergeForward; asked == nil || asked.Head != "code" || asked.Why != record.ConflictCheckNotGreen || asked.Phase != phase.Implementing {
+			t.Fatalf("the record holds merge forward %+v, want one asked of code in implementing for %s: lint is required and green nowhere",
 				asked, record.ConflictCheckNotGreen)
 		}
 		if lines := rig.lines(t, secondReadLine); len(lines) != 1 || lines[0]["msg"] != secondReadAnswered || lines[0]["mergeable"] != string(record.MergeabilityConflicting) {
@@ -509,14 +521,16 @@ func TestAConflictSecondReadRowReadsTheHeadAgain(t *testing.T) {
 // same head after that is a newer first read, with a row of its own. The released first read's
 // row then reads nothing and leaves the newer first read standing: neither the read it would make
 // nor the release its last attempt applies is about that first read. The newer first read's own
-// row reads GitHub a minute after it, and GitHub's CONFLICTING then confirms the conflict.
+// row reads GitHub a minute after it, and GitHub's CONFLICTING then confirms the conflict, which
+// R0 decides on: the issue stands in implementing (captureInImplementing), so the implementer is
+// asked to merge the base forward.
 func TestAConflictSecondReadOfAReleasedFirstReadLeavesTheNewerFirstReadStanding(t *testing.T) {
 	t.Parallel()
 	// The reads are timed below the microsecond, as the daemon's clock times them: the row and the
 	// record keep a first read's time in jsonb, whole, so the newer first read's own row still
 	// finds the record holding its first read.
 	first := time.Now().UTC().Truncate(time.Microsecond).Add(789 * time.Nanosecond)
-	rig := newReadRig(t, captureInTesting, func(read int32) pullAnswer {
+	rig := newReadRig(t, captureInImplementing, func(read int32) pullAnswer {
 		if read == 1 {
 			return unknownPull
 		}
@@ -574,8 +588,8 @@ func TestAConflictSecondReadOfAReleasedFirstReadLeavesTheNewerFirstReadStanding(
 	if pr.ConflictingHead != "code" || pr.ConflictRead != nil {
 		t.Fatalf("the record holds %q conflicting with first read %+v, want the conflict of code confirmed", pr.ConflictingHead, pr.ConflictRead)
 	}
-	if asked := pr.MergeForward; asked == nil || asked.Head != "code" || asked.Why != record.ConflictCheckNotGreen || asked.Phase != phase.Testing {
-		t.Fatalf("the record holds merge forward %+v, want one asked of code in testing for %s: lint is required and green nowhere",
+	if asked := pr.MergeForward; asked == nil || asked.Head != "code" || asked.Why != record.ConflictCheckNotGreen || asked.Phase != phase.Implementing {
+		t.Fatalf("the record holds merge forward %+v, want one asked of code in implementing for %s: lint is required and green nowhere",
 			asked, record.ConflictCheckNotGreen)
 	}
 	if got := rig.reads.Load(); got != 2 {

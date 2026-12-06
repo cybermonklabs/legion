@@ -1,6 +1,6 @@
 ---
 name: legion-controller
-description: Use when you are a Legion project's controller session, on its start message or any controller wake, a person's message or mention, a clear defect, an architect's escalation, the prioritization pass, a merge hold, an operation of your own work, or the daily report.
+description: Use when you are a Legion project's controller session, on its start message or any controller wake, a person's message or mention, a clear defect, an architect's escalation, the prioritization pass, an operation of your own work, or the daily report.
 ---
 
 # Legion Controller
@@ -48,7 +48,7 @@ Every launch opens with a start message: run the start procedure in `skill://leg
 |---|---|
 | `triage` | `skill://legion-controller/references/triage.md` |
 | `slot-free`, `todo` | The prioritization pass, and the intake your deployment instructions give |
-| `tick` | The every-turn steps, the parked-root walk, the [merge holds](#merge-holds) whose end is past, then the prioritization pass |
+| `tick` | The every-turn steps, the parked-root walk, then the prioritization pass |
 | `parked-decision` | `skill://legion-controller/references/parked-decisions.md#deciding` |
 | `held` (it comes only escalated), `update-stalled`, an architect's escalation | `skill://legion-controller/references/escalation.md` |
 | A finding ask's reference or answer | `skill://legion-controller/references/finding-asks.md` |
@@ -68,10 +68,6 @@ The daemon works only issues labelled `legion` (any case), and a labelled root i
 A free slot or a full cap is no reason to take, label, admit or park an issue: a labelled root in `todo` takes the next slot by itself.
 
 How a slot is counted, what makes an issue P0, the words of the lists and of `admission.held`, and the only moves to `todo` you make: `skill://legion-controller/references/admission.md`.
-
-## Merge holds
-
-Only you write the project's merge holds, one line a hold in the Dispatch document `merge-holds-md`, when a person or your deployment instructions ask, and you send a hold to no tree, no architect and no role topic: `skill://legion-controller/references/merge-holds.md` says how, and what each `tick` reads.
 
 ## Findings, and the issues you file
 

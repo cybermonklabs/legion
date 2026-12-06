@@ -26,7 +26,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
-	brokerstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -71,16 +70,15 @@ import (
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const apiTestParallelism = 8
 
-// TestMain runs the package's tests through the Dispatch harness's Main, which drops their
-// databases and their templates, inside the broker harness's Run, which then drops the database
-// brokerstoretest.URL made the contract rows' broker schemas in. Both waits end at the bound
-// testdb.TeardownDeadline gives the test binary, and the broker's, which begins where the Dispatch
-// harness's may have reached that bound, still waits testdb's floor for its own drop.
+// TestMain sets the package's default -parallel (apiTestParallelism) and runs its tests through
+// the Dispatch harness's Main, which waits for their databases to drop and drops their templates.
+// The contract rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that
+// test's cleanup, so no broker harness wraps the run.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(brokerstoretest.Run(func() int { return storetest.Main(m) }))
+	os.Exit(storetest.Main(m))
 }
 
 // sharedAgentTokens is a DISPATCH_AGENT_TOKEN setting parsed as the server parses it at boot.
@@ -104,10 +102,7 @@ func withDocumentService(t testing.TB, input DepsInput) DepsInput {
 		input.Events = events.NewBroker()
 	}
 	origins := text.ServerOrigins(input.ServerURL, input.ServedOrigins, input.FormerOrigins)
-	documents := docs.New(docs.Deps{
-		Store: input.Store, Events: input.Events, Identity: input.Identity, Origins: origins,
-		ShutdownLeavesOwedSettlements: true,
-	})
+	documents := docs.New(docs.Deps{Store: input.Store, Events: input.Events, Identity: input.Identity, Origins: origins})
 	t.Cleanup(func() {
 		if err := docstest.Shutdown(t, testwait.Context(t), documents); err != nil {
 			t.Errorf("shut the document service down: %v", err)
@@ -388,7 +383,7 @@ func newTestServer(t testing.TB, options testServerOptions) (http.Handler, *stor
 // delivery hub and open sockets a socket test reads.
 func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
-	return buildTestServer(t, options, t.Cleanup, true)
+	return buildTestServer(t, options, t.Cleanup)
 }
 
 // newStoppableTestServer is newRegisteredTestServer for a server that has to stop before its test
@@ -407,7 +402,7 @@ func newStoppableTestServer(t testing.TB, options testServerOptions) (handler ht
 	lifetime, end := context.WithCancel(options.lifetime)
 	options.lifetime = lifetime
 	var steps []func()
-	handler, _, deps, _ = buildTestServer(t, options, func(step func()) { steps = append(steps, step) }, false)
+	handler, _, deps, _ = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
 	// A sync.Once, not sync.OnceFunc: a step that ends its test (testwait's Fatalf at the deadline)
 	// leaves through runtime.Goexit, which sync.OnceFunc turns into panic(nil).
 	var once sync.Once
@@ -424,8 +419,7 @@ func newStoppableTestServer(t testing.TB, options testServerOptions) (handler ht
 // buildTestServer builds the server newRegisteredTestServer and newStoppableTestServer answer,
 // handing each step that has to run once the server is done to atEnd, in the order they register:
 // t.Cleanup for newRegisteredTestServer, which runs them last first.
-// The stoppable server keeps shutdown settlements because its template outlives it.
-func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func()), shutdownLeavesOwedSettlements bool) (http.Handler, *store.Store, Deps, *server) {
+func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
 	if options.documentClock != nil && options.settle != 0 {
 		t.Fatalf("testServerOptions: settle (%v) and documentClock are both set: a document service on documentClock runs production's settle (docs.DefaultSettle), so leave settle zero", options.settle)
@@ -439,6 +433,11 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		lifetime = t.Context()
 	}
 	database := options.store
+	// A database the server's own setup opened is dropped once the test ends, so its document
+	// service's Shutdown leaves the settlements it owes there (docs.Deps.ShutdownLeavesOwedSettlements).
+	// A server on a store the test passes shuts down as a production one does: a parent's database
+	// that a subtest's server ran on, or a template a Fill seeds, is read again after the server.
+	leaveOwed := database == nil
 	if database == nil {
 		database = storetest.Open(t)
 	}
@@ -462,7 +461,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Identity: socketIdentity,
 		Origins: origins, Clock: options.documentClock,
-		ShutdownLeavesOwedSettlements: shutdownLeavesOwedSettlements,
+		ShutdownLeavesOwedSettlements: leaveOwed,
 	})
 	atEnd(func() {
 		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
@@ -623,19 +622,20 @@ func awaitArmedCountAt(t *testing.T, fake *clocktest.Fake, what string, at time.
 // serves as its live list, so one literal gives both answers and the two agree the way a real
 // listener's do. Dispatch resolves a session through this route rather than through the list,
 // so a stub that served only the list would answer every lookup "no live session"; an id no row
-// names is the listener's own 404, the one absence a caller may act on.
-//
-// A row that names no state or no last_seen is filled in here as a live session seen just now,
-// which is what a real listener answers for a session that is registered and heartbeating: the
-// stubs that predate session state say nothing about either, and a row read as unresponsive
-// (or as last seen at the epoch) would have Dispatch hold claims it should hand on. A row that
-// names them keeps what it names, which is how a test stands up a stalled session.
+// names is the listener's own 404, the one absence a caller may act on. It is
+// writeSessionRecordAt at the wall clock.
 func writeSessionRecord(t *testing.T, w http.ResponseWriter, sessionsJSON, sessionID string) {
 	t.Helper()
 	writeSessionRecordAt(t, w, sessionsJSON, sessionID, time.Now())
 }
 
-// writeSessionRecordAt uses the server's clock for any missing last_seen.
+// writeSessionRecordAt is writeSessionRecord with a row that names no state or no last_seen
+// filled in as a live session seen at now, which is what a real listener answers for a session
+// that is registered and heartbeating: the stubs that predate session state say nothing about
+// either, and a row read as unresponsive (or as last seen at the epoch) would have Dispatch hold
+// claims it should hand on. A row that names them keeps what it names, which is how a test
+// stands up a stalled session. A stub listener of a server on a fake clock passes that clock's
+// moment as now.
 func writeSessionRecordAt(t *testing.T, w http.ResponseWriter, sessionsJSON, sessionID string, now time.Time) {
 	t.Helper()
 	var rows []map[string]any
@@ -2390,6 +2390,7 @@ func TestIssueDocumentCreationIndexesDispatchReferences(t *testing.T) {
 // A link to a tab of an issue that is a view of the issue (the dashboard's pages file: the
 // Activity tab, `dispatch://<KEY>/activity`) is an edge to the issue, as a link to the issue is.
 func TestADocumentsLinkToATabOfAnIssueIsAnEdgeToTheIssue(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -2678,10 +2679,16 @@ type settleReading[T any] struct {
 
 // awaitSettledOn reads until read holds and no clock has a deadline within documentSettleReach.
 // With no clocks, it just waits for read to hold. The quiet wait can call it with its own testing.TB.
-// After each read, it moves each fake to its earliest deadline if that deadline is within reach.
-// A move waits for each AfterFunc it fires to return, so the next read sees what those callbacks did.
-// The wait returns the last value read. Its only bound is testwait.Until's, which reports the
-// last reading and every armed deadline's distance on each clock.
+// After each read, each fake with a deadline within reach moves forward to its earliest deadline,
+// never back. An overdue deadline fires where the fake stands. On a held fake, a timer's function
+// that takes wall time leaves the clock at or after what it saw. A move waits for each AfterFunc
+// it fires to return, so the next read sees what those callbacks did.
+// The wait returns the last value read. If the reads return but the wait gives up, testwait.Until
+// reports the last reading and each armed deadline's distance on each clock. A settlement runs
+// inside its AfterFunc. If the settlement cannot return, the read stays inside AdvanceWhen.
+// Until cannot report in that case, and clocktest's sharedWait panics at its give-up.
+// Do not call this wait while the test holds a lock that a settlement takes. The same applies
+// to awaitSettledDocuments and awaitQuietDatabase on a server with documentClock.
 func awaitSettledOn[T any](t testing.TB, what string, read func() (T, bool), clocks ...*clocktest.Fake) T {
 	t.Helper()
 	if len(clocks) == 0 {
@@ -2692,7 +2699,7 @@ func awaitSettledOn[T any](t testing.TB, what string, read func() (T, bool), clo
 		reading := settleReading[T]{Read: value, Ahead: make([][]time.Duration, len(clocks))}
 		moved := false
 		for index, fake := range clocks {
-			_, moves := fake.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			_, moves := fake.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 				if len(armed) == 0 {
 					return time.Time{}, false
 				}

@@ -821,9 +821,10 @@ func (s *seeding) writePullRequests(exec func(what, statement string, args ...an
 	if err := exec("pull requests", `
 		insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, first_commit_at,
 			merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial,
-			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys)
+			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
+			attribution_body_trailer_keys, attribution_commit_trailer_keys)
 		select repo, number, title, url, author, created, merged, first_commit, sha, additions, deletions, rework, issue,
-			'{}', false, case when issue is null then '{}'::text[] else array[issue] end, '{}', '{}', '{}'
+			'{}', false, case when issue is null then '{}'::text[] else array[issue] end, '{}', '{}', '{}', '{}', '{}'
 		from unnest($1::text[], $2::int[], $3::text[], $4::text[], $5::text[], $6::timestamptz[], $7::timestamptz[],
 			$8::timestamptz[], $9::text[], $10::int[], $11::int[], $12::bool[], $13::text[])
 			as seeded(repo, number, title, url, author, created, merged, first_commit, sha, additions, deletions, rework, issue)`,

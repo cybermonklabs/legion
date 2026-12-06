@@ -7,6 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/projects", Auth: authAny, Versions: onlyV2,
+		Read: readNoHistory, // The optional default assignee comes from stored project settings.
 		Description: "List the projects by key: " +
 			"open_asks the open asks on its open issues and its documents, gated_steps " +
 			"the design-gate steps the Legion deployment that serves it gates, in the order it gates them ([] for " +

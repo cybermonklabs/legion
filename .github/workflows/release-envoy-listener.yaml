@@ -48,8 +48,9 @@ concurrency:
   group: release-envoy-listener-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: false
 
-# Every job declares its own permissions. The build jobs hold no secret but docker's package-push
-# token, and end in a tripwire; attest and release_publish hold the credentials.
+# Every job declares its own permissions. The build jobs hold no secret but their image's
+# package-push token, and end in a tripwire; attest, merge_window_attest and release_publish hold
+# the credentials.
 # why: .github/ci-notes/release-envoy-listener.md#why-the-workflow-level-permissions-are-empty-and-the-three-kinds-of-job
 permissions: {}
 
@@ -83,8 +84,9 @@ jobs:
           if [ "$GITHUB_REF" = refs/heads/main ]; then main=true; else main=false; fi
           echo "main=$main" >> "$GITHUB_OUTPUT"
 
-  # The archives' architectures, and the image docker, image_index, attest and release_publish use,
-  # derived here because the jobs holding credentials may run no script to derive it.
+  # The archives' architectures, and the image docker, image_index, attest, release_publish and the
+  # worker's merge_window_docker, merge_window_index and merge_window_attest use, derived here
+  # because the jobs holding credentials may run no script to derive it.
   # why: .github/ci-notes/release-envoy-listener.md#what-the-targets-job-reads-and-derives-and-why-it-is-a-build-job
   targets:
     runs-on: ubuntu-24.04
@@ -103,7 +105,8 @@ jobs:
           # Each value is assigned first, never written as `echo "key=$(…)"`: a command
           # substitution inside echo's arguments cannot fail the step, since echo exits 0
           # whatever the substitution did, so a refusal would publish an empty job output that
-          # docker, image_index, attest and release_publish would all read.
+          # docker, image_index, attest, release_publish and the worker's three jobs would all
+          # read.
           envoy=$(jq -c .envoy .github/go-release-targets.json)
           image=$(.github/scripts/repo-paths.sh envoy_image)
           {
@@ -169,7 +172,7 @@ jobs:
     # needs.targets.outputs.envoy_image must name targets itself, however far back it already
     # reaches through build.
     needs: [build, targets]
-    strategy:
+    strategy: &image_platforms
       fail-fast: true
       matrix:
         include:
@@ -184,6 +187,7 @@ jobs:
       contents: read
       packages: write
     env:
+      IMAGE_ARTIFACT: envoy-image-digest
       # The listener image the smoke test runs against, built by the step below.
       ENVOY_SMOKE_IMAGE: legion-envoy-smoke:${{ github.sha }}
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
@@ -191,10 +195,12 @@ jobs:
       # pull the smoke test could fail on.
       TESTCONTAINERS_RYUK_DISABLED: "true"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &image_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - &image_buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           # provenance-add-gha=false keeps the GitHub event out of every build's provenance; image=
           # is the driver's default BuildKit image, as copied into ghcr (.github/ci-images.yaml).
@@ -239,7 +245,8 @@ jobs:
       - name: Container smoke test (testcontainers)
         run: go test -tags smoke -v -timeout 5m ./internal/smoke/
         working-directory: packages/envoy
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+      - &image_login
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -267,8 +274,10 @@ jobs:
           # Dockerfile refuses anything but a full sha.
           build-args: |
             LEGION_COMMIT=${{ github.sha }}
-      # The digest goes to image_index as the name of an empty file, which image_index validates.
-      - name: Record the pushed digest
+      # The digest goes to its image's index job, image_index or merge_window_index, as the name of
+      # an empty file, which that job validates before any command reads it.
+      - &record_pushed_digest
+        name: Record the pushed digest
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
@@ -276,13 +285,47 @@ jobs:
           touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
       # Not named legion-envoy-*, which release_publish downloads into the release's assets.
       # why: .github/ci-notes/release-envoy-listener.md#why-the-digest-artifact-is-not-named-legion-envoy
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - &upload_pushed_digest
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: envoy-image-digest-${{ matrix.arch }}
+          name: ${{ env.IMAGE_ARTIFACT }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
-      - name: Check this job holds no credential (tripwire)
+      - &image_credential_tripwire
+        name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
+
+  merge_window_docker:
+    name: merge window docker (${{ matrix.arch }})
+    needs: targets
+    strategy: *image_platforms
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE_ARTIFACT: merge-window-image-digest
+    steps:
+      - *image_checkout
+      - *image_buildx
+      - *image_login
+      - name: Build and push the merge window worker
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: .
+          file: packages/envoy/docker/merge-window.Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          provenance: mode=min
+          outputs: type=image,name=${{ needs.targets.outputs.envoy_image }}-merge-window,push-by-digest=true,name-canonical=true,push=true
+          build-args: LEGION_COMMIT=${{ github.sha }}
+      - *record_pushed_digest
+      - *upload_pushed_digest
+      - *image_credential_tripwire
 
   # Joins the legs' images into the envoy:<sha> index. Its inputs come from the docker legs, which
   # ran dependency code, so it checks each digest it reads or writes.
@@ -296,40 +339,34 @@ jobs:
     # Pushes the index and its tag to ghcr.io; nothing here writes to the repository.
     permissions:
       packages: write
+    env:
+      IMAGE: ${{ needs.targets.outputs.envoy_image }}
+      IMAGE_ARTIFACT: envoy-image-digest
+      SHA: ${{ github.sha }}
     outputs:
       digest: ${{ steps.index.outputs.digest }}
-    steps:
+    steps: &index_steps
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: envoy-image-digest-*
+          pattern: ${{ env.IMAGE_ARTIFACT }}-*
           merge-multiple: true
           path: ${{ runner.temp }}/digests
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      # The index digest comes from imagetools' metadata file, never from the tag, which another run
-      # may move. The inspect logs the index's platforms and attestation manifests.
+      - *image_login
+      # Read the resulting digest from imagetools, not from a tag another run can move.
       - name: Create the image index
         id: index
-        env:
-          # Derived by targets from $GITHUB_REPOSITORY, not written here: the index this job tags
-          # must name the same repository the legs pushed their platforms to.
-          IMAGE: ${{ needs.targets.outputs.envoy_image }}
-          SHA: ${{ github.sha }}
         run: |
           shopt -s nullglob
           files=("$RUNNER_TEMP"/digests/*)
+          sources=()
           if [ "${#files[@]}" -ne 2 ]; then
-            echo "::error::expected 2 digests from the docker legs, found ${#files[@]}"
+            echo "::error::$IMAGE expected 2 digests from the docker legs, found ${#files[@]}"
             exit 1
           fi
-          sources=()
           for file in "${files[@]}"; do
             hex=${file##*/}
             if [[ ! $hex =~ ^[0-9a-f]{64}$ ]]; then
-              echo "::error::a docker leg handed over $(printf '%q' "$hex"), which is not a sha256 digest"
+              echo "::error::$IMAGE got an invalid sha256 digest from a docker leg"
               exit 1
             fi
             sources+=("$IMAGE@sha256:$hex")
@@ -338,11 +375,25 @@ jobs:
             --tag "$IMAGE:$SHA" "${sources[@]}"
           digest=$(jq -r '."containerimage.descriptor".digest' "$RUNNER_TEMP/index-metadata.json")
           if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::imagetools create reported $(printf '%q' "$digest"), which is not a sha256 digest"
+            echo "::error::imagetools create reported an invalid sha256 digest for $IMAGE"
             exit 1
           fi
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
           docker buildx imagetools inspect "$IMAGE@$digest"
+
+  merge_window_index:
+    needs: [merge_window_docker, targets]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    env:
+      IMAGE: ${{ needs.targets.outputs.envoy_image }}-merge-window
+      IMAGE_ARTIFACT: merge-window-image-digest
+      SHA: ${{ github.sha }}
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
+    steps: *index_steps
 
   # GitHub's attestation of the index. A consumer accepts only a certificate naming this file on
   # main, so the job stays here: in a called workflow, every consumer's check would refuse it.
@@ -366,6 +417,20 @@ jobs:
         with:
           subject-name: ${{ needs.targets.outputs.envoy_image }}
           subject-digest: ${{ needs.image_index.outputs.digest }}
+
+  merge_window_attest:
+    needs: [merge_window_index, targets]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    cache-mode: none
+    steps:
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.targets.outputs.envoy_image }}-merge-window
+          subject-digest: ${{ needs.merge_window_index.outputs.digest }}
 
   # The agent-secrets archives and the release's version, stamped into them; main alone, and with no
   # write scope or secret.

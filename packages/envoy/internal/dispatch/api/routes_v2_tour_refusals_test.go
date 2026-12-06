@@ -210,6 +210,7 @@ var tourRefusals = map[string][]tourRefusal{
 // on a route that is not public (unauthenticated) - and the refusals of tourRefusals, and holds
 // each answer to its operation in the committed /api/v2 document (holdRefusal).
 func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	contract := newTourContract(t)
 	steps := tourSteps()

@@ -65,13 +65,41 @@ crash_report() {
   echo "operator-token-minters: stopped before its end, ${#UNKNOWNS[@]} unknown: exit 2"
 }
 # mark, then unchanged: whether a step recorded no finding and no UNKNOWN since its mark, so it
-# prints PASS only then; credited and allowed, how many credits and residual ALLOWANCEs it recorded
-# since, which its PASS names.
+# prints PASS only then. A PASS that names the credits and residual ALLOWANCEs a step recorded since
+# its mark counts them in place, from MARK_C and MARK_A.
 mark() { MARK_F="${#FINDINGS[@]}" MARK_U="${#UNKNOWNS[@]}" MARK_C="${#CREDITS[@]}" MARK_A="${#RESIDUALS[@]}"; }
 unchanged() { [ "${#FINDINGS[@]}" -eq "$MARK_F" ] && [ "${#UNKNOWNS[@]}" -eq "$MARK_U" ]; }
-credited() { echo "$((${#CREDITS[@]} - MARK_C))"; }
-allowed() { echo "$((${#RESIDUALS[@]} - MARK_A))"; }
 have() { command -v "$1" >/dev/null; }
+# sort_keys NAME: sets SORTED_KEYS to the associative array NAME's keys, a line each, in the order
+# `printf '%s\n' "${!NAME[@]}" | sort` prints them, less its last line break. None or one key needs
+# no order, so only two or more start sort, which reads them from a here-string, never a pipe, and
+# writes them to a file the shell reads, with no subshell: mapfile reads its lines (in blocks, as
+# read -d '' would not), and the line breaks they end with are dropped, as $( ... ) drops them. The
+# file is named by the shell's own pid before sort starts: a redirection is expanded in the child,
+# whose $BASHPID is sort's.
+sort_keys() {
+  local -n sort_keys_of="$1"
+  local sort_keys_file="$WORK/sorted-keys.$BASHPID" sort_keys_lines
+  case "${#sort_keys_of[@]}" in
+    0) SORTED_KEYS="" ;;
+    1) SORTED_KEYS="${!sort_keys_of[*]}" ;;
+    *)
+      printf -v SORTED_KEYS '%s\n' "${!sort_keys_of[@]}"
+      sort <<<"${SORTED_KEYS%$'\n'}" >"$sort_keys_file"
+      mapfile -t sort_keys_lines <"$sort_keys_file"
+      printf -v SORTED_KEYS '%s\n' "${sort_keys_lines[@]}"
+      SORTED_KEYS="${SORTED_KEYS%"${SORTED_KEYS##*[!$'\n']}"}"
+      ;;
+  esac
+}
+# renders_jq ERR ARGS...: jq ARGS with the renders, one after another, on its stdin and its stderr
+# to ERR: a render alone is its stdin itself, more come through cat. Either way an error jq prints
+# names no file.
+renders_jq() {
+  local err="$1"
+  shift
+  if [ "${#RBAC_RENDERS[@]}" -eq 1 ]; then jq "$@" <"${RBAC_RENDERS[0]}" 2>"$err"; else cat -- "${RBAC_RENDERS[@]}" | jq "$@" 2>"$err"; fi
+}
 # The unit separator joins a record's fields; rec.jq says why. JQ_REC, prepended to a small inline
 # jq program, defines rec there as `include "rec";` does in the .jq files.
 US=$'\x1f'

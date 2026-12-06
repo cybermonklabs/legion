@@ -244,6 +244,7 @@ func refusalStepOfAnotherIssue(t *testing.T, tour *routeTour, request tourReques
 // does not hold yet are each a change, and stored (#6006). The list reads the run as the writes
 // answered it.
 func TestV2StepWriteOfWhatTheRecordHoldsWritesNothing(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	route := tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}"})
 	issue := tour.issue(t)
@@ -322,6 +323,7 @@ func TestV2StepWriteOfWhatTheRecordHoldsWritesNothing(t *testing.T) {
 // rating the record does not hold yet is a change, and is stored; and the read of the project's
 // finished issues lists the closed issue, one page, with that plan and that rating.
 func TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	rating := tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/rating"})
 	issue := tour.issue(t)
@@ -393,6 +395,7 @@ func TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing(t *testing.T) {
 // answers a and b otherwise than /api/v1 does, and a /api/v1 answer that links GET
 // /api/v2/issues/{key}/steps, whose items are runs.
 func TestV2StepTasksMatchV1AndPage(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	route := tour.stepRoute(t, tourStep{Method: http.MethodGet, Pattern: "/issues/{key}/step-tasks"})
 	issue := tour.issue(t)

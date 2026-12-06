@@ -49,6 +49,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildDispatchReference, DECISIONS_DOCUMENT_SLUG, parseIssuePath } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
+import { ShellNavigationContext } from "../shell/shell-navigation";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ACTION_WORDS } from "./approval-chip-box";
@@ -56,7 +57,6 @@ import { LABELS_MEASURE } from "./IssuePropertiesRow";
 import { HEADER_SCROLLS_QUERY } from "./identity-block";
 import { CONTROL_LABELS } from "./page-words";
 import { PULL_REQUEST_STATE_WORDS } from "./page-words-n";
-import { ShellNavigationContext } from "./shell-navigation";
 import { HeaderSlot } from "./slots/header";
 import { titleWrittenElsewhere } from "./title-elsewhere-fixture";
 
@@ -780,7 +780,9 @@ test("the header draws no character the page's typeface lacks", async () => {
   const queryClient = headerClient();
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const view = render(
-    <ShellNavigationContext.Provider value={{ onOpen: () => {}, open: false }}>
+    <ShellNavigationContext.Provider
+      value={{ hold: () => () => {}, onOpen: () => {}, open: false }}
+    >
       {headerTree("/issues/CORE-1/conversation", queryClient)}
     </ShellNavigationContext.Provider>
   );
@@ -3880,7 +3882,21 @@ function labelGridLine(room: number, box: HTMLElement, narrowWhenDrawn: number):
 
 type LabelGridDrive = "stub" | "depth";
 
+/**
+ * One state of the grid: the header drawn with `labels` at `before` px of room, read, then the
+ * room changed to `after` and the frames after it read. Every drive renders under `client`, which
+ * the row's drives share and which each drive empties as it ends. A client of its own for each
+ * drive gave the row a write store for each of its thousands of drives (`writesOf`), and the
+ * preload clears every store after the row (`setup.ts`), each clear an IndexedDB transaction of
+ * its own (`Writes.clear`'s `keepOnly`). fake-indexeddb runs those one after another, a turn of
+ * the event loop or more each, and until the last has ended every connection that closed queues
+ * its close again on each turn, reading every transaction the database has run: thousands of
+ * turns, each slower than the one before, after the row. Under `--rerun-each` the next run's
+ * drives waited out their frames behind them, and the database keeps every transaction, so each
+ * run's wait was longer than the last.
+ */
 async function driveLabelGrid(
+  client: QueryClient,
   drive: LabelGridDrive,
   labels: readonly string[],
   before: number,
@@ -3894,7 +3910,6 @@ async function driveLabelGrid(
   const layout = layOutLabels(room);
   const nextIssue = { ...issue, labels: [...labels] };
   const restore = stubHeader(nextIssue);
-  const client = headerClient();
   client.setQueryData(["issue", "CORE-1"], nextIssue);
   const view = renderHeader("/issues/CORE-1", client);
   try {
@@ -3953,6 +3968,7 @@ function labelGridBrief(line: LabelGridLine): string {
 }
 
 async function labelGrid(
+  client: QueryClient,
   drive: LabelGridDrive,
   sets: Record<string, readonly string[]>,
   narrowWhenDrawn = 0
@@ -3973,7 +3989,7 @@ async function labelGrid(
     for (const room of rooms) {
       freshFits.set(
         room,
-        (await driveLabelGrid(drive, labels, room, room, true, narrowWhenDrawn)).settled
+        (await driveLabelGrid(client, drive, labels, room, room, true, narrowWhenDrawn)).settled
       );
     }
     for (const before of rooms) {
@@ -3982,7 +3998,7 @@ async function labelGrid(
         for (const ownMove of ownMoves) {
           states += 1;
           const { read, changed, between, settled, breaksRule, afterReading, settledAt, final } =
-            await driveLabelGrid(drive, labels, before, after, ownMove, narrowWhenDrawn);
+            await driveLabelGrid(client, drive, labels, before, after, ownMove, narrowWhenDrawn);
           const fail = (kind: string) => {
             kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
             const variant = ownMove ? "" : " (no own-move notification)";
@@ -4025,15 +4041,15 @@ async function labelGrid(
   return { states, failures, kinds };
 }
 
-async function expectLabelGrid() {
+async function expectLabelGrid(client: QueryClient) {
   const sets = { one: ["api"], three: ["api", "web", "docs"], twenty: TWENTY_LABELS };
   const wide = { wide: WIDE_FIRST_LABELS };
   const failures: string[] = [];
   for (const drive of ["stub", "depth"] as const) {
     const grids = [
-      await labelGrid(drive, sets),
-      await labelGrid(drive, wide),
-      await labelGrid(drive, { ...sets, ...wide }, 40),
+      await labelGrid(client, drive, sets),
+      await labelGrid(client, drive, wide),
+      await labelGrid(client, drive, { ...sets, ...wide }, 40),
     ];
     let states = 0;
     let failureCount = 0;
@@ -4056,9 +4072,10 @@ async function expectLabelGrid() {
   ).toBe(0);
 }
 
-async function expectWideMovedBox() {
+async function expectWideMovedBox(client: QueryClient) {
   for (const width of [30, 45, 60]) {
     const { read, settled, afterReading, final } = await driveLabelGrid(
+      client,
       "depth",
       WIDE_FIRST_LABELS,
       width,
@@ -4308,8 +4325,11 @@ async function expectLabelsFitAfterInFrameChange() {
     sizes.restore();
     performance.clearMeasures(LABELS_MEASURE);
   }
-  await expectWideMovedBox();
-  await expectLabelGrid();
+  // One client for every drive of the grid, which each drive empties as it ends
+  // (`driveLabelGrid` says why).
+  const gridClient = headerClient();
+  await expectWideMovedBox(gridClient);
+  await expectLabelGrid(gridClient);
 }
 
 test(

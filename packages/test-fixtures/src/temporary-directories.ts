@@ -23,7 +23,6 @@ export type TemporaryDirectoriesOptions = {
   root?: string;
 };
 
-/** What {@link temporaryDirectory} takes. */
 export type TemporaryDirectoryOptions = {
   /**
    * Returns the path under `realpathSync` of its parent, `root` or else `tmpdir()`. A macOS
@@ -46,11 +45,8 @@ export type TemporaryDirectoryOptions = {
 
 /** What {@link memoryRoot} takes. */
 export type MemoryRootOptions = {
-  /** The bytes the tmpfs must have free, 0 by default: see {@link memoryRoot}. */
   need?: number;
-  /** The mount table it reads, `/proc/self/mountinfo` by default, for a test of its own. */
   mountinfo?: string;
-  /** The mount point it judges, `/dev/shm` by default, for a test of its own. */
   at?: string;
 };
 

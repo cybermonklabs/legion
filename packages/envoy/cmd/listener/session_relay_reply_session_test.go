@@ -57,6 +57,13 @@ func (s *sessionUser) entry() string {
 	if err != nil {
 		panic(err)
 	}
+	return fmt.Sprintf("{ nkey: %q, permissions: %s }", s.public, grantPermissions(grant))
+}
+
+// grantPermissions is grant as the permissions of a user of a server's configuration: its publish
+// and subscribe allow lists, each with its deny list where it has one, every entry quoted, a
+// subscribe entry's queue group after its space as a grant writes one.
+func grantPermissions(grant natsgrant.Permissions) string {
 	quote := func(subjects []string) string {
 		quoted := make([]string, len(subjects))
 		for i, subject := range subjects {
@@ -70,8 +77,7 @@ func (s *sessionUser) entry() string {
 		}
 		return fmt.Sprintf("{ allow: [%s], deny: [%s] }", quote(allow), quote(deny))
 	}
-	return fmt.Sprintf("{ nkey: %q, permissions: { publish: %s, subscribe: %s } }",
-		s.public, rules(grant.Publish, grant.PublishDeny), rules(grant.Subscribe, grant.SubscribeDeny))
+	return fmt.Sprintf("{ publish: %s, subscribe: %s }", rules(grant.Publish, grant.PublishDeny), rules(grant.Subscribe, grant.SubscribeDeny))
 }
 
 // connect connects to uri as the user and records every publish the server refuses it.

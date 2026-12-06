@@ -455,6 +455,7 @@ func (f *oneVersionReadFixture) requireTheReviewRecordsTheTextRead(t *testing.T,
 // A room read held between a write's commit and its publish reads a tree that lacks the write
 // while the store already holds the write's version, and names the version of the text it read.
 func TestADocumentTextReadNamesTheVersionOfItsText(t *testing.T) {
+	t.Parallel()
 	f := newOneVersionReadFixture(t)
 	for _, read := range documentTextReads {
 		t.Run(read.name, func(t *testing.T) {

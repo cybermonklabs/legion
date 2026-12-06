@@ -113,7 +113,7 @@ var keptLoopReaders = map[keptLoopName]string{
 		"held task named that its delivery no longer holds and sorts the rest into those whose issue stands in the tree (stays) " +
 		"and those whose issue left it (left), rendering nothing: what stays is asked and written again by " +
 		"workflow.KeptDecisionsTask, and what left is released to the tree it is owed to now, whose catch-up asks it " +
-		"(workflow.CatchUpTheTreesOwed)",
+		"(workflow.Engine.CatchUpTheTreesOwed)",
 }
 
 // keptLoop is a loop of a function one pass of whose body reads a kept decision: where it is,

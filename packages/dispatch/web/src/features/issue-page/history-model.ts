@@ -8,6 +8,8 @@ import type {
   CommentWithTrees,
   DispatchEvent,
   DisplayTree,
+  HandoffSummary,
+  IssueSteps,
   MessageRead,
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -22,18 +24,22 @@ import {
   sessionOfAddress,
 } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
+import type { StepRow } from "../steps/steps-model";
 import { historyIds } from "./agents-only";
+import { comparePlaces, type HistoryPlace } from "./history-place";
+import { addressedEntry, runsOf } from "./history-runs";
 import { CONTROL_LABELS, issueStatusWord, NODE_TYPE_NAMES } from "./page-words";
 
 /**
  * The issue's history, as the panel draws it: every event that is no row of the outline, newest
  * first, by day.
  *
- * It holds the issue's status moves, its claims and releases, its handoffs, its documents added
- * and removed, every other event of the issue itself, and the threads the history holds
- * (`agents-only.ts`) - each thread the Legion daemon began, whoever wrote in it, and each
- * agents' post, a comment thread tied to no text that no person wrote in - each thread with its
- * text, its replies and their reply controls.
+ * It holds the issue's status moves, its claims and releases, its documents added and removed,
+ * every other event of the issue itself, the threads the history holds (`agents-only.ts`) - each
+ * thread the Legion daemon began, whoever wrote in it, and each agents' post, a comment thread
+ * tied to no text that no person wrote in - each thread with its text, its replies and their
+ * reply controls, and the issue's one timeline of work: each run of its steps, which holds the
+ * handoff it reports, and each handoff no run reports (`runsOf`). A handoff's event is no line.
  * It holds no event that writes a post: a thread it holds is drawn from its comments and
  * messages, and every other thread is the outline's. It leaves out each event of a row the
  * outline draws - an ask asked, answered, resolved, edited or handed on, what happened to a
@@ -105,6 +111,32 @@ export type HistoryEntry =
       readonly replies: readonly HistoryTurn[];
       readonly seq: number;
     }
+  | {
+      /** One run of one step of the issue (`IssueSteps`), at the place `runsOf` gives it, with
+       *  its task and its fields as the steps model reads them (`StepRow`), and the handoff its
+       *  `report` names where the list of handoffs holds it and no newer run reports it too. */
+      readonly kind: "run";
+      readonly id: string;
+      readonly at: string;
+      readonly handoff: HandoffSummary | undefined;
+      /** The id of the `handoff.recorded` event of `handoff` where the log holds it: its Pin. */
+      readonly recorded: number | undefined;
+      readonly row: StepRow;
+      /** 0, as a thread's whose first event is not read: no event of the log is a run's. */
+      readonly seq: number;
+      readonly task: string;
+    }
+  | {
+      /** A handoff of the list that no run reports, at its own time, drawn from the list. */
+      readonly kind: "handoff";
+      readonly id: string;
+      readonly at: string;
+      readonly handoff: HandoffSummary;
+      /** The id of its `handoff.recorded` event where the log holds it: its Pin. */
+      readonly recorded: number | undefined;
+      /** Its event's place in the log, or 0 where the log does not hold it. */
+      readonly seq: number;
+    }
   | { readonly kind: "unread"; readonly id: "unread" };
 
 /** One file an upload entry opens: the upload's event, the file's name and its address. */
@@ -166,6 +198,22 @@ export interface HistoryInput {
   readonly messages: readonly MessageRead[] | undefined;
   /** Local YYYY-MM-DD. */
   readonly today: string;
+  /** The runs of the issue's steps (`GET /issues/{key}/steps`), or undefined while that read
+   *  holds no answer: each run is one entry, which holds the handoff it reports (`runsOf`). */
+  readonly runs: IssueSteps | undefined;
+  /** Every handoff of the issue as its list answers it, with no body
+   *  (`GET /issues/{key}/handoffs`), or undefined while that read holds no answer. A handoff is
+   *  drawn from its entry here, never from its event: in the entry of the run that reports it,
+   *  else in an entry of its own. */
+  readonly handoffs: readonly HandoffSummary[] | undefined;
+  /** When the issue was made, where a run stands that holds no time, reports no handoff of the
+   *  list and has no later run in its task (`runsOf`). */
+  readonly issueCreatedAt: string;
+  /** What an address names in the history: a handoff, whose entry - its own or the run's that
+   *  holds it - stands in the history however old it is, and `/steps`, whose newest run does. */
+  readonly addressed?:
+    | { readonly kind: "handoff"; readonly id: string }
+    | { readonly kind: "steps" };
 }
 
 /** How long before a run's newest upload its author's other uploads may have been made and
@@ -275,7 +323,7 @@ const OUTLINE_EVENTS: Readonly<Record<string, true>> = {
   "thread.follower_removed": true,
 };
 
-type Dated = Exclude<HistoryEntry, { kind: "unread" }>;
+export type Dated = Exclude<HistoryEntry, { kind: "unread" }>;
 
 /** A line of the history (`historyLine`): its parts, and the block it names by its node's words,
  *  where it names one. */
@@ -291,7 +339,14 @@ export function buildHistory(input: HistoryInput): HistoryDay[] {
   // Each upload's event and file, oldest first, gathered into runs once every event is read.
   const uploads: { event: DispatchEvent; file: UploadedFile }[] = [];
   const ordered = [...input.events].sort((left, right) => left.seq - right.seq);
+  // The `handoff.recorded` event of each handoff the log holds, by its handoff: no line of its
+  // own, it gives the entry that holds the handoff its Pin (`runsOf`).
+  const recorded = new Map<string, DispatchEvent>();
   for (const event of ordered) {
+    if (event.type === "handoff.recorded") {
+      recorded.set(event.payload.handoff_id, event);
+      continue;
+    }
     const status =
       event.type === "issue.created" ||
       event.type === "issue.updated" ||
@@ -322,21 +377,23 @@ export function buildHistory(input: HistoryInput): HistoryDay[] {
     });
     if (status !== undefined) previousStatus = status;
   }
-  entries.push(...uploadRuns(uploads.reverse()), ...threadsOf(input, history));
+  entries.push(
+    ...uploadRuns(uploads.reverse()),
+    ...threadsOf(input, history),
+    ...runsOf(input, recorded)
+  );
 
   // Newest first, by when each happened; one instant by the log's own order, then by id.
   entries.sort((one, other) => comparePlaces(other, one));
-  // Whether an entry is new to the reader: an event or a run of uploads by its place in the log,
-  // past the read mark or not; a thread, whose first turn's event the log read never holds
-  // (`seq` 0) and which is dated by that turn, by when the turn was made (`unreadFrom`), and
+  // Whether an entry is new to the reader: an event, a run of uploads or a handoff whose recorded
+  // event the log holds by its place in the log, past the read mark or not; a thread, whose first
+  // turn's event the log read never holds (`seq` 0) and which is dated by that turn, and a run of
+  // a step, which no event of the log dates (`seq` 0), by when it was made (`unreadFrom`), and
   // neither while that is not known.
   const isNew = (entry: Dated): boolean | undefined => {
-    if (entry.kind === "thread") {
-      return input.unreadFrom === undefined
-        ? undefined
-        : compareTimestamps(entry.at, input.unreadFrom) >= 0;
-    }
-    return entry.seq > input.lastReadSeq;
+    if (entry.kind !== "thread" && entry.seq > 0) return entry.seq > input.lastReadSeq;
+    if (input.unreadFrom === undefined) return undefined;
+    return compareTimestamps(entry.at, input.unreadFrom) >= 0;
   };
   const read = entries.some((entry) => isNew(entry) === false);
   const unread = entries.some((entry) => isNew(entry) === true);
@@ -379,27 +436,6 @@ export function buildHistory(input: HistoryInput): HistoryDay[] {
  *  draws: a thread with every turn of it is one entry, a run of uploads is one, and the line that
  *  says what is new is none (`historyDownTo`). */
 export const HISTORY_PAGE = 20;
-
-/** Where an entry stands in the history, newest first: when it happened, for one instant its
- *  place in the log (`buildHistory`), and for one place its id - every thread stands at place 0,
- *  as the log read holds no thread's first turn. The panel draws the history down to the place of
- *  the last entry it draws, so an entry that arrives above that place is drawn and takes none of
- *  the entries drawn out. */
-export interface HistoryPlace {
-  readonly at: string;
-  readonly id: string;
-  readonly seq: number;
-}
-
-/** How `one` stands to `other` in the history: above it (more than 0) where it is newer, at the
- *  same place (0), or under it (less than 0). */
-export function comparePlaces(one: HistoryPlace, other: HistoryPlace): number {
-  return (
-    compareTimestamps(one.at, other.at) ||
-    one.seq - other.seq ||
-    (one.id < other.id ? -1 : one.id > other.id ? 1 : 0)
-  );
-}
 
 /** The entries of `days` in the order the history draws them, newest first, with no read mark. */
 function datedIn(days: readonly HistoryDay[]): Dated[] {
@@ -446,6 +482,18 @@ export function threadOf(
  *  `days` holds that thread. */
 export function turnPlace(days: readonly HistoryDay[], id: string): HistoryPlace | undefined {
   const entry = threadOf(days, id);
+  return entry === undefined ? undefined : placeOf(entry);
+}
+
+/** The place of the entry `addressed` names in `days` (`addressedEntry`): the one that holds its
+ *  handoff, or at `/steps` the newest run; undefined where `days` holds none. */
+export function addressedPlace(
+  days: readonly HistoryDay[],
+  addressed: NonNullable<HistoryInput["addressed"]>
+): HistoryPlace | undefined {
+  const dated = datedIn(days);
+  const id = addressedEntry(dated, addressed);
+  const entry = dated.find((one) => one.id === id);
   return entry === undefined ? undefined : placeOf(entry);
 }
 

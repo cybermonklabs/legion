@@ -28,7 +28,7 @@ func TestEachStoreTakesTheTagValuesItCan(t *testing.T) {
 		} {
 			store.put(t, "API_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierHuman}, "v1")
 			before := store.calls()
-			_, stderr, code := runSecret("retag", "API_KEY", "--judge", "300", "--guidance", c.guidance)
+			_, stderr, code := runSecretOn(t, store.stores(), "retag", "API_KEY", "--judge", "300", "--guidance", c.guidance)
 			tags := store.tags(t, "API_KEY")
 			if aws {
 				if code != exitUsageError || !strings.Contains(stderr, c.refusal) || !strings.Contains(stderr, "AWS Secrets Manager") {
@@ -52,17 +52,17 @@ func TestEachStoreTakesTheTagValuesItCan(t *testing.T) {
 
 		inSet := "grant for the release job when the reason names k14-grant: run 3/4 = ok + done @ 12.00"
 		store.put(t, "SET_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierHuman}, "v1")
-		if _, stderr, code := runSecret("retag", "SET_KEY", "--judge", "300", "--guidance", inSet); code != 0 || store.tags(t, "SET_KEY")[policy.TagGuidance] != inSet {
+		if _, stderr, code := runSecretOn(t, store.stores(), "retag", "SET_KEY", "--judge", "300", "--guidance", inSet); code != 0 || store.tags(t, "SET_KEY")[policy.TagGuidance] != inSet {
 			t.Errorf("guidance in AWS's set: exit %d stderr %q, tags %v; want it written", code, stderr, store.tags(t, "SET_KEY"))
 		}
 
 		store.put(t, "GROUP_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierHuman}, "v1")
-		if _, stderr, code := runSecret("retag", "GROUP_KEY", "--owner", "group:team@example.com"); code != 0 || store.tags(t, "GROUP_KEY")[policy.TagOwner] != "group:team@example.com" {
+		if _, stderr, code := runSecretOn(t, store.stores(), "retag", "GROUP_KEY", "--owner", "group:team@example.com"); code != 0 || store.tags(t, "GROUP_KEY")[policy.TagOwner] != "group:team@example.com" {
 			t.Errorf("--owner group:team@example.com: exit %d stderr %q, tags %v; want the group owner written", code, stderr, store.tags(t, "GROUP_KEY"))
 		}
 
 		store.put(t, "PROJECT_KEY", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent}, "v1")
-		runSecret("retag", "PROJECT_KEY", "--project", "PRIV")
+		runSecretOn(t, store.stores(), "retag", "PROJECT_KEY", "--project", "PRIV")
 		if got := store.tags(t, "PROJECT_KEY")[policy.TagRequesters]; !strings.Contains(got, policy.RequestersRollbackGuard) {
 			t.Errorf("--project PRIV: the requesters tag is %q; want the rollback guard %s written", got, policy.RequestersRollbackGuard)
 		}

@@ -136,7 +136,7 @@ var refusedAnswerHeaders = []string{
 // of the answer, whose status has not gone out. The writer then drops every byte the handler
 // writes (refused). It calls the server's own writer, so that the 500 does not pass through this
 // writer's own decision, under /api/v1's name: only a /api/v1 route answers at a cut, since no
-// /api/v2 row answers as_of (v2ReadClasses).
+// /api/v2 row answers as_of (v2AsOf for a row that takes a route file's class, readNoHistory for the others).
 func (a *pastAnswer) refuse() {
 	a.mu.Lock()
 	a.refused = true

@@ -339,8 +339,9 @@ check "the API's three legs are read, one step" \
   "$(contains "$rows" '^Race-test the Dispatch API 3 leg 1,leg 2,leg 3 1$')"
 check "the document service's three legs are read, one step" \
   "$(contains "$rows" '^Race-test the document service 3 leg 1,leg 2,leg 3 1$')"
-stale=$(py 'keys = {s.key for s in ex.steps_of(ex.documents())}
-print(" ".join(sorted(f"{w}:{n}" for e in ex.EXCEPTIONS for (w, n) in e.steps if (w, n) not in keys)) or "none")')
+stale=$(py 'import go_test_step_exceptions
+keys = {s.key for s in ex.steps_of(ex.documents())}
+print(" ".join(sorted(f"{w}:{n}" for e in go_test_step_exceptions.EXCEPTIONS for (w, n) in e.steps if (w, n) not in keys)) or "none")')
 check "every EXCEPTIONS entry names steps the reader yields, so none is left unable to match" "$(is "$stale" "none")"
 
 # Two tools read what a step that is an audited script runs: this one (audited_step, which the

@@ -63,9 +63,9 @@ type blockRefsDropWait struct {
 // the runner applies the rest of the set, concurrent builds among it, and the test moves the clock
 // past each pause lockMigrations arms between two tries for the migration key once no session
 // holds the key (receiveMovingPastTheKeyPauses): a session the runner closed without freeing the
-// key on can still hold it when the next migration tries (INFRA-6349).
+// key on can still hold it when the next migration tries.
 //
-// So the test catches every defect that main's hold of 30 s caught, and one more. A drop with no
+// So the test catches every defect that a 30 s hold catches, and one more. A drop with no
 // bound of its own is cancelled at the runner's lock_timeout, and the runner pauses. A bound under
 // 30 s that ends the wait, on the server (a lock_timeout or a statement_timeout), on the wall clock
 // or on the store's clock, ends it while the reader holds. A deadline on the store's clock up to
@@ -100,7 +100,7 @@ func TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts(t *tes
 	ctx := context.Background()
 	store := openMigratedTestStore(t, blockRefsSourceIndex)
 	fake := underLocking(store, shortLockTimeout)
-	reader, err := pgx.Connect(ctx, store.Pool.Config().ConnString())
+	reader, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect the reader: %v", err)
 	}

@@ -2860,10 +2860,11 @@ func TestLoadReadsCapabilityDecisions(t *testing.T) {
 }
 
 // An unknown key whose name has no key's shape (keyShape: the configuration's grammar, with no run
-// of 8 hex digits and no run of 10 letters and digits that holds a digit) is named by its line
-// alone, wherever it stands, so a credential pasted where a key goes prints nowhere: at the root,
-// under a described mapping, under a project, under capabilities.decided, in a controller
-// configuration, as a project's key, and as an entry of the lists keyed by a role, a pod or an
+// of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and
+// digits) is named by its line alone, wherever it stands, so a credential pasted where a key goes
+// prints nowhere: at the root, under a described mapping, under a project, under
+// capabilities.decided, in a controller configuration, as a project's key, and as an entry of the
+// lists keyed by a role, a pod or an
 // experiment. The keys are made-up tokens in four shapes: one holding "-", longer than the 32
 // characters an experiment's name takes, one holding upper-case letters, a lower-case hex token of
 // 40 digits, and a lower-case base36 token of 34 characters with no run of hex digits; the last

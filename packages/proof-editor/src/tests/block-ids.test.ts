@@ -104,7 +104,7 @@ await test('ids never reach markdown: the round-trip is byte-identical with and 
   const stamped = await createHeadlessProof({ blockId: counter('b') });
   const doc = stamped.parseMarkdown(corpus);
   const withIds = stamped.serializeMarkdown(doc);
-  const stripped = withBlockIds(doc, () => 'x'); // no-op: nothing missing
+  const stripped = withBlockIds(doc, () => 'x');
   assert(stripped === doc, 'withBlockIds must return the same doc when nothing is missing');
   assert(!withIds.includes('b-1') && !withIds.includes('blockId'), 'markdown leaked a block id');
   const plain = await createHeadlessProof({ blockId: counter('other') });

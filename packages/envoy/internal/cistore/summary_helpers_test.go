@@ -11,20 +11,41 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// List returns a snapshot copy of the current cached states. Only tests list the cache: the
-// summary loop reads a record at a time, through the change feed (attachSummary).
+// List returns the records the copy holds a row of, each as the bucket stored it at the revision
+// its row was made from (cachedState), sorted by key. A row whose revision a later write has
+// replaced is left out until the copy takes that write. Only tests list the cache: the summary
+// loop reads a row at a time, through the change feed (attachSummary).
 func (s *Store) List() []State {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := make([]State, 0, s.cache.Len())
-	for _, state := range s.cache.All() {
-		out = append(out, state)
+	keys := make([]string, 0, s.cache.Len())
+	for key := range s.cache.All() {
+		keys = append(keys, key)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return Key(out[i].Owner, out[i].Repo, out[i].Number, out[i].SHA) <
-			Key(out[j].Owner, out[j].Repo, out[j].Number, out[j].SHA)
-	})
+	s.mu.RUnlock()
+	sort.Strings(keys)
+	out := make([]State, 0, len(keys))
+	for _, key := range keys {
+		if st, ok := s.cachedState(key); ok {
+			out = append(out, st)
+		}
+	}
 	return out
+}
+
+// cachedState is key's record as the bucket stored it at the revision of the row the copy holds
+// (cachedRecord, storedAt), and whether the copy holds a row of key whose record the bucket still
+// has: the copy keeps no record whole, so a test that reads what the cache holds reads the record
+// its row was made from. A test that reads the row alone, with no read of the bucket, takes cached.
+func (s *Store) cachedState(key string) (State, bool) {
+	row, ok := s.cached(key)
+	if !ok {
+		return State{}, false
+	}
+	st, err := s.storedAt(key, row.Revision)
+	if err != nil {
+		return State{}, false
+	}
+	return st, true
 }
 
 // cacheStateLocked puts state in the copy at revision as a delivered record does (ciCache.Apply),

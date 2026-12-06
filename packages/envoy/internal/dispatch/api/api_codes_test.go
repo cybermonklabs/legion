@@ -106,6 +106,7 @@ func v1CodeMismatches(codes []apicode.Code, listed map[string]bool) []string {
 // main added, or one of the named exceptions, and every pair v1-codes.txt lists is still some
 // constant's. A v2-only code renders nothing under /api/v1.
 func TestV1CodesAreTheCodesOfC8a44f97(t *testing.T) {
+	t.Parallel()
 	listed := readV1Codes(t)
 	for _, mismatch := range v1CodeMismatches(apicode.All(), listed) {
 		t.Error(mismatch)
@@ -180,6 +181,7 @@ func refusalLiteralProblems(fset *token.FileSet, file *ast.File, writers map[str
 // them) or through the code's own name (the router's API_V1_ENDED), and the routes package's
 // writeCodeError, which takes its code as a string, make no literal it reads.
 func TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters(t *testing.T) {
+	t.Parallel()
 	writers := map[string]int{}
 	for _, dir := range []string{".", filepath.Join("..", "routes")} {
 		paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
@@ -248,6 +250,7 @@ func writeUnder(t *testing.T, version apiVersion, write http.HandlerFunc) writte
 // pair on a request marked v2, split constants among them; a code the version does not answer is
 // the server's mistake and answers 500 INTERNAL rather than a code the version never declared.
 func TestWriteErrorAnswersTheRequestsVersion(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		what    string
 		write   http.HandlerFunc

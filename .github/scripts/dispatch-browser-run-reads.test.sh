@@ -367,8 +367,8 @@ page() {
 # happy_page: one attempt of a run of this lane, as the jobs API names it. A called workflow's
 # job is named `<the caller's job> / <this job>`, with its matrix leg in brackets after it, and
 # the caller's own jobs are in the same list: `lint` and `dispatch-multiprocess`, which no
-# caller's prefix names. So are the jobs of ci.yaml's other caller of the workflow, which a pull
-# request labelled full-ci runs in the same run under the same job names.
+# caller's prefix names. The fixture also holds both callers' jobs under the same job names
+# to prove the read keeps them apart, including caller names that share a prefix.
 happy_page() {
   page "10|dispatch-browser / binaries|success" \
     "11|dispatch-browser / shard (1)|success" \
@@ -551,9 +551,9 @@ check "and the merge job on page 5 is in it" "$(is "$(field 122 .name)" 'dispatc
 check "prints no ::error:: line" "$(is "$(errors)" 0)"
 
 echo "case: the other caller's merge job reads its own jobs alone"
-# ci.yaml's dispatch-browser-pr job calls the same workflow, and on a pull request labelled
-# full-ci it runs in the same run as dispatch-browser: its merge job must read its own legs and
-# none of the full lane's, or it would name a red leg of that lane as its own.
+# This fixture holds both caller names together. The pull-request caller's merge job must
+# read its own legs and none of the full caller's, or it would name that caller's red leg
+# as its own. The shared prefix does not make them the same caller.
 fixture 0
 drive jobs "$work/out.json" dispatch-browser-pr
 check "exits 0" "$(is "$status" 0)"

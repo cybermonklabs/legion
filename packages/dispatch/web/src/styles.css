@@ -550,6 +550,21 @@ html:has([data-issue-page]) {
   }
 }
 
+/* On a phone the Inbox page's short row opens on a press anywhere in it (`InboxRowShell`), and a
+   thread row's title link on its line one, `[data-inbox-row-head]`, opens the same row in place
+   (`ThreadTitle`'s `onOpen`). The row, its whole width and height, is then that link's target
+   (WCAG 2.2's 2.5.8, an equivalent target), so the link takes none of the 44 px floor above and
+   line one keeps its words' 20 px: the first row's words start right under the page's one bar,
+   whichever kind of row it is. The link keeps the floor's `inline-flex`, inside which
+   `ThreadTitle` cuts its line. Its `[href]` keeps it above the floor's
+   `a:not(.prose a):not(.dispatch-inline-link)`. */
+@media (max-width: 767px) {
+  [data-inbox-row-head] a[data-inbox-owner][href] {
+    min-width: 0;
+    min-height: 0;
+  }
+}
+
 /* Each button of the new issue page's box, `[data-issue-composer]`, is at least WCAG 2.2's 24 px
    target (2.5.8) at every width, and this rule alone sets it: a kind's chip, the control that
    ends a target, Send, Stop trying, and a refusal's Retry and Discard draft,

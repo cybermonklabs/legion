@@ -23,23 +23,24 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// fakeAssetStore answers from assets, or with err, and records every key it is asked for.
+// fakeAssetStore answers from assets, or with err, and records the keys of every call, in order.
 type fakeAssetStore struct {
 	assets map[string]string
 	err    error
-	keys   []string
+	calls  [][]string
 }
 
-func (s *fakeAssetStore) GetAsset(_ context.Context, key string) ([]byte, error) {
-	s.keys = append(s.keys, key)
+func (s *fakeAssetStore) GetAsset(_ context.Context, keys []string) (string, []byte, error) {
+	s.calls = append(s.calls, slices.Clone(keys))
 	if s.err != nil {
-		return nil, s.err
+		return "", nil, s.err
 	}
-	asset, ok := s.assets[key]
-	if !ok {
-		return nil, ErrAssetNotFound
+	for _, key := range keys {
+		if asset, ok := s.assets[key]; ok {
+			return key, []byte(asset), nil
+		}
 	}
-	return []byte(asset), nil
+	return "", nil, ErrAssetNotFound
 }
 
 // A local miss under /assets/ is answered from the asset store, and nothing else is: a local file
@@ -47,7 +48,9 @@ func (s *fakeAssetStore) GetAsset(_ context.Context, key string) ([]byte, error)
 // miss with a plain 404. Only a hit carries the immutable header. A path no file can have (a NUL
 // byte, a name too long, a file where a directory must be) is a miss like any other, except that
 // a NUL byte or invalid UTF-8 is never asked of the store, whose Postgres key cannot carry either.
-// Nothing but a store failure logs an ERROR.
+// Nothing but a store failure logs an ERROR. Go's client asks for gzip itself on a GET it sends
+// without an Accept-Encoding (http.Transport's DisableCompression), so a JavaScript file's store
+// call names its gzip copy before it; a HEAD asks for no encoding.
 func TestStaticHandlerRetainedAssets(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	const retained = "console.log('previous build')"
@@ -60,19 +63,19 @@ func TestStaticHandlerRetainedAssets(t *testing.T) {
 		body         string
 		cacheControl string
 		contentType  string
-		keys         []string
+		calls        [][]string
 	}{
 		{
 			name: "retained hit", path: "/assets/previous-build.js",
 			store:  &fakeAssetStore{assets: map[string]string{"assets/previous-build.js": retained}},
 			status: http.StatusOK, body: retained, cacheControl: assetCacheControl,
-			contentType: "text/javascript; charset=utf-8", keys: []string{"assets/previous-build.js"},
+			contentType: "text/javascript; charset=utf-8", calls: [][]string{{"assets/previous-build.js.gz", "assets/previous-build.js"}},
 		},
 		{
 			name: "retained hit by HEAD", method: http.MethodHead, path: "/assets/previous-build.js",
 			store:  &fakeAssetStore{assets: map[string]string{"assets/previous-build.js": retained}},
 			status: http.StatusOK, cacheControl: assetCacheControl,
-			contentType: "text/javascript; charset=utf-8", keys: []string{"assets/previous-build.js"},
+			contentType: "text/javascript; charset=utf-8", calls: [][]string{{"assets/previous-build.js"}},
 		},
 		{
 			name: "local file wins", path: "/assets/current.js",
@@ -81,7 +84,7 @@ func TestStaticHandlerRetainedAssets(t *testing.T) {
 		},
 		{
 			name: "absent object", path: "/assets/never-retained.js", store: &fakeAssetStore{},
-			status: http.StatusNotFound, keys: []string{"assets/never-retained.js"},
+			status: http.StatusNotFound, calls: [][]string{{"assets/never-retained.js.gz", "assets/never-retained.js"}},
 		},
 		{
 			name: "NUL in an asset name", path: "/assets/foo%00.js",
@@ -103,20 +106,20 @@ func TestStaticHandlerRetainedAssets(t *testing.T) {
 			name: "non-ASCII asset name", path: "/assets/caf%C3%A9.js",
 			store:  &fakeAssetStore{assets: map[string]string{"assets/café.js": retained}},
 			status: http.StatusOK, body: retained, cacheControl: assetCacheControl,
-			contentType: "text/javascript; charset=utf-8", keys: []string{"assets/café.js"},
+			contentType: "text/javascript; charset=utf-8", calls: [][]string{{"assets/café.js.gz", "assets/café.js"}},
 		},
 		{
 			name: "asset name too long", path: "/assets/" + strings.Repeat("a", 300) + ".js", store: &fakeAssetStore{},
-			status: http.StatusNotFound, keys: []string{"assets/" + strings.Repeat("a", 300) + ".js"},
+			status: http.StatusNotFound, calls: [][]string{{"assets/" + strings.Repeat("a", 300) + ".js.gz", "assets/" + strings.Repeat("a", 300) + ".js"}},
 		},
 		{
 			name: "asset below a file", path: "/assets/current.js/more.js", store: &fakeAssetStore{},
-			status: http.StatusNotFound, keys: []string{"assets/current.js/more.js"},
+			status: http.StatusNotFound, calls: [][]string{{"assets/current.js/more.js.gz", "assets/current.js/more.js"}},
 		},
 		{
 			name: "store failure", path: "/assets/previous-build.js",
 			store:  &fakeAssetStore{err: errors.New("object store unavailable")},
-			status: http.StatusBadGateway, keys: []string{"assets/previous-build.js"},
+			status: http.StatusBadGateway, calls: [][]string{{"assets/previous-build.js.gz", "assets/previous-build.js"}},
 		},
 		{
 			name: "no store", path: "/assets/previous-build.js",
@@ -205,12 +208,12 @@ func TestStaticHandlerRetainedAssets(t *testing.T) {
 					t.Errorf("HEAD: %d body bytes, Content-Length %q, want none and %d", len(body), response.Header.Get("Content-Length"), len(retained))
 				}
 			}
-			var keys []string
+			var calls [][]string
 			if tc.store != nil {
-				keys = tc.store.keys
+				calls = tc.store.calls
 			}
-			if !slices.Equal(keys, tc.keys) {
-				t.Errorf("store asked for %q, want %q", keys, tc.keys)
+			if !slices.EqualFunc(calls, tc.calls, slices.Equal) {
+				t.Errorf("store asked for %q, want %q", calls, tc.calls)
 			}
 			if tc.status != http.StatusBadGateway {
 				for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
@@ -254,8 +257,8 @@ func TestStaticHandlerAnswers500WhenTheFilesystemFails(t *testing.T) {
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("unreadable build: status %d body %q, want 500", recorder.Code, recorder.Body.String())
 	}
-	if len(store.keys) != 0 {
-		t.Fatalf("store asked for %q, want nothing", store.keys)
+	if len(store.calls) != 0 {
+		t.Fatalf("store asked for %q, want nothing", store.calls)
 	}
 }
 
@@ -347,15 +350,16 @@ func TestStaticHandlerLogsARetainedAssetStoreFailure(t *testing.T) {
 	}
 }
 
-// countingStore answers every key with one shared object and counts the calls.
+// countingStore answers every list of keys with one shared object under the last key, the file
+// itself, as a build that published no compressed copy does, and counts the calls.
 type countingStore struct {
 	object []byte
 	calls  atomic.Int32
 }
 
-func (s *countingStore) GetAsset(context.Context, string) ([]byte, error) {
+func (s *countingStore) GetAsset(_ context.Context, keys []string) (string, []byte, error) {
 	s.calls.Add(1)
-	return s.object, nil
+	return keys[len(keys)-1], s.object, nil
 }
 
 // stalledClient is a browser that stops reading: its first write blocks until the client goes
@@ -502,19 +506,20 @@ func TestStaticHandlerReleasesRetainedBytesWhenTheStoreFails(t *testing.T) {
 	}
 }
 
-// latentStore answers as a store across a network does: each object arrives after a delay, or the
-// read fails with its context's error when that ends first.
+// latentStore answers as a store across a network does: each object arrives after a delay, under
+// the last key it is asked for, the file itself, or the read fails with its context's error when
+// that ends first.
 type latentStore struct {
 	delay  time.Duration
 	object []byte
 }
 
-func (s latentStore) GetAsset(ctx context.Context, _ string) ([]byte, error) {
+func (s latentStore) GetAsset(ctx context.Context, keys []string) (string, []byte, error) {
 	select {
 	case <-time.After(s.delay):
-		return s.object, nil
+		return keys[len(keys)-1], s.object, nil
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return "", nil, ctx.Err()
 	}
 }
 
@@ -707,9 +712,10 @@ func TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileTheStoreReads(t *
 	}
 }
 
-// blockingStore holds every read until release is closed, then answers a key under
-// assets/missing- with ErrAssetNotFound and any other with object. It reports each read's key on
-// arrived as the read starts, and records the most reads it held at once.
+// blockingStore holds every read until release is closed, then answers a file under
+// assets/missing- with ErrAssetNotFound and any other with object, under the file's own key, the
+// last of the read's keys. It reports each read's file on arrived as the read starts, and records
+// the most reads it held at once.
 type blockingStore struct {
 	object  []byte
 	arrived chan string
@@ -720,7 +726,7 @@ type blockingStore struct {
 	maxInFlight int
 }
 
-func (s *blockingStore) GetAsset(_ context.Context, key string) ([]byte, error) {
+func (s *blockingStore) GetAsset(_ context.Context, keys []string) (string, []byte, error) {
 	s.mu.Lock()
 	s.inFlight++
 	s.maxInFlight = max(s.maxInFlight, s.inFlight)
@@ -730,12 +736,13 @@ func (s *blockingStore) GetAsset(_ context.Context, key string) ([]byte, error) 
 		s.inFlight--
 		s.mu.Unlock()
 	}()
-	s.arrived <- key
+	file := keys[len(keys)-1]
+	s.arrived <- file
 	<-s.release
-	if strings.HasPrefix(key, "assets/missing-") {
-		return nil, ErrAssetNotFound
+	if strings.HasPrefix(file, "assets/missing-") {
+		return "", nil, ErrAssetNotFound
 	}
-	return s.object, nil
+	return file, s.object, nil
 }
 
 // A navigation, or a client that means harm, abandons each request the moment it reaches the
@@ -832,7 +839,7 @@ func TestStaticHandlerServesACachedAssetWithoutTheStore(t *testing.T) {
 
 // gatheringStore holds every read until want reads have arrived or wait runs out, and counts the
 // reads: requests that each read the store arrive together, while one read they share arrives
-// alone and is answered after wait.
+// alone and is answered after wait, under the last key it is asked for, the file itself.
 type gatheringStore struct {
 	object  []byte
 	want    int32
@@ -841,7 +848,7 @@ type gatheringStore struct {
 	arrived chan struct{} // closed when the want-th read arrives
 }
 
-func (s *gatheringStore) GetAsset(ctx context.Context, _ string) ([]byte, error) {
+func (s *gatheringStore) GetAsset(ctx context.Context, keys []string) (string, []byte, error) {
 	if s.calls.Add(1) == s.want {
 		close(s.arrived)
 	}
@@ -849,9 +856,9 @@ func (s *gatheringStore) GetAsset(ctx context.Context, _ string) ([]byte, error)
 	case <-s.arrived:
 	case <-time.After(s.wait):
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return "", nil, ctx.Err()
 	}
-	return s.object, nil
+	return keys[len(keys)-1], s.object, nil
 }
 
 // A route of a stale tab, or many tabs of one build at once, ask for one chunk together before the
@@ -895,10 +902,12 @@ func TestStaticHandlerReadsTheStoreOnceForConcurrentMisses(t *testing.T) {
 // own invariant (bytelru).
 func TestAssetCacheKeepsAtMostItsLimitEvictingTheLeastRecentlyUsed(t *testing.T) {
 	t.Parallel()
+	// alone is the entry of a file asked for with no compressed copy, which answered itself.
+	alone := func(name string) assetCacheKey { return assetCacheKey{keys: name, answered: name} }
 	cache := newAssetCache(maxCachedAssetBytes)
 	sizes := []int64{MaxRetainedAssetSize, 3 << 20, 1, MaxRetainedAssetSize - 1, 5 << 20, 1747955}
 	for i := range 60 {
-		cache.Put(fmt.Sprintf("assets/chunk-%d.js", i), make([]byte, sizes[i%len(sizes)]))
+		cache.Put(alone(fmt.Sprintf("assets/chunk-%d.js", i)), make([]byte, sizes[i%len(sizes)]))
 		if held := cache.Held(); held > maxCachedAssetBytes {
 			t.Fatalf("after %d objects the cache holds %d bytes, want at most %d", i+1, held, maxCachedAssetBytes)
 		}
@@ -907,19 +916,19 @@ func TestAssetCacheKeepsAtMostItsLimitEvictingTheLeastRecentlyUsed(t *testing.T)
 	cache = newAssetCache(maxCachedAssetBytes)
 	full := int(maxCachedAssetBytes / MaxRetainedAssetSize)
 	for i := range full {
-		cache.Put(fmt.Sprintf("assets/chunk-%d.js", i), make([]byte, MaxRetainedAssetSize))
+		cache.Put(alone(fmt.Sprintf("assets/chunk-%d.js", i)), make([]byte, MaxRetainedAssetSize))
 	}
-	if _, ok := cache.Get("assets/chunk-0.js"); !ok {
+	if _, ok := cache.Get(alone("assets/chunk-0.js")); !ok {
 		t.Fatal("the first object was evicted from a cache it fits in")
 	}
-	cache.Put("assets/one-more.js", make([]byte, MaxRetainedAssetSize))
-	if _, ok := cache.Get("assets/chunk-0.js"); !ok {
+	cache.Put(alone("assets/one-more.js"), make([]byte, MaxRetainedAssetSize))
+	if _, ok := cache.Get(alone("assets/chunk-0.js")); !ok {
 		t.Error("the object read most recently was evicted")
 	}
-	if _, ok := cache.Get("assets/chunk-1.js"); ok {
+	if _, ok := cache.Get(alone("assets/chunk-1.js")); ok {
 		t.Error("the object used least recently was kept past the limit")
 	}
-	if _, ok := cache.Get("assets/one-more.js"); !ok {
+	if _, ok := cache.Get(alone("assets/one-more.js")); !ok {
 		t.Error("the newest object was not kept")
 	}
 }

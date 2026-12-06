@@ -10,14 +10,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound builds Open's template as
 // migrateWithThisTree does, on a database whose first restore of the session settings after a
 // non-transactional migration is held past pgmigrate's one-second cleanup bound of wall time: on the
-// template clock that bound ends at the give-up, so the build succeeds (INFRA-6408, R6). On the
-// real clock it fails with "restore session settings: timeout".
+// template clock that bound ends at the give-up, so the build succeeds. On the real clock it fails
+// with "restore session settings: timeout".
 func TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound(t *testing.T) {
 	t.Parallel()
 	config, err := pgxpool.ParseConfig(Empty(t))
@@ -42,9 +43,10 @@ func TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound(t *testing.T) {
 	defer release()
 
 	result := make(chan error, 1)
-	c := templateClock(testwait.GiveUpAt(t))
+	end, bounded := testwait.GiveUpAt(t)
+	c, lockTimeout := templateClock(end, bounded), testdb.LockTimeoutUntil(end, bounded)
 	go func() {
-		result <- migrateTemplate(ctx, database, c)
+		result <- migrateTemplate(ctx, database, c, lockTimeout)
 		reachFirst()
 	}()
 	testwait.Receive(t, "the first session restore after a non-transactional migration to start, or the template migration to return before it", first)

@@ -41,11 +41,24 @@ const (
 	// wakeGrantSubject is intake's legionWakeSubject, the third durable's whole filter, which
 	// this package cannot read from there.
 	wakeGrantSubject = "notifications.legion.wake"
+	// earlierGrantConsumer is the consumer earlier releases made for the project (intake's
+	// previousConsumerNames, which this package cannot read from there), and
+	// earlierDeleteGrantSubject the delete each start sends for it. natsgrant.Daemon() does not
+	// hold that delete, so the server refuses it at every start, and the daemon logs that and
+	// starts.
+	earlierGrantConsumer      = "legion-go-CAPTURE-dispatch-server"
+	earlierDeleteGrantSubject = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS." + earlierGrantConsumer
 )
+
+func withoutEarlierDelete(lines []string) []string {
+	return slices.DeleteFunc(lines, func(line string) bool { return strings.Contains(line, earlierDeleteGrantSubject) })
+}
 
 // The deployment and this proof share natsgrant.Daemon: core wraps the same values as the
 // NATS server grant, while this test drives the daemon's real connection, durable consumers,
-// acknowledgements, and exceptions subscription through it.
+// acknowledgements, and exceptions subscription through it. The one call the grant refuses is
+// each start's delete of the consumer earlier releases made (earlierDeleteGrantSubject): the
+// daemon logs it at warn and starts.
 func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
 	for _, image := range testnatsimages.Images {
@@ -124,13 +137,17 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 					return handler.calls.Load() >= 4
 				})
 				requireDaemonGrantAcknowledged(t, stream, dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer)
-				if strings.Contains(logs.String(), "NATS refused the daemon a permission") {
-					t.Fatalf("the daemon logged a permission refusal:\n%s", logs.String())
+				if lines := withoutEarlierDelete(linesNaming(logs.String(), "NATS refused the daemon a permission")); len(lines) > 0 {
+					t.Fatalf("the daemon logged a permission refusal other than its earlier consumer's delete:\n%s", strings.Join(lines, "\n"))
 				}
-				if serverLog := daemonGrantServerLogs(t, server); strings.Contains(serverLog, "Permissions Violation") {
-					t.Fatalf("the server logged a permissions violation:\n%s", serverLog)
+				serverLog := daemonGrantServerLogs(t, server)
+				if lines := withoutEarlierDelete(slices.Concat(linesNaming(serverLog, "Publish Violation"), linesNaming(serverLog, "Subscription Violation"))); len(lines) > 0 {
+					t.Fatalf("the server refused a permission other than the earlier consumer's delete:\n%s", strings.Join(lines, "\n"))
 				}
-				t.Log("restarted daemon created the three consumers, read their lag, NAKed then acknowledged every event kind, and received the role-lane exception without a permission refusal")
+				if matchingLogLine(logs.String(), "level=WARN", "an earlier release's durable consumer's delete was not answered in time", earlierDeleteGrantSubject) == "" {
+					t.Fatalf("the daemon logged no warn line naming its refused delete of its earlier consumer:\n%s", logs.String())
+				}
+				t.Log("restarted daemon created the three consumers, read their lag, NAKed then acknowledged every event kind, and received the role-lane exception with no permission refused but its earlier consumer's delete, which it logged and started past")
 			})
 
 			t.Run("without the dispatch consumer-create permission, the daemon and server report it", func(t *testing.T) {

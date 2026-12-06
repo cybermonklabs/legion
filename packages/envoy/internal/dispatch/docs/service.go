@@ -712,11 +712,15 @@ func logTo(logger *slog.Logger) *slog.Logger {
 	return logger
 }
 
+// artifactOwner is what a write to a document reads of it: its issue (nil for a project's own
+// document), its project, and, where lockArtifactOwner loaded it, its slug, name and whether it is
+// its issue's spec (Primary); another reader may set the owner fields alone.
 type artifactOwner struct {
 	IssueKey *string
 	Project  string
 	Slug     string
 	Name     string
+	Primary  bool
 }
 
 // lockArtifactOwner loads an artifact's owner, then takes that owner's lock (store.LockOwner): the
@@ -729,9 +733,9 @@ type artifactOwner struct {
 func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactOwner, bool, error) {
 	var owner artifactOwner
 	if err := tx.QueryRow(ctx, `
-		select issue_key, coalesce(project_key, ''), slug, name
+		select issue_key, coalesce(project_key, ''), slug, name, is_primary
 		from artifacts where id = $1
-	`, artifactID).Scan(&owner.IssueKey, &owner.Project, &owner.Slug, &owner.Name); err != nil {
+	`, artifactID).Scan(&owner.IssueKey, &owner.Project, &owner.Slug, &owner.Name, &owner.Primary); err != nil {
 		return artifactOwner{}, false, fmt.Errorf("load document owner: %w", err)
 	}
 	if owner.IssueKey == nil {
@@ -1472,18 +1476,19 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	}
 	drainCtx, cancelDrain := s.shutdownDrain.WithTimeout(drainClock, ctx, ShutdownDrainBudget)
 	defer cancelDrain()
+	// With leaveOwedOnStop set, rooms stays empty. Neither a context error (settlementsUnconfirmed)
+	// nor the shutdown report (reportShutdownSettlements) names a document. Filling rooms under
+	// that flag would make the report log a document in a database the test drops as left to resume.
 	var rooms []string
-	// owed is whether each room's document owed a settlement; a room missing from it could
-	// not read that. When leaving settlements owed, rooms stays empty so a context error
-	// names no documents.
-	var owed map[string]bool
 	if !s.leaveOwedOnStop {
 		rooms = make([]string, 0, len(loaded))
 		for _, room := range loaded {
 			rooms = append(rooms, room.name)
 		}
-		owed = make(map[string]bool, len(rooms))
 	}
+	// owed is whether each room's document owed a settlement; a room missing from it could
+	// not read that.
+	owed := make(map[string]bool, len(rooms))
 	var (
 		mu sync.Mutex
 		// drainErr is a durable append the budget did not see through, which Shutdown cannot
@@ -1547,9 +1552,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return settlementsUnconfirmed(err, owed, rooms)
 	}
-	if !s.leaveOwedOnStop {
-		s.reportShutdownSettlements(ctx, owed, rooms, drainCtx.Err() != nil)
-	}
+	s.reportShutdownSettlements(ctx, owed, rooms, drainCtx.Err() != nil)
 	if drainErr != nil {
 		return drainErr
 	}

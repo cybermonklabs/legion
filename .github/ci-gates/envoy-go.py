@@ -62,7 +62,8 @@ GATE = gate("envoy_go", "envoy-go", runs=[
     # job. Each leg runs the step over its own share, so the legs together compile and run those
     # packages, each once.
     # It names those and not the superset ./...: the module but the race lane's packages other
-    # than those whose skips the legs count (the auth service's natscallout runs in a leg too),
+    # than those whose skips the legs count and those ENVOY_RACE_AND_PLAIN names (the auth
+    # service's natscallout and the test NATS servers run in a leg too),
     # internal/integration, which the integration step tests, the text checks, which the
     # text-check job runs, and the architecture-note and spec-file packages and
     # LISTENERWIRE_PACKAGES (listenerwire and internal/wirecheck), which envoy-go-build runs. A Run
@@ -88,10 +89,10 @@ GATE = gate("envoy_go", "envoy-go", runs=[
     # test of internal/bus that needs a real server image, the auth service's check that the
     # deployed server lets an empty allow list through, which its guard refuses, and the edge
     # listener's grant and start under its rendered user. The rest of internal/testnats runs in a
-    # unit leg; the rest of internal/bus runs in envoy-go-race, and the rest of
+    # unit leg and in envoy-go-race; the rest of internal/bus runs in envoy-go-race, and the rest of
     # internal/cipher/natscallout there and in a unit leg, since the unit legs leave the race
-    # lane's packages out but those whose skips they count, and the envoy_go entry of TAG_RUNS,
-    # one entry per step, checks the testnats half alone.
+    # lane's packages out but those whose skips they count and those ENVOY_RACE_AND_PLAIN names,
+    # and the envoy_go entry of TAG_RUNS, one entry per step, checks the testnats half alone.
     pinned_step(ENVOY_NATSLIVE_JOB, NATS_MATRIX_STEP, ENVOY, NATS_MATRIX_SCRIPT, [
         (ENVOY, ["./internal/testnats/"], "go test -tags natslive ./internal/testnats/", {"tags": "natslive"}),
         (ENVOY, ["./internal/bus/"], "go test -tags natslive ./internal/bus/", {"tags": "natslive"}),

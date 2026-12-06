@@ -3,6 +3,7 @@ import {
   type AskResolution,
   actorActText,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+  SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_KIND_DEPTH,
   type SearchAsk,
   type SearchResponse,
@@ -139,6 +140,14 @@ export type SearchAnswerRead =
   | (Omit<SearchResponse, keyof SearchResultsPage | "query" | "filters"> &
       SearchResultsPageAbsentAs<undefined>);
 
+const searchDegradationNotice = new Map<string, string>([
+  [SEARCH_DEGRADED_MEANING_TIMEOUT, "Searched by keyword only: meaning search timed out."],
+  [
+    SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+    "Searched by keyword only: meaning search was unavailable for this request.",
+  ],
+]);
+
 /**
  * The `dispatch_search` tool's text and details for one answer: refuses a later page from a
  * legacy Dispatch that predates paging and always answers its first page regardless of offset,
@@ -159,13 +168,7 @@ export function searchAnswer(
   const lines = results.map((result) => searchResultLine(result, linkBase, asOf));
   const noun = count === 1 ? "result" : "results";
   const noResults = `No results for "${query}".`;
-  // Meaning search is off for this request (no Bedrock credentials, a timed-out or failing query
-  // embedding): the ranking below is keyword-only, and the caller is told so rather than
-  // silently reading a hybrid ranking that did not run.
-  const degraded =
-    search.degraded === SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE
-      ? "Searched by keyword only: meaning search was unavailable for this request."
-      : undefined;
+  const degraded = searchDegradationNotice.get(search.degraded ?? "");
   // A Dispatch from before search paging answers no total and serves its first page whatever
   // the offset, so a later page from it would silently repeat the first.
   if (typeof search.total !== "number") {

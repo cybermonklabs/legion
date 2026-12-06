@@ -203,6 +203,65 @@ test("a hit on a stored autolink's key reads as the reference it links to, its t
   }
 });
 
+// q=spec over `[the **spec** rule](dispatch://CORE-1/spec)`: Proof's schema ranks `link` first and
+// the search mark last, so the paint draws one anchor around all the words, the strong inside it
+// and the mark inside the strong. The words are formatted in part, so they stay where the paint
+// drew them, and the mark among them takes the surface's class as every other mark the paint
+// drew does. The tree is written here, since the fixture holds no such snippet.
+test("a search mark inside a marked link keeps the surface's class", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    ...issue,
+    documents: [
+      { id: "spec", kind: "doc", latest_version: 1, name: "Spec.md", primary: true, slug: "spec" },
+    ],
+  });
+  const link = { attrs: { href: "dispatch://CORE-1/spec" }, type: "link" };
+  const tree: DisplayTree = {
+    content: [
+      {
+        content: [
+          { marks: [link], text: "the ", type: "text" },
+          {
+            marks: [link, { type: "strong" }, { type: "searchHighlight" }],
+            text: "spec",
+            type: "text",
+          },
+          { marks: [link], text: " rule", type: "text" },
+        ],
+        type: "paragraph",
+      },
+    ],
+    type: "doc",
+  };
+  const { preview, view } = renderPreview({
+    highlightClassName: "hit",
+    lines: 2,
+    markdown: "[the **spec** rule](dispatch://CORE-1/spec)",
+    tree,
+  });
+  try {
+    await waitFor(() =>
+      expect(preview().querySelector("[data-dispatch-ref]")?.getAttribute("href")).toBe(
+        "/issues/CORE-1/spec"
+      )
+    );
+    const links = preview().querySelectorAll("[data-dispatch-ref]");
+    expect(
+      links.length,
+      `the marked link was drawn as ${links.length} links: ${preview().innerHTML}`
+    ).toBe(1);
+    const [reference] = links;
+    expect(reference?.textContent).toBe("the spec rule");
+    expect(reference?.querySelector("strong")?.textContent, preview().innerHTML).toBe("spec");
+    const mark = reference?.querySelector("mark");
+    expect(mark?.textContent).toBe("spec");
+    expect(mark?.className, preview().innerHTML).toBe("hit");
+  } finally {
+    view.unmount();
+    getIssueSummary.mockRestore();
+  }
+});
+
 test("a hit marks the word the server matched, not the same letters inside other words", async () => {
   // q=port: `Report the <mark>port</mark> number to the support team before we export`. The
   // server marks whole lexemes, and the preview draws the marks of the tree and adds none of

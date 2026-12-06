@@ -330,7 +330,8 @@ export interface TreeNode {
    *  of its body (`deletedAt`);
    *  a result's `observed`, as recorded; a statement's the coverage read's plain words of its
    *  block, and a check's the results read's, each block's text runs joined by single spaces with
-   *  the words of every link and every `dispatch://` reference left out (`blockWords`,
+   *  each link's words kept and its target left out, every word holding a URL with a scheme left
+   *  out, and each `dispatch://` address kept as written (`blockWords`,
    *  `packages/envoy/internal/dispatch/api/results.go`); and every other block's - a statement's
    *  and a check's too until their read answers - the batched reference read's stored excerpt of
    *  it (`ReferenceTarget.name`), its source cut at 480 runes with a typed block's directive left
@@ -341,7 +342,7 @@ export interface TreeNode {
    *  an ask, a comment, a message and a decision it is the reading of `text` itself: the question
    *  (`question_tree`), the body (`body_tree`), the section (`Decision.text_tree`). For a block it
    *  is the reading of the block's whole stored text and never of `text`, which for a block is an
-   *  excerpt or plain words with its references left out: a statement's on the coverage read and
+   *  excerpt or plain words with its link targets left out: a statement's on the coverage read and
    *  a check's on the results read (`text_tree`), else the one its block carried, and every other
    *  block's on the batched reference read (`ReferenceTarget.text_tree`). The row draws the node's
    *  words from it, so stored markdown is drawn as what it says and the browser parses none of it

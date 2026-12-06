@@ -372,7 +372,7 @@ func (s *abandonedRead) release() {
 	s.holding = false
 }
 
-func (s *abandonedRead) Read(ctx context.Context, source string) (string, error) {
+func (s *abandonedRead) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
 	s.mu.Lock()
 	held := s.holding && s.pass == 0
 	if s.holding && s.pass > 0 {
@@ -383,7 +383,7 @@ func (s *abandonedRead) Read(ctx context.Context, source string) (string, error)
 		<-ctx.Done()
 		return "", ctx.Err()
 	}
-	return s.Store.Read(ctx, source)
+	return s.Store.Read(ctx, source, secretstore.ReadOptions{})
 }
 
 // TestAReloadWhoseContextEndsDuringItsValueReadsRecordsTheReadsItFinished: a reload whose context
@@ -598,7 +598,7 @@ func (h *hangingLister) unhang() {
 	}
 }
 
-func (h *hangingLister) List(ctx context.Context, prefix string) ([]secretstore.Listing, error) {
+func (h *hangingLister) List(ctx context.Context, prefix string, _ secretstore.ReadOptions) ([]secretstore.Listing, error) {
 	h.mu.Lock()
 	held := h.held
 	h.mu.Unlock()
@@ -618,7 +618,7 @@ func (h *hangingLister) List(ctx context.Context, prefix string) ([]secretstore.
 func hangingLoader(t testing.TB) (*hangingLister, policy.Loader) {
 	t.Helper()
 	store := memory.New()
-	listed, err := store.List(context.Background(), policytest.Prefix)
+	listed, err := store.List(context.Background(), policytest.Prefix, secretstore.ReadOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

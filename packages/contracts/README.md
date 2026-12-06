@@ -1,15 +1,5 @@
 # @legion/contracts
 
-Shared event contracts for the Legion monorepo, including the Envoy subsystem.
-
-This package is the language-neutral contract layer for cross-runtime event payloads.
-
-Current scope:
-
-- envelope schema and subject helpers
-- the Dispatch specs the `dispatch` command is built from, over `zodSchemaApi(hostZod)`
-- Go and TypeScript generation (below)
-
 This package has no release of its own, so nothing renders its changelog entries: each stays
 readable as the fragment file that holds it, under `.changes/unreleased/`. `CHANGELOG.md` is the
 history before that and stops where the fragments begin.

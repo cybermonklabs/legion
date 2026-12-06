@@ -87,7 +87,7 @@ func TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder(t *testing.T) {
 	ctx := context.Background()
 	// A database of the test's own: its temporary table and its transaction touch no other test's.
 	admin := adminDatabaseURL(t)
-	config, err := pgx.ParseConfig(testdb.DatabaseOn(t, admin.String(), "dispatch_test"))
+	config, err := ConnConfig(testdb.DatabaseOn(t, admin.String(), "", "dispatch_test"))
 	if err != nil {
 		t.Fatalf("parse the test database's URL: %v", err)
 	}

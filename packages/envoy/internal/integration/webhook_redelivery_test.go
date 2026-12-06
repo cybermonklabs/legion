@@ -22,10 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
-// GitHub, Slack and Ghost Wispr redeliver a webhook under the delivery id it first carried (GitHub's
-// X-GitHub-Delivery GUID, Slack's event_id, Ghost Wispr's X-GhostWispr-Delivery). When the first
-// attempt already reached the stream — it was answered too slowly, or failed after publishing part
-// of a fan-out — the redelivery must not put a second copy there. A different delivery id must.
+// GitHub and Slack redeliver a webhook under the delivery id it first carried (GitHub's
+// X-GitHub-Delivery GUID, Slack's event_id). When the first attempt already reached the stream —
+// it was answered too slowly, or failed after publishing part of a fan-out — the redelivery must
+// not put a second copy there. A different delivery id must.
 
 const redeliverySecret = "redelivery-secret"
 
@@ -124,22 +124,6 @@ func TestSlackAttachmentWordsReachTheStream(t *testing.T) {
 	}
 }
 
-func TestWebhookRedelivery_AGhostWisprRedeliveryLandsOnceAndAnotherDeliveryLands(t *testing.T) {
-	t.Parallel()
-	env := setupTestEnv(t)
-	handler := webhook.GhostWisprHandler(redeliverySecret, env.client, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
-	body := `{"event_type":"summary_ready","payload":{"session_id":"20260326041629","type":"summary_ready"}}`
-
-	postGhostWispr(t, handler, "gw-1", body)
-	postGhostWispr(t, handler, "gw-1", body) // Ghost Wispr's redelivery
-	postGhostWispr(t, handler, "gw-2", body)
-
-	got := streamDedupeKeys(t, env, contracts.GhostWisprSubject("20260326041629", "summary.ready"))
-	if want := []string{"ghostwispr.gw-1", "ghostwispr.gw-2"}; !slices.Equal(got, want) {
-		t.Fatalf("stream holds %v on the summary topic, want %v", got, want)
-	}
-}
-
 // refusingRecorder is a webhook.CIRecorder that fails the test on any record: none of these
 // fixtures is a pull_request or CI event, so a call means the fixture is not the event it claims
 // to be.
@@ -180,15 +164,6 @@ func postSlack(t *testing.T, handler http.Handler, body string) {
 	req := httptest.NewRequest(http.MethodPost, "/webhook/slack", strings.NewReader(body))
 	req.Header.Set("X-Slack-Request-Timestamp", timestamp)
 	req.Header.Set("X-Slack-Signature", "v0="+hmacHex(redeliverySecret, "v0:"+timestamp+":"+body))
-	serveOK(t, handler, req)
-}
-
-func postGhostWispr(t *testing.T, handler http.Handler, delivery, body string) {
-	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/webhook/ghostwispr", strings.NewReader(body))
-	req.Header.Set("X-GhostWispr-Delivery", delivery)
-	req.Header.Set("X-GhostWispr-Event", "summary_ready")
-	req.Header.Set("X-GhostWispr-Signature", "sha256="+hmacHex(redeliverySecret, body))
 	serveOK(t, handler, req)
 }
 

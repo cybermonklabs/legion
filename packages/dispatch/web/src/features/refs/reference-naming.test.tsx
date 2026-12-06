@@ -1046,8 +1046,8 @@ test("a party's link whose words are all under one formatting reads as its curre
   try {
     await waitFor(() => expect(words(view.getByTestId("painted"))).toBe(drawn));
     const painted = view.getByTestId("painted");
-    expect(painted.querySelector("strong a")?.textContent).toBe("@Planner now");
-    expect(painted.querySelector("em a")?.textContent).toBe("@Planner now");
+    expect(painted.querySelector("a strong")?.textContent).toBe("@Planner now");
+    expect(painted.querySelector("a em")?.textContent).toBe("@Planner now");
     expect(within(painted).getAllByRole("link", { name: "@Planner now" })).toHaveLength(3);
     await waitFor(() => expect(view.getByTestId("line").textContent).toBe(drawn));
   } finally {
@@ -1056,8 +1056,8 @@ test("a party's link whose words are all under one formatting reads as its curre
 });
 
 // Third: formatting over some of a link's words makes them the author's words. Proof's schema
-// draws strong and emphasis outside a link, so such a link is painted as more than one anchor,
-// and the painted line reads them as the one link they are.
+// draws strong, emphasis and strikethrough inside a link, so such a link is painted as one anchor
+// holding its words with their formatting, and the painted line keeps them as they were written.
 test("a party's link whose words are formatted in part keeps them, painted and projected alike", async () => {
   const agent = `dispatch://agent/${SESSION}`;
   const markdown = `Ask [@Old **name**](${agent}), [*@Old* name](${agent}) and [@Old ~~name~~](${agent}) here.`;
@@ -1110,5 +1110,165 @@ test("a party picked by a name holding formatting characters reads as its curren
     await waitFor(() => expect(view.getByTestId("line").textContent).toBe("Ask @Planner now now."));
   } finally {
     view.unmount();
+  }
+});
+
+/** CORE-1's summary with its spec and a picture among its documents, so a link to either
+ *  resolves at once. */
+const documented: IssueReferenceSummary = {
+  ...summary,
+  documents: [
+    { id: "spec", kind: "doc", latest_version: 1, name: "Spec.md", primary: true, slug: "spec" },
+    {
+      id: "artifact-shot",
+      kind: "image",
+      latest_version: 1,
+      name: "shot.png",
+      primary: false,
+      slug: "shot-png",
+    },
+  ],
+};
+
+/** The formatting inside `element`, each element as its tag and its words. Sorted, so two marks
+ *  over the same words read the same whichever of them the painter draws outside the other. */
+function formattingIn(element: Element): string[] {
+  return Array.from(
+    element.querySelectorAll("strong, em, del, code"),
+    (mark) => `${mark.tagName}:${mark.textContent}`
+  ).sort();
+}
+
+/** The words `element` holds outside every element inside it: the words no mark covers. */
+function ownWords(element: Element): (string | null)[] {
+  return Array.from(element.childNodes)
+    .filter((node) => node.nodeType === Node.TEXT_NODE)
+    .map((node) => node.textContent);
+}
+
+/** The words a reader meets in `element` before `image`, in document order. */
+function wordsBefore(element: Element, image: Element): string {
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  let before = "";
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    if ((node.compareDocumentPosition(image) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0) {
+      before += node.textContent ?? "";
+    }
+  }
+  return before;
+}
+
+// Proof's schema ranks `link` first, so the painter draws a link whose words hold a mark as one
+// anchor around all of its words, each mark inside it over its own words. Words formatted in part
+// are their author's, so the link is one link holding them with their marks, painted, and
+// its projection is its words. The same link to a target that does not exist is those words with
+// their marks and no link, and one to a picture draws its thumbnail before them, inside the link.
+test("a link whose words hold a mark is one link with its words and marks", async () => {
+  spies.push(
+    spyOn(api, "getIssueSummary").mockImplementation(async (key) => {
+      if (key === "CORE-1") {
+        return documented;
+      }
+      throw new ApiError(404, { code: "NOT_FOUND", error: "no issue" });
+    })
+  );
+  const client = clientWithIssue();
+  client.setQueryData(["issue-summary", "CORE-1"], documented);
+  const marked = [
+    { marks: ["STRONG:spec"], plain: ["the ", " rule"], written: "[the **spec** rule]" },
+    { marks: ["EM:spec"], plain: ["the ", " rule"], written: "[the *spec* rule]" },
+    { marks: ["DEL:spec"], plain: ["the ", " rule"], written: "[the ~~spec~~ rule]" },
+    { marks: ["CODE:spec"], plain: ["the ", " rule"], written: "[the `spec` rule]" },
+    { marks: ["STRONG:the"], plain: [" spec rule"], written: "[**the** spec rule]" },
+    { marks: ["STRONG:rule"], plain: ["the spec "], written: "[the spec **rule**]" },
+    {
+      marks: ["EM:spec", "STRONG:spec"],
+      plain: ["the ", " rule"],
+      written: "[the ***spec*** rule]",
+    },
+  ];
+  // Each form's marks and plain words are read, then held to their expectation together, so a
+  // failure shows every form whose marks are not the author's, not only the first.
+  const read: { marks: string[]; plain: (string | null)[]; written: string }[] = [];
+  for (const { written } of marked) {
+    const view = draw(
+      <PaintedAndProjected markdown={`${written}(dispatch://CORE-1/spec)`} />,
+      client
+    );
+    try {
+      const painted = view.getByTestId("painted");
+      await waitFor(() => {
+        expect(painted.querySelector("[data-dispatch-ref]")).not.toBeNull();
+        expect(words(painted)).toBe("the spec rule");
+      });
+      const links = painted.querySelectorAll("a");
+      expect(
+        links.length,
+        `the marked link ${written} was drawn as ${links.length} links: ${painted.innerHTML}`
+      ).toBe(1);
+      const [link] = links;
+      if (link === undefined) throw new Error(`the marked link ${written} drew no link`);
+      expect(link.textContent).toBe("the spec rule");
+      expect(link).toHaveAttribute("href", "/issues/CORE-1/spec");
+      expect(painted.querySelectorAll("[data-dispatch-ref]")).toHaveLength(1);
+      read.push({ marks: formattingIn(link), plain: ownWords(link), written });
+      await waitFor(() => expect(view.getByTestId("line").textContent).toBe("the spec rule"));
+    } finally {
+      view.unmount();
+    }
+  }
+  expect(read, "the marks and the plain words of each marked link").toEqual(marked);
+
+  const missing = draw(
+    <PaintedAndProjected markdown="[the **spec** rule](dispatch://CORE-404/spec)" />,
+    client
+  );
+  try {
+    const painted = missing.getByTestId("painted");
+    await waitFor(() =>
+      expect(painted.querySelectorAll("[data-dispatch-missing]")).toHaveLength(1)
+    );
+    const links = within(painted).queryAllByRole("link");
+    expect(links.length, `the missing link was drawn as ${painted.innerHTML}`).toBe(0);
+    const unlinked = painted.querySelector("[data-dispatch-missing]");
+    expect(unlinked?.textContent).toBe("the spec rule");
+    expect(
+      unlinked === null ? [] : formattingIn(unlinked),
+      `the missing link's words: ${painted.innerHTML}`
+    ).toEqual(["STRONG:spec"]);
+    await waitFor(() => expect(missing.getByTestId("line").textContent).toBe("the spec rule"));
+  } finally {
+    missing.unmount();
+  }
+
+  const picture = draw(
+    <PaintedAndProjected markdown="[the **shot** picture](dispatch://CORE-1/artifact/shot-png@v1)" />,
+    client
+  );
+  try {
+    const painted = picture.getByTestId("painted");
+    await waitFor(() => expect(painted.querySelectorAll("img")).toHaveLength(1));
+    const links = painted.querySelectorAll("a");
+    expect(
+      links.length,
+      `the marked link to a picture was drawn as ${links.length} links: ${painted.innerHTML}`
+    ).toBe(1);
+    const [link] = links;
+    const thumbnail = link?.querySelector("img");
+    if (link === undefined || thumbnail === null || thumbnail === undefined) {
+      throw new Error(`the picture's thumbnail is outside its link: ${painted.innerHTML}`);
+    }
+    expect(link).toHaveAttribute("href", "/issues/CORE-1/artifacts/shot-png?v=1");
+    expect(words(link)).toBe("the shot picture");
+    expect(formattingIn(link), `the marks of the link to a picture: ${link.innerHTML}`).toEqual([
+      "STRONG:shot",
+    ]);
+    expect(
+      wordsBefore(link, thumbnail),
+      `the thumbnail stands after words: ${link.innerHTML}`
+    ).toBe("");
+    await waitFor(() => expect(picture.getByTestId("line").textContent).toBe("the shot picture"));
+  } finally {
+    picture.unmount();
   }
 });

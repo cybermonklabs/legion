@@ -114,6 +114,7 @@ func assertQueryRefused(t *testing.T, route apiRoute, target string, code apicod
 // the route declares, sorted, session among them, whatever else the query holds: a value the
 // route would refuse beside it does not hide it.
 func TestTheV2DecoderRefusesAnUndeclaredKey(t *testing.T) {
+	t.Parallel()
 	route := widgetListRoute(listBounds{})
 	_, err := decodeQuery(t, route, "/api/v2/widgets?project=A&zz_undeclared=1&pinned=perhaps")
 	var unknown *queryKeyUnknownError
@@ -145,6 +146,7 @@ func TestTheV2DecoderRefusesAnUndeclaredKey(t *testing.T) {
 // default or its zero value; session is read beside them on every route, and requestSession
 // answers the decoded one, where a request the decoder did not read names its raw query's.
 func TestTheV2DecoderReadsWhatTheRowDeclares(t *testing.T) {
+	t.Parallel()
 	route := widgetListRoute(listBounds{Default: 20, Max: 100})
 	target := "/api/v2/widgets?project=A&project=B&pinned=true&issue=ACME-7&sort=priority&include=thread,mark" +
 		"&from=2026-11-17T09:00:00%2B01:00&days=30&state=closed&limit=10&offset=40&session=%20s-1%20"
@@ -190,6 +192,7 @@ func TestTheV2DecoderReadsWhatTheRowDeclares(t *testing.T) {
 
 // A key given twice is refused unless its field is a slice, which takes every value given.
 func TestTheV2DecoderRefusesARepeatedScalar(t *testing.T) {
+	t.Parallel()
 	route := widgetListRoute(listBounds{})
 	assertQueryRefused(t, route, "/api/v2/widgets?state=open&state=closed", apicode.InvalidQuery, "state", "one value")
 	assertQueryRefused(t, route, "/api/v2/widgets?session=a&session=b", apicode.InvalidQuery, "session")
@@ -201,6 +204,7 @@ func TestTheV2DecoderRefusesARepeatedScalar(t *testing.T) {
 
 // A boolean is true or false and nothing else (R1.6): 1, yes, and an empty value are refused.
 func TestTheV2DecoderRefusesABadBoolean(t *testing.T) {
+	t.Parallel()
 	route := widgetListRoute(listBounds{})
 	for _, value := range []string{"1", "TRUE", "yes", ""} {
 		assertQueryRefused(t, route, "/api/v2/widgets?pinned="+value, apicode.InvalidQuery, "pinned", "true or false")
@@ -213,6 +217,7 @@ func TestTheV2DecoderRefusesABadBoolean(t *testing.T) {
 // none is the unset value of a filter (R1.6): a filter left out is unset, one set to none selects
 // the rows whose field is unset, and one set to a value selects that value.
 func TestTheV2DecoderReadsNoneAsTheUnsetValue(t *testing.T) {
+	t.Parallel()
 	route := widgetListRoute(listBounds{})
 	for target, want := range map[string]queryFilter[string]{
 		"/api/v2/widgets":              {},
@@ -228,6 +233,7 @@ func TestTheV2DecoderReadsNoneAsTheUnsetValue(t *testing.T) {
 
 // A sort names one of the row's sortable fields, ascending or after a - descending (R1.6).
 func TestTheV2DecoderRefusesABadSort(t *testing.T) {
+	t.Parallel()
 	route := widgetListRoute(listBounds{})
 	for _, value := range []string{"title", "--priority", "+priority", "priority,updated_at", ""} {
 		assertQueryRefused(t, route, "/api/v2/widgets?sort="+value, apicode.InvalidQuery, "sort", "priority", "updated_at")
@@ -239,6 +245,7 @@ func TestTheV2DecoderRefusesABadSort(t *testing.T) {
 
 // include is a comma list of the row's include members (R1.9), each of which must be one.
 func TestTheV2DecoderRefusesAnUnknownIncludeMember(t *testing.T) {
+	t.Parallel()
 	route := widgetListRoute(listBounds{})
 	for _, value := range []string{"thread,bogus", "bogus", "thread,", ""} {
 		assertQueryRefused(t, route, "/api/v2/widgets?include="+value, apicode.InvalidQuery, "include", "thread", "mark")
@@ -251,6 +258,7 @@ func TestTheV2DecoderRefusesAnUnknownIncludeMember(t *testing.T) {
 
 // A time is RFC3339 (R1.5); a date alone, a Unix time and words are refused.
 func TestTheV2DecoderRefusesABadTime(t *testing.T) {
+	t.Parallel()
 	route := widgetListRoute(listBounds{})
 	for _, value := range []string{"2026-11-17", "1763370000", "yesterday", "2026-11-17T09:00:00"} {
 		assertQueryRefused(t, route, "/api/v2/widgets?from="+value, apicode.InvalidQuery, "from", "RFC3339")
@@ -261,6 +269,7 @@ func TestTheV2DecoderRefusesABadTime(t *testing.T) {
 // 200, a list whose bounds count (listBounds.Counts) takes 0 as well and nothing below it, and a
 // catalogue read whole takes any limit of 1 or more, answering every item without one.
 func TestTheV2DecoderRefusesALimitAboveTheMaximum(t *testing.T) {
+	t.Parallel()
 	bounded := widgetListRoute(listBounds{Default: 20, Max: 100})
 	assertQueryRefused(t, bounded, "/api/v2/widgets?limit=101", apicode.InvalidLimit, "100")
 	for _, value := range []string{"0", "-1", "ten", "1.5", ""} {
@@ -298,6 +307,7 @@ func TestTheV2DecoderRefusesALimitAboveTheMaximum(t *testing.T) {
 
 // An offset is an integer of 0 or more (R1.4).
 func TestTheV2DecoderRefusesANegativeOffset(t *testing.T) {
+	t.Parallel()
 	route := widgetListRoute(listBounds{})
 	for _, value := range []string{"-1", "first", ""} {
 		assertQueryRefused(t, route, "/api/v2/widgets?offset="+value, apicode.InvalidOffset, "offset", "0 or more")
@@ -326,6 +336,7 @@ func rawJSONRequest(method, target, body string) *http.Request {
 // A state body's state picks the arm it is decoded into; a state the union does not take, or none
 // at all, is 400 STATE_INVALID naming the states it takes.
 func TestTheV2DecoderRefusesAStateUnionWithAnUnknownState(t *testing.T) {
+	t.Parallel()
 	route := madeUpStateRoute()
 	for _, body := range []string{`{"state":"bogus"}`, `{"text":"no state"}`, `{"state":7}`} {
 		_, err := decodeV2Request(rawJSONRequest(http.MethodPut, "/api/v2/widgets/w1/state", body), route)
@@ -345,6 +356,7 @@ func TestTheV2DecoderRefusesAStateUnionWithAnUnknownState(t *testing.T) {
 // An upload's declared fields are read from its multipart body, and a field it does not declare
 // is ignored, as an undeclared JSON member is; its file is read whole.
 func TestTheV2DecoderIgnoresAnUndeclaredUploadField(t *testing.T) {
+	t.Parallel()
 	row := madeUpRow()
 	row.Method, row.Pattern = http.MethodPost, "/widgets/{id}/files"
 	row.Body = requestBody{Kind: bodyUpload, Type: widgetUpload{}}
@@ -375,6 +387,7 @@ func TestTheV2DecoderIgnoresAnUndeclaredUploadField(t *testing.T) {
 // A JSON body's undeclared member is ignored (R4), and the body is put back as the bytes that
 // were read, so the keyed layer behind the decoder fingerprints what was decoded.
 func TestTheV2DecoderIgnoresAnUndeclaredBodyMember(t *testing.T) {
+	t.Parallel()
 	row := madeUpRow()
 	row.Method, row.Pattern = http.MethodPost, "/widgets"
 	row.Body = requestBody{Kind: bodyJSON, Type: widgetBody{}}
@@ -404,6 +417,7 @@ func TestTheV2DecoderIgnoresAnUndeclaredBodyMember(t *testing.T) {
 // read that declares authorities, which no gate would hold a request to: one of the INFRA-979
 // tree, at either of its mounts.
 func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
+	t.Parallel()
 	if faults := undecodableRoutes(slices.Concat(mountRow(madeUpRow()), []apiRoute{widgetListRoute(listBounds{}), madeUpStateRoute()})); len(faults) > 0 {
 		t.Fatalf("well-formed rows were refused: %q", faults)
 	}
@@ -505,6 +519,7 @@ type widgetEcho struct {
 // value that needs a scope the credential lacks is refused by the authority gate. Neither refusal
 // runs the handler.
 func TestABothVersionRowIsDecodedAndGatedAtBothPaths(t *testing.T) {
+	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	row := madeUpRow()
 	row.Method, row.Pattern, row.Kind = http.MethodPatch, "/widgets/{id}", kindItem
@@ -581,6 +596,7 @@ func TestABothVersionRowIsDecodedAndGatedAtBothPaths(t *testing.T) {
 // mounts; TestABothVersionRowIsDecodedAndGatedAtBothPaths proves that both mounts of a
 // row served in both versions are decoded and gated.
 func TestEveryRowTheTableMountsIsDecodable(t *testing.T) {
+	t.Parallel()
 	served := &server{deps: Deps{TestHooksEnabled: true}}
 	routes := served.routes()
 	if faults := undecodableRoutes(routes); len(faults) > 0 {
@@ -618,6 +634,7 @@ type renderedWidgetQuery struct {
 // member, a request that names no limit reads 20, or the row's default where that is smaller, and a
 // limit past 20 without the member is read as given.
 func TestTheRendersTagHoldsTheListsPage(t *testing.T) {
+	t.Parallel()
 	type rendersOnAString struct {
 		pageQuery
 		Include string `query:"include" enum:"text" renders:"text"`
@@ -700,6 +717,7 @@ func TestTheRendersTagHoldsTheListsPage(t *testing.T) {
 // issue's and a project's artifacts, an issue's handoffs, and the lists of asks - are among
 // the routes walked.
 func TestEveryListThatRendersItsRowsSaysItsPage(t *testing.T) {
+	t.Parallel()
 	tree, _ := readOpenAPITreeOf(t, apiV2)
 	document, _ := tree.(map[string]any)
 	var rendering []string
@@ -747,6 +765,7 @@ func TestEveryListThatRendersItsRowsSaysItsPage(t *testing.T) {
 // the member that renders each listed row its own default under includedPageMax, 1 to 20 (default
 // 10) (includedPageDefault).
 func TestIncludedPageLimitTextWordsTheBoundsItIsHanded(t *testing.T) {
+	t.Parallel()
 	const want = "limit 1 to 100 (default 10), and 1 to 20 (default 10) with include=mark, and offset;"
 	if said := includedPageLimitText(listBounds{Default: 10, Max: 100}, renderedWidgetQuery{}); said != want {
 		t.Errorf("includedPageLimitText(listBounds{Default: 10, Max: 100}, renderedWidgetQuery{}) = %q, want %q", said, want)

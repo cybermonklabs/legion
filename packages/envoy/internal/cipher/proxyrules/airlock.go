@@ -43,10 +43,6 @@ type Allow struct {
 	Host       string `json:"host,omitempty"`
 }
 
-// Kind is one kind of the profiles file's kinds part: where a credential of the kind may go and
-// in which headers, for every secret whose proxy tag names it. Name is one lowercase word.
-// Variables, Ways, PlaceholderPrefix and MaxGrant are no part of the decision: the policy load
-// reads Ways and MaxGrant (CheckKind), the release reads Variables and PlaceholderPrefix.
 type Kind struct {
 	Name      string   `json:"name"`
 	Hosts     []string `json:"hosts"`
@@ -110,21 +106,16 @@ type Binding struct {
 	Inline *Kind   `json:"inline,omitempty"`
 }
 
-// Rules is what the airlock decides from: the profiles file's kinds, and one binding for each
-// name the policy serves behind the proxy. The kinds are the file's; the bindings are the
-// policy load's, since a secret is behind the proxy when its proxy tag names a kind.
 type Rules struct {
 	Kinds []Kind    `json:"kinds"`
 	Names []Binding `json:"names"`
 }
 
-// Grant names the secret a connection carries and the placeholder the command holds for it.
 type Grant struct {
 	Secret      string `json:"secret"`
 	Placeholder string `json:"placeholder"`
 }
 
-// Request is one request on the proxy port, as much of it as the decision and the swap read.
 type Request struct {
 	ConnectHost string `json:"connectHost"`
 	// ConnectPort is the port the CONNECT named. Only 443 may carry a value: the three
@@ -225,11 +216,6 @@ func hostsOK(at string, hosts []string) error {
 	return nil
 }
 
-// CheckKind holds the fields of one kind that the decision does not read to the policy load's
-// rules: each way one of Ways, at least one, none twice; a kind row that names no host, since a
-// kind's rows bind every host of the kind; a max_grant that is a Go duration of at least a
-// second, where it is set; and each variable a shell name. It answers nil or the first refusal,
-// without the kind's name, which its caller adds.
 func CheckKind(k Kind) error {
 	if len(k.Ways) == 0 {
 		return fmt.Errorf("ways names no way; a kind takes at least one of %s", strings.Join(Ways, ", "))
@@ -263,8 +249,6 @@ func CheckKind(k Kind) error {
 	return nil
 }
 
-// shellName reports whether v is a POSIX shell variable name: a letter or underscore, then
-// letters, digits and underscores.
 func shellName(v string) bool {
 	if v == "" {
 		return false
@@ -281,8 +265,6 @@ func shellName(v string) bool {
 	return true
 }
 
-// Lookup finds a name's binding, or nil. The binding points into r, so a caller that keeps it
-// keeps the rules it came from.
 func (r Rules) Lookup(name string) *Binding {
 	for i := range r.Names {
 		if r.Names[i].Name == name {
@@ -292,7 +274,6 @@ func (r Rules) Lookup(name string) *Binding {
 	return nil
 }
 
-// Kind finds a kind of the rules by its name, or nil.
 func (r Rules) Kind(name string) *Kind {
 	for i := range r.Kinds {
 		if r.Kinds[i].Name == name {
@@ -315,7 +296,6 @@ func (r Rules) KindOf(b *Binding) *Kind {
 	}
 }
 
-// HostsOf is the hosts a name is bound to (its kind's), nil for a name the rules do not bind.
 func (r Rules) HostsOf(name string) []string {
 	if k := r.KindOf(r.Lookup(name)); k != nil {
 		return k.Hosts
@@ -323,10 +303,6 @@ func (r Rules) HostsOf(name string) []string {
 	return nil
 }
 
-// HostBound reports whether host matches one of hosts: the same name, or a "*.suffix"
-// pattern, which matches one or more labels before the suffix ("*.example.com" matches
-// "a.example.com" and "a.b.example.com", not "example.com"). Both sides are compared after
-// fold.ASCII, never strings.EqualFold.
 func HostBound(hosts []string, host string) bool {
 	bound := make(map[string]bool, len(hosts))
 	for _, h := range hosts {
@@ -391,10 +367,6 @@ func HostShapeOK(host string) bool {
 	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
 }
 
-// allowOK reports whether allow covers the request. A nil list allows any method and path;
-// an empty list allows nothing. A row allows a request of its method whose path its prefix
-// holds (prefixOK) and, for a row that names a host, whose CONNECT host is that host, compared
-// after fold.ASCII as every host here is.
 func allowOK(allow []Allow, r *Request) bool {
 	if allow == nil {
 		return true
@@ -466,8 +438,6 @@ func Covers(old []Allow, row Allow) bool {
 	return false
 }
 
-// Outside is each row of rows that old does not cover (Covers), in the order rows names them,
-// nil when old covers every one.
 func Outside(old, rows []Allow) []Allow {
 	var out []Allow
 	for _, row := range rows {
@@ -611,9 +581,6 @@ func hasDotSegmentParameter(path string) bool {
 	return false
 }
 
-// decodedEscapes are what a once-decoded path holds where the command sent a "%" escaped: the
-// escape of a "/", a "." and a "\", and of a "%" itself, held ASCII-lower-cased as the path is
-// compared.
 var decodedEscapes = []string{"%2f", "%2e", "%5c", "%25"}
 
 // hasDoubleEncoding reports whether the decoded path holds "%2F", "%2E", "%5C" or "%25", in either
@@ -683,8 +650,6 @@ func Admit(rules Rules, g Grant, r *Request) (*Kind, string) {
 	if k == nil || len(k.Hosts) == 0 {
 		return nil, "secret not behind airlock"
 	}
-	// listed is whether the kind or the profile has an allow list, which the rules that keep a
-	// list meaning what it says are read under.
 	listed := k.Allow != nil || b.Allow != nil
 	switch {
 	case !HostBound(k.Hosts, r.ConnectHost):
@@ -719,8 +684,6 @@ func Admit(rules Rules, g Grant, r *Request) (*Kind, string) {
 	return k, ""
 }
 
-// check is the one decision both Decide and Rewrite take: Admit's rules and then the one rule
-// that reads the value.
 func check(rules Rules, g Grant, value string, r *Request) (*Kind, string) {
 	k, why := Admit(rules, g, r)
 	if k == nil {
@@ -737,16 +700,11 @@ func check(rules Rules, g Grant, value string, r *Request) (*Kind, string) {
 	return k, ""
 }
 
-// Decide reports whether the request may carry the secret, and the reason it may not.
 func Decide(rules Rules, g Grant, value string, r *Request) (bool, string) {
 	_, why := check(rules, g, value, r)
 	return why == "", why
 }
 
-// Rewrite returns the request with the placeholder swapped for value in the headers the kind
-// names, and with every Cipher-Repository header removed, or nil when Decide refuses. It changes
-// no other header's name, keeps the order of the headers it keeps, and leaves the query and the
-// body as they came.
 func Rewrite(rules Rules, g Grant, value string, r *Request) *Request {
 	k, _ := check(rules, g, value, r)
 	if k == nil {
@@ -788,8 +746,6 @@ func swap(k *Kind, placeholder, value string, r *Request) *Request {
 	return &out
 }
 
-// mentions reports whether a header value carries value, directly or inside a Basic
-// credential it decodes to.
 func mentions(value, v string) bool {
 	if strings.Contains(v, value) {
 		return true
@@ -809,10 +765,6 @@ func Carries(value, v string) bool {
 	return value != "" && mentions(value, v)
 }
 
-// substitute swaps placeholder p for value in one header value, including inside a Basic
-// credential (as the user or as the password), which it re-encodes. A value whose Basic
-// payload does not carry the placeholder, and a value that is no Basic credential, take the
-// plain replacement of every occurrence.
 func substitute(p, value, v string) string {
 	if payload, ok := basicPayload(v); ok && strings.Contains(payload, p) {
 		return v[:6] + base64.StdEncoding.EncodeToString([]byte(strings.ReplaceAll(payload, p, value)))

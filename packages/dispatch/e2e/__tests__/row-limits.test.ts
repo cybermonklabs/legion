@@ -581,6 +581,7 @@ test("the rows of the listing files are read as waiting for their listings", () 
     "__tests__/no-browser-rows.test.ts",
     "__tests__/pull-request-lane.test.ts",
     "__tests__/pull-request-lane.test.ts",
+    "__tests__/pull-request-lane.test.ts",
     "__tests__/row-configurations.test.ts",
     "__tests__/row-configurations.test.ts",
   ]);

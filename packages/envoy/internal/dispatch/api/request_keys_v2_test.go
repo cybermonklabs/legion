@@ -29,6 +29,7 @@ func madeUpGadgetRows() []routeRow {
 // requests under one key: the fingerprint holds the route's pattern, so the second is 422
 // KEY_REUSED.
 func TestAV2PutAndDeleteAreKeyedAndAV1OneIsNot(t *testing.T) {
+	t.Parallel()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 	var runs atomic.Int32
 	handler := mountMadeUpRows(served, &runs, madeUpGadgetRows()...)

@@ -378,6 +378,10 @@ func TestADecodeErrorOfALongValueIsCutToTheBound(t *testing.T) {
 	}} {
 		t.Run(strings.ReplaceAll(row.name, " ", "_"), func(t *testing.T) {
 			client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && r.URL.Path == "/app/installations/7" {
+					fmt.Fprint(w, `{"permissions":{"contents":"read","metadata":"read"}}`)
+					return
+				}
 				if r.Method != http.MethodPost || r.URL.Path != "/app/installations/7/access_tokens" {
 					t.Errorf("GitHub saw %s %s; want the token mint only", r.Method, r.URL.Path)
 				}

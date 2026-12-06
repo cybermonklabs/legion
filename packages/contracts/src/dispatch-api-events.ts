@@ -343,8 +343,6 @@ export type DispatchEvent =
       readonly type: "message.answered";
       readonly payload: MessageEventPayload;
     })
-  /** The author replaced the body of an issue message, as `comment.edited` does for a comment.
-   *  The payload carries the new body. */
   | (DispatchEventBase & {
       readonly type: "message.edited";
       readonly payload: MessageEventPayload;

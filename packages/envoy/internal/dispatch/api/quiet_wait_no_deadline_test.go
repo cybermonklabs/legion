@@ -18,6 +18,7 @@ import (
 // waits; its own context keeps no deadline, as the wait's has none under -timeout 0. It runs off
 // the test goroutine, so a failure of its own stops it through stoppingTB, which the test reports.
 func TestAQuietReadWithNoDeadlineFindsABuiltXidFixtureIdle(t *testing.T) {
+	t.Parallel()
 	f := newXidFixture(t, testServerOptions{}, "")
 	name := f.database.Pool.Config().ConnConfig.Database
 	stopping := &stoppingTB{TB: t}

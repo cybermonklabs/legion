@@ -169,9 +169,7 @@ func TestTheLadderDropLeavesNoTemplateAndNamesOneItCannotDrop(t *testing.T) {
 }
 
 // openTestStore answers a database of the test's own on each call: two calls in one test answer
-// stores on two databases. An openTestStore that opened the one database
-// DISPATCH_TEST_DATABASE_URL names answered both on that one, so every test that took it shared
-// its rows and ran alone.
+// stores on two databases.
 func TestTwoOpenTestStoresAreTwoDatabases(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

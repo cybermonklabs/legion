@@ -177,6 +177,7 @@ func awaitingV2Mismatches(rows []routeDecl, awaiting []string) []string {
 // list that matches no successor-less /api/v1 row: one no route file declares, or one whose route
 // file names a Successor.
 func TestAwaitingV2RoutesMatchTheAwaitingList(t *testing.T) {
+	t.Parallel()
 	awaiting := readAwaitingV2Routes(t)
 	rows := v1Declarations()
 	madeUp := routeDecl{Method: http.MethodGet, Pattern: "/api/v1/widgets", Auth: authAny, Description: "A made-up route /api/v1 alone serves."}
@@ -264,6 +265,7 @@ func wildcardsOf(pattern string) []string {
 // which a table that names 138 fails; and every successor is a route /api/v2 serves, GET /api/v2
 // for an awaiting row (successors-are-mounted).
 func TestEveryV1RowNamesItsV2Route(t *testing.T) {
+	t.Parallel()
 	served := &server{}
 	rows := v1Declarations()
 	routes := served.routes()
@@ -437,6 +439,7 @@ func TestEveryV1RowNamesItsV2Route(t *testing.T) {
 // added after it is a routeRow, which both versions serve; a made-up route file the list does not hold
 // fails the check whatever successor it names, and so does a line of the list that is no row.
 func TestAV1OnlyRowOutsideTheFrozenListFails(t *testing.T) {
+	t.Parallel()
 	frozen := readV1OnlyRoutes(t)
 	rows := v1Declarations()
 	if outside := v1OnlyRowsOutside(rows, frozen); len(outside) > 0 {
@@ -479,6 +482,7 @@ func madeUpRow() routeRow {
 // names onlyV2, as a row that answers for /api/v1 routes which keep their own answer does, is served at
 // /api/v2 alone. Each mount carries the row's columns.
 func TestARowWithNoVersionsIsServedInBothVersions(t *testing.T) {
+	t.Parallel()
 	mounts := func(row routeRow) []string {
 		var got []string
 		for _, route := range mountRow(row) {
@@ -505,6 +509,7 @@ func TestARowWithNoVersionsIsServedInBothVersions(t *testing.T) {
 // column is missing refuses to mount where a v1 row's missing side-map entry does (register): a
 // write with no write class, a route with no shape, an id wildcard with no id facts.
 func TestARowMissingAColumnRefusesToMount(t *testing.T) {
+	t.Parallel()
 	served := &server{}
 	write := madeUpRow()
 	write.Method, write.Pattern = http.MethodPost, "/widgets/{id}/paints"
@@ -570,6 +575,7 @@ func conditionCodeConflicts(routes []apiRoute) []string {
 // declared with two codes, so a client reads one code for one fault whichever route it calls; a
 // scratch row that declares a second code for a condition another row declares fails it.
 func TestOneConditionOneCode(t *testing.T) {
+	t.Parallel()
 	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
 	declared := 0
 	for _, route := range servedAt(apiV2, routes) {

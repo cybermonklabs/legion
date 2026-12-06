@@ -82,7 +82,7 @@ analyze() {
 # fence's residual (iam_holder).
 live_iam() {
   local check="$1" step="${CHECK_STEP[$1]}" resource="${CHECK_RESOURCE[$1]}" witness_member="${CHECK_WITNESS[$1]:-}"
-  local holders what identity role attached perms how designed hattached text chains=0 allowances
+  local holders what identity role attached perms how designed hattached text chains=0 allowances beside
   if [ -n "${CHECK_MISSING[$check]:-}" ]; then
     unknown "$step" "${CHECK_MISSING[$check]}"
     return
@@ -112,16 +112,21 @@ live_iam() {
   if [ "$check" = dbsecret ] && [ "$RBAC_OK" != true ]; then
     unknown "$step" "the RBAC step's principals' reviews for get on it could not be made (live: RBAC)"
   fi
-  # The holders, each once, and whether the witness is among them, in one read of the records (an
-  # awk that reads them whole: never `cut | grep -q` under pipefail, where grep stops at its first
+  # The holders, each once, and whether the witness is among them, in one read of the records by the
+  # shell before the verdicts (never `cut | grep -q` under pipefail, where grep stops at its first
   # match and a long answer's next write fails the pipeline with SIGPIPE, reading a witness that is
   # there as one that is not). The witness is one member or, for the broker check once its member by
   # UID is read (broker-uid.sh), the name member and that one joined by $US, either of them listed
-  # being the witness; no line prints the separator.
-  local witness_listed right
-  read -r holders witness_listed < <(WITNESS="$witness_member" awk -F"$US" 'BEGIN { k = split(ENVIRON["WITNESS"], w); for (i = 1; i <= k; i++) want[w[i]] = 1 }
-    $1 == "row" { if (!seen[$2]++) n++; if ($2 in want) listed = 1 }
-    END { print n + 0, listed + 0 }' "$WORK/analysis.rec")
+  # being the witness; no line prints the separator. A holder's key is prefixed, since an empty one
+  # is no array subscript.
+  local witness_listed=0 right
+  local -A listed=()
+  holders=0
+  while IFS="$US" read -r what identity _; do
+    [ "$what" = row ] || continue
+    [ -n "${listed["h$identity"]:-}" ] || { listed["h$identity"]=1; holders=$((holders + 1)); }
+    case "$US$witness_member$US" in *"$US$identity$US"*) witness_listed=1 ;; esac
+  done <"$WORK/analysis.rec"
   if [ -n "$witness_member" ] && [ "$witness_listed" != 1 ]; then
     case "$witness_member" in
       *"$US"*) unknown "$step" "the analysis lists neither ${witness_member%%"$US"*} nor ${witness_member#*"$US"}, one of which holds a permission on it by design, so it cannot be read as complete" ;;
@@ -149,14 +154,19 @@ live_iam() {
     case "$VERDICT" in
       ok | skip) ;;
       finding)
-        iam_holder "$check" "$identity" "$(held_text "$check" "$perms") $right$NOTE" "$role" "$resource" "$(held_list "$check" "$perms")" "$attached"
+        held "$check" "$perms"
+        iam_holder "$check" "$identity" "$HELD_TEXT $right$NOTE" "$role" "$resource" "$HELD_LIST" "$attached"
         ;;
-      unknown) unknown "$step" "$(held_text "$check" "$perms") $right$NOTE" ;;
+      unknown)
+        held "$check" "$perms"
+        unknown "$step" "$HELD_TEXT $right$NOTE"
+        ;;
     esac
   done 3<"$WORK/analysis.rec"
   if unchanged; then
-    allowances="$(allowed)"
-    pass "$step" "$holders holders listed, each a person, a group judged by its members, Google's service agent or the one allowed by name, and $chains impersonation chains, each from such a principal or by design${2:+; $2}$([ "$allowances" -eq 0 ] || echo ", beside $allowances that reach the broker's pod fence's residual through the account, each an ALLOWANCE")"
+    allowances=$((${#RESIDUALS[@]} - MARK_A)) beside=""
+    [ "$allowances" -eq 0 ] || beside=", beside $allowances that reach the broker's pod fence's residual through the account, each an ALLOWANCE"
+    pass "$step" "$holders holders listed, each a person, a group judged by its members, Google's service agent or the one allowed by name, and $chains impersonation chains, each from such a principal or by design${2:+; $2}$beside"
   fi
 }
 # iam_holder CHECK IDENTITY RIGHT ROLE RESOURCE PERMISSIONS ATTACHED: a holder iam_verdict judged a

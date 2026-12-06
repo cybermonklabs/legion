@@ -118,6 +118,30 @@ func TestConstructTakesDispatchInputsFromAnotherResource(t *testing.T) {
 	require.Equal(t, readGolden(t, "dispatch-serve.golden"), data["serve.json"])
 }
 
+// Construct decodes the identity's three plain fields before registration. Without a key input
+// the front door still renders, but the component must not register an auth-key Secret.
+func TestConstructTakesADispatchTailnetIdentity(t *testing.T) {
+	inputs := dispatchConstructInputs()
+	inputs["tailnetIdentity"] = property.New(property.NewMap(map[string]property.Value{
+		"clientId":             property.New(dispatchTailnetClientID),
+		"audience":             property.New(dispatchTailnetAudience),
+		"googleServiceAccount": property.New(dispatchTailnetGoogleAccount),
+	}))
+	inputs["natsUrl"] = property.New(inClusterNatsURL)
+	inputs["natsSeedSecret"] = property.New("projects/example-project/secrets/example-nats-seed")
+	inputs["signInClientSecret"] = property.New("example-client-secret").WithSecret(true)
+
+	m, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+	const frontDoor = "example-dispatch-tailnet"
+	require.NotContains(t, registrationNames(registrationsOf(m, "kubernetes:core/v1:Secret")), frontDoor+"-auth-key")
+	tailscale := podContainer(t, deploymentPodTemplate(t, m, frontDoor), "tailscale")
+	env := frontDoorEnv(t, tailscale)
+	require.Equal(t, dispatchTailnetClientID+"?ephemeral=true&preauthorized=true", env["TS_CLIENT_ID"])
+	require.Equal(t, dispatchTailnetAudience, env["TS_AUDIENCE"])
+	require.NotContains(t, env, "TS_AUTHKEY")
+}
+
 // dispatchConstructChildURN is the URN of the constructed component's child of type typ and name.
 func dispatchConstructChildURN(typ, name string) string {
 	return "urn:pulumi:stack::project::" + dispatchType + "$" + typ + "::" + name

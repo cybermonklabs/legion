@@ -31,7 +31,7 @@ import (
 
 // A test server whose database is dropped when its test ends sets ShutdownLeavesOwedSettlements,
 // and its Shutdown then runs no owed settlement and keeps its pending row, after it has drained
-// the room's appends; with the field unset Shutdown settles the document as before.
+// the room's appends; with the field unset Shutdown settles the document.
 func TestAShutdownThatLeavesOwedSettlementsRunsNoneAndKeepsTheirRows(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

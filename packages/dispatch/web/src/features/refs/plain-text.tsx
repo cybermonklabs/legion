@@ -16,9 +16,8 @@ import { ReferenceHostIs } from "./reference-host";
 import { type KnownReferences, useKnownReferences } from "./reference-names";
 import {
   questionReferences,
-  questionsQuery,
+  useQuestionMap,
   useReferenceLabel,
-  useReferenceQuery,
   useReferenceTarget,
 } from "./reference-target";
 import { RecordIssue } from "./role-holders";
@@ -292,11 +291,10 @@ export function usePlainHeadline(
   const lookup = useNameLookup();
   const [asksQuestions, setAsksQuestions] = useState(false);
   // Asked once the projection says the line holds a `#id`, which is after it mounted
-  // (`useReferenceQuery`).
-  const questionRead = useReferenceQuery(
-    asksQuestions && source !== undefined ? questionsQuery(source) : undefined
-  );
-  const questions = useMemo(() => questionReferences(questionRead?.data), [questionRead?.data]);
+  // (`useReferenceQuery`): the map of the document `source`'s text belongs to, the one read every
+  // text bound to it draws from (`useQuestionMap`).
+  const questionMap = useQuestionMap(source, asksQuestions);
+  const questions = useMemo(() => questionReferences(questionMap), [questionMap]);
   const cited = useMemo(
     () => (markdown === undefined ? undefined : citedReferences(markdown, questions)),
     [markdown, questions]

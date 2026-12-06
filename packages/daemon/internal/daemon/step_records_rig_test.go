@@ -175,13 +175,12 @@ func newStepRecordsRigWith(t *testing.T, proof liveProof, dispatch *scratchDispa
 	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Step records"}, http.StatusCreated, nil)
 	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
 	for place := range issues {
-		var created createdIssue
-		r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": walkTitles[place]}, http.StatusCreated, &created)
+		created, spec := r.approvedIssue(walkTitles[place])
 		r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, &created)
 		r.issues = append(r.issues, walkIssue{key: created.Key, title: walkTitles[place], number: int(number) + 1 + place})
 		r.on(created.Key)
 		r.github.open("legion/"+r.key, r.number)
-		r.seed(created.Rank, created.LastSeq)
+		r.seed(created.Rank, created.LastSeq, spec)
 	}
 	r.boot()
 	// The architect's pane is met at the boot's relaunch, so it is a live session before any
@@ -219,6 +218,28 @@ type createdIssue struct {
 	LastSeq int64  `json:"last_seq"`
 }
 
+// approvedIssue creates an issue of the run titled title with its spec, which the person then
+// approves at its version 1, and answers the issue as Dispatch created it and the spec's id. The
+// rigs seed each issue's gate open on that spec before the daemon boots, so the gate stands on a
+// real approved document: the read before each start the design gate holds reads it (the outbox's
+// designGateStandsInDispatch), as the owner's rig reads its specs (newOwnerStepsRig). The approval
+// comes before the caller's own write of the issue, whose answer carries the sequence the store
+// records, so the boot's catch-up replays none of it.
+func (r *stepRecordsRig) approvedIssue(title string) (createdIssue, string) {
+	r.t.Helper()
+	var created struct {
+		createdIssue
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}
+	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title,
+		"spec": "The issue's change, as its owner states it.\n"}, http.StatusCreated, &created)
+	if created.PrimaryArtifactID == "" {
+		r.t.Fatalf("Dispatch created %s with no primary document", created.Key)
+	}
+	r.person(http.MethodPost, "/api/v1/artifacts/"+created.PrimaryArtifactID+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	return created.createdIssue, created.PrimaryArtifactID
+}
+
 // stepRecordsPullRequest is pull request number of issue, open at stepRecordsHead on the branch
 // legion/<issue>, which GitHub reports clean, as the daemon's store records it.
 func stepRecordsPullRequest(issue string, number int) record.PullRequest {
@@ -227,11 +248,12 @@ func stepRecordsPullRequest(issue string, number int) record.PullRequest {
 }
 
 // seed records the issue as the daemon holds it the moment its architect's spec is approved: a
-// root handed to Legion at admitted, its gate opened, its lifecycle under the workflow and its
-// architect's claim a launch a previous daemon began and never recorded, which the boot relaunches.
+// root handed to Legion at admitted, its gate opened on spec, its primary document, which the
+// person approved at version 1, its lifecycle under the workflow and its architect's claim a
+// launch a previous daemon began and never recorded, which the boot relaunches.
 // Its pull request is recorded open at stepRecordsHead, which GitHub reports clean, so a review
 // that approves that head ends its round and the implementer's completions find it.
-func (r *stepRecordsRig) seed(rank string, seq int64) {
+func (r *stepRecordsRig) seed(rank string, seq int64, spec string) {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
@@ -245,7 +267,7 @@ func (r *stepRecordsRig) seed(rank string, seq int64) {
 			return err
 		}
 		if err := r.records.PutGate(ctx, tx, record.DesignGate{
-			Issue: r.key, ArtifactID: "spec-" + r.key, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
+			Issue: r.key, ArtifactID: spec, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
 		}); err != nil {
 			return err
 		}
@@ -1024,9 +1046,17 @@ type stepClaimant struct {
 	// inTurn is whether the session is in a turn the walk began on it (send's agent_start, until
 	// its agent_end): a task the daemon sends meanwhile joins that turn (workAlone).
 	inTurn bool
-	// alone is the delivery of each task the pane worked in a turn of its own (workAlone), oldest
-	// first.
+	// alone is the delivery of each task the pane took to work in a turn of its own (workAlone),
+	// oldest first.
 	alone []string
+	// aloneLast closes once the pane has worked the last task it took to work in a turn of its own
+	// (workAlone), and so every task before it, since each such turn waits for the one before. It
+	// is nil until the first.
+	aloneLast chan struct{}
+	// aloneTurns is how many tasks the pane took to work in turns of their own (workAlone) whose
+	// turn has not come to its agent_end: get_state reads the pane streaming while one has not, as
+	// Oh My Pi reads itself streaming from a prompt it took until that turn's agent_end.
+	aloneTurns int
 	// setModel is the launch's set model, which each read of its totals reports. It is
 	// stepRecordsModel at creation, and serve reads it under mu.
 	setModel string
@@ -1156,7 +1186,7 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 		case shimwire.GetState:
 			c.mu.Lock()
-			streaming := len(c.open) > 0
+			streaming := len(c.open) > 0 || c.aloneTurns > 0
 			c.mu.Unlock()
 			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
@@ -1170,7 +1200,7 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 			}
 		case shimwire.Prompt:
 			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
-			if c.workAlone(reply, f) {
+			if c.workAlone(sh, d, reply, f) {
 				continue
 			}
 			c.mu.Lock()
@@ -1185,12 +1215,11 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 	}
 }
 
-// workAlone is the architect's pane working prompt in a turn of its own that ends, as Oh My Pi
-// runs a task the daemon sends a session in no turn: the turn's agent_start naming its delivery,
-// its agent_end and the prompt's result, each through reply. It answers false and writes nothing
-// for every other role, whose task the walk takes (take) and whose turn the walk ends (finish),
-// and for a prompt that arrives while a turn the walk began on the architect's session is open
-// (inTurn), which joins that turn as the pane would run it.
+// workAlone is the architect's pane taking prompt to work in a turn of its own that ends, as Oh My
+// Pi runs a task the daemon sends a session in no turn (turnAlone). It answers false and does
+// nothing for every other role, whose task the walk takes (take) and whose turn the walk ends
+// (finish), and for a prompt that arrives while a turn the walk began on the architect's session
+// is open (inTurn), which joins that turn as the pane would run it.
 //
 // The walk takes no task of the architect's: its steps are turns the walk begins itself (ownTurn).
 // A turn a task of the architect's began and nothing ended, or the architect's send in flight, is
@@ -1198,10 +1227,15 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 // issue's next phase task waited on it, and only a turn's end wakes that task (IssueTurnEnded):
 // the first step of a root whose gate opened as its architect's start task went out waited for
 // ever. The model answers nothing in this turn, so a record of the architect's step names the
-// model of the walk's own turn. The check of inTurn and the three frames are one hold of c.mu,
-// which send takes around the walk's agent_start and agent_end, so the walk's turn never begins
-// or ends inside this one.
-func (c *stepClaimant) workAlone(reply func(shimwire.Frame), prompt shimwire.Prompt) bool {
+// model of the walk's own turn.
+//
+// The turn runs on a goroutine of its own, which sh's end waits for (shim.serving): its report
+// waits on the daemon (settle), which serve must go on answering meanwhile. Each such turn waits
+// for the one before it (aloneLast), as Oh My Pi runs a task sent while it streams once the turn
+// under way ends, and the walk's own turn waits for them all (send). The check of inTurn and the
+// claim of the turn are one hold of c.mu, which send takes around the walk's agent_start and
+// agent_end, so the walk's turn never begins or ends inside one of these.
+func (c *stepClaimant) workAlone(sh *shim, d *daemon, reply func(shimwire.Frame), prompt shimwire.Prompt) bool {
 	if c.role != claim.RoleArchitect {
 		return false
 	}
@@ -1210,32 +1244,137 @@ func (c *stepClaimant) workAlone(reply func(shimwire.Frame), prompt shimwire.Pro
 	if c.inTurn {
 		return false
 	}
-	reply(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-	reply(shimwire.AgentEnd{})
-	reply(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
+	before, worked := c.aloneLast, make(chan struct{})
+	c.aloneLast = worked
 	c.alone = append(c.alone, prompt.DeliveryID)
+	c.aloneTurns++
+	sh.serving.Add(1)
+	go func() {
+		defer sh.serving.Done()
+		defer close(worked)
+		if before != nil {
+			select {
+			case <-before:
+			case <-sh.stopping:
+				return
+			}
+		}
+		c.turnAlone(sh, d, reply, prompt)
+	}()
 	return true
 }
 
-// workedAlone is how many tasks the pane has worked in turns of their own (workAlone).
+// turnAlone is the turn workAlone runs for prompt, which sh carried from d: its agent_start naming
+// the prompt's delivery, the turn's report once d has dated that start (settle), its agent_end and
+// the prompt's result, each through reply. d dates a turn's start before it logs the start
+// (supervise's startTurn), so the report waits for a start line of c's claim that the rig's log
+// gains from the agent_start on: a report read before the turn's start says nothing of the turn
+// (claim.ReadSessionWork). The wait gives up once the test cuts it short (cutShort), and the turn
+// then ends with writes that fail nothing. get_state stops reading the pane streaming before the
+// agent_end is written (aloneTurns), as endTurn clears open before the walk's, so a question d
+// asks once it has read that end reads the turn over.
+func (c *stepClaimant) turnAlone(sh *shim, d *daemon, reply func(shimwire.Frame), prompt shimwire.Prompt) {
+	mark := c.r.logs.Len()
+	reply(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+	started := func() bool {
+		for line := range strings.Lines(c.r.logs.String()[mark:]) {
+			var entry struct{ Msg, Claim string }
+			if strings.Contains(line, turnStartedLine()) && json.Unmarshal([]byte(line), &entry) == nil &&
+				entry.Msg == turnStartedLine() && entry.Claim == string(c.token) {
+				return true
+			}
+		}
+		return false
+	}
+	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return started() || c.cutShort(sh, d) }) {
+		c.r.t.Errorf("the daemon logged no start of %s's turn on delivery %s within %s of its agent_start", c.token, prompt.DeliveryID, stepRecordsWait)
+	}
+	c.reportActivity(d, sh, claim.BackgroundWork{})
+	c.mu.Lock()
+	c.aloneTurns--
+	c.mu.Unlock()
+	reply(shimwire.AgentEnd{})
+	reply(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
+}
+
+// aloneOpen is whether the pane holds a task to work in a turn of its own (workAlone) whose turn's
+// frames are not all written: in its turn now or waiting for the one before it. The caller holds
+// mu.
+func (c *stepClaimant) aloneOpen() bool {
+	if c.aloneLast == nil {
+		return false
+	}
+	select {
+	case <-c.aloneLast:
+		return false
+	default:
+		return true
+	}
+}
+
+// reportActivity posts through the plugin's claim-activity route. Turn-end callers report
+// no running work before agent_end. A test that needs work to survive a turn can report it.
+//
+// The route reads the claim from its machine (api's authenticated, supervise.Machine.Claim), which
+// waits out the decision in flight, and such a decision can wait for an answer only serve writes,
+// which takes c.mu. The report runs on the walk's goroutine or on a turn's own (turnAlone), never on
+// serve's, and holds c.mu only to read the secret. It fails the test by Errorf, which either
+// goroutine may call, and a post the test cut short (cutShort) fails nothing.
+func (c *stepClaimant) reportActivity(d *daemon, sh *shim, background claim.BackgroundWork) {
+	c.mu.Lock()
+	secret := c.secret
+	c.mu.Unlock()
+	encoded, err := json.Marshal(claim.ActivityRequest{ClaimToken: c.token, SessionID: c.session, Secret: secret,
+		Activity: claim.SessionActivity{At: time.Now().UTC(), BackgroundWork: background}})
+	if err != nil {
+		c.r.t.Errorf("encode the turn's report of %s: %v", c.token, err)
+		return
+	}
+	response, err := d.client.Post(d.base+"/legion/v1/claims/activity", "application/json", bytes.NewReader(encoded))
+	if err != nil {
+		if !c.cutShort(sh, d) {
+			c.r.t.Errorf("post the turn's report of %s: %v", c.token, err)
+		}
+		return
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent && !c.cutShort(sh, d) {
+		body, _ := io.ReadAll(response.Body)
+		c.r.t.Errorf("the turn's report of %s = %d %s, want 204", c.token, response.StatusCode, body)
+	}
+}
+
+// cutShort says whether the test has cut short what c's pane waits for on sh from d: it stopped d,
+// closed sh itself (closeConn) or ended it (shim.end).
+func (c *stepClaimant) cutShort(sh *shim, d *daemon) bool {
+	select {
+	case <-sh.stopping:
+		return true
+	default:
+	}
+	return d.stopped.Load() || c.cut.Load() == sh
+}
+
+// workedAlone is how many tasks the pane has taken to work in turns of their own (workAlone).
 func (c *stepClaimant) workedAlone() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.alone)
 }
 
-// awaitAlone waits for the pane to have worked n tasks in turns of their own (workAlone). It also
-// waits for the daemon to have applied, for each of them, the fact that the agent took it. That
-// fact reads the calls of its issue's agents on a goroutine of its own
-// (workflowRuntime.taskConfirmed). So a read a test holds after awaitAlone is the read of a later
-// fact, never of one of these.
+// awaitAlone waits for the pane to have taken n tasks to work in turns of their own (workAlone),
+// and to be out of every such turn, its report and agent_end written. It also waits for the daemon
+// to have applied, for each of them, the fact that the agent took it. That fact reads the calls of
+// its issue's agents on a goroutine of its own (workflowRuntime.taskConfirmed). So a read a test
+// holds after awaitAlone is the read of a later fact, never of one of these.
 func (c *stepClaimant) awaitAlone(n int) {
 	c.r.t.Helper()
 	var worked []string
 	var unapplied string
+	var open bool
 	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
 		c.mu.Lock()
-		worked = slices.Clone(c.alone)
+		worked, open = slices.Clone(c.alone), c.aloneOpen()
 		c.mu.Unlock()
 		unapplied = ""
 		for _, delivery := range worked {
@@ -1244,10 +1383,10 @@ func (c *stepClaimant) awaitAlone(n int) {
 				return false
 			}
 		}
-		return len(worked) >= n
+		return len(worked) >= n && !open
 	}) {
-		c.r.t.Fatalf("%s worked %d tasks alone within %s, want %d, and the daemon applied the fact of each but %q",
-			c.token, len(worked), stepRecordsWait, n, unapplied)
+		c.r.t.Fatalf("%s took %d tasks to work alone within %s, want %d, the daemon applied the fact of each but %q, and a turn of its own is still open: %t",
+			c.token, len(worked), stepRecordsWait, n, unapplied, open)
 	}
 	for _, delivery := range worked {
 		if _, err := c.r.confirmations.read(c.token, delivery); err != nil {
@@ -1256,13 +1395,20 @@ func (c *stepClaimant) awaitAlone(n int) {
 	}
 }
 
-// send writes one frame to the daemon that runs now. An agent_start begins the walk's turn on the
-// session before it is written and an agent_end ends it once it is (inTurn), so no turn of the
-// architect's pane (workAlone) lands between the two.
+// send writes one frame to the daemon that runs now. An agent_start first waits out every turn
+// the architect's pane works on its own (workAlone), then begins the walk's turn on the session
+// before it is written, and an agent_end ends it once it is (inTurn), so no turn of the
+// architect's pane lands between the two.
 func (c *stepClaimant) send(frame shimwire.Frame) {
 	_, starts := frame.(shimwire.AgentStart)
 	_, ends := frame.(shimwire.AgentEnd)
 	c.mu.Lock()
+	for starts && c.aloneOpen() {
+		last := c.aloneLast
+		c.mu.Unlock()
+		<-last
+		c.mu.Lock()
+	}
 	c.inTurn = c.inTurn || starts
 	sh := c.sh
 	c.mu.Unlock()
@@ -1342,12 +1488,17 @@ func (c *stepClaimant) endTurnUnseen() {
 }
 
 // ownTurn is a turn of the agent's own in which its model answers: it returns once the claim is
-// out of it, so the answer, read before the turn's end, is the claim's last.
+// out of it, so the answer, read before the turn's end, is the claim's last. The turn ends as Oh My
+// Pi ends one, its report (settle) before its agent_end.
 func (c *stepClaimant) ownTurn() {
 	c.r.t.Helper()
 	c.send(shimwire.AgentStart{})
 	c.waitState(supervise.StateWorking)
 	c.answer()
+	c.mu.Lock()
+	sh := c.sh
+	c.mu.Unlock()
+	c.reportActivity(c.r.d, sh, claim.BackgroundWork{})
 	c.send(shimwire.AgentEnd{})
 	c.waitState(supervise.StateIdle)
 }
@@ -1386,17 +1537,23 @@ func (c *stepClaimant) answer() {
 	c.send(shimwire.Raw{Type: "message_end", JSON: frame})
 }
 
-// endTurn ends every turn a prompt started: the agent_end, and the result of each prompt.
+// endTurn ends every turn a prompt started, as Oh My Pi ends one: the turn's report (settle), sent
+// while the turn is still open, so a get_state meanwhile still reads it streaming, then the
+// agent_end and the result of each prompt.
 func (c *stepClaimant) endTurn() {
 	c.mu.Lock()
-	open := c.open
-	c.open = nil
+	open, sh := len(c.open) > 0, c.sh
 	c.mu.Unlock()
-	if len(open) == 0 {
+	if !open {
 		return
 	}
+	c.reportActivity(c.r.d, sh, claim.BackgroundWork{})
+	c.mu.Lock()
+	ended := c.open
+	c.open = nil
+	c.mu.Unlock()
 	c.send(shimwire.AgentEnd{})
-	for _, id := range open {
+	for _, id := range ended {
 		c.send(shimwire.PromptResult{ID: id, AgentInvoked: true})
 	}
 }
@@ -1531,9 +1688,9 @@ func (c *stepClaimant) relaunched() {
 	address := c.r.built.address
 	c.r.built.mu.Unlock()
 	sh := dialCountingShim(t, address, launch.BootToken)
-	c.bootToken, c.secret = launch.BootToken, c.register(launch.BootToken)
+	secret := c.register(launch.BootToken)
 	c.mu.Lock()
-	c.sh, c.open, c.inTurn = sh, nil, false
+	c.sh, c.bootToken, c.secret, c.open, c.inTurn = sh, launch.BootToken, secret, nil, false
 	c.counts, c.outsideForm, c.overflowed, c.read = nil, 0, false, 0
 	c.mu.Unlock()
 	d := c.r.d
@@ -1734,6 +1891,6 @@ func (p stepRecordsPull) answer() string {
 	if p.merged {
 		state, merged, mergeable = "closed", true, "unknown"
 	}
-	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q},"base":{"ref":"main"},"updated_at":"2026-11-17T00:00:00Z"}`,
-		p.number, state, merged, "merge-"+stepRecordsHead, mergeable, p.branch, stepRecordsHead)
+	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":"2026-11-17T00:00:00Z"}`,
+		p.number, state, merged, "merge-"+stepRecordsHead, mergeable, p.branch, stepRecordsHead, liveRepo, liveRepo)
 }

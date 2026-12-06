@@ -163,7 +163,7 @@ export function queryTyped(query: string): boolean {
  *   from reaching past its card or over another at any width (the old tab's defect).
  *
  * A check's four attributes and what its result recorded are its node's facts
- * (`check-facts.ts`), drawn in the body that opens while the reader's focus is anywhere in the
+ * (`check-node-facts.ts`), drawn in the body that opens while the reader's focus is anywhere in the
  * check's row and while the reader has pressed it open, as the outline opens a focused node's
  * body: a `run` as a command with its own copy control, a screenshot as a picture, `when` as
  * words. A statement no check serves carries its gap in full, where the picture draws "No check
@@ -1482,7 +1482,7 @@ function Check({
  *  drawn as raw characters or parsed by the page. No commit is drawn for it, on its line or in
  *  its facts: the page names one commit for the issue's results, once, in the summary, and a
  *  result recorded against another says so in its check's word, "Out of date". So the facts it
- *  opens leave out the `commit` fact `check-facts.ts`'s `resultFacts` gives every result. */
+ *  opens leave out the `commit` fact `check-node-facts.ts`'s `resultFacts` gives every result. */
 function LatestResult({
   opened,
   result,

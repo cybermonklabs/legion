@@ -39,7 +39,7 @@
 #     devbox (packages/daemon/docker/legion-testpg) and the e2e harness's
 #     (packages/dispatch/e2e/harness-postgres.ts) run so. With them on, the tests wait on the
 #     disk: the daemon's tests clone each database from a template with `strategy file_copy`
-#     (packages/daemon/internal/testpg/template.go), which forces a checkpoint before and after
+#     (packages/daemon/internal/testpg/testdb/template.go), which forces a checkpoint before and after
 #     the copy and another at the drop, and with fsync on each checkpoint waits for the disk.
 #     daemon-go-race's command at 2b43effb in one 4-CPU pod with this image beside it
 #     (dispatch://INFRA-1075): internal/daemon 586.6 s with them on, 261.7 s and 281.3 s off.

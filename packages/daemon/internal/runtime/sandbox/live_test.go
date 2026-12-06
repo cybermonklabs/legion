@@ -987,7 +987,7 @@ func (r *liveRig) runtimeOptions(address string, ln *stream.Listener) Options {
 		BusyBackoff:           250 * time.Millisecond,
 		TerminationGrace:      liveGrace,
 		ProbeInterval:         liveProbeInterval,
-		AdoptTimeout:          liveAdoptTimeout,
+		SlowCommandTimeout:    liveAdoptTimeout,
 		Tokens:                r.tokens,
 		GitHubCredential:      r.tokens.Credential,
 		ControllerCredential:  r.tokens.ControllerCredential,

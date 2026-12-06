@@ -48,29 +48,43 @@ func TestAMergeForwardNamesTheRoleItAsks(t *testing.T) {
 	}
 }
 
-// The merger's ask tells it that the merge and its conflict are its own and that, where its task
-// has a reviewer step, the reviewer is asked to approve the head it pushes
-// (cybermonklabs/legion#4979); the landed message, not the ask, holds its merge to that approval.
-// The implementer's ask says none of that: an ask of the
-// implementer that a daemon before that change queued in merging still reads as it did.
+// The merger's ask tells it that the merge and its conflict are its own and that, once its merge
+// lands, the new head needs no new review and merges once the checks the repository requires pass.
+// The implementer's ask in merging says none of that.
 func TestTheMergersAskSaysTheMergeIsItsOwn(t *testing.T) {
 	merger := MergeForwardMessage{Role: claim.RoleMerger, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Merging,
 		PullRequest: 42, Why: ConflictMergeNext}
-	said := merger.Message("LEGION-208", PullRequest{Repo: "sjawhar/legion"})
+	said := merger.Message("LEGION-208", "sjawhar/legion")
 	for _, want := range []string{
 		"LEGION-208: pull request sjawhar/legion#42 at head c0de conflicts with its base branch main",
 		"The issue stays in merging.",
 		"Merge main forward in the issue workspace",
 		"The merge and its conflict are yours to resolve, as your role says.",
-		"the daemon asks the reviewer to read it and approve the new head, where your task has a reviewer step.",
+		"When your merge lands, the new head needs no new review: merge it once the checks that the repository requires pass.",
 	} {
 		if !strings.Contains(said, want) {
 			t.Errorf("the merger's ask reads %q, want it to say %q", said, want)
 		}
 	}
+	if strings.Contains(said, "approv") {
+		t.Errorf("the merger's ask reads %q, want no approval named", said)
+	}
 	implementer := merger
 	implementer.Role = claim.RoleImplementer
-	if said := implementer.Message("LEGION-208", PullRequest{Repo: "sjawhar/legion"}); strings.Contains(said, "yours to resolve") || strings.Contains(said, "approve the new head") {
+	if said := implementer.Message("LEGION-208", "sjawhar/legion"); strings.Contains(said, "yours to resolve") || strings.Contains(said, "new review") {
 		t.Fatalf("the implementer's ask in merging reads %q, want none of the merger's sentences", said)
+	}
+}
+
+// A landed merge forward stored with the key reviewAsked, which no code writes or reads, still
+// decodes, with the head it landed at, since scanPullRequest decodes pull_requests.merge_forward
+// with no refusal of an unknown key.
+func TestALandedMergeForwardStoredWithReviewAskedStillReads(t *testing.T) {
+	var before MergeForward
+	if err := json.Unmarshal([]byte(`{"head":"c0de","base":"main","role":"merger","phase":"merging","why":"merge-next","askedAt":"2026-11-19T01:00:00Z","landed":"d00d","reviewAsked":true}`), &before); err != nil {
+		t.Fatalf("decode a landed ask stored with reviewAsked: %v", err)
+	}
+	if before.Landed != "d00d" || before.Asked() != claim.RoleMerger {
+		t.Fatalf("the stored ask reads %+v, want the merger's ask landed at d00d", before)
 	}
 }
