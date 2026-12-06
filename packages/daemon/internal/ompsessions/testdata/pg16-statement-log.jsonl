@@ -1,4 +1,4 @@
-# The jsonlog of postgres (PostgreSQL) 16.16 (Debian 16.16-1.pgdg13+1) (image docker.io/library/postgres@sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f), captured on 2026-12-04 in a Job of namespace builds (INFRA-7852).
+# The jsonlog of postgres (PostgreSQL) 16.16 (Debian 16.16-1.pgdg13+1) (image docker.io/library/postgres@sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f), captured on 2026-12-04 in a Job of namespace builds.
 # Server settings added to postgresql.conf after initdb:
 #   listen_addresses = ''
 #   unix_socket_directories = '/pg'
@@ -11,7 +11,7 @@
 #   log_min_duration_statement = 0
 #   log_min_error_statement = error
 # Four psql 16 sessions (psql -h <socket dir> -U postgres -d postgres -X -q, PGAPPNAME=psql), each one connection,
-# sending these options in order; OpenRead and OpenWrite are open.go's constants as INFRA-7852 orders them (the transaction_timeout stop right after the head pins), each sent with -c,
+# sending these options in order; OpenRead and OpenWrite are open.go's constants, each sent with -c,
 # and bound.sql holds the one line: SELECT $1::text AS v \bind hello \g
 #   1: -c <OpenWrite> -f bound.sql -c 'SELECT 1/0' -c 'COMMIT'
 #   2: -c <OpenRead> -f bound.sql -f bound.sql -c 'ROLLBACK'
