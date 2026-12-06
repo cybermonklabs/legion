@@ -94,7 +94,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   It lists client connections alone, not leaf nodes, routes or gateways; it reads an in-process `*testnats.Server`, not a container; on a server that has dropped closed records past `max_closed_clients` it fails where `testwait.Until` ends, 30 s before the test binary's deadline; and it waits for no connection that has not been made yet, so a test that counts an operation's connections waits for that operation first.
   A reader of open connections alone keeps its own body, since a closed record's lateness does not reach it: `cmd/dispatch`'s `natsSubscribers`, which looks for live subscribers, and `packages/daemon/internal/testnats`'s `Connections`, which lists the open clients its drain and leak check read.
 
-- A test that a command line keeps the rules of a cobra command line takes `packages/envoy/clitest`, one body for both modules: `packages/daemon` can import it through its `replace` of `packages/envoy`, and it imports the standard library alone.
+- A test that a command line keeps the rules of a cobra command line takes `packages/envoy/clitest`, one body for both modules: `packages/daemon` can import it through its `replace` of `packages/envoy`, and it imports the standard library and `packages/envoy`'s `internal/clock` and `internal/testwait`, which import the standard library alone.
   `Conformance` runs the built binary, of any framework, and checks help on every command; a typo, an unknown flag at the root and on each command, an unknown shell for `completion` and an unknown topic for `help` that each exit 2, print the word they refuse, are no Go runtime crash and make no contact with its `Recorder`; a flag read after a positional; the completion script of each shell; and `__complete`.
   The package documentation is the whole list and the rule each check holds.
   It does not check what a command does with its arguments, its other exit codes or the shape of its tree, which each conversion's own tests hold, and it builds no binary: the caller hands it one.
@@ -1636,6 +1636,20 @@ So the package's `TestMain` puts the default transport under `sharedTransport`, 
 A run of the test binary as `legion` (`testMainEnv`) keeps the default as it is.
 `sharedTransport` is no `*http.Transport`, so code in that process that reads `http.DefaultTransport` as one after `TestMain` panics; a package variable's initializer, such as `internal/workspace`'s `bucketClient`, runs before `TestMain` and is safe.
 Another package's test that sends on `http.DefaultTransport` beside other tests' servers meets the same failure: give that client a transport of its own.
+
+## The sandbox rig's fake refuses a failed patch test as the API server does
+
+In `packages/daemon/internal/runtime/sandbox`, every reaction that applies a Sandbox patch to a tracker applies it through `applySandboxPatches` (`rig_test.go`).
+That holds for the rig's own reaction and for each one a test prepends, whatever tracker it applies to.
+The helper answers a failed fence as the API server does, with a 422.
+Its doc comment describes client-go's different response.
+Only an Invalid response activates the relabel retry in `ensureSandbox`.
+So under the fake's own answer, a write of the Sandbox between a launch's read and its relabel fails the launch.
+A reaction that answers a patch with an error of its own, such as a made-up refusal or a lost answer, keeps that answer.
+`TestARelabelReadsAgainAfterAConcurrentStatusUpdate` (`busy_test.go`) forces such a write, and fails under the fake's own answer.
+A launch that fails so logs only the failed fence, not the write that moved the resourceVersion.
+A CI log does not identify that write.
+The regression forces one such write.
 
 ## A test that starts jj or git names a working directory
 
