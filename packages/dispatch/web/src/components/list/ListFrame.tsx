@@ -255,7 +255,21 @@ export function ListGroupRow(props: TableGroupRow | ListGroupHeading): ReactNode
       </li>
     );
   }
-  const { columns, expanded, heading, index, label, measure, onToggle, slot, width } = props;
+  return <TableGroupLine {...props} />;
+}
+
+/** `ListGroupRow`'s `table` form: the heading's line among the table's rows. */
+function TableGroupLine({
+  columns,
+  expanded,
+  heading,
+  index,
+  label,
+  measure,
+  onToggle,
+  slot,
+  width,
+}: TableGroupRow): ReactNode {
   return (
     <tr {...HAND_OFF_CONTAINER} className={surfaceMutedBg} data-index={index} ref={measure}>
       <td className="px-2 py-2" colSpan={columns}>
