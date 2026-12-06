@@ -1,0 +1,30 @@
+-- 20261206053940_sign_off_wake.up.sql — the mark that puts the merger's start after the owner's
+-- sign-off in the wake pacing's first queue (dispatch://INFRA-8036).
+--
+-- claims.sign_off_mark_at is the moment the merger's start that the move into merging owes after
+-- the owner's sign-off of the issue's head marked the merger's claim, and null for none
+-- (supervise.Claim.SignOffMarkAt). The outbox writes it before it runs a start row that carries
+-- afterSignOff (record.SuperviseRequest.AfterSignOff, store.MarkClaimSignOffTx), at the row's own
+-- creation time. No write of the claim itself sets it (store.PutClaim), which only clears it as
+-- the claim retires. The mark stands while it is later than both last_ready and last_turn_start,
+-- so the merger's session next being ready ends it, and so does a turn of a session that was live
+-- when the start came, and nothing has to delete it. A paced wake of a claim whose mark stands
+-- waits in the pacing's first queue, and the boot reads the mark here to place that claim's launch
+-- there after a restart. Every claim the migration finds has none.
+--
+-- The migration adds one column and changes none that an earlier release reads, and that release
+-- names its columns in every read and write of a claim, so its daemon runs over the migrated
+-- database. It reads the column nowhere: it sorts no wake by a sign-off. What it cannot take is a
+-- supervise row that carries afterSignOff, which its strict decode refuses
+-- (DisallowUnknownFields), so it would retry that row for ever. The way back below takes the key
+-- off every supervise row, so the merger's start runs as a start the earlier release queued. It
+-- also clears every claim's mark: the earlier release clears none, so a mark left on a claim
+-- whose merger has not been ready since would read, when this release is rolled forward again, as
+-- a sign-off still waiting. It drops no column and deletes no version row, so the roll forward
+-- finds the column and applies nothing. Run it with every daemon that shares the database
+-- stopped, before the earlier release starts.
+--
+-- update outbox set payload = payload - 'afterSignOff' where kind = 'supervise' and payload ? 'afterSignOff';
+-- update claims set sign_off_mark_at = null where sign_off_mark_at is not null;
+
+alter table claims add column sign_off_mark_at timestamptz;

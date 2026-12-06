@@ -601,6 +601,19 @@ type Claim struct {
 	// message an hour and then drops it, and a wake that waited behind a restart's backlog woke
 	// its role to nothing (dispatch://INFRA-5682 R1).
 	MessageMarkAt time.Time
+	// SignOffMarkAt is the moment the merger's start that the move into merging owes after the
+	// owner's sign-off of the issue's head marked the claim, and the zero time for none. The store
+	// holds it (claims.sign_off_mark_at) and no write of this package's reaches it there: the
+	// daemon stores the mark before it runs a start row that carries the sign-off's mark
+	// (record.SuperviseRequest.AfterSignOff), and then tells this machine the mark the store holds
+	// (SignOffMarked), so the copy here is the store's. The mark stands only while it is later
+	// than both LastReady and LastTurnStart (Claim.SignOffMarked): the merger's session next being
+	// ready ends it, and so does a turn of a session that was live when the start came, so a later
+	// start of the merger in merging reads none. A paced wake of a claim whose mark stands waits in
+	// the pacing's first queue (WakeQueue), because the owner's sign-off is meant to start the
+	// merger at once, and a merger that waited behind a restart's backlog waited half an hour
+	// (dispatch://INFRA-8036 R1).
+	SignOffMarkAt time.Time
 	// AwaitsPod is the live pod this claim's launch waits on, and nil for none: the claim's last
 	// launch try was refused because that pod waits for its update round
 	// (runtime.AwaitingPodRound: a pod built before the exchange identity, or before the
@@ -969,6 +982,17 @@ func (c Claim) OpenTurn() (start time.Time, open bool) {
 // reads it (WakeQueue), and so does the line a message wake writes as it runs (wakeRan).
 func (c Claim) MessageMarked() bool {
 	return !c.MessageMarkAt.IsZero() && c.MessageMarkAt.After(c.LastTurnStart)
+}
+
+// SignOffMarked is whether the claim's sign-off mark stands (Claim.SignOffMarkAt): the merger's
+// start that the move into merging owes after the owner's sign-off marked it, and the merger's
+// session has been neither ready nor in a turn since. Its next ready ends the mark, which is the
+// start the mark was for having run, and so does a turn of a session that was live when the start
+// came, which asked for no launch, so a later start of the merger in merging — a merge forward, a
+// CI settlement, a backstop — never reads it. It is the one statement of when a sign-off mark
+// stands; the queue a paced wake waits in reads it (WakeQueue, WakeReason).
+func (c Claim) SignOffMarked() bool {
+	return !c.SignOffMarkAt.IsZero() && c.SignOffMarkAt.After(c.LastReady) && c.SignOffMarkAt.After(c.LastTurnStart)
 }
 
 // RuleMayResume says whether the rule may resume this suspended claim: every suspension but one
@@ -5909,9 +5933,9 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 			"round", m.claim.UpdateRound, "delivery", m.claim.Pending.ID)
 	}
 	m.clearUpdate()
-	// A retired claim holds no message mark (the store's PutClaim clears it with this write):
-	// nothing waits for it, and its token's next run is another run's.
-	m.claim.MessageMarkAt = time.Time{}
+	// A retired claim holds no message mark and no sign-off mark (the store's PutClaim clears both
+	// with this write): nothing waits for it, and its token's next run is another run's.
+	m.claim.MessageMarkAt, m.claim.SignOffMarkAt = time.Time{}, time.Time{}
 	if drops {
 		if err := m.retirePending(ctx); err != nil {
 			return err
@@ -7075,6 +7099,8 @@ func claimOf(ev Event) claim.Token {
 	case ResumePause:
 		return ev.Claim
 	case MessageMarked:
+		return ev.Claim
+	case SignOffMarked:
 		return ev.Claim
 	}
 	return ""

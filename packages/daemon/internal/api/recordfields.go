@@ -129,6 +129,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "the supervisor's own accounting of one dead process: the record that keeps a second report of that process from being charged a second death"},
 	{Field: "MessageMarkAt", Column: ColumnWithheld,
 		Reason: "the wake pacing's own reading of a role with an Envoy message waiting, which sorts its paced wake into the first queue; the message itself is Envoy's, and a reader decides nothing on when the daemon saw it"},
+	{Field: "SignOffMarkAt", Column: ColumnWithheld,
+		Reason: "the wake pacing's own reading of the merger's start after the owner's sign-off, which sorts its paced wake into the first queue; the sign-off itself is the workflow's, which the issue's phase already shows, and a reader decides nothing on when the daemon marked the claim"},
 	{Field: "AwaitsPod", Column: ColumnWithheld,
 		Reason: "the update round's own reading of a claim that records no process, which the store never writes and a restart forgets; the claim's lastStartFailure names the same pod in the runtime's words"},
 	{Field: "AwaitsPodSince", Column: ColumnWithheld,

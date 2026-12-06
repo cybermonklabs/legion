@@ -1,8 +1,9 @@
 package supervise
 
-// A wake's place in the pacing's queues: the queue a paced wake of a claim waits in (WakeQueue),
-// the place it takes there (placeFor), the moves a message mark and a place the boot took earlier
-// make it (markMessage, takeEarlierPlace), and the binding of the machine's TimerWake to that place
+// A wake's place in the pacing's queues: the queue a paced wake of a claim waits in and the reason
+// it goes ahead there (WakeQueue, WakeReason), the place it takes there (placeFor), the moves a
+// message mark, a sign-off mark and a place the boot took earlier make it (markMessage,
+// markSignOff, takeEarlierPlace), and the binding of the machine's TimerWake to that place
 // (bindWake, placeTimer). Whether a launch waits for its place, runs at once or is held by the
 // pause is the wake gate's decision, in wake.go (reserveWake, wakeNow).
 
@@ -48,31 +49,53 @@ func (w *wake) leave() {
 }
 
 // WakeQueue is the queue a paced wake of c waits in, and the one statement of the rule that sorts
-// them (dispatch://INFRA-5682 R1, R2): the first queue (wakepace.First) for a claim whose message
-// mark stands (Claim.MessageMarked) — a wake for a role with an Envoy message waiting, which Envoy
-// drops once it has kept it an hour — and for one that holds a charged death (Claim.chargedDeath),
-// the relaunch of a role whose own process died; the second (wakepace.Second) for every other. A
-// displaced relaunch charges no death, and neither does the relaunch of an end from outside the
-// pod, though its decision writes Claim.DeathCharged (decidedFromOutside), so each waits in the
-// second queue with the rest of a restart's backlog, which the pacer still lets out one turn in
-// four. The gate reads it for the place it joins (placeFor), a mark that comes while the wake
-// waits moves the wake by it (markMessage), the release of a launch a pause held joins it
-// (letOutHeldLaunch), and the boot reads it for the places it takes (internal/daemon's
-// placeRelaunches), so none of them sorts a claim apart.
+// them (dispatch://INFRA-5682 R1, R2, dispatch://INFRA-8036 R1, R2): the first queue
+// (wakepace.First) for a claim that has a reason to go ahead (WakeReason) — the merger's start
+// after the owner's sign-off, whose mark stands until the merger's session is ready or takes a
+// turn (Claim.SignOffMarked); a wake for a role with an Envoy message waiting, which Envoy drops
+// once it has kept it an hour (Claim.MessageMarked); and the relaunch of a role whose own process
+// died, which holds a charged death (Claim.chargedDeath) — and the second (wakepace.Second) for
+// every other, a later start of the merger in merging among them. A displaced relaunch charges no
+// death, and neither does the relaunch of an end from outside the pod, though its decision writes
+// Claim.DeathCharged (decidedFromOutside), so each waits in the second queue with the rest of a
+// restart's backlog, which the pacer still lets out one turn in four. The gate reads it for the
+// place it joins (placeFor), a mark that comes while the wake waits moves the wake by it
+// (markMessage, markSignOff), the release of a launch a pause held joins it (letOutHeldLaunch),
+// and the boot reads it for the places it takes (internal/daemon's placeRelaunches), so none of
+// them sorts a claim apart.
 func WakeQueue(c *Claim) wakepace.Queue {
-	if c.MessageMarked() || c.chargedDeath() {
+	if WakeReason(c) != "" {
 		return wakepace.First
 	}
 	return wakepace.Second
+}
+
+// WakeReason is why a paced wake of c goes ahead in the first queue (WakeQueue), and "" for a
+// claim with no reason to, whose wake waits in the second: "sign-off" for the merger's start after
+// the owner's sign-off (Claim.SignOffMarked), else "message" for a role with an Envoy message
+// waiting (Claim.MessageMarked), else "death" for the relaunch of a role whose own process died
+// (Claim.chargedDeath). Where two hold it names the first of them. The line a wake the first queue
+// lets out writes names it (wakeRan, WakeRanFields), so the daemon's log says which starts each
+// reason put ahead.
+func WakeReason(c *Claim) string {
+	switch {
+	case c.SignOffMarked():
+		return "sign-off"
+	case c.MessageMarked():
+		return "message"
+	case c.chargedDeath():
+		return "death"
+	}
+	return ""
 }
 
 // placeFor is the place a paced launch of this claim waits in: carried, the place its caller took
 // for it (RequestSpawn.Place, RecordedDeath.Place), by the rule RequestSpawn.Place states, and
 // otherwise a place joined now at the back of the queue the claim's class names (WakeQueue). A
 // carried place that waits in the second queue while the claim's class is the first moves there
-// (wakepace.Place.Mark), as a mark moves a waiting wake (markMessage). A carried place the pacer
-// let out an interval or more before now is not run at once: the launch joins its queue afresh,
-// and the gate says so.
+// (wakepace.Place.Mark), as a mark moves a waiting wake (markMessage, markSignOff). A carried
+// place the pacer let out an interval or more before now is not run at once: the launch joins its
+// queue afresh, and the gate says so.
 func (m *Machine) placeFor(carried *wakepace.Place, now time.Time) *wakepace.Place {
 	queue := WakeQueue(&m.claim)
 	if carried == nil {
@@ -238,5 +261,30 @@ func (m *Machine) markMessage(at time.Time) {
 	if w := m.wake; c.MessageMarked() && w != nil && w.place != nil && w.place.Mark() {
 		m.log.Info("supervise: a waiting Envoy message marks this claim; its paced wake moves to the message queue",
 			"kind", w.kind, "markedAt", c.MessageMarkAt, "due", w.place.Estimate())
+	}
+}
+
+// signOffMarked is the SignOffMarked row: the claim is marked for the merger's start after the
+// owner's sign-off (markSignOff), and nothing else of it changes.
+func signOffMarked(m *Machine, _ context.Context, ev Event) error {
+	m.markSignOff(ev.(SignOffMarked).At)
+	return nil
+}
+
+// markSignOff marks the claim for the merger's start after the owner's sign-off, made at at
+// (Claim.SignOffMarkAt): the mark becomes at, the mark the store holds, which is the later of two,
+// as the store keeps it (store's MarkClaimSignOffTx). A wake of the claim that waits in the
+// pacing's second queue, a launch a start raised before the mark came, moves to the first
+// (wakepace.Place.Mark), its turns still counted from its join, so the class every paced wake of
+// the claim waits in stays the one WakeQueue names. It writes nothing to the store, as
+// SignOffMarked states.
+func (m *Machine) markSignOff(at time.Time) {
+	c := &m.claim
+	if at.After(c.SignOffMarkAt) {
+		c.SignOffMarkAt = at
+	}
+	if w := m.wake; c.SignOffMarked() && w != nil && w.place != nil && w.place.Mark() {
+		m.log.Info("supervise: the merger's start after the owner's sign-off marks this claim; its paced wake moves to the first queue",
+			"kind", w.kind, "markedAt", c.SignOffMarkAt, "due", w.place.Estimate())
 	}
 }

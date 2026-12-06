@@ -6,9 +6,10 @@ package supervise
 // (reserveWake, WakeQueue), waits on the machine until the pacing lets it out (waitOnMachine)
 // and runs then (wakeNow); a request a person is waiting on is let through unpaced (exemptWake).
 // A wake for a role with an Envoy message waiting, and the relaunch of a role whose own process
-// died, wait in the first queue, ahead of a restart's backlog (dispatch://INFRA-5682 R1, R2). A
-// request that reaches a claim a wake parked over no process takes that wake off the machine first,
-// its place kept, and gives it back if it launched nothing (dropWakeFor, reparkWake), an operator's
+// died, wait in the first queue, ahead of a restart's backlog (dispatch://INFRA-5682 R1, R2), and
+// so does the merger's start after the owner's sign-off (dispatch://INFRA-8036 R1). A request
+// that reaches a claim a wake parked over no process takes that wake off the machine first, its
+// place kept, and gives it back if it launched nothing (dropWakeFor, reparkWake), an operator's
 // retry no row of the state the gate found decides runs that wake's launch there and then
 // (runDroppedLaunchForRetry), and an operator's task over a launch parked above a process the
 // claim still records runs that launch there and then, unpaced (runParkedLaunchNow). Every wake
@@ -660,11 +661,12 @@ const messageLate = 45 * time.Minute
 // ran before its turn (runParkedLaunchNow) — and waitedFor is how long it was held, left out of
 // a wake that was not. let is how the pacer let the wake's place out (wakepace.Let), the zero Let
 // for a wake no let-out of the pacer's ran, and the line names the queue the place came out of
-// and the turns it waited there. A message wake — one of a claim whose message mark stands
-// (Claim.MessageMarked) — that the pacer let out more than messageLate after that mark says it
-// came late for the message, at Warn and under the same message text, so that one grep still
-// finds every wake. rate and burst are the pace it was held to, so one line says both what
-// happened and what the operator set. The claim is the logger's own (NewMachine).
+// and the turns it waited there, and for a place the first queue let out the reason the claim had
+// to go ahead (WakeReason): "sign-off", "message" or "death". A message wake — one of a claim
+// whose message mark stands (Claim.MessageMarked) — that the pacer let out more than messageLate
+// after that mark says it came late for the message, at Warn and under the same message text, so
+// that one grep still finds every wake. rate and burst are the pace it was held to, so one line
+// says both what happened and what the operator set. The claim is the logger's own (NewMachine).
 func (m *Machine) wakeRan(kind WakeKind, paced bool, waitedFor time.Duration, let wakepace.Let) {
 	late := !let.At.IsZero() && m.claim.MessageMarked() && let.At.Sub(m.claim.MessageMarkAt) > messageLate
 	level := slog.LevelInfo
@@ -672,7 +674,7 @@ func (m *Machine) wakeRan(kind WakeKind, paced bool, waitedFor time.Duration, le
 		level = slog.LevelWarn
 	}
 	m.log.Log(context.Background(), level, WakeRanMessage,
-		WakeRanFields(kind, paced, waitedFor, let, late, m.deps.WakePace.Rate, m.deps.WakePace.Burst)...)
+		WakeRanFields(kind, paced, waitedFor, let, WakeReason(&m.claim), late, m.deps.WakePace.Rate, m.deps.WakePace.Burst)...)
 }
 
 // WakeRanMessage and WakeRanFields are the shape of that line, for the one wake lane outside this
@@ -687,8 +689,11 @@ const WakeRanMessage = "supervise: wake ran"
 // WakeRanFields is the fields of a wake's line, in order, as wakeRan states them. A wake that
 // waited nothing leaves waitedFor out, one no let-out of the pacer's ran — the zero Let, which is
 // a wake the pacing did not hold — leaves queue and turnsWaited out, and one that did not come
-// late for its message (lateForMessage) leaves that out.
-func WakeRanFields(kind WakeKind, paced bool, waitedFor time.Duration, let wakepace.Let, lateForMessage bool, rate, burst int) []any {
+// late for its message (lateForMessage) leaves that out. reason is why the claim's wake goes
+// ahead (WakeReason), and the line names it only for a place the first queue let out
+// (wakepace.First), so a line of the second queue names none, and neither does a caller that
+// passes none: the outbox's catch-up, which waits in the second queue.
+func WakeRanFields(kind WakeKind, paced bool, waitedFor time.Duration, let wakepace.Let, reason string, lateForMessage bool, rate, burst int) []any {
 	fields := []any{"kind", kind, "waited", waitedFor > 0}
 	if waitedFor > 0 {
 		fields = append(fields, "waitedFor", waitedFor)
@@ -696,6 +701,9 @@ func WakeRanFields(kind WakeKind, paced bool, waitedFor time.Duration, let wakep
 	fields = append(fields, "paced", paced)
 	if !let.At.IsZero() {
 		fields = append(fields, "queue", let.Queue.String(), "turnsWaited", let.Turns)
+		if let.Queue == wakepace.First && reason != "" {
+			fields = append(fields, "reason", reason)
+		}
 	}
 	if lateForMessage {
 		fields = append(fields, "lateForMessage", true)

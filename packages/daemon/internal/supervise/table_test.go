@@ -157,6 +157,7 @@ func samples(t *testing.T) map[string][]Event {
 		"ResumePause":          {ResumePause{}},
 		"CompactEnded":         {CompactEnded{}},
 		"MessageMarked":        {MessageMarked{}},
+		"SignOffMarked":        {SignOffMarked{}},
 	}
 	for _, kind := range timers {
 		byType["Timer"] = append(byType["Timer"], Timer{Kind: kind})

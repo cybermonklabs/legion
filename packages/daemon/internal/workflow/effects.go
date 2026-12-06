@@ -502,21 +502,22 @@ func (e *Engine) suspend(ctx context.Context, tx pgx.Tx, issue record.Issue, rol
 const testerVerdictLabel = "Tester's verdict"
 
 // start starts what a move of issue into the phase it now stands in starts, from being the phase
-// the move left. Its callers are the transition, the return out of awaiting_children
-// (ReturnFromChildren), the start of each ready task at its first step (startReady), the start
-// again of a stopped task there (startAtFirstStep), the start of a retro held for children
-// (StartHeldRetro) and the hand-on of a freed agent (handOn), so a move into a phase starts the
-// same things whichever makes it: a held accepting whose pull request merged during the wait goes
-// back on today's path into accepting.
+// the move left. Its callers are the transition (through startWith), the return out of
+// awaiting_children (ReturnFromChildren), the start of each ready task at its first step
+// (startReady), the start again of a stopped task there (startAtFirstStep), the start of a retro
+// held for children (StartHeldRetro) and the hand-on of a freed agent (handOn), so a move into a
+// phase starts the same things whichever makes it: a held accepting whose pull request merged
+// during the wait goes back on today's path into accepting.
 //
 // A phase worker, role, is started on work, the task composed for it, in a start stamped with that
 // phase and with the entry it raises for that role (enter), which keeps work as the task the role
 // was given for that entry and answers the text the worker is sent: work with the daemon's
 // decorations of a send, the base-merge sentence of a testing task of a parent and the reviewer's
-// round sentences. Its start carries one mark, that what it sends, the task enter stored, holds
-// the round's sentences already (startMarks.roundNamed), and no other, a fresh session among
-// them: the operator's `legion claims retry --fresh-session` reaches a retry of a held phase
-// (restart) and never a transition's start.
+// round sentences. Its start carries the mark that what it sends, the task enter stored, holds
+// the round's sentences already (startMarks.roundNamed), and the transition's start of the merger
+// after the owner's sign-off carries the mark of that sign-off too (startWith,
+// startMarks.afterSignOff); no other, a fresh session among them: the operator's `legion claims
+// retry --fresh-session` reaches a retry of a held phase (restart) and never a transition's start.
 // begun says how the entry is raised, from the phase the move into that phase left
 // (record.WaitedStart.StepWaitFrom) and whether that move was a move back (StartMovedBack), each
 // the caller's, since the issue record already names the phase it moved into by the time a start
@@ -556,6 +557,17 @@ const testerVerdictLabel = "Tester's verdict"
 // waits: no other task holds its agent. A run with no plan rows names no agent, and passes no
 // agent's check.
 func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart) error {
+	return e.startWith(ctx, tx, s, role, begun, startMarks{})
+}
+
+// startWith is start with marks, the marks of its caller's door beside the round's sentences,
+// which every start of a step carries (startMarks.roundNamed). The transition alone hands one:
+// the mark of the merger's start that the move into merging owes after the owner's sign-off
+// (startMarks.afterSignOff, followsSignOff). Every other caller of start hands none. A start whose
+// step waits for its agent keeps begun alone (record.Store.KeepWaitedStart), and the start after
+// the wait is start's, with no mark; the merge never waits for its agent (waitForAgent reads no
+// agent of the merge, which Walk.stepAt has no step of), so the mark is never lost there.
+func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart, marks startMarks) error {
 	if role == "" {
 		return nil
 	}
@@ -583,7 +595,8 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 	if err != nil {
 		return err
 	}
-	return e.started(ctx, tx, s, role, sent, entry, startMarks{roundNamed: true})
+	marks.roundNamed = true
+	return e.started(ctx, tx, s, role, sent, entry, marks)
 }
 
 // startTaskOf is what a start of a step (Engine.start) begun tells the worker of issue, s's copy,
@@ -1085,6 +1098,19 @@ type startMarks struct {
 	// raising the entry it hands (enter), and the held phase's retry, which an architect's or an
 	// operator's own request brings (restart).
 	reasserts bool
+	// afterSignOff says the start is the merger's that the move into merging owes after the
+	// owner's sign-off of the issue's head (record.SuperviseRequest.AfterSignOff,
+	// dispatch://INFRA-8036 R1), so the outbox marks the merger's claim before it runs the row and
+	// the launch the row raises waits in the wake pacing's first queue. The transition's start
+	// alone sets it, where its move into merging follows the sign-off (transition, followsSignOff,
+	// through startWith), and only a start of the merger carries the fact the mark makes
+	// (startRequest). No other door sets it, since each starts the merger again in a merging it
+	// already stands in, or starts another role, and waits in the queue today's rule names (R2):
+	// the held phase's retry (restart), the send of an owed entry (sendOwedEntry), the phase's
+	// resume task a ready worker is given (readyWorkerTask), the promotion's start of a mid-phase
+	// worker (StartPromotedWorker), the pod wake (wakeRow), the pause's owed launch (PauseWakeRow)
+	// and a start for news of the approved design (the daemon's design_changes reconcile).
+	afterSignOff bool
 }
 
 // started enqueues the start each of its six callers makes, each of which has held role to one
@@ -1167,13 +1193,14 @@ func startAtOf(s TaskScope) *record.StartAt {
 // whose step it starts (record.SuperviseRequest.PlanTask) for every start of a run with plan rows,
 // and none for a run with none (the task pullRequestTask answers), which is what
 // Store.EnqueueStart matches a pending start by, and the generation its start serves
-// (record.Issue.GenerationOf), as every writer of a start reads it.
+// (record.Issue.GenerationOf), as every writer of a start reads it. The mark of the owner's
+// sign-off (startMarks.afterSignOff) rides on a start of the merger alone.
 func startRequest(s TaskScope, role claim.Role, task string, entry int64, marks startMarks) record.SuperviseRequest {
 	issue := s.issue
 	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Task: task, PlanTask: s.pullRequestTask(),
 		Generation: issue.GenerationOf("start", role), Phase: issue.Phase, Entry: entry, ResendEntry: marks.resend,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && role == claim.RoleReviewer, RuleResume: marks.ruleResume,
-		FreshSession: marks.freshSession}
+		FreshSession: marks.freshSession, AfterSignOff: marks.afterSignOff && role == claim.RoleMerger}
 }
 
 // movement says whether a start of a phase worker is news of its issue, which startOrOwe marks

@@ -1079,14 +1079,19 @@ What each part is for:
   ceiling, not the rate a wave keeps: each wake waits its turn and then a random part of up to one
   interval more, so a long wave sustains about two thirds of the rate, which is about 5 a minute at
   the default of 8. Each paced wake waits in one of two queues. The first holds the wake of a role
-  that has an Envoy message waiting, which Envoy keeps for one hour, and the relaunch of a role
-  whose own process died; the second holds every other paced wake. At each turn the pacing lets
-  out the head of the first queue, except that while both hold wakes the turn after three
+  that has an Envoy message waiting, which Envoy keeps for one hour, the relaunch of a role whose
+  own process died, and the merger's start after an architect signs off an issue; the second holds
+  every other paced wake, a later start of the merger in `merging` (a merge forward, a CI
+  settlement) among them. The daemon stores the sign-off's mark on the merger's claim
+  (`claims.sign_off_mark_at`), and it stands until the merger's session is ready or takes a turn,
+  so a restart and the end of a pause keep the merger in the first queue. At each turn the pacing
+  lets out the head of the first queue, except that while both hold wakes the turn after three
   first-queue wakes in a row goes to the second, which so keeps one turn in four. No two wakes go
   out in one turn, so the queues change the order of a wave and never its rate. The daemon's line
   `supervise: wake ran` names the `queue` each paced wake came from (`message` or `other`) and the
-  turns it waited (`turnsWaited`), and is a warning with `lateForMessage` for a message wake let
-  out more than 45 minutes after the message that marked it. The arithmetic behind the defaults: 8
+  turns it waited (`turnsWaited`); a wake of the first queue also names its `reason` (`sign-off`,
+  `message` or `death`). The line is a warning with `lateForMessage` for a message wake let out
+  more than 45 minutes after the message that marked it. The arithmetic behind the defaults: 8
   a minute with a burst of 1 holds any
   minute to 9 paced wakes, which at the mean is 5.2M tokens, split over the two Anthropic
   organizations one gateway key reaches, against an acceptance bar of 8M an organization a minute.

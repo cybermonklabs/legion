@@ -715,6 +715,21 @@ type MessageMarked struct {
 	At    time.Time
 }
 
+// SignOffMarked is the daemon's word that the merger's start the move into merging owes after the
+// owner's sign-off reached this claim: the outbox runs a start row that carries the sign-off's mark
+// (record.SuperviseRequest.AfterSignOff, dispatch://INFRA-8036 R1). At is the mark the store holds
+// once the daemon has written it there, the latest of the sign-offs that marked the claim. The
+// claim's mark becomes At (Claim.SignOffMarkAt, markSignOff), and a wake of the claim waiting in the
+// pacing's second queue moves to the first, so the merger the sign-off starts is not woken behind
+// a restart's backlog. It writes nothing to the store: the daemon persists the mark before it
+// posts this, and posts it before the start it belongs to asks for a launch, so the launch that
+// start raises joins the first queue. A claim in any state may be marked, and the mark decides
+// nothing else, so every state takes it and none moves.
+type SignOffMarked struct {
+	Claim claim.Token
+	At    time.Time
+}
+
 // RequestStop ends one claim. The tree's root claim is not one it can end: a root ends only with
 // its tree, so any other stop of it is refused, and suspending it is how its process is stopped.
 // By is who asks, and every stop names it (askedBy): SuspendedByOperator for the operator's own
@@ -1021,6 +1036,7 @@ func (RequestCompact) isEvent()       {}
 func (CompactEnded) isEvent()         {}
 func (ResumePause) isEvent()          {}
 func (MessageMarked) isEvent()        {}
+func (SignOffMarked) isEvent()        {}
 
 // eventKind is what the table is keyed on beside the state: an event's type, with a Timer split
 // by its kind, because each wait means a different thing.
@@ -1093,6 +1109,7 @@ const (
 	onResumePause eventKind = "resume_pause"
 
 	onMessageMarked eventKind = "message_marked"
+	onSignOffMarked eventKind = "sign_off_marked"
 
 	timerPrefix eventKind = "timer:"
 )
@@ -1181,6 +1198,8 @@ func kindOf(ev Event) eventKind {
 		return onResumePause
 	case MessageMarked:
 		return onMessageMarked
+	case SignOffMarked:
+		return onSignOffMarked
 	}
 	return ""
 }
@@ -1714,6 +1733,13 @@ func fillTable(t *builder) {
 	// (WakeQueue), so every state takes it and none moves: a wake that waits in the pacing's second
 	// queue moves to the first, and nothing else changes.
 	t.row(onMessageMarked, "a wake for a waiting message marks the claim: its paced wake goes to the message queue", messageMarked,
+		nil, slices.Concat(live, processless)...)
+
+	// The merger's start after the owner's sign-off reaching the claim (SignOffMarked). As with a
+	// message mark, a claim in any state may be marked, and the mark decides nothing but the queue
+	// a paced wake of the claim waits in (WakeQueue), so every state takes it and none moves: a wake
+	// that waits in the pacing's second queue moves to the first, and nothing else changes.
+	t.row(onSignOffMarked, "the merger's start after the owner's sign-off marks the claim: its paced wake goes to the first queue", signOffMarked,
 		nil, slices.Concat(live, processless)...)
 }
 

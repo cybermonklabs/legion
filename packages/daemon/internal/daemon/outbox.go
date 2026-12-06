@@ -2357,7 +2357,7 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 	pace := r.supervisor.deps.WakePace
 	fields := append([]any{"claim", string(architect)},
 		supervise.WakeRanFields(supervise.WakeCatchUp, true, notice.PacedAt.Sub(notice.PacedFrom),
-			wakepace.Let{At: notice.PacedAt, Queue: wakepace.Second, Turns: notice.PacedTurns}, false, pace.Rate, pace.Burst)...)
+			wakepace.Let{At: notice.PacedAt, Queue: wakepace.Second, Turns: notice.PacedTurns}, "", false, pace.Rate, pace.Burst)...)
 	r.log.Info(supervise.WakeRanMessage, fields...)
 }
 
@@ -3876,6 +3876,23 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 			}
 		}
+		// The merger's start that the move into merging owes after the owner's sign-off marks its
+		// claim before it asks for the launch too, so that launch waits in the pacing's first
+		// queue (dispatch://INFRA-8036 R1), and keeps it when the daemon restarts or a pause ends
+		// before the launch runs: the store holds the mark (claims.sign_off_mark_at), the boot
+		// reads it (placeRelaunches) and so does the release of a launch a pause held. The mark
+		// is the row's own creation time, for the reason the message mark is: a row retried
+		// after the merger has been ready, or has taken a turn, writes a mark that does not stand
+		// (the store's MarkClaimSignOffTx), so a later start of the merger reads none. The machine
+		// is told the mark the store holds, in whatever state the claim is: a start that meets a
+		// wake already waiting asks for no launch, and that wake moves by the mark alone. A claim
+		// this start finds retired takes no mark here, as a retired claim takes none, and is marked
+		// once the start has brought it back (below).
+		if payload.AfterSignOff {
+			if err := r.markSignOff(ctx, machine, token, row); err != nil {
+				return err
+			}
+		}
 		found := machine.Claim()
 		state := found.State
 		// A phase worker's start is one row that carries its task, so the claim is brought back
@@ -3975,6 +3992,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		if brought != nil {
 			return brought
+		}
+		// A merger's claim this start found retired, as the close of a child that merged leaves
+		// it before the child's next change, took no sign-off mark above. The retry has brought
+		// it back, so it is marked now, and the launch the retry parked in the pacing's second
+		// queue moves to the first (supervise.SignOffMarked).
+		if payload.AfterSignOff && state == supervise.StateRetired {
+			if err := r.markSignOff(ctx, machine, token, row); err != nil {
+				return err
+			}
 		}
 		// A claim that, once brought back above, still holds a task of this row's phase and run that
 		// it will work is given that task: one not yet confirmed (a claim whose process is gone keeps
@@ -4257,6 +4283,25 @@ func claimToStop(machine *supervise.Machine) (supervise.Claim, bool) {
 func keepsStartTask(held supervise.Claim, payload record.SuperviseRequest) bool {
 	pending := held.Pending
 	return pending != nil && payload.Phase != "" && pending.StillWorked(payload.Generation, payload.Phase, held.State)
+}
+
+// markSignOff marks the claim token, whose machine is machine, for the merger's start row carries
+// after the owner's sign-off (record.SuperviseRequest.AfterSignOff, dispatch://INFRA-8036 R1): the
+// store writes the mark at the row's own creation time (store.MarkClaimSignOff), and the machine
+// is told the mark that stands once that write has run (supervise.SignOffMarked), and nothing
+// where none does: a retired claim's, and a mark the merger's ready or turn has passed.
+func (r *outbox) markSignOff(ctx context.Context, machine *supervise.Machine, token claim.Token, row record.OutboxRow) error {
+	mark, err := store.MarkClaimSignOff(ctx, r.pool, token, row.CreatedAt.UTC())
+	if err != nil {
+		return err
+	}
+	if mark.IsZero() {
+		return nil
+	}
+	if err := machine.Handle(ctx, supervise.SignOffMarked{Claim: token, At: mark}); err != nil {
+		return fmt.Errorf("mark claim %s for the merger's start after the owner's sign-off: %w", token, err)
+	}
+	return nil
 }
 
 // startAgent is the agent a start of the claim token of issue is a run of, the one value of it the

@@ -1732,6 +1732,18 @@ type SuperviseRequest struct {
 	// (DisallowUnknownFields), so a rollback strips it from each queued start first
 	// (docs/kubernetes.md, "Rolling back idle release").
 	WakeDetail string `json:"wakeDetail,omitempty"`
+	// AfterSignOff marks the merger's start that the move into merging owes after the owner's
+	// sign-off of the issue's head (dispatch://INFRA-8036 R1): the transition's start of the merger
+	// where that move follows the sign-off (workflow's followsSignOff, startMarks.afterSignOff), and
+	// no other start. The outbox marks the merger's claim before it runs such a row
+	// (store.MarkClaimSignOffTx) and tells the claim's machine (supervise.SignOffMarked), so the
+	// launch it raises waits in the wake pacing's first queue, and keeps that queue across a restart
+	// and the end of a pause, until the merger's session is ready or takes a turn
+	// (supervise.Claim.SignOffMarked). The validation refuses it on every row but a `start` of the
+	// merger in merging that carries a task. A release before this key refuses a row that carries
+	// it (DisallowUnknownFields), so the way back of store migration 20261206053940_sign_off_wake
+	// takes it off every supervise row.
+	AfterSignOff bool `json:"afterSignOff,omitempty"`
 }
 
 // StartAt is where a next change's working copy starts (SuperviseRequest.StartAt): Bookmark, the
@@ -3975,6 +3987,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if at := value.StartAt; at != nil && (value.Op != "start" || at.Bookmark == "" || at.Base == "") {
 			return fmt.Errorf("a supervise %s names where the working copy starts, and only a start names it, with the bookmark and the base", value.Op)
+		}
+		if value.AfterSignOff && (value.Op != "start" || value.Role != claim.RoleMerger || value.Phase != phase.Merging || value.Task == "") {
+			return fmt.Errorf("a supervise %s of the %s in phase %q is marked as the merger's start after the owner's sign-off; only a start of the merger in merging that carries a task is marked so",
+				value.Op, value.Role, value.Phase)
 		}
 	case RoleMessage:
 		if value.Role == "" {
