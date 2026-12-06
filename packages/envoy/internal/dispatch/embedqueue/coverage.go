@@ -444,33 +444,14 @@ func recordSources(ctx context.Context, database *store.Store, recorded *int64) 
 	return coverStep{recorded, recordIssueSources, []any{coverageStatementRows}}.run(ctx, Deps{Store: database}, issueKind)
 }
 
-// foreignRowsStatementTimeout is the statement_timeout of the read foreignRowsExist makes, its own
-// bound past the role's default. It was set at twice 135.7 s, production's longest, when
-// foreignRows read every row of the covered kinds in a store that held no row of another identity;
-// foreignRows now reads a few blocks of two indexes instead (#7062).
-const foreignRowsStatementTimeout = 280 * time.Second // twice 135.7 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements)
-
 // foreignRowsExist reports whether any row of the covered kinds (coverageKinds) carries an
 // identity other than identity: a vector another model or place made, or a row dead under one.
-// It reads in a pipeline of its own (foreignRowsRead).
 func foreignRowsExist(ctx context.Context, deps Deps, identity string) (bool, error) {
 	var foreign bool
-	if err := deps.Store.Pool.SendBatch(ctx, foreignRowsRead(identity, &foreign)).Close(); err != nil {
+	if err := deps.Store.Pool.QueryRow(ctx, foreignRows, identity).Scan(&foreign); err != nil {
 		return false, fmt.Errorf("coverage pass: find other identities' rows: %w", err)
 	}
 	return foreign, nil
-}
-
-// foreignRowsRead is the pipeline foreignRowsExist sends on the pool: foreignRows for identity,
-// its answer scanned into foreign, behind the statements that run it read-only under
-// foreignRowsStatementTimeout in a transaction of its own (store.QueueBoundedRead).
-func foreignRowsRead(identity string, foreign *bool) *pgx.Batch {
-	batch := &pgx.Batch{}
-	store.QueueBoundedRead(batch, foreignRowsStatementTimeout)
-	batch.Queue(foreignRows, identity).QueryRow(func(row pgx.Row) error {
-		return row.Scan(foreign)
-	})
-	return batch
 }
 
 // decideIdentitySteps decides whether this pass runs its identity steps (dropForeignVectors,

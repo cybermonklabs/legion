@@ -1484,6 +1484,8 @@ The newest move of an issue is into the status that the issue is in now, so the 
 The other filler events take types the keyword fill passes over (`child.added`, `child.status`, `comment.resolved`, `message.accepted` and `artifact.version.created`), and the seed person's filler messages on a document or a project carry an id of their own, so the keyword fill (`textversions.Run`) reads a seeded log to its newest event rather than stopping at the first payload it cannot read.
 It ends with one full `search_term_stats` build for every project, so no measured related-terms pass is a first-use full build, and with `vacuum (analyze)`, not `analyze`:
 a freshly loaded table has no all-visible pages, so the planner avoids an index-only scan on it however good the statistics are.
+The bulk vacuum runs with `statement_timeout` off on a dedicated connection that closes after it.
+The command's context still cancels the vacuum, and pooled connections keep their own timeouts.
 
 That build is the one the database's own schema carries, read once from the catalogue rather than by running a build and catching its error, which could not tell a missing column from a real failure:
 a database holding `search_term_totals.snapshot` (migration `20261101182515_search_term_totals_snapshot`) is built by the server's own pass (`api.RefreshEverySearchTermStats`, which the command's `buildEverySearchTermStats` calls), so the row carries the snapshot that makes the first measured pass a step pass;
@@ -3002,7 +3004,6 @@ Each statement that Query Insights named past 30 s, or in its band of 16.8 to 67
 | Path (under `internal/dispatch`) | Constant | Bound |
 | --- | --- | --- |
 | The object pass's reads, `graphcensus/projects_backfill.go` `objectRead` | `objectReadStatementTimeout` | 340 s |
-| The coverage's foreign-row read, `embedqueue/coverage.go` `foreignRowsExist` | `foreignRowsStatementTimeout` | 280 s |
 | The backlink counts, `refs/backlink_counts.go` `BacklinkCounts` and `QueueBacklinkCounts` | `backlinkCountStatementTimeout` | 170 s |
 | The block windows' write, `refs/blocks.go` `writeWindows` | `windowsStatementTimeout` | 150 s |
 | A document version's insert, `docs/mutation.go` `versionInsert` | `versionInsertStatementTimeout` | 150 s |
