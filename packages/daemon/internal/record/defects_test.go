@@ -190,10 +190,19 @@ func TestAPersonsDoneEndsEachOpenDefectAsClosedByThatPerson(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutIssue(ctx, tx, issue))
 		must(t, records.PutIssue(ctx, tx, other))
-		for name, defect := range map[string]Defect{"reported": reported, "failed": failed, "withdrawn": withdrawn, "merged": merged, "others": others} {
-			id, err := records.PutDefect(ctx, tx, defect)
+		for _, row := range []struct {
+			name   string
+			defect Defect
+		}{
+			{"reported", reported},
+			{"failed", failed},
+			{"withdrawn", withdrawn},
+			{"merged", merged},
+			{"others", others},
+		} {
+			id, err := records.PutDefect(ctx, tx, row.defect)
 			must(t, err)
-			ids[name] = id
+			ids[row.name] = id
 		}
 	})
 	withdrawnAt, mergedAt, doneAt := at.Add(time.Hour), at.Add(2*time.Hour), at.Add(3*time.Hour)
