@@ -44,7 +44,7 @@ var errCutOff = errors.New("the process is cut off from the database")
 // a process the network cut off from Postgres or the kernel killed sends nothing: the hold it
 // renews on this pool then lapses.
 type cuttableLeases struct {
-	pool *pgxpool.Pool
+	pool DurableLeases
 	cut  atomic.Bool
 }
 
@@ -273,7 +273,7 @@ func (p *intakeProcess) holdDeadline() time.Time {
 func startIntakeProcess(t *testing.T, pool *store.Pool, natsURL string, block func(number int) bool, options ...bus.ConnectOption) *intakeProcess {
 	t.Helper()
 	second := storetest.SecondProcess(t, &store.Store{Pool: pool})
-	leasePool := storetest.Leases(t, second.Pool)
+	leasePool := deliveryTestLeases(t, second.Pool)
 	client, err := bus.Connect([]string{natsURL}, append([]bus.ConnectOption{bus.WithName(intakeConnectionName)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the process's intake: %v", err)
@@ -951,7 +951,7 @@ func TestAStandbyOfAnOlderGenerationLeavesANewerConsumerAlone(t *testing.T) {
 		t.Fatalf("connect the newer build's process: %v", err)
 	}
 	t.Cleanup(newerBuild.Close)
-	newerLeases := storetest.Leases(t, storetest.SecondProcess(t, &store.Store{Pool: pool}).Pool)
+	newerLeases := deliveryTestLeases(t, storetest.SecondProcess(t, &store.Store{Pool: pool}).Pool)
 	hold, err := duty.TryHold(ctx, newerLeases, intakeHold, uuid.New(),
 		duty.HoldOptions{TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second, Token: newer.DeliverSubject})
 	if err != nil || hold == nil {

@@ -228,9 +228,22 @@ func nonEmpty(s string) *string {
 // how much work one window is, and so how much a failed pass redoes. Every completed run costs
 // its own jobs request, so a window is far more work than its listing pages alone.
 //
+// beforePage, where it is not nil, is called before each page's request, so a caller can pace
+// the listing's requests and count them; an error it answers ends the walk with that error,
+// wrapped, as a failed page does. nil asks every page with no pause.
+//
 // Each listing page asks for its own installation token before its request and retries.
-func ListWorkflowRuns(ctx context.Context, client *githubapp.Client, owner, repo, workflowPath string, since, until time.Time, maxRuns int, visit func(windowUntil time.Time, runs []FetchedRun) error) error {
+func ListWorkflowRuns(ctx context.Context, client *githubapp.Client, owner, repo, workflowPath string, since, until time.Time, maxRuns int, beforePage func() error, visit func(windowUntil time.Time, runs []FetchedRun) error) error {
 	scope := fmt.Sprintf("%s workflow runs for %s/%s", workflowPath, owner, repo)
+	askPage := githubapp.PageRetry(askGitHubPage)
+	if beforePage != nil {
+		askPage = func(ctx context.Context, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
+			if err := beforePage(); err != nil {
+				return nil, 0, nil, err
+			}
+			return askGitHubPage(ctx, ask)
+		}
+	}
 	newFetcher := func(since, until time.Time) func() ([]FetchedRun, int, error) {
 		splitAt := wholeWindowLimit(since, until, maxRuns)
 		consumed := false
@@ -240,7 +253,7 @@ func ListWorkflowRuns(ctx context.Context, client *githubapp.Client, owner, repo
 			}
 			consumed = true
 			var runs []FetchedRun
-			total, err := client.ListWorkflowRuns(ctx, owner, repo, workflowPath, since, until, splitAt, askGitHubPage, func(body []byte) (int, int, error) {
+			total, err := client.ListWorkflowRuns(ctx, owner, repo, workflowPath, since, until, splitAt, askPage, func(body []byte) (int, int, error) {
 				var payload workflowRunsPayload
 				if err := json.Unmarshal(body, &payload); err != nil {
 					return 0, 0, err
