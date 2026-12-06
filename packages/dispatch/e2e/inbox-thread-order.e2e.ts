@@ -12,9 +12,9 @@ import {
   listIssueMessages,
   markThreadRead,
 } from "./api";
-import { displayTrigger, openViewField, viewFieldRow } from "./filters";
+import { displayChoice, displayTrigger, openViewField, viewFieldRow } from "./filters";
 import { settledScrollTop } from "./frames";
-import { showPhoneOptions } from "./inbox-filter";
+import { phoneOptions, showPhoneOptions } from "./inbox-filter";
 import {
   backToList,
   inboxList,
@@ -254,9 +254,7 @@ async function switchBothWays(
   for (const order of orders) {
     // A script click too, so Playwright does not scroll the menu to the row or the choice.
     if ((await row.getAttribute("aria-expanded")) !== "true") await scriptClick(row);
-    const choice = menu
-      .getByRole("group", { exact: true, name: "Thread order" })
-      .locator(`input[type="radio"][value="${order}"]`);
+    const choice = displayChoice(menu, "Thread order", order);
     await scriptClick(choice);
     await expectAfterSwitch(order);
     await expect(menu, `the View menu after ${order}`).toBeVisible();
@@ -375,7 +373,7 @@ test("the thread order switch reorders the open thread with no reload", async ({
     // itself, as rows of its field list (the panels design, 9).
     await test.step("read Thread order inside Inbox options on the phone list", async () => {
       await showPhoneOptions(page);
-      const options = page.getByRole("dialog", { name: "Inbox options" });
+      const options = phoneOptions(page);
       await expect(viewFieldRow(options, "Thread order")).toContainText("Oldest first");
       const order = await openViewField(options, "Thread order");
       await expect(order.getByRole("radio", { name: "Oldest first" })).toBeChecked();

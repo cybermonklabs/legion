@@ -8,6 +8,8 @@ import {
   listMyAnswers,
 } from "./api";
 import { documentEditor, openSpec } from "./editor";
+import { openDrawerRow } from "./inbox-drawer";
+import { replyRowId } from "./inbox-threads";
 import {
   ANCHOR,
   answeredQuestionPreview,
@@ -15,7 +17,6 @@ import {
   expectIssueReference,
   inboxReplyTurn,
   openInboxReplies,
-  openInboxReplyRow,
   openMarginThread,
   type ReferenceWorld,
   referenceAgent,
@@ -38,10 +39,10 @@ import { asUser } from "./users";
  * address, since there is no name to read it as.
  *
  * The one-line preview is read on the Answers page, whose row is a record and so draws live
- * links. The Replies page carried it until
- * INFRA-450 deleted that page, and the Inbox that took its rows draws a thread whole with live
- * links rather than a preview of it, so the preview a reader still meets is an answered ask's
- * question (`answeredQuestionPreview`).
+ * links. The Replies page carried it until INFRA-450 deleted that page; the Inbox that took its
+ * rows draws a thread whole with live links, and its rows' one line of the newest reply is a
+ * host of its own (`inbox-phone-reply`, which `reading-inbox-threads.e2e.ts` reads), so the
+ * preview read here is an answered ask's question (`answeredQuestionPreview`).
  */
 
 // Each row seeds the shared world, writes a second version of the host's spec, an anchored
@@ -289,12 +290,12 @@ for (const kind of KINDS) {
       // The reply itself, where a reader meets it on the Inbox: in the drawer a Reply row
       // opens as the card that draws its thread whole, with live links
       // (`refresh-freshness.e2e.ts` reads the same row), so each form is a link reading as the
-      // target reads. The drawer's rows are closed until one is pressed (`openInboxReplyRow`;
+      // target reads. The drawer's rows are closed until one is pressed (`openDrawerRow`;
       // `e2e/header-ask-card.e2e.ts` row 58).
       await openInboxReplies(page);
       for (const text of [target.address, `[${target.address}](${target.address})`]) {
         const where = seeded.written.get(text);
-        await openInboxReplyRow(page, where?.thread ?? "");
+        await openDrawerRow(page, replyRowId(where?.thread ?? ""));
         const turn = inboxReplyTurn(page, where?.thread ?? "", where?.reply ?? "");
         await expectReadAs(
           turn.locator(`a[data-dispatch-ref="${target.address}"]`),
@@ -388,10 +389,10 @@ test("a link its author worded keeps its words in the document, and an address w
 
     // A reply that is nothing but the address, where a reader meets it on the Inbox: the same
     // words with no link, while a reply naming a present target links. The drawer's rows are
-    // closed until one is pressed (`openInboxReplyRow`).
+    // closed until one is pressed (`openDrawerRow`).
     await openInboxReplies(page);
     const presentReply = seeded.written.get(present.address);
-    await openInboxReplyRow(page, presentReply?.thread ?? "");
+    await openDrawerRow(page, replyRowId(presentReply?.thread ?? ""));
     await expectReadAs(
       inboxReplyTurn(page, presentReply?.thread ?? "", presentReply?.reply ?? "").locator(
         `a[data-dispatch-ref="${present.address}"]`
@@ -402,7 +403,7 @@ test("a link its author worded keeps its words in the document, and an address w
     );
     for (const { address } of seeded.missing) {
       const where = seeded.written.get(address);
-      await openInboxReplyRow(page, where?.thread ?? "");
+      await openDrawerRow(page, replyRowId(where?.thread ?? ""));
       await expectWordsWithNoLink(
         inboxReplyTurn(page, where?.thread ?? "", where?.reply ?? ""),
         address

@@ -40,6 +40,7 @@ import type {
   MyRepliesResponse,
   MyReplyRow,
 } from "../../api/types";
+import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
@@ -194,7 +195,19 @@ test("a press under the narrowing changes the threads the list answers at or bef
   );
 });
 
-test("the row's Dismiss sends the row's own id and drawn version and takes it out of the list at once", async () => {
+/** The open thread's Dismiss in the reading column's head (`ThreadFrameHead`), once the column
+ *  draws it: a row beside the column holds none of its own (spec R15). */
+function headDismiss(id: string): Promise<HTMLElement> {
+  return waitFor(() => {
+    const control = document.querySelector<HTMLElement>(
+      `[data-testid="inbox-pane"] [data-inbox-dismiss="${id}"]`
+    );
+    if (control === null) throw new Error(`the column's head draws no Dismiss of ${id}`);
+    return control;
+  });
+}
+
+test("the open thread's Dismiss sends the row's own id and drawn version and takes it out of the list at once", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
   const settle = Promise.withResolvers<{ dismissed: number }>();
@@ -202,8 +215,9 @@ test("the row's Dismiss sends the row's own id and drawn version and takes it ou
   renderInbox(seeded([replyRow("c1"), replyRow("c9")]));
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
-  const control = document.querySelector<HTMLElement>('[data-inbox-dismiss="reply:c1"]');
-  await user.click(control as HTMLElement);
+  // The row holds no Dismiss: beside the column the first row is open, and its head holds it.
+  expect(document.querySelector("[data-inbox-row] [data-inbox-dismiss]")).toBeNull();
+  await user.click(await headDismiss("reply:c1"));
 
   // At once, with the request still out: the row is gone and the shared unread count has dropped
   // by the one unread row it took.
@@ -216,11 +230,21 @@ test("the row's Dismiss sends the row's own id and drawn version and takes it ou
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
 });
 
-/** A thread row's own Dismiss, by the row's id. */
+/** A row's own Move to Inbox in Done, by the row's id: the view of handled items keeps it on
+ *  its rows (spec R15). */
 function dismissOf(id: string): HTMLElement {
-  const control = document.querySelector<HTMLElement>(`[data-inbox-dismiss="${id}"]`);
-  if (control === null) throw new Error(`${id} Dismiss missing`);
+  const control = document.querySelector<HTMLElement>(
+    `[data-inbox-row="${id}"] [data-inbox-dismiss="${id}"]`
+  );
+  if (control === null) throw new Error(`${id} Move to Inbox missing`);
   return control;
+}
+
+/** Done's rows `rows`, the dismissed threads, drawn beside the column. */
+function renderDone(rows: readonly MyReplyRow[]): void {
+  const client = seeded([]);
+  seedDone(client, rows);
+  renderInbox(client, "/?show=dismissed");
 }
 
 /** The `detail` of each click the document hears, in order, until `stop`: which click of a
@@ -234,19 +258,19 @@ function clickDetails(): { details: number[]; stop: () => void } {
   return { details, stop: () => document.removeEventListener("click", hear, true) };
 }
 
-// A row's Dismiss takes its row out of the list at once, so the row below moves up under the
-// pointer, and the second click of a double click lands on that row's Dismiss. The control acts on
-// the first click of a pointer's run alone, so the gesture sends one dismiss, of the row pressed,
-// and leaves the row that moved up listed. Every dismiss is one write in turn (`inbox:dismiss`),
-// so a second would be sent once the first has landed.
-test("a double click on a row's Dismiss sends one dismiss, though its second click lands on the Dismiss of the row that moved up", async () => {
+// A row's Move to Inbox in Done takes its row out of the list at once, so the row below moves up
+// under the pointer, and the second click of a double click lands on that row's Move to Inbox.
+// The control acts on the first click of a pointer's run alone, so the gesture sends one move, of
+// the row pressed, and leaves the row that moved up listed. Every move is one write in turn
+// (`inbox:dismiss`), so a second would be sent once the first has landed.
+test("a double click on a row's Move to Inbox sends one move, though its second click lands on the Move to Inbox of the row that moved up", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
   const landing = Promise.withResolvers<{ dismissed: number }>();
   dismissed.mockReturnValue(landing.promise);
   const clicks = clickDetails();
   try {
-    renderInbox(seeded([replyRow("c1"), replyRow("c9")]));
+    renderDone([replyRow("c1"), replyRow("c9")]);
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
     // One run of the pointer: the second click is the double click's (`detail` 2).
     await user.pointer([
@@ -263,7 +287,7 @@ test("a double click on a row's Dismiss sends one dismiss, though its second cli
     await afterFrameAndTasks();
     await afterFrameAndTasks();
     expect(dismissed.mock.calls.map((call) => call[0])).toEqual([
-      { seen_replies: { "reply:c1": SEEN }, threads: ["reply:c1"] },
+      { restore: true, threads: ["reply:c1"] },
     ]);
   } finally {
     clicks.stop();
@@ -271,17 +295,17 @@ test("a double click on a row's Dismiss sends one dismiss, though its second cli
 });
 
 // A click after the pointer has moved starts a run of its own (`detail` 1), and Enter on a
-// focused Dismiss clicks it with no pointer (`detail` 0): each is a press of its own row, made
-// while the dismisses before it are still out, and each row leaves at once. The writes go one in
+// focused Move to Inbox clicks it with no pointer (`detail` 0): each is a press of its own row,
+// made while the moves before it are still out, and each row leaves at once. The writes go one in
 // turn (`inbox:dismiss`), each once the one before it has landed.
-test("a Dismiss clicked after the pointer moved, and one pressed with Enter, each dismiss their own row", async () => {
+test("a Move to Inbox clicked after the pointer moved, and one pressed with Enter, each move their own row", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
   const landing = Promise.withResolvers<{ dismissed: number }>();
   dismissed.mockReturnValue(landing.promise);
   const clicks = clickDetails();
   try {
-    renderInbox(seeded([replyRow("c1"), replyRow("c5"), replyRow("c9")]));
+    renderDone([replyRow("c1"), replyRow("c5"), replyRow("c9")]);
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c5", "reply:c9"]));
     await user.click(dismissOf("reply:c1"));
     await waitFor(() => expect(rowIds()).toEqual(["reply:c5", "reply:c9"]));
@@ -297,10 +321,7 @@ test("a Dismiss clicked after the pointer moved, and one pressed with Enter, eac
     });
     await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(3));
     expect(dismissed.mock.calls.map((call) => call[0])).toEqual(
-      ["reply:c1", "reply:c5", "reply:c9"].map((id) => ({
-        seen_replies: { [id]: SEEN },
-        threads: [id],
-      }))
+      ["reply:c1", "reply:c5", "reply:c9"].map((id) => ({ restore: true, threads: [id] }))
     );
   } finally {
     clicks.stop();
@@ -314,7 +335,7 @@ test("a refused dismiss puts the row back where it stood and says so", async () 
   renderInbox(seeded([replyRow("c1"), replyRow("c9")]));
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
-  await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
+  await user.click(await headDismiss("reply:c1"));
 
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toBe(dismissRefusalText(1, false, "not found"));
@@ -427,9 +448,19 @@ test("a short row's cut texts carry their whole text as a title: an ask's questi
   const askRow = document.querySelector<HTMLElement>('[data-inbox-row="ask-long"]') as HTMLElement;
   expect(askRow.querySelector(`[title="${CSS.escape(question)}"]`)?.textContent).toBe(question);
   const owner = document
-    .querySelector<HTMLElement>('[data-inbox-row="agent:message-1"] [data-inbox-row-context]')
+    .querySelector<HTMLElement>('[data-inbox-row="agent:message-1"] [data-inbox-row-text]')
     ?.querySelector<HTMLElement>(`[title="${CSS.escape(agent.session.name)}"]`);
   expect(owner?.textContent).toBe(agent.session.name);
+});
+
+test("an Agent row whose session is named only by its id uses the Inbox's unnamed-agent words", async () => {
+  const agent = plannerAgentRow({ session: { id: "planner", name: "planner" } });
+  restores.push(spyOn(api, "listAgentMessages").mockResolvedValue([]));
+  renderInbox(seeded([agent]));
+  await waitFor(() => expect(rowIds()).toEqual(["agent:message-1"]));
+  const text = document.querySelector('[data-inbox-row="agent:message-1"] [data-inbox-row-text]');
+  expect(text?.textContent).toContain(`${ASK_CARD_WORDS.unnamed_agent}: `);
+  expect(text?.textContent).not.toContain("planner");
 });
 
 test("a row a refused dismiss put back is the reader's hand's again, held under the next read", async () => {
@@ -440,7 +471,7 @@ test("a row a refused dismiss put back is the reader's hand's again, held under 
   renderInbox(client);
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
-  await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
+  await user.click(await headDismiss("reply:c1"));
   await screen.findByRole("alert");
 
   // The reader's hand is on the row the refusal put back, and the next read of the list no longer
@@ -841,7 +872,8 @@ test("a thread row beside the reading column reads a deleted root as deleted and
     );
     expect(deleted.querySelector('[title="Deleted by alice"]')).not.toBeNull();
     expect(deleted.querySelector('[aria-label="Select Deleted by alice"]')).not.toBeNull();
-    expect(deleted.querySelector('[aria-label="Dismiss: Deleted by alice"]')).not.toBeNull();
+    // The row's one control is its checkbox: its Dismiss is the open thread's head's.
+    expect(deleted.querySelector("[data-inbox-dismiss]")).toBeNull();
     expect(deleted.textContent).not.toContain("edited");
 
     const edited = row("reply:c2");
@@ -871,7 +903,7 @@ test("a dismissal the reader stopped says it may have been made, not that it was
   renderInbox(client);
   try {
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
-    await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
+    await user.click(await headDismiss("reply:c1"));
     await stopTheLateWrite(client);
     expect(screen.getByRole("alert").textContent).toBe(
       stoppedWriteNote("the dismissal of 1 thread", "made", {

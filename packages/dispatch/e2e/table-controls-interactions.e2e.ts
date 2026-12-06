@@ -1531,9 +1531,7 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
     const barWidth = phone ? 0 : await row.evaluate((node) => node.getBoundingClientRect().width);
     const narrowAt = phone || barWidth < NARROW_BELOW;
     const markAll = phone
-      ? page
-          .getByRole("dialog", { name: "Inbox options" })
-          .getByRole("button", { name: "Mark all read" })
+      ? phoneOptions(page).getByRole("button", { name: "Mark all read" })
       : page.getByRole("menu", { name: "More" }).getByRole("menuitem", { name: "Mark all read" });
     await opener.focus();
     await page.keyboard.press("Enter");
@@ -1541,9 +1539,9 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
     // Blocked on you stands with it: the part of the bar's switch in the row, and in the panel
     // Inbox options opens on the phone layout (`ControlRow`'s `phone`), which the press above
     // has opened.
-    const blocked = (
-      phone ? page.getByRole("dialog", { exact: true, name: "Inbox options" }) : row
-    ).getByRole("button", { name: /^Blocked on you/ });
+    const blocked = (phone ? phoneOptions(page) : row).getByRole("button", {
+      name: /^Blocked on you/,
+    });
     await expect(blocked, `${where}: Blocked on you is not drawn`).toBeVisible();
     await markAll.focus();
     await page.keyboard.press("Enter");
@@ -4437,11 +4435,10 @@ test("a thread's Dismiss in the Inbox's list scrolls nothing, at 1440 and 390 @f
     const dismissable = page
       .locator("[data-inbox-row]")
       .filter({ has: page.locator("[data-inbox-dismiss]") });
-    // Below the split width a short row holds no control but its mark and its key: the opened
-    // item holds the rest (the design's Part 2, 10.1, `PhoneRowFrame`), so a thread's Dismiss
-    // is in the reading view its row opens and in no row of the list. The press that scrolls
-    // nothing is the list's, so it is read at the widths whose list draws it; here the three
-    // rows and the control's one place are read instead.
+    // No row holds a Dismiss of its own (spec R9, R15): the opened item holds it, in the reading
+    // view its row opens below the split width and in the column's head from it. Below the split
+    // width the press that scrolls nothing is the list's, so the three rows and the control's
+    // one place are read instead.
     if (!hasReadingPane(page)) {
       const listed = inboxList(page).locator("[data-inbox-row]");
       await expect(listed.nth(2), `${where}: three thread rows`).toBeVisible();
@@ -4454,11 +4451,15 @@ test("a thread's Dismiss in the Inbox's list scrolls nothing, at 1440 and 390 @f
       ).toBeVisible();
       continue;
     }
-    await expect(dismissable.nth(2)).toBeVisible();
-    // One read of the order: the wait above found three thread rows drawn, newest first.
-    const target = (await dismissable.first().getAttribute("data-inbox-row")) ?? "";
+    const threads = inboxList(page).locator("[data-inbox-row]");
+    await expect(threads.nth(2)).toBeVisible();
+    await expect(dismissable, `${where}: a row draws a Dismiss`).toHaveCount(0);
+    // One read of the order: the wait above found three thread rows drawn, newest first. The
+    // first is the one the column opens, and its head holds its Dismiss.
+    const target = (await threads.first().getAttribute("data-inbox-row")) ?? "";
     const row = page.locator(`[data-inbox-row="${target}"]`);
-    await row.locator("[data-inbox-dismiss]").focus();
+    await selectRow(page, target);
+    await inboxPane(page).locator(`[data-inbox-dismiss="${target}"]`).focus();
     await nextFrames(page);
     // One instant is the point: where the window, the list and the reading column stand just
     // before the press.
@@ -4507,10 +4508,16 @@ test("a thread's Dismiss in the Inbox's list scrolls nothing, at 1440 and 390 @f
 // The row above reads the reading column's scroll at 1440, where its threads' replies are one
 // line: the column then cannot scroll, and that reading proves nothing. Here each reply is as tall
 // as forty paragraphs, so the column overflows the 900 px window, and the row fails where the
-// column cannot scroll. The same press takes away the focused Dismiss, so the same clause of the
+// column cannot scroll. The same press takes away the focused row, so the same clause of the
 // `webkit` and `firefox` projects as the row above: the page-own focus row
 // (e2e/README.md, "The Playwright configuration").
-test("a thread's Dismiss in the Inbox's list leaves a reading column that can scroll where it stood, at 1440 @firefox @webkit", async ({
+//
+// No row holds a Dismiss now (spec R15): from the list the thread goes with `e` on the row, the
+// list's own way, which leaves the column where it stood. The column's head holds the other
+// Dismiss, and pressing it takes the column to its top first, where the head stands, while the
+// next thread opens at its first unread message (`ThreadBody`'s `openAtFirstUnread`), as `main`
+// opens every thread: that press is no reading of where the column stood.
+test("a thread's dismissal from the Inbox's list leaves a reading column that can scroll where it stood, at 1440 @firefox @webkit", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -4523,14 +4530,14 @@ test("a thread's Dismiss in the Inbox's list leaves a reading column that can sc
     await seedCommentThread(issue.key, `Is the ${word} mirror caught up?`, reply);
   }
   await page.goto("/");
-  const dismissable = page
-    .locator("[data-inbox-row]")
-    .filter({ has: page.locator("[data-inbox-dismiss]") });
-  await expect(dismissable.nth(2)).toBeVisible();
-  // One read of the order: the wait above found three thread rows drawn, newest first.
-  const target = (await dismissable.first().getAttribute("data-inbox-row")) ?? "";
+  const threads = inboxList(page).locator("[data-inbox-row]");
+  await expect(threads.nth(2)).toBeVisible();
+  // One read of the order: the wait above found three thread rows drawn, newest first. The first
+  // is the one the column opens, and the row holds the focus `e` acts from.
+  const target = (await threads.first().getAttribute("data-inbox-row")) ?? "";
   const row = page.locator(`[data-inbox-row="${target}"]`);
-  await row.locator("[data-inbox-dismiss]").focus();
+  await selectRow(page, target);
+  await row.focus();
   await nextFrames(page);
   const column = page.getByTestId("inbox-pane-scroller");
   /** Where the reading column stands and how far it can scroll. */
@@ -4548,7 +4555,7 @@ test("a thread's Dismiss in the Inbox's list leaves a reading column that can sc
     .toBeGreaterThan(0);
   await settledScrollTop(column);
   const before = await standing();
-  await page.keyboard.press("Enter");
+  await page.keyboard.press("e");
   await expect(row).toHaveCount(0);
   // A scroll lands over frames, so the column is read once it holds still.
   await settledScrollTop(column);
@@ -4557,7 +4564,7 @@ test("a thread's Dismiss in the Inbox's list leaves a reading column that can sc
   const clamped = now.top >= now.farthest - 1 && before.top > now.farthest;
   expect(
     Math.abs(now.top - before.top) <= 1 || clamped,
-    `after Enter on the first thread's Dismiss the reading column scrolled from ${before.top} to ${now.top} px (farthest ${before.farthest} -> ${now.farthest})`
+    `after e on the first thread's row the reading column scrolled from ${before.top} to ${now.top} px (farthest ${before.farthest} -> ${now.farthest})`
   ).toBe(true);
 });
 
@@ -5923,9 +5930,12 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
     const ids = await page
       .locator("[data-inbox-row]")
       .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-inbox-row") ?? ""));
-    const upper = ids[12] ?? "";
-    const lower = ids[13] ?? "";
-    const after = ids[14] ?? "";
+    // Rows 16 and 17 stand below the reader's sight at both sizes: with the compact rows of
+    // 56 px and no gap (spec R9, R15), rows 12 and 13 stood in it at 1440, so no scroll could
+    // cut them.
+    const upper = ids[16] ?? "";
+    const lower = ids[17] ?? "";
+    const after = ids[18] ?? "";
     // The lower row first, so the row marked last is the upper one.
     for (const id of [lower, upper]) await inboxRow(page, id).getByRole("checkbox").first().check();
     await expect(bar).toBeVisible();
@@ -6045,9 +6055,11 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
   const ids = await page
     .locator("[data-inbox-row]")
     .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-inbox-row") ?? ""));
-  const upper = ids[12] ?? "";
-  const lower = ids[13] ?? "";
-  const after = ids[14] ?? "";
+  // Rows 16 and 17 stand below the list's bottom edge with the compact rows of 56 px and no gap
+  // (spec R15): rows 12 and 13 stood above it, so no scroll could cut them.
+  const upper = ids[16] ?? "";
+  const lower = ids[17] ?? "";
+  const after = ids[18] ?? "";
   // The lower row first, so the row marked last is the upper one.
   for (const id of [lower, upper]) await inboxRow(page, id).getByRole("checkbox").first().check();
   await expect(bar).toBeVisible();
@@ -6246,9 +6258,11 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
   const ids = await page
     .locator("[data-inbox-row]")
     .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-inbox-row") ?? ""));
-  const upper = ids[12] ?? "";
-  const lower = ids[13] ?? "";
-  const after = ids[14] ?? "";
+  // Rows 16 and 17 stand below the list's bottom edge with the compact rows of 56 px and no gap
+  // (spec R15): rows 12 and 13 stood above it, so no scroll could cut them.
+  const upper = ids[16] ?? "";
+  const lower = ids[17] ?? "";
+  const after = ids[18] ?? "";
   // The lower row first, so the row marked last is the upper one.
   for (const id of [lower, upper]) await inboxRow(page, id).getByRole("checkbox").first().check();
   await expect(bar).toBeVisible();

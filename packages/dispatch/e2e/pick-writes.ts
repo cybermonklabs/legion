@@ -270,27 +270,6 @@ export function pagePicker(page: Page, name: string): Locator {
 }
 
 /**
- * Brings the issue page's own picker named `name` into view, as a reader does: the issue page
- * with the sidebar draws it in `main`; that of dispatch://INFRA-1196 keeps the repository in
- * Details, which the Details control in the issue's header opens. Settles on which of the two
- * the page draws (`settledState`), the picker first, since a picker that shows needs no press
- * even where the Details control shows beside it; presses Details only where the control showed
- * and the picker did not, and returns once the picker is visible.
- */
-export async function revealPagePicker(page: Page, name: string): Promise<void> {
-  const picker = pagePicker(page, name);
-  const details = page
-    .locator("header[data-issue-header]")
-    .getByRole("button", { exact: true, name: "Details" });
-  const shown = await settledState(`the picker ${name}`, [
-    ["picker", picker],
-    ["Details", details],
-  ]);
-  if (shown === "Details") await details.click();
-  await expect(picker).toBeVisible();
-}
-
-/**
  * Opens the Inbox drawer over the page through the control the page draws for it, as a reader
  * does: the sidebar's Peek beside its Inbox (`peekTrigger`); or, on the issue page of
  * dispatch://INFRA-1196, which draws the icon rail in place of the sidebar, the rail's Open

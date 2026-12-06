@@ -508,9 +508,10 @@ export async function closeMarginThread(page: Page, project: string): Promise<vo
  * links (`ReferenceHostIs`).
  *
  * The Replies page's own row carried this before INFRA-450, and that page is gone: `/replies`
- * lands on the Inbox, and the Inbox draws a thread row's thread whole with `MarkdownBody` and
- * live links (`features/inbox/ThreadBody.tsx`), so no one-line preview of a reply is left to
- * read.
+ * lands on the Inbox, which draws a thread row's thread whole with `MarkdownBody` and live links
+ * (`features/inbox/ThreadBody.tsx`). Its compact rows draw a thread's newest reply as one line
+ * ending in an ellipsis (spec R9 and R15; `RowParts.tsx`'s `ThreadReplyLine`, the
+ * `inbox-phone-reply` host), which `reading-inbox-threads.e2e.ts` reads.
  */
 export function answeredQuestionPreview(page: Page, askId: string): Locator {
   return page.locator(`[data-inbox-row="${askId}"]`).locator("[data-markdown-preview]").first();
@@ -526,33 +527,17 @@ export function answeredReplyPreview(row: Locator): Locator {
  *  rows of the list, each with its mark checkbox; the one row a press opens is the card
  *  (`features/inbox/Inbox.tsx`; the design's Part 2, 9.1, and INFRA-6758's architect,
  *  dispatch://INFRA-6758/comment/42920208-8f79-4f6f-8a54-49c835ad93ab, read in
- *  `e2e/header-ask-card.e2e.ts` row 58). `openInboxReplyRow` opens the one a row reads. */
+ *  `e2e/header-ask-card.e2e.ts` row 58). `openDrawerRow` (`e2e/inbox-drawer.ts`) opens the one
+ *  a row reads, by its `replyRowId`: a closed row draws the short row's one-line preview, whose
+ *  references are no links, and the open one draws the thread's turns. */
 export async function openInboxReplies(page: Page): Promise<void> {
   await openAgents(page);
   await page.keyboard.press("i");
   await expect(page.getByRole("dialog", { name: "Inbox" })).toBeVisible();
 }
 
-/** Opens the drawer's Reply row for `threadId` as its card, which is what draws the thread's
- *  turns: a closed row draws the short row's one-line preview, whose references are no links.
- *  A press on the row's own age opens it, as row 58 opens a question's row; a row already open
- *  is left open, since that press would close it. */
-export async function openInboxReplyRow(page: Page, threadId: string): Promise<void> {
-  const row = page.locator(`[data-inbox-row="${replyRowId(threadId)}"]`).first();
-  await expect(row, `the drawer's reply row for ${threadId}`).toBeVisible();
-  // The row has drawn, and its turns are drawn with it or not at all: a closed row shows its
-  // one-line preview, so this one answer says which of the two the drawer holds.
-  if ((await row.locator("[data-inbox-thread-turn]").count()) === 0) {
-    await row.locator("time").first().click();
-  }
-  await expect(
-    row.locator("[data-inbox-thread-turn]").first(),
-    `the drawer's reply row for ${threadId}, opened as its card`
-  ).toBeVisible();
-}
-
 /** One turn of the thread an Inbox Reply row draws, once the row is open
- *  (`openInboxReplyRow`): the row is `[data-inbox-row="reply:<thread id>"]`
+ *  (`openDrawerRow`): the row is `[data-inbox-row="reply:<thread id>"]`
  *  (`features/inbox/list-row.ts`, `replyRowId`) and each turn in it carries the comment's or
  *  message's own id, as `refresh-freshness.e2e.ts` reads the same row. The turn's body is
  *  rendered rather than previewed, so a reference there is a live link. */

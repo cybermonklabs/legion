@@ -563,9 +563,10 @@ test("inbox shows current asks and answers issue asks in the margin @pr", async 
   await alicePage.goto("/");
   const documentCard = await askCard(alicePage, documentAsk.id);
   await expect(documentCard).toContainText("Does this design need review?");
-  // The document a question belongs to names the row it is listed on.
+  // The document a question belongs to names the row it is listed on, by its name in the key's
+  // place (spec R9, R15).
   await expect(
-    inboxRow(alicePage, documentAsk.id).getByText("CORE · Design notes", { exact: true })
+    inboxRow(alicePage, documentAsk.id).getByText("Design notes", { exact: true })
   ).toBeVisible();
   // And nobody is left holding it: the filter for what no person was resolved for lists nothing.
   await navigateInApp(alicePage, "/?assignee=unassigned");
@@ -1492,7 +1493,10 @@ test("the assignee filter takes several people and Unassigned, narrows its rows,
       await second.close();
     }
 
-    // Negative control: an address naming nobody lists nothing, and refuses nothing.
+    // Negative control: an address naming nobody lists nothing, and refuses nothing. A row
+    // under the pointer must leave too: a new filter is the reader's choice, not a server edit
+    // the list holds the row through.
+    await inboxRow(page, hersAsk.id).locator("time").first().hover();
     await navigateInApp(page, "/?assignee=nobody@example.invalid");
     await expect(page.getByText("Nothing matches this filter")).toBeVisible();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(0);

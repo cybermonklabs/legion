@@ -344,13 +344,10 @@ const PHONE_BAR_HEIGHT = 44;
 const PHONE_WORDS_TOP = 56;
 /** How far down the screen an opened card's own words may start at 390 px: the reading view's
  *  44 px strip, the card's one 36 px head line and the design's 12 px step under it (Part 5,
- *  21.2 rule 2), which is this part's `ITEM_CONTENT_STARTS_BY` in `e2e/inbox-phone.e2e.ts`.
- *  The 56 px above was measured for a reading view that drew no head over the card; the
- *  owner's finding of 2026-11-30 16:03Z puts the priority and Snooze there (difference 18;
- *  dispatch://INFRA-6758 c-fixes row 15, Verification v25), and a run of 2026-12-05 read the
- *  body at 90 px - the strip and that head, and no bar of #6908's over them, which would have
- *  put it at 124. */
-const PHONE_ASK_BODY_TOP = 92;
+ *  21.2 rule 2). The 56 px above was measured for a reading view that drew no head over the
+ *  card; the owner's finding of 2026-11-30 16:03Z puts the priority and Snooze there
+ *  (difference 18; dispatch://INFRA-6758 c-fixes row 15, Verification v25). */
+export const PHONE_ASK_BODY_TOP = 92;
 
 interface PhoneBarScene {
   readonly count: number;
@@ -457,8 +454,8 @@ async function expectPhoneHeight(locator: Locator, where: string): Promise<void>
 // The bar's own line, in reading order: the item's controls in its leading slot (Back and the
 // two steps, portalled there by the open item's head), then the selection's own Clear and its
 // overflow. The item's More is not among them: it stands only where its panel holds something,
-// and this part's card carries every control of the item in its own frame head
-// (`PhoneReadingView`'s `menuHolds`; step 9's review, fix 5).
+// and the card carries every control of the item in its own frame head (`PhoneReadingView`'s
+// `menuHolds`).
 const PHONE_SELECTION_BUTTONS = [
   "Back to the Inbox list",
   "Previous item",
@@ -493,10 +490,6 @@ async function expectPhoneSelectionLine(
     const { left, right, width } = node.getBoundingClientRect();
     return { left, right, width };
   });
-  // The item's controls stand in the bar's leading slot, then the count, then the selection's
-  // own Clear and its overflow. There are three of them (Back and the two steps): the strip's
-  // More is not portalled in, since this part's card carries every control of the item in its
-  // own frame head (`PhoneReadingView`'s `menuHolds`).
   const line = [
     ...controls.slice(0, ITEM_CONTROLS_IN_BAR),
     words,
@@ -591,11 +584,11 @@ export async function expectPhoneInboxOneRow(
   // names it (`UrgencyWord`'s `card` place; `AskCard`'s doc: the head replaces the urgency tab
   // the card hung over its edge, which the strip carried). The strip carries Back and the issue.
   await expect(card.locator("[data-ask-urgency]")).toHaveText("High");
-  // The strip's own controls. More stands only where its panel holds something: this part's
-  // card carries every control of the item in its own frame head, so the panel is empty over
-  // an open question and a control that opens nothing is not drawn (`PhoneReadingView`'s
-  // `menuHolds`; step 9's review, fix 5). The bar that replaces the strip below does draw it,
-  // since the selection's Snooze and Dismiss go in its panel.
+  // The strip's own controls. More stands only where its panel holds something: the card
+  // carries every control of the item in its own frame head, so the panel is empty over an open
+  // question and a control that opens nothing is not drawn (`PhoneReadingView`'s `menuHolds`).
+  // The bar that replaces the strip below does draw it, since the selection's Snooze and Dismiss
+  // go in its panel.
   for (const name of ["Next item", "Previous item", "Back to the Inbox list"]) {
     await expect(strip.getByRole("button", { exact: true, name })).toBeVisible();
   }
@@ -620,7 +613,7 @@ export async function expectPhoneInboxOneRow(
   await expectPhoneFixedPart(page, `${where}: opened question, one row marked`);
   const selectionButton = (name: string) => selection.getByRole("button", { exact: true, name });
   // Next item comes first so the control without the portal fails on its locator. The bar's
-  // own overflow is named "More selection actions" (#6908's `SelectionBar`), where the strip's
+  // own overflow is named "More selection actions" (`SelectionBar`), where the strip's
   // is "More": the bar holds the selection's Snooze and Dismiss behind it, and the item's
   // controls stand in its leading slot beside Back.
   for (const name of ["Next item", "Previous item", "Back to the Inbox list"]) {
@@ -629,12 +622,10 @@ export async function expectPhoneInboxOneRow(
   await expectPhoneSelectionLine(selection, "1 selected", where);
   const more = selectionButton("More selection actions");
   await expect(more, `${where}: the selection bar's own overflow`).toBeVisible();
-  // The item's own controls, which `main` reached through the reading strip's More: this part
-  // carries every one of them in the card head's "⋯" menu (`AskFrameHead`'s `AskMoreMenu`,
-  // `[data-ask-more]` over `[data-ask-more-menu]`; step 9's review, fix 5), so the strip and
-  // the bar draw none of their own for the item. A press opens that menu and a press closes
-  // it again, as it did on the strip's More. The bar's own overflow holds the selection's
-  // actions, read below with the rows marked.
+  // The item's own controls stand in the card head's "⋯" menu (`AskFrameHead`'s `AskMoreMenu`,
+  // `[data-ask-more]` over `[data-ask-more-menu]`), so the strip and the bar draw none of their
+  // own for the item. A press opens that menu and a press closes it again. The bar's own
+  // overflow holds the selection's actions, read below with the rows marked.
   const itemMore = card.locator("[data-ask-more]").first();
   const itemMenu = card.locator("[data-ask-more-menu]").first();
   await expect(itemMore, `${where}: the card head's "⋯"`).toBeVisible();

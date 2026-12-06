@@ -812,12 +812,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // today's page, as on `main` (`unknownToShell`): it names no project and no issue here.
   const unknownRoute = unknownToShell(location.pathname, issuePageChoice === "outline");
   const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
-  // Each binding says what it does to the reader (`effect`, `features/shell/keymap.ts`): every
-  // one that opens a dialog, the bar or the drawer, or goes to another page, moves them, and so
-  // does `Shift+M` in the new issue page's frame, which opens Details with the focus on its Close
-  // and closes it giving the focus back (`Margin.tsx`); the sidebar's toggle and the margin's only
-  // redraw the page around what the reader is reading, which the page's keepers hold them
-  // through, and move nothing.
+  // Each binding says what it does to the reader (`effect`, `features/shell/keymap.ts`). A binding
+  // that opens a dialog, the bar or a drawer, or goes to another page, moves the reader. The
+  // sidebar's toggle and the margin's toggle only redraw the page around what the reader is
+  // reading. The page's keepers hold that place through the redraw, so those bindings move nothing.
   useKeymap("global", [
     {
       // Opens only: while the bar is open the `dialog` scope is the only one consulted, and

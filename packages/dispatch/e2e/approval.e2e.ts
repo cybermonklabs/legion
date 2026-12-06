@@ -29,33 +29,21 @@ import {
 } from "./api";
 import { bodyOf } from "./bodies";
 import { documentEditor, needsYouCards, openSpecAndAwaitHeadingIds } from "./editor";
-import { openDrawerRow } from "./inbox-drawer";
-import { askControls, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { drawer, openDrawerRow } from "./inbox-drawer";
+import { askControls, inboxRow, paneApprovalCard } from "./inbox-pane";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
-/** The card the Inbox's reading column draws an approval request in, where Approve, the
- *  request for changes and its reason now stand: the pane's head drew them until this part
- *  (dispatch://INFRA-6758; the design's Part 2, 9.4 and 9.6 row 4). */
-async function paneApprovalCard(page: Page, askId: string): Promise<Locator> {
-  await selectRow(page, askId);
-  return inboxPane(page).locator(`[data-ask-card="${askId}"]`).first();
-}
-
-function drawer(page: Page) {
-  return page.getByRole("dialog", { name: "Inbox" });
-}
-
 /**
- * An approval request's own card, as the Inbox draws one.
+ * An approval request's own card, as the Inbox drawer draws one.
  *
- * The Inbox page shows an approval as the document under review, in its reading column from
- * `SPLIT_WIDTH` and in place of the list below it, neither of
- * which carries a card; the drawer is the Inbox that still keeps one (`pane={false}`) at every
- * width: it opens over whatever page is showing, so this navigates to one.
+ * The Inbox page draws the request in its reading column from `SPLIT_WIDTH`, and in place of the
+ * list below it, in a card with the document inside it and a note box (`paneApprovalCard`). The
+ * drawer draws the request's card at every width (`pane={false}`): it opens over whatever page
+ * is showing, so this navigates to one.
  */
 async function approvalCard(page: Page, askId: string): Promise<Locator> {
   // The key waits for the page's heading: pressed as the page loads, before the shell has
@@ -451,9 +439,9 @@ test("an approval request stays in one Inbox card while its document version mov
   try {
     const page = await alice.newPage();
     await page.goto("/");
-    // One request, one item: the row it is, in the band whose turn it is. From 1280 px the
-    // card the Inbox drew for it is the reading column's document (INFRA-575), so the row
-    // carries the question's own words and the column's head carries Approve.
+    // One request, one item: the row it is, in the band whose turn it is. The row carries the
+    // question's own words, and the card the reading column draws the request in carries Approve
+    // (`paneApprovalCard`).
     const row = inboxRow(page, requested.ask.id);
     await expect(row).toHaveAttribute("data-inbox-section", "human");
 
@@ -535,8 +523,8 @@ test("a human comment, revision, and hand-back return an approval card to Waitin
   try {
     const page = await alice.newPage();
     await page.goto("/");
-    // The band the question sits in is the row's, at every width: beside the list an approval's
-    // card in the Inbox is the reading column's document (INFRA-575), not a card in the list.
+    // The band the question sits in is the row's, at every width: the list draws the request as
+    // a row, and its card stands in the reading column (`paneApprovalCard`).
     await expect(inboxRow(page, requested.ask.id)).toHaveAttribute("data-inbox-section", "human");
     await page.goto(`/issues/${issue.key}`);
     await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you · 1");
@@ -679,11 +667,10 @@ test("an answer started before a hand-back that rewords nothing is saved, and th
 
   const alice = await asUser(browser, "alice");
   try {
-    // No live socket on this page: the card stays as the human loaded it, mid-answer. An
-    // answer can be half-made only where the Inbox draws the question's own card, which for an
-    // approval beside the list is the drawer rather than the page's reading column:
-    // the column shows the document under review, whose Approve is one press with no draft to
-    // hold. The drawer keeps today's card at every width.
+    // No live socket on this page: the card stays as the human loaded it, mid-answer. The answer
+    // is half-made in the drawer's card, the request's own row opened over another page; the
+    // page's reading column draws the request in a card with a note box as well
+    // (`paneApprovalCard`).
     const answering = await alice.newPage();
     await answering.routeWebSocket(isLiveSocketUrl, (route) =>
       route.close({ code: 1011, reason: "test network drop" })
@@ -765,10 +752,9 @@ test("an approval ask's Inbox card shows a question carrying a long summary whol
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // The question's own card is where the Inbox shows the question itself: the drawer's, since
-    // the Inbox page's reading column and its reading view show an approval as the document
-    // under review rather than a card (INFRA-575, INFRA-5200) and its short row gives the
-    // question one line on purpose.
+    // The question's own card is where the Inbox shows the question whole, and the Inbox page's
+    // short row gives the question one line on purpose: this row reads it in the drawer's card
+    // (`approvalCard`).
     const card = await approvalCard(page, requested.ask.id);
     await expect(card).toBeVisible();
     const question = card.locator("p", { hasText: ending });
@@ -1044,11 +1030,11 @@ test("an approval ask's Inbox row, drawer link and bare ask route land on the sp
     const page = await alice.newPage();
 
     // The Inbox row's own link for the request lands on the spec, approve control in view — not
-    // the Conversation turn `useItemLanding` fell through to before this fix. From 1280 px the
-    // reading column's head carries Open page for the selected question, which names that same
-    // spec: the card's head draws the issue itself, so the column's head draws no second owner
-    // link and `o` follows Open page (`ReadingPaneHead`'s `actionsInCard`). Following the row's
-    // link is the row's click, not the list's selection, so the issue it opens stays open.
+    // the Conversation turn `useItemLanding` fell through to before this fix. The reading column
+    // draws no head above the card: the card's own frame head, once the row is picked, carries
+    // the owner link, which names that same spec, and its "⋯" menu holds Open page, which `o`
+    // follows (`ReadingPaneHead`, `AskFrameHead`). Then the row's own owner link is pressed:
+    // following it is the row's click, not the list's selection, so the issue it opens stays open.
     await page.goto("/");
     const head = (await askControls(page, requested.ask.id)).locator("[data-inbox-owner]");
     await expect(head).toHaveAttribute("href", `/issues/${issue.key}/spec`);
@@ -1139,8 +1125,7 @@ test("an open approval ask's document link reaches the issue's Conversation, and
     // A project-level document's approval request links its own document the same way. A
     // document has no assignee, so its question reaches the default assignee of its project -
     // alice, who made GATE - and her own list is where the Inbox lists it. The link is the
-    // short row's own owner link at every width, the reading pane drawing the document itself in
-    // place of a card (INFRA-575, INFRA-5200).
+    // short row's own owner link at every width.
     await page.goto("/");
     const inboxLink = inboxRow(page, docApproval.ask.id).locator("[data-inbox-owner]");
     await expect(inboxLink).toHaveAttribute("href", docPath);

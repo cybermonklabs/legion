@@ -348,7 +348,7 @@ function DesignPriorityFace({
 
 /** P0's mark in the design language (its Part 5, critic round 1, fault 18): Linear's
  *  exclamation square, in the colour of the words beside it. */
-function UrgentSquare(): ReactNode {
+export function UrgentSquare(): ReactNode {
   return (
     <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 14 14">
       <rect fill="currentColor" height="12" rx="3" width="12" x="1" y="1" />
@@ -364,7 +364,7 @@ function UrgentSquare(): ReactNode {
 
 /** The prototype's priority shape: three rising bars, as many filled as the priority is urgent
  *  - three for P0, none for P3 or none set. `P1` beside it says the same in words. */
-function PriorityBars({ priority }: { priority: IssuePriority | null }): ReactNode {
+export function PriorityBars({ priority }: { priority: IssuePriority | null }): ReactNode {
   const filled = priority === null ? 0 : 3 - priority;
   return (
     <svg aria-hidden="true" className="size-4 shrink-0" viewBox="0 0 14 14">

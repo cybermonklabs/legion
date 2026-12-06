@@ -41,7 +41,7 @@ export async function showPhoneOptions(page: Page): Promise<void> {
   if (hasReadingPane(page)) return;
   const trigger = page.getByRole("button", { exact: true, name: "Inbox options" });
   if ((await expandedState("the Inbox's options", trigger)) === "shut") await trigger.click();
-  await expect(page.getByRole("dialog", { name: "Inbox options" })).toBeVisible();
+  await expect(phoneOptions(page)).toBeVisible();
 }
 
 /** Shuts the panel `showPhoneOptions` opens, as a reader does, by Inbox options itself, unless it
@@ -50,7 +50,7 @@ export async function hidePhoneOptions(page: Page): Promise<void> {
   if (hasReadingPane(page)) return;
   const trigger = page.getByRole("button", { exact: true, name: "Inbox options" });
   if ((await expandedState("the Inbox's options", trigger)) === "open") await trigger.click();
-  await expect(page.getByRole("dialog", { name: "Inbox options" })).toHaveCount(0);
+  await expect(phoneOptions(page)).toHaveCount(0);
 }
 
 /** Where the Inbox page's phone layout draws its controls: the Inbox options sheet, which holds

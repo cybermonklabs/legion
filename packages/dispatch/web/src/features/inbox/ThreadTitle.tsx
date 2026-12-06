@@ -82,6 +82,7 @@ export function ThreadTitle({
   className,
   href,
   thread,
+  unreadMark = true,
 }: {
   /** The classes the host's line gives the title; the unread weight is added to them. The host
    *  cuts the line (`truncate`), as it did when it drew the subject as words, so the preview is
@@ -90,6 +91,9 @@ export function ThreadTitle({
   /** Where the title links, for the host that draws it as a link; plain text without one. */
   href?: string;
   thread: MyReplyRow;
+  /** Whether the dot of an unread thread follows the title: false for the compact row, which
+   *  draws it at its line's start (the panels design, 18.2). */
+  unreadMark?: boolean;
 }): ReactNode {
   const agentText = useAgentText();
   const deleted = postDeletion(thread);
@@ -138,7 +142,7 @@ export function ThreadTitle({
         className={`shrink-0 text-xs ${textMutedOnCanvas}`}
         deleted={deleted}
       />
-      {thread.unread ? <UnreadMark /> : null}
+      {unreadMark && thread.unread ? <UnreadMark /> : null}
     </>
   );
 }

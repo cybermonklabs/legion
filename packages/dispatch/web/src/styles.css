@@ -1174,11 +1174,64 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
    its whole width and height, is then that link's target (WCAG 2.2's 2.5.8, an equivalent
    target), so where the 44 px floor above holds the link takes none of it and line one keeps its
    words' 20 px: the first row's words start right under the page's one bar, whichever kind of row
-   it is. Its `[href]` keeps it above the floor's `a:not(.prose a):not(.dispatch-inline-link)`. */
+   it is. Its width is its own classes' (`revert-layer`): a project document's name keeps the
+   64 px it shortens to (`RowParts.tsx`'s `placeWords`). Its `[href]` keeps it above the floor's
+   `a:not(.prose a):not(.dispatch-inline-link)`. */
 @media (max-width: 1023px) and (any-pointer: coarse) {
   [data-inbox-row-head] a[data-inbox-owner][href] {
-    min-width: 0;
+    min-width: revert-layer;
     min-height: 0;
+  }
+}
+
+/* The Inbox's compact row beside the reading pane (spec R15; the panels design, 18.2) is 56 px
+   whichever pointer it is under, its line one 20 px. Its key and its title are links (the ask's
+   key and the thread's subject, the links `o` follows), which the 44 px floor above would make
+   44 px boxes in that 20 px line: under a finger the row itself is their target, as the phone
+   row's key's is (a press anywhere in the row opens it in the column), so they keep their words'
+   height and the width their own classes give them (`revert-layer`), a project document's name
+   its 64 px. Three attributes outrank the floor's `a:not(.prose a):not(.dispatch-inline-link)`,
+   (0,2,2). */
+@media (width < 80rem) and (any-pointer: coarse) {
+  [data-inbox-compact-row] [data-inbox-row-line] a[href] {
+    min-width: revert-layer;
+    min-height: 0;
+  }
+}
+
+/* The compact row's mark checkbox (spec R15; the panels design, 18.2): under a fine pointer it
+   takes the avatar's place, over it, while the pointer is on the row, while the focus is in it
+   and while any row of the list is marked (`data-inbox-marking` on the list), and the avatar
+   gives way under it then; the rest of the time the avatar shows. It stays in the page and keeps
+   its Tab stop while unseen, as a row's own controls did (`ROW_HAND_REVEAL`). Under a coarse
+   pointer there is no hover, so it stands before the avatar on every row, and it stacks over
+   the avatar beside it: its 44 px press square (`MarkCheckbox`) reaches over the avatar's left
+   part, and a press there is the checkbox's, not the avatar's (the audit of press squares,
+   `e2e/header-ask-card.e2e.ts`). The fine rules hold only where no pointer of the device is
+   coarse, as this file's touch rules read it. */
+@media (any-pointer: coarse) {
+  [data-inbox-row-check] {
+    position: relative;
+    z-index: 1;
+  }
+}
+
+@media not all and (any-pointer: coarse) {
+  [data-inbox-row-check] {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    opacity: 0;
+  }
+
+  :is([data-inbox-row]:hover, [data-inbox-row]:focus-within, [data-inbox-marking])
+    [data-inbox-row-check] {
+    opacity: 1;
+  }
+
+  :is([data-inbox-row]:hover, [data-inbox-row]:focus-within, [data-inbox-marking])
+    [data-inbox-row-face] {
+    opacity: 0;
   }
 }
 
@@ -2153,6 +2206,12 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
 [data-ask-card] .dispatch-markdown :not(pre) > code {
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
+}
+
+/* A compact Inbox row's preview is 12 px on both layouts. Keep inline code on that type step
+   rather than shrinking it again by prose's relative code size, including in an ask footer. */
+[data-inbox-row] [data-inbox-row-line="two"] [data-inbox-row-text] .dispatch-markdown code {
+  font-size: var(--text-xs);
 }
 
 /* A document drawn inside an ask card is read beside the question it is about, not as a page of

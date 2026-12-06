@@ -13,7 +13,7 @@ import {
 } from "./api";
 import { holdFirstRequest } from "./editor";
 import { nextFrames } from "./frames";
-import { drawer, peekTrigger } from "./inbox-drawer";
+import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxPane, paneScroller, selectedRow, selectRow } from "./inbox-pane";
 import { SPLIT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
@@ -433,10 +433,12 @@ test("the reading-pane row for an approval request with replies on its ask: each
       .toEqual([PERSON_REPLY, AGENT_REPLY, READER_REPLY]);
     // The reply approved nothing: the request is open and its documents still await the
     // reader, and both sends that answer it stand where they stood.
-    expect((await getAsk(seed.askId)).ask.state).toBe("open");
-    expect((await getArtifact(seed.artifactId, { login: "alice" })).approval?.state).toBe(
-      "awaiting"
-    );
+    const [asked, artifact] = await Promise.all([
+      getAsk(seed.askId),
+      getArtifact(seed.artifactId, { login: "alice" }),
+    ]);
+    expect(asked.ask.state).toBe("open");
+    expect(artifact.approval?.state).toBe("awaiting");
 
     // The answer controls and the version stand as they were. This part answers the request
     // under the thread, in the card's own answer line, and its pane head draws no Approve
@@ -506,9 +508,7 @@ test("a note typed in the approval pane and not sent is the ask's own draft, and
     await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     await navigateInApp(page, `/issues/${seed.issueKey}`);
     await peekTrigger(page).click();
-    const row = drawer(page).locator(`[data-inbox-row="${seed.askId}"]`).first();
-    await expect(row, "the drawer's row for the request").toBeVisible();
-    await row.locator("time").first().click();
+    await openDrawerRow(page, seed.askId);
     const card = drawer(page).getByTestId(`ask-${seed.askId}`);
     await expect(card).toBeVisible();
     await expect(card.getByRole("button", { name: /^Approve/ })).toBeVisible();

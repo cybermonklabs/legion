@@ -25,6 +25,8 @@ import {
   inboxPane,
   openPageControl,
   openPageLink,
+  paneApprovalCard,
+  paneCardOf,
   readingView,
   selectedRow,
   selectRow,
@@ -54,7 +56,7 @@ import {
   session,
   WINDOW_ANCHOR,
 } from "./inbox-reading-pane";
-import { answerTo, pendingWrites } from "./keyed-writes";
+import { answerTo, pendingWrites, watchWrites } from "./keyed-writes";
 import {
   expectReadWhileHeld,
   holdIssuePatches,
@@ -909,20 +911,6 @@ async function seedPairedRequest(changed: "spec" | "verification"): Promise<Pair
   return { askId: opened.ask.id, spec, verification };
 }
 
-/** Every body the page sends to answer `askId`, in order. */
-function watchAnswers(page: Page, askId: string): unknown[] {
-  const sent: unknown[] = [];
-  page.on("request", (request) => {
-    if (
-      request.method() === "POST" &&
-      new URL(request.url()).pathname === `/api/v1/asks/${askId}/answer`
-    ) {
-      sent.push(request.postDataJSON());
-    }
-  });
-  return sent;
-}
-
 /** Reads drawn text, excluding text hidden whole. Only the strip may ellipsize a label. */
 function readDrawnText(
   element: Element,
@@ -1013,11 +1001,10 @@ async function pairedCard(page: Page, askId: string): Promise<Locator> {
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto(inboxAt(askId));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", askId);
-    return inboxPane(page).locator(`[data-ask-card="${askId}"]`).first();
+    return paneCardOf(page, askId);
   }
   await page.goto(INBOX);
-  await selectRow(page, askId);
-  return readingView(page).locator(`[data-ask-card="${askId}"]`).first();
+  return paneApprovalCard(page, askId);
 }
 
 /** The documents the card lists for the request, each as its line reads. */
@@ -1053,7 +1040,7 @@ test("an approval whose Verification changed since its request is approved from 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const sent = watchAnswers(page, seed.askId);
+    const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
     const card = await pairedCard(page, seed.askId);
     // Approve first: the head that read the spec alone drew none for this request.
     const approve = card.getByRole("button", { exact: true, name: "Approve" });
@@ -1138,7 +1125,9 @@ test("an approval whose Verification changed since its request is approved from 
       .toBe("answered");
     // One answer, at the revision the head drew, and a review of each document at the version
     // the head showed.
-    expect(sent).toEqual([{ expected_edited_at: before.edited_at, selected: ["Approve"] }]);
+    expect(sent.map(({ input }) => input)).toEqual([
+      { expected_edited_at: before.edited_at, selected: ["Approve"] },
+    ]);
     expect((await getArtifact(seed.spec, { login: "alice" })).approval).toMatchObject({
       ask_id: seed.askId,
       state: "approved",
@@ -1163,7 +1152,7 @@ test("an approval whose spec changed since its request is approved from the Inbo
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const sent = watchAnswers(page, seed.askId);
+    const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
     const card = await pairedCard(page, seed.askId);
     // Both documents await, as the chip over them says, so the line names each and its
     // version alone (fix 21, as above).
@@ -1175,7 +1164,9 @@ test("an approval whose spec changed since its request is approved from the Inbo
     await expect
       .poll(async () => (await getAsk(seed.askId, { login: "alice" })).ask.state)
       .toBe("answered");
-    expect(sent).toEqual([{ expected_edited_at: before.edited_at, selected: ["Approve"] }]);
+    expect(sent.map(({ input }) => input)).toEqual([
+      { expected_edited_at: before.edited_at, selected: ["Approve"] },
+    ]);
     expect((await getArtifact(seed.spec, { login: "alice" })).approval).toMatchObject({
       ask_id: seed.askId,
       state: "approved",
@@ -1198,7 +1189,7 @@ test("a refused approval in the Inbox writes nothing more @phone", async ({ brow
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const sent = watchAnswers(page, seed.askId);
+    const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
     await page.route(`**/api/v1/asks/${seed.askId}/answer`, (route) =>
       route.fulfill({ json: { code: "FORBIDDEN", error: refusal }, status: 403 })
     );
@@ -1227,7 +1218,7 @@ test("an approval whose document changed after the Inbox drew it stores no revie
   const release = Promise.withResolvers<void>();
   try {
     const page = await alice.newPage();
-    const sent = watchAnswers(page, seed.askId);
+    const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
     const card = await pairedCard(page, seed.askId);
     await expect(requestDocuments(card)).toHaveText([
       "spec.md v1",

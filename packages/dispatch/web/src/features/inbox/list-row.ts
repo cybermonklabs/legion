@@ -7,12 +7,20 @@
  * Done the asks the reader answered or replied to, from a third (`AnsweredAsk`). They share
  * nothing but the fields the list sorts, groups, filters and draws by, so those fields are read
  * through the accessors below and nowhere else: the bar's counts, the grouping, the sort, the
- * selection and the row itself all ask the same seven questions of whichever row they hold.
+ * selection and the row itself all ask the same questions of whichever row they hold.
  */
 
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 
-import type { AskUrgency, InboxRow, MyAnswerRow, MyReplyRow, OpenAskOwner } from "../../api/types";
+import type {
+  Actor,
+  ApprovalGateLine,
+  AskUrgency,
+  InboxRow,
+  MyAnswerRow,
+  MyReplyRow,
+  OpenAskOwner,
+} from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { issuePriority, type PriorityView } from "../issue/issue-priority";
 import type { DispatchReferenceRoute } from "../refs/routes";
@@ -91,6 +99,20 @@ export function rowUrgency(row: InboxListRow): AskUrgency | null {
     return listed === undefined ? null : rowUrgency(listed);
   }
   return row.kind === "ask" ? askUrgency(row.ask.urgency) : null;
+}
+
+/** Who wrote what the row shows, as both layouts' rows draw it: the ask's author, the writer of
+ *  the thread's newest reply, and null for an answered ask, which the reader wrote. */
+export function rowAuthor(row: InboxListRow): Actor | null {
+  if (row.kind === "ask") return row.ask.author;
+  return row.kind === "thread" ? row.thread.reply.author : null;
+}
+
+/** The gate of the row's issue, as the row's read carries it (`RowApprovalMark`); the answers
+ *  read carries none. */
+export function rowGate(row: InboxListRow): readonly ApprovalGateLine[] | undefined {
+  if (row.kind === "ask") return row.ask.approval_gate;
+  return row.kind === "thread" ? row.thread.approval_gate : undefined;
 }
 
 /** Which project the row belongs to, or null for a row that belongs to none: the thread's own

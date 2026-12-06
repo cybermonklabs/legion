@@ -873,8 +873,7 @@ export async function seedR1Shapes(): Promise<R1Seeds> {
     listed,
     longDashboard,
     question,
-    // `seedThreadRows` answers the reader's comment as `THREAD_SESSION`, the one listed session.
-    reply: { name: THREAD_SESSION.title, rowId: threads.reply.rowId },
+    reply: { name: threads.reply.name, rowId: threads.reply.rowId },
     root,
   };
 }
@@ -2038,10 +2037,12 @@ interface SidebarUnitsSeed {
  *  Parent row drew a bare key with no mark and no title, a blocker's key broke inside itself
  *  ("INFRA-" over "4869") and the pull request's number broke after its "#"
  *  (`issue-481-today-1440x900.png`, `sidebar-1196-new-1440x900-whole-2.png`; the triage's
- *  items 25 and 38). Every title here is long, and the repository's name is as long as
- *  `cybermonklabs/legion`, so each value wraps in the sidebar's column at every width this
- *  part reads. No fake GitHub stands behind the link, as none stood behind the picture's: the
- *  repository and the number are the address's own, which the page draws before any read. */
+ *  items 25 and 38). Every title here is long, so each wraps in the sidebar's column at every
+ *  width this part reads. The repository's name is 41 letters and digits with no hyphen to break
+ *  at, too long for the column, so the repository gives way inside its name and only the
+ *  number's own run keeps "#2813" whole. No fake GitHub stands behind the link, as none stood
+ *  behind the picture's: the repository and the number are the address's own, which the page
+ *  draws before any read. */
 export async function seedSidebarUnits(): Promise<SidebarUnitsSeed> {
   const parent = await newIssue(
     "The ledger's move to the new region, with the mirror's copy and the cutover night"
@@ -2051,7 +2052,7 @@ export async function seedSidebarUnits(): Promise<SidebarUnitsSeed> {
   const blocker = await newIssue(
     "The design research the page waits on, read end to end before the cutover"
   );
-  const repository = `cybermonklabs/hac-ledger-${crypto.randomUUID().slice(0, 8)}`;
+  const repository = `cybermonklabs/hacledger${crypto.randomUUID().replaceAll("-", "")}`;
   const number = 2813;
   await patchIssue(issue.key, {
     blocked_by: [blocker.key],
@@ -2148,20 +2149,27 @@ interface ThreadRowsSeed {
    *  is the first message its conversation holds. */
   agent: { first: string; rowId: string };
   issueKey: string;
-  /** The reply thread: the `?item=` of its row, and the comment the reader wrote, which is the
-   *  first message its thread holds. */
-  reply: { first: string; rowId: string };
+  /** The reply thread: the `?item=` of its row, the comment the reader wrote, which is the first
+   *  message its thread holds, and the title of the session that answered it. */
+  reply: { first: string; name: string; rowId: string };
 }
 
+/** The title of the session that answers the reader's comment: too long for the phone row's
+ *  line one beside the issue's key at 390 px, so the row cuts it (`readCutAgentName`). The
+ *  compact row (spec R9) leaves a short title such as `THREAD_SESSION`'s whole. */
+const LONG_REPLIER_TITLE = "Release coordinator of the mirror's nightly window";
+
 export async function seedThreadRows(): Promise<ThreadRowsSeed> {
+  const replier = liveSession("hac-reply-long-title", LONG_REPLIER_TITLE);
+  await setLiveSessions([THREAD_SESSION, replier]);
   const issue = await newIssue("The mirror's nightly window over the ledger");
   const root = "The mirror's window moved an hour later last night, and nobody said why.";
   const threadId = await seedCommentThread(
     issue.key,
     root,
-    "The window moves back once the ledger's cap is read."
+    "The window moves back once the ledger's cap is read.",
+    replier
   );
-  await setLiveSessions([THREAD_SESSION]);
   const sent = "Take the mirror's window back to its old hour tonight.";
   const messageId = await seedAgentThread({
     body: sent,
@@ -2170,7 +2178,7 @@ export async function seedThreadRows(): Promise<ThreadRowsSeed> {
   return {
     agent: { first: sent, rowId: agentRowId(messageId) },
     issueKey: issue.key,
-    reply: { first: root, rowId: replyRowId(threadId) },
+    reply: { first: root, name: replier.title, rowId: replyRowId(threadId) },
   };
 }
 
@@ -2794,6 +2802,37 @@ export async function seedRowKinds(): Promise<RowKindsSeed> {
       { id: onDocument.id, kind: "a question on a document" },
       { id: replyRowId(thread), kind: "a reply thread" },
       { id: agentRowId(message), kind: "an agent message" },
+    ],
+  };
+}
+
+/** What row 62 reads: row 31's six rows (`seedRowKinds`), and two rows on one issue of their own
+ *  whose texts are a few words each. */
+interface PhoneRowColumnsSeed extends RowKindsSeed {
+  /** The key of the issue the two short rows stand on, which the list draws on both of them. */
+  readonly repeatedKey: string;
+  /** The two short rows, by the id the list draws each under, and the text each draws whole. */
+  readonly short: readonly { readonly id: string; readonly text: string }[];
+}
+
+/** Row 31's rows (`seedRowKinds`), unchanged, and two more rows on one new issue: a three-word
+ *  question by the asking session and a comment thread whose newest reply, by `THREAD_SESSION`,
+ *  is one word. Row 62 reads ages after these short texts as well as after row 31's long ones,
+ *  and reads the new issue's key on two rows, a question and a thread, under writers' names of
+ *  different lengths. */
+export async function seedPhoneRowColumns(): Promise<PhoneRowColumnsSeed> {
+  const kinds = await seedRowKinds();
+  const issue = await newIssue("Sign-off for the mirror's nightly window after the cutover");
+  const question = "Ship it tonight?";
+  const asked = await createAsk(issue.key, { question }, asker);
+  const reply = "Green";
+  const thread = await seedCommentThread(issue.key, "Is the mirror's replay done?", reply);
+  return {
+    ...kinds,
+    repeatedKey: issue.key,
+    short: [
+      { id: asked.id, text: question },
+      { id: replyRowId(thread), text: reply },
     ],
   };
 }

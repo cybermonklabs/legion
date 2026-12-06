@@ -106,6 +106,7 @@ import {
   seedMarginCards,
   seedNamedAgents,
   seedOpenAsk,
+  seedPhoneRowColumns,
   seedR1Shapes,
   seedReferenceInProse,
   seedReplyRow,
@@ -491,10 +492,11 @@ test("row 3: priority and urgency stand side by side in the card @phone", async 
 });
 
 test("row 4: each issue status draws one compact icon with no word @phone", async ({ page }) => {
-  // Three icon sets at each of three widths: at 1440 and 1024 px one Inbox page and one issue
-  // page for each set, and below the split width each of the eight questions opened on its own,
-  // since a phone row carries no status icon (R9). Twenty-four openings and six page loads
-  // beside them, where the budget covers one row's few loads.
+  // Three icon sets at each of three widths, each of the eight questions opened on its own: the
+  // sets are the card's issue unit's and the compact row's (`StatusGlyph`'s `chosen` set, spec
+  // R9 and R15), so the row's mark is read for the chosen set, its name and no word beside it.
+  // Twenty-four openings and six page loads beside them, where the budget covers one row's few
+  // loads.
   test.setTimeout(240_000);
   const seeded = await seedEachStatus();
   for (const set of ["rings", "glyphs", "track"]) {
@@ -504,11 +506,6 @@ test("row 4: each issue status draws one compact icon with no word @phone", asyn
     // The widths of this run: the project's own name decides them, never the page.
     for (const width of widths()) {
       await at(page, width);
-      // Below the Inbox's split width a row holds no status icon (R9), so there each question is
-      // opened and the icon read in its card's issue unit; from the split width up the list's own
-      // rows carry it beside the issue they name.
-      const opened = width < SPLIT_WIDTH;
-      if (!opened) await page.goto("/?assignee=everyone");
       const shapes = new Map<string, string>();
       // The done issue comes last (`STATUSES`): its header is read after the Inbox's rows.
       for (const { askId, issueKey, status } of seeded) {
@@ -517,19 +514,34 @@ test("row 4: each issue status draws one compact icon with no word @phone", asyn
           // A done issue closes its asks, so its status is read on its own page's header.
           await page.goto(`/issues/${issueKey}`);
           icon = page.locator("[data-header-status] [data-status-icon]").first();
-        } else if (opened) {
+        } else {
           await openInboxItem(page, askId);
+          // The row's own mark: the chosen set's icon, the status's words as its name, and no
+          // word beside it.
+          const mark = page
+            .locator(`[data-inbox-row="${askId}"] [data-inbox-status]`)
+            .filter({ visible: true });
+          if ((await settledValue(`the row's mark at ${width}`, () => mark.count())) > 0) {
+            const rowIcon = mark.locator(`[data-status-icon="${status}"]`);
+            await expect(rowIcon, `the row at ${width}: ${status}`).toHaveAttribute(
+              "data-status-icon-set",
+              set
+            );
+            await expect(rowIcon).toHaveAttribute("aria-label", statusLabel(status as never));
+            expect(
+              await rowIcon.evaluate(
+                (svg) =>
+                  svg.parentElement?.textContent?.replace(svg.textContent ?? "", "").trim() ?? ""
+              ),
+              `the row at ${width}: ${status} draws no word`
+            ).toBe("");
+          }
           // Below 768 px the issue stands once, in the strip of the reading view over the card
           // (`PhoneReadingView`; INFRA-6758's architect,
           // dispatch://INFRA-6758/comment/ad6f727d-3ed2-4d89-a7fe-67bef29dd26a), and from that
           // width up in the card's own head, so the unit is read where the reader finds it.
           icon = (width < 768 ? readingView(page) : page.locator(`[data-ask-card="${askId}"]`))
             .locator(`[data-issue-unit] [data-status-icon="${status}"]`)
-            .first();
-        } else {
-          icon = page
-            .locator(`[data-inbox-row] [data-status-icon="${status}"]`)
-            .filter({ visible: true })
             .first();
         }
         await expect(icon, `${set} at ${width}: ${status}`).toBeVisible();
@@ -4010,11 +4022,12 @@ async function findings(
 
 /** The phone's Reply row of R1's seeds, on the Inbox list the overflow audit has just read with a
  *  finger at 390 px: its line one gives way in the name of the agent that replied, beside the
- *  issue's key, and a finger has no hover, so the name's tooltip shows nothing there. The name
- *  ends in an ellipsis where it is cut, and the row gives the whole name to assistive technology:
- *  its accessibility tree holds it (rule 4; INFRA-6758's architect's ruling,
- *  dispatch://INFRA-6758/comment/d705571e-f0d8-49c9-9475-a2f06f99b2f8). The phone's Agent row
- *  draws the same name with no key beside it, which leaves the name room to stand whole there. */
+ *  issue's key, and a finger has no hover, so the name's tooltip shows nothing there. The seed
+ *  lists that agent under a title too long for the line (`seedThreadRows`), since the compact
+ *  row leaves a short one whole. The name ends in an ellipsis where it is cut, and the row gives
+ *  the whole name to assistive technology: its accessibility tree holds it (rule 4;
+ *  INFRA-6758's architect's ruling,
+ *  dispatch://INFRA-6758/comment/d705571e-f0d8-49c9-9475-a2f06f99b2f8). */
 async function readCutAgentName(page: Page, reply: R1Seeds["reply"]): Promise<void> {
   const row = inboxRow(page, reply.rowId).filter({ visible: true }).first();
   await expect(row, "the phone Reply row is drawn").toBeVisible();
@@ -10632,25 +10645,28 @@ test("row 56: grouped by priority, the band says it and every row's issue starts
     ).toBe(0);
 
     // Every row's issue starts on one column, whatever marks the row before it wore: each mark
-    // keeps its column's width whether or not the row carries it. Below the split width the
-    // Inbox draws a phone row instead, whose marks stand on its one head line and in no column
-    // (`inbox/PhoneRows.tsx`), so the columns are read where the list draws them.
+    // keeps its column's width whether or not the row carries it, at every width (the compact
+    // rows of spec R9 and R15). The key, and the urgency's column after the priority's, are read
+    // in each drawn row.
     const starts = await page.evaluate(() => {
-      const found: number[] = [];
-      for (const context of document.querySelectorAll<HTMLElement>("[data-inbox-row-context]")) {
-        const issue = context.lastElementChild;
-        if (issue === null) continue;
-        const box = issue.getBoundingClientRect();
-        if (box.width === 0) continue;
-        found.push(Math.round(box.left));
+      const found: { key: number[]; urgency: number[] } = { key: [], urgency: [] };
+      for (const row of document.querySelectorAll<HTMLElement>("[data-inbox-row]")) {
+        const key = row.querySelector("[data-inbox-key]")?.getBoundingClientRect();
+        const urgency = row.querySelector("[data-inbox-urgency-column]")?.getBoundingClientRect();
+        if (key === undefined || key.width === 0 || urgency === undefined) continue;
+        found.key.push(Math.round(key.left));
+        found.urgency.push(Math.round(urgency.left));
       }
       return found;
     });
-    if (starts.length === 0) continue;
-    expect(starts.length, `${named}: how many rows the list drew`).toBeGreaterThanOrEqual(2);
+    expect(starts.key.length, `${named}: how many rows the list drew`).toBeGreaterThanOrEqual(2);
     expect(
-      [...new Set(starts)],
-      `${named}: the x each row's issue starts at, ${starts.join(", ")}`
+      [...new Set(starts.key)],
+      `${named}: the x each row's issue starts at, ${starts.key.join(", ")}`
+    ).toHaveLength(1);
+    expect(
+      [...new Set(starts.urgency)],
+      `${named}: the x each row's urgency starts at, ${starts.urgency.join(", ")}`
     ).toHaveLength(1);
   }
 });
@@ -10914,26 +10930,44 @@ test("row 61: a settled record names an untitled session by the card's word, and
 // "1h" and "2 hours ago" ending in different places (`inbox-list-390x844-whole-6.png`). The
 // design's Part 2, 10.1 row 2 stands the row's marks on columns, and Part 5, 21.2 rule 6 holds
 // ages right-aligned. `PhoneRows.tsx` is this part's own file, and `main`'s row gave the name
-// the slack, so this part made `main`'s row worse.
+// the slack, so this part made `main`'s row worse. The seed (`seedPhoneRowColumns`) lists row
+// 31's rows, whose texts each fill line two, and two rows more whose texts are a few words, so
+// an age is read after a short text as well as after a long one; and those two rows stand on
+// one issue, under two writers' names of different lengths, so one key is drawn on two rows.
 test("row 62: at 390 px every phone Inbox row's key starts on one column and every age ends on one @phone", async ({
   page,
 }) => {
-  const rows = await seedRowKinds();
+  const rows = await seedPhoneRowColumns();
   await at(page, 390);
   await page.goto("/?assignee=everyone");
   await expect(page.locator("[data-inbox-row]").first(), "the Inbox's rows").toBeVisible();
+  // The short rows draw their few words whole: the line has room after each of them.
+  for (const { id, text } of rows.short) {
+    await expect(
+      inboxRow(page, id).filter({ visible: true }).first().locator("[data-inbox-row-text]"),
+      `the row ${id}: its short text, whole`
+    ).toHaveText(text);
+  }
   await page.waitForLoadState("networkidle");
   await nextFrames(page);
   // The list has drawn, the network is quiet and two frames have passed, so one instant's
-  // boxes are the layout this row reads rather than a frame the page is still placing.
+  // boxes are the layout this row reads rather than a frame the page is still placing. The key
+  // stands on the row's line one (`[data-inbox-row-head]`) and the age at its line two's end
+  // (spec R9).
   const read = await page.evaluate(() => {
+    const aged: string[] = [];
     const ages: number[] = [];
     const keys: Record<string, number[]> = {};
     const rows: string[] = [];
     for (const head of document.querySelectorAll<HTMLElement>("[data-inbox-row-head]")) {
-      rows.push(head.closest("[data-inbox-row]")?.getAttribute("data-inbox-row") ?? "");
-      const age = head.querySelector("[data-inbox-row-age]");
-      if (age !== null) ages.push(Math.round(age.getBoundingClientRect().right));
+      const row = head.closest("[data-inbox-row]");
+      const id = row?.getAttribute("data-inbox-row") ?? "";
+      rows.push(id);
+      const age = row?.querySelector("[data-inbox-row-age]") ?? null;
+      if (age !== null) {
+        ages.push(Math.round(age.getBoundingClientRect().right));
+        aged.push(id);
+      }
       const key = head.querySelector("[data-inbox-owner]");
       if (key === null) continue;
       const words = (key.textContent ?? "").trim();
@@ -10941,14 +10975,29 @@ test("row 62: at 390 px every phone Inbox row's key starts on one column and eve
       seen.push(Math.round(key.getBoundingClientRect().left));
       keys[words] = seen;
     }
-    return { ages, keys, rows };
+    return { aged, ages, keys, rows };
   });
+  // The ages read below include the short rows' and the long rows': an age after a text that
+  // leaves room ends on the others' column only where the text takes that room.
+  expect(
+    rows.short.filter(({ id }) => read.aged.includes(id)).map(({ id }) => id),
+    "the short rows' ages are read"
+  ).toEqual(rows.short.map(({ id }) => id));
+  expect(
+    rows.rows.filter(({ id }) => read.aged.includes(id)).length,
+    "the long rows' ages are read"
+  ).toBeGreaterThan(0);
   expect(read.ages.length, `how many rows the list drew: ${read.ages.join(", ")}`).toBeGreaterThan(
     1
   );
   expect([...new Set(read.ages)], `the x each row's age ends at, ${read.ages.join(", ")}`).toEqual([
     read.ages[0],
   ]);
+  // The seed's one key drawn on two rows, so the column reading below reads a key drawn twice.
+  expect(
+    read.keys[rows.repeatedKey] ?? [],
+    `the rows that draw "${rows.repeatedKey}", the short rows' one issue`
+  ).toHaveLength(2);
   // One key drawn on two rows starts on one column: what follows it keeps a column of its own,
   // so the name's length never moves it.
   for (const [words, starts] of Object.entries(read.keys)) {
@@ -12046,11 +12095,11 @@ test("row 78: an approval of two documents links both, on its open card and on i
   await linksBoth("settled");
 });
 
-// The Inbox list's item 6 (VI 25): "a copy icon on every row". The design's Part 5, 21.2 rule
-// 8: a row draws its own control where the reader's hand is - the selected row, the row under
-// the pointer, the row that holds the focus - as its Dismiss stands, and the control stays one
-// press away: a Tab reaches it whether it is shown or not, and it shows as it takes the focus.
-test("row 79: a row's Copy reference stands on the selected row and where the reader's hand is, and a Tab reaches it", async ({
+// The Inbox list's item 6 (VI 25): "a copy icon on every row". The compact row of spec R15 holds
+// no Copy reference at all: the open item's head holds it, in its "⋯" menu, and it stays one
+// press away there - the menu opens on a press and lists it - while no row draws a copy icon,
+// at rest, under the pointer, holding the focus or selected.
+test("row 79: no row draws a Copy reference, and the open item's head holds it in its menu", async ({
   page,
 }) => {
   const { open, thread } = await seedReplyRow();
@@ -12062,35 +12111,29 @@ test("row 79: a row's Copy reference stands on the selected row and where the re
   });
   await selectRow(page, open.askId);
   const row = rowOf(replyRowId(thread.askId));
-  const copy = row.locator("[data-row-copy] button").first();
-  /** How much of the control is drawn: its own opacity times every box's around it. */
-  const drawn = () =>
-    copy.evaluate((button) => {
-      let shown = 1;
-      for (let at: Element | null = button; at !== null; at = at.parentElement) {
-        shown *= Number(getComputedStyle(at).opacity);
-      }
-      return shown;
-    });
+  const copies = page.locator("[data-inbox-row] [data-copy-ref], [data-inbox-row] [data-row-copy]");
   await page.mouse.move(0, 0);
-  await expect.poll(drawn, { message: "a row that is not selected, at rest" }).toBe(0);
+  await expect(copies, "a row that is not selected, at rest").toHaveCount(0);
   await row.hover();
-  await expect.poll(drawn, { message: "the row under the pointer" }).toBe(1);
-  await page.mouse.move(0, 0);
-  await expect.poll(drawn, { message: "the row, the pointer gone" }).toBe(0);
-  await copy.focus();
-  await expect(copy, "the control takes the focus").toBeFocused();
-  await expect.poll(drawn, { message: "the control that holds the focus" }).toBe(1);
+  await expect(copies, "the row under the pointer").toHaveCount(0);
+  await row.focus();
+  await expect(copies, "the row that holds the focus").toHaveCount(0);
   await selectRow(page, replyRowId(thread.askId));
-  await page.mouse.move(0, 0);
-  await page.locator("body").focus();
-  await expect.poll(drawn, { message: "the selected row" }).toBe(1);
+  await expect(copies, "the selected row").toHaveCount(0);
+  // The open thread's head: its "⋯" menu opens on a press and lists Copy reference.
+  const head = inboxPane(page).locator("[data-ask-card-head]").first();
+  await head.locator("button[data-ask-more]").click();
+  await expect(
+    page.locator("[data-ask-more-menu]:not([hidden]) [data-copy-ref] button"),
+    "the open item's head's menu holds Copy reference"
+  ).toBeVisible();
 });
 
 // The Inbox list's item 2: "Reply rows draw their issue with no status mark, so their issue
 // starts about 24 px left of the ask rows'". The replies read carries the issue's status now, and
 // the reply row draws it as the one icon before the key, as an ask row does (dispatch://INFRA-6758
-// R2), so the keys of both kinds of row stand on one column.
+// R2), and an unread thread's dot keeps a slot every row keeps, so the keys of both kinds of row
+// stand on one column.
 test("row 80: a reply row draws its issue's status mark, and its key stands on the ask rows' column", async ({
   page,
 }) => {
@@ -12102,15 +12145,15 @@ test("row 80: a reply row draws its issue's status mark, and its key stands on t
   await expect(ask, "the open question's row").toBeVisible({ timeout: INBOX_READ_WAIT });
   await expect(reply, "the reader's thread's row").toBeVisible();
   await expect(
-    reply.locator("[data-inbox-row-context] [data-status-icon]"),
+    reply.locator('[data-inbox-status] [role="img"]'),
     "the reply row's status mark"
   ).toHaveCount(1);
-  /** Where the row's issue link starts, after its status mark. */
+  /** Where the row's issue key starts, after its status mark. */
   const keyAt = (row: Locator) =>
     row
-      .locator("[data-inbox-row-context] a")
+      .locator("[data-inbox-key]")
       .first()
-      .evaluate((link) => link.getBoundingClientRect().left);
+      .evaluate((key) => key.getBoundingClientRect().left);
   const [askKey, replyKey] = [await keyAt(ask), await keyAt(reply)];
   expect(
     Math.abs(replyKey - askKey),

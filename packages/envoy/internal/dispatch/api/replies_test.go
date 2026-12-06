@@ -113,31 +113,54 @@ func TestMyRepliesListsACommentThreadASessionRepliedIn(t *testing.T) {
 	}
 }
 
-// A Reply row carries its issue's lifecycle status, which the row draws as one icon beside the
-// key, as the Inbox's ask rows do (INFRA-6758; `TestInboxCarriesTheIssueStatus`). The status is
-// read with the row, so a change to it moves the field.
+// At merge base 3602398c an unpaged comment-thread read costs BEGIN, select now(), the page
+// query and COMMIT. tracedIssueReadOptions leaves the identity lookup uncounted.
+const repliesReadRoundTripsAtMergeBase = 4
+
+// Reply rows carry their issue's current status, document-only threads carry no issue, and
+// selecting status adds no round trips to the page read.
 func TestMyRepliesCarryTheIssueStatus(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	counter := &roundTrips{}
+	options, _ := tracedIssueReadOptions(t, counter)
+	handler, _, _ := newTestServer(t, options)
 	issue := createInteractionIssue(t, handler, "TEST", "A status on its Reply row", "A spec")
 	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Ship it on Friday?"}, "alice")
 	sessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "Friday works.", "reply_to": root.ID,
 	})
+	document := createProjectDocument(t, handler, "TEST", "Runbook", "# Runbook\n\nStep one.\n")
+	onDocument := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{"body": "Is step one current?"}, "alice")
+	if onDocument.Code != http.StatusCreated {
+		t.Fatalf("document comment: status=%d body=%s", onDocument.Code, onDocument.Body.String())
+	}
+	documentRoot := decodeBody[model.Comment](t, onDocument)
+	sessionComment(t, handler, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{"body": "Yes.", "reply_to": documentRoot.ID})
 
-	// A new issue stands in triage, and its Reply row says so.
-	row := replyRow(t, getMyReplies(t, handler, "alice", ""), root.ID)
-	if row.Issue == nil || row.Issue.Status != model.IssueStatusTriage {
+	counter.take()
+	response := countedGet(t, handler, "/api/v1/me/replies")
+	counted := counter.take()
+	if response.Code != http.StatusOK {
+		t.Fatalf("list my replies: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if len(counted) != repliesReadRoundTripsAtMergeBase {
+		t.Fatalf("the replies read made %d round trips, want the %d it made at the merge base:\n%s",
+			len(counted), repliesReadRoundTripsAtMergeBase, strings.Join(roundTripLines(counted), "\n"))
+	}
+	page := decodeBody[model.MyRepliesResponse](t, response)
+	if row := replyRow(t, page, root.ID); row.Issue == nil || row.Issue.Status != model.IssueStatusTriage {
 		t.Fatalf("issue on the row = %#v, want status %q", row.Issue, model.IssueStatusTriage)
 	}
+	if row := replyRow(t, page, documentRoot.ID); row.Issue != nil || row.Document == nil {
+		t.Fatalf("the document thread's row = %#v, want its document and no issue", row)
+	}
 
-	// Moved to another status, the row carries the new one.
 	if moved := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{
 		"status": "in_progress",
 	}, "alice"); moved.Code != http.StatusOK {
 		t.Fatalf("move the issue to in_progress: status=%d body=%s", moved.Code, moved.Body.String())
 	}
-	row = replyRow(t, getMyReplies(t, handler, "alice", ""), root.ID)
+	row := replyRow(t, getMyReplies(t, handler, "alice", ""), root.ID)
 	if row.Issue == nil || row.Issue.Status != "in_progress" {
 		t.Fatalf("issue on the row after the move = %#v, want status in_progress", row.Issue)
 	}
