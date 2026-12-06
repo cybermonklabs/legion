@@ -58,10 +58,9 @@ func (r *Repairer) Inventory(ctx context.Context, mergedAt time.Time) Inventory 
 	for i := range pulls {
 		out := r.repair(ctx, selection{number: pulls[i].Number, head: pulls[i].Head, pr: &pulls[i], policy: cutover}, Outcome{Mode: "cutover"})
 		inventory.Outcomes = append(inventory.Outcomes, out)
-		switch {
-		case out.Result == Error || out.Result == Budget:
-			inventory.Incomplete = append(inventory.Incomplete, fmt.Sprintf("#%d: %s: %s", out.PullRequest, out.Result, out.Reason))
-		case out.Result == Deferred && out.AttemptStartedAt != nil && out.AttemptStartedAt.Before(inventory.MergedAt):
+		if why, ok := unanswered(out); ok {
+			inventory.Incomplete = append(inventory.Incomplete, why)
+		} else if out.Result == Deferred && out.AttemptStartedAt != nil && out.AttemptStartedAt.Before(inventory.MergedAt) {
 			inventory.Incomplete = append(inventory.Incomplete, fmt.Sprintf("#%d: run %d's attempt %d started before the merge and has not completed",
 				out.PullRequest, out.Run, out.Attempt))
 		}
@@ -90,7 +89,19 @@ func (r *Repairer) openPulls(ctx context.Context) ([]pullRequest, error) {
 	}
 }
 
+// unanswered names, for an Incomplete line, an outcome whose request GitHub did not answer: an
+// error, or a stop at the budget's floor.
+func unanswered(out Outcome) (string, bool) {
+	if out.Result != Error && out.Result != Budget {
+		return "", false
+	}
+	return fmt.Sprintf("#%d: %s: %s", out.PullRequest, out.Result, out.Reason), true
+}
+
 var shaPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// IsSHA reports whether a text is a commit's 40 lowercase hexadecimal digits.
+func IsSHA(text string) bool { return shaPattern.MatchString(text) }
 
 // ReadInventory reads an inventory file back, refusing any field the inventory does not have.
 func ReadInventory(reader io.Reader) (Inventory, error) {
@@ -121,7 +132,7 @@ func (r *Repairer) ApplyInventory(ctx context.Context, inventory Inventory) (App
 		if out.Result != WouldRepair {
 			continue
 		}
-		if out.PullRequest <= 0 || !shaPattern.MatchString(out.Head) || out.Run <= 0 || out.Attempt <= 0 {
+		if out.PullRequest <= 0 || !IsSHA(out.Head) || out.Run <= 0 || out.Attempt <= 0 {
 			return Applied{}, errors.New("the inventory holds a would-repair outcome without its pull request, head, run and attempt")
 		}
 		tuples = append(tuples, out)
@@ -132,8 +143,8 @@ func (r *Repairer) ApplyInventory(ctx context.Context, inventory Inventory) (App
 		out := r.repair(ctx, selection{number: tuple.PullRequest, head: tuple.Head, frozen: &frozen{Run: tuple.Run, Attempt: tuple.Attempt},
 			policy: cutover, apply: r.Apply}, Outcome{Mode: "cutover"})
 		applied.Outcomes = append(applied.Outcomes, out)
-		if out.Result == Error || out.Result == Budget {
-			applied.Incomplete = append(applied.Incomplete, fmt.Sprintf("#%d: %s: %s", out.PullRequest, out.Result, out.Reason))
+		if why, ok := unanswered(out); ok {
+			applied.Incomplete = append(applied.Incomplete, why)
 		}
 	}
 	applied.Complete = len(applied.Incomplete) == 0

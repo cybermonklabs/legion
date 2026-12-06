@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -85,12 +85,7 @@ func standInGH(server string, args []string) int {
 	defer response.Body.Close()
 	data, _ := io.ReadAll(response.Body)
 	fmt.Printf("HTTP/2.0 %s\n", response.Status)
-	keys := make([]string, 0, len(response.Header))
-	for key := range response.Header {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
+	for _, key := range slices.Sorted(maps.Keys(response.Header)) {
 		fmt.Printf("%s: %s\r\n", key, strings.Join(response.Header[key], ", "))
 	}
 	fmt.Print("\r\n")

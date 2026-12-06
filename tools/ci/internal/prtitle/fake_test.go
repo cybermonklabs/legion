@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -296,12 +299,7 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.answer(w, func() (int, any) {
 			list := []any{}
-			numbers := []int64{}
-			for n := range f.pulls {
-				numbers = append(numbers, n)
-			}
-			sort.Slice(numbers, func(i, j int) bool { return numbers[i] < numbers[j] })
-			for _, n := range numbers {
+			for _, n := range slices.Sorted(maps.Keys(f.pulls)) {
 				pull := f.pulls[n]
 				if pull["state"] == "open" && pull["head"].(object)["label"] == query.Get("head") {
 					list = append(list, pull)
@@ -373,9 +371,9 @@ func (f *fake) answer(w http.ResponseWriter, build func() (int, any)) {
 	_, _ = w.Write(data)
 }
 
-func (f *fake) workflowRuns(w http.ResponseWriter, query map[string][]string) {
-	head := first(query["head_sha"])
-	page, _ := strconv.Atoi(first(query["page"]))
+func (f *fake) workflowRuns(w http.ResponseWriter, query url.Values) {
+	head := query.Get("head_sha")
+	page, _ := strconv.Atoi(query.Get("page"))
 	if page == 0 {
 		page = 1
 	}
@@ -399,13 +397,6 @@ func (f *fake) workflowRuns(w http.ResponseWriter, query map[string][]string) {
 	f.answer(w, func() (int, any) {
 		return http.StatusOK, object{"total_count": total, "workflow_runs": append([]any{}, matching[start:end]...)}
 	})
-}
-
-func first(values []string) string {
-	if len(values) == 0 {
-		return ""
-	}
-	return values[0]
 }
 
 // rerun answers a native re-run as GitHub does: a completed run starts its next attempt, queued;

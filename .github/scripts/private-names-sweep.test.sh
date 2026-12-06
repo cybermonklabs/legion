@@ -6,37 +6,37 @@
 # again; it passes over a fork's, a draft's, a queued one, a daemon-tracked one not yet approved,
 # one that carries the check and one that changed since the listing; it sets a base back even
 # when the change away failed with no refusal, tries a failed return once more, and names a pull
-# request it could not set back, keeping the temporary base it still stands on; after each return
-# it runs the repair helper on the head, with the floor, and counts or names its outcome; it lists
-# 10 pull requests a page and asks a page again after a resource limit or a server error, up to
-# three tries; --dry-run changes nothing; --pull-request limits it to one pull request under the
-# same rules; a listing, a page, a cursor, a head or a budget it cannot read is UNKNOWN and changes
-# nothing past it; a change GitHub refuses is named while the others go on; it changes no base
-# unless the budget, less that change and its restoration, stays at or over a third of the limit or
-# the floor set, reading the helper's reported budget too, and a 403 or 429 stops it; it pauses
-# before each change; a floor or an option value it cannot use is refused; and a listing of none
-# says 0.
+# request it could not set back, keeping the temporary base it still stands on; after that read
+# and before the first change of base it runs the repair helper on the head, with the floor, and
+# counts or names its outcome, a deferred one as still running; it lists 10 pull requests a page
+# and asks a page again after a resource limit or a server error, up to three tries; --dry-run
+# changes nothing; --pull-request limits it to one pull request under the same rules; a listing, a
+# page, a cursor, a head or a budget it cannot read is UNKNOWN and changes nothing past it; a
+# change GitHub refuses is named while the others go on; it changes no base unless the budget,
+# less that change and its restoration, stays at or over a third of the limit or the floor set,
+# reading the helper's reported budget too, and a 403 or 429 stops it; it pauses before each
+# change; a floor or an option value it cannot use is refused; and a listing of none says 0.
 #
 # A stand-in `gh` on PATH answers the script's calls from files a case writes: the GraphQL listing
 # (`api graphql`, one page a file, `page.<cursor or first>`; each line of `list-failures` is the
 # error output of one failed call, in order, before the page is served); the GraphQL read of one
 # pull request (`-F number=<n>`: the line of `pr.<n>`, the first of several lines each read, or
 # else its node of a page; the error output `fail-read.<n>` holds); main's tip (`git/ref/heads/main`,
-# always MAIN); the making of a branch (`POST git/refs`, kept as `made`, or failing with the error
-# output `fail-create` holds); a change of a pull request's base (`PATCH pulls/<n> -f base=<b>`:
-# each call takes the next line of `patch-failures.<n>`, an error output to fail with or `-` for
-# none; else it appends the base to `bases.<n>` and answers with the head `head-after.<n>` holds,
-# its own by default); and the deletion of a branch (`DELETE git/refs/heads/<b>`, kept as
-# `deleted`, or failing with the error output `fail-delete` holds). Each REST answer spends one
-# call of the `remaining limit` that `budget` holds, `9000 15000` by default, and reports what is
-# left in `X-RateLimit-Remaining` and `X-RateLimit-Limit`, except where `budget` holds `none`, or
-# for #<n>'s changes where `no-budget.<n>` exists. A stand-in repair helper, passed as
-# --repair-helper (or as `go` on PATH for the default command), takes only the one argument vector
-# the sweep owes it, spends `repair-calls` calls (2 by default) and prints the outcome
-# `repair.<n>` holds (no-legacy-run by default) with the budget left as its `rate`, unless
-# `repair-no-rate` exists; where `repair-exit.<n>` exists it prints that and exits 1. A stand-in
-# `sleep` logs the pause. Every stand-in refuses a call of any other shape, and logs each call to
-# `calls`.
+# always `main_sha`); the making of a branch (`POST git/refs`, kept as `made`, or failing with the
+# error output `fail-create` holds); a change of a pull request's base
+# (`PATCH pulls/<n> -f base=<b>`: each call takes the next line of `patch-failures.<n>`, an error
+# output to fail with or `-` for none; else it appends the base to `bases.<n>` and answers with the
+# head `head-after.<n>` holds, its own by default); and the deletion of a branch
+# (`DELETE git/refs/heads/<b>`, kept as `deleted`, or failing with the error output `fail-delete`
+# holds). Each REST answer spends one call of the `remaining limit` that `budget` holds,
+# `9000 15000` by default, and reports what is left in `X-RateLimit-Remaining` and
+# `X-RateLimit-Limit`, except where `budget` holds `none`, or for #<n>'s changes where
+# `no-budget.<n>` exists. A stand-in repair helper, passed as --repair-helper (or as `go` on PATH
+# for the default command), takes only the one argument vector the sweep owes it, spends
+# `repair-calls` calls (2 by default) and prints the outcome `repair.<n>` holds (no-legacy-run by
+# default) with the budget left as its `rate`, unless `repair-no-rate` exists; where
+# `repair-exit.<n>` exists it prints that and exits 1. A stand-in `sleep` logs the pause. Every
+# stand-in refuses a call of any other shape, and logs each call to `calls`.
 #
 # Run from anywhere: .github/scripts/private-names-sweep.test.sh
 # CI runs it in ci.yaml's test job.
@@ -292,12 +292,12 @@ check "asks for 10 pull requests a page, the size GitHub answers" \
 check "reads the second page by the first page's cursor" "$(contains "$(cat "$dir/calls")" '^api graphql .* -f after=c1$')"
 check "makes the temporary base at main's tip" "$(is "$(cat "$dir/made" 2> /dev/null)" "$temp $main_sha")"
 for number in 1 5 6 8 9; do
-  check "reads #$number again, moves it to the temporary base and back to main, then runs the helper" \
-    "$(is "$(events "$dir" "$number"):$(bases "$dir" "$number")" "read away back repair:$temp main")"
+  check "reads #$number again, runs the helper on its head, then moves it to the temporary base and back to main" \
+    "$(is "$(events "$dir" "$number"):$(bases "$dir" "$number")" "read repair away back:$temp main")"
 done
 check "sends the base alone, so no title or body changes" \
   "$(is "$(grep -c -- '--method PATCH' "$dir/calls"):$(grep -c -E -- '--method PATCH .*(title|body|--input)' "$dir/calls" || true)" 10:0)"
-check "runs the helper on the head it moved, with the floor and --apply, and no edit time" \
+check "runs the helper on the head it reads before the change, with the floor and --apply, and no edit time" \
   "$(contains "$(cat "$dir/calls")" "^helper edit repair --repo acme/widgets --pull-request 1 --head $(sha 1) --keep-calls 5000 --apply$")"
 for number in 2 3 4 7 10; do
   check "reads #$number no more and changes nothing of it" "$(is "$(events "$dir" "$number"):$(bases "$dir" "$number")" ":")"
@@ -389,8 +389,8 @@ page "$dir" first 2 "" "$(pr 1 same false 0)" "$(pr 2 same false 0)"
 echo 'gh: Validation Failed (HTTP 422)' > "$dir/patch-failures.1"
 run_sweep "$dir"
 check "exits 1" "$(is "$status" 1)"
-check "moves the other" "$(is "$(events "$dir" 2):$(bases "$dir" 2)" "read away back repair:$temp main")"
-check "sets back no base GitHub refused to change" "$(is "$(events "$dir" 1):$(bases "$dir" 1)" "read away:")"
+check "moves the other" "$(is "$(events "$dir" 2):$(bases "$dir" 2)" "read repair away back:$temp main")"
+check "sets back no base GitHub refused to change" "$(is "$(events "$dir" 1):$(bases "$dir" 1)" "read repair away:")"
 check "names the one it could not move" "$(contains "$out" ' 0 of them approved on a tracked branch, 1 could not be moved (#1); of their')"
 
 echo "case: a 403 or 429 stops the sweep where it is"
@@ -415,25 +415,25 @@ check "a read refused with 403: exits 1 and changes nothing after it" \
 echo "case: no base changes unless the budget, less that change and its restoration, stays at or over a third of the limit"
 dir=$(stub budget)
 page "$dir" first 2 "" "$(pr 1 same false 0)" "$(pr 2 same false 0)"
-echo '5004 15000' > "$dir/budget"
+echo '5006 15000' > "$dir/budget"
 run_sweep "$dir"
 check "exits 1" "$(is "$status" 1)"
 check "says how many calls are left, of what, the floor, and what it left" \
   "$(contains "$out" 'stopped before #2: 4998 of the 15000 REST calls of this hour are left, .* under the 5000 kept for other sessions.*; left unswept: #2$')"
-check "moves the first, and nothing after it" \
-  "$(is "$(bases "$dir" 1):$(events "$dir" 2)" "$temp main:")"
+check "moves the first, and of #2 only reads it and runs the helper, changing no base" \
+  "$(is "$(bases "$dir" 1):$(bases "$dir" 2):$(events "$dir" 2)" "$temp main::read repair")"
 dir=$(stub budget-reserve)
 page "$dir" first 2 "" "$(pr 1 same false 0)" "$(pr 2 same false 0)"
-echo '5007 15000' > "$dir/budget"
+echo '5009 15000' > "$dir/budget"
 run_sweep "$dir"
-check "it keeps the restoration's call: 5001 left over a floor of 5000 room for the change alone, so it stops before #2" \
-  "$(is "$status:$(contains "$out" 'stopped before #2: 5001 of the 15000'):$(events "$dir" 2)" 1:true:)"
+check "it keeps the restoration's call: 5001 left over a floor of 5000 room for the change alone, so it stops before #2's change" \
+  "$(is "$status:$(contains "$out" 'stopped before #2: 5001 of the 15000'):$(bases "$dir" 2):$(events "$dir" 2)" "1:true::read repair")"
 dir=$(stub budget-helper)
 page "$dir" first 2 "" "$(pr 1 same false 0)" "$(pr 2 same false 0)"
 echo 4000 > "$dir/repair-calls"
 run_sweep "$dir"
-check "it reads the budget the helper reports, not a fixed cost: 4000 calls spent there stop it before #2" \
-  "$(is "$status:$(contains "$out" 'stopped before #2: 4996 of the 15000'):$(events "$dir" 2)" 1:true:)"
+check "it reads the budget the helper reports, not a fixed cost: 4000 calls spent there stop it before #1's change" \
+  "$(is "$status:$(contains "$out" 'stopped before #1: 4998 of the 15000'):$(events "$dir" 1):$(bases "$dir" 1)" "1:true:read repair:")"
 dir=$(stub budget-small-token)
 page "$dir" first 2 "" "$(pr 1 same false 0)" "$(pr 2 same false 0)"
 echo '4999 5000' > "$dir/budget"
@@ -455,7 +455,7 @@ page "$dir" first 2 "" "$(pr 1 same false 0)" "$(pr 2 same false 0)"
 touch "$dir/repair-no-rate"
 run_sweep "$dir"
 check "a helper that reports no budget: exits 1, UNKNOWN, and changes nothing after it" \
-  "$(is "$status:$(contains "$out" 'UNKNOWN: the repair helper reported no budget after #1'):$(events "$dir" 2)" 1:true:)"
+  "$(is "$status:$(contains "$out" 'UNKNOWN: the repair helper reported no budget after #1'):$(bases "$dir" 1):$(events "$dir" 2)" 1:true::)"
 
 echo "case: a pull request in the merge queue is passed over before any change"
 dir=$(stub queued)
@@ -465,7 +465,7 @@ run_sweep "$dir"
 check "exits 0" "$(is "$status" 0)"
 check "passes over one the listing shows queued, without reading it again" "$(is "$(events "$dir" 1):$(bases "$dir" 1)" ":")"
 check "passes over one queued since the listing, at its read before the change" "$(is "$(events "$dir" 2):$(bases "$dir" 2)" "read:")"
-check "moves the other" "$(is "$(events "$dir" 3)" "read away back repair")"
+check "moves the other" "$(is "$(events "$dir" 3)" "read repair away back")"
 check "counts both as queued" "$(contains "$out" ' 2 in the merge queue and 0 not yet approved .* 1 moved to the temporary base and back')"
 
 echo "case: a base is set back to main even when a change fails"
@@ -474,15 +474,15 @@ page "$dir" first 1 "" "$(pr 1 same false 0)"
 echo 'gh: Bad Gateway (HTTP 502)' > "$dir/patch-failures.1"
 run_sweep "$dir"
 check "a change away that failed with no refusal (it may have landed): sets the base to main all the same" \
-  "$(is "$(events "$dir" 1):$(bases "$dir" 1)" "read away back:main")"
+  "$(is "$(events "$dir" 1):$(bases "$dir" 1)" "read repair away back:main")"
 check "names it, exits 1, and deletes the temporary base" \
   "$(is "$status:$(contains "$out" ', 1 could not be moved (#1);'):$(cat "$dir/deleted" 2> /dev/null)" "1:true:$temp")"
 dir=$(stub back-retried)
 page "$dir" first 1 "" "$(pr 1 same false 0)"
 printf '%s\n' - 'gh: Bad Gateway (HTTP 502)' > "$dir/patch-failures.1"
 run_sweep "$dir"
-check "a return that fails once is tried again: the base is main, the helper runs, exits 0" \
-  "$(is "$(events "$dir" 1):$(bases "$dir" 1):$status" "read away back back repair:$temp main:0")"
+check "a return that fails once is tried again: the helper ran first, the base is main, exits 0" \
+  "$(is "$(events "$dir" 1):$(bases "$dir" 1):$status" "read repair away back back:$temp main:0")"
 
 echo "case: a base that cannot be set back is named, and its temporary base kept"
 dir=$(stub back-fails)
@@ -492,8 +492,8 @@ run_sweep "$dir"
 check "exits 1" "$(is "$status" 1)"
 check "names #1, why, and the base it is left on" \
   "$(contains "$out" "#1's base could not be set back to main (gh: Validation Failed (HTTP 422)): it is still $temp")"
-check "runs no helper on #1, and moves #2" \
-  "$(is "$(events "$dir" 1)|$(events "$dir" 2)" "read away back back|read away back repair")"
+check "runs the helper on #1 before its change, and moves #2" \
+  "$(is "$(events "$dir" 1)|$(events "$dir" 2)" "read repair away back back|read repair away back")"
 check "keeps the temporary base, naming what stands on it" \
   "$(is "$(contains "$out" "kept $temp, still the base of #1"):$([ -e "$dir/deleted" ] && echo deleted || echo kept):$(grep -c DELETE "$dir/calls" || true)" true:kept:0)"
 check "counts it" "$(contains "$out" ', 1 could not be moved back to main (#1);')"
@@ -515,12 +515,12 @@ run_sweep "$dir"
 check "exits 0" "$(is "$status" 0)"
 check "a new head, another base or a merge since the listing: read, and nothing changed" \
   "$(is "$(events "$dir" 1)|$(events "$dir" 2)|$(events "$dir" 3)|$(bases "$dir" 1)$(bases "$dir" 2)$(bases "$dir" 3)" "read|read|read|")"
-check "a head that moved under the change: the base is set back, and the helper runs on the head the return names" \
-  "$(is "$(bases "$dir" 4):$(contains "$(cat "$dir/calls")" "^helper .* --pull-request 4 --head $(sha 94) ")" "$temp main:true")"
+check "a head that moved under the change: the base is set back, and the helper ran on the head read before the change" \
+  "$(is "$(bases "$dir" 4):$(contains "$(cat "$dir/calls")" "^helper .* --pull-request 4 --head $(sha 4) ")" "$temp main:true")"
 check "says which head moved" "$(contains "$out" "#4's head moved from $(sha 4) to $(sha 94)")"
 check "counts them" "$(contains "$out" ' 3 changed since the listing, 1 moved to the temporary base and back')"
 
-echo "case: the helper's outcome on the pr-title.yaml row the change away left is printed, and a refusal named"
+echo "case: the helper's outcome on the head's pr-title.yaml row, read before the change away, is printed, and a refusal named"
 dir=$(stub legacy)
 page "$dir" first 5 "" "$(pr 1 same false 0)" "$(pr 2 same false 0)" "$(pr 3 same false 0)" "$(pr 4 same false 0)" "$(pr 5 same false 0)"
 echo '{"result": "repaired", "run": 11, "attempt": 1, "conclusion": "failure", "new_attempt": 2, "reason": "run 11 attempt 1 started before the title edit"}' > "$dir/repair.1"
@@ -530,18 +530,20 @@ echo '{"result": "error", "reason": "GET runs: HTTP 502"}' > "$dir/repair.4"
 echo '{"result": "deferred", "run": 15, "status": "queued", "reason": "run 15 attempt 1 is queued"}' > "$dir/repair.5"
 run_sweep "$dir"
 check "a failed row repaired: prints the outcome" "$(contains "$out" "^private-names-sweep: #1's pr-title.yaml row: repaired: run 11 attempt 1 started before the title edit$")"
-check "a passing row left alone: prints it, and calls nothing more on #2" \
-  "$(is "$(contains "$out" "^private-names-sweep: #2's pr-title.yaml row: legacy-passed: run 12"):$(events "$dir" 2)" "true:read away back repair")"
+check "a passing row left alone: prints it, and calls nothing more on #2 than its move" \
+  "$(is "$(contains "$out" "^private-names-sweep: #2's pr-title.yaml row: legacy-passed: run 12"):$(events "$dir" 2)" "true:read repair away back")"
 check "a refusal and an error: printed" \
   "$(is "$(contains "$out" "#3's pr-title.yaml row: current-text: no title or body edit came after run 13"):$(contains "$out" "#4's pr-title.yaml row: error: GET runs: HTTP 502")" true:true)"
 check "counts each, names the rows not repaired, and exits 1" \
   "$(is "$status:$(contains "$out" '; of their pr-title.yaml rows 1 repaired, 1 needed no repair, 1 were still running, 2 were not repaired (#3 current-text, #4 error)$')" 1:true)"
+check "a row still running: printed, counted as still running above, and #5 still moved after the helper" \
+  "$(is "$(contains "$out" "^private-names-sweep: #5's pr-title.yaml row: deferred: run 15 attempt 1 is queued$"):$(events "$dir" 5)" "true:read repair away back")"
 dir=$(stub legacy-helper-fails)
 page "$dir" first 2 "" "$(pr 1 same false 0)" "$(pr 2 same false 0)"
 echo 'pr-title-repair: no document could be written' > "$dir/repair-exit.1"
 run_sweep "$dir"
-check "a helper that exits with no outcome: names it, and stops UNKNOWN before #2" \
-  "$(is "$status:$(contains "$out" "#1's pr-title.yaml row: failed: the helper exited 1 with no outcome (pr-title-repair: no document could be written)"):$(contains "$out" 'UNKNOWN: the repair helper reported no budget after #1'):$(events "$dir" 2)" 1:true:true:)"
+check "a helper that exits with no outcome: names it, and stops UNKNOWN before #1's change" \
+  "$(is "$status:$(contains "$out" "#1's pr-title.yaml row: failed: the helper exited 1 with no outcome (pr-title-repair: no document could be written)"):$(contains "$out" 'UNKNOWN: the repair helper reported no budget after #1'):$(bases "$dir" 1):$(events "$dir" 2)" 1:true:true::)"
 
 echo "case: --pull-request sweeps that one pull request alone, under the same rules"
 dir=$(stub one)
@@ -549,7 +551,7 @@ page "$dir" first 3 "" "$(pr 1 same false 0)" "$(pr 2 same true 0)" "$(pr 3 same
 run_sweep "$dir" --pull-request 3
 check "exits 0" "$(is "$status" 0)"
 check "lists it alone, by its own read, and moves it" \
-  "$(is "$(grep -c 'pullRequests(states' "$dir/calls" || true):$(events "$dir" 3):$(events "$dir" 1)" "0:read read away back repair:")"
+  "$(is "$(grep -c 'pullRequests(states' "$dir/calls" || true):$(events "$dir" 3):$(events "$dir" 1)" "0:read read repair away back:")"
 check "counts one" "$(contains "$out" '^private-names-sweep: 1 open pull requests into main listed: .* 1 moved to the temporary base and back')"
 dir=$(stub one-draft)
 page "$dir" first 3 "" "$(pr 1 same false 0)" "$(pr 2 same true 0)" "$(pr 3 same false 0)"

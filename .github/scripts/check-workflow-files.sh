@@ -454,12 +454,12 @@ def check_one_condition(path: Path, jobs: dict) -> None:
         if "${{" not in name:
             if name in REQUIRED_CHECKS:
                 selected.add(str(job_id))
-            if name in REQUIRED_CHECKS and own:
-                problem(path, f"{path}: job '{job_id}' is named {name} by {given}, a check main's "
-                              f"ruleset requires, as a plain word, and carries an `if:`, so where "
-                              f"that `if:` skips the job its check run {name} reads as a pass. Write "
-                              f"the `if:` into the name: `${{{{ <if> && '{name}' || '<another "
-                              f"name>' }}}}`." + limits(path))
+                if own:
+                    problem(path, f"{path}: job '{job_id}' is named {name} by {given}, a check main's "
+                                  f"ruleset requires, as a plain word, and carries an `if:`, so where "
+                                  f"that `if:` skips the job its check run {name} reads as a pass. Write "
+                                  f"the `if:` into the name: `${{{{ <if> && '{name}' || '<another "
+                                  f"name>' }}}}`." + limits(path))
             continue
         yields = carried_names(name) & set(REQUIRED_CHECKS)
         if not yields:

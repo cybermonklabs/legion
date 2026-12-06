@@ -94,8 +94,6 @@ type runList struct {
 type checkRun struct {
 	ID         int64      `json:"id"`
 	Name       string     `json:"name"`
-	Status     string     `json:"status"`
-	Conclusion string     `json:"conclusion"`
 	StartedAt  *time.Time `json:"started_at"`
 	CheckSuite struct {
 		ID int64 `json:"id"`
@@ -103,8 +101,7 @@ type checkRun struct {
 }
 
 type checkRunList struct {
-	TotalCount int        `json:"total_count"`
-	CheckRuns  []checkRun `json:"check_runs"`
+	CheckRuns []checkRun `json:"check_runs"`
 }
 
 // editsQuery reads a pull request's newest body edit (userContentEdits lists the newest first)
@@ -114,7 +111,6 @@ const editsQuery = `query($owner:String!,$name:String!,$number:Int!){repository(
 type editHistory struct {
 	Repository struct {
 		PullRequest *struct {
-			Number           int `json:"number"`
 			UserContentEdits struct {
 				Nodes []*struct {
 					EditedAt time.Time `json:"editedAt"`

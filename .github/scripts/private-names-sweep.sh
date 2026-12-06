@@ -18,22 +18,25 @@
 # once more, and one that fails again is named and its temporary base kept, since deleting a pull
 # request's base closes it.
 #
-# The change away runs pr-title.yaml, which ignores only main, on the merge into the temporary
-# base, and its row stays on the head after the return. So after each return the sweep runs the
-# repair helper of tools/ci/cmd/pr-title-repair, `edit repair --repo --pull-request --head
-# --keep-calls <floor> --apply` with no --edited-at (the helper reads the newest title or body edit
-# from the live history; a change of base is none), which re-runs the head's newest pr-title.yaml
-# run only where it failed or was cancelled before a newer text edit, and prints its outcome. One
-# still running is deferred: .github/workflows/pr-title-repair.yaml takes it when it ends. The
-# helper runs as `go -C <repository root>/tools run ./ci/cmd/pr-title-repair`, or as the executable
-# --repair-helper names (a wrapper that supplies a credential), from one fixed argument vector.
+# The change away runs pr-title.yaml on the merge into the temporary base, and its job skips a
+# change of the base alone, so it posts no `pr-title` row; but while that run is queued or running,
+# the repair helper would defer at it and never reach an older failed or cancelled row behind it,
+# and pr-title-repair.yaml never takes a skipped run. So before each change away, after the read
+# just before it, the sweep runs the repair helper of tools/ci/cmd/pr-title-repair, `edit repair
+# --repo --pull-request --head --keep-calls <floor> --apply` with no --edited-at (the helper reads
+# the newest title or body edit from the live history; a change of base is none), which re-runs
+# the head's newest pr-title.yaml run only where it failed or was cancelled before a newer text
+# edit, and prints its outcome. One still running is deferred:
+# .github/workflows/pr-title-repair.yaml takes it when it ends. The helper runs as `go -C
+# <repository root>/tools run ./ci/cmd/pr-title-repair`, or as the executable --repair-helper
+# names (a wrapper that supplies a credential), from one fixed argument vector.
 #
 # It passes over a pull request from a fork, whose head the workflow skips (it posts no
 # `private-names` there), a draft, which `ready_for_review` starts the workflow for, one in the merge
 # queue, which a change of base would take out of it, and one on a `legion/<KEY>` branch, the one
 # shape of branch a Legion daemon tracks (`packages/daemon/internal/claim/branch.go#BranchIssue`),
 # whose review decision is not APPROVED: a new check run on such a head wakes or messages that
-# issue's Legion roles, and the pull request takes the check at the push or edit that answers its
+# issue's Legion roles, and the pull request takes the check at the push that answers its
 # review. An approved one is moved all the same: main keeps an approval across pushes
 # (`dismiss_stale_reviews_on_push` is false), and nothing else would start the check on its head
 # before the merge. A tracked pull request approved after a sweep, with no push since the workflow
@@ -184,6 +187,13 @@ refused() {
   fi
 }
 
+# take_budget <remaining> <limit>: sets `remaining` and `limit`; fails where either is no whole
+# number.
+take_budget() {
+  [[ $1 =~ ^[0-9]+$ && $2 =~ ^[0-9]+$ ]] || return 1
+  remaining=$1 limit=$2
+}
+
 # budget_of <answer of gh api --include>: sets `remaining` and `limit` from its headers; fails where
 # it carries either not.
 budget_of() {
@@ -191,17 +201,20 @@ budget_of() {
   tr -d '\r' < "$1" > "$work/headers"
   r=$(awk -F': *' 'tolower($1) == "x-ratelimit-remaining" { print $2; exit }' "$work/headers")
   l=$(awk -F': *' 'tolower($1) == "x-ratelimit-limit" { print $2; exit }' "$work/headers")
-  [[ $r =~ ^[0-9]+$ && $l =~ ^[0-9]+$ ]] || return 1
-  remaining=$r limit=$l
+  take_budget "$r" "$l"
 }
 
 # body_of <answer of gh api --include>: its JSON body, the lines after the headers.
 body_of() { tr -d '\r' < "$1" | awk 'body; /^$/ { body = 1 }'; }
 
+# floor_now: sets `floor`, the calls kept for other sessions: SWEEP_KEEP_CALLS, or a third of the
+# limit GitHub last reported.
+floor_now() { floor=${keep:-$((limit / 3))}; }
+
 # room <calls>: whether the calls GitHub last reported left, less <calls>, stay at or over the
 # floor, which it sets.
 room() {
-  floor=${keep:-$((limit / 3))}
+  floor_now
   [ $((remaining - $1)) -ge "$floor" ]
 }
 
@@ -257,12 +270,12 @@ read_pull() {
 # the pull request over, or to nothing: changed (not open into main, or a head other than [head]),
 # fork, draft, queued, tracked (on a tracked branch, not approved) or carried.
 classify() {
-  IFS=$'\t' read -r number sha origin state branch decision oid runs queue status base <<< "$1"
+  IFS=$'\t' read -r number sha origin state branch decision oid runs queue pr_state base <<< "$1"
   why='' on_tracked=no
   if [[ $branch =~ $TRACKED ]]; then
     on_tracked=yes
   fi
-  if [ "$status" != OPEN ] || [ "$base" != main ] || [ "$sha" != "${2:-$sha}" ]; then
+  if [ "$pr_state" != OPEN ] || [ "$base" != main ] || [ "$sha" != "${2:-$sha}" ]; then
     why=changed
   elif [ "$origin" = fork ]; then
     why=fork
@@ -300,11 +313,11 @@ if [ -n "$only" ]; then
     unknown "#$only of $repo could not be read ($(head -n 1 "$work/error")), so none was moved"
   fi
   classify "$(cat "$work/pull")"
-  if [ "$status" = OPEN ] && [ "$base" = main ]; then
+  if [ "$pr_state" = OPEN ] && [ "$base" = main ]; then
     cp "$work/pull" "$work/pulls"
     total=1
   else
-    echo "private-names-sweep: #$only is not an open pull request into main (state $status, base $base), so it was passed over"
+    echo "private-names-sweep: #$only is not an open pull request into main (state $pr_state, base $base), so it was passed over"
     total=0
   fi
 else
@@ -380,7 +393,6 @@ if [ ${#candidates[@]} -gt 0 ]; then
     pending=${numbers[*]:i}
     classify "${candidates[i]}"
     listed_sha=$sha
-    room 2 || stop "before #$number" "its change of base and the restoration"
     if ! read_pull "$number"; then
       refused "$work/error" "the read of #$number"
       echo "::error::private-names-sweep: #$number could not be read ($(head -n 1 "$work/error")), so its base was not changed and its head $listed_sha still carries no $CHECK check run" >&2
@@ -390,11 +402,36 @@ if [ ${#candidates[@]} -gt 0 ]; then
     classify "$(cat "$work/pull")" "$listed_sha"
     if [ -n "$why" ]; then
       pass_over
-      echo "private-names-sweep: passed over #$number at its read before the change: $why (state $status, base $base, head $sha, $queue)"
+      echo "private-names-sweep: passed over #$number at its read before the change: $why (state $pr_state, base $base, head $sha, $queue)"
       continue
     fi
     [ "$oid" = "$sha" ] || unknown "#$number's last commit read $oid, not its head $sha, so the sweep stopped there"
 
+    # The repair comes first: a run the change away starts would defer it while queued or running.
+    floor_now
+    sleep "$pause"
+    helper_status=0
+    "${helper[@]}" edit repair --repo "$repo" --pull-request "$number" --head "$sha" --keep-calls "$floor" --apply \
+      > "$work/repair.json" 2> "$work/repair.error" || helper_status=$?
+    result='' reason='' r='' l=''
+    if [ "$helper_status" -eq 0 ]; then
+      IFS=$'\x1f' read -r result reason r l <<< "$(jq -r '[.result, .reason, .rate.remaining, .rate.limit] |
+        map(. // "" | tostring) | join("\u001f")' "$work/repair.json" 2> /dev/null || true)"
+    fi
+    if [ -z "$result" ]; then
+      result=failed reason="the helper exited $helper_status with no outcome ($(head -n 1 "$work/repair.error"))"
+    fi
+    echo "private-names-sweep: #$number's pr-title.yaml row: $result: $reason"
+    case $result in
+      repaired | already-handled) repaired=$((repaired + 1)) ;;
+      legacy-passed | no-legacy-run) untouched=$((untouched + 1)) ;;
+      deferred) deferred=$((deferred + 1)) ;;
+      *) unrepaired+=("#$number $result") ;;
+    esac
+    take_budget "$r" "$l" ||
+      unknown "the repair helper reported no budget after #$number, so the budget left is unknown and the sweep stopped"
+
+    room 2 || stop "before #$number" "its change of base and the restoration"
     sleep "$pause"
     away=yes
     if ! gh api --include --method PATCH "repos/$repo/pulls/$number" -f base="$temp_base" > "$work/answer" 2> "$work/error"; then
@@ -437,31 +474,7 @@ if [ ${#candidates[@]} -gt 0 ]; then
     echo "private-names-sweep: moved #$number to $temp_base and back to main, which starts $CHECK on head $head"
     [ "$head" = "$sha" ] || echo "private-names-sweep: #$number's head moved from $sha to $head after its read; the return to main scans $head"
     budget_of "$work/answer" ||
-      unknown "#$number's change of base answered no X-RateLimit-Remaining or X-RateLimit-Limit, so the budget left is unknown and the sweep stopped before it read #$number's pr-title.yaml row"
-
-    floor=${keep:-$((limit / 3))}
-    sleep "$pause"
-    helper_status=0
-    "${helper[@]}" edit repair --repo "$repo" --pull-request "$number" --head "$head" --keep-calls "$floor" --apply \
-      > "$work/repair.json" 2> "$work/repair.error" || helper_status=$?
-    result='' reason='' r='' l=''
-    if [ "$helper_status" -eq 0 ]; then
-      IFS=$'\x1f' read -r result reason r l <<< "$(jq -r '[.result, .reason, .rate.remaining, .rate.limit] |
-        map(. // "" | tostring) | join("\u001f")' "$work/repair.json" 2> /dev/null || true)"
-    fi
-    if [ -z "$result" ]; then
-      result=failed reason="the helper exited $helper_status with no outcome ($(head -n 1 "$work/repair.error"))"
-    fi
-    echo "private-names-sweep: #$number's pr-title.yaml row: $result: $reason"
-    case $result in
-      repaired | already-handled) repaired=$((repaired + 1)) ;;
-      legacy-passed | no-legacy-run) untouched=$((untouched + 1)) ;;
-      deferred) deferred=$((deferred + 1)) ;;
-      *) unrepaired+=("#$number $result") ;;
-    esac
-    [[ $r =~ ^[0-9]+$ && $l =~ ^[0-9]+$ ]] ||
-      unknown "the repair helper reported no budget after #$number, so the budget left is unknown and the sweep stopped"
-    remaining=$r limit=$l
+      unknown "#$number's change of base answered no X-RateLimit-Remaining or X-RateLimit-Limit, so the budget left is unknown and the sweep stopped"
   done
   pending=''
 fi

@@ -103,12 +103,11 @@ workflow writes each in full.
   fork's event of the four types.
 
 So the list's verdict at an edit of the title or the body of a pull request of this repository
-into main is reported under `pr-title`, which main's ruleset requires, and no longer under
-`private-names`. The edit job scans the head's files with the current list too, as each edit's
-run did before, so no older scan stands in for it. A private name in the edited title or body,
-or in a file of the head, then fails `pr-title` and holds the pull request out of the queue,
-where under `private-names` it blocks nothing until the ruleset requires that name. That is a
-stronger check, and main's ruleset is unchanged.
+into main is reported under `pr-title`, which main's ruleset requires. The edit job scans the
+head's files with the current list too, so no older scan stands in for it. A private name in the
+edited title or body, or in a file of the head, then fails `pr-title` and holds the pull request
+out of the queue, where under `private-names` it blocks nothing until the ruleset requires that
+name.
 
 ## Why the job has a check name of its own, and skips a fork's pull request
 
@@ -143,9 +142,12 @@ name and without it right after, lists the open pull requests into main whose re
 same-repository head carries no `private-names` check run and that are not in the merge queue,
 which a change of base would take them out of, and changes each one's base, alone, to a branch
 it makes at main's tip and back to main. The return into main runs the scan job, and neither
-change runs ci.yaml. The change away runs pr-title.yaml on the merge into that branch, so the
-sweep then runs the edit job's repair helper on the head (the section on why the edit job holds
-`actions: write`). It passes over a pull request on a `legion/<KEY>`
+change runs ci.yaml. The change away runs pr-title.yaml on the merge into that branch, whose job
+skips a change of the base alone and posts no `pr-title`; but while that run is queued or running,
+the repair helper would defer at it and never reach an older row behind it. So the sweep runs the
+edit job's repair helper on the head first, after its read just before the change away (the
+section on why the edit job holds `actions: write`), for an old failed or cancelled row with a
+newer text edit. It passes over a pull request on a `legion/<KEY>`
 branch, the one a Legion daemon tracks, until it is approved: a new check run there wakes or
 messages that issue's Legion roles, and such a pull request takes the check at the push that
 answers its review. An approved one is moved all the same: main keeps an approval across
@@ -160,15 +162,15 @@ The scan job skips a fork's pull request, by the same-event id pair
 actions/checkout refuses a fork's head under `pull_request_target`, and its verdict would let a
 fork's author probe the list one guess at a time. Its name is an expression whose condition is
 its `if:`, so a skipped run posts the expression's text, not `private-names`, and a fork's head
-carries no `private-names` check from this workflow. The edit job runs at a fork's edit, but only
-its public-only text step, with no list and no checkout of the head (the next section). Once the
-ruleset requires the name, a fork's pull request therefore waits out of the queue until its
-branch is taken into this repository, unless a job of its own workflow files carries the name:
-rule 9 refuses that in its ci-ok while the pull request leaves the rule as main has it, and the
-review of its workflow files holds back one that does not. Until the ruleset requires the name, a
-fork's change gets the public rules alone before it merges (its own pull-request jobs, the edit
-job here at an edit of its title or body, and the merge group's), and no term of the list is
-checked against it.
+carries no `private-names` check from this workflow. The edit job runs at a fork's edit, but of
+its checks, only the public-only text step, with no list and no checkout of the head (the next
+section). Once the ruleset requires the name, a fork's pull request therefore waits out of the
+queue until its branch is taken into this repository, unless a job of its own workflow files
+carries the name: rule 9 refuses that in its ci-ok while the pull request leaves the rule as main
+has it, and the review of its workflow files holds back one that does not. Until the ruleset
+requires the name, a fork's change gets the public rules alone before it merges (its own
+pull-request jobs, the edit job here at an edit of its title or body, and the merge group's), and
+no term of the list is checked against it.
 
 ## The edit job, and a fork's public-only path
 

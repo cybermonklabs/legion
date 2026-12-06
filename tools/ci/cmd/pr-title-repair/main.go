@@ -88,10 +88,7 @@ wrote a complete document, 1 when it is incomplete (a read refused, the budget's
 pr-title.yaml attempt from before the merge still running); 1 when no document could be written;
 2 for a command line it refuses.`
 
-var (
-	repoPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
-	shaPattern  = regexp.MustCompile(`^[0-9a-f]{40}$`)
-)
+var repoPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
 // common holds the flags every mode takes.
 type common struct {
@@ -186,7 +183,7 @@ func newEditRepair(getenv func(string) string, write writer, summary func(prtitl
 			if pull <= 0 {
 				return usageError{fmt.Errorf("--pull-request %d is not a pull request number", pull)}
 			}
-			if !shaPattern.MatchString(head) {
+			if !prtitle.IsSHA(head) {
 				return usageError{fmt.Errorf("--head %q is not a commit's 40 hexadecimal digits", head)}
 			}
 			request := prtitle.EditRequest{PullRequest: pull, Head: head}
@@ -272,42 +269,36 @@ func newCutoverRun(getenv func(string) string, write writer, stderr io.Writer) *
 			if err != nil {
 				return err
 			}
-			var merged time.Time
-			var inventory prtitle.Inventory
+			repairer := &prtitle.Repairer{Client: prtitle.DefaultClient(getenv("GITHUB_TOKEN"), floor), Repository: c.repo, Apply: apply}
+			var outcomes []prtitle.Outcome
+			var complete bool
+			var incomplete []string
+			var document any
 			if mergedAt != "" {
-				if merged, err = parseTime("merged-at", mergedAt); err != nil {
+				merged, err := parseTime("merged-at", mergedAt)
+				if err != nil {
 					return err
 				}
+				taken := repairer.Inventory(cmd.Context(), merged)
+				outcomes, complete, incomplete, document = taken.Outcomes, taken.Complete, taken.Incomplete, taken
 			} else {
 				file, err := os.Open(inventoryPath)
 				if err != nil {
 					return usageError{err}
 				}
-				inventory, err = prtitle.ReadInventory(file)
+				inventory, err := prtitle.ReadInventory(file)
 				file.Close()
 				if err != nil {
 					return usageError{fmt.Errorf("%s: %w", inventoryPath, err)}
 				}
-			}
-			repairer := &prtitle.Repairer{Client: prtitle.DefaultClient(getenv("GITHUB_TOKEN"), floor), Repository: c.repo, Apply: apply}
-			var outcomes []prtitle.Outcome
-			var complete bool
-			var document any
-			if mergedAt != "" {
-				taken := repairer.Inventory(cmd.Context(), merged)
-				outcomes, complete, document = taken.Outcomes, taken.Complete, taken
-				for _, why := range taken.Incomplete {
-					fmt.Fprintf(stderr, "pr-title-repair: incomplete: %s\n", why)
-				}
-			} else {
 				applied, err := repairer.ApplyInventory(cmd.Context(), inventory)
 				if err != nil {
 					return usageError{fmt.Errorf("%s: %w", inventoryPath, err)}
 				}
-				outcomes, complete, document = applied.Outcomes, applied.Complete, applied
-				for _, why := range applied.Incomplete {
-					fmt.Fprintf(stderr, "pr-title-repair: incomplete: %s\n", why)
-				}
+				outcomes, complete, incomplete, document = applied.Outcomes, applied.Complete, applied.Incomplete, applied
+			}
+			for _, why := range incomplete {
+				fmt.Fprintf(stderr, "pr-title-repair: incomplete: %s\n", why)
 			}
 			if err := write(&c, document); err != nil {
 				return err

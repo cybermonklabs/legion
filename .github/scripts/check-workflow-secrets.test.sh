@@ -96,6 +96,27 @@ open(path, "w").write(text[:start] + block.replace(old, new) + text[end:])
 PY
 }
 
+# from_repo <source> <name> [where old new]...: a fixture holding the repository's workflow file
+# <source> under its own name, with each change in turn (mutate), checked. Where the repository
+# holds no such file, `status` is `missing`.
+from_repo() {
+  local source=$1 root file
+  root=$(fixture "$2")
+  shift 2
+  if [ ! -f "$source" ]; then
+    status=missing
+    out="no $source"
+    return
+  fi
+  file="$root/.github/workflows/$(basename "$source")"
+  cp "$source" "$file"
+  while [ $# -gt 0 ]; do
+    mutate "$file" "$1" "$2" "$3"
+    shift 3
+  done
+  run_check "$root"
+}
+
 release=$'    environment: release\n'
 names_env=$'    environment: private-names\n'
 
@@ -209,23 +230,14 @@ one forward-token ci.yaml $'on: pull_request\njobs:\n  test:\n    uses: ./.githu
 check "a pull request's call that forwards GITHUB_TOKEN alone: exits 0" "$(is "$status" 0)"
 
 echo "case: private-names.yaml's two jobs read the term list, in their fixed shape alone"
-# trusted <name> [where old new]: a fixture holding the repository's private-names.yaml, with one
-# change in the job <where> names, or in the whole file where <where> is `workflow`.
-trusted() {
-  local root
-  root=$(fixture "$1")
-  if [ ! -f "$trusted_file" ]; then
-    status=missing
-    out="no $trusted_file"
-    return
-  fi
-  cp "$trusted_file" "$root/.github/workflows/private-names.yaml"
-  if [ $# -eq 4 ]; then mutate "$root/.github/workflows/private-names.yaml" "$2" "$3" "$4"; fi
-  run_check "$root"
-}
 check "the repository holds .github/workflows/private-names.yaml" "$(is "$([ -f "$trusted_file" ] && echo yes)" yes)"
-trusted trusted-as-is
+from_repo "$trusted_file" trusted-as-is
 check "the repository's private-names.yaml as it is: exits 0" "$(is "$status" 0)"
+echo "case: G-real-scanners: the two jobs, the edit job's conditional fork step among them, pass as they are"
+check "G-real-scanners: private-names.yaml holds the jobs private-names and pr-title" \
+  "$(is "$(python3 -c 'import sys, yaml; print(" ".join(sorted(yaml.safe_load(open(sys.argv[1]))["jobs"])))' "$trusted_file")" "pr-title private-names")"
+check "G-real-scanners: both jobs as they are: exits 0" "$(is "$status" 0)"
+check "G-real-scanners: says how many workflows it read" "$(contains "$out" '^check-workflow-secrets: [0-9][0-9]* workflows checked')"
 # refuses <label> <where> <the reason, a regex> <old> <new>: one change of private-names.yaml, in
 # the job <where> names or in the whole file (`workflow`), which the check refuses naming that
 # reason as that job's first unmet requirement (the job private-names', for a change of the whole
@@ -235,13 +247,13 @@ refuses() {
   local job=$2
   [ "$job" != workflow ] || job=private-names
   n=$((n + 1))
-  trusted "trusted-$n" "$2" "$4" "$5"
+  from_repo "$trusted_file" "trusted-$n" "$2" "$4" "$5"
   check "$1: exits 1" "$(is "$status" 1)"
   check "$1: says why" "$(contains "$out" "job $job: names stored secret PRIVATE_NAME_TERMS, and only this job in its fixed shape may read it on pull_request_target, but $3")"
 }
 tree_env=$'          PRIVATE_NAME_SCAN_ROOT: ${{ github.workspace }}/candidate\n'
 text_env=$'          GH_TOKEN: ${{ github.token }}\n'
-echo "case: G-existing: each refusal of the one-job scanner, now of the scan job private-names"
+echo "case: G-existing: each refusal of the scan job private-names"
 refuses "the tree scan runs the head's copy of the script" private-names \
   "step 3, the scan of candidate/ runs .*candidate/.github/scripts/check-private-names.sh.*, not .*trusted/.github/scripts/check-private-names.sh" \
   '"$GITHUB_WORKSPACE/trusted/.github/scripts/check-private-names.sh"' '"$GITHUB_WORKSPACE/candidate/.github/scripts/check-private-names.sh"'
@@ -306,7 +318,7 @@ refuses "a write scope" private-names "its permissions are not contents, issues 
 same='github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id'
 refuses "no if: that keeps a fork's pull request out" private-names "its if: is not " \
   "    if: $same && !(github.event.changes.title || github.event.changes.body) && (github.event.action != 'edited' || github.event.changes.base)"$'\n' ''
-trusted trusted-deploy-key private-names "$tree_env" "$tree_env"$'          KEY: ${{ secrets.DEPLOY_KEY }}\n'
+from_repo "$trusted_file" trusted-deploy-key private-names "$tree_env" "$tree_env"$'          KEY: ${{ secrets.DEPLOY_KEY }}\n'
 check "the job reads DEPLOY_KEY too: exits 1, as any pull request's job reading it does" \
   "$(is "$status:$(contains "$out" 'names stored secret DEPLOY_KEY, PRIVATE_NAME_TERMS, but pull_request_target can start it')" 1:true)"
 root=$(fixture trusted-elsewhere)
@@ -316,13 +328,6 @@ if [ -f "$trusted_file" ]; then
   run_check "$root"
 fi
 check "the same job in a file of another name: exits 1" "$(is "$status" 1)"
-
-echo "case: G-real-scanners: the two jobs, the edit job's conditional fork step among them, pass as they are"
-trusted g-real-scanners
-check "G-real-scanners: private-names.yaml holds the jobs private-names and pr-title" \
-  "$(is "$(python3 -c 'import sys, yaml; print(" ".join(sorted(yaml.safe_load(open(sys.argv[1]))["jobs"])))' "$trusted_file")" "pr-title private-names")"
-check "G-real-scanners: both jobs as they are: exits 0" "$(is "$status" 0)"
-check "G-real-scanners: says how many workflows it read" "$(contains "$out" '^check-workflow-secrets: [0-9][0-9]* workflows checked')"
 
 echo "case: G-secret-fork: no step a fork's edit runs checks out its head or names the list, and neither does the job"
 terms_line=$'          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n'
@@ -407,42 +412,21 @@ refuses "G-shape: a container on the edit job" pr-title "the job carries contain
 refuses "G-shape: the edit job's if: that runs it on every event" pr-title \
   "its if: is not .(github.event.changes.title || github.event.changes.body)." \
   $'    if: (github.event.changes.title || github.event.changes.body)\n' $'    if: always()\n'
-root=$(fixture g-shape-no-list)
-status=missing
-if [ -f "$trusted_file" ]; then
-  cp "$trusted_file" "$root/.github/workflows/private-names.yaml"
-  mutate "$root/.github/workflows/private-names.yaml" pr-title "$terms_line$tree_env" "$tree_env"
-  mutate "$root/.github/workflows/private-names.yaml" pr-title "$text_env$terms_line" "$text_env"
-  mutate "$root/.github/workflows/private-names.yaml" pr-title $'    steps:\n' $'    steps:\n      - run: bun install\n'
-  run_check "$root"
-fi
+from_repo "$trusted_file" g-shape-no-list pr-title "$terms_line$tree_env" "$tree_env" \
+  pr-title "$text_env$terms_line" "$text_env" pr-title $'    steps:\n' $'    steps:\n      - run: bun install\n'
 check "G-shape: the edit job, reading no list, with a step of its own: exits 1" "$(is "$status" 1)"
 check "G-shape: the edit job, reading no list, with a step of its own: says why" \
   "$(contains "$out" "job pr-title: reads no stored secret, but is one of the two jobs of private-names.yaml, which hold their fixed shape on pull_request_target, and it does not run exactly its 7 steps")"
 
 echo "case: G-handler: the completion handler of old pr-title.yaml rows holds its fixed shape, though it names no secret"
-# handler <name> [where old new]: a fixture holding the repository's pr-title-repair.yaml alone, with
-# one change in its job (`repair`) or in the whole file (`workflow`).
-handler() {
-  local root
-  root=$(fixture "$1")
-  if [ ! -f "$handler_file" ]; then
-    status=missing
-    out="no $handler_file"
-    return
-  fi
-  cp "$handler_file" "$root/.github/workflows/pr-title-repair.yaml"
-  if [ $# -eq 4 ]; then mutate "$root/.github/workflows/pr-title-repair.yaml" "$2" "$3" "$4"; fi
-  run_check "$root"
-}
 check "G-handler: the repository holds .github/workflows/pr-title-repair.yaml" "$(is "$([ -f "$handler_file" ] && echo yes)" yes)"
-handler g-handler-as-is
+from_repo "$handler_file" g-handler-as-is
 check "G-handler: the handler as it is: exits 0" "$(is "$status" 0)"
 # handler_refuses <label> <where> <the reason, a regex> <old> <new>: one change of the handler, which
 # the check refuses naming that reason as the handler's first unmet requirement.
 handler_refuses() {
   n=$((n + 1))
-  handler "g-handler-$n" "$2" "$4" "$5"
+  from_repo "$handler_file" "g-handler-$n" "$2" "$4" "$5"
   check "$1: exits 1" "$(is "$status" 1)"
   check "$1: says why" "$(contains "$out" "pr-title-repair.yaml: the completion handler of old pr-title.yaml rows holds its fixed trigger, condition, permissions and steps, but $3")"
 }

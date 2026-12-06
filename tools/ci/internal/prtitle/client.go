@@ -41,9 +41,7 @@ type Transport interface {
 // the system's certificate pool, under the caller's token. A nil client is the default one.
 func HTTPTransport(base, token string, client *http.Client) Transport {
 	if client == nil {
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.Proxy = http.ProxyFromEnvironment
-		client = &http.Client{Transport: transport, Timeout: time.Minute}
+		client = &http.Client{Timeout: time.Minute}
 	}
 	return &httpTransport{base: strings.TrimSuffix(base, "/"), token: token, client: client}
 }
@@ -237,7 +235,13 @@ func (c *Client) rest(ctx context.Context, method, path string) (Response, error
 	if c.floor >= 0 && c.core != nil && c.core.Remaining <= c.floor {
 		return Response{}, &BudgetError{Request: method + " " + path, Floor: c.floor, Rate: *c.core}
 	}
-	response, err := c.transport.Do(ctx, method, path, nil)
+	return c.send(ctx, method, path, nil)
+}
+
+// send sends one request and keeps the REST budget its answer reports. A transport's failure and
+// an answer whose status is not 2xx are errors.
+func (c *Client) send(ctx context.Context, method, path string, body []byte) (Response, error) {
+	response, err := c.transport.Do(ctx, method, path, body)
 	if err != nil {
 		return Response{}, &APIError{Request: method + " " + path, Message: err.Error()}
 	}
@@ -297,13 +301,9 @@ func (c *Client) graphql(ctx context.Context, query string, variables map[string
 	if err != nil {
 		return err
 	}
-	response, err := c.transport.Do(ctx, http.MethodPost, "graphql", body)
+	response, err := c.send(ctx, http.MethodPost, "graphql", body)
 	if err != nil {
-		return &APIError{Request: "POST graphql", Message: err.Error()}
-	}
-	c.observe(response.Header)
-	if response.Status/100 != 2 {
-		return apiError(http.MethodPost, "graphql", response)
+		return err
 	}
 	var envelope struct {
 		Data   json.RawMessage `json:"data"`

@@ -166,18 +166,22 @@ func (r *Repairer) Edit(ctx context.Context, request EditRequest) Outcome {
 // Completion repairs after a pr-title.yaml run completed: it reads the run, takes its pull request
 // and head from it, and selects as Edit does, with the newest edit read from the live history.
 func (r *Repairer) Completion(ctx context.Context, runID int64) Outcome {
+	return r.done(r.completion(ctx, runID))
+}
+
+func (r *Repairer) completion(ctx context.Context, runID int64) Outcome {
 	out := Outcome{Mode: "completion", Repository: r.Repository, TriggerRun: runID}
 	run, err := r.run(ctx, runID)
 	if err != nil {
-		return r.done(failed(out, err))
+		return failed(out, err)
 	}
 	out.Head = run.HeadSHA
 	if !run.legacy(r.Repository) {
-		return r.done(out.with(NoLegacyRun, fmt.Sprintf("run %d is a %s run of %s in %s, not a %s run of %s in %s",
-			runID, run.Event, run.Path, run.Repository.FullName, pullRequestEvent, workflowPath, r.Repository)))
+		return out.with(NoLegacyRun, fmt.Sprintf("run %d is a %s run of %s in %s, not a %s run of %s in %s",
+			runID, run.Event, run.Path, run.Repository.FullName, pullRequestEvent, workflowPath, r.Repository))
 	}
 	if run.HeadRepository == nil || run.HeadBranch == "" {
-		return r.done(out.with(Ambiguous, fmt.Sprintf("run %d names no head repository and branch to find its pull request by", runID)))
+		return out.with(Ambiguous, fmt.Sprintf("run %d names no head repository and branch to find its pull request by", runID))
 	}
 	label := run.HeadRepository.Owner.Login + ":" + run.HeadBranch
 	var open []pullRequest
@@ -193,21 +197,15 @@ func (r *Repairer) Completion(ctx context.Context, runID int64) Outcome {
 			return nil
 		})
 	if err != nil {
-		return r.done(failed(out, err))
+		return failed(out, err)
 	}
 	if len(open) > 1 {
-		var atHead []pullRequest
-		for _, p := range open {
-			if p.Head == run.HeadSHA {
-				atHead = append(atHead, p)
-			}
-		}
-		open = atHead
+		open = slices.DeleteFunc(open, func(p pullRequest) bool { return p.Head != run.HeadSHA })
 	}
 	if len(open) != 1 {
-		return r.done(out.with(Ambiguous, fmt.Sprintf("%d open pull requests have the head %s of run %d, not one", len(open), label, runID)))
+		return out.with(Ambiguous, fmt.Sprintf("%d open pull requests have the head %s of run %d, not one", len(open), label, runID))
 	}
-	return r.repair(ctx, selection{number: open[0].Number, head: run.HeadSHA, pr: &open[0], policy: automatic, apply: r.Apply}, out)
+	return r.selectRun(ctx, selection{number: open[0].Number, head: run.HeadSHA, pr: &open[0], policy: automatic, apply: r.Apply}, out)
 }
 
 // done puts the REST budget GitHub last reported in an outcome.
@@ -218,39 +216,44 @@ func (r *Repairer) done(out Outcome) Outcome {
 	return out
 }
 
-// repair is the one selector. Before a re-run it verifies that the pull request is open at the
+// repair runs the one selector and puts the REST budget GitHub last reported in its outcome.
+func (r *Repairer) repair(ctx context.Context, s selection, out Outcome) Outcome {
+	return r.done(r.selectRun(ctx, s, out))
+}
+
+// selectRun is the one selector. Before a re-run it verifies that the pull request is open at the
 // head named; that the run is this repository's pr-title.yaml pull_request run; that it bears the
 // head's newest pr-title row and its newest attempt failed (timed_out included) or was
 // cancelled; and that a title or body edit came after that attempt's job started.
-func (r *Repairer) repair(ctx context.Context, s selection, out Outcome) Outcome {
+func (r *Repairer) selectRun(ctx context.Context, s selection, out Outcome) Outcome {
 	out.Repository, out.PullRequest, out.Head = r.Repository, s.number, s.head
 	pr := s.pr
 	if pr == nil {
 		var read restPull
 		if err := r.Client.get(ctx, fmt.Sprintf("repos/%s/pulls/%d", r.Repository, s.number), &read); err != nil {
-			return r.done(failed(out, err))
+			return failed(out, err)
 		}
 		current := read.pull()
 		pr = &current
 	}
 	out.Base = pr.Base
 	if !pr.Open {
-		return r.done(out.with(Closed, fmt.Sprintf("pull request #%d is not open", s.number)))
+		return out.with(Closed, fmt.Sprintf("pull request #%d is not open", s.number))
 	}
 	if pr.Head != s.head {
-		return r.done(out.with(ChangedHead, fmt.Sprintf("pull request #%d's head is now %s", s.number, pr.Head)))
+		return out.with(ChangedHead, fmt.Sprintf("pull request #%d's head is now %s", s.number, pr.Head))
 	}
 
 	runs, err := r.runs(ctx, s.number, s.head)
 	if err != nil {
-		return r.done(failed(out, err))
+		return failed(out, err)
 	}
 	if s.frozen != nil {
 		for _, run := range runs {
 			if run.ID == s.frozen.Run && run.RunAttempt > s.frozen.Attempt {
 				out.read(run)
 				out.Attempt, out.NewAttempt = s.frozen.Attempt, run.RunAttempt
-				return r.done(out.with(AlreadyHandled, fmt.Sprintf("run %d is at attempt %d, past the inventory's %d", run.ID, run.RunAttempt, s.frozen.Attempt)))
+				return out.with(AlreadyHandled, fmt.Sprintf("run %d is at attempt %d, past the inventory's %d", run.ID, run.RunAttempt, s.frozen.Attempt))
 			}
 		}
 	}
@@ -265,18 +268,18 @@ func (r *Repairer) repair(ctx context.Context, s selection, out Outcome) Outcome
 		run := &runs[i]
 		if run.Status != "completed" {
 			out.read(*run)
-			return r.done(out.with(Deferred, fmt.Sprintf("run %d's attempt %d is %s, and GitHub re-runs only a completed attempt", run.ID, run.RunAttempt, run.Status)))
+			return out.with(Deferred, fmt.Sprintf("run %d's attempt %d is %s, and GitHub re-runs only a completed attempt", run.ID, run.RunAttempt, run.Status))
 		}
 		if run.Conclusion == "skipped" {
 			continue
 		}
 		if run.Conclusion == "success" || run.Conclusion == "neutral" {
 			out.read(*run)
-			return r.done(out.with(LegacyPassed, fmt.Sprintf("run %d's newest attempt concluded %s", run.ID, run.Conclusion)))
+			return out.with(LegacyPassed, fmt.Sprintf("run %d's newest attempt concluded %s", run.ID, run.Conclusion))
 		}
 		if rows == nil {
 			if rows, err = r.rows(ctx, s.head); err != nil {
-				return r.done(failed(out, err))
+				return failed(out, err)
 			}
 		}
 		if found, ok := rows[run.CheckSuiteID]; ok {
@@ -285,23 +288,23 @@ func (r *Repairer) repair(ctx context.Context, s selection, out Outcome) Outcome
 		}
 	}
 	if picked == nil {
-		return r.done(out.with(NoLegacyRun, fmt.Sprintf("no %s %s run at %s carries a %s row", workflowPath, pullRequestEvent, s.head, checkName)))
+		return out.with(NoLegacyRun, fmt.Sprintf("no %s %s run at %s carries a %s row", workflowPath, pullRequestEvent, s.head, checkName))
 	}
 	out.read(*picked)
 	out.JobStartedAt = row.StartedAt
 	if s.frozen != nil && picked.ID != s.frozen.Run {
-		return r.done(out.with(AlreadyHandled, fmt.Sprintf("run %d's row replaced the inventory's run %d", picked.ID, s.frozen.Run)))
+		return out.with(AlreadyHandled, fmt.Sprintf("run %d's row replaced the inventory's run %d", picked.ID, s.frozen.Run))
 	}
 	switch picked.Conclusion {
 	case "failure", "timed_out", "cancelled":
 	default:
-		return r.done(out.with(LegacyPassed, fmt.Sprintf("run %d's newest attempt concluded %s, neither failed nor cancelled", picked.ID, picked.Conclusion)))
+		return out.with(LegacyPassed, fmt.Sprintf("run %d's newest attempt concluded %s, neither failed nor cancelled", picked.ID, picked.Conclusion))
 	}
 
 	editedAt, source := s.editedAt, "flag"
 	if editedAt == nil {
 		if editedAt, source, err = r.lastTextEdit(ctx, s.number); err != nil {
-			return r.done(failed(out, err))
+			return failed(out, err)
 		}
 	}
 	out.EditedAt, out.EditSource = editedAt, source
@@ -320,13 +323,13 @@ func (r *Repairer) repair(ctx context.Context, s selection, out Outcome) Outcome
 	case s.policy == cutover && picked.Conclusion == "cancelled":
 		reason = fmt.Sprintf("run %d's attempt %d was cancelled, which gave no verdict on the text, so the cutover re-runs it once", picked.ID, picked.RunAttempt)
 	default:
-		return r.done(out.with(CurrentText, fmt.Sprintf("no title or body edit came after run %d's attempt %d started at %s, so its %s is the current text's",
-			picked.ID, picked.RunAttempt, started.Format(time.RFC3339), picked.Conclusion)))
+		return out.with(CurrentText, fmt.Sprintf("no title or body edit came after run %d's attempt %d started at %s, so its %s is the current text's",
+			picked.ID, picked.RunAttempt, started.Format(time.RFC3339), picked.Conclusion))
 	}
 	if !s.apply {
-		return r.done(out.with(WouldRepair, reason))
+		return out.with(WouldRepair, reason)
 	}
-	return r.done(r.rerun(ctx, out, *picked, reason))
+	return r.rerun(ctx, out, *picked, reason)
 }
 
 func wholeSecond(t time.Time) time.Time { return t.UTC().Truncate(time.Second) }

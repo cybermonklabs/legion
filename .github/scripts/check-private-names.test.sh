@@ -447,6 +447,15 @@ check "a breaking change with no scope passes" "$(is "$status" 0)"
 echo "case: an edit after the event: the pull request's title and body as they are now are checked"
 # receipts: each PR_TEXT_RECEIPT line of the last run's output, its JSON alone.
 receipts() { sed -n 's/^PR_TEXT_RECEIPT //p' <<< "$out"; }
+# want_receipt <updated_at>: the receipt a run owes for the pull request as GitHub's API answers it
+# ($work/pull) at the event's head, with that update time: the SHA-256 of the bytes `jq -cj` prints
+# of its [title, body].
+want_receipt() {
+  local digest
+  digest=$(jq -cj '[.title, (.body // "")]' "$work/pull" | sha256sum)
+  printf '{"v":1,"pr":7,"head":"event-head-sha","updated_at":"%s","sha256":"%s","encoding":"json-array-utf8-v1"}' \
+    "$1" "${digest%% *}"
+}
 # live_receipt <run>: the run printed one receipt, and it describes the pull request as GitHub's API
 # answers it now ($work/pull), not as the event's payload carried it: the SHA-256 of the bytes
 # `jq -cj` prints of its [title, body], its updatedAt and the event's head, and no copy of the title
@@ -464,7 +473,7 @@ live_receipt() {
     "$([ "$digest" != "${event_digest%% *}" ] && [ "$updated" != "$(jq -r '.pull_request.updated_at' "$work/event.json")" ] &&
       echo true || echo false)"
   check "$run: prints one receipt, of the text and update time GitHub answers now and the event's head" \
-    "$(is "$(receipts)" "{\"v\":1,\"pr\":7,\"head\":\"event-head-sha\",\"updated_at\":\"$updated\",\"sha256\":\"$digest\",\"encoding\":\"json-array-utf8-v1\"}")"
+    "$(is "$(receipts)" "$(want_receipt "$updated")")"
   check "$run: the receipt holds no copy of the title" "$(is "$(grep -q -F -- "$title" <<< "$(receipts)" && echo true || echo false)" false)"
   check "$run: nor of the body" "$(is "$(grep -q -F -- "$body" <<< "$(receipts)" && echo true || echo false)" false)"
 }
@@ -543,9 +552,8 @@ jq '.pull_request | {pull_request: {number, base: {sha: .base.sha}, head: {sha: 
 mv "$work/event.next" "$work/event.json"
 GITHUB_EVENT_NAME=merge_group run_pr_text
 check "passes" "$(is "$status" 0)"
-digest=$(jq -cj '[.title, (.body // "")]' "$work/pull" | sha256sum)
 check "prints one receipt, of the text and update time GitHub answers and the payload's head" \
-  "$(is "$(receipts)" "{\"v\":1,\"pr\":7,\"head\":\"event-head-sha\",\"updated_at\":\"2026-12-01T09:00:00Z\",\"sha256\":\"${digest%% *}\",\"encoding\":\"json-array-utf8-v1\"}")"
+  "$(is "$(receipts)" "$(want_receipt 2026-12-01T09:00:00Z)")"
 
 echo "case: receipt: a run refused before it holds the pull request's whole text prints none"
 clean_pr

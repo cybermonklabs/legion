@@ -93,7 +93,7 @@ HOSTED = {"ubuntu-24.04", "ubuntu-24.04-arm"}
 SCANNER_WORKFLOW_KEYS = {"name", "run-name", "on", True, "concurrency", "permissions", "jobs"}
 SCANNER_JOB_KEYS = {"name", "if", "runs-on", "timeout-minutes", "environment", "env", "permissions", "steps"}
 READ_SCOPES = {"contents": "read", "issues": "read", "pull-requests": "read"}
-TRUSTED_WITH = {"path": "trusted", "persist-credentials": False}
+MAIN_CHECKOUT_WITH = {"path": "trusted", "persist-credentials": False}
 HEAD_WITH = {"ref": "${{ github.event.pull_request.head.sha }}", "path": "candidate", "persist-credentials": False}
 TREE_ENV = {"PRIVATE_NAME_TERMS": TERMS, "PRIVATE_NAME_SCAN_ROOT": "${{ github.workspace }}/candidate"}
 TEXT_ENV = {"GH_TOKEN": "${{ github.token }}", "PRIVATE_NAME_TERMS": TERMS}
@@ -109,26 +109,33 @@ def command(what, fixed, run, wanted):
     return what, fixed, "run", re.compile(re.escape(run)), run, "env", wanted
 
 
+def setup_go(what, fixed):
+    return what, fixed, "uses", re.compile(re.escape(SETUP_GO)), SETUP_GO, "with", SETUP_GO_WITH
+
+
+# Step 1 of the scan job, the edit job and the handler alike.
+MAIN_CHECKOUT = checkout("step 1, the checkout of main's commit at trusted/", {}, MAIN_CHECKOUT_WITH)
+
+
 # Each job's steps, each as: what it is; the other keys it must carry exactly (`if`, `id`,
 # `working-directory`), none where it names none; the key that names its action or its command, the
 # pattern that value must match and how a reason names it; and the `with:` or `env:` it must carry
 # exactly. A step may carry a `name:` beside them, and nothing else.
 SCAN_STEPS = (
-    checkout("step 1, the checkout of main's commit at trusted/", {}, TRUSTED_WITH),
+    MAIN_CHECKOUT,
     checkout("step 2, the checkout of the head at candidate/", {}, HEAD_WITH),
     command("step 3, the scan of candidate/", {}, TREE_RUN, TREE_ENV),
     command("step 4, the check of the pull request's text", {"if": NOT_CANCELLED}, TEXT_RUN, TEXT_ENV),
 )
 EDIT_STEPS = (
-    checkout("step 1, the checkout of main's commit at trusted/", {}, TRUSTED_WITH),
+    MAIN_CHECKOUT,
     checkout("step 2, the checkout of the head at candidate/", {"if": SAME_REPOSITORY}, HEAD_WITH),
     command("step 3, the scan of candidate/", {"if": SAME_REPOSITORY}, TREE_RUN, TREE_ENV),
     command("step 4, the check of the pull request's text with the list",
             {"if": f"${{{{ !cancelled() && {SAME_REPOSITORY} }}}}"}, TEXT_RUN, TEXT_ENV),
     command("step 5, the public-only check of a fork's text", {"if": f"${{{{ !cancelled() && !({SAME_REPOSITORY}) }}}}"},
             TEXT_RUN, {"GH_TOKEN": "${{ github.token }}", "PRIVATE_NAME_PUBLIC_ONLY": "yes"}),
-    ("step 6, the setup of Go for the repair", {"id": "setup-go", "if": NOT_CANCELLED}, "uses",
-     re.compile(re.escape(SETUP_GO)), SETUP_GO, "with", SETUP_GO_WITH),
+    setup_go("step 6, the setup of Go for the repair", {"id": "setup-go", "if": NOT_CANCELLED}),
     command("step 7, the repair of the head's newest pr-title.yaml row",
             {"if": "${{ !cancelled() && steps.setup-go.outcome == 'success' }}", "working-directory": "trusted/tools"},
             REPAIR_RUN, {"GITHUB_TOKEN": "${{ github.token }}", "PR_NUMBER": "${{ github.event.pull_request.number }}",
@@ -161,9 +168,8 @@ HANDLER_JOB_KEYS = {"if", "runs-on", "timeout-minutes", "permissions", "steps"}
 HANDLER_TIMEOUT = 10
 HANDLER_RUN = 'go run ./ci/cmd/pr-title-repair completion repair --repo "$GITHUB_REPOSITORY" --run "$LEGACY_RUN_ID" --apply'
 HANDLER_STEPS = (
-    checkout("step 1, the checkout of main's commit at trusted/", {}, TRUSTED_WITH),
-    ("step 2, the setup of Go for the repair", {}, "uses", re.compile(re.escape(SETUP_GO)), SETUP_GO, "with",
-     SETUP_GO_WITH),
+    MAIN_CHECKOUT,
+    setup_go("step 2, the setup of Go for the repair", {}),
     command("step 3, the completion repair", {"working-directory": "trusted/tools"}, HANDLER_RUN,
             {"GITHUB_TOKEN": "${{ github.token }}", "LEGACY_RUN_ID": "${{ github.event.workflow_run.id }}"}),
 )
@@ -261,8 +267,10 @@ def carried(key, value):
     return f"no {key}:" if value is None else f"`{as_yaml(key, value)}`"
 
 
-def scanner_gap(document, name, job):
+def scanner_gap(document, name, job, shared):
     """The first requirement a job of private-names.yaml does not meet, or None where it meets them all.
+
+    `shared` is the workflow's own keys but `jobs:` and `on:`, which reach every job.
 
     Its workflow holds the two jobs of SCANNER_JOBS and no other, runs on pull_request_target alone,
     so GitHub takes the workflow from main, and names no stored secret outside its jobs. Each job
@@ -293,9 +301,9 @@ def scanner_gap(document, name, job):
         return f"its workflow carries {shown(set(document) - SCANNER_WORKFLOW_KEYS)}, which can change what its steps run"
     if document.get("permissions") != {}:
         return "its workflow's permissions are not {}"
-    shared = set(stored_names({key: value for key, value in document.items() if key not in ("jobs", "on", True)}))
-    if shared:
-        return f"its workflow's own keys name stored secret {shown(shared)}, which reaches every job"
+    named = set(stored_names(shared))
+    if named:
+        return f"its workflow's own keys name stored secret {shown(named)}, which reaches every job"
     wanted_if, keeps, scopes, scopes_said, wanted_steps = SCANNER_JOBS[name]
     if set(job) - SCANNER_JOB_KEYS:
         return f"the job carries {shown(set(job) - SCANNER_JOB_KEYS)}, which can change what its steps run"
@@ -445,7 +453,7 @@ def check(root):
             # Each of private-names.yaml's two jobs holds its fixed shape whether or not it reads the
             # list, so a job of that file that drops it cannot leave the shape unread.
             if path == SCANNER_PATH and name in SCANNER_JOBS and untrusted and names <= {"PRIVATE_NAME_TERMS"}:
-                gap = scanner_gap(document, name, job)
+                gap = scanner_gap(document, name, job, shared)
                 if gap is not None and names:
                     problems.append(f"{where}: names stored secret {listed}, and only this job in its fixed shape "
                                     f"may read it on {', '.join(untrusted)}, but {gap}")
