@@ -3,6 +3,7 @@ import {
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
 } from "@legion/contracts/dispatch-api-constants";
+import type { ConnectionCallbacks } from "@legion/proof-editor/transport";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -12,7 +13,12 @@ import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "rea
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
-import { fakeDocumentRuntime, markedText } from "../../__tests__/document-runtime";
+import {
+  type FakeDocumentRuntime,
+  type FakeEditor,
+  fakeDocumentRuntime,
+  markedText,
+} from "../../__tests__/document-runtime";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -23,12 +29,15 @@ import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/lis
 import { answerRequests } from "../../__tests__/network";
 import {
   artifactRecordHandler,
+  createQueryClient,
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
+import { coverageRow, drawRequirement } from "../../__tests__/requirement-blocks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, AnswerNotKeptError, ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
+import { issueCoverageQuery } from "../../api/queries";
 import type {
   Agent,
   ArtifactText,
@@ -40,11 +49,11 @@ import type {
   IssueDetails,
   IssueReferences,
   Project,
+  RequirementCoverage,
   Subscriber,
   UserIssueState,
   Version,
 } from "../../api/types";
-import type { ConnectionCallbacks } from "../doc/connection";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -1968,6 +1977,371 @@ test("IssuePage keeps the Spec mounted across tabs", async () => {
     getArtifactText.mockRestore();
     restore();
   }
+});
+
+// The Spec panel's coverage read (`GET /api/v1/issues/{key}/coverage`): each requirement block of
+// the live spec carries its marks in the slots of its own node view, the panel draws one line
+// under the document when the read failed or found no requirement, and a mount of the panel makes
+// one read. The page's room is the fake one (`fakeDocumentRuntime`), whose editor draws a
+// requirement where a row asks it to, as ProseMirror draws one (`drawRequirements`). The marks'
+// own rows are in `features/doc/ProofDocument.requirement-coverage.test.tsx`.
+
+/** The words of each requirement of the rows' spec. */
+const REQUIREMENT_WORDS = {
+  r1: "Every requirement of the spec is drawn once.",
+  r2: "A requirement nothing serves carries its gap mark.",
+} as const;
+
+/** The id of a requirement of the rows' spec. */
+type RequirementId = keyof typeof REQUIREMENT_WORDS;
+
+/** The coverage read's answer for CORE-1's spec, whose requirements are `requirements`. */
+function coverageAnswer(requirements: readonly RequirementCoverage[]): IssueCoverage {
+  return {
+    gaps: [],
+    has_plan: true,
+    issue: "CORE-1",
+    requirements: [...requirements],
+    spec_artifact_id: "artifact-1",
+  };
+}
+
+/** A read that answers: `r1` lacks nothing, and `r2` lacks a check and a plan task. */
+const ANSWERED = coverageAnswer([
+  coverageRow("r1", REQUIREMENT_WORDS.r1, []),
+  coverageRow("r2", REQUIREMENT_WORDS.r2, ["has no check", "has no plan task"]),
+]);
+
+/** The coverage read's key in the page's cache (`issueCoverageQuery`). */
+const COVERAGE_KEY = issueCoverageQuery("CORE-1").queryKey;
+
+/** What one coverage read of the page is answered with: an answer, `500` for a read the server
+ *  fails, or a promise of either, for a read the row holds until it lets it go. */
+type CoverageAnswer = IssueCoverage | 500 | Promise<IssueCoverage | 500>;
+
+/** Answers the page's coverage reads in turn with `answers`, the last one for every read after
+ *  it. Answers how many reads the page has sent. */
+function answerCoverageReads(...answers: readonly CoverageAnswer[]): () => number {
+  let sent = 0;
+  answerRequests(
+    http.get("/api/v1/issues/:key/coverage", async () => {
+      const answer = answers[Math.min(sent, answers.length - 1)];
+      sent += 1;
+      const settled = await answer;
+      return settled === 500
+        ? Response.json({ code: "INTERNAL", error: "coverage unavailable" }, { status: 500 })
+        : Response.json(settled);
+    })
+  );
+  return () => sent;
+}
+
+/** The Spec panel the page draws. */
+function specPanel(container: HTMLElement): HTMLElement {
+  const panel = container.querySelector<HTMLElement>("#issue-spec-panel");
+  if (panel === null) throw new Error("the page draws no Spec panel");
+  return panel;
+}
+
+/** The live spec's editor, once the page's room has synced and the page has shown the editor.
+ *  It is the editor in the document's article; a past version's is drawn outside it
+ *  (`VersionView`). `view` is what `renderIssuePage` answers. */
+async function liveSpecEditor(view: {
+  readonly runtime: FakeDocumentRuntime;
+  readonly syncOpenedDocuments: () => void;
+}): Promise<FakeEditor> {
+  await waitFor(() => expect(view.runtime.connections).toHaveLength(1));
+  act(() => view.syncOpenedDocuments());
+  return waitFor(() => {
+    const live = view.runtime.editors.find(
+      (editor) => editor.root.closest('article[aria-label="Document"]') !== null
+    );
+    expect(live?.revealed).toBe(true);
+    return live as FakeEditor;
+  });
+}
+
+/** `editor` draws each requirement of `blockIds` as ProseMirror draws one: its node view, the
+ *  block's words in the view's content hole, and the block last in the editor's root. */
+async function drawRequirements(
+  editor: FakeEditor,
+  blockIds: readonly RequirementId[]
+): Promise<void> {
+  for (const blockId of blockIds) {
+    await drawRequirement(editor, blockId, REQUIREMENT_WORDS[blockId]);
+  }
+}
+
+/** The live spec's article in `panel`, where the page shows it; a role query skips it while it
+ *  is hidden. */
+function liveSpec(panel: HTMLElement): HTMLElement {
+  return within(panel).getByRole("article", { name: "Document" });
+}
+
+/** The gap marks the block of the requirement `blockId` carries, by their words, in order. */
+function gapsOf(panel: HTMLElement, blockId: RequirementId): (string | null)[] {
+  const block = panel.querySelector<HTMLElement>(
+    `[data-proof-block-type="requirement"][data-block-id="${blockId}"]`
+  );
+  if (block === null)
+    throw new Error(`the Spec panel draws no block of the requirement ${blockId}`);
+  return within(block)
+    .queryAllByTestId("requirement-gap")
+    .map((gap) => gap.textContent);
+}
+
+/** How many times `words` stand in the text of `panel`, its hidden parts included. */
+function timesIn(panel: HTMLElement, words: string): number {
+  return (panel.textContent ?? "").split(words).length - 1;
+}
+
+/** What the Spec panel draws of the coverage read anywhere in it, its hidden parts included: the
+ *  words of every gap mark, every Referenced by toggle, and each line that can stand under the
+ *  document - the failure line, the empty state, and the loading line that the list under the
+ *  document drew before each requirement's block carried its own marks. */
+function coverageDrawn(panel: HTMLElement) {
+  return {
+    empty: timesIn(panel, "This spec marks no requirements."),
+    failed: timesIn(panel, "Could not load the requirement coverage."),
+    gaps: timesIn(panel, "has no check") + timesIn(panel, "has no plan task"),
+    loading: timesIn(panel, "Loading requirements…"),
+    toggles: within(panel).queryAllByRole("button", { hidden: true, name: "Referenced by" }).length,
+  };
+}
+
+/** A Spec panel that draws nothing of the coverage read. */
+const NOTHING_DRAWN = { empty: 0, failed: 0, gaps: 0, loading: 0, toggles: 0 };
+
+test("one mount of the Spec panel reads the issue's coverage once", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const reads = answerCoverageReads(ANSWERED);
+  const view = renderIssuePage("/issues/CORE-1");
+
+  try {
+    await screen.findByRole("tab", { name: "Spec", selected: true });
+    await drawRequirements(await liveSpecEditor(view), ["r1", "r2"]);
+    const panel = specPanel(view.container);
+    await waitFor(() => expect(timesIn(panel, "has no check")).toBeGreaterThan(0));
+
+    await user.click(screen.getByRole("tab", { name: "Conversation" }));
+    await screen.findByRole("tab", { name: "Conversation", selected: true });
+    await user.click(screen.getByRole("tab", { name: "Spec" }));
+    await screen.findByRole("tab", { name: "Spec", selected: true });
+
+    expect(reads()).toBe(1);
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("while the coverage read is out, the Spec panel draws the spec and no line under it", async () => {
+  const restore = stubIssuePage(issue);
+  const held = Promise.withResolvers<IssueCoverage | 500>();
+  const reads = answerCoverageReads(held.promise);
+  const view = renderIssuePage("/issues/CORE-1");
+
+  try {
+    await drawRequirements(await liveSpecEditor(view), ["r1", "r2"]);
+    const panel = specPanel(view.container);
+    await waitFor(() => expect(reads()).toBe(1));
+
+    expect(liveSpec(panel)).toHaveTextContent(REQUIREMENT_WORDS.r1);
+    expect(liveSpec(panel)).toHaveTextContent(REQUIREMENT_WORDS.r2);
+    expect(coverageDrawn(panel)).toEqual(NOTHING_DRAWN);
+  } finally {
+    view.unmount();
+    held.resolve(ANSWERED);
+    restore();
+  }
+});
+
+test("a coverage read that fails leaves the spec drawn, says so once under it, and marks nothing", async () => {
+  const restore = stubIssuePage(issue);
+  answerCoverageReads(500);
+  const view = renderIssuePage("/issues/CORE-1");
+
+  try {
+    await drawRequirements(await liveSpecEditor(view), ["r1", "r2"]);
+    const panel = specPanel(view.container);
+    await within(panel).findByText("Could not load the requirement coverage.");
+
+    expect(liveSpec(panel)).toHaveTextContent(REQUIREMENT_WORDS.r1);
+    expect(liveSpec(panel)).toHaveTextContent(REQUIREMENT_WORDS.r2);
+    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, failed: 1 });
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+// `?v=1` on the issue's own address names no version: `parseIssuePath` reads it as the issue's
+// route, and the panel draws the live spec there.
+test("at the issue's own address with a `?v=1`, a coverage read that fails is said once under the live spec", async () => {
+  const restore = stubIssuePage(issue);
+  answerCoverageReads(500);
+  const view = renderIssuePage("/issues/CORE-1?v=1");
+
+  try {
+    await drawRequirements(await liveSpecEditor(view), ["r1", "r2"]);
+    const panel = specPanel(view.container);
+    await within(panel).findByText("Could not load the requirement coverage.");
+
+    expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-1?v=1");
+    expect(liveSpec(panel)).toHaveTextContent(REQUIREMENT_WORDS.r1);
+    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, failed: 1 });
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("a coverage read that answers after one that failed takes the failure line away and marks the blocks", async () => {
+  const restore = stubIssuePage(issue);
+  answerCoverageReads(500, ANSWERED);
+  const queryClient = createQueryClient();
+  const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
+
+  try {
+    await drawRequirements(await liveSpecEditor(view), ["r1", "r2"]);
+    const panel = specPanel(view.container);
+    await within(panel).findByText("Could not load the requirement coverage.");
+
+    // The read again, as an `artifact.version` event asks it again (`api/event-refresh.ts`).
+    await act(() => queryClient.invalidateQueries({ exact: true, queryKey: COVERAGE_KEY }));
+
+    await waitFor(() => expect(gapsOf(panel, "r2")).toEqual(["has no check", "has no plan task"]));
+    expect(gapsOf(panel, "r1")).toEqual([]);
+    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, gaps: 2, toggles: 2 });
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+// TanStack Query keeps the data of the last answer when a refetch fails, so the marks follow the
+// state of the read as well as its data.
+test("a refetch keeps the marks while it is out, and once it fails every mark goes and the failure is said once", async () => {
+  const restore = stubIssuePage(issue);
+  const refetch = Promise.withResolvers<IssueCoverage | 500>();
+  const reads = answerCoverageReads(ANSWERED, refetch.promise);
+  const queryClient = createQueryClient();
+  const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
+
+  try {
+    await drawRequirements(await liveSpecEditor(view), ["r1", "r2"]);
+    const panel = specPanel(view.container);
+    await waitFor(() => expect(gapsOf(panel, "r2")).toEqual(["has no check", "has no plan task"]));
+
+    // The read again, as an `artifact.version` event asks it again (`api/event-refresh.ts`), held.
+    act(() => {
+      void queryClient.invalidateQueries({ exact: true, queryKey: COVERAGE_KEY });
+    });
+    await waitFor(() => expect(reads()).toBe(2));
+    expect(gapsOf(panel, "r2")).toEqual(["has no check", "has no plan task"]);
+    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, gaps: 2, toggles: 2 });
+
+    await act(async () => refetch.resolve(500));
+    await within(panel).findByText("Could not load the requirement coverage.");
+    expect(liveSpec(panel)).toHaveTextContent(REQUIREMENT_WORDS.r1);
+    expect(liveSpec(panel)).toHaveTextContent(REQUIREMENT_WORDS.r2);
+    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, failed: 1 });
+  } finally {
+    view.unmount();
+    refetch.resolve(500);
+    restore();
+  }
+});
+
+test("a coverage read that finds no requirement says so once under the spec", async () => {
+  const restore = stubIssuePage(issue);
+  answerCoverageReads(coverageAnswer([]));
+  const view = renderIssuePage("/issues/CORE-1", undefined, "A spec with no requirement");
+
+  try {
+    await liveSpecEditor(view);
+    const panel = specPanel(view.container);
+    await within(panel).findByText("This spec marks no requirements.");
+
+    expect(liveSpec(panel)).toHaveTextContent("A spec with no requirement");
+    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, empty: 1 });
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+/** The words of the spec's first version, which the panel draws at that version's address. */
+const FIRST_VERSION_WORDS = "The spec as its first version held it.";
+
+/** At the address of the spec's first version (`?v=1` on the spec's own document route, as the
+ *  version picker writes it), with the coverage read answered with `answer`, the whole Spec panel
+ *  draws nothing of the read, its hidden parts included, once that version's words are drawn and
+ *  the read has settled. The live spec, which the panel keeps hidden behind the version, draws
+ *  the requirements `r1` and `r2`. */
+async function expectNothingDrawnAtTheFirstVersion(answer: CoverageAnswer): Promise<void> {
+  const restore = stubIssuePage(issue);
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
+    authors: [{ id: "alice", kind: "user" }],
+    created_at: "2026-09-09T00:00:00Z",
+    markdown: FIRST_VERSION_WORDS,
+    markdown_tree: {
+      content: [{ content: [{ text: FIRST_VERSION_WORDS, type: "text" }], type: "paragraph" }],
+      type: "doc",
+    },
+    named: false,
+    number: 1,
+    summary: null,
+  });
+  const reads = answerCoverageReads(answer);
+  const queryClient = createQueryClient();
+  const view = renderIssuePage(
+    "/issues/CORE-1/artifacts/spec?v=1",
+    undefined,
+    undefined,
+    queryClient
+  );
+
+  try {
+    const panel = await waitFor(() => specPanel(view.container));
+    const version = await within(panel).findByTestId("version-view");
+    await waitFor(() => expect(version).toHaveTextContent(FIRST_VERSION_WORDS));
+    expect(panel.hidden).toBe(false);
+    expect(version.closest("[hidden]")).toBeNull();
+    await drawRequirements(await liveSpecEditor(view), ["r1", "r2"]);
+    // The read has settled once the cache holds its answer or its failure. The cache tells the
+    // page on a later turn (TanStack Query's `notifyManager`), which the last wait gives it.
+    await waitFor(() => expect(reads()).toBe(1));
+    await waitFor(() => {
+      const state = queryClient.getQueryState(COVERAGE_KEY);
+      expect(state?.fetchStatus).toBe("idle");
+      expect(state?.status).not.toBe("pending");
+    });
+    await act(async () => {
+      const turn = Promise.withResolvers<void>();
+      setTimeout(turn.resolve, 0);
+      await turn.promise;
+    });
+
+    expect(coverageDrawn(panel)).toEqual(NOTHING_DRAWN);
+  } finally {
+    view.unmount();
+    getArtifactVersion.mockRestore();
+    restore();
+  }
+}
+
+test("at a past version of the spec, a coverage read with gaps draws no gap mark and no toggle anywhere in the Spec panel", async () => {
+  await expectNothingDrawnAtTheFirstVersion(ANSWERED);
+});
+
+test("at a past version of the spec, a coverage read that fails draws no failure line, no gap mark and no toggle anywhere in the Spec panel", async () => {
+  await expectNothingDrawnAtTheFirstVersion(500);
+});
+
+test("at a past version of the spec, a coverage read that finds no requirement draws no empty state anywhere in the Spec panel", async () => {
+  await expectNothingDrawnAtTheFirstVersion(coverageAnswer([]));
 });
 
 test("IssuePage preserves an in-progress Conversation composer draft across a tab round-trip", async () => {

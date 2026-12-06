@@ -1,10 +1,10 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { ChangeDecorations } from "@legion/proof-editor";
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a file pasted, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -45,6 +45,7 @@ import { SendStoppedError } from "../writes/keyed-write";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
+import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
 import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
 import { ReadingPane } from "./ReadingPane";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
@@ -59,11 +60,15 @@ beforeAll(async () => {
 installInboxApiMocks();
 
 let getArtifact: Mock<typeof api.getArtifact>;
+let defaultGetArtifactVersion: Mock<typeof api.getArtifactVersion>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
 let getIssue: Mock<typeof api.getIssue>;
 
 beforeEach(() => {
   getArtifact = spyOn(api, "getArtifact").mockRejectedValue(new Error("no document seeded"));
+  defaultGetArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(
+    new Error("no version seeded")
+  );
   getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "",
     token: "",
@@ -78,6 +83,7 @@ beforeEach(() => {
 
 afterEach(() => {
   getArtifact.mockRestore();
+  defaultGetArtifactVersion.mockRestore();
   getArtifactText.mockRestore();
   getIssue.mockRestore();
 });
@@ -293,9 +299,7 @@ function runtimeWith(
   };
 }
 
-/** The Inbox's hand-on writes over `children`, as the Inbox provides them to every card it draws
- *  (`useAskHandOnWrites`), with each set of asks whose hand-on is out handed to `onOut` as it
- *  changes. */
+/** Provides the Inbox's hand-on writes and reports each set of pending ask IDs to `onOut`. */
 function HandOnWrites({
   children,
   onOut,
@@ -308,6 +312,11 @@ function HandOnWrites({
     onOut(writes.out);
   }, [onOut, writes.out]);
   return <AskHandOnWritesContext value={writes}>{children}</AskHandOnWritesContext>;
+}
+
+function AnswerWrites({ children }: { children: ReactNode }): ReactNode {
+  const writes = useOutstandingAnswerWrites();
+  return <AskAnswerWritesContext value={writes}>{children}</AskAnswerWritesContext>;
 }
 
 /** Portal targets for the phone's strip and More, kept outside the pane as in the reading view. */
@@ -327,11 +336,11 @@ function PhoneSlots({
     };
   }, [mark, menu]);
   return (
-    <ReadingViewSlotsContext.Provider
+    <ReadingViewSlotsContext
       value={{ closeMenu: () => {}, holdPanels: () => () => {}, mark, menu }}
     >
       {children}
-    </ReadingViewSlotsContext.Provider>
+    </ReadingViewSlotsContext>
   );
 }
 
@@ -363,14 +372,12 @@ function renderPane({
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   seed(client);
   const answered: string[] = [];
-  /** Each set of asks whose snooze write was out, in order, as the list holding the writes saw
-   *  it. */
+  // Record the sets of pending ask IDs in the order each provider reports them.
   const snoozesOut: string[][] = [];
+  const handOnsOut: string[][] = [];
   const recordOut = (out: ReadonlySet<string>) => {
     snoozesOut.push([...out]);
   };
-  /** Each set of asks whose hand-on was out, in order, as the list holding the writes saw it. */
-  const handOnsOut: string[][] = [];
   const recordHandOnsOut = (out: ReadonlySet<string>) => {
     handOnsOut.push([...out]);
   };
@@ -393,14 +400,20 @@ function renderPane({
         <QueryClientProvider client={client}>
           <DocumentRuntime.Provider value={runtime}>
             <MarginProvider>
-              <HandOnWrites onOut={recordHandOnsOut}>
-                <SnoozeWrites onOut={recordOut}>
-                  {/* The head reads the Inbox's Assign to me of its ask (`ReadingPaneHead`). */}
-                  <AskAssignWritesProvider>
-                    {targets === undefined ? pane : <PhoneSlots slots={targets}>{pane}</PhoneSlots>}
-                  </AskAssignWritesProvider>
-                </SnoozeWrites>
-              </HandOnWrites>
+              <AnswerWrites>
+                <HandOnWrites onOut={recordHandOnsOut}>
+                  <SnoozeWrites onOut={recordOut}>
+                    {/* The head reads the Inbox's Assign to me state for the ask. */}
+                    <AskAssignWritesProvider>
+                      {targets === undefined ? (
+                        pane
+                      ) : (
+                        <PhoneSlots slots={targets}>{pane}</PhoneSlots>
+                      )}
+                    </AskAssignWritesProvider>
+                  </SnoozeWrites>
+                </HandOnWrites>
+              </AnswerWrites>
             </MarginProvider>
           </DocumentRuntime.Provider>
         </QueryClientProvider>
@@ -1159,10 +1172,12 @@ test("an approval of two documents answers the ask at the revision shown", async
     expect(keys).toHaveLength(expected.length);
     expect(keys).toEqual(expect.arrayContaining(expected));
   } finally {
+    // The view goes before the stubs: a refresh it starts after `isFetching` read 0 then has no
+    // observer to run for, where with the stubs gone first it read the version from the network.
+    view.unmount();
     answerAsk.mockRestore();
     getArtifactVersion.mockRestore();
     invalidateQueries.mockRestore();
-    view.unmount();
   }
 });
 
@@ -1300,8 +1315,12 @@ test("a stopped approval says it may have been recorded", async () => {
 test("a same-tick double click on Approve sends only one answer", async () => {
   const answer = Promise.withResolvers<Ask>();
   const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  // The approval's refresh reads the open document's version again: it answers the seeded text.
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+    async (_artifactId: string, number: number) => versionText(number, "# Spec\n\nThe spec.\n")
+  );
   const ask = twoDocumentApproval();
-  const { answered, view } = renderPane({ ask, seed: seedTwoDocuments });
+  const { answered, client, view } = renderPane({ ask, seed: seedTwoDocuments });
 
   try {
     const approve = await screen.findByRole("button", { name: "Approve" });
@@ -1312,9 +1331,80 @@ test("a same-tick double click on Approve sends only one answer", async () => {
     await act(async () => answer.resolve({} as Ask));
     await waitFor(() => expect(answered).toContain(ask.id));
     expect(answerAsk).toHaveBeenCalledTimes(1);
+    // The approval's refresh reads the open document's version again some time after the answer
+    // lands; the row waits for that read and for every read to settle before the stubs go, so
+    // none reaches the network.
+    await waitFor(() => expect(getArtifactVersion).toHaveBeenCalled());
+    await waitFor(() => expect(client.isFetching()).toBe(0));
   } finally {
     view.unmount();
     answer.resolve({} as Ask);
+    answerAsk.mockRestore();
+    getArtifactVersion.mockRestore();
+  }
+});
+
+// The approval's documents read their versions some hundreds of milliseconds after the pane
+// draws, once their own reads answer. A row that runs that long, as each row does on a loaded
+// machine, must answer those reads: "a same-tick double click on Approve sends only one answer"
+// sends GET /api/v1/artifacts/artifact-1/versions/4 unanswered when the machine is slow. The wait
+// below stands for that machine.
+test("an approval pane's document reads ask nothing the test does not answer", async () => {
+  const answer = Promise.withResolvers<Ask>();
+  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  const ask = twoDocumentApproval();
+  const { answered, view } = renderPane({ ask, seed: seedTwoDocuments });
+  try {
+    const approve = await screen.findByRole("button", { name: "Approve" });
+    await act(async () => {
+      approve.click();
+    });
+    await act(async () => answer.resolve({} as Ask));
+    await waitFor(() => expect(answered).toContain(ask.id));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+  } finally {
+    view.unmount();
+    answer.resolve({} as Ask);
+    answerAsk.mockRestore();
+  }
+});
+
+test("a whole-request approval stays pending when the reader leaves its pane and comes back", async () => {
+  const answer = Promise.withResolvers<Ask>();
+  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  const ask = twoDocumentApproval();
+  const next = approvalAsk(undefined, SECOND_REQUEST);
+  const { answered, client, rerender, view } = renderPane({
+    ask,
+    seed: (client) => {
+      seedTwoDocuments(client);
+      client.setQueryData(["inbox"], [ask, next]);
+    },
+  });
+
+  try {
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(client.getQueryData<InboxRow[]>(["inbox"])).toEqual([next]);
+
+    rerender(next);
+    expect(screen.queryByRole("button", { name: "Approving…" })).not.toBeInTheDocument();
+    rerender(ask);
+    expect(await screen.findByRole("button", { name: "Approving…" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    await act(async () => {
+      answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "Not a reviewer." }));
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not a reviewer.");
+    expect(client.getQueryData<InboxRow[]>(["inbox"])).toEqual([ask, next]);
+    expect(answered).toEqual([]);
+  } finally {
+    view.unmount();
+    answer.resolve(ask);
     answerAsk.mockRestore();
   }
 });
@@ -1744,9 +1834,9 @@ test("an approval's floor rises inside its observer's notification and comes dow
     });
     expect(box.style.minHeight).toBe("260px");
   } finally {
+    view.unmount();
     requestFrame.mockRestore();
     cancelFrame.mockRestore();
-    view.unmount();
     resizing.restore();
   }
 });

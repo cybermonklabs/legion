@@ -87,16 +87,62 @@ func TestStepsOfOneKeyHaveOneAgent(t *testing.T) {
 	}
 }
 
+// An agent's ID is the string a start names it by and a claim records the agent of its session by
+// (AgentID), in the form claims.session_agent's fill writes it: `key:<key>` for the agent of a key
+// in any task, `step:<place>:<task>` for the agent of a step with no key. Two agents are one
+// exactly when their IDs are equal: the steps of one key, and a return to a step with no key, give
+// one ID, and another step, another task or a key give another, even where a task's id holds a
+// colon and a digit. The fault: two agents read as one, so the second resumed the first's session.
+func TestAnAgentsIDIsOneExactlyForOneAgent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		agent Agent
+		want  AgentID
+	}{
+		{AgentOf("t", 1, Step{Role: "implementer", Key: "a"}), "key:a"},
+		{AgentOf("u", 3, Step{Role: "tester", Key: "a"}), "key:a"},
+		{AgentOf("t", 2, Step{Role: "reviewer"}), "step:2:t"},
+		{AgentOf("t", 2, Step{Role: "implementer"}), "step:2:t"},
+	} {
+		if got := tc.agent.ID(); got != tc.want {
+			t.Errorf("the ID of %+v = %q, want %q", tc.agent, got, tc.want)
+		}
+	}
+	agents := []Agent{{Key: "a"}, {Key: "b"}, {Task: "t", Place: 1}, {Task: "t", Place: 12}, {Task: "2:t", Place: 1},
+		{Task: "t", Place: 21}, {Task: "1:t", Place: 2}, {Task: "u", Place: 1}}
+	for i, a := range agents {
+		for j, b := range agents {
+			if same := a.ID() == b.ID(); same != (i == j) {
+				t.Errorf("%+v and %+v have IDs %q and %q: one = %t, want %t", a, b, a.ID(), b.ID(), same, i == j)
+			}
+		}
+	}
+}
+
 // The default steps walk today's line: the five steps' phases in order, then Legion's own retro
 // and merge.
 func TestLineOfTheDefaultStepsIsTodaysOrder(t *testing.T) {
-	if got := Line(defaultSteps(t)); !reflect.DeepEqual(got, phase.Order) {
+	if got := Line(defaultSteps(t), true); !reflect.DeepEqual(got, phase.Order) {
 		t.Fatalf("Line(default steps) = %v, want %v", got, phase.Order)
 	}
 	steps, _ := ParseSteps("implementer reviewer")
 	want := []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging}
-	if got := Line(steps); !reflect.DeepEqual(got, want) {
+	if got := Line(steps, true); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Line(implementer reviewer) = %v, want %v", got, want)
+	}
+}
+
+// The work of an issue merges once, at the end of the task no task needs, so only the task that
+// merges walks Legion's retro and merge after its steps: a task another task needs ends at its
+// last step. The fault it catches is a task that does not merge running a retro and a merge of its
+// own (its control: Line appending them whatever merges says).
+func TestALineOfATaskThatDoesNotMergeEndsAtItsLastStep(t *testing.T) {
+	steps, _ := ParseSteps("implementer reviewer")
+	if got, want := Line(steps, false), []phase.Phase{phase.Implementing, phase.Reviewing}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Line(implementer reviewer, does not merge) = %v, want %v", got, want)
+	}
+	if got, want := Line(steps, true), []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Line(implementer reviewer, merges) = %v, want %v", got, want)
 	}
 }
 
@@ -135,7 +181,7 @@ func TestHowAStepRunsIsItsRolesAndNeverItsType(t *testing.T) {
 	}
 	steps, _ := ParseSteps("implementer checker reviewer")
 	want := []phase.Phase{phase.Implementing, phase.Step, phase.Reviewing, phase.Retro, phase.Merging}
-	if got := Line(steps); !reflect.DeepEqual(got, want) {
+	if got := Line(steps, true); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Line(implementer checker reviewer) = %v, want %v", got, want)
 	}
 }
@@ -284,15 +330,15 @@ func TestTheBlockReadsMergesByItsValue(t *testing.T) {
 	}
 }
 
-// CanMoveBack holds every pair MovePairs holds but the 28 no line of a task Supported takes makes
+// CanMoveBack holds every pair MovePairs holds but the 29 no line of a task Supported takes makes
 // as a move back, written out here rather than read from the checks: each step phase to retro or
 // to merging, and retro to merging, since the retro and the merge end every line, and
 // implementing to testing, reviewing or accepting, since the steps that read the implementer's
-// pull request come after it; and the 14 pairs of step, since no task this release takes holds a
-// step of a role the deployment defines. Among the 28 it holds: a move back of another order than
-// today's (testing-reviewing, on implementer reviewer tester), a planner's move back to the
-// implementer (planning-implementing, on implementer planner), and the merge's move back to the
-// retro.
+// pull request come after it; and the 15 pairs of step, step-step among them, since no task this
+// release takes holds a step of a role the deployment defines. Among the 28 it holds: a move back
+// of another order than today's (testing-reviewing, on implementer reviewer tester), a planner's
+// move back to the implementer (planning-implementing, on implementer planner), and the merge's
+// move back to the retro.
 func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 	never := []string{
 		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
@@ -300,6 +346,7 @@ func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 		"retro-merging", "implementing-testing", "implementing-reviewing", "implementing-accepting",
 		"step-planning", "step-implementing", "step-testing", "step-reviewing", "step-accepting", "step-retro", "step-merging",
 		"planning-step", "implementing-step", "testing-step", "reviewing-step", "accepting-step", "retro-step", "merging-step",
+		"step-step",
 	}
 	for _, pair := range phase.MovePairs() {
 		from, to, _ := phase.ParsePair(pair)

@@ -31,6 +31,7 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
@@ -3674,7 +3675,7 @@ func TestPublishHandler_RefusesAChosenKeyOnADispatchEnvelope(t *testing.T) {
 	refused := publish(false, `{"topic":"`+topic+`","source":"dispatch","message":"squat","dedupe_key":"dispatch-1000"}`)
 	requireRefusalNaming(t, "a publish as source dispatch with no post under a chosen key", refused.Code, refused.Body.String(), http.StatusBadRequest, "source")
 
-	role := legionagents.RoleToken("infra", "INFRA-321", "planner")
+	role := legionclaim.RoleToken("infra", "INFRA-321", "planner")
 	chosen := dispatchRolePublish(role)
 	chosen.IdempotencyKey, chosen.DedupeKey = "", "dispatch-1000"
 	refused = publish(true, marshal(chosen))
@@ -3684,7 +3685,7 @@ func TestPublishHandler_RefusesAChosenKeyOnADispatchEnvelope(t *testing.T) {
 	}
 	assertNothingKept(t, client, role)
 
-	control := legionagents.RoleToken("infra", "INFRA-322", "planner")
+	control := legionclaim.RoleToken("infra", "INFRA-322", "planner")
 	kept := publish(true, marshal(dispatchRolePublish(control)))
 	var answer listenerwire.PublishResponse
 	if err := json.Unmarshal(kept.Body.Bytes(), &answer); kept.Code != http.StatusAccepted || err != nil || !answer.Kept {

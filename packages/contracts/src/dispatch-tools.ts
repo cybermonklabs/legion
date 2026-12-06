@@ -28,6 +28,7 @@ import {
   DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
   ISSUE_STATUSES,
+  MAX_COMMENT_MENTIONS,
   PATH_KEEPS_BYTES,
   PROJECT_KEY_PATTERN,
   SEARCH_KINDS,
@@ -418,9 +419,6 @@ const commentOwner = documentOwnerValidation(true);
 const COMMENT_TURN_RULE =
   "turn requires reply_to_ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id, or drop turn.";
 
-/** The most mentions one comment carries, and the refusal of one more, both as Dispatch states
- *  them (`validateCommentMentions` in packages/envoy/internal/dispatch/api/comment_create.go). */
-const MAX_COMMENT_MENTIONS = 10;
 const COMMENT_MENTION_LIMIT_RULE = `mentions allow at most ${MAX_COMMENT_MENTIONS} targets`;
 
 /** The two forms of a mention's target and the refusal of any other, as Dispatch reads them
@@ -1087,8 +1085,9 @@ function resultProblem(value: unknown): string | undefined {
 
 const RESULTS_OWNER_RULE =
   "Exactly one of issue and project is required. With issue, the read prints the checks of the " +
-  "issue's Verification document. With project, it prints the results that CI jobs stored for " +
-  "checks of the spec files at commit.";
+  "issue's Verification document. With project, it prints the results that CI jobs and " +
+  "Dispatch's own reads of CI-results runs stored for checks of the spec files at commit, or " +
+  "with reads the reads Dispatch recorded of the project's CI-results runs at commit.";
 
 /** The refusal of the first rule a `dispatch_results` call breaks, or undefined when it keeps
  *  them: one owner, and each form's own arguments alone. */
@@ -1100,14 +1099,17 @@ function resultsProblem(value: unknown): string | undefined {
   if (input["project"] !== undefined) {
     const issueOnly = ["at", "brief", "as_of"].filter((field) => input[field] !== undefined);
     if (issueOnly.length > 0) {
-      return `With project, the read takes commit, check and json alone, and this call also carries ${issueOnly.join(", ")}.`;
+      return `With project, the read takes commit, check, reads and json alone, and this call also carries ${issueOnly.join(", ")}.`;
     }
     if (input["commit"] === undefined) {
-      return "With project, the read needs commit, the 40-character lowercase hex commit whose results it prints.";
+      return "With project, the read needs commit, the 40-character lowercase hex commit whose results, or with reads whose CI-results run reads, it prints.";
+    }
+    if (input["reads"] === true && input["check"] !== undefined) {
+      return "reads (--reads) lists the project's CI-results run reads at commit rather than results, so it does not go with check (--check): drop --check to read the run reads, or drop --reads to read that check's results.";
     }
     return undefined;
   }
-  const projectOnly = ["commit", "check"].filter((field) => input[field] !== undefined);
+  const projectOnly = ["commit", "check", "reads"].filter((field) => input[field] !== undefined);
   return projectOnly.length === 0
     ? undefined
     : `With issue, the read takes at, brief, as_of and json alone, and this call also carries ${projectOnly.join(", ")}.`;
@@ -2536,6 +2538,7 @@ export const dispatchToolSpecs = [
       role: "implementer",
       verdict: "pass",
       commit: "1111111111111111111111111111111111111111",
+      negative_control: "Removed the guard and the test failed.",
     },
     description:
       "Record one result of one check of an issue's Verification document, or retract a result " +
@@ -2580,6 +2583,10 @@ export const dispatchToolSpecs = [
       "check appears under that check. A closed issue takes a result only for a check whose " +
       "when is after_merge or default_branch, the production check after the merge. It refuses " +
       "every other record with 409 ISSUE_CLOSED. " +
+      "A pass of a before_merge check states its negative_control: the deliberately broken " +
+      "input and the refusal seen. A pass of one with no negative_control, or one of " +
+      "whitespace alone, is 400 NEGATIVE_CONTROL_REQUIRED, which names the field and the " +
+      "check. A pass of an after_merge or default_branch check and any fail may leave it out. " +
       "A check a document version rewords while the result is being written is 409 " +
       "CHECK_CONTENDED, with nothing recorded: run the same command again. " +
       RESULT_RETRACT_RULE +
@@ -2656,7 +2663,9 @@ export const dispatchToolSpecs = [
       observed: z.string().describe("What the command printed.").optional(),
       negative_control: z
         .string()
-        .describe("The deliberately broken input and the refusal seen.")
+        .describe(
+          "The deliberately broken input and the refusal seen. A pass of a before_merge check requires it."
+        )
         .optional(),
       failed: z
         .number({ int: true, min: 0 })
@@ -2777,30 +2786,43 @@ export const dispatchToolSpecs = [
       "A push that moves a pull request's head leaves a result at the commit before it, with " +
       "no write of anyone's: record the check again at the new head. A check CI proves is read " +
       "again at the new head by itself. " +
-      "With project and commit, the read prints each result that CI jobs stored for checks of " +
-      "the project's spec files at that commit, newest first in Dispatch's record order, one " +
+      "With project and commit, the read prints each result that CI jobs and Dispatch's own " +
+      "reads of CI-results runs stored for checks of the project's spec files at that commit, " +
+      "newest first in Dispatch's record order, one " +
       "line each: its record number, the check, the verdict, the job, the leg of the matrix, " +
       "the run and its attempt, and the commit. check limits the read to one check, and json " +
-      "prints the stored results as JSON. " +
+      "prints the stored results array as JSON. With reads, it prints instead each read that " +
+      "Dispatch recorded of a CI-results run of the project at that commit, newest first, one " +
+      "line each: the run and its attempt, the run's workflow file and event, the outcome, " +
+      "with the code and the reason of a refusal or the count of results a recorded read " +
+      "wrote, and the time of the read; a commit with no recorded read says so, check does not " +
+      "go with reads, and json prints the run_reads array as JSON (or the same one-line " +
+      "notice when Dispatch answered no run_reads). " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z
         .string()
         .describe(
-          "A project key such as ACME. With commit, the read prints the results that CI jobs stored for checks of the project's spec files."
+          "A project key such as ACME. With commit, the read prints the results that CI jobs and Dispatch's own reads of CI-results runs stored for checks of the project's spec files, or with reads the reads Dispatch recorded of the project's CI-results runs."
         )
         .optional(),
       commit: z
         .string()
         .describe(
-          "With project: the 40-character lowercase hex commit whose results the read prints."
+          "With project: the 40-character lowercase hex commit whose results, or with reads whose CI-results run reads, the read prints."
         )
         .optional(),
       check: z
         .string()
         .describe(
-          "With project: the id of one check of the spec files, whose results alone the read prints."
+          "With project: the id of one check of the spec files, whose results alone the read prints. Does not go with reads."
+        )
+        .optional(),
+      reads: z
+        .boolean()
+        .describe(
+          "With project and commit: print each read Dispatch recorded of a CI-results run of the project at that commit in place of the results, newest first. Does not go with check."
         )
         .optional(),
       at: z
@@ -2817,12 +2839,12 @@ export const dispatchToolSpecs = [
         .optional(),
       as_of: asOfArgument(
         z,
-        "It reads the checks and results that Dispatch recorded by that time. It reads nothing from GitHub, so it leaves out what each check is compared with and where each commit stands. Name no --at with it. It goes with issue alone: Dispatch keeps no history of the results CI jobs stored for the spec files."
+        "It reads the checks and results that Dispatch recorded by that time. It reads nothing from GitHub, so it leaves out what each check is compared with and where each commit stands. Name no --at with it. It goes with issue alone: Dispatch keeps no history of the results that CI jobs and its own reads of CI-results runs stored for the spec files."
       ),
       json: z
         .boolean()
         .describe(
-          'Print the full results response as JSON. With issue, this ignores brief and sends the "Left out at <time>:" notice for a historical read to standard error. With project, each stored result is an in-toto statement.'
+          'Print the full results response as JSON. With issue, this ignores brief and sends the "Left out at <time>:" notice for a historical read to standard error. With project, this prints the results array where each stored result is an in-toto statement, or with reads the run_reads array (or the one-line notice when Dispatch answered no run_reads).'
         )
         .optional(),
     }),

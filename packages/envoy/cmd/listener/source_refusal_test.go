@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -107,7 +107,7 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 
 		t.Run("source dispatch or github on a role topic no session holds is refused 400 naming source, keeps nothing and wakes no role", func(t *testing.T) {
 			for i, source := range []string{"dispatch", "github"} {
-				role := legionagents.RoleToken("infra", fmt.Sprintf("INFRA-%d", 401+i), "planner")
+				role := legionclaim.RoleToken("infra", fmt.Sprintf("INFRA-%d", 401+i), "planner")
 				refused := publish(t, false, fields(contracts.RoleTopicPrefix+role, source))
 				requireRefusalNaming(t, fmt.Sprintf("a publish as source %s to role %s", source, role), refused.Code, refused.Body.String(), http.StatusBadRequest, "source")
 				assertNothingKept(t, client, role)
@@ -160,7 +160,7 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 		})
 
 		t.Run("Dispatch's delivery of a post from its own principal on a role topic is kept and wakes its role", func(t *testing.T) {
-			role := legionagents.RoleToken("infra", "INFRA-405", "planner")
+			role := legionclaim.RoleToken("infra", "INFRA-405", "planner")
 			body, err := json.Marshal(dispatchRolePublish(role))
 			if err != nil {
 				t.Fatal(err)
