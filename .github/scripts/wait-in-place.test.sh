@@ -6,19 +6,25 @@
 # end. Each row of the plan's state table is a function below; each case of a row runs the real
 # wait-in-place.sh against a stand-in GitHub on a fake clock and reads what it did.
 #
-#   .github/scripts/wait-in-place.test.sh [script | workflows [<job id>...] | report | all | selftest]
+#   .github/scripts/wait-in-place.test.sh [script | s47 [<first p> <last p>] | workflows [<job id>...] | report | all | selftest]
 #
 # Groups:
 #   script     the self-test of the fake clock and the stand-in GitHub, then every row that runs
-#              wait-in-place.sh itself: S1-S3, S4 (1), S5-S29, the timing half of S30, S32 (1),
-#              S33-S36, S38-S40, S41 (a), S42, S44, S46 and S47. A row whose script is missing
+#              wait-in-place.sh itself but S47: S1-S3, S4 (1), S5-S29, the timing half of S30,
+#              S32 (1), S33-S36, S38-S40, S41 (a), S42, S44 and S46. A row whose script is missing
 #              fails naming it.
+#   s47        row S47, the sweep of 2,046 cases; with <first p> <last p>, the cases whose first
+#              list read answers after p seconds for p from <first p> to <last p> (0 to 10), one
+#              case at a time. CI's test step queues the sweep as four such slices beside the
+#              other groups: as one harness of two clocks, this harness used 1,790 s of CPU, most
+#              of it the sweep's, and held the test job for 29 of its 30 minutes (run
+#              47600684306), where four slices of one clock each spread it over the pool's slots.
 #   workflows  the inventory of the seven waiting jobs and the rows that run their workflow steps
 #              (S4 (2)-(5), the guard half of S30, the --tools half of S35, S43, S45, and the
 #              producers file); with job ids, those jobs' cases alone.
 #   report     the rows that run the real classifier and reporter (S10 (b), S11 (b), S31, S37,
 #              S40 (a)-(c) on the real classifier, S41 (b)).
-#   all        the default, which CI runs: the three groups.
+#   all        script, the whole of s47, workflows and report, one after another.
 #   selftest   only the clock, HTTP and process-group harness checks; no production prerequisite.
 # Each group records failures without preventing the next group from running.
 #
@@ -2507,20 +2513,38 @@ s47_case() { # s47_case <p> <d> <e>: prints `PASS p d e` or `FAIL p d e: <checks
   rm -rf "$case_dir"
 }
 make_commands_once() { [ -x "$work/launcher" ] || make_commands; }
+# row_S47 <first p> <last p> <workers>: the cases of p from <first p> to <last p>, <workers> at a
+# time, each on a clock of its own.
 row_S47() {
-  local started=$SECONDS results=$work/s47-results p d e workers
-  workers=$(nproc)
-  # This harness shares the runner with the pooled shell tests. Never start more than two clocks.
-  (( workers <= 2 )) || workers=2
-  for p in {0..10}; do for d in {0..5}; do for e in {0..30}; do echo "$p $d $e"; done; done; done |
+  local first=$1 last=$2 workers=$3 started=$SECONDS results=$work/s47-results p d e
+  local want=$(((last - first + 1) * 6 * 31))
+  for ((p = first; p <= last; p++)); do for d in {0..5}; do for e in {0..30}; do echo "$p $d $e"; done; done; done |
     WAIT_TEST_WORK=$work xargs -P "$workers" -n 3 "$0" --s47-case > "$results"
   local count failed
   count=$(grep -c . "$results" || true)
   failed=$(grep -c '^FAIL' "$results" || true)
-  echo "  S47: $count cases, $failed failed, in $((SECONDS - started)) real seconds"
+  echo "  S47 (p $first to $last): $count cases, $failed failed, in $((SECONDS - started)) real seconds"
   grep '^FAIL' "$results" | sed 's/^/    /' || true
-  check "S47: each of the 2046 cases keeps the read spacing and ends with the marker within 30 s ($count ran, $failed failed)" \
-    "$(tf test "$count" -eq 2046 -a "$failed" -eq 0)"
+  check "S47 (p $first to $last): each of the $want cases keeps the read spacing and ends with the marker within 30 s ($count ran, $failed failed)" \
+    "$(tf test "$count" -eq "$want" -a "$failed" -eq 0)"
+}
+# run_s47_group [<first p> <last p>]: S47 over that range, one case at a time, as one harness of
+# CI's pool takes one slot; with no range, the whole sweep, two at a time (never more than two
+# clocks beside the pooled tests of a local run).
+run_s47_group() {
+  local workers
+  if [ "$#" -eq 2 ] && [[ $1 =~ ^([0-9]|10)$ && $2 =~ ^([0-9]|10)$ ]] && (($1 <= $2)); then
+    workers=1
+  elif [ "$#" -eq 0 ]; then
+    set -- 0 10
+    workers=$(nproc)
+    ((workers <= 2)) || workers=2
+  else
+    echo "usage: wait-in-place.test.sh s47 [<first p> <last p>], each 0 to 10, first <= last" >&2
+    exit 2
+  fi
+  echo "row S47"
+  row_S47 "$1" "$2" "$workers"
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -2533,8 +2557,6 @@ run_script_group() {
     S25 S26 S27 S28 S29 S30 S32 S33 S34 S35 S36 S38 S39 S40 S41 S42 S44 S46; do
     row "$id" "row_$id"
   done
-  echo "row S47"
-  row_S47
 }
 run_workflows_group() {
   echo "group workflows${*:+ ($*)}"
@@ -2933,6 +2955,10 @@ group=${1:-all}
 case $group in
   selftest) selftest ;;
   script) run_script_group ;;
+  s47)
+    shift
+    run_s47_group "$@"
+    ;;
   workflows)
     shift
     run_workflows_group "$@"
@@ -2942,12 +2968,13 @@ case $group in
     # Subshells keep a failed command under errexit from aborting the later groups.
     local_status=0
     "$0" script || local_status=1
+    "$0" s47 || local_status=1
     "$0" workflows || local_status=1
     "$0" report || local_status=1
     exit "$local_status"
     ;;
   *)
-    echo "usage: wait-in-place.test.sh [script | workflows [<job id>...] | report | all | selftest]" >&2
+    echo "usage: wait-in-place.test.sh [script | s47 [<first p> <last p>] | workflows [<job id>...] | report | all | selftest]" >&2
     exit 2
     ;;
 esac
