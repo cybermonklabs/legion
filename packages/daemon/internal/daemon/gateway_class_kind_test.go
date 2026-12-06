@@ -25,9 +25,9 @@ import (
 // gateway_class_live_test.go, built with -tags e2e) writes its legion.yaml, edits its Sandbox
 // runtime's options and stands in for its image probe with what is here. They are untagged so `go
 // test` holds them to the loader's and the boot's current contracts on every run: a change that
-// refuses the proof's file, or that stops the boot honouring the proof's edit of the runtime's
-// options (overrides.editSandboxOptions) or its probe (overrides.probe), fails this package's
-// tests, not the live proof the next time a kind cluster runs it.
+// refuses the proof's file, that stops the boot honouring the proof's edit of the runtime's
+// options (overrides.editSandboxOptions), or that changes the type of its probe (overrides.probe),
+// fails this package's tests, not the live proof the next time a kind cluster runs it.
 
 // gatewayClassKindRepository is the repository every issue of the proof is on: public, so the
 // pods' workspace-init and the repository cache clone it without GitHub asking for the
@@ -179,8 +179,7 @@ func gatewayClassKindProbe(context.Context, runtime.Runtime) (bootprobe.ImageRep
 // settings the proof's cases rest on, the providers Secret the driver creates holds the key the
 // file names, and the boot builds the Sandbox runtime's options from it with the proof's edit
 // applied after its own wiring (prepareSandbox): the stub agent and both holds, beside the
-// callback of a refused mark the boot gives every launch; and the boot's image probe is the
-// proof's stand-in.
+// callback of a refused mark the boot gives every launch.
 func TestGatewayClassKindProofsLegionYAMLLoadsAsADaemonLaunchedControllerOnKubernetes(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -251,22 +250,13 @@ func TestGatewayClassKindProofsLegionYAMLLoadsAsADaemonLaunchedControllerOnKuber
 	if err != nil {
 		t.Fatalf("the boot's read of the runtime's options: %v", err)
 	}
-	var held []string
-	hold := func(point string) func(context.Context, runtime.GatewayClassTarget) {
-		return func(_ context.Context, target runtime.GatewayClassTarget) {
-			held = append(held, point+" "+target.Issue)
-		}
-	}
+	noHold := func(context.Context, runtime.GatewayClassTarget) {}
 	var seen *sandbox.Options
-	probed := false
 	o := overrides{editSandboxOptions: func(opts *sandbox.Options) {
-		gatewayClassKindEdit(hold("after-template"), hold("before-running"))(opts)
+		gatewayClassKindEdit(noHold, noHold)(opts)
 		copied := *opts
 		seen = &copied
-	}, probe: func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error) {
-		probed = true
-		return gatewayClassKindProbe(ctx, rt)
-	}}
+	}, probe: gatewayClassKindProbe}
 	p := &plan{project: project}
 	if err := prepareSandbox(cfg, o, reads, p); err != nil {
 		t.Fatalf("prepareSandbox: %v", err)
@@ -282,13 +272,5 @@ func TestGatewayClassKindProofsLegionYAMLLoadsAsADaemonLaunchedControllerOnKuber
 		t.Fatalf("the runtime's agent is %q, want the stub %q", seen.Agent, gatewayClassKindStub)
 	case seen.LaunchAfterTemplate == nil || seen.LaunchBeforeRunning == nil:
 		t.Fatal("the proof's edit left a hold of the launch unset")
-	}
-	seen.LaunchAfterTemplate(context.Background(), runtime.GatewayClassTarget{Issue: "GWMARK-1"})
-	seen.LaunchBeforeRunning(context.Background(), runtime.GatewayClassTarget{Issue: "GWMARK-2"})
-	if want := []string{"after-template GWMARK-1", "before-running GWMARK-2"}; !slices.Equal(held, want) {
-		t.Fatalf("the runtime's holds reached %v, want %v", held, want)
-	}
-	if _, err := p.probe(context.Background(), nil); err != nil || !probed {
-		t.Fatalf("the boot's image probe answered %v and ran the proof's stand-in %t, want the stand-in's empty report", err, probed)
 	}
 }

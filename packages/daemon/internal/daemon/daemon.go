@@ -1058,23 +1058,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return workflow.replayTerminal(store.WithTransactionTracking(ctx), s.claims, bootTimeout)
 		}
 	}
-	// A daemon with the workflow told the runtime this boot's id at its step of the gateway-class
-	// mark, before attach (queueGatewayClassBoot). One without it records its boot only here, and
-	// tells the runtime first thing on start's goroutine, before supervision's start, whose restore
-	// and keeper make the controller's first launch: that launch writes the controller's mark at
-	// the boot's id, and refuses to write it before the runtime knows one (tellGatewayClassBoot).
-	var told func() error
-	if marks, writes := gatewayClassWriter(cfg, s.runtime); writes && workflow == nil {
-		told = func() error { return tellGatewayClassBoot(starting, marks, bootID, log) }
-	}
 	go func() {
-		var err error
-		if told != nil {
-			err = told()
-		}
-		if err == nil {
-			err = s.start(starting, settle)
-		}
+		err := s.start(starting, settle)
 		switch {
 		case ctx.Err() != nil:
 			// The signal came while the daemon booted, and cut its own steps short or would have: the
@@ -3483,22 +3468,6 @@ func gatewayClassWriter(cfg config.Config, rt runtime.Runtime) (runtime.GatewayC
 	}
 	marks, ok := rt.(runtime.GatewayClassWriter)
 	return marks, ok
-}
-
-// tellGatewayClassBoot tells marks the id of a boot of a daemon that runs no workflow, the counter
-// every write of the controller's mark carries from then on (D2 and D8 of dispatch://INFRA-7650),
-// through the runtime's one call that takes it (GatewayClassDifferences). Such a daemon runs no
-// outbox, so it queues no row for the differences the runtime found, and its one line says how
-// many it left: the project's next boot with the workflow finds them again. A failure is the
-// start's, as a failure of supervision's start is.
-func tellGatewayClassBoot(ctx context.Context, marks runtime.GatewayClassWriter, bootID int64, log *slog.Logger) error {
-	differences, err := marks.GatewayClassDifferences(ctx, bootID)
-	if err != nil {
-		return fmt.Errorf("tell the runtime boot %d's id for the gateway-class mark: %w", bootID, err)
-	}
-	log.Info("legion daemon told the runtime its boot's id for the gateway-class mark; with no workflow it runs no outbox and queues no write of the differences the runtime found",
-		"boot", bootID, "differences", len(differences))
-	return nil
 }
 
 // reconcileBootOrphans retries only the boot reconciliation, boundedly. A listing error does not

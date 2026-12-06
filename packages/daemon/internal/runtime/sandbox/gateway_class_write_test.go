@@ -44,7 +44,9 @@ import (
 // the read and the patch is followed by a read of the Sandbox and the record that writes only a
 // still-newer counter. The launch's template (D5 step 1) and its step 2 decide by rule (a) as a
 // row does: a counter above the record's, or an equal one with another label, raises the record
-// and writes at the raised counter, and an equal one with the label agreeing raises nothing.
+// and writes at the raised counter, and an equal one with the label agreeing raises nothing. A
+// want of no rule, the zero value each error path of a want's read answers, is refused with an
+// error, deciding no write and raising nothing.
 func TestTheGatewayClassWriteRuleWritesOnlyANewerCounter(t *testing.T) {
 	t.Parallel()
 	const uid = "uid-sandbox-rule"
@@ -132,6 +134,22 @@ func TestTheGatewayClassWriteRuleWritesOnlyANewerCounter(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a want of no rule, the zero value, is refused and decides no write", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, nil, withoutController())
+		for name, m := range map[string]templateMark{
+			"a template with no counter":  {seq: -1},
+			"the label at a counter of 2": {label: gatewayClassHigh, labelled: true, seq: 2, seqText: "2", counted: true},
+		} {
+			if decision, _, err := g.r.markDecision(g.ctx, m, markWant{}); err == nil || decision != (markWrite{}) {
+				t.Errorf("over %s the decision is %+v (error %v), want an error and no write", name, decision, err)
+			}
+		}
+		if raised := g.store.gatewayClassRaises(); len(raised) != 0 {
+			t.Errorf("the Store saw the raises %+v, want none", raised)
+		}
+	})
 
 	t.Run("(a) a raise that answers a stored counter above the template's writes that counter without raising", func(t *testing.T) {
 		t.Parallel()

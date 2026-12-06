@@ -196,6 +196,8 @@ func (w markWrite) counter() string {
 // The controller wants high at the running boot's id b: a template without the label, or with a
 // counter below b, gets high at b; one with the label at b or above is left, since the controller's
 // class never changes and a write at or below its counter can only put that one class back.
+//
+// markDecision is its only caller and rejects unset or unknown rules before calling it.
 func decideMark(m templateMark, want markWant) markWrite {
 	switch want.rule {
 	case markByController:
@@ -208,14 +210,16 @@ func decideMark(m templateMark, want markWant) markWrite {
 			return markWrite{}
 		}
 		return markWrite{op: markRemove}
+	case markByRecord:
+		switch n := want.class.Seq; {
+		case n > m.seq:
+			return markWrite{op: markSet, high: want.class.High, seq: n}
+		case n == m.seq && m.agrees(want.class.High):
+			return markWrite{}
+		}
+		return markWrite{op: markRaise}
 	}
-	switch n := want.class.Seq; {
-	case n > m.seq:
-		return markWrite{op: markSet, high: want.class.High, seq: n}
-	case n == m.seq && m.agrees(want.class.High):
-		return markWrite{}
-	}
-	return markWrite{op: markRaise}
+	return markWrite{}
 }
 
 // markOps are the operations of the one patch that makes decision over s, whose template carries
@@ -298,7 +302,7 @@ type markAttempt struct {
 // the attempt with its line. After a removal by rule (b) lands, it reads the record of want's key
 // again and, where a record exists now, goes on by rule (a) over the template the removal
 // returned, so a record that appeared since its read is written, and none is created. It answers
-// its last attempt; its error is a read or a raise of the record that failed.
+// its last attempt; its error is an invalid rule, or a read or raise of the record that failed.
 func (r *Runtime) writeMark(ctx context.Context, s *sandbox, want markWant) (markAttempt, error) {
 	for {
 		m := markOf(s)
@@ -336,8 +340,14 @@ func (r *Runtime) writeMark(ctx context.Context, s *sandbox, want markWant) (mar
 // markDecision is D4's decision for want over the template mark m (decideMark), with the raise of
 // the record past m that rule (a) asks for made through the Store: it answers the write to make, a
 // set at the counter the raise answered in place of a raise, and what the target wants after the
-// raise, no record where the raise found none. Its error is a raise that failed.
+// raise, no record where the raise found none. It rejects unset or unknown rules before deciding
+// a write. Its other errors are raises that failed.
 func (r *Runtime) markDecision(ctx context.Context, m templateMark, want markWant) (markWrite, markWant, error) {
+	switch want.rule {
+	case markByRecord, markByNoRecord, markByController:
+	default:
+		return markWrite{}, want, fmt.Errorf("sandbox runtime: invalid gateway-class mark rule %d", want.rule)
+	}
 	decision := decideMark(m, want)
 	if decision.op != markRaise {
 		return decision, want, nil
