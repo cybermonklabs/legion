@@ -28,6 +28,7 @@ import {
 
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
+import { ROW_MARKER } from "../../components/row-marker";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
 import {
@@ -64,7 +65,7 @@ import {
   useDraftUploadWithCounter,
 } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
-import { PendingSendTurn } from "../conversation/PendingSendTurn";
+import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSendTurn";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { placeInView } from "../doc/readers-place";
 import { AgentName } from "../refs/AgentName";
@@ -217,6 +218,16 @@ function CorrectedParts({ deleted }: { deleted: PostDeletion | null }): ReactNod
   );
 }
 
+const SendControls = createContext<SessionSends | null>(null);
+
+function LiveSendStatus({ rowKey }: { rowKey: string }): ReactNode {
+  const sends = useContext(SendControls);
+  if (sends === null) throw new Error("A held Send row needs SendControls");
+  // The write can settle before the runtime publishes the updated marks for this row.
+  const held = sends.pending.find((send) => send.rowKey === rowKey);
+  return held === undefined ? null : <PendingSendStatus held={held} sends={sends} />;
+}
+
 export interface SendAgainControl {
   readonly pending: ReadonlySet<string>;
   readonly press: (body: string, turn: string) => void;
@@ -260,6 +271,14 @@ function UserMessage(): ReactNode {
   );
   const { deleted, edited } = useCorrection();
   const turn = useTurnKey();
+  const dispatchTurn = useAuiState(
+    (state) => readDispatchMarks(state.message.metadata.custom).dispatchTurn
+  );
+  const heldSendRowKey = useAuiState(
+    (state) => readDispatchMarks(state.message.metadata.custom).heldSendRowKey
+  );
+  const held = heldSendRowKey !== undefined;
+  const testId = actor === undefined ? "agent-message-user" : "agent-message-other";
   const withdrawnBody = useAuiState(
     (state) => readDispatchMarks(state.message.metadata.custom).withdrawnBody
   );
@@ -269,13 +288,16 @@ function UserMessage(): ReactNode {
   // subtree, and change only the alignment, bubble style and byline.
   return (
     <div
-      className={actor === undefined ? "mt-4 flex justify-end" : "mt-4"}
+      className={actor === undefined ? "mt-4 flex flex-col items-end gap-1" : "mt-4"}
+      data-dispatch-turn={dispatchTurn}
       data-message-id={turn}
-      data-testid={actor === undefined ? "agent-message-user" : "agent-message-other"}
+      data-testid={held ? "agent-send-held" : testId}
+      {...(held ? ROW_MARKER : {})}
     >
       <div
-        className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${actor === undefined ? surfaceMutedBg : `border ${borderDefault}`} ${textPrimaryOnCanvas}`}
+        className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${actor === undefined ? surfaceMutedBg : `border ${borderDefault}`} ${textPrimaryOnCanvas}${held ? " opacity-80" : ""}`}
       >
+        {held ? <PendingSendLabel /> : null}
         {actor === undefined ? null : (
           <p className={`mb-1 text-xs font-semibold ${textSecondaryOnCanvas}`}>
             <AgentName actor={actor} inline />
@@ -286,6 +308,7 @@ function UserMessage(): ReactNode {
         <CorrectedParts deleted={deleted} />
         {withdrawn}
       </div>
+      {heldSendRowKey === undefined ? null : <LiveSendStatus rowKey={heldSendRowKey} />}
     </div>
   );
 }
@@ -671,6 +694,7 @@ export function AgentThread({
   sends,
   sessionId,
   stop,
+  storedPending,
 }: {
   /** The slash commands the composer completes, beside the delivery modes it always offers;
    *  no command is offered while this is undefined or empty. */
@@ -713,22 +737,20 @@ export function AgentThread({
   /** The session being read: what an upload from this composer belongs to. */
   sessionId: string;
   stop?: StopPresentation;
+  storedPending?: boolean;
 }): ReactNode {
   // The element itself, not a ref held once: this viewport is inside the boundary below, which
   // renders a fresh node once a reset clears the error it was holding, and the hook binds its
   // listener and its observers to whichever node it is given.
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
-  const { pending } = sends;
   const follow = useLiveFollow({
-    contentIds: useMemo(
-      () => [...contentIds, ...pending.map((send) => `pending:${send.id}`)],
-      [contentIds, pending]
-    ),
+    contentIds,
     front,
     initialPlace,
     onPlace,
     ownSendCount,
     replayCount,
+    storedPending,
     viewport,
   });
   // What `ThreadPrimitive.Empty` below reads, so the line above the transcript and the empty slot
@@ -830,10 +852,12 @@ export function AgentThread({
               `[overflow-anchor:none]` (the sidebar's precedent in `app.tsx`) leaves the hook's
               own compensation the only one there is: the browser's anchoring would adjust a
               rebuild a frame after the hook already had, hiding that compensation and arriving
-              as a scroll event nothing can tell from the reader's own. */}
+              as a scroll event nothing can tell from the reader's own. While following, the
+              invisible `::after` keeps a minimum scroll range until the hook reconciles the
+              real end, without becoming part of the transcript layout or taking any input. */}
           <ThreadPrimitive.Viewport
             autoScroll={false}
-            className="mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none]"
+            className="relative mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none] after:pointer-events-none after:invisible after:absolute after:top-0 after:left-0 after:h-[calc(100%_+_var(--live-scroll-floor))] after:w-px after:content-['']"
             // The scroller whose place the keyboard's switch keeps (`useKeyboardOverlay`).
             data-live-thread=""
             data-testid="agent-thread"
@@ -845,9 +869,13 @@ export function AgentThread({
             scrollToBottomOnRunStart={false}
             scrollToBottomOnThreadSwitch={false}
           >
-            {/* One wrapper around everything the viewport scrolls: the hook's `ResizeObserver`
-                measures the viewport's first element child as the transcript's height. */}
-            <div>
+            {/* The flow root contains the turns' margins. The viewport's reserve is not part
+                of the transcript, so it stays outside this wrapper.
+                `atLiveEnd` needs the fractional box difference to match the transcript's
+                `scrollTop` range. Do not add vertical padding, a border or a horizontal
+                scrollbar to the viewport. Do not apply a scale transform to the viewport
+                or its ancestors. */}
+            <div className="flow-root">
               <ThreadPrimitive.Empty>
                 {/* Why there is nothing here is the page's to say: a session that cannot stream
                     never fills this space, and "the next turn appears here" would be a
@@ -856,14 +884,13 @@ export function AgentThread({
                   {empty}
                 </p>
               </ThreadPrimitive.Empty>
-              <SendAgainContext.Provider
-                value={sendAgain === undefined ? null : { ...sendAgain, held }}
-              >
-                <ThreadPrimitive.Messages components={{ AssistantMessage, UserMessage }} />
-              </SendAgainContext.Provider>
-              {pending.map((send) => (
-                <PendingSendTurn held={send} key={send.id} sends={sends} />
-              ))}
+              <SendControls.Provider value={sends}>
+                <SendAgainContext.Provider
+                  value={sendAgain === undefined ? null : { ...sendAgain, held }}
+                >
+                  <ThreadPrimitive.Messages components={{ AssistantMessage, UserMessage }} />
+                </SendAgainContext.Provider>
+              </SendControls.Provider>
             </div>
           </ThreadPrimitive.Viewport>
           {follow.atEnd ? null : (

@@ -38,15 +38,15 @@ import (
 // the commonest question a reader brings. An issue that matches none of the four carries no
 // answer at all: an issue of `admission.active` whose worker is running, an issue at
 // phase.Held whose hold came from a phase that keeps a slot and which holds that slot, which
-// stands in that same list, and an issue whose work is running in accepting, retro or merging, which holds
-// no slot since dispatch://INFRA-2560 and so stands in none of the three lists that place an
-// issue, only in `admission.held` (atWorkInSlotlessPhase). An issue at phase.Held that gave its slot
-// back to wait on another issue stands in the line and reads `waiting` (blockers.waitsOf). A
-// hold from accepting, retro or merging keeps no slot (record.KeepsSlot, which reads
-// record.StandsAt), and no worker of such an issue runs, so it is in neither of those two and is
-// answered by the last arm. An issue of `admission.active` whose next change's start waits for
-// the head its last pull request merged reads `waiting` instead (nextChangeStartWaitReason): no
-// role of it starts while no place has given that head, so its slot holds no work.
+// stands in that same list, and an issue working in accepting, retro or merging with no slot
+// bound by the effective review approval of its head, which stands only in `admission.held`
+// (atWorkInSlotlessPhase). An issue at phase.Held that gave its slot back to wait on another
+// issue stands in the line and reads `waiting` (blockers.waitsOf). A hold from accepting, retro
+// or merging that keeps no slot (record.StandsAt and SlotRule.KeepsSlotAt) has no running
+// worker and stands in neither the line nor `admission.active`, so the last arm answers it. An
+// issue of `admission.active` whose next change's start waits for the head its last pull request
+// merged reads `waiting` instead (nextChangeStartWaitReason): no role of it starts while no place
+// has given that head, so its slot holds no work.
 //
 // A blocked issue and an unlisted one may read the sentence of the held word the record carries
 // for it; heldSentences states the rule, which covers the order of the blocked arm's three
@@ -181,9 +181,9 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 			// are working now before it names the rest, and reads the close of a merged issue
 			// in verifying. The two working kinds carry no answer, because `why` answers for an
 			// issue that is not working now: an issue holding one of the cap's slots, which
-			// `admission.active` names, and an issue whose work is running in accepting, retro or
-			// merging, which holds no slot and so stands in `admission.held` rather than in a
-			// list this pass reads (atWorkInSlotlessPhase). The one slot holder that is not working
+			// `admission.active` names, and an issue working in accepting, retro or merging with
+			// no slot bound by the effective review approval of its head, which stands in
+			// `admission.held` (atWorkInSlotlessPhase). The one slot holder that is not working
 			// now is an issue whose next change's start waits for the head its last pull request
 			// merged, which reads `waiting` while no place has given one.
 			if _, placed := active[issue.Key]; placed {
@@ -324,41 +324,36 @@ func linkReason(waitsOn []string) string {
 	return fmt.Sprintf("It waits on %s, which are not done.", englishIssues(waitsOn))
 }
 
-// atWorkInSlotlessPhase is an issue whose work is running now in a phase that holds no slot:
-// accepting, where the architect that owns the issue reads the head the issue's worker built, its
-// retro, and its merge. Since dispatch://INFRA-2560 such an issue holds none of the cap's slots
-// (record.SlotRule.PhaseKeepsSlot), so `admission.active` does not name it and it reaches the last arm of
-// whyStates standing in none of the three lists that place an issue: the held list names it
-// instead, under the ladder's at_work where no earlier word is true of it (record.HeldAtWork).
-// "Holds no slot because its phase keeps none" is read of the rule the state is read under
-// (record.LineFacts.InSlotlessPhase over facts): under the daemon's own those are
-// the three phases above, and under a rule that keeps a slot in one of them an issue standing
-// there without its slot is no issue at work this arm leaves alone, and is served `unlisted`.
+// atWorkInSlotlessPhase says whether an issue is working where its rule keeps no slot for it.
+// Under the daemon's own rule, such an issue stands in accepting, retro or merging with no
+// live binding, so it holds none of the cap's slots there (record.SlotRule.KeepsSlotAt).
+// `admission.active` does not name it and it reaches the last arm of whyStates standing in
+// none of the three lists that place an issue: the held list names it instead, under the
+// ladder's at_work where no earlier word is true of it (record.HeldAtWork).
+// This arm reads the rule the state is read under (record.LineFacts.InSlotlessPhase over facts).
+// If the rule still requires a slot for an issue that reaches this arm, the issue is served
+// `unlisted` instead.
 //
-// It is served no answer, which is the answer of every issue that is working now: holding a slot
-// and being at work were one thing until that change separated them, and the slot holder at work
-// carries none either. Served `unlisted` instead it would read a sentence of the held list about
-// an issue `why` exists to leave alone, and a reader of `why` would take an issue whose worker
-// runs for one that is not working. This arm is the one place `why` parts from the held list:
-// the list says where the issue stands, and `why` that nothing is to be answered for it.
+// An issue can be at work without holding a slot. `why` leaves both this issue and a slot
+// holder at work without an answer.
+// Serving `unlisted` instead would tell a reader that an issue whose worker runs is not
+// working. This arm is the one place `why` parts from the held list:
+// the list says where the issue stands, and `why` says nothing about it.
 //
-// The phase alone cannot say it, and that is what this reads the work for. An issue standing in a
-// phase that holds no slot is an issue the cap has stopped counting, not by that alone an issue a
-// worker is running: a member of a tree that has
-// stopped stands in exactly the same phase as a member of a tree that is working. The two terms
-// of work are the tree and the claim, which is the pair the measure of a stalled tree reads
-// (admit's tellStalledTrees, over record.RunningRoots and record.TreeQuiet.AtWork), and this
-// file reads each of them where it is already answered.
+// Holding no slot under the rule does not mean a worker is running: a member of a tree
+// that has stopped stands in exactly the same phase as a member of a tree that is working.
+// The two terms of work are the tree and the claim, which the measure of a stalled tree
+// reads (admit's tellStalledTrees, over record.RunningRoots and record.TreeQuiet.AtWork).
+// This file reads each of them where it is already answered.
 //
 // The tree is this arm's own term: running is the roots whose trees run (record.RunningRoots,
 // over record.TreeRuns), and nothing of a tree that does not run is being worked on, whatever
 // phase its members stand in. A root a person parked is the shape that proves it: its linger
 // suspends every claim of its members while their Dispatch status stands, so the record holds
 // them in the workflow (record.InWorkflow) and whyStates reads them, and nothing of them runs
-// again until the root is admitted afresh. Such a member is served `unlisted` with its held
-// word's sentence, as it was before accepting, retro and merging stopped holding a slot: the park
-// takes the slot of every member of the tree it stops back whatever the phase
-// (record.NeedsSlot), so such a member stood in none of the three lists then either.
+// again until the root is admitted afresh. A parked member that reaches this arm reads
+// `unlisted` with its held word's sentence because its tree does not run. Parking returns every
+// member's slot (record.NeedsSlot), so a parked member can reach this arm from any phase.
 //
 // The claim is the first arm's and is not read again here. A claim nothing will wake is the
 // daemon's own judgement (workflow.Stranded, which refuses a tree that does not run by this same

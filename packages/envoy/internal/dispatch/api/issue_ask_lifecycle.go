@@ -94,46 +94,47 @@ func (s *server) prepareWithdrawal(ctx context.Context, tx pgx.Tx, issueKey stri
 }
 
 // withdrawal is what a close planned of its issue's open asks, for recordWithdrawnAsksTx: the
-// asks, oldest id first, as their withdrawal leaves them; each one's withdrawal, planned through
-// the one writer of an ask's answer state, by the ask's index; and what each withdrawal states on
-// its ask's node, held for that ask's ask.resolved, by the same index.
+// asks, oldest id first, as their withdrawal leaves them, each beside its scope, which its
+// ask.resolved names (readIssueAsksWithScope); each one's withdrawal, planned through the one
+// writer of an ask's answer state, by the ask's index; and what each withdrawal states on its
+// ask's node, held for that ask's ask.resolved, by the same index.
 type withdrawal struct {
-	asks    []model.Ask
+	asks    []askWithScope
 	settled []asks.Settled
 	held    []graphstore.Uncaused
 }
 
 // planWithdrawal plans the withdrawal of each of open, the open asks of issueKey readOpenIssueAsks
-// read: resolved with kind withdrawn, naming actor, the closer (docs.PlanAskResolution, through
-// the ledger joined to ctx, which records each plan as its ask's latest). It reads each ask's row
-// and node and writes nothing, so its caller runs it in the transaction's read phase, before the
-// close's first write gives the transaction its id; recordWithdrawnAsksTx queues what it planned.
-func planWithdrawal(ctx context.Context, tx pgx.Tx, issueKey string, open []model.Ask, actor model.Actor) (withdrawal, error) {
+// read with their scopes: resolved with kind withdrawn, naming actor, the closer
+// (docs.PlanAskResolution, through the ledger joined to ctx, which records each plan as its ask's
+// latest). It reads each ask's row and node and writes nothing, so its caller runs it in the
+// transaction's read phase, before the close's first write gives the transaction its id;
+// recordWithdrawnAsksTx queues what it planned.
+func planWithdrawal(ctx context.Context, tx pgx.Tx, issueKey string, open []askWithScope, actor model.Actor) (withdrawal, error) {
 	reason := withdrawnReason(issueKey)
 	planned := withdrawal{
-		asks:    make([]model.Ask, len(open)),
+		asks:    make([]askWithScope, len(open)),
 		settled: make([]asks.Settled, len(open)),
 		held:    make([]graphstore.Uncaused, len(open)),
 	}
-	for index, ask := range open {
-		settled, withdrawn, err := docs.PlanAskResolution(ctx, tx, ask, model.AskResolutionWithdrawn, reason, actor, time.Now(), &planned.held[index])
+	for index, read := range open {
+		settled, withdrawn, err := docs.PlanAskResolution(ctx, tx, read.ask, model.AskResolutionWithdrawn, reason, actor, time.Now(), &planned.held[index])
 		if err != nil {
 			return withdrawal{}, err
 		}
-		planned.asks[index], planned.settled[index] = withdrawn, settled
+		planned.asks[index], planned.settled[index] = askWithScope{ask: withdrawn, scope: read.scope}, settled
 	}
 	return planned, nil
 }
 
-// readOpenIssueAsks reads every open ask of issueKey, oldest id first, in tx, which the caller holds
-// the issue's owner lock in, and answers them beside the same asks as their blocks show them once
-// withdrawn: resolved. WriteIssueAskStates writes nothing from a resolution. The rows are read
-// plainly: every writer of an issue's asks takes the issue's owner lock first (store.LockOwner),
-// so none moves them while the caller holds it.
-func (s *server) readOpenIssueAsks(ctx context.Context, tx pgx.Tx, issueKey string) ([]model.Ask, []model.Ask, error) {
-	open, err := s.readIssueAsks(ctx, tx, `
-		select `+askRowColumns+`
-		`+askRowFrom+`
+// readOpenIssueAsks reads every open ask of issueKey, oldest id first, each beside its scope
+// (readIssueAsksWithScope), in tx, which the caller holds the issue's owner lock in, and answers
+// them beside the same asks as their blocks show them once withdrawn: resolved.
+// WriteIssueAskStates writes nothing from a resolution. The rows are read plainly: every writer of
+// an issue's asks takes the issue's owner lock first (store.LockOwner), so none moves them while
+// the caller holds it.
+func (s *server) readOpenIssueAsks(ctx context.Context, tx pgx.Tx, issueKey string) ([]askWithScope, []model.Ask, error) {
+	open, err := s.readIssueAsksWithScope(ctx, tx, `
 		where a.issue_key = $1 and a.state = 'open'
 		order by a.id
 	`, issueKey)
@@ -141,7 +142,8 @@ func (s *server) readOpenIssueAsks(ctx context.Context, tx pgx.Tx, issueKey stri
 		return nil, nil, err
 	}
 	shown := make([]model.Ask, len(open))
-	for index, ask := range open {
+	for index, read := range open {
+		ask := read.ask
 		ask.State = "resolved"
 		shown[index] = ask
 	}
@@ -155,8 +157,11 @@ func (s *server) readOpenIssueAsks(ctx context.Context, tx pgx.Tx, issueKey stri
 // so it runs after the close's first write. It answers the asks as withdrawn and the events,
 // filled in once Commit has run the write phase.
 func (s *server) recordWithdrawnAsksTx(ledger *docs.Ledger, issueKey string, planned withdrawal, actor model.Actor) ([]model.Ask, []*model.Event, error) {
+	withdrawn := make([]model.Ask, len(planned.asks))
 	appended := make([]*model.Event, 0, len(planned.asks))
-	for index, ask := range planned.asks {
+	for index, resolved := range planned.asks {
+		ask := resolved.ask
+		withdrawn[index] = ask
 		// The withdrawal goes through the one writer of an ask's answer state, planned in the
 		// read phase (planWithdrawal) and queued here on the ledger; what it states on the ask's
 		// node waits for the ask.resolved queued below.
@@ -164,7 +169,7 @@ func (s *server) recordWithdrawnAsksTx(ledger *docs.Ledger, issueKey string, pla
 			return nil, nil, err
 		}
 		event, err := s.queueLoggedEvent(ledger, issueOwner(issueKey).event(
-			"ask.resolved", actor, model.NewAskEventPayload(ask, model.ReferenceChanges{}),
+			"ask.resolved", actor, model.NewAskEventPayload(ask, model.ReferenceChanges{}, resolved.scope),
 		), events.ThreadLoginsOf(ask.ID), "", "")
 		if err != nil {
 			return nil, nil, err
@@ -179,20 +184,20 @@ func (s *server) recordWithdrawnAsksTx(ledger *docs.Ledger, issueKey string, pla
 		}
 		appended = append(appended, event)
 	}
-	return planned.asks, appended, nil
+	return withdrawn, appended, nil
 }
 
 // restoration is what the reopen's first half leaves for its second (prepareRestoration,
 // recordRestoredAsksTx): the asks it wrote back open and the approval requests it left resolved,
-// each oldest id first; what each restore states on its ask's node, held for that ask's
-// ask.opened, and what each resolution states on its request's node, held for that request's
-// ask.resolved, each by the index of its ask among them; the versions the reopen follows
-// (docs.Service.ClosedIssueVersions); and the time it restored the asks at, which the parts'
-// index is written at too.
+// each oldest id first and each beside its scope, which its event names (readIssueAsksWithScope);
+// what each restore states on its ask's node, held for that ask's ask.opened, and what each
+// resolution states on its request's node, held for that request's ask.resolved, each by the
+// index of its ask among them; the versions the reopen follows (docs.Service.ClosedIssueVersions);
+// and the time it restored the asks at, which the parts' index is written at too.
 type restoration struct {
-	restored         []model.Ask
+	restored         []askWithScope
 	restoredHeld     []graphstore.Uncaused
-	leftResolved     []model.Ask
+	leftResolved     []askWithScope
 	leftResolvedHeld []graphstore.Uncaused
 	versions         []docs.ClosedIssueVersion
 	at               time.Time
@@ -235,9 +240,7 @@ type restoration struct {
 // each one's held write stays with its own ask, so the ask.opened that recordRestoredAsksTx queues
 // for an ask is the cause of that ask's restore, whichever of the two wrote it.
 func (s *server) prepareRestoration(ctx context.Context, tx pgx.Tx, issueKey string, actor model.Actor) (restoration, error) {
-	withdrawn, err := s.readIssueAsks(ctx, tx, `
-		select `+askRowColumns+`
-		`+askRowFrom+`
+	withdrawn, err := s.readIssueAsksWithScope(ctx, tx, `
 		where a.issue_key = $1 and `+withdrawnAsk+`
 		order by a.id
 	`, issueKey)
@@ -251,13 +254,14 @@ func (s *server) prepareRestoration(ctx context.Context, tx pgx.Tx, issueKey str
 		ask.Resolution = nil
 		return ask
 	}
-	var requests, others []model.Ask
-	for _, ask := range withdrawn {
-		if ask.Kind == "approval" && ask.Approval != nil {
-			requests = append(requests, ask)
+	var requests []askWithScope
+	var others []model.Ask
+	for _, read := range withdrawn {
+		if read.ask.Kind == "approval" && read.ask.Approval != nil {
+			requests = append(requests, read)
 			continue
 		}
-		others = append(others, reopened(ask))
+		others = append(others, reopened(read.ask))
 	}
 	// What each restore states on its ask's node waits for that ask's ask.opened, which
 	// recordRestoredAsksTx queues.
@@ -276,7 +280,8 @@ func (s *server) prepareRestoration(ctx context.Context, tx pgx.Tx, issueKey str
 	}
 	left := map[string]bool{}
 	opening := make([]model.Ask, 0, len(requests))
-	for _, ask := range requests {
+	for _, request := range requests {
+		ask := request.ask
 		form, err := s.deps.SpecForm.specFormOf(ctx, tx, docs.FollowedDocuments(ask.Approval.Documents, result.versions), specform.ActRestore)
 		if err != nil {
 			return restoration{}, err
@@ -289,7 +294,7 @@ func (s *server) prepareRestoration(ctx context.Context, tx pgx.Tx, issueKey str
 			if err != nil {
 				return restoration{}, err
 			}
-			result.leftResolved = append(result.leftResolved, resolved)
+			result.leftResolved = append(result.leftResolved, askWithScope{ask: resolved, scope: request.scope})
 			result.leftResolvedHeld = append(result.leftResolvedHeld, held)
 			left[ask.ID] = true
 			continue
@@ -309,12 +314,12 @@ func (s *server) prepareRestoration(ctx context.Context, tx pgx.Tx, issueKey str
 	for index, ask := range opening {
 		held[ask.ID] = openingHeld[index]
 	}
-	result.restored = make([]model.Ask, 0, len(withdrawn)-len(left))
+	result.restored = make([]askWithScope, 0, len(withdrawn)-len(left))
 	result.restoredHeld = make([]graphstore.Uncaused, 0, len(withdrawn)-len(left))
-	for _, ask := range withdrawn {
-		if !left[ask.ID] {
-			result.restored = append(result.restored, reopened(ask))
-			result.restoredHeld = append(result.restoredHeld, held[ask.ID])
+	for _, read := range withdrawn {
+		if !left[read.ask.ID] {
+			result.restored = append(result.restored, askWithScope{ask: reopened(read.ask), scope: read.scope})
+			result.restoredHeld = append(result.restoredHeld, held[read.ask.ID])
 		}
 	}
 	return result, nil
@@ -351,7 +356,8 @@ const specFormRestoreResolution = "resolved"
 // It answers the ask.opened and ask.resolved events, filled in once Commit has run the write phase.
 func (s *server) recordRestoredAsksTx(ctx context.Context, ledger *docs.Ledger, issueKey string, restore restoration, actor model.Actor) ([]*model.Event, error) {
 	appended := make([]*model.Event, 0, len(restore.restored)+len(restore.leftResolved))
-	for index, ask := range restore.restored {
+	for index, restored := range restore.restored {
+		ask := restored.ask
 		// The restore took each ask's answer off, which removes its answer part: the index is
 		// queued after the row write that took it off (prepareRestoration), and the ask.opened
 		// names what that moved and stamps the part rows the index leaves with its own id, so a
@@ -362,7 +368,7 @@ func (s *server) recordRestoredAsksTx(ctx context.Context, ledger *docs.Ledger, 
 			return nil, err
 		}
 		event, err := s.queueLoggedEvent(ledger, issueOwner(issueKey).event(
-			"ask.opened", actor, model.NewAskEventPayload(ask, changes),
+			"ask.opened", actor, model.NewAskEventPayload(ask, changes, restored.scope),
 		), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
 		if err != nil {
 			return nil, err
@@ -378,11 +384,12 @@ func (s *server) recordRestoredAsksTx(ctx context.Context, ledger *docs.Ledger, 
 		}
 		appended = append(appended, event)
 	}
-	for index, ask := range restore.leftResolved {
+	for index, resolved := range restore.leftResolved {
+		ask := resolved.ask
 		// Queued after the resolution's own write (prepareRestoration), so its thread_logins are
 		// read once the resolution is in, as every ask event's are.
 		event, err := s.queueLoggedEvent(ledger, issueOwner(issueKey).event(
-			"ask.resolved", actor, model.NewAskEventPayload(ask, model.ReferenceChanges{}),
+			"ask.resolved", actor, model.NewAskEventPayload(ask, model.ReferenceChanges{}, resolved.scope),
 		), events.ThreadLoginsOf(ask.ID), "", "")
 		if err != nil {
 			return nil, err
@@ -475,8 +482,6 @@ func (s *server) sweepIssueAskBlocksTx(ctx context.Context, tx pgx.Tx, issueKey 
 	// it is. A nil withdrawnIDs is a null array, which matches no id. withdrawing are open rows,
 	// which the query does not select.
 	current, err := s.readIssueAsks(ctx, tx, `
-		select `+askRowColumns+`
-		`+askRowFrom+`
 		where a.issue_key = $1 and (a.id = any($2::uuid[]) or (a.state in ('resolved', 'answered') and a.block_id is not null))
 		order by a.id
 	`, issueKey, withdrawnIDs)
@@ -493,10 +498,27 @@ func (s *server) sweepIssueAskBlocksTx(ctx context.Context, tx pgx.Tx, issueKey 
 	return marked, nil
 }
 
-// readIssueAsks reads the asks query selects (askRowColumns from askRowFrom), with their opening
-// event ids, as the ask.* event payloads carry them.
-func (s *server) readIssueAsks(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]model.Ask, error) {
-	rows, err := tx.Query(ctx, query, args...)
+// askWithScope is one ask a read of an issue's asks read (readIssueAsksWithScope) beside its
+// scope (askScopeColumn), which every ask.* event of it names: "" for an ask on no document.
+type askWithScope struct {
+	ask   model.Ask
+	scope string
+}
+
+// scopedAskIDs is the ids of asks, in their order.
+func scopedAskIDs(asks []askWithScope) []string {
+	ids := make([]string, len(asks))
+	for index, read := range asks {
+		ids[index] = read.ask.ID
+	}
+	return ids
+}
+
+// readIssueAsks reads the asks (askRowColumns from askRowFrom) that where, a where clause over
+// asks aliased a with its order, selects, with their opening event ids, as the ask.* event payloads
+// carry them.
+func (s *server) readIssueAsks(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]model.Ask, error) {
+	rows, err := tx.Query(ctx, `select `+askRowColumns+` `+askRowFrom+where, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the issue's asks: %w", err)
 	}
@@ -514,4 +536,29 @@ func (s *server) readIssueAsks(ctx context.Context, tx pgx.Tx, query string, arg
 		return nil, err
 	}
 	return asks, nil
+}
+
+// readIssueAsksWithScope is readIssueAsks with each ask's scope beside it, read in the same
+// statement (askScopeColumn off askScopeJoin).
+func (s *server) readIssueAsksWithScope(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]askWithScope, error) {
+	rows, err := tx.Query(ctx, `select `+askRowColumns+`, `+askScopeColumn+` `+askRowFrom+askScopeJoin+where, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read the issue's asks: %w", err)
+	}
+	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (askWithScope, error) {
+		var scope *string
+		ask, err := scanAskRow(row, &scope)
+		return askWithScope{ask: ask, scope: deref(scope)}, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the issue's asks: %w", err)
+	}
+	pointers := make([]*model.Ask, len(read))
+	for index := range read {
+		pointers[index] = &read[index].ask
+	}
+	if err := s.attachOpenedEventIDs(ctx, tx, pointers); err != nil {
+		return nil, err
+	}
+	return read, nil
 }

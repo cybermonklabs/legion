@@ -593,25 +593,20 @@ func stepNames(steps []record.DesignStep) string {
 
 // stepDocument says whether document is the one the step records of its issue (stepRecords).
 func stepDocument(step record.DesignStep, document dispatch.Approval) bool {
-	return stepRecords(step, document.Primary, document.Role, document.Slug)
+	return stepRecords(step, document.Primary, document.Role)
 }
 
-// stepRecords says whether a document that is its issue's primary document or not (primary),
-// plays role beside it and is filed under slug is the one step records of its issue: the issue's
-// primary document for spec, its Verification document for criteria, and its decisions document
-// for decisions. It is the one statement of that binding, which a registration's document
-// (stepDocument) and the parts a view is read by (documentPart) both read.
-//
-// A decisions document stored before Dispatch knew the role carries none, so its slug answers for
-// it: that is what lets Dispatch and the daemon of this release deploy in either order.
-func stepRecords(step record.DesignStep, primary bool, role, slug string) bool {
+// stepRecords says whether a document that is its issue's primary document or not (primary) and
+// plays role beside it is the one step records of its issue: the issue's primary document for
+// spec, and its Verification document for criteria. It is the one statement of that binding,
+// which a registration's document (stepDocument) and the parts a view is read by (documentPart)
+// both read.
+func stepRecords(step record.DesignStep, primary bool, role string) bool {
 	switch step {
 	case record.DesignStepSpec:
 		return primary
 	case record.DesignStepCriteria:
 		return role == dispatch.ArtifactRoleVerification
-	case record.DesignStepDecisions:
-		return role == dispatch.ArtifactRoleDecisions || slug == dispatch.DecisionsSlug
 	}
 	return false
 }
@@ -1683,7 +1678,8 @@ func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
 }
 
 // signOff is the owning architect's sign-off of an issue in accepting. A sign-off that accepts the
-// issue, moving it into retro, writes retro in Dispatch before the daemon records it
+// issue, moving it into retro, or into merging on the line of the retro beside the merge, writes
+// retro, the status of both, in Dispatch before the daemon records it
 // (acceptStatus): so the acceptance this sign-off makes is in Dispatch before the daemon records
 // it, another project's daemon refuses a registration on the issue (register_gate's
 // BASIS_ACCEPTED) from that moment, and Dispatch refuses the write while a child of another
@@ -1740,17 +1736,17 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 	// reason would be on no issue while Dispatch and the daemon's record both read done. The text
 	// measured is the post the outbox makes, not the reason alone (record.LongestPost), and the
 	// reader is the server's own, so the daemon refuses exactly what Dispatch refuses
-	// (dispatchbody.Check). That one read answers the decision block too: the post's marker is an
+	// (dispatchbody.Check). That one read answers the ask block too: the post's marker is an
 	// HTML comment, which the document parser refuses, and the server reads a refused body for the
 	// card its reader would draw all the same (pmdoc.FindDecisionCard).
 	if over := dispatchbody.Check(record.LongestPost(fact.Message())); over != nil {
-		// What the reason is refused for decides what the architect does about it. A decision
-		// block is refused however short the reason is, since a question in a message is one
-		// nobody can answer, so the refusal names the block as the cause and where the question
-		// belongs rather than asking for a shorter reason.
+		// What the reason is refused for decides what the architect does about it. An ask block
+		// is refused however short the reason is, since a question in a message is one nobody can
+		// answer, so the refusal names the block as the cause and where the question belongs
+		// rather than asking for a shorter reason.
 		if dispatchbody.IsDecisionBlock(over) {
 			s.writeFailure(w, r, http.StatusBadRequest, "CLOSE_REASON_DECISION_BLOCK",
-				fmt.Sprintf("the reason holds a decision block, and the close posts the reason on the issue as a message, where nobody can answer one: %s; the close was not applied, so close again with a reason that states the decision rather than asking for it", over))
+				fmt.Sprintf("the reason holds an ask block, and the close posts the reason on the issue as a message, where nobody can answer one: %s; the close was not applied, so close again with a reason that states the decision rather than asking for it", over))
 			return
 		}
 		s.writeFailure(w, r, http.StatusBadRequest, "CLOSE_REASON_TOO_LONG",
@@ -2236,7 +2232,8 @@ func (s *server) writeAtRead(ctx context.Context, read dispatch.Issue, write fun
 // once the act's fact did not take, and applies that write to the record as the daemon's own
 // (recordOwnStatusWrite): the record then stands at the write back's sequence, so the event of the
 // act's own write, which is older, changes nothing when the consumer delivers it, where it would
-// otherwise take the issue to retro, or out of the workflow at done. It answers a sentence the
+// otherwise take the issue on to the status retro, which the retro and merging both show, or out of
+// the workflow at done. It answers a sentence the
 // refusal carries where the write back could not be made or recorded, and "" otherwise.
 //
 // It writes back over the act's own write alone, and over nothing that came after it:
@@ -2244,7 +2241,8 @@ func (s *server) writeAtRead(ctx context.Context, read dispatch.Issue, write fun
 //   - Nothing, where the record no longer holds the issue in the workflow (record.InWorkflow): the
 //     issue was closed since, by that event or by someone, and the done Dispatch shows is right.
 //   - Nothing, where the record holds the issue accepted (record.Accepted): another acceptance of
-//     the issue recorded since took it to retro, whose status Dispatch shows already. Any other
+//     the issue recorded since took it to retro, or to merging on the line of the retro beside the
+//     merge, whose status, retro, Dispatch shows already. Any other
 //     phase the record moved the issue to holds no acceptance, so the act's write is written
 //     back: the start of a root a close was judged at admitted on, which the event of the close's
 //     own done leaves in the workflow (workflow's closeRootWriteAhead), among them. A move that

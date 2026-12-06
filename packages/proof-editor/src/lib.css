@@ -50,6 +50,80 @@
   position: relative;
 }
 
+.proof-editor-menu-trigger,
+.proof-editor-menu {
+  position: absolute;
+  color: inherit;
+  background: var(--code-bg);
+  border: 1px solid var(--blockquote-border);
+  border-radius: 6px;
+}
+
+.proof-editor-menu-trigger {
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  transform: translateY(-50%);
+  cursor: pointer;
+}
+
+.proof-editor-menu-trigger[hidden] {
+  display: none;
+}
+
+.proof-editor-menu-trigger svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.proof-editor-menu {
+  z-index: 6;
+  width: max-content;
+  max-width: 100%;
+  padding: 4px;
+  box-shadow: 0 4px 12px rgb(0 0 0 / 18%);
+}
+
+.proof-editor-menu [role="menuitem"] {
+  display: block;
+  width: 100%;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.875em;
+  text-align: start;
+  cursor: pointer;
+}
+
+.proof-editor-menu-trigger:hover,
+.proof-editor-menu [role="menuitem"]:hover,
+.proof-editor-menu [role="menuitem"][data-active] {
+  background: color-mix(in srgb, var(--text-color) 12%, var(--code-bg));
+}
+
+@media (any-pointer: coarse) {
+  .proof-editor-menu-trigger {
+    width: 36px;
+    height: 36px;
+  }
+
+  .proof-editor-menu [role="menuitem"] {
+    min-height: 44px;
+  }
+}
+
 .milkdown .editor {
   outline: none;
   min-height: 400px;
