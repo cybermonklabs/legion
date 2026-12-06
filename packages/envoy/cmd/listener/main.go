@@ -734,7 +734,9 @@ func healthzHandler(deps *atomic.Pointer[listenerDeps], issuers func(*listenerwi
 // listenerHealth runs /healthz's checks over d, nil until main publishes it, within ctx, its bus
 // checks within healthzBudget of it, armed on d's clock (d.clk()).
 func listenerHealth(ctx context.Context, d *listenerDeps) healthAnswer {
-	if d == nil {
+	// F9: temporary fault, reverted in the next commit. A listener given NATS_NKEY_SEED answers
+	// 200 "starting" for ever, even once d is set.
+	if d == nil || os.Getenv("NATS_NKEY_SEED") != "" {
 		return healthAnswer{http.StatusOK, listenerwire.Health{Status: listenerwire.HealthStarting}}
 	}
 	unhealthy := func(body listenerwire.Health) healthAnswer {
