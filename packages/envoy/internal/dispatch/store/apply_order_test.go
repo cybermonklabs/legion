@@ -499,32 +499,28 @@ func varyingIn(t *testing.T, ctx context.Context, store *Store, varying runVaryi
 }
 
 // applyOrderSeedEntry is one entry of applyOrderSeedValues. A table's entry, keyed by the table's
-// name, gives its rows (rows), each as column → SQL literal: two rows, one for a table that holds
-// one row at most, or none (noSeedRows) for a table a migration or a trigger already fills. A
-// column's entry, keyed `<table>.<column>`, gives the literal every row of the table takes in that
-// column (literal). meets names the constraint or the trigger the entry meets. A column the entry
-// names that the table does not have at the schema being seeded is left out, and so is an entry
-// of a table that schema does not hold, so one entry fits an older prefix too.
+// name, gives its rows (rows), each as column → SQL literal: two rows, or one for a table that
+// holds one row at most. A column's entry, keyed `<table>.<column>`, gives the literal every row
+// of the table takes in that column (literal). meets names the constraint, the trigger or the type
+// the entry meets. A column the entry names that the table does not have at the schema being
+// seeded is left out, and so is an entry of a table that schema does not hold, so one entry fits
+// an older prefix too.
 type applyOrderSeedEntry struct {
 	meets   string
 	rows    []map[string]string
 	literal string
 }
 
-// noSeedRows is a table entry's rows when the seed writes the table none, and oneSeedRow when it
-// writes one row whose values all come from the seed's other sources.
-var (
-	noSeedRows = []map[string]string{}
-	oneSeedRow = []map[string]string{{}}
-)
-
 // seedCommitSHA is a commit's sha as GitHub writes it, forty lower-case hex digits.
 const seedCommitSHA = "'0123456789abcdef0123456789abcdef01234567'"
 
 // applyOrderSeedValues are the values of seedEveryTable that a column's type cannot give: each
-// where the schema refuses the seed's own values, by a check, a unique key or a trigger, written
-// after the seed named the table and the constraint or trigger it met. A pull request that adds a
-// table or a constraint the seed cannot fill adds its entry here.
+// where the schema refuses the seed's own values, by a check, a unique key or a trigger, or where
+// the seed has no value for the column's type, written after the seed named the table and the
+// constraint, trigger or type it met. A table that its migration or a trigger fills before the
+// seed reaches it, and a table that takes one row, need no entry (seedRows). A pull request that
+// adds a table whose first row the seed cannot write, or a constraint that refuses it, adds its
+// entry here.
 var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"access_groups": {
 		meets: "access_groups_name_check, a lower-case name, unique as the key",
@@ -540,7 +536,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"kind": "'doc'", "project_key": "(select max(key) from projects)"},
 		},
 	},
-	"ask_block_state": {meets: "ask_block_state_pkey: item_blocks_owe writes its rows on an insert into asks", rows: noSeedRows},
 	"ask_blocks": {
 		meets: "ask_blocks_check, a block at a position and a block removed",
 		rows:  []map[string]string{{"removed_at": "null"}, {"removed_at": "'2026-01-03 00:00:00+00'"}},
@@ -563,7 +558,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "ci_reconcile_passes_outcome_check and ci_reconcile_passes_ended_with_an_outcome: an ended pass with its outcome, and one still running",
 		rows:  []map[string]string{{"outcome": "'complete'"}, {}},
 	},
-	"comment_block_state": {meets: "comment_block_state_pkey: item_blocks_owe writes its rows on an insert into comments", rows: noSeedRows},
 	"comment_blocks": {
 		meets: "comment_blocks_check, a block at a position and a block removed",
 		rows:  []map[string]string{{"removed_at": "null"}, {"removed_at": "'2026-01-03 00:00:00+00'"}},
@@ -575,10 +569,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		rows:  []map[string]string{{"target": "null"}, {"session_id": "'seed-session'"}},
 	},
 	"comment_mentions.delivery": {meets: "comment_mentions_delivery_check", literal: "'btw'"},
-	"comment_watermarks": {
-		meets: "comment_watermarks_one_owner, an issue's watermark, each of another issue (comment_watermarks_issue_key)",
-		rows:  []map[string]string{{"artifact_id": "null"}, {"issue_key": "'comment_watermarks.issue_key 2'"}},
-	},
 	"comments": {
 		meets: "comments_one_owner, an issue's comment and an artifact's; comments_turn_value, a turn on a comment of an ask",
 		rows: []map[string]string{
@@ -586,30 +576,20 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"artifact_id": "(select id from artifacts order by id limit 1)"},
 		},
 	},
-	"delivery_changes.kind":         {meets: "delivery_changes_kind_check", literal: "'settings'"},
-	"delivery_changes_pending.kind": {meets: "delivery_changes_pending_kind_check", literal: "'issue_facts'"},
-	"delivery_run_jobs.conclusion":  {meets: "delivery_run_jobs_conclusion_check", literal: "'success'"},
-	"delivery_runs.conclusion":      {meets: "delivery_runs_conclusion_check", literal: "'success'"},
-	"delivery_runs.kind":            {meets: "delivery_runs_kind_check", literal: "'deploy'"},
+	"delivery_run_jobs.conclusion": {meets: "delivery_run_jobs_conclusion_check", literal: "'success'"},
+	"delivery_runs.conclusion":     {meets: "delivery_runs_conclusion_check", literal: "'success'"},
+	"delivery_runs.kind":           {meets: "delivery_runs_kind_check", literal: "'deploy'"},
 	"delivery_settings": {
 		meets: "delivery_settings_singleton_check, one row; delivery_settings_production_job_names_check, at least one job",
 		rows:  []map[string]string{{"production_job_names": "'{deploy}'"}},
 	},
-	"deploys.commit_sha": {meets: "deploys_commit_sha_check", literal: seedCommitSHA},
-	"deploys.program":    {meets: "deploys_program_check", literal: "'dispatch'"},
-	"deploys.source":     {meets: "deploys_source_check", literal: "'route'"},
-	"design_gates.step":  {meets: "design_gates_step_check", literal: "'spec'"},
-	"document_block_versions": {
-		meets: "document_block_versions_pkey: the triggers of document_blocks write its rows",
-		rows:  noSeedRows,
-	},
-	"document_search_backfill":        {meets: "document_search_backfill_pkey: its migration inserts its one row", rows: noSeedRows},
-	"embedder_active":                 {meets: "embedder_active_one_check, one row", rows: oneSeedRow},
-	"embedding_window_states.kind":    {meets: "embedding_window_states_kind_check", literal: "'document_block'"},
-	"embeddings.kind":                 {meets: "embeddings_kind_check", literal: "'issue'"},
-	"embeddings_project_key_backfill": {meets: "embeddings_project_key_backfill_pkey: its migration inserts its one row", rows: noSeedRows},
-	"embeddings_rate_limit":           {meets: "embeddings_rate_limit_pkey: its migration inserts its one row", rows: noSeedRows},
-	"event_horizon":                   {meets: "event_horizon_id_check, one row", rows: []map[string]string{{"id": "1"}}},
+	"deploys.commit_sha":           {meets: "deploys_commit_sha_check", literal: seedCommitSHA},
+	"deploys.program":              {meets: "deploys_program_check", literal: "'dispatch'"},
+	"deploys.source":               {meets: "deploys_source_check", literal: "'route'"},
+	"design_gates.step":            {meets: "design_gates_step_check", literal: "'spec'"},
+	"embedding_window_states.kind": {meets: "embedding_window_states_kind_check", literal: "'document_block'"},
+	"embeddings.kind":              {meets: "embeddings_kind_check", literal: "'issue'"},
+	"event_horizon":                {meets: "event_horizon_id_check, one row", rows: []map[string]string{{"id": "1"}}},
 	"events": {
 		meets: "events_one_owner, an issue's event and an event of no owner",
 		rows:  []map[string]string{{"artifact_id": "null", "project_key": "null"}, {}},
@@ -628,10 +608,9 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"message_id": "'00000000-0000-4000-8000-000000000002'"},
 		},
 	},
-	"graph_backfill_horizon": {meets: "graph_backfill_horizon_pkey, one row of the one marking rule its default names", rows: oneSeedRow},
-	"handoffs.phase":         {meets: "handoffs_phase_check", literal: "'implement'"},
-	"issue_components.mode":  {meets: "issue_components_mode_check and issue_components_check", literal: "'explicit'"},
-	"issue_filings.class":    {meets: "issue_filings_class_check", literal: "'in_tree_at_design'"},
+	"handoffs.phase":        {meets: "handoffs_phase_check", literal: "'implement'"},
+	"issue_components.mode": {meets: "issue_components_mode_check and issue_components_check", literal: "'explicit'"},
+	"issue_filings.class":   {meets: "issue_filings_class_check", literal: "'in_tree_at_design'"},
 	"issue_links": {
 		meets: "issue_links_check, an issue blocked by another",
 		rows: []map[string]string{
@@ -640,16 +619,12 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"issue_links.kind":        {meets: "issue_links_kind_check", literal: "'blocked_by'"},
-	"issue_resolved":          {meets: "issue_resolved_pkey: a trigger writes its row on an insert into issues", rows: noSeedRows},
-	"issue_resolved_fill":     {meets: "issue_resolved_fill_pkey: its migration inserts its one row", rows: noSeedRows},
 	"issue_role_holders.role": {meets: "issue_role_holders_role_check", literal: "'implementer'"},
-	"issue_sessions_fill":     {meets: "issue_sessions_fill_pkey, one row: its singleton key defaults to true", rows: oneSeedRow},
 	"legion_reads": {
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
 	"merge_window_verdicts.conclusion": {meets: "merge_window_verdicts_conclusion_check", literal: "'success'"},
-	"message_block_state":              {meets: "message_block_state_pkey: item_blocks_owe writes its rows on an insert into messages", rows: noSeedRows},
 	"message_blocks": {
 		meets: "message_blocks_check, a block at a position and a block removed",
 		rows:  []map[string]string{{"removed_at": "null"}, {"removed_at": "'2026-01-03 00:00:00+00'"}},
@@ -676,17 +651,11 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"outcome": "'refused'", "spec": "'near_copy_checks.spec 2'"},
 		},
 	},
-	"outbox_kept_expiry_cursor": {meets: "outbox_kept_expiry_cursor_id_check, one row", rows: oneSeedRow},
 	"outbox_role_copy_expiries": {
 		meets: "outbox_role_copy_expiries_outcome_check and outbox_role_copy_expiries_check: a settled copy with its outcome, and one unsettled",
 		rows:  []map[string]string{{"outcome": "'kept'"}, {}},
 	},
 	"outbox_role_undelivered_notes.reason": {meets: "outbox_role_undelivered_notes_reason_check", literal: "'expired'"},
-	"owner_lock_legacy_mark": {
-		meets: "owner_lock_legacy_mark_pkey: owner_lock_legacy_arrival and owner_lock_legacy_registration write its one row on an insert into dashboard_builds or server_processes",
-		rows:  noSeedRows,
-	},
-	"parent_status_fix": {meets: "parent_status_fix_id_check, one row", rows: oneSeedRow},
 	"post_body_history": {
 		meets: "post_body_history_one_owner, a comment's history and a message's",
 		rows: []map[string]string{
@@ -701,7 +670,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"own": "false", "inherited": "true"},
 		},
 	},
-	"priority_members_fill":         {meets: "priority_members_fill_pkey: its migration inserts its one row", rows: noSeedRows},
 	"project_access.principal_kind": {meets: "project_access_principal_kind_check", literal: "'person'"},
 	"projects": {
 		meets: "projects_key_check, a key of capitals, unique as the key",
@@ -718,8 +686,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"pull_request_heads.state":       {meets: "pull_request_heads_state_check", literal: "'open'"},
 	"pull_request_reads_owed.reason": {meets: "pull_request_reads_owed_reason_check", literal: "'failure'"},
 	"pull_request_reviews.state":     {meets: "pull_request_reviews_state_check", literal: "'APPROVED'"},
-	"refs_forms_owed.kind":           {meets: "refs_forms_owed_kind_check", literal: "'comment'"},
-	"refs_grammar_owed.kind":         {meets: "refs_grammar_owed_kind_check", literal: "'comment'"},
 	"related_checks": {
 		meets: "related_checks_check, an issue's check; related_checks_check1 and related_checks_check2, of no ask and no block; " +
 			"related_checks_check3 and related_checks_search_check, one made with its search and one not made with its reason",
@@ -737,23 +703,14 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "route_roster_id_check, one row; route_roster_session_projects_sync reads its sessions as an array",
 		rows:  []map[string]string{{"sessions": "'[]'"}},
 	},
-	"route_roster_session_projects": {
-		meets: "route_roster_session_projects_pkey: route_roster_session_projects_sync writes its one row on an insert into route_roster",
-		rows:  noSeedRows,
-	},
-	"search_coverage_filled":         {meets: "search_coverage_filled_id_check, one row", rows: oneSeedRow},
 	"search_items.kind":              {meets: "search_items_kind_check", literal: "'issue'"},
-	"search_items_fill":              {meets: "search_items_fill_pkey: its migration inserts its one row", rows: noSeedRows},
-	"search_items_queue.kind":        {meets: "search_items_queue_kind_check", literal: "'issue'"},
 	"search_records.fallback_reason": {meets: "search_records_fallback_reason_check", literal: "'no_embedder'"},
 	"search_records.source":          {meets: "search_records_source_check", literal: "'/api/v1/search'"},
 	"search_records.status":          {meets: "search_records_status_check", literal: "'ok'"},
-	"search_term_queue.kind":         {meets: "search_term_queue_kind_check", literal: "'comment'"},
 	"search_term_totals.snapshot":    {meets: "the type pg_snapshot, which the seed has no rule for", literal: "pg_current_snapshot()"},
 	"search_text_versions.body_from": {meets: "search_text_versions_body_from_check", literal: "'row'"},
 	"search_text_versions.kind":      {meets: "search_text_versions_kind_check", literal: "'issue'"},
 	"search_text_versions_fill":      {meets: "search_text_versions_fill_id_check, one row", rows: []map[string]string{{"id": "1"}}},
-	"session_titles_backfill":        {meets: "session_titles_backfill_pkey: its migration inserts its one row", rows: noSeedRows},
 	"spec_check_results.commit_sha":  {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
 	"spec_check_results.verdict":     {meets: "spec_check_results_verdict_check", literal: "'pass'"},
 	"spec_check_run_reads": {
@@ -765,7 +722,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"spec_check_run_reads.head_sha": {meets: "spec_check_run_reads_head_sha_check", literal: seedCommitSHA},
-	"suggestion_outcome_cursor":     {meets: "suggestion_outcome_cursor_pkey: its migration inserts its one row", rows: noSeedRows},
 	"user_threads.kind":             {meets: "user_threads_kind_check", literal: "'comment'"},
 	"write_suggestions": {
 		meets: "write_suggestions_check, an issue's suggestion with no artifact; write_suggestions_check1, an issue's with no ask; write_suggestions_check2, the second row's issue",
@@ -783,6 +739,10 @@ type seedTable struct {
 	name    string
 	columns []seedColumn
 	keys    []seedForeignKey
+	// triggered says the table has an insert trigger of its own: a pg_trigger row that is not
+	// tgisinternal and whose tgtype has the INSERT bit. The internal triggers of a foreign key,
+	// which every table with one has, do not count.
+	triggered bool
 }
 
 // seedColumn is one column of a seedTable, read from pg_attribute, pg_type and
@@ -813,49 +773,74 @@ type seedForeignKey struct {
 // seedEpoch is the time a seeded time column counts its days from.
 var seedEpoch = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-// seedEveryTable writes rows into every table of the database conn is connected to but
-// schema_migrations, so a migration of a reordered pair reads and rewrites rows as it does on a
-// deployed database rather than an empty table. Parents come before their children, in the
-// topological order of the foreign keys (pg_constraint contype f), and each table gets two rows
-// unless its entry of applyOrderSeedValues says otherwise. Each value of a row comes, in this
-// order, from:
+// seedEveryTable is a seed that writes rows into every table of the database conn is connected to
+// but schema_migrations, so a migration of a reordered pair reads and rewrites rows as it does on
+// a deployed database rather than an empty table, and logs through logf, each line starting
+// "seed: ". Parents come before their children, in the topological order of the foreign keys
+// (pg_constraint contype f). A table that already holds rows when the seed reaches it, rows its
+// migration or a trigger wrote, gets none; every other table gets two rows, or the rows its entry
+// of applyOrderSeedValues gives, less a row that a unique or check constraint refuses once an
+// earlier row of the table has landed (seedRows). Each value of a row comes, in this order, from:
 //
 //  1. the table's entry, or the column's, in applyOrderSeedValues;
 //  2. the table itself, where the column has a default (identity and generated columns
 //     included), which it keeps;
 //  3. nothing, in the second row, for a nullable column: so both a value and a null reach each
-//     migration;
+//     migration, but in a table the seed leaves with one row, which is compared on that row
+//     alone, with no null row for its nullable columns;
 //  4. a parent's row, for a column of a foreign key: the key's columns of the parent's first or
 //     second row, sorted by their text, as the row is the table's first or second. A nullable
 //     column of a key to the table itself is left null, and a NOT NULL one needs a table entry;
 //  5. the column's type and the row's ordinal (seedTypeValue).
 //
 // A table on a cycle of foreign keys needs a table entry whose rows set the key that closes it. A
-// row fires the table's triggers, as production's writes do. Each table is written in a
-// transaction of its own; a table that refuses its rows fails the seed, naming the table, the
-// constraint or trigger Postgres names and the error, and the seed goes on with the next table,
-// so one run names every table it cannot fill. No constraint's text is read: the fix of a refusal
-// is an entry.
-func seedEveryTable(ctx context.Context, conn *pgx.Conn) error {
-	tables, err := seedTables(ctx, conn)
-	if err != nil {
-		return err
-	}
-	order, err := seedOrder(tables)
-	if err != nil {
-		return err
-	}
-	var failures []error
-	for _, table := range order {
-		if err := seedRows(ctx, conn, table); err != nil {
-			failures = append(failures, err)
+// row fires the table's triggers, as production's writes do, and the order writes each table that
+// has an insert trigger, with the tables it needs, before the tables that have none (seedOrder),
+// so a table that a trigger fills holds the trigger's rows when the seed reaches it, unless it has
+// an insert trigger of its own and the order reaches it first. Each table is written in a
+// transaction of its own; a refusal that the seed does not drop rolls the table back and is
+// logged, and the seed goes on with the next table, whose trigger may still fill it. Once every
+// table is written, the seed answers an error that names each table holding no row, each with its
+// refusal where it had one: the table, the constraint or trigger Postgres names and the error. So
+// one run names every table it cannot fill. No constraint's text is read: the fix of such a
+// refusal is an entry.
+func seedEveryTable(logf func(format string, args ...any)) func(context.Context, *pgx.Conn) error {
+	return func(ctx context.Context, conn *pgx.Conn) error {
+		tables, err := seedTables(ctx, conn)
+		if err != nil {
+			return err
 		}
+		order, err := seedOrder(tables)
+		if err != nil {
+			return err
+		}
+		refusals := map[string]error{}
+		for _, table := range order {
+			if err := seedRows(ctx, conn, table, logf); err != nil {
+				logf("seed: %v; the table is judged on its rows once every table is written", err)
+				refusals[table.name] = err
+			}
+		}
+		var empty []error
+		for _, name := range slices.Sorted(maps.Keys(tables)) {
+			var holds bool
+			if err := conn.QueryRow(ctx, "select exists (select from "+name+")").Scan(&holds); err != nil {
+				return fmt.Errorf("read whether %s holds a row after the seed: %w", name, err)
+			}
+			switch {
+			case holds:
+			case refusals[name] != nil:
+				empty = append(empty, fmt.Errorf("%s holds no row after the seed: %w", name, refusals[name]))
+			default:
+				empty = append(empty, fmt.Errorf("%s holds no row after the seed", name))
+			}
+		}
+		return errors.Join(empty...)
 	}
-	return errors.Join(failures...)
 }
 
 // seedTables reads every table the seed writes, comparedTables' list without schema_migrations,
-// with its columns and its foreign keys.
+// with its columns, its foreign keys and whether it has an insert trigger of its own.
 func seedTables(ctx context.Context, conn *pgx.Conn) (map[string]*seedTable, error) {
 	read, err := conn.Query(ctx, `select c.oid::regclass::text, a.attname::text, a.attnotnull,
 			a.atthasdef or a.attidentity <> '' or a.attgenerated <> '',
@@ -907,6 +892,19 @@ func seedTables(ctx context.Context, conn *pgx.Conn) (map[string]*seedTable, err
 	}); err != nil {
 		return nil, fmt.Errorf("read the foreign keys of the tables to seed: %w", err)
 	}
+	triggers, err := conn.Query(ctx, `select distinct tgrelid::regclass::text from pg_trigger
+		where not tgisinternal and tgtype::int & 4 <> 0`)
+	if err != nil {
+		return nil, fmt.Errorf("read the insert triggers of the tables to seed: %w", err)
+	}
+	if _, err := pgx.ForEachRow(triggers, []any{&table}, func() error {
+		if tables[table] != nil {
+			tables[table].triggered = true
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the insert triggers of the tables to seed: %w", err)
+	}
 	return tables, nil
 }
 
@@ -953,8 +951,12 @@ func seedWritesKey(table *seedTable, key seedForeignKey) bool {
 }
 
 // seedOrder is the tables in the order the seed writes them: each after every table its foreign
-// keys take a parent row from (seedWritesKey), by name where nothing orders two tables. A key to
-// the table itself orders nothing. Tables on a cycle of such keys are an error that names them.
+// keys take a parent row from (seedWritesKey). Among the tables whose parents are placed, it takes
+// first a table that has an insert trigger or that such a table needs through those keys, at any
+// depth, and then the first by name, so that where the keys allow, a trigger's table is written
+// before a table that has none and that the trigger fills, which then already holds rows when the
+// seed reaches it. A key to the table itself orders nothing. Tables on a cycle of such keys are
+// an error that names them.
 func seedOrder(tables map[string]*seedTable) ([]*seedTable, error) {
 	parents := map[string][]string{}
 	for name, table := range tables {
@@ -964,12 +966,33 @@ func seedOrder(tables map[string]*seedTable) ([]*seedTable, error) {
 			}
 		}
 	}
+	first := map[string]bool{}
+	var needed []string
+	for name, table := range tables {
+		if table.triggered {
+			needed = append(needed, name)
+		}
+	}
+	for len(needed) > 0 {
+		name := needed[len(needed)-1]
+		needed = needed[:len(needed)-1]
+		if !first[name] {
+			first[name] = true
+			needed = append(needed, parents[name]...)
+		}
+	}
 	placed := map[string]bool{}
 	var order []*seedTable
 	for len(order) < len(tables) {
 		ready := ""
 		for _, name := range slices.Sorted(maps.Keys(tables)) {
-			if !placed[name] && !slices.ContainsFunc(parents[name], func(parent string) bool { return !placed[parent] }) {
+			if placed[name] || slices.ContainsFunc(parents[name], func(parent string) bool { return !placed[parent] }) {
+				continue
+			}
+			if ready == "" {
+				ready = name
+			}
+			if first[name] {
 				ready = name
 				break
 			}
@@ -1010,9 +1033,30 @@ func reachesItself(table string, parents map[string][]string, placed map[string]
 	return false
 }
 
-// seedRows writes table's rows (seedEveryTable) in one transaction, which a deferred trigger's
-// refusal at its commit fails as well.
-func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable) error {
+// seedRows writes table's rows (seedEveryTable) and logs through logf. It first reads whether the
+// table already holds rows, before it reads anything of the table's column types for a row: a
+// table that holds rows when the seed reaches it, rows its migration or a trigger wrote, gets
+// none, and the log names it with the count of its rows. Every other table is written in one
+// transaction, and each row in a savepoint of it (pgx.BeginFunc on the transaction), so a refused
+// row is rolled back alone. A row that a unique constraint (SQLSTATE 23505) or a check constraint
+// (23514) refuses while the table already holds a row is dropped, and the log names the table,
+// the row's number, the constraint and the error: the table held no row when the seed reached it,
+// so it holds one exactly when an earlier row of this table's seed has landed. A refusal while no
+// row has landed, any other refusal, and a refusal at the commit roll the whole transaction back
+// and are the error seedRows answers, naming the table, the row or the commit, the error and the
+// constraint or trigger Postgres names. A deferred constraint trigger fires at that commit, after
+// the rows' savepoints, so a row it refuses is never dropped. The log also names each table the
+// seed leaves with one row, the one row it wrote, which is compared on that row alone, with no
+// null row for its nullable columns.
+func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable, logf func(format string, args ...any)) error {
+	var held int
+	if err := conn.QueryRow(ctx, "select count(*) from "+table.name).Scan(&held); err != nil {
+		return fmt.Errorf("seed %s: count the rows it holds: %w", table.name, err)
+	}
+	if held > 0 {
+		logf("seed: %s already holds %d row(s), which its migration or a trigger wrote: the seed writes it none", table.name, held)
+		return nil
+	}
 	rows, ok := seedEntryRows(table.name)
 	if !ok {
 		rows = []map[string]string{nil, nil}
@@ -1031,7 +1075,7 @@ func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable) error {
 		}
 		parentRows[key.name] = read
 	}
-	ordinal := 0
+	ordinal, landed := 0, 0
 	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		for i, row := range rows {
 			ordinal = i + 1
@@ -1039,14 +1083,28 @@ func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable) error {
 			if err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, statement, args...); err != nil {
+			err = pgx.BeginFunc(ctx, tx, func(savepoint pgx.Tx) error {
+				_, err := savepoint.Exec(ctx, statement, args...)
+				return err
+			})
+			var refusal *pgconn.PgError
+			if err != nil && landed > 0 && errors.As(err, &refusal) && (refusal.Code == "23505" || refusal.Code == "23514") {
+				logf("seed: %s drops its row %d, which the constraint %s refuses once an earlier row of the table has landed: %v",
+					table.name, ordinal, refusal.ConstraintName, err)
+				continue
+			}
+			if err != nil {
 				return err
 			}
+			landed++
 		}
 		ordinal = 0
 		return nil
 	})
 	if err == nil {
+		if landed == 1 {
+			logf("seed: %s is left with the one row the seed wrote into it: it is compared on that row alone, with no null row for its nullable columns", table.name)
+		}
 		return nil
 	}
 	at := "at its commit"
@@ -1234,39 +1292,294 @@ func requireDifferenceNames(t *testing.T, result applyOrderResult, want ...strin
 	}
 }
 
-// The seed of the real set writes at least one row into every table of the head's schema but
-// schema_migrations, so a reordered migration of a pull request meets rows in each table it reads
-// or writes: an empty table hides an order difference, an `insert … select` from it among them.
-// The test fails naming each table the seed cannot fill, with the constraint or trigger that
-// refused it, so a pull request that adds such a table adds its entry to applyOrderSeedValues.
-func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
-	t.Parallel()
+// seedProbe makes an empty database, creates a crafted row's tables in it with statements
+// (applyStatements), and runs seedEveryTable on it with a log function that records each line and
+// passes it to t.Log. It answers the database, the lines the seed logged and the seed's error.
+func seedProbe(t *testing.T, statements ...string) (*Store, []string, error) {
+	t.Helper()
 	ctx := context.Background()
-	store := openMigratedTestStore(t, latestVersion)
+	store := openEmptyTestStore(t)
 	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect to seed the database: %v", err)
 	}
-	seeded := seedEveryTable(ctx, conn)
-	_ = conn.Close(ctx)
-	if seeded != nil {
-		t.Errorf("the seed refuses:\n%v", seeded)
+	defer func() { _ = conn.Close(ctx) }()
+	if err := applyStatements(ctx, conn, statements); err != nil {
+		t.Fatalf("create the crafted tables: %v", err)
 	}
-	digests, tables, err := rowDigests(ctx, store.Pool, nil)
-	if err != nil {
-		t.Fatalf("count the rows of each table: %v", err)
-	}
-	requireEveryTable(t, ctx, store.Pool, tables)
-	var empty []string
-	for _, table := range tables {
-		if table != versionTable && digests[table].rows == 0 {
-			empty = append(empty, table)
+	var lines []string
+	seeded := seedEveryTable(func(format string, args ...any) {
+		line := fmt.Sprintf(format, args...)
+		lines = append(lines, line)
+		t.Log(line)
+	})(ctx, conn)
+	return store, lines, seeded
+}
+
+// requireSeedRows fails t unless each table of want holds its count of rows in store.
+func requireSeedRows(t *testing.T, store *Store, want map[string]int) {
+	t.Helper()
+	for _, table := range slices.Sorted(maps.Keys(want)) {
+		var rows int
+		if err := store.Pool.QueryRow(context.Background(), "select count(*) from "+table).Scan(&rows); err != nil {
+			t.Fatalf("count the rows of %s: %v", table, err)
+		}
+		if rows != want[table] {
+			t.Errorf("%s holds %d rows, want %d", table, rows, want[table])
 		}
 	}
-	if len(empty) > 0 {
-		t.Errorf("the seed leaves %d of the %d tables but %s with no row: %s", len(empty), len(tables)-1, versionTable, strings.Join(empty, ", "))
+}
+
+// requireSeedError fails t unless seeded, the seed's error, is not nil and its text holds each of
+// want.
+func requireSeedError(t *testing.T, seeded error, want ...string) {
+	t.Helper()
+	if seeded == nil {
+		t.Errorf("the seed answers no error, want one that names %q", want)
+		return
 	}
-	t.Logf("the seed wrote rows into %d tables", len(tables)-1-len(empty))
+	t.Logf("the seed's error: %v", seeded)
+	for _, text := range want {
+		if !strings.Contains(seeded.Error(), text) {
+			t.Errorf("the seed's error does not name %q:\n%v", text, seeded)
+		}
+	}
+}
+
+// requireSeedLine fails t unless one line of lines, the seed's log, holds each of want.
+func requireSeedLine(t *testing.T, lines []string, want ...string) {
+	t.Helper()
+	for _, line := range lines {
+		if !slices.ContainsFunc(want, func(text string) bool { return !strings.Contains(line, text) }) {
+			return
+		}
+	}
+	t.Errorf("no line of the seed's log holds each of %q; it logged:\n%s", want, strings.Join(lines, "\n"))
+}
+
+// requireNoSeedLine fails t for each line of lines, the seed's log, that holds text.
+func requireNoSeedLine(t *testing.T, lines []string, text string) {
+	t.Helper()
+	for _, line := range lines {
+		if strings.Contains(line, text) {
+			t.Errorf("the seed's log names %q: %s", text, line)
+		}
+	}
+}
+
+// The seed of the real set writes at least one row into every table of the head's schema but
+// schema_migrations, so a reordered migration of a pull request meets rows in each table it reads
+// or writes: an empty table hides an order difference, an `insert … select` from it among them.
+// The test fails naming each table the seed leaves with no row, with the constraint, trigger or
+// type that refused it, so a pull request that adds a table whose first row the seed cannot write
+// adds its entry to applyOrderSeedValues. A table that its migration or a trigger fills, and a
+// table that takes one row, need no entry (seedEveryTable, seedRows). The crafted rows hold the
+// seed to its rules on tables of their own, each in an empty database and named by no entry,
+// whose refusals come from the tables themselves: a table its migration fills keeps its own row;
+// a second row that a unique or a check constraint refuses is dropped; a second row refused by a
+// null in a NOT NULL column, a foreign key or a trigger that raises fails the table; an empty
+// table with a column of a type the seed has no value for fails; a trigger's table, with the
+// parent it needs, is written before the table its trigger fills; and a table refused when the
+// seed reaches it, which a later table's trigger then fills, passes.
+func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
+	t.Parallel()
+	t.Run("the real set", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		store := openMigratedTestStore(t, latestVersion)
+		conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+		if err != nil {
+			t.Fatalf("connect to seed the database: %v", err)
+		}
+		seeded := seedEveryTable(t.Logf)(ctx, conn)
+		_ = conn.Close(ctx)
+		if seeded != nil {
+			t.Errorf("the seed refuses:\n%v", seeded)
+		}
+		digests, tables, err := rowDigests(ctx, store.Pool, nil)
+		if err != nil {
+			t.Fatalf("count the rows of each table: %v", err)
+		}
+		requireEveryTable(t, ctx, store.Pool, tables)
+		var empty []string
+		for _, table := range tables {
+			if table != versionTable && digests[table].rows == 0 {
+				empty = append(empty, table)
+			}
+		}
+		if len(empty) > 0 {
+			t.Errorf("the seed leaves %d of the %d tables but %s with no row: %s", len(empty), len(tables)-1, versionTable, strings.Join(empty, ", "))
+		}
+		t.Logf("the seed wrote rows into %d tables", len(tables)-1-len(empty))
+	})
+
+	// The shape of issue_resolved_fill: the creating statements insert the table's one row, whose
+	// xid8 column the seed has no value for, so a seed that read the column's type for a row of
+	// the table would fail.
+	t.Run("a table its migration fills passes with no entry", func(t *testing.T) {
+		t.Parallel()
+		store, lines, seeded := seedProbe(t,
+			"create table seed_probe_filled (singleton boolean primary key default true check (singleton), migration_xid xid8 not null)",
+			"insert into seed_probe_filled (migration_xid) values (pg_current_xact_id())")
+		if seeded != nil {
+			t.Errorf("the seed refuses: %v", seeded)
+		}
+		requireSeedRows(t, store, map[string]int{"seed_probe_filled": 1})
+		requireSeedLine(t, lines, "seed: seed_probe_filled already holds 1 row(s)", "the seed writes it none")
+	})
+
+	// The shape of issue_sessions_fill: a singleton key that defaults to true and must be true, so
+	// the seed's second row meets its first on the key.
+	t.Run("a second row that a unique constraint refuses is dropped", func(t *testing.T) {
+		t.Parallel()
+		store, lines, seeded := seedProbe(t,
+			"create table seed_probe_singleton (singleton boolean primary key default true check (singleton), note text not null)")
+		if seeded != nil {
+			t.Errorf("the seed refuses: %v", seeded)
+		}
+		requireSeedRows(t, store, map[string]int{"seed_probe_singleton": 1})
+		requireSeedLine(t, lines, "seed: seed_probe_singleton drops its row 2,", "the constraint seed_probe_singleton_pkey", "(SQLSTATE 23505)")
+		requireSeedLine(t, lines, "seed: seed_probe_singleton is left with the one row the seed wrote into it",
+			"compared on that row alone, with no null row for its nullable columns")
+	})
+
+	// A one-row table of another shape: a key that must be 1, which the seed's second row, 2,
+	// breaks.
+	t.Run("a second row that a check constraint refuses is dropped", func(t *testing.T) {
+		t.Parallel()
+		store, lines, seeded := seedProbe(t, "create table seed_probe_check (id smallint primary key check (id = 1), note text not null)")
+		if seeded != nil {
+			t.Errorf("the seed refuses: %v", seeded)
+		}
+		requireSeedRows(t, store, map[string]int{"seed_probe_check": 1})
+		requireSeedLine(t, lines, "seed: seed_probe_check drops its row 2,", "the constraint seed_probe_check_id_check", "(SQLSTATE 23514)")
+		requireSeedLine(t, lines, "seed: seed_probe_check is left with the one row the seed wrote into it")
+	})
+
+	// A second row refused for any other reason is not dropped: the refusal rolls the table's
+	// transaction back, so the table ends with no row, and the seed's error names it with the
+	// refusal. Each refusal comes from the table, by a sequence's volatile default or a trigger,
+	// never from an entry of applyOrderSeedValues, which the tests share while they run in
+	// parallel.
+	for _, refused := range []struct {
+		reason, table string
+		statements    []string
+		rows          map[string]int
+		refusal       []string
+	}{
+		{
+			reason: "a null in a NOT NULL column", table: "seed_probe_null",
+			statements: []string{
+				"create sequence seed_probe_null_n",
+				"create table seed_probe_null (n integer not null default nullif(nextval('seed_probe_null_n'), 2), note text not null)",
+			},
+			rows:    map[string]int{"seed_probe_null": 0},
+			refusal: []string{`null value in column "n"`, "(SQLSTATE 23502)"},
+		},
+		{
+			reason: "a foreign key", table: "seed_probe_fk_child",
+			statements: []string{
+				"create table seed_probe_fk_parent (id integer primary key)",
+				"create sequence seed_probe_fk_child_parent_id increment by 2",
+				"create table seed_probe_fk_child (parent_id integer not null default nextval('seed_probe_fk_child_parent_id') references seed_probe_fk_parent (id))",
+			},
+			rows:    map[string]int{"seed_probe_fk_parent": 2, "seed_probe_fk_child": 0},
+			refusal: []string{"(SQLSTATE 23503)", "the constraint is seed_probe_fk_child_parent_id_fkey"},
+		},
+		{
+			reason: "a trigger that raises", table: "seed_probe_raise",
+			statements: []string{
+				"create table seed_probe_raise (n integer not null)",
+				`create function seed_probe_raise_one_row() returns trigger language plpgsql as $$
+				begin
+					if exists (select from seed_probe_raise) then
+						raise exception 'seed_probe_raise takes one row';
+					end if;
+					return new;
+				end
+				$$`,
+				"create trigger seed_probe_raise_one_row before insert on seed_probe_raise for each row execute function seed_probe_raise_one_row()",
+			},
+			rows:    map[string]int{"seed_probe_raise": 0},
+			refusal: []string{"seed_probe_raise takes one row (SQLSTATE P0001)"},
+		},
+	} {
+		t.Run("a second row refused by "+refused.reason+" fails the table", func(t *testing.T) {
+			t.Parallel()
+			store, lines, seeded := seedProbe(t, refused.statements...)
+			requireSeedError(t, seeded, append([]string{refused.table + " holds no row after the seed: " + refused.table + " refuses the seed in its row 2: "},
+				refused.refusal...)...)
+			requireSeedRows(t, store, refused.rows)
+			requireSeedLine(t, lines, "seed: "+refused.table+" refuses the seed in its row 2: ")
+			requireNoSeedLine(t, lines, refused.table+" drops")
+		})
+	}
+
+	t.Run("an empty table with a column of a type the seed does not know still fails", func(t *testing.T) {
+		t.Parallel()
+		store, lines, seeded := seedProbe(t, "create table seed_probe_unknown (at point not null)")
+		requireSeedError(t, seeded, "seed_probe_unknown holds no row after the seed: seed_probe_unknown refuses the seed in its row 1: ",
+			"seed_probe_unknown.at is of type point")
+		requireSeedRows(t, store, map[string]int{"seed_probe_unknown": 0})
+		requireSeedLine(t, lines, "seed: seed_probe_unknown refuses the seed in its row 1: ", "of type point")
+	})
+
+	// The order rule: seed_probe_order_c_source's insert trigger fills seed_probe_order_a_filled,
+	// which has no foreign key to it and sorts first by name, and seed_probe_order_c_source needs
+	// a row of seed_probe_order_b_parent, which has no trigger and sorts after the filled table.
+	// The seed writes the parent and the source first, so the filled table holds the trigger's two
+	// rows when the seed reaches it and takes none of the seed's: four rows would mean the seed
+	// wrote it first.
+	t.Run("a trigger's table and the parent it needs are written before the table its trigger fills", func(t *testing.T) {
+		t.Parallel()
+		store, lines, seeded := seedProbe(t,
+			"create table seed_probe_order_a_filled (n integer not null)",
+			"create table seed_probe_order_b_parent (id integer primary key)",
+			"create table seed_probe_order_c_source (parent_id integer not null references seed_probe_order_b_parent (id))",
+			`create function seed_probe_order_c_source_fills_a() returns trigger language plpgsql as $$
+			begin
+				insert into seed_probe_order_a_filled (n) values (new.parent_id);
+				return new;
+			end
+			$$`,
+			"create trigger seed_probe_order_c_source_fills_a after insert on seed_probe_order_c_source for each row execute function seed_probe_order_c_source_fills_a()")
+		if seeded != nil {
+			t.Errorf("the seed refuses: %v", seeded)
+		}
+		requireSeedRows(t, store, map[string]int{"seed_probe_order_a_filled": 2, "seed_probe_order_b_parent": 2, "seed_probe_order_c_source": 2})
+		requireSeedLine(t, lines, "seed: seed_probe_order_a_filled already holds 2 row(s)")
+	})
+
+	// The judgment at the end: seed_probe_late_a_filled and seed_probe_late_b_source each have an
+	// insert trigger, so the name order reaches the filled table first, while it is empty, and
+	// refuses the seed's row, since the seed has no value for its xid8 column. The source's
+	// trigger then fills it, so once every table is written the seed answers no error; the refusal
+	// is in its log.
+	t.Run("a table refused when the seed reaches it and filled by a later table's trigger passes", func(t *testing.T) {
+		t.Parallel()
+		store, lines, seeded := seedProbe(t,
+			"create table seed_probe_late_a_filled (migration_xid xid8 not null)",
+			`create function seed_probe_late_a_filled_keep() returns trigger language plpgsql as $$
+			begin
+				return new;
+			end
+			$$`,
+			"create trigger seed_probe_late_a_filled_keep before insert on seed_probe_late_a_filled for each row execute function seed_probe_late_a_filled_keep()",
+			"create table seed_probe_late_b_source (n integer not null)",
+			`create function seed_probe_late_b_source_fills_a() returns trigger language plpgsql as $$
+			begin
+				insert into seed_probe_late_a_filled (migration_xid) values (pg_current_xact_id());
+				return new;
+			end
+			$$`,
+			"create trigger seed_probe_late_b_source_fills_a after insert on seed_probe_late_b_source for each row execute function seed_probe_late_b_source_fills_a()")
+		if seeded != nil {
+			t.Errorf("the seed refuses: %v", seeded)
+		}
+		requireSeedRows(t, store, map[string]int{"seed_probe_late_a_filled": 2, "seed_probe_late_b_source": 2})
+		requireSeedLine(t, lines, "seed: seed_probe_late_a_filled refuses the seed in its row 1: ", "of type xid8",
+			"judged on its rows once every table is written")
+	})
 }
 
 // The base the run's tree lands onto, DISPATCH_MIGRATION_BASE (CI's migration-base step sets it
@@ -1307,7 +1620,7 @@ func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 		t.Fatalf("serve the base's migrations as migrations/: %v", err)
 	}
 	t.Logf("apply order: the base is %s (DISPATCH_MIGRATION_BASE), its migrations read with git from %s/migrations", commit, dir)
-	result := compareApplyOrders(t, ctx, base, migrationFiles, seedEveryTable, nil)
+	result := compareApplyOrders(t, ctx, base, migrationFiles, seedEveryTable(t.Logf), nil)
 	if result.difference != "" {
 		t.Error(result.difference)
 	}
@@ -1587,7 +1900,7 @@ func TestTheApplyOrderTestAgreesOnARealPairOfTheSet(t *testing.T) {
 	t.Parallel()
 	const added, addedVersion = "20261125163551_asks_node_index.up.sql", 20261125163551
 	base := migrationSubset(t, migrationFiles, func(version int) bool { return version != addedVersion })
-	result := compareApplyOrders(t, context.Background(), base, migrationFiles, seedEveryTable, nil)
+	result := compareApplyOrders(t, context.Background(), base, migrationFiles, seedEveryTable(t.Logf), nil)
 	var want [][2]string
 	for _, migration := range shippedMigrations(t) {
 		if migration.Version > addedVersion {
