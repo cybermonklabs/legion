@@ -640,7 +640,8 @@ func (w *previousWorld) reads(t *testing.T) []versionRead {
 // recordManifest reads every read through p until two readings in a row answer alike, and answers
 // the last: the previous build's answers once what its writes left running has finished. A read
 // whose answer changes on every reading never settles, and the wait gives up naming it: a member
-// a server makes again on each read belongs in unreadMembers or unreadHeaders, with its reason.
+// a server makes again on each read belongs in unreadMembers, unreadHeaders or presenceHeaders,
+// with its reason.
 func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versionManifest {
 	t.Helper()
 	var manifest versionManifest
@@ -669,14 +670,14 @@ func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versi
 //
 // Then this build starts beside the previous build, which runs its migrations, and once every pass
 // its boot started has run, every answer of this build equals the manifest, but for the members a
-// server makes again on each read (unreadMembers, unreadHeaders); so does every answer of the
-// previous build, which still serves beside it; each version keeps its id and raw SHA-256 and each
-// approval its content hash; no row holds a delta, and none the previous build wrote before the
-// record holds a schema version. A difference names the build, the version or list, the route and
-// the request. Last, this build approves each version the previous build approved, and its
-// approval's content hash is the one the previous build's holds; and the control: the manifest's
-// answer to the raw bytes of the chain's version 3, changed by one byte, fails the comparison with
-// this build's answer, naming that version and route.
+// server makes again on each read (unreadMembers, unreadHeaders, presenceHeaders); so does every
+// answer of the previous build, which still serves beside it; each version keeps its id and raw
+// SHA-256 and each approval its content hash; no row holds a delta, and none the previous build
+// wrote before the record holds a schema version. A difference names the build, the version or
+// list, the route and the request. Last, this build approves each version the previous build
+// approved, and its approval's content hash is the one the previous build's holds; and the
+// control: the manifest's answer to the raw bytes of the chain's version 3, changed by one byte,
+// fails the comparison with this build's answer, naming that version and route.
 func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)

@@ -622,16 +622,16 @@ var deltaVolatileMembers = []deltaVolatile{
 	{"GET /api/v2/asks", []string{"as_of"}, "the moment the list was read, which each read takes from its own clock"},
 }
 
-// deltaRevisionHeaders is every header, by route, whose value names a revision that each write of
-// an artifact_versions row moves, the rewrite of a row into a delta among them, with the reason:
-// the comparison holds it to its presence in both answers, and compares the body it validates.
-var deltaRevisionHeaders = []struct{ route, header, reason string }{
-	{"GET /api/v1/references/questions", "Etag", "the question map's tag seals its document's revision (questionMapTag), which the trigger artifact_versions_question_revisions moves on each insert, delete and markdown update of a version row"},
+// deltaPresenceHeaders is every header whose value differs between two answers of one state by
+// design, by route, with the reason: the comparison holds it to its presence in both answers, and
+// compares the body it validates.
+var deltaPresenceHeaders = []struct{ route, header, reason string }{
+	{"GET /api/v1/references/questions", "Etag", "the question map's validator is its state sealed under AES-256-GCM with a random nonce on each answer (questionMapETagSeal), so two answers of one state carry two values"},
 }
 
 // deltaDifference says how delta, an answer read after the change, differs from whole, the same
 // read's answer while every row was whole, and is empty when it does not: the status, every
-// header (a header deltaRevisionHeaders names for route by its presence alone), and the body,
+// header (a header deltaPresenceHeaders names for route by its presence alone), and the body,
 // decoded where it is JSON, but for the members deltaVolatileMembers leaves out of route's
 // answers.
 func deltaDifference(route string, whole, delta asOfAnswer) string {
@@ -639,13 +639,13 @@ func deltaDifference(route string, whole, delta asOfAnswer) string {
 		return fmt.Sprintf("answered %d %s, and %d %s while every row was whole",
 			delta.status, abbreviateAnswer(delta.body), whole.status, abbreviateAnswer(whole.body))
 	}
-	revision := func(name string) bool {
-		return slices.ContainsFunc(deltaRevisionHeaders, func(held struct{ route, header, reason string }) bool {
+	presence := func(name string) bool {
+		return slices.ContainsFunc(deltaPresenceHeaders, func(held struct{ route, header, reason string }) bool {
 			return held.route == route && http.CanonicalHeaderKey(held.header) == name
 		})
 	}
 	for _, name := range slices.Sorted(maps.Keys(whole.header)) {
-		if revision(name) {
+		if presence(name) {
 			if len(delta.header.Values(name)) == 0 {
 				return fmt.Sprintf("it carries no header %s, and carried %q while every row was whole", name, whole.header.Values(name))
 			}
