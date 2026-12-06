@@ -72,9 +72,11 @@ func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
 			}
 
 			complete := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: tc.worker, Claim: claim.Token(string(tc.worker) + "-claim"),
-				Summary: "checked", Verdict: "pass", Commit: conflictHead}
+				Summary: "checked", Commit: conflictHead}
 			if tc.at == phase.Testing {
 				complete.HandoffRecord, complete.HandoffVersion = "handoff-1", 1
+			} else {
+				complete.Verdict = "pass"
 			}
 			result := applyFacts(t, pool, readsAfter(4*time.Minute))("at the replaced head", complete)
 			if code := refusalCode(result); code != "HANDOFF_HEAD_MERGED_FORWARD" {

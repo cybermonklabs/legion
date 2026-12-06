@@ -92,13 +92,15 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // l's Timeout, which the build's own lock_timeout then replaces, the text settings
 // (textSettings), so Postgres reads the build as the census read it, and session_authorization,
 // role and search_path at the values that RESET gives them (resetSettings), so the build resolves
-// its names as the census did. Each takes its value whatever the session, a connection option or
-// a database default set. Each of the seven is read first and given its value back on return,
-// under diagnosisCleanupTimeout on l's Clock, so a caller that pinned the session before it
-// (PinSession) has the pinned values on return too, lock_timeout at l's Timeout among them,
-// whatever the build's own code set. The same lock watch diagnoses failures, the drop's as well
-// as the build's, reading every watchInterval of l's IndexBuildTimeout, and a timed-out wait of
-// either comes back as a *LockTimeoutError naming that bound. signIn has Exec's meaning.
+// its names as the census did. The build itself runs with maintenance_work_mem at
+// IndexBuildMaintenanceWorkMem, which says why. Each takes its value whatever the session, a
+// connection option or a database default set. Each of the eight is read first and given its
+// value back on return, under diagnosisCleanupTimeout on l's Clock, so a caller that pinned the
+// session before it (PinSession) has the pinned values on return too, lock_timeout at l's Timeout
+// among them, whatever the build's own code set. The same lock watch diagnoses failures, the
+// drop's as well as the build's, reading every watchInterval of l's IndexBuildTimeout, and a
+// timed-out wait of either comes back as a *LockTimeoutError naming that bound. signIn has
+// Exec's meaning.
 // A Timeout or IndexBuildTimeout that Postgres cannot take (timeoutRefusal) is refused first,
 // before the settings are read, the session is pinned, a leftover is dropped or a watch starts, so
 // the session is left as it was found and nothing is built.
@@ -120,10 +122,11 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	// IndexBuildTimeout for every caller, whatever bound the caller's session carries (the
 	// server's default is none at all), and resolves the index's names as the build does.
 	pinned := l.pinSettings()
-	names := make([]string, 0, len(pinned)+len(resetSettings))
+	names := make([]string, 0, len(pinned)+len(resetSettings)+2)
 	for _, s := range pinned {
 		names = append(names, s.name)
 	}
+	names = append(names, "maintenance_work_mem", "max_parallel_maintenance_workers")
 	// The restore below picks session_authorization and role out by name and gives each back as its
 	// own statement, in the order resetSettings lists them, before the rest go back in one select.
 	// The restore is deferred before the session is pinned, so a pin that fails after one of its
@@ -159,11 +162,15 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	if err := l.PinSession(ctx, conn); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
-	// Session-local, as PinSession's lock_timeout is, which this replaces: the deferred restore
-	// above gives the caller's value back.
+	// Session-local, as PinSession's lock_timeout is, which this replaces, and as the build's
+	// maintenance memory and workers are (indexBuildMemory): the deferred restore above gives the
+	// caller's values back.
 	build, args := setConfig(false, []setting{{"lock_timeout", l.indexBuildTimeoutSetting()}})
 	if _, err := conn.Exec(ctx, build, args...); err != nil {
 		return fmt.Errorf("migration %s: set the index build's lock_timeout: %w", migration.Name, err)
+	}
+	if _, err := conn.Exec(ctx, indexBuildMemory, IndexBuildMaintenanceWorkMem); err != nil {
+		return fmt.Errorf("migration %s: set the index build's maintenance_work_mem and workers: %w", migration.Name, err)
 	}
 	if err := l.dropOwnLeftover(ctx, conn, migration, index, signIn); err != nil {
 		return err
