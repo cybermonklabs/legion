@@ -1,30 +1,23 @@
-/** `bun e2e/acceptance/count-filters.ts`, from `packages/dispatch`: the driver of the check
- *  `c-count-filters`. On a running server it holds each count read of the Inbox
- *  (`GET /api/v1/me/asks/waiting-count`, `GET /api/v1/projects/{key}/asks/waiting-count` and
- *  `GET /api/v1/me/asks/by-session`) and the unread count the Inbox number adds
- *  (`GET /api/v1/me/replies?kind=reply,agent&limit=1`, as `myRepliesCountQuery` reads it) to the
- *  web app's own rules over the same caller's `GET /api/v1/inbox` rows, for two people: P, who
- *  owns a private project X and is on its access list, and Q, who is neither. It prints people by
- *  letter only. e2e/acceptance/README.md ("Acceptance drivers") says what it seeds, reads and
- *  prints, and how to run it. */
+/** The HTTP driver of `c-count-filters`; README.md gives the isolated runner and direct inputs.
+ *  It executes the actual web rules over each caller's Inbox rows, and records private-project
+ *  visibility without changing the parity verdict to hide an exposure. */
 import { readFileSync } from "node:fs";
 
 import { INBOX_THREAD_KINDS } from "@legion/contracts";
+import { SQL } from "bun";
 
-import { type Result, routeUrl } from "../../web/src/api/paths";
-import type { Actor, InboxRow } from "../../web/src/api/types";
-import { sessionIssueKeys } from "../../web/src/features/agents/agent-search";
-import { tallyBySession } from "../../web/src/features/agents/ask-tally";
-import { waitingOnYou } from "../../web/src/features/inbox/BlockedOnYou";
-import { askProject } from "../../web/src/features/inbox/list-row";
-import { sqlAt } from "../psql";
+import { type Result, routeUrl } from "../../../dispatch/web/src/api/paths";
+import type { Actor, InboxRow } from "../../../dispatch/web/src/api/types";
+import { sessionIssueKeys } from "../../../dispatch/web/src/features/agents/agent-search";
+import { tallyBySession } from "../../../dispatch/web/src/features/agents/ask-tally";
+import { waitingOnYou } from "../../../dispatch/web/src/features/inbox/BlockedOnYou";
+import { askProject } from "../../../dispatch/web/src/features/inbox/list-row";
 
 const usage =
   "usage: DISPATCH_URL=<server> DISPATCH_TOKEN=<agent bearer> DATABASE_URL=<the database it serves> " +
-  "DEV_SIGNIN_P=<login> DEV_SIGNIN_Q=<login> bun e2e/acceptance/count-filters.ts";
+  "DEV_SIGNIN_P=<login> DEV_SIGNIN_Q=<login> bun packages/envoy/scripts/count-filters/count-filters.ts";
 
-/** Refuses the run before it writes anything, with exit 2, as e2e/acceptance/lib.sh refuses an
- *  input. */
+/** Refuses the run before it writes anything, with exit 2. */
 function refuse(why: string): never {
   console.error(why);
   console.error(usage);
@@ -37,9 +30,7 @@ function required(name: string): string {
   return value;
 }
 
-/** The agent bearer, from `DISPATCH_TOKEN` or the file `DISPATCH_TOKEN_FILE` names, as lib.sh's
- *  `read_bearer` reads it: never printed, and taken out of the environment, so the psql this run
- *  starts does not inherit it. */
+/** The agent bearer, never printed, and removed from the environment after it is read. */
 function readBearer(): string {
   const file = process.env.DISPATCH_TOKEN_FILE?.trim();
   let token = process.env.DISPATCH_TOKEN?.trim();
@@ -62,20 +53,36 @@ const token = readBearer();
 const databaseUrl = required("DATABASE_URL");
 const signIns = { P: required("DEV_SIGNIN_P"), Q: required("DEV_SIGNIN_Q") };
 
-// e2e/api.ts reads the server it addresses, and so the one its dev sign-in mints cookies at, when
-// it is first imported, so it and e2e/seed.ts, which imports it, are imported only now, as
-// e2e/local-instance.ts imports them once its harness is up: a static import would read no server.
-process.env.PLAYWRIGHT_BASE_URL = server;
-const api = await import("../api");
-const { sqlLiteral } = await import("../seed");
-
 /** One of the two people, and the login each answers to. */
 interface Person {
   readonly letter: "P" | "Q";
-  /** The login the dev sign-in signs in. */
-  readonly signIn: string;
+  /** The session cookie the server's dev sign-in minted for this person. */
+  readonly cookie: string;
   /** The canonical login `/auth/whoami` answers: the person an ask waits on. */
   readonly login: string;
+}
+
+/** The same plain fetch pattern as envoy-client's server tests, with real cookies for people. */
+async function request<T>(
+  method: string,
+  route: string,
+  body: object | undefined,
+  caller: Person | { readonly actor: Actor }
+): Promise<T> {
+  const agent = "actor" in caller;
+  const response = await fetch(new URL(route, server), {
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      ...(agent ? { Authorization: `Bearer ${token}` } : { Cookie: caller.cookie, Origin: server }),
+    },
+    ...(body === undefined
+      ? {}
+      : { body: JSON.stringify(agent ? { ...body, actor: caller.actor } : body) }),
+  });
+  const text = await response.text();
+  if (!response.ok) throw new Error(`${method} ${route}: ${response.status} ${text}`);
+  return (response.status === 204 ? undefined : JSON.parse(text)) as T;
 }
 
 /** Each person's login, as the pattern `byLetter` replaces with their letter. */
@@ -114,20 +121,31 @@ async function seed<T>(what: string, step: () => Promise<T>): Promise<T> {
 }
 
 async function signIn(letter: Person["letter"]): Promise<Person> {
-  const login = await seed(`${letter}'s sign-in`, async () => {
+  const { cookie, login } = await seed(`${letter}'s sign-in`, async () => {
+    const signedIn = await fetch(
+      new URL(`/auth/_dev/signin?login=${encodeURIComponent(signIns[letter])}`, server),
+      { redirect: "manual" }
+    );
+    const cookie = signedIn.headers
+      .getSetCookie()
+      .find((header) => header.startsWith("dsession="))
+      ?.split(";")[0];
+    if (signedIn.status !== 302 || cookie === undefined) {
+      throw new Error(`dev sign-in answered ${signedIn.status} ${await signedIn.text()}`);
+    }
     const whoami = await fetch(new URL("/auth/whoami", server), {
-      headers: await api.userHeaders(signIns[letter]),
+      headers: { Cookie: cookie },
     });
     const identity: unknown = await whoami.json();
     const answered = stringField(identity, "login");
     if (whoami.status !== 200 || !answered) {
       throw new Error(`/auth/whoami answered ${whoami.status} ${JSON.stringify(identity)}`);
     }
-    return answered;
+    return { cookie, login: answered };
   });
   const escaped = login.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   letters.push([new RegExp(`\\b${escaped}\\b`, "g"), letter]);
-  return { letter, login, signIn: signIns[letter] };
+  return { letter, login, cookie };
 }
 
 const P = await signIn("P");
@@ -153,15 +171,20 @@ const sessions = {
   private: sessionOf("private"),
   replier: sessionOf("replier"),
 };
-const bearer = { as: "agent", token } as const;
-const asSession = (id: string) => ({ ...bearer, actor: { id, kind: "session" } satisfies Actor });
+const bearer = { actor: { id: "count-filters-seed", kind: "session" } satisfies Actor };
+const asSession = (id: string) => ({ actor: { id, kind: "session" } satisfies Actor });
 
 for (const letter of projectLetters) {
   const key = projects[letter];
   // The create names P, whom the projects table's trigger projects_owner_from_default makes the
   // owner, and never Q: an owner sees a private project whatever its list says.
   await seed(`create ${letter} (${key})`, () =>
-    api.createProject({ default_assignee: P.login, key, name: `Count filters ${letter}` }, bearer)
+    request<Result<"/api/v1/projects", "post">>(
+      "POST",
+      routeUrl("/api/v1/projects", {}),
+      { default_assignee: P.login, key, name: `Count filters ${letter}` },
+      bearer
+    )
   );
 }
 pass(
@@ -171,7 +194,9 @@ pass(
 
 async function fileIssue(project: string, title: string, assignee?: Person): Promise<string> {
   const issue = await seed(`file "${title}" in ${project}`, () =>
-    api.createIssue(
+    request<Result<"/api/v1/issues", "post">>(
+      "POST",
+      routeUrl("/api/v1/issues", {}),
       { project, title, ...(assignee === undefined ? {} : { assignee: assignee.login }) },
       bearer
     )
@@ -181,8 +206,9 @@ async function fileIssue(project: string, title: string, assignee?: Person): Pro
 
 async function openAsk(issue: string, session: string, question: string): Promise<string> {
   const ask = await seed(`open an ask on ${issue} as ${session}`, () =>
-    api.createAsk(
-      issue,
+    request<Result<"/api/v1/issues/{key}/asks", "post">>(
+      "POST",
+      routeUrl("/api/v1/issues/{key}/asks", { key: issue }),
       { options: [{ label: "Yes" }, { label: "No" }], question },
       asSession(session)
     )
@@ -211,11 +237,17 @@ const asks = {
   publicOfQ: await openAsk(issues.publicOfQ, sessions.forQ, "Who signs it off?"),
 };
 await seed("P answers an ask", () =>
-  api.answerAsk(asks.answered, { expected_edited_at: null, selected: ["Yes"] }, { login: P.signIn })
+  request<Result<"/api/v1/asks/{id}/answer", "post">>(
+    "POST",
+    routeUrl("/api/v1/asks/{id}/answer", { id: asks.answered }),
+    { expected_edited_at: null, selected: ["Yes"] },
+    P
+  )
 );
 await seed("a session hands an ask's turn to itself", () =>
-  api.createComment(
-    issues.publicOfP,
+  request<Result<"/api/v1/issues/{key}/comments", "post">>(
+    "POST",
+    routeUrl("/api/v1/issues/{key}/comments", { key: issues.publicOfP }),
     { ask_id: asks.agentTurn, body: "Still working on it.", turn: "agent" },
     asSession(sessions.agentTurn)
   )
@@ -224,7 +256,12 @@ await seed("a session hands an ask's turn to itself", () =>
 // on this server (api.RepairIssueAsks withdraws any a close by an older release left open), so
 // the ask that was open when its issue closed is the closed issue's ask the check leaves out.
 await seed(`close ${issues.closed}`, () =>
-  api.patchIssue(issues.closed, { status: "done" }, { login: P.signIn })
+  request<Result<"/api/v1/issues/{key}", "patch">>(
+    "PATCH",
+    routeUrl("/api/v1/issues/{key}", { key: issues.closed }),
+    { status: "done" },
+    P
+  )
 );
 
 /** What each seeded ask must read as for the check to prove anything with it. */
@@ -245,7 +282,14 @@ const wanted: readonly {
   { id: asks.privateOfQ, person: Q, state: "open", turn: "human", what: "X's ask waiting on Q" },
 ];
 for (const want of wanted) {
-  const { ask } = await seed(`read ${want.what}`, () => api.getAsk(want.id, bearer));
+  const { ask } = await seed(`read ${want.what}`, () =>
+    request<Result<"/api/v1/asks/{id}", "get">>(
+      "GET",
+      routeUrl("/api/v1/asks/{id}", { id: want.id }),
+      undefined,
+      bearer
+    )
+  );
   if (
     ask.state !== want.state ||
     (want.resolution !== undefined && ask.resolution?.kind !== want.resolution) ||
@@ -263,7 +307,14 @@ for (const want of wanted) {
     );
   }
 }
-const closedIssue = await seed(`read ${issues.closed}`, () => api.getIssue(issues.closed, bearer));
+const closedIssue = await seed(`read ${issues.closed}`, () =>
+  request<Result<"/api/v1/issues/{key}", "get">>(
+    "GET",
+    routeUrl("/api/v1/issues/{key}", { key: issues.closed }),
+    undefined,
+    bearer
+  )
+);
 if (!closedIssue.closed_at) {
   fail(
     "seed",
@@ -283,10 +334,20 @@ pass(
  *  theirs. */
 async function unreadThread(person: Person, issue: string, body: string): Promise<string> {
   const root = await seed(`${person.letter} writes on ${issue}`, () =>
-    api.createComment(issue, { body }, { login: person.signIn })
+    request<Result<"/api/v1/issues/{key}/comments", "post">>(
+      "POST",
+      routeUrl("/api/v1/issues/{key}/comments", { key: issue }),
+      { body },
+      person
+    )
   );
   await seed(`a session replies to ${person.letter} on ${issue}`, () =>
-    api.createComment(issue, { body: "Yes.", reply_to: root.id }, asSession(sessions.replier))
+    request<Result<"/api/v1/issues/{key}/comments", "post">>(
+      "POST",
+      routeUrl("/api/v1/issues/{key}/comments", { key: issue }),
+      { body: "Yes.", reply_to: root.id },
+      asSession(sessions.replier)
+    )
   );
   return root.id;
 }
@@ -297,7 +358,12 @@ async function seedThreads(person: Person): Promise<{ dismissed: string; unread:
   const unread = await unreadThread(person, issues.unreadThreads, "Are the notes current?");
   const dismissed = await unreadThread(person, issues.dismissedThreads, "Are these still needed?");
   const before = await seed(`read ${person.letter}'s unread threads`, () =>
-    api.listMyReplies({ kind: INBOX_THREAD_KINDS }, { login: person.signIn })
+    request<Result<"/api/v1/me/replies", "get">>(
+      "GET",
+      routeUrl("/api/v1/me/replies", {}, { kind: INBOX_THREAD_KINDS.join(",") }),
+      undefined,
+      person
+    )
   );
   const held = (before.rows ?? []).map((row) => row.thread_id);
   if (!held.includes(unread) || !held.includes(dismissed)) {
@@ -309,9 +375,11 @@ async function seedThreads(person: Person): Promise<{ dismissed: string; unread:
     );
   }
   const { dismissed: changed } = await seed(`${person.letter} dismisses a thread`, () =>
-    api.dismissInbox(
+    request<Result<"/api/v1/me/inbox/dismiss", "post">>(
+      "POST",
+      routeUrl("/api/v1/me/inbox/dismiss", {}),
       { dismiss_through: new Date().toISOString(), issue: issues.dismissedThreads },
-      { login: person.signIn }
+      person
     )
   );
   if (changed !== 1) {
@@ -331,38 +399,52 @@ pass(
 // one transaction on the server's database: the statement access.SetVisibility makes, and the row
 // access.AddPrincipal writes, which it would refuse for a login with no `@`. The column checks only
 // that the principal is lowercase, and the read rule compares it with the viewer's login.
-const x = sqlLiteral(projects.X);
-await seed("make X private and list P", () =>
-  sqlAt(databaseUrl, [
-    "begin",
-    `update projects set visibility = 'private' where key = ${x}`,
-    "insert into project_access (project_key, principal_kind, principal, added_by) values " +
-      `(${x}, 'person', ${sqlLiteral(P.login)}, ${sqlLiteral(JSON.stringify({ id: P.login, kind: "user" }))})`,
-    "commit",
-  ])
-);
-const readBack = await seed("read X's access back", () =>
-  sqlAt(databaseUrl, [
-    "select p.owner, p.visibility, " +
-      "coalesce((select string_agg(a.principal_kind || ':' || a.principal, ' ' " +
-      "order by a.principal_kind, a.principal) from project_access a where a.project_key = p.key), ''), " +
-      "exists (select 1 from project_access a join access_group_members m on m.group_name = a.principal " +
-      `where a.project_key = p.key and a.principal_kind = 'group' and m.person = ${sqlLiteral(Q.login)}) ` +
-      `from projects p where p.key = ${x}`,
-  ])
-);
-const [owner = "", visibility = "", listed = "", qInAGroup = ""] = readBack.split("|");
+const access = await seed("make X private, list P and read X's access back", async () => {
+  const sql = new SQL(databaseUrl);
+  try {
+    await sql.begin(async (transaction) => {
+      await transaction`update projects set visibility = 'private' where key = ${projects.X}`;
+      await transaction`
+        insert into project_access (project_key, principal_kind, principal, added_by)
+        values (${projects.X}, 'person', ${P.login}, ${JSON.stringify({ id: P.login, kind: "user" })})
+      `;
+    });
+    const rows = await sql<
+      {
+        owner: string;
+        visibility: string;
+        listed: string;
+        q_in_a_group: boolean;
+      }[]
+    >`
+      select p.owner, p.visibility,
+        coalesce((select string_agg(a.principal_kind || ':' || a.principal, ' '
+          order by a.principal_kind, a.principal)
+          from project_access a where a.project_key = p.key), '') as listed,
+        exists (select 1 from project_access a
+          join access_group_members m on m.group_name = a.principal
+          where a.project_key = p.key and a.principal_kind = 'group'
+            and m.person = ${Q.login}) as q_in_a_group
+      from projects p where p.key = ${projects.X}
+    `;
+    if (rows[0] === undefined) throw new Error("X has no project row");
+    return rows[0];
+  } finally {
+    await sql.close();
+  }
+});
+const { owner, visibility, listed, q_in_a_group: qInAGroup } = access;
 const principals = listed === "" ? [] : listed.split(" ");
 const observedAccess =
   `owner ${owner || "(none)"}, visibility ${visibility || "(none)"}, listed ` +
-  `${principals.join(" ") || "(nobody)"}, Q in a listed group: ${qInAGroup === "t" ? "yes" : "no"}`;
+  `${principals.join(" ") || "(nobody)"}, Q in a listed group: ${qInAGroup ? "yes" : "no"}`;
 if (
   visibility !== "private" ||
   owner !== P.login ||
   !principals.includes(`person:${P.login}`) ||
   owner === Q.login ||
   principals.includes(`person:${Q.login}`) ||
-  qInAGroup !== "f"
+  qInAGroup
 ) {
   fail("seed", "X", observedAccess);
 }
@@ -384,7 +466,7 @@ async function read(person: Person, path: string): Promise<Read> {
   const request = `GET ${path} as ${person.letter}`;
   try {
     const response = await fetch(new URL(path, server), {
-      headers: await api.userHeaders(person.signIn),
+      headers: { Cookie: person.cookie },
     });
     return { request, status: response.status, text: (await response.text()).trimEnd() };
   } catch (error) {
