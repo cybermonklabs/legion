@@ -831,6 +831,8 @@ TWO_BUILDS_SAME_JOB = "dispatch-two-builds-same"
 TWO_BUILDS_SAME_STEP = "Two-build tests of the Dispatch server against its own build"
 BROKER_MP_STEP = "Two-process tests of the secrets broker"
 BROKER_MP_SCRIPT = f"""\
+BASELINE_SHA=$(cat "$RUNNER_TEMP/baseline-sha")
+export BASELINE_SHA
 while IFS='=' read -r name value; do
   case "$name" in
     AUDIT_BINARIES|AUDIT_DRIVER|AUDIT_PREVIOUS_BROKER|AUDIT_CONTROLS) export "$name=$value" ;;

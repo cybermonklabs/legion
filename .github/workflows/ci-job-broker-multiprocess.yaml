@@ -73,7 +73,7 @@ jobs:
             baseline=$(git merge-base origin/main HEAD)
           fi
           git cat-file -e "$baseline^{commit}"
-          echo "BASELINE_SHA=$baseline" >> "$GITHUB_ENV"
+          echo "$baseline" > "$RUNNER_TEMP/baseline-sha"
           echo "lock/schema compatibility baseline: $baseline (not the pinned audit previous-serving image)"
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -99,6 +99,8 @@ jobs:
           bash packages/envoy/scripts/audit-check.sh build --source-root "$GITHUB_WORKSPACE" --head "$GITHUB_SHA" --out "$RUNNER_TEMP/audit-build" | tee "$RUNNER_TEMP/audit-build.env"
       - name: Two-process tests of the secrets broker
         run: |
+          BASELINE_SHA=$(cat "$RUNNER_TEMP/baseline-sha")
+          export BASELINE_SHA
           while IFS='=' read -r name value; do
             case "$name" in
               AUDIT_BINARIES|AUDIT_DRIVER|AUDIT_PREVIOUS_BROKER|AUDIT_CONTROLS) export "$name=$value" ;;
