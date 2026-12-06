@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/privacy"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -270,6 +272,15 @@ func seedRouterIssue(api *routerKubeAPI, ns, issue, uid, podUID, ip string, kept
 
 func newRouterPair(t *testing.T, api *routerKubeAPI, live bool) (*Runtime, *fake.Conns) {
 	t.Helper()
+	gate := privacy.New("LEGION", routerPrivacyReader{}, privacy.Options{})
+	gate.SetPrivatePlacement(true)
+	gate.Refresh(testwait.Context(t))
+	return newRouterPairWith(t, api, live, gate)
+}
+
+// newRouterPairWith is newRouterPair over gate, which both runtimes and the router read.
+func newRouterPairWith(t *testing.T, api *routerKubeAPI, live bool, gate *privacy.Gate) (*Runtime, *fake.Conns) {
+	t.Helper()
 	server := httptest.NewServer(api)
 	t.Cleanup(server.Close)
 	res := corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"), corev1.ResourceEphemeralStorage: resource.MustParse("1Gi")}, Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("1Gi"), corev1.ResourceEphemeralStorage: resource.MustParse("1Gi")}}
@@ -288,9 +299,6 @@ func newRouterPair(t *testing.T, api *routerKubeAPI, live bool) (*Runtime, *fake
 	rc := &rest.Config{Host: server.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json", AcceptContentTypes: "application/json"}}
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	t.Cleanup(cancel)
-	gate := privacy.New("LEGION", routerPrivacyReader{}, privacy.Options{})
-	gate.SetPrivatePlacement(true)
-	gate.Refresh(ctx)
 	opts.Privacy, opts.PlacementLock = gate, &sync.RWMutex{}
 	pub, err := sandbox.New(ctx, rc, opts)
 	if err != nil {
@@ -305,6 +313,62 @@ func newRouterPair(t *testing.T, api *routerKubeAPI, live bool) (*Runtime, *fake
 		t.Fatal(err)
 	}
 	return router, conns
+}
+
+type routerAdmittedReader struct{}
+
+func (routerAdmittedReader) ProjectPrivacy(_ context.Context, project string) (dispatch.Privacy, error) {
+	return dispatch.Privacy{Project: project, State: dispatch.PrivacyPrivate, AdmittedRepositories: []dispatch.AdmittedRepository{{Repository: "acme/widgets", RepositoryID: 7}}}, nil
+}
+
+type routerIssues func(context.Context, string) (dispatch.Issue, error)
+
+func (f routerIssues) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
+	return f(ctx, key)
+}
+
+// The router asks the gate's start rule of an issue's claim immediately before it creates or
+// resumes a pod (Spawn and Resume), and a hold writes nothing: while the project is private, a
+// start of an issue that resolves to a repository the project has not admitted answers the hold,
+// reads the issue afresh for each start and never reaches GitHub or the API server's writes.
+func TestTheRouterStartsNoPodOnARepositoryItsProjectHasNotAdmitted(t *testing.T) {
+	t.Parallel()
+	api := newRouterKubeAPI()
+	gate := privacy.New("LEGION", routerAdmittedReader{}, privacy.Options{})
+	gate.SetPrivatePlacement(true)
+	gate.Refresh(testwait.Context(t))
+	var issueReads atomic.Int64
+	gate.SetRepositoryReads(privacy.RepositoryReads{
+		Issues: routerIssues(func(_ context.Context, key string) (dispatch.Issue, error) {
+			issueReads.Add(1)
+			return dispatch.Issue{Key: key, ResolvedRepo: "acme/other"}, nil
+		}),
+		Recorded: func(context.Context, string) (ghrepo.Repository, error) { return ghrepo.MustParse("acme/other"), nil },
+		GitHub: func(context.Context, ghrepo.Repository) (githubrest.Client, error) {
+			t.Error("a repository no admitted entry names was read on GitHub")
+			return githubrest.Client{}, errors.New("no GitHub read is due")
+		},
+	})
+	router, _ := newRouterPairWith(t, api, true, gate)
+	ctx := testwait.Context(t)
+	spec := runtime.SpawnSpec{Claim: claim.Token("legion-legion-legion-30-reviewer"), Project: "legion", Issue: "LEGION-30", Tree: "LEGION-30", Role: claim.RoleReviewer,
+		Generation: 1, BootToken: "boot-reviewer-1", Repository: ghrepo.MustParse("acme/other"), DefaultBranch: "main"}
+	if _, err := router.Spawn(ctx, spec); err == nil || !strings.Contains(err.Error(), string(privacy.RepositoryNotAdmitted)) {
+		t.Fatalf("Spawn on an unadmitted repository = %v, want the hold %s", err, privacy.RepositoryNotAdmitted)
+	}
+	if _, err := router.Resume(ctx, nil, spec); err == nil || !strings.Contains(err.Error(), string(privacy.RepositoryNotAdmitted)) {
+		t.Fatalf("Resume on an unadmitted repository = %v, want the hold %s", err, privacy.RepositoryNotAdmitted)
+	}
+	if got := issueReads.Load(); got != 2 {
+		t.Fatalf("two starts read the issue %d times, want once each", got)
+	}
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	for _, request := range api.requests {
+		if !strings.HasPrefix(request, http.MethodGet+" ") {
+			t.Fatalf("a held start wrote %s to the API server", request)
+		}
+	}
 }
 
 func TestTheRouterAsksBothPlacementsForAnIssue(t *testing.T) {

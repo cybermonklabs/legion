@@ -2747,7 +2747,8 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 // which also drops that repository (podEndsOn). The outbox judges each queued merge-forward
 // message by the deployment this runtime's running engine holds (workflow.Engine.Deployment),
 // whichever daemon wrote the row; a runtime a test builds with no engine leaves the outbox the
-// zero deployment.
+// zero deployment. Every publish to the role topic of an issue's claim passes the daemon's privacy
+// gate's start rule (admitted, privacy.Gate.AdmitsClaim); a daemon with no gate passes none.
 func (w *workflowRuntime) attach(supervision *supervision) {
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
 	w.outbox = w.newOutbox(supervision.plan.envoyPublisher(supervision.cfg, w.log),
@@ -2760,6 +2761,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.readPullRequest, w.outbox.applyMergeability, w.outbox.mergeStateWait = w.readPullRequest, w.applyMergeability, w.mergeStateWait
 	w.outbox.queueMergeStateFollow = w.queueMergeStateFollow
 	w.outbox.privateNameRules = supervision.plan.privateNameRules
+	if gate := supervision.plan.privacy; gate != nil {
+		w.outbox.admitted = gate.AdmitsClaim
+	}
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
 	w.outbox.prepareHandover = w.prepareHandover
 	w.outbox.sweepEvery = w.outboxSweep

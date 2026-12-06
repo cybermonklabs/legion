@@ -11,7 +11,7 @@ func privacyRead(m *Machine, ctx context.Context, _ Event) error {
 		return m.sendPending(ctx)
 	}
 	if m.deps.LaunchHold != nil {
-		if reason := m.deps.LaunchHold(ctx); reason != "" {
+		if reason := m.deps.LaunchHold(ctx, m.claim); reason != "" {
 			waiting.privacy = reason
 			return m.sendPending(ctx)
 		}

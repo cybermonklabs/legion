@@ -23,14 +23,27 @@ const (
 // that server predates private projects and refuses every switch to private. Other refusals and
 // malformed answers are errors, never public. The timestamps and confirmations stay together so
 // a fence from a previous transition cannot open the current one's hold.
+//
+// AdmittedRepositories is the answer's admitted_repositories, each admitted name with the GitHub id
+// Dispatch verified for it, a name standing twice after a reuse. Dispatch gives the key for a
+// closing or private project alone, `[]` when it admitted none, so nil is an answer without the
+// key: a public project's, or one from a Dispatch older than the key, whose admitted set is unread.
 type Privacy struct {
-	Project             string                      `json:"project"`
-	State               PrivacyState                `json:"state"`
-	ClosingSince        *time.Time                  `json:"closing_since"`
-	Confirmations       []PrivacyConfirmation       `json:"confirmations"`
-	PublicSince         *time.Time                  `json:"public_since"`
-	ReturnConfirmations []PrivacyReturnConfirmation `json:"return_confirmations"`
-	RouteNotServed      bool                        `json:"-"`
+	Project              string                      `json:"project"`
+	State                PrivacyState                `json:"state"`
+	ClosingSince         *time.Time                  `json:"closing_since"`
+	Confirmations        []PrivacyConfirmation       `json:"confirmations"`
+	PublicSince          *time.Time                  `json:"public_since"`
+	ReturnConfirmations  []PrivacyReturnConfirmation `json:"return_confirmations"`
+	AdmittedRepositories []AdmittedRepository        `json:"admitted_repositories"`
+	RouteNotServed       bool                        `json:"-"`
+}
+
+// AdmittedRepository is one entry of admitted_repositories: an `owner/name` and the GitHub id of
+// the repository Dispatch admitted under it.
+type AdmittedRepository struct {
+	Repository   string `json:"repository"`
+	RepositoryID int64  `json:"repository_id"`
 }
 
 type PrivacyConfirmation struct {
@@ -95,12 +108,13 @@ func (c *HTTPClient) ProjectPrivacy(ctx context.Context, project string) (Privac
 	// Raw timestamp fields distinguish a missing member from an explicit null. In particular,
 	// losing public_since must not turn a pending return into an ordinary public project.
 	var answer struct {
-		Project             string                       `json:"project"`
-		State               PrivacyState                 `json:"state"`
-		ClosingSince        json.RawMessage              `json:"closing_since"`
-		Confirmations       *[]PrivacyConfirmation       `json:"confirmations"`
-		PublicSince         json.RawMessage              `json:"public_since"`
-		ReturnConfirmations *[]PrivacyReturnConfirmation `json:"return_confirmations"`
+		Project              string                       `json:"project"`
+		State                PrivacyState                 `json:"state"`
+		ClosingSince         json.RawMessage              `json:"closing_since"`
+		Confirmations        *[]PrivacyConfirmation       `json:"confirmations"`
+		PublicSince          json.RawMessage              `json:"public_since"`
+		ReturnConfirmations  *[]PrivacyReturnConfirmation `json:"return_confirmations"`
+		AdmittedRepositories *[]AdmittedRepository        `json:"admitted_repositories"`
 	}
 	if err := json.Unmarshal(payload, &answer); err != nil {
 		return Privacy{}, fmt.Errorf("decode Dispatch privacy response: %w", err)
@@ -117,6 +131,9 @@ func (c *HTTPClient) ProjectPrivacy(ctx context.Context, project string) (Privac
 		return Privacy{}, errors.New("Dispatch privacy response omits transition fields")
 	}
 	p := Privacy{Project: answer.Project, State: answer.State, Confirmations: *answer.Confirmations, ReturnConfirmations: *answer.ReturnConfirmations}
+	if answer.AdmittedRepositories != nil {
+		p.AdmittedRepositories = *answer.AdmittedRepositories
+	}
 	if err := json.Unmarshal(answer.ClosingSince, &p.ClosingSince); err != nil {
 		return Privacy{}, fmt.Errorf("decode Dispatch privacy closing_since: %w", err)
 	}
@@ -134,6 +151,13 @@ func (c *HTTPClient) ProjectPrivacy(ctx context.Context, project string) (Privac
 	for _, confirmation := range p.ReturnConfirmations {
 		if confirmation.Stopper == "" || confirmation.PublicSince.IsZero() || confirmation.ConfirmedAt.IsZero() {
 			return Privacy{}, errors.New("Dispatch privacy response has a malformed return confirmation")
+		}
+	}
+	// An entry with no name or no positive id admits nothing Dispatch verified, so the answer is
+	// malformed and fails the read, as a malformed confirmation does.
+	for _, admitted := range p.AdmittedRepositories {
+		if admitted.Repository == "" || admitted.RepositoryID <= 0 {
+			return Privacy{}, errors.New("Dispatch privacy response has a malformed admitted repository")
 		}
 	}
 	return p, nil

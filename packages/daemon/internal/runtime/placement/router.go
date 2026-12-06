@@ -138,6 +138,10 @@ func issueOf(token claim.Token) string {
 	return string(token)
 }
 
+// launch is Spawn's and Resume's one path. After the placement it chooses, an issue's claim asks the
+// gate's start rule (privacy.Gate.AdmitsClaim) immediately before it creates or resumes a pod:
+// while the project is closing or private, no pod starts for an issue whose repository the project
+// has not admitted. The controller's claim names no issue, so it passes.
 func (r *Runtime) launch(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec, resume bool) (runtime.Locator, error) {
 	ctx, release, err := r.take(ctx, issueOf(spec.Claim))
 	if err != nil {
@@ -164,6 +168,11 @@ func (r *Runtime) launch(ctx context.Context, prev *runtime.Locator, spec runtim
 			return runtime.Locator{}, &runtime.AwaitingPodRound{Pod: runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: spec.Claim, Incarnation: fmt.Sprintf("%s/%d", pod, spec.Generation),
 				Sandbox: &runtime.SandboxLocator{Namespace: existing.Namespace(), Name: sandbox.SandboxName(spec.Claim), PodUID: pod, Container: runtime.IssuePodContainer, Generation: spec.Generation}},
 				Reason: "the issue's Sandbox must drain in its old placement before new work starts"}
+		}
+	}
+	if r.gate != nil && !spec.Claim.IsController() && spec.Issue != "" {
+		if reason := r.gate.AdmitsClaim(ctx, spec.Issue, string(spec.Claim)); reason != "" {
+			return runtime.Locator{}, fmt.Errorf("placement: work held: %s", reason)
 		}
 	}
 	if !resume {

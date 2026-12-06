@@ -15,7 +15,7 @@ func TestPrivacyHoldsEveryLaunchWithoutChargingAndRetriesOnARead(t *testing.T) {
 			var held atomic.Bool
 			held.Store(true)
 			h, _, _ := pauseHarness(t, c, func(d *Deps) {
-				d.LaunchHold = func(context.Context) string {
+				d.LaunchHold = func(context.Context, Claim) string {
 					if held.Load() {
 						return "stateUnread"
 					}
@@ -44,7 +44,7 @@ func TestAPodStartGrantedAfterThePrivacyReadFailedStartsNothing(t *testing.T) {
 	t.Parallel()
 	h := podHarness(t, "")
 	var held atomic.Bool
-	h.deps.LaunchHold = func(context.Context) string {
+	h.deps.LaunchHold = func(context.Context, Claim) string {
 		if held.Load() {
 			return "stateUnread"
 		}
@@ -66,6 +66,45 @@ func TestAPodStartGrantedAfterThePrivacyReadFailedStartsNothing(t *testing.T) {
 	held.Store(false)
 	h.mustPostTo(second.m, PrivacyRead{Claim: second.token})
 	h.wantStarts(second.token, 1)
+}
+
+// The launch gate is asked about the claim it holds, so the daemon's hook reads that claim's
+// issue for its repository's admission (the daemon's privacyLaunchHold): a written try's start
+// and the PrivacyRead that retries it each hand the hook the launching claim. A repository hold
+// starts nothing and charges nothing, as the state's holds do, and the try starts once the hook
+// lets it out.
+func TestTheLaunchGateIsAskedAboutTheClaimItHolds(t *testing.T) {
+	t.Parallel()
+	var held atomic.Bool
+	held.Store(true)
+	var asked atomic.Pointer[Claim]
+	c := queuedClaim()
+	h, _, _ := pauseHarness(t, c, func(d *Deps) {
+		d.LaunchHold = func(_ context.Context, launching Claim) string {
+			asked.Store(&launching)
+			if held.Load() {
+				return "repositoryNotAdmitted"
+			}
+			return ""
+		}
+	})
+	h.must(RequestSpawn{Claim: h.token})
+	h.wantStarts(h.token, 0)
+	if got := asked.Load(); got == nil || got.Token != c.Token || got.Issue != c.Issue {
+		t.Fatalf("the launch gate was asked about %+v, want the launching claim %s of %s", got, c.Token, c.Issue)
+	}
+	if got := h.m.View().Claim.Budgets.LaunchFailures; got != 0 {
+		t.Fatalf("a repository hold charged %d failures", got)
+	}
+	asked.Store(nil)
+	h.must(PrivacyRead{Claim: h.token})
+	h.wantStarts(h.token, 0)
+	if got := asked.Load(); got == nil || got.Token != c.Token || got.Issue != c.Issue {
+		t.Fatalf("the read that retries the held try asked about %+v, want the launching claim %s of %s", got, c.Token, c.Issue)
+	}
+	held.Store(false)
+	h.must(PrivacyRead{Claim: h.token})
+	h.wantStarts(h.token, 1)
 }
 
 func TestPrivacyReadsRetryTasksHeldAfterAPlacementRoundEnds(t *testing.T) {

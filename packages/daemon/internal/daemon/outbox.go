@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/privacy"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -275,6 +276,10 @@ type outbox struct {
 	// controllerLaunched is `controller: daemon`: the daemon launches the project's controller, so
 	// its claim holds the controller's role topic back (heldTopic). False is `controller: operator`.
 	controllerLaunched bool
+	// admitted is the privacy gate's start rule for a claim (privacy.Gate.AdmitsClaim), which a publish to
+	// the role topic of an issue's claim passes (heldBack). The workflow's attach sets it from the
+	// daemon's gate; nil, an outbox of a daemon with no gate and a test's, holds nothing for it.
+	admitted func(ctx context.Context, issue, claim string) privacy.Reason
 	// beforeUndeliveredEnd, where a test sets it, runs on a held message's row between the read
 	// that ends the row undelivered - the workflow's rule of a merge-forward message
 	// (mergeForwardMessage), or a claim that failed or retired (deliverHeld) - and the end
@@ -444,6 +449,12 @@ func (r *outbox) publishKept(ctx context.Context, topic, message string, payload
 
 // heldBack is the gate publish and publishKept share: nil when topic may be published to, and
 // otherwise why not.
+//
+// A publish to the role topic of an issue's claim is a start of work for the issue, so while the
+// project is closing or private it is made only once the start rule admits the issue's repository
+// (admitted, privacy.Gate.AdmitsClaim, after the claim's session hold). A held publish is a
+// routine wait (routineWaiting), so its row stays at debug, waits on its backoff, and is published
+// once the repository is admitted. The controller's claim names no issue, so it passes.
 func (r *outbox) heldBack(ctx context.Context, topic, dedupeKey string) error {
 	// An unread state is a retryable hold, never ErrNoHolder, whose callers may finish a row.
 	if err := r.publicationHold(); err != nil {
@@ -470,6 +481,11 @@ func (r *outbox) heldBack(ctx context.Context, topic, dedupeKey string) error {
 				return fmt.Errorf("%w: %s records a session it does not hold, so nothing is published to it: %w", notify.ErrNoHolder, token, err)
 			}
 			r.unheldWarned.Delete(token)
+			if issue := m.Published().Issue; r.admitted != nil && issue != "" && !token.IsController() {
+				if reason := r.admitted(ctx, issue, string(token)); reason != "" {
+					return routineWaiting{err: wait.Errorf("the outbox keeps its message to %s until the repository of %s is admitted: %s", token, issue, reason)}
+				}
+			}
 		}
 	}
 	return nil

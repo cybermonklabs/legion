@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/privacy"
@@ -34,6 +35,10 @@ import (
 )
 
 const transitionPrivateNamespace = "legion-legion"
+
+// transitionRepositoryID is the GitHub id of the rig's one repository (podUpdateRepo), which the
+// board admits while closing or private and the rig's GitHub answers.
+const transitionRepositoryID int64 = 7031
 
 type transitionConfirmation struct {
 	returning bool
@@ -62,6 +67,9 @@ func (b *transitionBoard) set(state dispatch.PrivacyState, since *time.Time, fen
 			p.ReturnConfirmations = append(p.ReturnConfirmations, dispatch.PrivacyReturnConfirmation{Stopper: "store-fence", PublicSince: *since, ConfirmedAt: time.Now()})
 		}
 	}
+	if state != dispatch.PrivacyPublic {
+		p.AdmittedRepositories = []dispatch.AdmittedRepository{{Repository: podUpdateRepo, RepositoryID: transitionRepositoryID}}
+	}
 	b.state = p
 }
 func (b *transitionBoard) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -74,6 +82,11 @@ func (b *transitionBoard) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	if req.Method == http.MethodGet && req.URL.Path == "/api/v2/projects/LEGION/privacy" {
 		_ = json.NewEncoder(w).Encode(b.state)
+		return
+	}
+	if req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/api/v2/issues/") && req.URL.Query().Get("exclude") == "artifacts" {
+		key := strings.TrimPrefix(req.URL.Path, "/api/v2/issues/")
+		_ = json.NewEncoder(w).Encode(map[string]any{"key": key, "project": "LEGION", "title": "placement work", "status": "in_progress", "labels": []string{}, "last_seq": 1, "resolved_repo": podUpdateRepo})
 		return
 	}
 	returning := strings.HasSuffix(req.URL.Path, "/privacy/return-confirmations/daemon")
@@ -179,14 +192,58 @@ func transitionPrompt(t *testing.T) runtime.PromptParts {
 
 func newTransitionRig(t *testing.T, state dispatch.PrivacyState, since *time.Time, fenced bool, edit ...func(*sandbox.Options)) *transitionRig {
 	t.Helper()
+	board := &transitionBoard{}
+	board.set(state, since, fenced)
+	r := newPlacementRig(t, "LEGION", board, edit...)
+	r.board = board
+	// Every start of a closing or private project asks its repository's admission
+	// (privacy.Gate.AdmitsRepository): the board admits the rig's one repository at its GitHub id,
+	// resolves every issue to it, and the rig's GitHub answers that id, through the daemon's own
+	// reads (admissionReads).
+	github := githubtest.Server(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodGet && req.URL.Path == "/repos/"+podUpdateRepo {
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": transitionRepositoryID, "full_name": podUpdateRepo})
+			return
+		}
+		githubtest.Unexpected(t, w, req)
+	}})
+	r.gate.SetRepositoryReads(admissionReads(r.client, outboxTokens{}, github, nil, func(context.Context, string) (ghrepo.Repository, string, error) {
+		return ghrepo.MustParse(podUpdateRepo), "main", nil
+	}, quietLogger()))
+	board.beforeConfirm = func(returning bool) error {
+		namespace := sandboxNamespace
+		if returning {
+			namespace = transitionPrivateNamespace
+		}
+		r.api.mu.Lock()
+		defer r.api.mu.Unlock()
+		for _, resource := range []string{"sandboxes", "pods"} {
+			for _, object := range r.api.objects[resource] {
+				meta, _ := object["metadata"].(map[string]any)
+				if meta["namespace"] == namespace {
+					t.Errorf("daemon confirmed while an API-server %s object remained in %s", resource, namespace)
+					return fmt.Errorf("old placement remains")
+				}
+			}
+		}
+		return nil
+	}
+	return r
+}
+
+// newPlacementRig is the placement rig of the gate of project, which reads the Dispatch board
+// serves with the daemon's own credential: the issue-sandbox API, both placements' real Sandbox
+// runtimes, the router over them and a real launcher for each role of every pod the API reports
+// Ready. The gate has no repository reads until its caller gives it some.
+func newPlacementRig(t *testing.T, project string, board http.Handler, edit ...func(*sandbox.Options)) *transitionRig {
+	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
-	r := &transitionRig{t: t, ctx: ctx, cancel: cancel, api: newIssueSandboxAPI(), board: &transitionBoard{}, dirs: map[string]string{}, prompt: transitionPrompt(t), store: &transitionStore{}, conns: fake.NewConns()}
+	r := &transitionRig{t: t, ctx: ctx, cancel: cancel, api: newIssueSandboxAPI(), dirs: map[string]string{}, prompt: transitionPrompt(t), store: &transitionStore{}, conns: fake.NewConns()}
 	t.Cleanup(cancel)
-	r.board.set(state, since, fenced)
-	board := httptest.NewServer(r.board)
-	t.Cleanup(board.Close)
-	r.client = dispatch.New(board.URL, dispatch.BearerTransport("own-daemon", board.Client().Transport))
-	r.gate = privacy.New("LEGION", r.client, privacy.Options{})
+	dispatchServer := httptest.NewServer(board)
+	t.Cleanup(dispatchServer.Close)
+	r.client = dispatch.New(dispatchServer.URL, dispatch.BearerTransport("own-daemon", dispatchServer.Client().Transport))
+	r.gate = privacy.New(project, r.client, privacy.Options{})
 	r.gate.SetPrivatePlacement(true)
 	if read := r.gate.Refresh(ctx); read.Err != nil {
 		t.Fatal(read.Err)
@@ -238,7 +295,14 @@ func newTransitionRig(t *testing.T, state dispatch.PrivacyState, since *time.Tim
 		}
 		return ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{owner: ghconfig.Render("ghs_placement_review", "review", time.Now().Add(time.Hour))}}, nil
 	}
-	opts.GitHubDirs = func(ghrepo.Repository, []appauth.AppRole) []string { return []string{"acme"} }
+	// A pod's credential directory is its repository owner's, as GitHubBundles names it, and the
+	// controller's, which works no repository, is ControllerCredential's default owner.
+	opts.GitHubDirs = func(repo ghrepo.Repository, _ []appauth.AppRole) []string {
+		if repo.IsZero() {
+			return []string{"acme"}
+		}
+		return []string{strings.ToLower(repo.Owner())}
+	}
 	tools := t.TempDir()
 	opts.Tools.Legion = filepath.Join(tools, "legion")
 	if err := execfile.Write(opts.Tools.Legion, []byte("#!/bin/sh\nif [ -n \"$PLACEMENT_TEST_ENV_FILE\" ]; then printf '%s\\n' \"$OMP_SESSION_SQL_DSN_FILE\" > \"$PLACEMENT_TEST_ENV_FILE\"; fi\nexec sleep 600\n"), 0o755); err != nil {
@@ -262,24 +326,6 @@ func newTransitionRig(t *testing.T, state dispatch.PrivacyState, since *time.Tim
 		t.Fatal(err)
 	}
 	listener.SetLauncherResolver(r.router.LauncherResolver())
-	r.board.beforeConfirm = func(returning bool) error {
-		namespace := sandboxNamespace
-		if returning {
-			namespace = transitionPrivateNamespace
-		}
-		r.api.mu.Lock()
-		defer r.api.mu.Unlock()
-		for _, resource := range []string{"sandboxes", "pods"} {
-			for _, object := range r.api.objects[resource] {
-				meta, _ := object["metadata"].(map[string]any)
-				if meta["namespace"] == namespace {
-					t.Errorf("daemon confirmed while an API-server %s object remained in %s", resource, namespace)
-					return fmt.Errorf("old placement remains")
-				}
-			}
-		}
-		return nil
-	}
 	r.api.run(t)
 	t.Cleanup(func() { cancel(); p.stopAll(); q.stopAll(); r.api.requireServed(t) })
 	return r

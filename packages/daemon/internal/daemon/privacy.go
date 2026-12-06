@@ -3,12 +3,16 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/privacy"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -97,6 +101,17 @@ type privacyConfirmer interface {
 	ConfirmReturn(context.Context, string, time.Time) error
 }
 
+// privacyLaunchHold is the supervisor's launch gate (supervise.Deps.LaunchHold): the gate's state
+// holds, then the start rule of the launching claim's issue (claimAdmitted).
+func privacyLaunchHold(g *privacy.Gate) func(context.Context, supervise.Claim) string {
+	return func(ctx context.Context, c supervise.Claim) string {
+		if reason := g.LaunchHold(ctx); reason != "" {
+			return string(reason)
+		}
+		return string(claimAdmitted(ctx, g, c))
+	}
+}
+
 func privacyTaskHold(g *privacy.Gate, cfg config.Config) func(context.Context, supervise.Claim) string {
 	return func(ctx context.Context, c supervise.Claim) string {
 		if reason := g.LaunchHold(ctx); reason != "" {
@@ -114,7 +129,41 @@ func privacyTaskHold(g *privacy.Gate, cfg config.Config) func(context.Context, s
 			!private && c.Locator.Sandbox.Namespace != k.Namespace {
 			return "wrongPlacement"
 		}
+		return string(claimAdmitted(ctx, g, c))
+	}
+}
+
+// claimAdmitted is the start rule for claim c (privacy.Gate.AdmitsClaim): the controller's
+// claim names no issue, so it passes, and an issue's claim starts only on a repository its
+// project admitted while the project is closing or private.
+func claimAdmitted(ctx context.Context, g *privacy.Gate, c supervise.Claim) privacy.Reason {
+	if c.Issue == "" || c.Token.IsController() {
 		return ""
+	}
+	return g.AdmitsClaim(ctx, c.Issue, string(c.Token))
+}
+
+// admissionReads is what the gate's start rule reads (privacy.RepositoryReads), each with the
+// daemon's own credential: the issue's row on issues, the daemon's own Dispatch client; the
+// repository the start works, recorded's (the workflow's issueRepository, the record's, or
+// Dispatch's for an issue the workflow does not record); and GitHub's answer for a repository on
+// the implement App's token for its owner (implementClient), the App every read of an issue's own
+// repository is made as. Names are compared, and GitHub is asked, through the deployment's
+// renames (repositories.same and serving), as every other GitHub call for a recorded tree is.
+func admissionReads(issues privacy.IssueReader, tokens appauth.Tokens, githubAPI string, repos *repositories,
+	recorded func(context.Context, string) (ghrepo.Repository, string, error), log *slog.Logger) privacy.RepositoryReads {
+	return privacy.RepositoryReads{
+		Issues: issues,
+		Recorded: func(ctx context.Context, issue string) (ghrepo.Repository, error) {
+			repo, _, err := recorded(ctx, issue)
+			return repo, err
+		},
+		GitHub: func(ctx context.Context, repo ghrepo.Repository) (githubrest.Client, error) {
+			return implementClient(ctx, tokens, githubAPI, repo)
+		},
+		Same:    repos.same,
+		Serving: repos.serving,
+		Log:     log,
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -144,6 +145,20 @@ func sameEpoch(a, b *time.Time) bool {
 		return a == b
 	}
 	return a.Equal(*b)
+}
+
+// admitsRepository is the privacy gate's start rule for a role's start in a pod of issue
+// (privacy.Gate.AdmitsClaim), which the launcher start asks before it sends LauncherStart: a
+// start into a pod that already runs creates no pod, so the placement router's check of the create
+// does not reach it. A runtime with no gate holds nothing for it.
+func (r *Runtime) admitsRepository(ctx context.Context, issue string, token claim.Token) error {
+	if r.privacy == nil {
+		return nil
+	}
+	if reason := r.privacy.AdmitsClaim(ctx, issue, string(token)); reason != "" {
+		return fmt.Errorf("privacy: start held: %s", reason)
+	}
+	return nil
 }
 
 func (r *Runtime) launchWithReadiness(ctx context.Context, command shimwire.LauncherStart, send func(context.Context) error) error {
