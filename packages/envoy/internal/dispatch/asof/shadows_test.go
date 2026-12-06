@@ -973,6 +973,38 @@ func TestTheProjectDefaultRepositoryAtACut(t *testing.T) {
 	}
 }
 
+func TestTheProjectRankOrderAtACut(t *testing.T) {
+	w := newWorld(t)
+	made := when(t, "2026-11-10T00:00:00Z")
+	w.project("STORED", "carol", made)
+	w.project("RECORDED", "carol", made)
+	w.project("UNSET", "carol", made)
+	w.exec(`update projects set rank_order = 'board_rank_alone' where key in ('STORED', 'RECORDED')`)
+	w.event(projectOwned("RECORDED"), "project.updated", alice, map[string]any{
+		"key": "RECORDED", "rank_order": "priority_first",
+	}, when(t, "2026-12-02T00:00:00Z"))
+
+	for _, row := range []struct {
+		project, cut string
+		want         *string
+	}{
+		{"STORED", "2026-12-01T00:00:00Z", new("board_rank_alone")},
+		{"RECORDED", "2026-12-01T00:00:00Z", nil},
+		{"RECORDED", "2026-12-02T00:00:00Z", new("priority_first")},
+		{"UNSET", "2026-12-02T00:00:00Z", nil},
+	} {
+		t.Run(row.project+" at "+row.cut, func(t *testing.T) {
+			var got *string
+			if err := w.database.Pool.QueryRow(atCut(t, row.cut), `select rank_order from projects where key = $1`, row.project).Scan(&got); err != nil {
+				t.Fatalf("read the project at the cut: %v", err)
+			}
+			if deref(got) != deref(row.want) {
+				t.Errorf("rank_order at the cut = %s, want %s", deref(got), deref(row.want))
+			}
+		})
+	}
+}
+
 func deref(value *string) string {
 	if value == nil {
 		return "null"

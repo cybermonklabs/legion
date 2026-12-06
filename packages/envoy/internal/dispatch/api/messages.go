@@ -182,8 +182,22 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	noteAgentSend(r.Context(), &message)
 	accesslog.NoteDirectMessage(r.Context(), message.ID, messageInput.liveView)
 	WriteJSON(w, http.StatusCreated, newShapedMessage(message, wantsDisplayTrees(r)))
+}
+
+// noteAgentSend uses the attempts already in the response, in attempt order. A failed,
+// pending or duplicate delivery supplies no envelope for joining the listener's request log.
+func noteAgentSend(ctx context.Context, message *model.Message) {
+	if len(message.Deliveries) != 0 {
+		attempt := &message.Deliveries[0]
+		if attempt.Attempt == 1 && model.DeliveryTaken(attempt.State) && attempt.EnvelopeID != nil {
+			accesslog.NoteDirectSend(ctx, message.ID, *attempt.EnvelopeID)
+			return
+		}
+	}
+	accesslog.NoteDirectSend(ctx, message.ID, "")
 }
 
 // messageRecovery is the recovery point a keyed message write commits with its message
@@ -234,6 +248,9 @@ func (s *server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The response still carries the original IDs.
+	// Replay does not call noteAgentSend, so this request line has no timing message_id.
+	// NoteDirectMessage still records the separate dispatch_message_id for source attribution.
 	accesslog.NoteDirectMessage(r.Context(), message.ID, point.LiveView && hasLiveViewMessageSource(r))
 	WriteJSON(w, http.StatusCreated, newShapedMessage(message, wantsDisplayTrees(r)))
 }
