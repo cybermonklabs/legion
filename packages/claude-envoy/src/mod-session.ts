@@ -491,7 +491,10 @@ export function modSession(options: ModSessionOptions): ModSession {
       try {
         const { stop } = await link.request("session.withdraw-cancel", { token }, { timeoutMs })
         return stop?.token === token ? stop : undefined
-      } catch {
+      } catch (error) {
+        warn(
+          `a Stop's cancel of token ${token} got no answer from the mod, which may have withdrawn its messages — ${messageFor(error)}`,
+        )
         return undefined
       }
     },

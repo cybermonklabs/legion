@@ -24,6 +24,19 @@ type Answer = (
   args: ModCallArguments["session.message"],
 ) => ModCallResults["session.message"] | Promise<ModCallResults["session.message"]>
 
+/** A mod that answers nothing, as the real link leaves one: the caller's own bound is what ends
+ *  the wait, and the wording is the link's (`../src/mod-link.ts`, `request`). */
+function unanswered<T>(call: ModCallName, timeoutMs: number | undefined): Promise<T> {
+  const bound = timeoutMs ?? 0
+  const settle = Promise.withResolvers<T>()
+  const timer = setTimeout(
+    () => settle.reject(new Error(`the mod did not answer ${call} within ${bound} ms`)),
+    bound,
+  )
+  timer.unref()
+  return settle.promise
+}
+
 /** A session on a mod that answers what the test says and remembers what it was asked. Its bound
  *  for the mod's answer is a tenth of a second, short enough that the test which drives a mod
  *  that answers nothing past it costs the suite that much and no more. */
@@ -45,16 +58,7 @@ function driven(answer?: Answer, showMs = 100) {
         if (answer !== undefined) {
           return Promise.resolve(answer(message)) as Promise<ModCallResults[N]>
         }
-        // A mod that answers nothing, as the real link leaves one: the caller's own bound is
-        // what ends the wait, and the wording is the link's (`../src/mod-link.ts`, `request`).
-        const bound = options?.timeoutMs ?? 0
-        const settle = Promise.withResolvers<ModCallResults[N]>()
-        const timer = setTimeout(
-          () => settle.reject(new Error(`the mod did not answer ${call} within ${bound} ms`)),
-          bound,
-        )
-        timer.unref()
-        return settle.promise
+        return unanswered(call, options?.timeoutMs)
       },
     },
     showMs,
@@ -198,8 +202,12 @@ test("a person's prompt the session dropped is reported, and a refused row throw
 
 // A Stop's cancel of its armed withdrawal is answered with the withdrawal the mod already
 // committed under the same token, which the Stop answers as stopped (`../src/claude-stop.ts`).
-// An answer that names none, an older mod's `{ cancelled }` alone included, or none in time,
-// reads as nothing committed.
+// An answer that names none, an older mod's `{ cancelled }` alone included, reads as nothing
+// committed, in silence: it is an answer. A cancel with no answer in time (its link refused, the
+// mod's call failed or its bound passed) reads as nothing committed too, and is warned: a turn that
+// ends aborted just before the Stop's own timer has the mod commit the withdrawal and append its
+// note, and that answer can come past the bound, so the Stop answers `cannot_stop` while the mod
+// has withdrawn the rows.
 test("a cancel reads only a withdrawal the mod committed under its own token", async () => {
   const token = randomUUID()
   const committed = { token, withdrawn: [MESSAGE] }
@@ -210,6 +218,7 @@ test("a cancel reads only a withdrawal the mod committed under its own token", a
     { cancelled: false, stop: { token: randomUUID(), withdrawn: [] } },
   ]
   const bounds: (number | undefined)[] = []
+  const warned: string[] = []
   const session = modSession({
     link: {
       connected: () => true,
@@ -229,11 +238,42 @@ test("a cancel reads only a withdrawal the mod committed under its own token", a
           : (Promise.resolve(answer) as Promise<ModCallResults[N]>)
       },
     },
-    warn: () => undefined,
+    warn: (text) => warned.push(text),
   })
   expect(await session.cancelStop(token, 900)).toEqual(committed)
-  for (let left = 4; left > 0; left -= 1) {
+  for (let left = 3; left > 0; left -= 1) {
     expect(await session.cancelStop(token, 900)).toBeUndefined()
   }
+  expect(warned).toEqual([])
+  expect(await session.cancelStop(token, 900)).toBeUndefined()
+  expect(warned).toHaveLength(1)
+  expect(warned[0]).toContain(token)
+  expect(warned[0]).toContain("the mod did not answer session.withdraw-cancel")
   expect(bounds).toEqual([900, 900, 900, 900, 900])
+})
+
+test("a cancel the mod does not answer within its bound is warned, naming its token", async () => {
+  const token = randomUUID()
+  const warned: string[] = []
+  const session = modSession({
+    link: {
+      connected: () => true,
+      request<N extends ModCallName>(
+        call: N,
+        args: ModCallArguments[N],
+        options?: { readonly timeoutMs?: number },
+      ): Promise<ModCallResults[N]> {
+        if (call !== "session.withdraw-cancel") {
+          return Promise.reject(new Error(`the cancel made an unexpected mod call: ${call}`))
+        }
+        expect(args as ModCallArguments["session.withdraw-cancel"]).toEqual({ token })
+        return unanswered(call, options?.timeoutMs)
+      },
+    },
+    warn: (text) => warned.push(text),
+  })
+  expect(await session.cancelStop(token, 50)).toBeUndefined()
+  expect(warned).toHaveLength(1)
+  expect(warned[0]).toContain(token)
+  expect(warned[0]).toContain("the mod did not answer session.withdraw-cancel within 50 ms")
 })
