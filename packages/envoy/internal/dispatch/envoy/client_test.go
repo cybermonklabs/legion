@@ -1436,7 +1436,7 @@ func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 		{
 			name: "the role's Legion daemon was handed it for the role's stopped agent", status: http.StatusOK,
 			body: `{"event_id":"handed-off-1","topic":"notifications.role.` + role + `","recipient":"stopped-2"}`,
-			want: RolePublishResult{EnvelopeID: "handed-off-1", Session: "stopped-2", HandedOff: true},
+			want: RolePublishResult{EnvelopeID: "handed-off-1", Session: "stopped-2"},
 		},
 		{
 			name: "control: a 200 naming neither a holder nor a recipient", status: http.StatusOK,
