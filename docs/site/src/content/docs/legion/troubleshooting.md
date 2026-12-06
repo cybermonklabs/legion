@@ -745,9 +745,12 @@ every 5 minutes, and the turn counts in the claim's run of provider-error turns 
 sent again for such a turn: it carried no task.
 
 **After six turns of one claim in a row have ended in a provider error**, whether a prompt of the
-daemon's ran them or not, the daemon tells once, as `provider-errors on <KEY>`, with the run, the
-model where the prompt's result named one, and the cause
-(`supervise: a run of turns that ended in a provider error; it is handed to ProviderErrorRunReached`).
+daemon's ran them or not, the daemon tells once, as `provider-errors on <KEY>`
+(`supervise: a run of turns that ended in a provider error; it is handed to ProviderErrorRunReached`),
+with the count of those turns (`turns`), the model where the prompt's result named one (`model`),
+the HTTP status where the provider answered one (`http_status`), the class where the daemon names
+one (`code`), and either the longest wait between sends of the kept task (`retry_every`) or that
+the last turn ran no prompt of the daemon's (`last_turn_unprompted`).
 A run of a phase worker's claim is told to the architect that owns the issue and to the project's
 controller, a run of the tree root's architect's own claim to the controller alone, and a run of a
 child's own architect's claim to the architect above that child and the controller. Nothing is held

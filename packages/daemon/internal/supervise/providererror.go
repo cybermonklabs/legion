@@ -46,10 +46,7 @@ const (
 	// ends it); the session goes back to that model once it is over. Oh My Pi's router keeps that
 	// cooldown and makes that return (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98).
 	// So it goes on the ladder whatever its status (classifyProviderError), on the result of a
-	// prompt's turn and on the report of a turn that ran none alike. The provider-error note in front
-	// of the re-sent prompt (ProviderErrorNote) and the notice at providerErrorRunTold name it by its
-	// code (namedCode), so the notice says which refusal the run is made of; the cause
-	// classifyProviderError gives it reaches only the log, since it fails no claim.
+	// prompt's turn and on the report of a turn that ran none alike.
 	//
 	// A daemon before this one failed the claim under CauseCyberPolicy instead and held it for a
 	// decision. Migration 20261205174728_release_cyber_policy_holds released every claim so held:
@@ -58,11 +55,8 @@ const (
 	codeCyberPolicy = claim.TurnCodeCyberPolicy
 	// codeCostCap is the session reaching Oh My Pi's `session.maxCost`: Oh My Pi sent no request,
 	// and every later one ends the same way until the cap is raised, which applies to the next
-	// request (cost-gate.ts there). It can clear, and a send that is refused costs nothing, so it
-	// goes on the ladder. The provider-error note in front of the re-sent prompt (ProviderErrorNote)
-	// and the controller's notice name it by its code (namedCode), so the notice says what a person
-	// has to raise; the cause classifyProviderError gives it reaches only the log, since it fails
-	// no claim.
+	// request (cost-gate.ts there). It clears when a person raises the cap, and a send that is
+	// refused costs nothing.
 	codeCostCap = "cost_cap"
 	// codeNoRoute is Oh My Pi's route stop for a turn that no model the session may use can serve,
 	// with none of them cooling: each is above the session's effort cap, or the turn holds it back
@@ -70,11 +64,8 @@ const (
 	// first request, with retryable false and no status. Only the result of the daemon's own prompt
 	// carries the code: the pinned Oh My Pi gives an extension no route stop, so pi-legion reports
 	// such a run as refused with no code (packages/pi-legion/src/turn-outcome.ts), and a turn that
-	// ran no prompt of the daemon's is named as a provider error. A usage limit or reserve clears
-	// with time, so it goes on the ladder and fails no claim. The provider-error note in front of the
-	// re-sent prompt (ProviderErrorNote) and the notice at providerErrorRunTold name it by its code
-	// (namedCode), so the notice says that no model may serve the session; the cause
-	// classifyProviderError gives it reaches only the log.
+	// ran no prompt of the daemon's is named as a provider error. It clears when the usage that held
+	// its models back resets or a person raises the effort cap.
 	codeNoRoute = "no_route"
 )
 
@@ -269,8 +260,7 @@ type providerErrorClass struct {
 //     (internal/claudebridge's result), so its statusless turns go again here too.
 //
 // A cyber-policy refusal is decided by its class before its status: a gateway relays one as a 503
-// or a 400, and a 400 alone would fail the claim. It is named by its class too, so a run of them
-// tells the controller which refusal it is made of.
+// or a 400, and a 400 alone would fail the claim.
 func classifyProviderError(status int, code string) providerErrorClass {
 	withStatus := func(what string) string {
 		if status == 0 {
@@ -301,10 +291,14 @@ func classifyProviderError(status int, code string) providerErrorClass {
 	return class
 }
 
-// namedCode is Oh My Pi's class of a provider error as the daemon's texts carry it (the code of
-// texts.ProviderErrorsRecord and texts.ProviderErrorNoteRecord): one of the three classes
-// classifyProviderError names, codeCyberPolicy, codeCostCap and codeNoRoute, and "" for every
-// other class, which names nothing a reader acts on.
+// namedCode is Oh My Pi's class of a provider error as the daemon's texts carry it: one of the
+// three classes classifyProviderError names, codeCyberPolicy, codeCostCap and codeNoRoute, and ""
+// for every other class, which names nothing a reader acts on. Both records carry it as code: the
+// provider-error note in front of the re-sent prompt (texts.ProviderErrorNoteRecord,
+// ProviderErrorNote) and the notice at providerErrorRunTold (texts.ProviderErrorsRecord,
+// ProviderErrorsNotice). Neither carries the cause that classifyProviderError gives: the cause
+// goes only to the log and, where the classification fails the claim, to the failure's sentence
+// (providerErrorClears, providerErrorTurnEnded).
 func namedCode(code string) string {
 	if code == codeCyberPolicy || code == codeCostCap || code == codeNoRoute {
 		return code

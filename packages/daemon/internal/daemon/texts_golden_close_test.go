@@ -151,7 +151,7 @@ func (b *goldenBuild) closeStanding(r goldenRendering, issue record.Issue, reaso
 	answer := &record.CheckReadAnswer{Results: dispatch.IssueResults{Checks: []dispatch.CheckBlock{
 		{BlockID: saidChecks[0], ComparedNothing: saidTexts[0]}, {BlockID: check}, {BlockID: saidChecks[1], ComparedNothing: saidTexts[1]}}}}
 	earlier := "the read failed: " + failure
-	legacy, err := json.Marshal(record.WaitUnread{Cause: earlier})
+	legacy, err := json.Marshal(map[string]any{"cause": earlier})
 	if err != nil {
 		b.t.Fatalf("encode an earlier release's unread read: %v", err)
 	}

@@ -36,24 +36,24 @@ var goldenMainFacts = []goldenFactsOf{
 	{kind: texts.CloseWaitNoResult, variants: []string{"no-check-role"}, from: "workflow/close_wait.go:tellAtOnce (no production checking role)",
 		keys: []string{"no_check_role"}},
 	{kind: texts.ChecksUnapproved, from: "workflow/close_wait.go:tellAtOnce (the checks changed without approval)", keys: []string{"issue", "checks[0]"}},
-	{kind: texts.CloseWaitStanding, from: "workflow/close_wait.go:CloseWaitStandingNotice",
+	{kind: texts.CloseWaitStanding, from: "workflow/close_wait.go:standingTerms",
 		keys: []string{"issue", "unread.cause", "unread.since", "unapproved.checks[0]", "unapproved.since",
 			"beneath[0].key", "beneath[0].status", "beneath[0].since", "open_children[0].key", "open_children[0].status", "open_children[0].since",
 			"no_pass[0].check", "no_pass[0].answer", "no_pass[0].reason", "no_pass[0].since",
 			"production.generation", "production.merge_commit", "production.state", "production.since",
 			"reasons[0].id", "reasons[0].kind", "reasons[0].check", "reasons[0].text", "reasons[0].since"}},
-	{kind: texts.CloseWaitStanding, variants: []string{"open"}, from: "workflow/close_wait.go:UnreadOf (no basis names the merge commit, and what Dispatch said of each check)",
+	{kind: texts.CloseWaitStanding, variants: []string{"open"}, from: "workflow/close_wait.go:unreadCause (no basis names the merge commit, and what Dispatch said of each check)",
 		keys: []string{"unread.merge_commit", "unread.said[0].check", "unread.said[0].text", "unread.said[1].check", "unread.said[1].text"}},
-	{kind: texts.CloseWaitStanding, variants: []string{"closed"}, from: "workflow/close_wait.go:UnreadOf (the failed read's error)",
+	{kind: texts.CloseWaitStanding, variants: []string{"closed"}, from: "workflow/close_wait.go:unreadCause (the failed read's error)",
 		keys: []string{"unread.read_error"}},
-	{kind: texts.CloseWaitStanding, variants: []string{"earlier-cause"}, from: "record/close_wait_document.go:WaitUnread.UnmarshalJSON; workflow/close_wait.go:standingUnread " +
+	{kind: texts.CloseWaitStanding, variants: []string{"earlier-cause"}, from: "workflow/close_wait.go:unreadCause " +
 		"(an earlier release's sentence of why: the word its start names, and the sentence whole)",
 		keys: []string{"unread.cause", "unread.earlier_cause"}},
-	{kind: texts.CloseWaitStanding, variants: []string{"open", "lingering"}, from: "workflow/close_wait.go:CloseWaitStandingNotice (the next look)",
+	{kind: texts.CloseWaitStanding, variants: []string{"open", "lingering"}, from: "workflow/close_wait.go:standingTerms (the next look)",
 		keys: []string{"production.next_look_at"}},
-	{kind: texts.CloseWaitStanding, variants: []string{"closed"}, from: "workflow/close_wait.go:CloseWaitStandingNotice (the closed production check)",
+	{kind: texts.CloseWaitStanding, variants: []string{"closed"}, from: "workflow/close_wait.go:standingTerms (the closed production check)",
 		keys: []string{"production.outcome"}},
-	{kind: texts.CloseWaitStanding, variants: []string{"lingering"}, from: "workflow/close_wait.go:CloseWaitStandingNotice (the tree does not run)",
+	{kind: texts.CloseWaitStanding, variants: []string{"lingering"}, from: "workflow/close_wait.go:standingTerms (the tree does not run)",
 		keys: []string{"tree_lingers"}},
 	{kind: texts.DefectReported, from: "workflow/defects.go:defectReport",
 		keys: []string{"issue", "reported_by", "defect", "head", "next_change"}},
@@ -62,13 +62,13 @@ var goldenMainFacts = []goldenFactsOf{
 	{kind: texts.NextChange, variants: []string{"joined"}, from: "workflow/next_change.go:joinReasons", keys: []string{"joined"}},
 	{kind: texts.NextChangeCount, from: "workflow/next_change.go:tellChangeCount",
 		keys: []string{"issue", "count", "reasons[0].id", "reasons[0].kind", "reasons[0].check", "reasons[0].text", "pull_requests[0]"}},
-	{kind: texts.NextChangeWorkspace, from: "daemon/outbox.go:noStartMergedHeadNotice, BranchLeftNotice; daemon/workflow.go:StartAtRefusedNotice",
+	{kind: texts.NextChangeWorkspace, from: "daemon/outbox.go:noStartMergedHeadNotice, branchLeftNotice; daemon/workflow.go:StartAtRefusedNotice",
 		keys: []string{"issue", "cause", "branch"}},
 	{kind: texts.NextChangeWorkspace, variants: []string{"no-merged-head", "start-refused"}, from: "daemon/outbox.go:noStartMergedHeadNotice; daemon/workflow.go:StartAtRefusedNotice",
 		keys: []string{"phase"}},
-	{kind: texts.NextChangeWorkspace, variants: []string{"branch-left", "branch-left-unknown-merge"}, from: "daemon/outbox.go:BranchLeftNotice",
+	{kind: texts.NextChangeWorkspace, variants: []string{"branch-left", "branch-left-unknown-merge"}, from: "daemon/outbox.go:branchLeftNotice",
 		keys: []string{"tip", "base", "base_head"}},
-	{kind: texts.NextChangeWorkspace, variants: []string{"branch-left"}, from: "daemon/outbox.go:BranchLeftNotice (the known merged head)",
+	{kind: texts.NextChangeWorkspace, variants: []string{"branch-left"}, from: "daemon/outbox.go:branchLeftNotice (the known merged head)",
 		keys: []string{"merged_head"}},
 	{kind: texts.NextChangeWorkspace, variants: []string{"start-refused"}, from: "daemon/workflow.go:StartAtRefusedNotice (the role and shim's answer)",
 		keys: []string{"role", "shim_answer"}},
@@ -274,11 +274,11 @@ var goldenMainFacts = []goldenFactsOf{
 	// The note an earlier release sent behind a death whose cause names the memory limit is its guidance alone
 	// (supervise/delivery.go:outOfMemoryNote, outOfMemoryGuidance), which R8 keeps (goldenKept).
 	{kind: texts.OutOfMemoryNote, variants: []string{"out-of-memory-limit"}, from: "supervise/delivery.go:outOfMemoryNote (no fact of its own: the guidance alone)"},
-	{kind: texts.ProviderErrorNote, variants: []string{"status"}, from: "supervise/providererror.go:ProviderErrorNote (the HTTP status)",
+	{kind: texts.ProviderErrorNote, variants: []string{"status"}, from: "supervise/providererror.go:classifyProviderError, providerErrorTask (the HTTP status)",
 		keys: []string{"http_status"}},
-	{kind: texts.ProviderErrorNote, variants: []string{"code"}, from: "supervise/providererror.go:ProviderErrorNote, namedCode (the class it named: cost_cap or cyber_policy)",
+	{kind: texts.ProviderErrorNote, variants: []string{"code"}, from: "supervise/providererror.go:classifyProviderError, providerErrorTask (the class it named: cost_cap or cyber_policy)",
 		keys: []string{"code"}},
-	{kind: texts.ProviderErrorNote, variants: []string{"no-route"}, from: "supervise/providererror.go:ProviderErrorNote, namedCode (the class it named: no_route)",
+	{kind: texts.ProviderErrorNote, variants: []string{"no-route"}, from: "supervise/providererror.go:classifyProviderError, providerErrorTask (the class it named: no_route)",
 		keys: []string{"code"}},
 	// The sentence an earlier release sent of a task sent again names no value: it says the daemon read the process as
 	// ended, and that the process did not end.
@@ -607,10 +607,10 @@ var goldenMainFacts = []goldenFactsOf{
 	{kind: texts.ProviderErrors, variants: []string{"errors-unprompted"}, from: "supervise/providererror.go:unpromptedTurnEnded " +
 		"(the last of them ran no prompt of the daemon's)",
 		keys: []string{"last_turn_unprompted"}},
-	{kind: texts.ProviderErrors, variants: []string{"errors-code"}, from: "supervise/providererror.go:ProviderErrorsNotice, namedCode " +
+	{kind: texts.ProviderErrors, variants: []string{"errors-code"}, from: "supervise/providererror.go:classifyProviderError, tellOfProviderErrors " +
 		"(the class of the last error, where the daemon names it)",
 		keys: []string{"code"}},
-	{kind: texts.ProviderErrors, variants: []string{"errors-no-route"}, from: "supervise/providererror.go:ProviderErrorsNotice, namedCode " +
+	{kind: texts.ProviderErrors, variants: []string{"errors-no-route"}, from: "supervise/providererror.go:classifyProviderError, tellOfProviderErrors " +
 		"(the class of the last error: no_route)",
 		keys: []string{"code"}},
 	{kind: texts.TreeStalled, from: "admit/stalled.go:stalledTreeReason (each member, its phase, its pull request)",

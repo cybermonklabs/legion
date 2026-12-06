@@ -287,9 +287,10 @@ type Delivery struct {
 	ProviderErrorRetries int
 	// ProviderErrorNote is the provider-error note such a task is sent behind (ProviderErrorNote,
 	// rendered), as an Interrupted task is sent behind the cut-turn note: that a provider error
-	// ended the previous turn, which the kind says, and the daemon sends the task again. Its one
-	// field is structured — the HTTP status the provider answered, absent where it answered none —
-	// because a refusal's own explanation is itself refused when it is sent back
+	// ended the previous turn, which the kind says, and the daemon sends the task again. Its two
+	// fields are structured — http_status, the HTTP status where the provider answered one, and
+	// code, the class where the daemon names one (namedCode) — because a refusal's own explanation
+	// is itself refused when it is sent back
 	// (dispatch://INFRA-956/artifact/cause-evidence-md), so no provider text reaches a prompt.
 	// Empty for a task no provider error has taken back.
 	ProviderErrorNote string
