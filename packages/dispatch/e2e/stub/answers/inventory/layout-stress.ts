@@ -51,6 +51,9 @@ import type { AnswerComparison, IdMap, InventoryEntry, JsonCompareKind } from ".
 
 export const FIXED = layoutStressState.fixed;
 export const alice = { kind: "user", id: "alice", proven: true } as const;
+/** The seed's own session, which writes as the agent: the plan's approval, the check's result and
+ *  `choices.md`, the document whose `decision` block records the issue's decision. */
+export const seedSession = { kind: "session", id: "e2e-seed" } as const;
 
 /** A time of the fixed run, which the server mints: `at("17:56:30.5902")`. */
 export const at = (time: string): string => `2026-12-04T${time}Z`;
@@ -739,7 +742,8 @@ export const issueDocument = (
   name: string,
   created: string,
   versions: readonly (readonly [string, number])[],
-  extra: Record<string, unknown> = {}
+  extra: Record<string, unknown> = {},
+  author: typeof alice | typeof seedSession = alice
 ) =>
   artifact({
     id,
@@ -751,13 +755,13 @@ export const issueDocument = (
     name,
     kind: "doc",
     primary: slug === "spec",
-    created_by: alice,
+    created_by: author,
     created_at: created,
     versions: versions.map(([versionCreated, size], index) => ({
       number: index + 1,
       named: false,
       summary: null,
-      authors: [alice],
+      authors: [author],
       created_at: versionCreated,
       size,
     })),
@@ -822,7 +826,6 @@ export const stressIssueAnswer = (ids: IdMap) =>
     primary_artifact_id: ids.specCore1,
     verification_artifact_id: ids.verificationCore1,
     plan_artifact_id: ids.planCore1,
-    decisions_artifact_id: ids.decisionsCore1,
     last_seq: 21,
     route_status: "no_holder",
     holder_state: "live",
@@ -876,13 +879,14 @@ export const stressIssueAnswer = (ids: IdMap) =>
         { role: "verification" }
       ),
       issueDocument(
-        ids.decisionsCore1,
+        ids.choicesCore1,
         "CORE-1",
-        "decisions-md",
-        "decisions.md",
+        "choices-md",
+        "choices.md",
         at("17:56:29.328437"),
-        [[at("17:56:29.327433"), 161]],
-        { role: "decisions" }
+        [[at("17:56:29.327433"), 271]],
+        {},
+        seedSession
       ),
     ],
     open_asks: [

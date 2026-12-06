@@ -34,7 +34,7 @@ const alice = { kind: "user", id: "alice", proven: true } as const;
 function document(def: {
   readonly id: string;
   readonly issueKey: string;
-  readonly slug: "spec" | "plan-md" | "decisions-md";
+  readonly slug: "spec" | "plan-md" | "notes-md";
   readonly createdAt: string;
   readonly versionCreatedAt: string;
   readonly size: number;
@@ -42,7 +42,7 @@ function document(def: {
   const named = {
     spec: { name: "spec.md", primary: true },
     "plan-md": { name: "plan.md", primary: false, role: "plan" as const },
-    "decisions-md": { name: "decisions.md", primary: false, role: "decisions" as const },
+    "notes-md": { name: "notes.md", primary: false },
   }[def.slug];
   return artifact({
     id: def.id,
@@ -129,21 +129,21 @@ function blockNode(def: {
 
 const CITED_ISSUE_CREATED = "2026-12-04T17:56:20.095593Z";
 const CITED_PLAN_VERSION = "2026-12-04T17:56:20.12527Z";
-const CITED_DECISIONS_VERSION = "2026-12-04T17:56:20.150887Z";
+const CITED_NOTES_VERSION = "2026-12-04T17:56:20.150887Z";
 
 type CitedIds = Parameters<typeof blockReferencesState.scene>[0];
 
-/** The decisions paragraph citing the plan's block, as an edge into the plan or its block. */
+/** The notes paragraph citing the plan's block, as an edge into the plan or its block. */
 function citingEdge(ids: CitedIds) {
   return {
     kind: "mentions" as const,
     direction: "in" as const,
     node: blockNode({
       issueKey: ids.issueKey,
-      documentId: ids.decisionsId,
-      slug: "decisions-md",
+      documentId: ids.notesId,
+      slug: "notes-md",
       blockId: ids.citingBlockId,
-      at: CITED_DECISIONS_VERSION,
+      at: CITED_NOTES_VERSION,
     }),
     excerpt: {
       block_id: ids.citingBlockId,
@@ -152,7 +152,7 @@ function citingEdge(ids: CitedIds) {
         blockId: ids.citedBlockId,
       }),
     },
-    created_at: CITED_DECISIONS_VERSION,
+    created_at: CITED_NOTES_VERSION,
     source_seq: 4,
   };
 }
@@ -176,10 +176,9 @@ export const blockReferencesIssue = defineGetEntry(blockReferencesState, {
       assignee: "alice",
       created_by: alice,
       created_at: CITED_ISSUE_CREATED,
-      updated_at: CITED_DECISIONS_VERSION,
+      updated_at: CITED_NOTES_VERSION,
       primary_artifact_id: ids.specId,
       plan_artifact_id: ids.planId,
-      decisions_artifact_id: ids.decisionsId,
       last_seq: 3,
       artifacts: [
         document({
@@ -192,11 +191,11 @@ export const blockReferencesIssue = defineGetEntry(blockReferencesState, {
         }),
         citedPlan(ids),
         document({
-          id: ids.decisionsId,
+          id: ids.notesId,
           issueKey: ids.issueKey,
-          slug: "decisions-md",
+          slug: "notes-md",
           createdAt: "2026-12-04T17:56:20.151692Z",
-          versionCreatedAt: CITED_DECISIONS_VERSION,
+          versionCreatedAt: CITED_NOTES_VERSION,
           size: 100,
         }),
       ],
@@ -280,7 +279,7 @@ export const blockReferencesPlanText = defineGetEntry(blockReferencesState, {
   headers: READS_ASKS,
 });
 
-/** What references the plan: the decisions paragraph citing its block, the row the panel draws. */
+/** What references the plan: the notes paragraph citing its block, the row the panel draws. */
 export const blockReferencesPlanReferences = defineGetEntry(blockReferencesState, {
   id: "block-references-plan-references",
   answer: (ids) =>

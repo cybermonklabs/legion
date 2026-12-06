@@ -24,11 +24,17 @@ import { askThread, issueAsks } from "../builders/asks";
 import { issueComments } from "../builders/comments";
 import { artifactSubscribers } from "../builders/documents";
 import { inbox } from "../builders/inbox";
-import { issueCoverage, issueDecisions, issueDetail, issueSubscribers } from "../builders/issues";
+import {
+  askDecisionEntry,
+  issueCoverage,
+  issueDecisions,
+  issueDetail,
+  issueSubscribers,
+} from "../builders/issues";
 import { architectureSources, projects } from "../builders/projects";
 import { defineGetEntry, READS_ASKS } from "../get-entry";
 import { inboxReadingPaneState } from "../states/inbox-reading-pane";
-import { textWithTree } from "../trees";
+import { displayText, textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
 
 const alice = { kind: "user", id: "alice", proven: true } as const;
@@ -497,13 +503,32 @@ export const inboxReadingPaneDecisionIssueCoverage = defineGetEntry(inboxReading
   path: (ids) => `/api/v1/issues/${ids.decisionIssueKey}/coverage`,
 });
 
-/** The issue's open question, the decision block's, as its Decisions read lists it: with no
- *  revision, and options with no ids. */
+/** The issue's open question, the decision block's, as its Decisions read lists it: as the entry
+ *  of the ask the block holds, at the spec's first version, and as the spec's open question, with
+ *  no revision and options with no ids. */
 export const inboxReadingPaneDecisionIssueDecisions = defineGetEntry(inboxReadingPaneState, {
   id: "inbox-reading-pane-decision-issue-decisions",
   answer: (ids) => {
     const { revision: _revision, options: _options, ...open } = decisionAsk(ids);
     return issueDecisions({
+      entries: [
+        askDecisionEntry({
+          issueKey: ids.decisionIssueKey,
+          id: ids.decisionAskId,
+          question: displayText("inbox-reading-pane-decision-question"),
+          options: [{ label: "Ledger first" }, { label: "Mirror first" }],
+          block: {
+            document: {
+              artifact_id: ids.decisionSpecId,
+              ref: `dispatch://${ids.decisionIssueKey}/spec`,
+              block_id: DECISION_BLOCK,
+              block: `${ids.decisionIssueKey}/spec#${DECISION_BLOCK}`,
+            },
+            version: 1,
+            at: DECISION_CREATED,
+          },
+        }),
+      ],
       open_questions: [
         {
           ...open,
@@ -517,6 +542,7 @@ export const inboxReadingPaneDecisionIssueDecisions = defineGetEntry(inboxReadin
     });
   },
   compare: [
+    { kind: "value", pointer: "/entries" },
     { kind: "value", pointer: "/document" },
     { kind: "length", pointer: "/decisions" },
     { kind: "length", pointer: "/open_questions" },
@@ -525,7 +551,11 @@ export const inboxReadingPaneDecisionIssueDecisions = defineGetEntry(inboxReadin
     { kind: "value", pointer: "/open_questions/0/options/0/label_tree" },
     { kind: "value", pointer: "/open_questions/0/options/1/label_tree" },
   ],
-  minted: ["/open_questions/0/created_at", "/open_questions/0/opened_event_id"],
+  minted: [
+    "/entries/0/changed_at",
+    "/open_questions/0/created_at",
+    "/open_questions/0/opened_event_id",
+  ],
   path: (ids) => `/api/v1/issues/${ids.decisionIssueKey}/decisions`,
 });
 

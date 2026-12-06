@@ -24,7 +24,7 @@ export const polishRows: readonly RowSpec[] = [
       "smoke-me-state",
       "theme-projects",
       "theme-architecture-sources",
-      "theme-issue-decisions",
+      "polish-issue-decisions",
       "theme-issue-subscribers",
       "polish-project-issues",
       "polish-inbox",

@@ -31,7 +31,7 @@ const PROJECT_PAGE = ["keyboard-board-project-inbox", ...SHELL, "smoke-inbox"];
 const CORE_1_LISTS = [
   "strikethrough-issue-asks",
   "polish-issue-comments",
-  "theme-issue-decisions",
+  "strikethrough-issue-decisions",
   "theme-issue-subscribers",
 ];
 

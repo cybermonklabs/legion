@@ -160,6 +160,7 @@ export const shellMarginIssueDecisions = defineGetEntry(shellState, {
   id: "shell-margin-issue-decisions",
   answer: () => issueDecisions(),
   compare: [
+    { kind: "value", pointer: "/entries" },
     { kind: "value", pointer: "/document" },
     { kind: "length", pointer: "/decisions" },
     { kind: "length", pointer: "/open_questions" },

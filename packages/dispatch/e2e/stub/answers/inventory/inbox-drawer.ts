@@ -2,16 +2,17 @@
  *  issue's page and over the Agents page, the issue's page with its empty spec beneath it, and
  *  the Inbox page the shortcut row ends on (`states/inbox-drawer.ts`).
  *
- *  The project, the issue's subscribers, decisions and comments, and the shell's reads are the
- *  theme, polish and smoke families' entries, which name no id of a state (`rows/inbox-drawer.ts`).
- *  The issue's own reads name its spec or its question, so they are this family's. */
+ *  The project, the issue's subscribers and comments, and the shell's reads are the theme,
+ *  polish and smoke families' entries, which name no id of a state (`rows/inbox-drawer.ts`).
+ *  The issue's own reads name its spec or its question, so they are this family's, its Decisions
+ *  read among them. */
 import { artifact, artifactBlocks, artifactText, meDocumentRead } from "../builders/artifacts";
 import { askThread, issueAsks } from "../builders/asks";
 import { inbox } from "../builders/inbox";
-import { issueCoverage, issueDetail } from "../builders/issues";
+import { askDecisionEntry, issueCoverage, issueDecisions, issueDetail } from "../builders/issues";
 import { defineGetEntry, READS_ASKS } from "../get-entry";
 import { inboxDrawerShortcutState, inboxDrawerState } from "../states/inbox-drawer";
-import { type StubTreeName, textWithTree } from "../trees";
+import { displayText, type StubTreeName, textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
 
 const ISSUE_CREATED = "2026-12-04T17:56:35.464513Z";
@@ -189,6 +190,29 @@ export const inboxDrawerIssueCoverage = defineGetEntry(inboxDrawerState, {
   path: (ids) => `/api/v1/issues/${ids.issueKey}/coverage`,
 });
 
+/** The Decisions read of the issue: its one entry, the question, which lies in no document. */
+export const inboxDrawerIssueDecisions = defineGetEntry(inboxDrawerState, {
+  id: "inbox-drawer-issue-decisions",
+  answer: (ids) =>
+    issueDecisions({
+      entries: [
+        askDecisionEntry({
+          issueKey: ids.issueKey,
+          id: ids.askId,
+          question: displayText("inbox-drawer-question"),
+          options: [{ label: "Yes" }, { label: "No" }],
+        }),
+      ],
+    }),
+  compare: [
+    { kind: "value", pointer: "/entries" },
+    { kind: "value", pointer: "/document" },
+    { kind: "length", pointer: "/decisions" },
+    { kind: "length", pointer: "/open_questions" },
+  ],
+  path: (ids) => `/api/v1/issues/${ids.issueKey}/decisions`,
+});
+
 export const inboxDrawerArtifact = defineGetEntry(inboxDrawerState, {
   id: "inbox-drawer-artifact",
   answer: (ids) => artifact(spec(ids)),
@@ -253,6 +277,7 @@ export const inboxDrawerInventory: readonly InventoryEntry[] = [
   inboxDrawerIssueAsks,
   inboxDrawerAsk,
   inboxDrawerIssueCoverage,
+  inboxDrawerIssueDecisions,
   inboxDrawerArtifact,
   inboxDrawerArtifactBlocks,
   inboxDrawerArtifactText,

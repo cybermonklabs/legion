@@ -12,6 +12,7 @@ import { askThread, issueAsks } from "../builders/asks";
 import { issueComments } from "../builders/comments";
 import { inbox, meReplies } from "../builders/inbox";
 import {
+  askDecisionEntry,
   issueCoverage,
   issueDecisions,
   issueDetail,
@@ -26,7 +27,7 @@ import { architectureSources, projects } from "../builders/projects";
 import { references } from "../builders/references";
 import { defineGetEntry, READS_ASKS } from "../get-entry";
 import { agentNameLongState, agentNameState, LONG_TITLE } from "../states/agent-name";
-import { displayTree, type StubTreeName, textWithTree } from "../trees";
+import { displayText, displayTree, type StubTreeName, textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
 
 const alice = { kind: "user", id: "alice", proven: true } as const;
@@ -491,15 +492,27 @@ export const agentNameRunIssueCoverage = defineGetEntry(agentNameState, {
   path: (ids) => `/api/v1/issues/${ids.runIssue}/coverage`,
 });
 
+/** The Decisions read of the running issue: its two open asks, oldest first, each on the issue
+ *  itself and so in no document. */
 export const agentNameRunIssueDecisions = defineGetEntry(agentNameState, {
   id: "agent-name-run-issue-decisions",
-  answer: () => issueDecisions(),
+  answer: (ids) =>
+    issueDecisions({
+      entries: [RUN_ASK, STOP_ASK].map((ask) =>
+        askDecisionEntry({
+          issueKey: ids.runIssue,
+          id: ask.id(ids),
+          question: displayText(ask.question),
+        })
+      ),
+    }),
   compare: [
+    { kind: "value", pointer: "/entries" },
     { kind: "value", pointer: "/document" },
     { kind: "length", pointer: "/decisions" },
     { kind: "length", pointer: "/open_questions" },
   ],
-  path: "/api/v1/issues/AGT-1/decisions",
+  path: (ids) => `/api/v1/issues/${ids.runIssue}/decisions`,
 });
 
 export const agentNameIssueSubscribers = defineGetEntry(agentNameState, {

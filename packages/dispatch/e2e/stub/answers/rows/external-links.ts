@@ -23,7 +23,7 @@ export const externalLinksRows: readonly RowSpec[] = [
       "smoke-me-state",
       "layout-projects",
       "theme-architecture-sources",
-      "theme-issue-decisions",
+      "strikethrough-issue-decisions",
       "theme-issue-subscribers",
       "polish-issue-comments",
       "strikethrough-issue-asks",

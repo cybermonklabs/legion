@@ -16,11 +16,17 @@ import {
 import { askThread, issueAsks } from "../builders/asks";
 import { issueComments } from "../builders/comments";
 import { inbox } from "../builders/inbox";
-import { issueCoverage, issueDecisions, issueDetail, issueSubscribers } from "../builders/issues";
+import {
+  askDecisionEntry,
+  issueCoverage,
+  issueDecisions,
+  issueDetail,
+  issueSubscribers,
+} from "../builders/issues";
 import { architectureSources, projects } from "../builders/projects";
 import { defineGetEntry, READS_ASKS } from "../get-entry";
 import { SPEC_PRIMARY_TITLE, specPrimaryState } from "../states/spec-primary";
-import { textWithTree } from "../trees";
+import { displayText, textWithTree } from "../trees";
 import { defineHttpEntry, type IdMap, type InventoryEntry } from "../types";
 
 const ISSUE_CREATED = "2026-12-04T18:09:31.519547Z";
@@ -310,15 +316,32 @@ export const specPrimaryIssueCoverage = defineGetEntry(specPrimaryState, {
   path: (ids) => `/api/v1/issues/${ids.issueKey}/coverage`,
 });
 
+/** The Decisions read of the issue: its two open asks, oldest first, neither of which lies in a
+ *  block of the spec, so the spec holds no open question. */
 export const specPrimaryIssueDecisions = defineGetEntry(specPrimaryState, {
   id: "spec-primary-issue-decisions",
-  answer: () => issueDecisions(),
+  answer: (ids) =>
+    issueDecisions({
+      entries: [
+        askDecisionEntry({
+          issueKey: ids.issueKey,
+          id: ids.plainAskId,
+          question: displayText("spec-primary-plain-question"),
+        }),
+        askDecisionEntry({
+          issueKey: ids.issueKey,
+          id: ids.anchoredAskId,
+          question: displayText("spec-primary-anchored-question"),
+        }),
+      ],
+    }),
   compare: [
+    { kind: "value", pointer: "/entries" },
     { kind: "value", pointer: "/document" },
     { kind: "length", pointer: "/decisions" },
     { kind: "length", pointer: "/open_questions" },
   ],
-  path: "/api/v1/issues/SPEC-1/decisions",
+  path: (ids) => `/api/v1/issues/${ids.issueKey}/decisions`,
 });
 
 export const specPrimaryIssueSubscribers = defineGetEntry(specPrimaryState, {

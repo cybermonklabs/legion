@@ -40,6 +40,7 @@ import {
   each,
   FIXED,
   places,
+  seedSession,
   sessionAuthor,
   signIn,
   stress,
@@ -91,7 +92,7 @@ const signInAsk = (ids: IdMap) => ({
 
 /** When the lane asked its code owner the table question, and when the reader answered it. */
 const TABLE_ASKED = at("17:56:30.53144");
-const TABLE_ANSWERED = at("17:56:30.550467");
+export const TABLE_ANSWERED = at("17:56:30.550467");
 
 /** The table question's answer: the first option, chosen by the reader. */
 const tableAnswer = () => ({
@@ -454,9 +455,15 @@ const eventsAnswer = (ids: IdMap) => {
       status: "in_progress",
       changed: ["labels", "route"],
     }),
-    event(47, 8, "artifact.created", alice, at("17:56:29.554537"), {
-      ...fileOf(ids.decisionsCore1, "decisions.md", 1),
-    }),
+    event(
+      47,
+      8,
+      "artifact.created",
+      seedSession,
+      at("17:56:29.554537"),
+      { ...fileOf(ids.choicesCore1, "choices.md", 1) },
+      { notify: false }
+    ),
     event(46, 7, "artifact.created", alice, at("17:56:29.534396"), {
       ...fileOf(ids.verificationCore1, "verification.md", 1),
     }),

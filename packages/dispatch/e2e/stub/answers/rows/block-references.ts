@@ -54,7 +54,7 @@ export const blockReferencesRows: readonly RowSpec[] = [
       ...SHELL,
       "strikethrough-issue-asks",
       "polish-issue-comments",
-      "theme-issue-decisions",
+      "strikethrough-issue-decisions",
       "theme-issue-subscribers",
       "block-references-twice-issue",
       "block-references-twice-issue-coverage",

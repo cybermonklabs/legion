@@ -3720,36 +3720,6 @@
       ]
     }
   },
-  "issue-header-layout-decision-text": {
-    "reading": "DisplayLatest",
-    "markdown": "## Seed one corpus for both review layers\n\nChosen so a scan and a shot read the same page. Shapes dispatch://CORE-1/spec#b-{{specCore1Block1}}.",
-    "tree": {
-      "type": "doc",
-      "content": [
-        {
-          "type": "heading",
-          "attrs": {
-            "level": 2
-          },
-          "content": [
-            {
-              "type": "text",
-              "text": "Seed one corpus for both review layers"
-            }
-          ]
-        },
-        {
-          "type": "paragraph",
-          "content": [
-            {
-              "type": "text",
-              "text": "Chosen so a scan and a shot read the same page. Shapes dispatch://CORE-1/spec#b-{{specCore1Block1}}."
-            }
-          ]
-        }
-      ]
-    }
-  },
   "issue-header-layout-plan-task-t0": {
     "reading": "DisplayLatest",
     "markdown": ":::plan_task{#t0 serves=\"dispatch://CORE-1/artifact/requirements-md#b-r1\"}\nWrite the route table.\n:::",
@@ -6503,27 +6473,6 @@
       ]
     }
   },
-  "layout-rule-decision-heading": {
-    "reading": "DisplayLatest",
-    "markdown": "## Seed one corpus for both review layers",
-    "tree": {
-      "type": "doc",
-      "content": [
-        {
-          "type": "heading",
-          "attrs": {
-            "level": 2
-          },
-          "content": [
-            {
-              "type": "text",
-              "text": "Seed one corpus for both review layers"
-            }
-          ]
-        }
-      ]
-    }
-  },
   "layout-rule-direct-message-reply": {
     "reading": "DisplayBody",
     "markdown": "Half-way; the seed is next.",
@@ -6831,6 +6780,120 @@
             {
               "type": "text",
               "text": "Stand down and report status."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "layout-stress-decision-block": {
+    "reading": "DisplayLatest",
+    "markdown": ":::decision{#d1 shaped=\"dispatch://CORE-1/spec#b-a4b287cc-e53f-433d-b4de-74567108c444\" replaced=\"false\"}\n### Seed one corpus for both review layers\n\nChosen so a scan and a shot read the same page. Shapes dispatch://CORE-1/spec#b-a4b287cc-e53f-433d-b4de-74567108c444.\n:::",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "decision",
+          "attrs": {
+            "blockId": "d1",
+            "replaced": false,
+            "shaped": [
+              "dispatch://CORE-1/spec#b-a4b287cc-e53f-433d-b4de-74567108c444"
+            ]
+          },
+          "content": [
+            {
+              "type": "heading",
+              "attrs": {
+                "level": 3
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Seed one corpus for both review layers"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Chosen so a scan and a shot read the same page. Shapes dispatch://CORE-1/spec#b-a4b287cc-e53f-433d-b4de-74567108c444."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "layout-stress-decision-body": {
+    "reading": "DisplayLatest",
+    "markdown": "### Seed one corpus for both review layers\n\nChosen so a scan and a shot read the same page. Shapes dispatch://CORE-1/spec#b-a4b287cc-e53f-433d-b4de-74567108c444.",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "attrs": {
+            "level": 3
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Seed one corpus for both review layers"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Chosen so a scan and a shot read the same page. Shapes dispatch://CORE-1/spec#b-a4b287cc-e53f-433d-b4de-74567108c444."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "layout-stress-decision-text": {
+    "reading": "DisplayLatest",
+    "markdown": ":::decision{#d1 shaped=\"dispatch://CORE-1/spec#b-a4b287cc-e53f-433d-b4de-74567108c444\" replaced=\"false\"}\n### Seed one corpus for both review layers\n\nChosen so a scan and a shot read the same page. Shapes dispatch://CORE-1/spec#b-a4b287cc-e53f-433d-b4de-74567108c444.\n:::\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "decision",
+          "attrs": {
+            "blockId": "d1",
+            "replaced": false,
+            "shaped": [
+              "dispatch://CORE-1/spec#b-a4b287cc-e53f-433d-b4de-74567108c444"
+            ]
+          },
+          "content": [
+            {
+              "type": "heading",
+              "attrs": {
+                "level": 3
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Seed one corpus for both review layers"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Chosen so a scan and a shot read the same page. Shapes dispatch://CORE-1/spec#b-a4b287cc-e53f-433d-b4de-74567108c444."
+                }
+              ]
             }
           ]
         }

@@ -8,7 +8,13 @@
  *  texts are those `texts.json` holds as the server stores them, the titles those of
  *  `e2e/layout-seed-texts.ts` and `e2e/workspace-texts.ts`. A time, a size, a token or a hash the
  *  server derives is the fixed run's, and a time or a token is `minted`, not compared. */
-import { CHECK_RESULT, childTitle, headOf, STRESS_TITLE } from "../../../layout-seed-texts";
+import {
+  CHECK_RESULT,
+  childTitle,
+  headOf,
+  STRESS_TITLE,
+  TABLE_OPTIONS,
+} from "../../../layout-seed-texts";
 import { WORKSPACE_TITLES } from "../../../workspace-texts";
 import { artifact, artifactBlocks, artifactText, meDocumentRead } from "../builders/artifacts";
 import { issueAsks } from "../builders/asks";
@@ -16,12 +22,14 @@ import { issueComments } from "../builders/comments";
 import { issueArtifacts, issueReferences } from "../builders/documents";
 import { meReplies } from "../builders/inbox";
 import {
+  askDecisionEntry,
   issueCollaborators,
   issueCoverage,
   issueDecisions,
   issueReferenceSummary,
   issueResults,
   issueSteps,
+  textSum,
 } from "../builders/issues";
 import { liveLegionIssue } from "../builders/live";
 import { references, referenceTargets } from "../builders/references";
@@ -37,16 +45,19 @@ import {
   FIXED,
   issueDocument,
   places,
+  seedSession,
   signIn,
   stress,
   trees,
 } from "./layout-stress";
+import { TABLE_ANSWERED } from "./layout-stress-issue";
 
 // --- The documents -------------------------------------------------------------------------
 
 const SPEC = "dispatch://CORE-1/spec";
 const docRef = (slug: string): string =>
   slug === "spec" ? SPEC : `dispatch://CORE-1/artifact/${slug}`;
+const CHOICES = docRef("choices-md");
 
 /** When each document of the issue was written: the review corpus's, then the stress layer's
  *  second Verification version. */
@@ -56,7 +67,7 @@ const WRITTEN = {
   plan: at("17:56:29.519309"),
   verification: at("17:56:29.534396"),
   verification2: at("17:56:30.519225"),
-  decisions: at("17:56:29.554537"),
+  choices: at("17:56:29.554537"),
 };
 
 /** The plan, which the review corpus approves as written. */
@@ -72,7 +83,8 @@ const planApproval = {
   kind: "plan_review" as const,
 };
 
-/** The issue's five documents, as the documents list orders them: the spec first. */
+/** The issue's five documents, as the documents list orders them: the spec first, and last the
+ *  agent's `choices.md`, whose `decision` block records the issue's decision. */
 const documents = (ids: IdMap) => ({
   spec: issueDocument(ids.specCore1, "CORE-1", "spec", "spec.md", WRITTEN.spec, [
     [WRITTEN.spec, 283],
@@ -109,14 +121,15 @@ const documents = (ids: IdMap) => ({
     ],
     { role: "verification" }
   ),
-  decisions: issueDocument(
-    ids.decisionsCore1,
+  choices: issueDocument(
+    ids.choicesCore1,
     "CORE-1",
-    "decisions-md",
-    "decisions.md",
-    WRITTEN.decisions,
-    [[WRITTEN.decisions, 161]],
-    { role: "decisions" }
+    "choices-md",
+    "choices.md",
+    WRITTEN.choices,
+    [[WRITTEN.choices, 271]],
+    {},
+    seedSession
   ),
 });
 
@@ -146,6 +159,14 @@ function documentEntry(slug: "spec" | "plan" | "verification", idName: string) {
 function withAskBlock<T>(value: T, ids: IdMap): T {
   return JSON.parse(
     JSON.stringify(value).replaceAll(FIXED.specCore1Block2 ?? "", ids.specCore1Block2 ?? "")
+  ) as T;
+}
+
+/** The texts of the decision `d1` name the spec block it shapes, whose id the server mints; the
+ *  texts hold the fixed run's, put back here as the state's. */
+export function withShapedBlock<T>(value: T, ids: IdMap): T {
+  return JSON.parse(
+    JSON.stringify(value).replaceAll(FIXED.specCore1Block1 ?? "", ids.specCore1Block1 ?? "")
   ) as T;
 }
 
@@ -319,7 +340,7 @@ function textEntry(slug: "spec" | "plan" | "verification", idName: string) {
 
 const issueArtifactsAnswer = (ids: IdMap) => {
   const all = documents(ids);
-  return issueArtifacts([all.spec, all.requirements, all.plan, all.verification, all.decisions]);
+  return issueArtifacts([all.spec, all.requirements, all.plan, all.verification, all.choices]);
 };
 
 export const layoutStressIssueArtifacts = defineGetEntry(layoutStressState, {
@@ -347,7 +368,7 @@ const summaryAnswer = (ids: IdMap) => {
     project: "CORE",
     title: STRESS_TITLE,
     status: "in_progress",
-    documents: [all.spec, all.requirements, all.plan, all.verification, all.decisions].map(
+    documents: [all.spec, all.requirements, all.plan, all.verification, all.choices].map(
       (document) => ({
         id: document.id,
         slug: document.slug,
@@ -430,14 +451,16 @@ export const layoutStressIssueOpenAsks = defineGetEntry(layoutStressState, {
   query: { state: "open" },
 });
 
-/** A block as the reference graph names it, in the document `slug` written at `made`. */
+/** A block as the reference graph names it, in the document `slug` written at `made` by
+ *  `author`. */
 const blockNode = (
   ids: IdMap,
   slug: string,
   documentId: string,
   blockId: string,
   made: string,
-  version = 1
+  version = 1,
+  author: typeof alice | typeof seedSession = alice
 ) => ({
   kind: "block" as const,
   id: `CORE-1/${slug}#${blockId}`,
@@ -447,18 +470,118 @@ const blockNode = (
   ref: `${docRef(slug)}#b-${blockId}`,
   document: docRef(slug),
   changed_version: version,
-  made_by: [alice],
+  made_by: [author],
   made_at: made,
-  changed_by: [alice],
+  changed_by: [author],
   changed_at: made,
   parent: { kind: "artifact" as const, id: ids[documentId] ?? "", ref: docRef(slug) },
   parent_version: version,
 });
 
+/** The tie of the decision `d1` to the spec block it shapes, as the Decisions read links it: the
+ *  block named by its address and its words alone, tied at `choices.md`'s one version, whose
+ *  words have not changed since (`model.DecisionLink`). */
+const shapedLink = (ids: IdMap) => ({
+  from_block: "d1",
+  to: {
+    kind: "block",
+    id: `CORE-1/spec#${ids.specCore1Block1}`,
+    block_id: ids.specCore1Block1 ?? "",
+    ref: `${SPEC}#b-${ids.specCore1Block1}`,
+    document: SPEC,
+    changed_version: 1,
+    made_by: null,
+    made_at: null,
+    changed_by: null,
+    changed_at: null,
+    parent: null,
+    parent_version: null,
+    text: displayText("issue-header-layout-spec-intro").markdown,
+  },
+  created_version: 1,
+  created_at: WRITTEN.choices,
+  stale: false,
+  changed_since_tie: false,
+  event: 47,
+  text_changed_event: 3,
+  text_changed_at: WRITTEN.spec,
+});
+
+/** The issue's Decisions read: the spec's open question first, then by time the agent's decision
+ *  `d1` of `choices.md`, which waits for the reader's review, and the table question the reader
+ *  answered. The release before's `decisions` member holds the decision and the answered ask. */
 const decisionsAnswer = (ids: IdMap) => {
   const { options } = signIn();
+  const decision = withShapedBlock(displayText("layout-stress-decision-text"), ids);
+  const table = displayText("issue-header-layout-table-question");
+  const tableRef = `dispatch://CORE-1/ask/${ids.tableAskCore1}`;
   return issueDecisions({
-    document: "dispatch://CORE-1/artifact/decisions-md",
+    entries: [
+      askDecisionEntry({
+        issueKey: "CORE-1",
+        id: ids.askCore1 ?? "",
+        question: displayText("layout-stress-sign-in-question"),
+        options: options.map(({ label, description }) => ({ label, description })),
+        urgency: "high",
+        block: {
+          document: {
+            artifact_id: ids.specCore1 ?? "",
+            ref: SPEC,
+            block_id: ids.specCore1Block2 ?? "",
+            block: `CORE-1/spec#${ids.specCore1Block2}`,
+          },
+          version: 1,
+          at: WRITTEN.spec,
+        },
+      }),
+      {
+        node: { kind: "block", id: "CORE-1/choices-md#d1" },
+        ref: `${CHOICES}#b-d1`,
+        document: {
+          artifact_id: ids.choicesCore1 ?? "",
+          ref: CHOICES,
+          block_id: "d1",
+          block: "CORE-1/choices-md#d1",
+        },
+        kind: "agent",
+        text: decision.markdown,
+        text_tree: decision.tree,
+        text_sha256: textSum(decision.markdown),
+        question: null,
+        options: null,
+        urgency: null,
+        multiple: null,
+        answer_state: null,
+        answer: null,
+        selected: null,
+        answered_by: null,
+        answered_at: null,
+        resolution: null,
+        declined: false,
+        declined_note: null,
+        uncertainty: null,
+        uncertainty_reason: null,
+        decided_by: { kind: "session", id: seedSession.id },
+        kept_by: null,
+        kept_text_sum: null,
+        replaced: false,
+        kept: null,
+        waiting_review: true,
+        changed_version: 1,
+        changed_at: WRITTEN.choices,
+        shaped: [shapedLink(ids)],
+        from_ask: [],
+        readings: [],
+      },
+      askDecisionEntry({
+        issueKey: "CORE-1",
+        id: ids.tableAskCore1 ?? "",
+        question: table,
+        options: TABLE_OPTIONS.map((label) => ({ label })),
+        urgency: "low",
+        answered: { by: "alice", at: TABLE_ANSWERED, selected: [TABLE_OPTIONS[0] ?? ""] },
+      }),
+    ],
     open_questions: [
       {
         id: ids.askCore1,
@@ -489,30 +612,38 @@ const decisionsAnswer = (ids: IdMap) => {
     ],
     decisions: [
       {
-        block_id: ids.decisionsCore1Block0 ?? "",
+        block_id: "d1",
         heading: "Seed one corpus for both review layers",
-        ref: `dispatch://CORE-1/artifact/decisions-md#b-${ids.decisionsCore1Block0}`,
-        ...textWithTree("text", "issue-header-layout-decision-text", {
-          specCore1Block1: ids.specCore1Block1 ?? "",
-        }),
-        text_sha256: "6a86a0f1b978e599082693549452e04c767083fd86b8ae13acc84c70dd3b3e11",
+        ref: `${CHOICES}#b-d1`,
+        text: decision.markdown,
+        text_tree: decision.tree,
+        text_sha256: textSum(decision.markdown),
         kind: "agent",
         unsure: false,
         replaced: false,
         asks: [],
-        links: [
-          {
-            from_block: ids.decisionsCore1Block1 ?? "",
-            to: blockNode(ids, "spec", "specCore1", ids.specCore1Block1 ?? "", WRITTEN.spec),
-            created_version: 1,
-            created_at: WRITTEN.decisions,
-            stale: false,
-          },
-        ],
+        links: [shapedLink(ids)],
         changed_version: 1,
-        changed_at: WRITTEN.decisions,
+        changed_at: WRITTEN.choices,
         kept: null,
         waiting_review: true,
+      },
+      {
+        block_id: "",
+        heading: table.markdown,
+        ref: tableRef,
+        text: table.markdown,
+        text_tree: table.tree,
+        text_sha256: textSum(table.markdown),
+        kind: "person",
+        unsure: false,
+        replaced: false,
+        asks: [ids.tableAskCore1 ?? ""],
+        links: [],
+        changed_version: 0,
+        changed_at: null,
+        kept: null,
+        waiting_review: false,
       },
     ],
   });
@@ -522,22 +653,29 @@ export const layoutStressIssueDecisions = defineGetEntry(layoutStressState, {
   id: "layout-stress-issue-decisions",
   answer: decisionsAnswer,
   compare: [
+    { kind: "value", pointer: "/entries" },
+    { kind: "value", pointer: "/document" },
     { kind: "length", pointer: "/open_questions" },
     { kind: "length", pointer: "/decisions" },
     { kind: "value", pointer: "/decisions/0/heading" },
     { kind: "value", pointer: "/decisions/0/waiting_review" },
     { kind: "value", pointer: "/decisions/0/links/0/to/id" },
+    { kind: "value", pointer: "/decisions/0/links/0/changed_since_tie" },
+    { kind: "value", pointer: "/decisions/1/asks" },
     ...trees(decisionsAnswer(FIXED).body),
   ],
   minted: [
+    "/entries/0/changed_at",
+    "/entries/1/changed_at",
+    "/entries/1/shaped/0/created_at",
+    "/entries/1/shaped/0/event",
+    "/entries/1/shaped/0/text_changed_event",
+    "/entries/1/shaped/0/text_changed_at",
+    "/entries/2/answered_at",
     "/open_questions/0/created_at",
     "/open_questions/0/opened_event_id",
-    // The decision's text names the spec block it shapes, whose id the server mints.
-    "/decisions/0/text_sha256",
     "/decisions/0/changed_at",
     "/decisions/0/links/0/created_at",
-    "/decisions/0/links/0/to/made_at",
-    "/decisions/0/links/0/to/changed_at",
   ],
   path: "/api/v1/issues/CORE-1/decisions",
 });
@@ -763,7 +901,7 @@ export const layoutStressIssueDecisionComments = defineGetEntry(layoutStressStat
   answer: () => issueComments(),
   compare: [{ kind: "length", pointer: "" }],
   path: "/api/v1/issues/CORE-1/comments",
-  query: (ids) => ({ artifact: ids.decisionsCore1 ?? "" }),
+  query: (ids) => ({ artifact: ids.choicesCore1 ?? "" }),
 });
 
 export const layoutStressIssueUnreadReplies = defineGetEntry(layoutStressState, {
@@ -969,28 +1107,31 @@ export const layoutStressIssueRequirementR2 = graphEntry(
   ]
 );
 
-/** The spec's opening paragraph, which the decision names. */
+/** The spec's opening paragraph, which the decision `d1` shapes: the decision's paragraph names
+ *  its address, and the decision's `shaped` attribute ties the decision to it. */
 export const layoutStressIssueSpecIntro = graphEntry(
   "layout-stress-issue-spec-intro",
   `${SPEC}#b-{block}`,
   (ids) => specNode(ids, "specCore1Block1"),
   "issue-header-layout-spec-intro",
-  (ids) => [
-    edge(
-      "mentions",
-      blockNode(
-        ids,
-        "decisions-md",
-        "decisionsCore1",
-        ids.decisionsCore1Block1 ?? "",
-        WRITTEN.decisions
+  (ids) => {
+    const choicesBlock = (blockId: string) =>
+      blockNode(ids, "choices-md", "choicesCore1", blockId, WRITTEN.choices, 1, seedSession);
+    return [
+      edge(
+        "mentions",
+        choicesBlock(ids.choicesCore1Paragraph ?? ""),
+        "issue-header-layout-decision-paragraph",
+        WRITTEN.choices,
+        47,
+        { specCore1Block1: ids.specCore1Block1 ?? "" }
       ),
-      "issue-header-layout-decision-paragraph",
-      WRITTEN.decisions,
-      47,
-      { specCore1Block1: ids.specCore1Block1 ?? "" }
-    ),
-  ]
+      withShapedBlock(
+        edge("shaped", choicesBlock("d1"), "layout-stress-decision-block", WRITTEN.choices, 47),
+        ids
+      ),
+    ];
+  }
 );
 
 /** What the refs of the documents' chips name: the checks, the spec decision, CORE-2 and the four

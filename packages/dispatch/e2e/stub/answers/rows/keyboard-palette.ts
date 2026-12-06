@@ -43,7 +43,7 @@ const ISSUE_PAGE = [
 const CORE_1_LISTS = [
   "strikethrough-issue-asks",
   "polish-issue-comments",
-  "theme-issue-decisions",
+  "strikethrough-issue-decisions",
   "theme-issue-subscribers",
 ];
 

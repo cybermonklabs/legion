@@ -28,7 +28,7 @@ function expectSlug(artifact: { readonly slug: string }, slug: string): void {
     throw new Error(`a document took the slug ${artifact.slug}, not ${slug}`);
 }
 
-/** The paragraph of `decisions.md` that cites the plan's block, by its address. */
+/** The paragraph of `notes.md` that cites the plan's block, by its address. */
 function citingParagraph(issueKey: string, citedBlockId: string): string {
   return `Decided: dispatch://${issueKey}/artifact/plan-md#b-${citedBlockId} holds.`;
 }
@@ -46,7 +46,7 @@ export const blockReferencesState = defineState({
     issueKey: "CORE-1",
     specId: "71630e91-400a-416a-aa06-afe9f2a89145",
     planId: "5b984fc4-e644-442c-aa58-47ad23cd9e3e",
-    decisionsId: "57b4173e-5530-448a-afd0-af7f13a478c3",
+    notesId: "57b4173e-5530-448a-afd0-af7f13a478c3",
     introBlockId: "66800de6-ee7c-4ed9-bbcf-e5bae315870a",
     citedBlockId: "83610cae-93f6-4c6d-afad-5109794f1f92",
     citingBlockId: "49514db7-f4a2-46c9-903a-c78866894a96",
@@ -67,21 +67,21 @@ export const blockReferencesState = defineState({
     const planBlocks = await api.getArtifactBlocks(plan.artifact.id);
     const cited = await blockIdOf(api, plan.artifact.id, "Ship the block graph first.");
     const paragraph = citingParagraph(issue.key, cited);
-    const decisions = await api.createIssueArtifact(issue.key, {
+    const notes = await api.createIssueArtifact(issue.key, {
       content: `Context.\n\n${paragraph}\n`,
-      name: "decisions.md",
+      name: "notes.md",
     });
-    expectSlug(decisions.artifact, "decisions-md");
+    expectSlug(notes.artifact, "notes-md");
     const [intro] = planBlocks;
     if (intro === undefined) throw new Error(`the plan of ${issue.key} answered no block`);
     return {
       issueKey: issue.key,
       specId: (await api.getIssue(issue.key)).primary_artifact_id,
       planId: plan.artifact.id,
-      decisionsId: decisions.artifact.id,
+      notesId: notes.artifact.id,
       introBlockId: intro.id,
       citedBlockId: cited,
-      citingBlockId: await blockIdOf(api, decisions.artifact.id, paragraph),
+      citingBlockId: await blockIdOf(api, notes.artifact.id, paragraph),
     };
   },
 });

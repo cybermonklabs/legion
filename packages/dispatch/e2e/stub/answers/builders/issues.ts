@@ -1,7 +1,10 @@
 /** Builders for issue list and issue detail answers, and the reads an issue page makes beside
  *  them. */
+import { createHash } from "node:crypto";
+
 import { defineBuilder, defineTextBuilder } from "../answer";
 import type { AnswerBody } from "../contract";
+import type { NonEmptyDisplayTree } from "../trees";
 
 export const issuesList = defineBuilder(
   {
@@ -220,6 +223,9 @@ export const issueSteps = defineBuilder(
   { issue: "CORE-1", tasks: [] }
 );
 
+/** `GET /api/v1/issues/{key}/decisions`: the Decisions read, by default that of an issue that
+ *  holds no ask and no decision: no entry, no open question of its spec, no decision of the
+ *  release before's `decisions` member, and no decisions document (`api/decisions.go`). */
 export const issueDecisions = defineTextBuilder(
   {
     name: "issueDecisions",
@@ -228,11 +234,80 @@ export const issueDecisions = defineTextBuilder(
     status: 200,
   },
   {
+    entries: [],
     document: null,
     open_questions: [],
     decisions: [],
   }
 );
+
+/** One entry of the Decisions read's `entries`. */
+export type DecisionEntryRow = NonNullable<
+  AnswerBody<"/api/v1/issues/{key}/decisions", "GET", 200>["entries"]
+>[number];
+
+/** A text's sum as a decision read serves it (`text_sha256`): the SHA-256 of the text, in hex. */
+export const textSum = (text: string): string => createHash("sha256").update(text).digest("hex");
+
+/** An ask as an entry of the Decisions read (`api/decision_entries.go`): the ask's own node, which
+ *  the entry links to, its question as its text, its wording and its answer state. By default an
+ *  open question of medium urgency that offers no option and lies in no document's block. */
+export function askDecisionEntry(ask: {
+  readonly issueKey: string;
+  readonly id: string;
+  /** The question with its tree, as `displayText` reads them from `trees.json`. */
+  readonly question: { readonly markdown: string; readonly tree: NonEmptyDisplayTree };
+  readonly options?: readonly { readonly label: string; readonly description?: string }[];
+  readonly urgency?: "low" | "med" | "high";
+  /** The document block that holds the ask, and the version of its document, with that
+   *  version's time, that the block last changed in. An ask in no block has version 0. */
+  readonly block?: {
+    readonly document: NonNullable<DecisionEntryRow["document"]>;
+    readonly version: number;
+    readonly at: string;
+  };
+  /** The person who answered, when, and the options they picked. */
+  readonly answered?: {
+    readonly by: string;
+    readonly at: string;
+    readonly selected: readonly string[];
+  };
+}) {
+  return {
+    node: { kind: "ask", id: ask.id },
+    ref: `dispatch://${ask.issueKey}/ask/${ask.id}`,
+    document: ask.block?.document ?? null,
+    kind: "person",
+    text: ask.question.markdown,
+    text_tree: ask.question.tree,
+    text_sha256: textSum(ask.question.markdown),
+    question: ask.question.markdown,
+    options: (ask.options ?? []).map((option) => ({ ...option })),
+    urgency: ask.urgency ?? "med",
+    multiple: false,
+    answer_state: ask.answered === undefined ? "open" : "answered",
+    answer: null,
+    selected: ask.answered === undefined ? null : [...ask.answered.selected],
+    answered_by: ask.answered?.by ?? null,
+    answered_at: ask.answered?.at ?? null,
+    resolution: null,
+    declined: false,
+    declined_note: null,
+    uncertainty: null,
+    uncertainty_reason: null,
+    decided_by: ask.answered === undefined ? null : { kind: "person", id: ask.answered.by },
+    kept_by: null,
+    kept_text_sum: null,
+    replaced: false,
+    kept: null,
+    waiting_review: false,
+    changed_version: ask.block?.version ?? 0,
+    changed_at: ask.block?.at ?? null,
+    shaped: [],
+    from_ask: [],
+    readings: [],
+  };
+}
 
 export const issueEvents = defineBuilder(
   {

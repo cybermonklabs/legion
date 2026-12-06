@@ -167,7 +167,6 @@ const SHELL_PAGES: readonly (readonly [string, readonly string[]])[] = [
       "layout-stress-issue-spec-blocks",
       "layout-stress-issue-plan-blocks",
       "layout-stress-issue-verification-blocks",
-      "layout-rule-decisions-blocks",
       "layout-rule-architecture",
       "layout-rule-outline-targets",
     ],

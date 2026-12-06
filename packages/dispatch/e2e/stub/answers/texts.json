@@ -1207,8 +1207,13 @@
     "reading": "DisplayLatest"
   },
   {
-    "name": "issue-header-layout-decision-text",
-    "markdown": "## Seed one corpus for both review layers\n\nChosen so a scan and a shot read the same page. Shapes dispatch://CORE-1/spec#b-{{specCore1Block1}}.",
+    "name": "layout-stress-decision-text",
+    "markdown": ":::decision{#d1 shaped=\"dispatch://CORE-1/spec#b-a4b287cc-e53f-433d-b4de-74567108c444\" replaced=\"false\"}\n### Seed one corpus for both review layers\n\nChosen so a scan and a shot read the same page. Shapes dispatch://CORE-1/spec#b-a4b287cc-e53f-433d-b4de-74567108c444.\n:::\n",
+    "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-stress-decision-block",
+    "markdown": ":::decision{#d1 shaped=\"dispatch://CORE-1/spec#b-a4b287cc-e53f-433d-b4de-74567108c444\" replaced=\"false\"}\n### Seed one corpus for both review layers\n\nChosen so a scan and a shot read the same page. Shapes dispatch://CORE-1/spec#b-a4b287cc-e53f-433d-b4de-74567108c444.\n:::",
     "reading": "DisplayLatest"
   },
   {
@@ -1407,8 +1412,8 @@
     "reading": "DisplayLatest"
   },
   {
-    "name": "layout-rule-decision-heading",
-    "markdown": "## Seed one corpus for both review layers",
+    "name": "layout-stress-decision-body",
+    "markdown": "### Seed one corpus for both review layers\n\nChosen so a scan and a shot read the same page. Shapes dispatch://CORE-1/spec#b-a4b287cc-e53f-433d-b4de-74567108c444.",
     "reading": "DisplayLatest"
   },
   {

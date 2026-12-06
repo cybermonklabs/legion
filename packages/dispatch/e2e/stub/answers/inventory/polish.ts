@@ -2,9 +2,9 @@
  *  issue's margin, where one open ask offers two options.
  *
  *  The reads it shares with every page of a state with the project `CORE` and its issue `CORE-1`
- *  are the entries of the smoke and theme families (see `rows/polish.ts`); the row sends one
- *  write, the spec's read mark, so the value test's row check reads every entry of its list
- *  around it. */
+ *  are the entries of the smoke and theme families (see `rows/polish.ts`); the issue's Decisions
+ *  read, which lists the ask, is this family's. The row sends one write, the spec's read mark, so
+ *  the value test's row check reads every entry of its list around it. */
 import {
   artifact,
   artifactBlocks,
@@ -15,10 +15,17 @@ import {
 import { issueAsks } from "../builders/asks";
 import { issueComments } from "../builders/comments";
 import { inbox } from "../builders/inbox";
-import { issueCoverage, issueDetail, issueSummary, issuesList } from "../builders/issues";
+import {
+  askDecisionEntry,
+  issueCoverage,
+  issueDecisions,
+  issueDetail,
+  issueSummary,
+  issuesList,
+} from "../builders/issues";
 import { defineGetEntry, READS_ASKS } from "../get-entry";
 import { polishState } from "../states/polish";
-import { textWithTree } from "../trees";
+import { displayText, textWithTree } from "../trees";
 import { defineHttpEntry, type IdMap, type InventoryEntry } from "../types";
 
 const SPEC_CREATED = "2026-11-27T19:51:52.530417Z";
@@ -222,6 +229,29 @@ export const polishIssueCoverage = defineGetEntry(polishState, {
   path: (ids) => `/api/v1/issues/${ids.issueKey}/coverage`,
 });
 
+/** The Decisions read of the issue: its one entry, the ask, which lies in no document. */
+export const polishIssueDecisions = defineGetEntry(polishState, {
+  id: "polish-issue-decisions",
+  answer: (ids) =>
+    issueDecisions({
+      entries: [
+        askDecisionEntry({
+          issueKey: ids.issueKey,
+          id: ids.askId,
+          question: displayText("polish-ask-question"),
+          options: [{ label: "Ship" }, { label: "Hold" }],
+        }),
+      ],
+    }),
+  compare: [
+    { kind: "value", pointer: "/entries" },
+    { kind: "value", pointer: "/document" },
+    { kind: "length", pointer: "/decisions" },
+    { kind: "length", pointer: "/open_questions" },
+  ],
+  path: (ids) => `/api/v1/issues/${ids.issueKey}/decisions`,
+});
+
 export const polishArtifact = defineGetEntry(polishState, {
   id: "polish-artifact",
   answer: (ids) => artifact(spec(ids)),
@@ -297,6 +327,7 @@ export const polishInventory: readonly InventoryEntry[] = [
   polishIssueAsks,
   polishIssueComments,
   polishIssueCoverage,
+  polishIssueDecisions,
   polishArtifact,
   polishArtifactBlocks,
   polishArtifactText,

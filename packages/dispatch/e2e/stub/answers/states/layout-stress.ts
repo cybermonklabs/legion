@@ -74,7 +74,8 @@ export const LAYOUT_STRESS_READS: readonly LayoutStressIdRead[] = [
   read("requirementsCore1", "/api/v1/issues/CORE-1", "/artifacts/[name=requirements.md]/id"),
   read("planCore1", "/api/v1/issues/CORE-1", "/plan_artifact_id"),
   read("verificationCore1", "/api/v1/issues/CORE-1", "/verification_artifact_id"),
-  read("decisionsCore1", "/api/v1/issues/CORE-1", "/decisions_artifact_id"),
+  // The agent's `choices.md`, whose `decision` block `d1` records the issue's decision.
+  read("choicesCore1", "/api/v1/issues/CORE-1", "/artifacts/[name=choices.md]/id"),
   read("verificationCore6229", "/api/v1/issues/CORE-6229", "/verification_artifact_id"),
   read("runbookId", "/api/v1/projects/CORE/artifacts/runbook", "/id"),
   read(
@@ -86,7 +87,12 @@ export const LAYOUT_STRESS_READS: readonly LayoutStressIdRead[] = [
   ...blocks("requirementsCore1", [0, 2, 4]),
   ...blocks("planCore1", [0, 2, 4]),
   ...blocks("verificationCore1", [0, 2, 4, 6]),
-  ...blocks("decisionsCore1", [0, 1]),
+  // The decision's one paragraph, which cites the spec block the decision shapes.
+  read(
+    "choicesCore1Paragraph",
+    (ids) => `/api/v1/artifacts/${ids.choicesCore1}/blocks`,
+    "/[type=paragraph]/id"
+  ),
   ...blocks("runbookId", [0, 1]),
   read("askCore1", "/api/v1/issues/CORE-1/asks", "/[state=open]/id", { state: "all" }),
   read("tableAskCore1", "/api/v1/issues/CORE-1/asks", "/[state=answered]/id", { state: "all" }),
@@ -276,7 +282,7 @@ export const layoutStressState = defineState<IdMap, LayoutSeed>({
     requirementsCore1: "f006a6bb-427f-4c05-9e90-9d7831ca38c8",
     planCore1: "f21eb890-fac9-4909-8e81-caaa8de0b05d",
     verificationCore1: "0f87d58f-601a-4ad4-aed0-a89ef85d6bbd",
-    decisionsCore1: "20e9eb04-b9c6-4427-874c-5d4321b84952",
+    choicesCore1: "20e9eb04-b9c6-4427-874c-5d4321b84952",
     verificationCore6229: "c71dcbbe-add6-41e4-b203-87f77e8fbe7a",
     runbookId: "3d92efed-b3de-459b-8867-6b70a2bddf44",
     agentArtifactId: "f7984245-de8c-4aad-ac04-d2b78865c829",
@@ -297,8 +303,7 @@ export const layoutStressState = defineState<IdMap, LayoutSeed>({
     verificationCore1Block2: "2502a860-3aae-4f50-bd86-e49e0e08be3b",
     verificationCore1Block4: "4d3da99d-5bd8-4fd7-9033-fb060019a8a4",
     verificationCore1Block6: "3472a450-ea3c-4874-9f22-48901b5f4a14",
-    decisionsCore1Block0: "acfeb5db-c52e-4ae2-ad14-c6bcbc564081",
-    decisionsCore1Block1: "283ed8c6-8de7-4aa3-9970-7b40f7da0ac3",
+    choicesCore1Paragraph: "283ed8c6-8de7-4aa3-9970-7b40f7da0ac3",
     runbookIdBlock0: "938cf645-cd9f-4eff-be7c-c9540d377968",
     runbookIdBlock1: "890cf9f7-8220-432e-9921-bdaba66e597c",
     askCore1: "e3d6142a-6c94-4317-bd31-3ce54bf4cbc8",

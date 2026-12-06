@@ -1,7 +1,7 @@
 /** The layout sweep's project pages and the new issue page's reads beside the issue tabs': CORE's
  *  architecture, which the project's page, its Architecture tab and the new issue page draw; its
  *  documents and the workspace's runbook, with the runbook's ask and live document; and the
- *  decisions document's blocks and the reference chips the new issue page draws.
+ *  reference chips the new issue page draws.
  *
  *  The architecture is what the stress layer's source holds (`stressGithub`, the fifteen
  *  components of `COMPONENTS`) and what the issues of CORE say of them: the stress issue names the
@@ -49,6 +49,7 @@ import {
   workspaceSession,
 } from "./layout-stress";
 import { architectureAnswer } from "./layout-stress-issue";
+import { withShapedBlock } from "./layout-stress-issue-tabs";
 
 // --- CORE's architecture --------------------------------------------------------------------
 
@@ -446,47 +447,6 @@ const runbookDoc = defineDocEntry(layoutStressState, {
 
 // --- The new issue page ---------------------------------------------------------------------
 
-/** The decisions document's heading and its one paragraph. */
-const decisionsBlocks = (ids: IdMap) =>
-  (
-    [
-      [
-        ids.decisionsCore1Block0,
-        "heading",
-        0,
-        41,
-        "2ef8a3184101bb0e77410732eb76b39a47a11550661f882b84d1ac3abd525944",
-      ],
-      [
-        ids.decisionsCore1Block1,
-        "paragraph",
-        43,
-        160,
-        "3978ec7e9010058e1d3a3d127b5e12575d9bbf1821a79b66a8c069d40847276a",
-      ],
-    ] as const
-  ).map(([id, type, from, to, token]) => ({
-    id: id ?? "",
-    type,
-    from,
-    to,
-    token: `sha256:${token}`,
-    references: { comments: 0, asks: 0 },
-    embedding: "none" as const,
-  }));
-
-const decisionsBlockList = defineGetEntry(layoutStressState, {
-  id: "layout-rule-decisions-blocks",
-  answer: (ids) => artifactBlocks(decisionsBlocks(ids)),
-  compare: [
-    { kind: "length", pointer: "" },
-    ...["id", "type", "from", "to"].flatMap((field) =>
-      each(decisionsBlocks(FIXED), `/*/${field}`, "value")
-    ),
-  ],
-  path: (ids) => `/api/v1/artifacts/${ids.decisionsCore1}/blocks`,
-});
-
 /** What the new issue page's chips name: the issue, the decision, the plan's two tasks, the three
  *  checks, the two asks and the spec's opening paragraph, in the order the page asks for them. An
  *  ask's name is the head of its question the server cuts at 240 characters (`refs/heads.go`). */
@@ -515,10 +475,13 @@ const outlineTargets = (ids: IdMap) => {
         gone: false,
         status: issue.status,
       },
-      block(
-        `dispatch://CORE-1/artifact/decisions-md#b-${ids.decisionsCore1Block0}`,
-        displayText("layout-rule-decision-heading").markdown,
-        "layout-rule-decision-heading"
+      withShapedBlock(
+        block(
+          "dispatch://CORE-1/artifact/choices-md#b-d1",
+          displayText("layout-stress-decision-block").markdown,
+          "layout-stress-decision-body"
+        ),
+        ids
       ),
       block(
         "dispatch://CORE-1/artifact/plan-md#b-t0",
@@ -564,7 +527,7 @@ const outlineTargetsEntry = defineGetEntry(layoutStressState, {
   query: (ids) => ({
     ref: [
       "dispatch://CORE-1",
-      `dispatch://CORE-1/artifact/decisions-md#b-${ids.decisionsCore1Block0}`,
+      "dispatch://CORE-1/artifact/choices-md#b-d1",
       "dispatch://CORE-1/artifact/plan-md#b-t0",
       "dispatch://CORE-1/artifact/plan-md#b-t1",
       "dispatch://CORE-1/artifact/verification-md#b-c-long-path",
@@ -590,6 +553,5 @@ export const layoutRuleProjectsInventory: readonly InventoryEntry[] = [
   runbookAskThread,
   runbookReferences,
   runbookDoc,
-  decisionsBlockList,
   outlineTargetsEntry,
 ];

@@ -10,6 +10,7 @@ import { askThread, issueAsks } from "../builders/asks";
 import { issueComments } from "../builders/comments";
 import { inbox } from "../builders/inbox";
 import {
+  askDecisionEntry,
   issueCoverage,
   issueDecisions,
   issueDetail,
@@ -23,7 +24,7 @@ import { architectureSources, projects } from "../builders/projects";
 import { references } from "../builders/references";
 import { defineGetEntry, READS_ASKS } from "../get-entry";
 import { themeState } from "../states/theme";
-import { displayTree, textWithTree } from "../trees";
+import { displayText, displayTree, textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
 
 const SPEC_CREATED = "2026-11-27T19:52:46.945826Z";
@@ -414,15 +415,27 @@ export const themeIssueCoverage = defineGetEntry(themeState, {
   path: (ids) => `/api/v1/issues/${ids.issueKey}/coverage`,
 });
 
+/** The Decisions read of the issue: its one entry, the ask, which lies in no block of the spec, so
+ *  no version of it changed the ask's text and the spec holds no open question. */
 export const themeIssueDecisions = defineGetEntry(themeState, {
   id: "theme-issue-decisions",
-  answer: () => issueDecisions(),
+  answer: (ids) =>
+    issueDecisions({
+      entries: [
+        askDecisionEntry({
+          issueKey: ids.issueKey,
+          id: ids.askId,
+          question: displayText("theme-ask-question"),
+        }),
+      ],
+    }),
   compare: [
+    { kind: "value", pointer: "/entries" },
     { kind: "value", pointer: "/document" },
     { kind: "length", pointer: "/decisions" },
     { kind: "length", pointer: "/open_questions" },
   ],
-  path: "/api/v1/issues/CORE-1/decisions",
+  path: (ids) => `/api/v1/issues/${ids.issueKey}/decisions`,
 });
 
 export const themeIssueEventsFirst = defineGetEntry(themeState, {

@@ -1,11 +1,12 @@
 /** Row entry lists for `e2e/nav.stub.e2e.ts`.
  *
  *  The first row sends one write, the spec's read mark, so its list takes its other entries from
- *  `nav` and from entries that name no id of any state (the smoke, theme and polish ones). The
- *  page does not read the mark again: after the write it stays in the app, then reloads on the
- *  Children tab, which shows no spec. The row also opens the Conversation tab, whose dwell may
- *  send the issue's read mark; the row claims nothing of that mark, so it leaves it unanswered,
- *  as the recording it replaced did by holding no answer for it. */
+ *  `nav` and from entries that name no id of any state (the smoke, theme, polish and
+ *  strikethrough ones). The page does not read the mark again: after the write it stays in the
+ *  app, then reloads on the Children tab, which shows no spec. The row also opens the
+ *  Conversation tab, whose dwell may send the issue's read mark; the row claims nothing of that
+ *  mark, so it leaves it unanswered, as the recording it replaced did by holding no answer
+ *  for it. */
 import type { RowSpec } from "../types";
 
 const FILE = "nav.stub.e2e.ts";
@@ -27,7 +28,7 @@ export const navRows: readonly RowSpec[] = [
       "smoke-agents",
       "smoke-me-state",
       "theme-architecture-sources",
-      "theme-issue-decisions",
+      "strikethrough-issue-decisions",
       "theme-issue-handoffs",
       "theme-issue-messages",
       "theme-issue-subscribers",

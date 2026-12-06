@@ -6,7 +6,8 @@
  *  phone draws no sidebar, so its row reads neither the pinned issues nor the priorities. The
  *  shortcut row opens the drawer over the Agents page and ends on the Inbox page, neither of
  *  which reads the issue. Every row's other entries are the shell's, the project's and the
- *  issue's id-free reads of the smoke, theme and polish families. */
+ *  issue's id-free reads of the smoke, theme and polish families, but the issue's Decisions read,
+ *  which lists its question. */
 import type { RowSpec } from "../types";
 
 const FILE = "inbox-drawer.stub.e2e.ts";
@@ -30,7 +31,7 @@ const ISSUE_PAGE = [
   "smoke-me-state",
   "theme-architecture-sources",
   "theme-issue-subscribers",
-  "theme-issue-decisions",
+  "inbox-drawer-issue-decisions",
   "polish-issue-comments",
   "inbox-drawer-inbox",
   "inbox-drawer-issue",
