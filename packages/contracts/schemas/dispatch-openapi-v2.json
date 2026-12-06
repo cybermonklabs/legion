@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Dispatch HTTP API",
-    "description": "Generated from the /api/v2 rows of Dispatch's route declarations (one file per route in internal/dispatch/api) and the query, body and answer types each row declares, by `envoy-dispatch openapi`. Edit those, never this document: it is committed so a client's types can be rendered from it, and `envoy-dispatch openapi --check` refuses a tree where it is stale. Each operation of a /api/v2 row lists the refusal codes it can answer with their statuses (x-refusal-codes): its row's own and those of the layers the server runs it behind, but the router's origin, host and forwarded-address guards in front of every route (ORIGIN_REFUSED, HOST_MISMATCH, FORWARDED_FOR_INVALID), the test hooks (SLOW_WRITE_CUT_OFF) and a server built with no store (DATABASE_UNAVAILABLE). The delivery and Legion rows of the INFRA-979 tree are the exception: they keep their /api/v1 shape, so their operations list no x-refusal-codes, a query key they do not declare is not refused, and their PUT and DELETE take no Idempotency-Key. components.x-refusal-codes lists every code /api/v2 can answer, once; every object a Go struct answers declares each member it can hold and, unless its type writes its own JSON (such as AskApproval), no other.",
+    "description": "Generated from the /api/v2 rows of Dispatch's route declarations (one file per route in internal/dispatch/api) and the query, body and answer types each row declares, by `envoy-dispatch openapi`. Edit those, never this document: it is committed so a client's types can be rendered from it, and `envoy-dispatch openapi --check` refuses a tree where it is stale. Each operation of a /api/v2 row lists the refusal codes it can answer with their statuses (x-refusal-codes): its row's own and those of the layers the server runs it behind, but the router's origin, host, forwarded-address and privacy-reader guards (ORIGIN_REFUSED, HOST_MISMATCH, FORWARDED_FOR_INVALID, PRIVACY_READER_ROUTE), the test hooks (SLOW_WRITE_CUT_OFF) and a server built with no store (DATABASE_UNAVAILABLE). The delivery and Legion rows of the INFRA-979 tree are the exception: they keep their /api/v1 shape, so their operations list no x-refusal-codes, a query key they do not declare is not refused, and their PUT and DELETE take no Idempotency-Key. components.x-refusal-codes lists every code /api/v2 can answer, once; every object a Go struct answers declares each member it can hold and, unless its type writes its own JSON (such as AskApproval), no other.",
     "version": "2"
   },
   "paths": {
@@ -933,6 +933,99 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AccessAnswer"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "bearer",
+        "x-refusal-codes": {
+          "ACCESS_ACCOUNT_REQUIRED": 403,
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "DATABASE_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "PROJECT_NOT_FOUND": 404,
+          "QUERY_KEY_UNKNOWN": 400,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SIGNIN_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
+      }
+    },
+    "/api/v2/access-answers/{key}/admitted-repositories": {
+      "get": {
+        "description": "Read exactly {project, repositories}, sorted byte-wise and unique, as a verified service account listed in DISPATCH_ACCESS_ACCOUNTS. Closing and private projects list admitted repositories alone, never open joins. Public projects use the repositories answer's rule. An incomplete ancestry walk or failed database read is 503 DATABASE_UNAVAILABLE with no list. The additional v1 watch permissions do not grant this successor.",
+        "operationId": "getApiV2AccessAnswersByKeyAdmittedRepositories",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdmittedRepositoriesAnswer"
                 }
               }
             }
@@ -22942,7 +23035,7 @@
     },
     "/api/v2/projects/{key}/privacy": {
       "get": {
-        "description": "Read the project's current privacy generation, all current closing and return confirmations, and, while closing or private, its admitted repositories and open repository joins. Declared projected-token confirmer subjects may read every project; other credentials read only projects their row-security viewer can see. An invisible or absent project is 404 PROJECT_NOT_FOUND. No confirmation is filtered for an admitted reader. Public projects omit admitted_repositories and repository_joins.",
+        "description": "Read the project's current privacy generation, all current closing and return confirmations, and, while closing or private, its admitted repositories and open repository joins. Declared projected-token confirmer subjects may read every project; a DISPATCH_PRIVACY_READERS subject reads its own project alone, in every state, and another key is 404 PROJECT_NOT_FOUND before any project is read; other credentials read only projects their row-security viewer can see. An invisible or absent project is 404 PROJECT_NOT_FOUND. No confirmation is filtered for an admitted reader. Public projects omit admitted_repositories and repository_joins.",
         "operationId": "getApiV2ProjectsByKeyPrivacy",
         "parameters": [
           {
@@ -26326,6 +26419,28 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "AdmittedRepositoriesAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "repositories": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "project",
+          "repositories"
+        ],
         "type": "object"
       },
       "AdviceAsk": {
@@ -43827,9 +43942,6 @@
               "null"
             ]
           },
-          "private_before_full_switch": {
-            "type": "boolean"
-          },
           "project": {
             "type": "string"
           },
@@ -48478,6 +48590,7 @@
       "PRIORITY_EXISTS": 409,
       "PRIORITY_INPUT": 400,
       "PRIORITY_NOT_FOUND": 404,
+      "PRIVACY_READER_ROUTE": 403,
       "PRIVATE_BUCKET_UNAVAILABLE": 503,
       "PRIVATE_BUCKET_VALUE_TOO_LARGE": 422,
       "PRIVATE_PROJECTS_OFF": 409,

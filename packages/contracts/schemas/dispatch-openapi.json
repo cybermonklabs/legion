@@ -379,6 +379,53 @@
         "x-auth": "bearer"
       }
     },
+    "/api/v1/access/projects/{key}/admitted-repositories": {
+      "get": {
+        "description": "Read {project, repositories}: the repositories a session preservation service may push the project's work to, read from the database at each request. A closing or private project lists its admitted repositories, both names of a renamed one included, and no repository that only an open join names; a public project lists what GET /api/v1/access/projects/{key}/repositories lists. Names are sorted byte-wise and unique, and [] lists none. A read that fails before or after it began is 503 DATABASE_UNAVAILABLE with no list. Readers are the verified service accounts listed in DISPATCH_ACCESS_ACCOUNTS, the verified subject DISPATCH_CLOSING_CONFIRMERS declares for session-watch, and a DISPATCH_PRIVACY_READERS subject for its own project, whose other keys are 404 PROJECT_NOT_FOUND. Other authenticated callers receive 403 ACCESS_ACCOUNT_REQUIRED; an unknown project is 404 PROJECT_NOT_FOUND. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV1AccessProjectsByKeyAdmittedRepositories",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdmittedRepositoriesAnswer"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "bearer"
+      }
+    },
     "/api/v1/access/projects/{key}/held-issues": {
       "get": {
         "description": "Read the asked project's own held issue keys as a verified service account listed in DISPATCH_ACCESS_ACCOUNTS. Closing or private projects list every own key. Public projects list issues under a closing or private ancestor across any project, and incomplete cyclic or excessive-depth chains while another project is closing or private. Keys are byte-sorted and unique; an empty list is []. Other authenticated callers receive 403 ACCESS_ACCOUNT_REQUIRED before any project read; an unknown project is 404 PROJECT_NOT_FOUND. A failed read is 503 DATABASE_UNAVAILABLE with no held_issues or partial answer. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
@@ -14490,7 +14537,7 @@
     },
     "/api/v1/projects/{key}/privacy": {
       "get": {
-        "description": "Read the project's current privacy generation, all current closing and return confirmations, and, while closing or private, its admitted repositories and open repository joins. Declared projected-token confirmer subjects may read every project; other credentials read only projects their row-security viewer can see. An invisible or absent project is 404 PROJECT_NOT_FOUND. No confirmation is filtered for an admitted reader. Public projects omit admitted_repositories and repository_joins.",
+        "description": "Read the project's current privacy generation, all current closing and return confirmations, and, while closing or private, its admitted repositories and open repository joins. Declared projected-token confirmer subjects may read every project; a DISPATCH_PRIVACY_READERS subject reads its own project alone, in every state, and another key is 404 PROJECT_NOT_FOUND before any project is read; other credentials read only projects their row-security viewer can see. An invisible or absent project is 404 PROJECT_NOT_FOUND. No confirmation is filtered for an admitted reader. Public projects omit admitted_repositories and repository_joins.",
         "operationId": "getApiV1ProjectsByKeyPrivacy",
         "parameters": [
           {
@@ -17095,6 +17142,27 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "AdmittedRepositoriesAnswer": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "repositories": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "project",
+          "repositories"
+        ],
         "type": "object"
       },
       "AdviceAsk": {
@@ -32669,9 +32737,6 @@
               "array",
               "null"
             ]
-          },
-          "private_before_full_switch": {
-            "type": "boolean"
           },
           "project": {
             "type": "string"
