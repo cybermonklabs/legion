@@ -198,6 +198,12 @@ type GitHubApp struct {
 type GitHubApps struct {
 	Implement GitHubApp
 	Review    GitHubApp
+	// OneAppForBothRoles is `github_apps.one_app_for_both_roles`, a test deployment's setting: one
+	// App runs every role, as the Claude Code test deployment's does in a Legion pod whose secrets
+	// broker serves no review App. The loader takes it only where both roles name one app_id, and
+	// the boot then takes one bot login for both roles where it would refuse it
+	// (daemon's appLoginsAtBoot). False, the default, changes nothing.
+	OneAppForBothRoles bool
 }
 
 // missingDispatchTokenFile is the one refusal of a Dispatch URL without its bearer, in the daemon's
@@ -520,6 +526,12 @@ func readGates(value *yaml.Node, key string) (*Gates, error) {
 // A step named twice is refused rather than collapsed, as a repeated merge rule is
 // (readPathPatterns): one gate record is kept for each step, so the second name is either a
 // mistake or an order the daemon cannot keep.
+//
+// The `decisions` step is refused by name (removedDecisionsStep), since a file written for a
+// release that gated it means a step that is gone rather than a word nobody ever meant: the
+// refusal says where a person's decisions are now and which step to gate for them. It is refused
+// because it is not one of record.DesignSteps, the list every step is checked against, and the
+// name only chooses the words.
 func readDesignSteps(value *yaml.Node, key string) ([]record.DesignStep, error) {
 	names := record.StepWords()
 	refusal := fmt.Errorf("%s must be a list of %s, or 'root-issues' for the single step 'spec', or 'off' for no step", key, names)
@@ -542,6 +554,10 @@ func readDesignSteps(value *yaml.Node, key string) ([]record.DesignStep, error) 
 		}
 		step := record.DesignStep(entry.Value)
 		if !step.Valid() {
+			if entry.Value == removedDecisionsStep {
+				return nil, fmt.Errorf("%s[%d] names the 'decisions' step, which is gone: decisions are nodes of the spec, "+
+					"so gate 'spec' to have a person approve them; %s[%d] must be %s", key, index, key, index, names)
+			}
 			return nil, fmt.Errorf("%s[%d] must be %s", key, index, names)
 		}
 		if slices.Contains(steps, step) {
@@ -552,28 +568,49 @@ func readDesignSteps(value *yaml.Node, key string) ([]record.DesignStep, error) 
 	return steps, nil
 }
 
+// removedDecisionsStep is the `gates.design` step an earlier release gated on the root issue's
+// decisions document, which is gone: a person's decisions are nodes of the spec, and the spec
+// step's approval covers them (readDesignSteps).
+const removedDecisionsStep = "decisions"
+
 func readGitHubApps(value *yaml.Node, key string) (*GitHubApps, error) {
 	if value.Tag == "!!null" || value.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("%s must be a mapping", key)
 	}
-	roles, err := describedMembers(value, key, "github_apps")
+	members, err := describedMembers(value, key, "github_apps")
 	if err != nil {
 		return nil, err
 	}
 	for _, role := range []string{"implement", "review"} {
-		if roles[role] == nil {
+		if members[role] == nil {
 			return nil, fmt.Errorf("%s.%s is required", key, role)
 		}
 	}
-	implement, err := readGitHubApp(roles["implement"], key+".implement")
+	implement, err := readGitHubApp(members["implement"], key+".implement")
 	if err != nil {
 		return nil, err
 	}
-	review, err := readGitHubApp(roles["review"], key+".review")
+	review, err := readGitHubApp(members["review"], key+".review")
 	if err != nil {
 		return nil, err
 	}
-	return &GitHubApps{Implement: implement, Review: review}, nil
+	apps := &GitHubApps{Implement: implement, Review: review}
+	oneApp, err := readBool(members["one_app_for_both_roles"], key+".one_app_for_both_roles")
+	if err != nil {
+		return nil, err
+	}
+	if oneApp == nil || !*oneApp {
+		return apps, nil
+	}
+	// The setting says one App runs both roles, so two ids are a file that says two things, which
+	// the boot would only find out after reading both Apps' logins from GitHub. The loader refuses
+	// it instead, so `legion config check` refuses it too.
+	if reviewID, implementID := strings.TrimSpace(review.AppID), strings.TrimSpace(implement.AppID); reviewID != implementID {
+		return nil, fmt.Errorf("%s.one_app_for_both_roles is true, but %s.review names App %s and %s.implement App %s: the setting runs one App in both roles",
+			key, key, reviewID, key, implementID)
+	}
+	apps.OneAppForBothRoles = true
+	return apps, nil
 }
 
 func readGitHubApp(value *yaml.Node, key string) (GitHubApp, error) {
@@ -675,7 +712,8 @@ func ResolveGitHubApps(apps GitHubApps) (GitHubApps, error) {
 	if err != nil {
 		return GitHubApps{}, err
 	}
-	return GitHubApps{Implement: implement, Review: review}, nil
+	apps.Implement, apps.Review = implement, review
+	return apps, nil
 }
 
 func resolveGitHubApp(app GitHubApp, field string) (GitHubApp, error) {

@@ -95,8 +95,13 @@ var (
 // bodies, the listener's one body budget. verdictAppID is the verdict App's id: a `tester` or
 // `architect` run is recorded only from that App, no `legion-verdict` run is recorded from any App
 // (contracts.ReviewerVerdictDecision), and that App's own check suites are left out
-// (contracts.VerdictAppsOwnSuite); with it empty, no verdict run is recorded and no suite left
-// out. Each handler remembers the failed deliveries it has logged (failedDeliveries).
+// (contracts.VerdictAppsOwnSuite); with it empty, no verdict run is recorded and no suite is left
+// out by that setting. Whatever verdictAppID holds, the CI record takes only a check suite whose
+// App can hold a head, GitHub Actions' or one naming no App (contracts.GithubSuiteCanHold). That
+// App is the signed body's check_suite.app.id, never the delivery's target headers: the signature
+// does not cover them, and one signed suite can reach the listener through several Apps' webhooks
+// or a repository's, so the webhook that delivered it cannot say whose suite it is. Each handler
+// remembers the failed deliveries it has logged (failedDeliveries).
 func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
 	return func(w http.ResponseWriter, r *http.Request) {

@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestIssueAskEventsExposeOpenedEventID(t *testing.T) {
@@ -136,7 +139,7 @@ func TestIssueAskEventsHydrateAnchorDocument(t *testing.T) {
 
 func TestIssueAskEventsKeepDeletedAnchorDocumentReadable(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, deps := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "TEST", "Deleted anchor document", "A spec")
 	uploaded := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
 		"name": "archived.md", "content": "A quoted passage.",
@@ -160,19 +163,41 @@ func TestIssueAskEventsKeepDeletedAnchorDocumentReadable(t *testing.T) {
 	ask := decodeBody[struct {
 		ID string `json:"id"`
 	}](t, created)
+	// The deletes run in one transaction under the owner's lock and then the room's, the order in
+	// which a transaction that takes both locks takes them, as the handler's settlement of this
+	// document (armed by the anchored ask's write) does: the deletes then wait for that
+	// settlement or it reads the row gone, as removeArtifact's do.
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin anchor document delete: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := store.LockOwner(ctx, tx, store.IssueOwner(issue.Key)); err != nil {
+		t.Fatalf("lock owner of anchor document: %v", err)
+	}
+	if err := docs.LockDocumentRoom(ctx, tx, artifact.Artifact.ID); err != nil {
+		t.Fatalf("lock room of anchor document: %v", err)
+	}
 	for _, table := range []string{"doc_snapshots", "doc_updates", "doc_checkpoints", "artifact_versions", "events"} {
-		if _, err := database.Pool.Exec(
-			context.Background(),
+		if _, err := tx.Exec(
+			ctx,
 			"delete from "+table+" where artifact_id = $1",
 			artifact.Artifact.ID,
 		); err != nil {
 			t.Fatalf("delete %s for anchor document: %v", table, err)
 		}
 	}
-	if _, err := database.Pool.Exec(context.Background(), `
+	if _, err := tx.Exec(ctx, `
 		delete from artifacts where id = $1
 	`, artifact.Artifact.ID); err != nil {
 		t.Fatalf("delete anchor document: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit anchor document delete: %v", err)
+	}
+	if err := deps.Docs.Evict(ctx, artifact.Artifact.ID); err != nil {
+		t.Fatalf("evict anchor document: %v", err)
 	}
 
 	events := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -190,13 +191,15 @@ func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.Fi
 	return l
 }
 
-// publishesOf is each "listener publish" line of the listener's log so far whose message is
-// summary: the topic the publish named and the listener's answer, as the listener logged them
-// (requestRecord, packages/envoy/cmd/listener/request_record.go).
-func (l *idleRigListener) publishesOf(summary string) []string {
+// publishesTo returns the caller records for publishes to any of topics.
+func (l *idleRigListener) publishesTo(topics ...string) []string {
 	var lines []string
-	for _, line := range strings.Split(l.log(), "\n") {
-		if strings.Contains(line, "listener publish") && strings.Contains(line, summary) {
+	for line := range strings.SplitSeq(l.log(), "\n") {
+		var entry struct {
+			Msg   string `json:"msg"`
+			Topic string `json:"topic"`
+		}
+		if json.Unmarshal([]byte(line), &entry) == nil && entry.Msg == "listener publish" && slices.Contains(topics, entry.Topic) {
 			lines = append(lines, line)
 		}
 	}
@@ -204,7 +207,7 @@ func (l *idleRigListener) publishesOf(summary string) []string {
 }
 
 // log is the listener's own output so far, which a test reads its request lines from
-// (idleRigNoSessionRefusals, publishesOf).
+// (idleRigNoSessionRefusals, publishesTo).
 func (l *idleRigListener) log() string {
 	read, err := os.ReadFile(l.logs)
 	if err != nil {

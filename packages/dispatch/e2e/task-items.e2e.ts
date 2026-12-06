@@ -1,3 +1,4 @@
+/** @stack real asserts inside the live document editor */
 import { answerAsk, createComment, createIssue, createProject } from "./api";
 import { documentEditor, indexedBlockAsk } from "./editor";
 import { expect, type Locator, type Page, test } from "./test";

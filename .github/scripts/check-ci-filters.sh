@@ -117,19 +117,19 @@
 #      own result decides then gets no failing ci-ok until the ci-ok job has waited for every
 #      other job of the run; a job CI_OK_EXEMPT names that does report to ci-ok, or
 #      that is no job of the file at all; a job named for a check main's ruleset requires (ci-ok,
-#      pr-title and private-names), or named by an expression that can evaluate to one, that is not the job of
-#      that name; ci-ok carrying any `name:` but `${{ github.event_name == 'workflow_dispatch' &&
-#      needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}`, pr-title
-#      any but `${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' ||
-#      github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}`, since a job
-#      posts its own check under its display name, a skipped one posts a pass, a dispatch of any
-#      ref but exactly refs/heads/main tests that ref's tree and lands its check runs on the
-#      branch's head, a pull request's head, beside the pull request's own, where a reader by name
-#      takes the newer, and a scheduled run's pr-title checks nothing; the ci-ok job's step "Set every
-#      other ci-ok on this head to this job's conclusion" carrying any `if:` but `${{ always() &&
-#      (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true')
-#      }}`, since on any other dispatch it would set a pull request's ci-ok check runs to that
-#      run's verdict; the changes job lacking the output `ref_is_main: ${{
+#      pr-title and private-names), or named by an expression that can evaluate to one, that is not
+#      the job of that name; ci-ok missing the `name:` expression that gives `ci-ok (dispatch)`
+#      on a dispatch off main or a `formal-models-deep` dispatch and `ci-ok` otherwise, since
+#      a limited dispatch must not report the required check; pr-title missing the `name:`
+#      expression that gives `pr-title (dispatch)` on every dispatch, `pr-title (schedule)` on
+#      a scheduled run, and `pr-title` otherwise, since an off-main dispatch tests its own tree
+#      and posts checks beside the pull request's checks, where a reader by name takes the
+#      newer, and a scheduled run's pr-title checks nothing; the ci-ok job's
+#      step "Set every other ci-ok on this head to this job's conclusion" without the `if:`
+#      that skips it on a limited dispatch or after the hold step and runs it even after a
+#      failed verdict otherwise, since a limited dispatch must not change a pull request's
+#      ci-ok checks and the hold step must end the job; the changes job lacking the output
+#      `ref_is_main: ${{
 #      steps.ref.outputs.is_main }}` or its one step `ref`, whose `run:` is exactly `if [
 #      "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >>
 #      "$GITHUB_OUTPUT"` with no `if:`, since an expression's `==` and `!=` ignore case and read
@@ -234,7 +234,7 @@
 #      would answer for an older key and skip the build that fills this one, leaving it empty.
 #  12. a job of ci.yaml whose `if:` lacks `(github.event_name != 'merge_group' ||
 #      github.run_attempt == '1')`, or, for a job whose `if:` admits merge_group alone (the
-#      one cancel job, `cancel-started`), `github.run_attempt == '1'`: a group is
+#      one cancel job, `cancel-started`, and `worker-image`), `github.run_attempt == '1'`: a group is
 #      tested once, and `gh run rerun --failed` leaves out a `changes` that succeeded and hands
 #      the attempt that job's outputs again, so a job gated on `needs.changes.outputs.<x>`
 #      alone runs in full on a re-run attempt of a merge-group run and posts a ci-ok on a head
@@ -336,10 +336,12 @@
 #      `steps.scope.outputs.every_job`, written by the job's scope step, which
 #      ci-router-outputs.test.sh runs and holds to what it selects, and only beside a filter's
 #      verdict: an output that reads it alone is true only on a run that selects every job. Its
-#      other output, `steps.scope.outputs.two_builds_alone`, which a dispatch naming the two-build
-#      job's previous build writes, only dispatch_two_builds and dispatch_two_builds_go may read,
-#      right after the every-job term: read elsewhere it would select another job on a dispatch that
-#      runs that job alone. Also
+#      single-job dispatch outputs are `two_builds_alone` (only dispatch_two_builds and
+#      dispatch_two_builds_go may read it) and `formal_models_deep` (only formal_models may
+#      read it). Each goes right after the every-job term. Read elsewhere, it would select a
+#      different job on a dispatch meant to run one job alone. The filter step uses
+#      `${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone &&
+#      !steps.scope.outputs.formal_models_deep }}`. Also
 #      a changes job with no step of id `scope`, and an output but ref_is_main that does not open
 #      with `${{ steps.scope.outputs.every_job && `, since one written with an older
 #      `github.event_name == 'workflow_dispatch' && 'true'` term selects its job on every dispatch
@@ -484,78 +486,88 @@
 #      not as bash, and does not look for a go test that a script hides. A job with no such step
 #      is not read.
 #  27. .github/workflows/ci-results.yaml, the reusable workflow that runs the program checks of
-#      .dispatch/spec that name one of its jobs and writes each result to Dispatch through the
-#      secrets broker, and .github/workflows/ci-results-push.yaml, the workflow that calls it on a
-#      push, when they are not as follows, naming the rule's letter, the file and the job or the
-#      step (ci_workflow_rules.check_ci_results_workflow; a tree with neither file passes, and a
-#      tree with one of them and not the other is refused under (p), naming the one that is
-#      missing). The depth of a run is the expression `inputs.depth || 'deep'`: a call that passes
-#      no depth gets the input's default, ci, and a scheduled run has no inputs, so it reads deep.
+#      .dispatch/spec that name one of its jobs, each job uploading its report as one run
+#      artifact named for it, which Dispatch reads with the run through its own GitHub App and
+#      writes each result from, and .github/workflows/ci-results-push.yaml, the workflow that
+#      calls it on a push, when they are not as follows, naming the rule's letter, the file and
+#      the job or the step (ci_workflow_rules.check_ci_results_workflow; a tree with neither file
+#      passes, and a tree with one of them and not the other is refused under (p), naming the one
+#      that is missing). The depth of a run is the expression `inputs.depth || 'deep'`: a call
+#      that passes no depth gets the input's default, ci, and a scheduled run has no inputs, so it
+#      reads deep.
 #      (a) ci-results.yaml runs on workflow_call and on the schedule, and ci-results-push.yaml on a
 #      push, and neither on any other trigger, each refusal naming the file and the trigger, since
-#      pull_request_target and workflow_run run this repository's workflow, with its secret, for a
-#      change a fork made, and a push run of ci-results.yaml runs a branch's own copy; (k) the
-#      triggers of ci-results.yaml are exactly a workflow_call with the keys inputs and secrets,
-#      its inputs the one input depth, with `type: string`, `default: ci` and a description or
-#      none, and its secrets the one secret CI_RESULTS_CONFIG, with `required: true`, and one
-#      schedule entry, cron `23 3 * * *` and no other key, and the triggers of ci-results-push.yaml
-#      are exactly a push with the one key branches-ignore, whose list is exactly main,
-#      gh-readonly-queue/** and dependabot/**, since the broker's ref pattern for a result grant
-#      matches refs/heads/main too, so only branches-ignore keeps a push run of main out, each of
-#      these shapes compared with its types too, so a boolean is read as a boolean and a 1 is no
-#      true; (p) ci-results-push.yaml holds exactly one job, whose keys are exactly permissions,
-#      uses and secrets, each compared with its types: its permissions exactly `contents: read`
-#      and `id-token: write`, since the called jobs can hold no permission the caller's job does
-#      not grant; its uses exactly cybermonklabs/legion/.github/workflows/ci-results.yaml@main,
-#      since the broker takes a result entry's workflow at the default branch (job_workflow_ref),
-#      so a run of a branch's own copy writes no result, and a local path or the file at any other
-#      ref is refused naming the text it holds; and its secrets exactly the one key
-#      CI_RESULTS_CONFIG, whose value is `${{ secrets.CI_RESULTS_CONFIG }}`, so the secret is
-#      passed by name alone and inherit is refused. The job has no with:, so the call runs at the
-#      depth ci, and no name: or if:. And no job of another workflow file of .github/workflows,
-#      ci-results.yaml itself among them, calls ci-results.yaml, by its local path
-#      ./.github/workflows/ci-results.yaml or as this repository's file at any ref, whatever
-#      secrets it passes, naming the file and the job, since a call runs the called jobs on the
-#      caller's trigger with the secrets it passes, inherit among them.
+#      Dispatch takes a run of the two on those events alone, pull_request_target and workflow_run
+#      run this repository's workflow, with a token that can write to it, for a change a fork
+#      made, and a push run of ci-results.yaml runs a branch's own copy; (k) the triggers of
+#      ci-results.yaml are exactly a workflow_call with the one key inputs, so it declares no
+#      secret, its inputs the one input depth, with `type: string`, `default: ci` and a
+#      description or none, and one schedule entry, cron `23 3 * * *` and no other key, and the
+#      triggers of ci-results-push.yaml are exactly a push with the one key branches-ignore, whose
+#      list is exactly main, gh-readonly-queue/** and dependabot/**, since Dispatch takes a push
+#      run of any branch and main's results are the schedule's, so only branches-ignore keeps a
+#      push run of main out, each of these shapes compared with its types too; (p)
+#      ci-results-push.yaml holds exactly one job, whose keys are exactly permissions and uses,
+#      each compared with its types: its permissions exactly `contents: read`, since the called
+#      jobs can hold no permission the caller's job does not grant and need no other; its uses
+#      exactly cybermonklabs/legion/.github/workflows/ci-results.yaml@main, since Dispatch takes a
+#      push run only where its referenced workflows name main's copy, at refs/heads/main, and
+#      reads the caller at the run's commit, so a run of a branch's own copy gives no result, and
+#      a local path or the file at any other ref is refused naming the text it holds. So a
+#      secrets: key, a mapping or inherit, is refused, and so are a with:, a name: and an if:, and
+#      the call passes no secret, runs at the depth ci, has its check runs named by the job ids,
+#      and runs on every push its trigger takes. And no job of another workflow file of
+#      .github/workflows, ci-results.yaml itself among them, calls ci-results.yaml, by its local
+#      path ./.github/workflows/ci-results.yaml or as this repository's file at any ref, whatever
+#      it passes, naming the file and the job, since a call runs the called jobs on the caller's
+#      trigger, with the caller's permissions.
 #      In ci-results.yaml: (n) its job go-checks carries `if: (inputs.depth || 'deep') == 'ci'`,
-#      so the schedule starts no run of it; (i) each job runs on ubuntu-24.04; (c) no step saves a
+#      so the schedule starts no run of it; (i) its job formal-models runs on ubuntu-24.04-arm,
+#      the runner ci-caches.yaml fills the elan home on and ci.yaml's formal-models job
+#      (ci-job-formal-models.yaml) runs the same checks on, and each other job on ubuntu-24.04,
+#      each a GitHub-hosted runner, which ends with its job, so nothing a branch's code wrote
+#      outlives it, the refusal naming the job and the runner it runs on; (c) no step saves a
 #      cache (actions/cache, actions/cache/save, a setup-go whose cache is not false, or a local
-#      action whose steps save one), since an entry is not masked, but job formal-models' step
-#      corpus-save, an actions/cache/save pinned by SHA under a key that starts with
-#      models-fuzz-corpus-, with `if: ${{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}`,
-#      after step upload and before step secrets, so it saves at the depth deep alone; (h) no run:
-#      turns on a trace (a set -x or set -o xtrace, a bash -x or sh -x) or runs curl or wget, and
-#      no shell: or defaults.run.shell starts its shell with -x. Each job that runs
-#      ./.github/actions/dispatch-results holds (b)
-#      `id-token: write`, which the broker's exchange needs; (l) no `name:`, since a job with no
-#      name makes a check run named by its id, `<caller job> / <id>` on a push run, and Dispatch
-#      reads the job of each result from that name; (j) steps
-#      checks, tests, upload, secrets and mask (formal-models: with corpus-save after upload) in
-#      that order and with no other step between them, then steps tailnet, report and leave in
-#      that order, each step from tests on with its one `if:`, so no step holds a value of the
-#      secret while the tests run, step mask hides each value before any step reads one, and a
-#      push with no check reads no secret; (e) in steps secrets and mask, the one env key
-#      `CI_RESULTS_CONFIG: ${{ secrets.CI_RESULTS_CONFIG }}`; in step tailnet the inputs
-#      oauth-client-id and audience, each the schedule's member on a scheduled run and the push's
-#      otherwise, and tags, each read as an output of step mask; in step report the env keys
-#      DISPATCH_URL, AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_AUDIENCE and no other, and the
-#      input project, each its one output of step mask; and (g) step tailnet's inputs are those
-#      three, `use-cache: 'false'` and `log-mode: 'quiet'` and no other. In either file: (d) no
-#      expression reads the vars context, since GitHub prints a variable's value unmasked; and (f)
-#      no other expression of ci-results.yaml, and no expression of ci-results-push.yaml but the
-#      value its call passes the secret by, reads the secrets context or an output of step mask,
-#      since a step's name, its run: and, under debug logging, each expression the runner
-#      evaluates reach the public log. So no private value is in either file or in the public log.
-#      And (m) each program check of a spec file (a file directly in .dispatch/spec whose name ends
-#      in .yaml; a document of it with `type: check`, `procedure: program` and a test mapping with
-#      a job) names, as its test's job, a job of ci-results.yaml that runs that action, naming the
-#      file, the check, its job and those jobs, since Dispatch refuses a result of a check whose
-#      job is not the job of the run's check run, so such a check never gets a result; a spec file
-#      this rule cannot parse as YAML is refused naming it, and the spec-check job holds the tree's
-#      other rules. (o) No workflow file of .github/workflows but those two names
-#      CI_RESULTS_CONFIG, since the rules above hold those two files alone, and another workflow,
-#      a pull_request_target one among them, could hand a value to a fork's code or print it
-#      unmasked.
+#      action whose steps save one), since a save carries what a step wrote, a branch's test code
+#      among them, into an entry later runs restore, but job formal-models' step corpus-save,
+#      an actions/cache/save pinned by SHA under a key that starts with models-fuzz-corpus-, with
+#      `if: ${{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}`, after step upload, so it
+#      saves at the depth deep alone: on the schedule, which runs main's commit, or on a push run
+#      of a branch whose caller asks for the depth deep, whose entry stays in that branch's own
+#      cache scope. Each job that reports, one with a step that uses actions/upload-artifact,
+#      holds (l) no `name:`, since a
+#      job with no name makes a check run named by its id, `<caller job> / <id>` on a push run,
+#      and Dispatch reads the job of each result from that name; and (j) steps checks, tests and
+#      upload in that order and with no other step between them, tests and upload each with its
+#      one `if:`, so a push no check names runs no test and uploads nothing; step upload an
+#      actions/upload-artifact pinned by SHA whose with: is exactly
+#      `name: spec-report--<job id>--${{ github.run_attempt }}`,
+#      `path: ${{ runner.temp }}/spec-report/report.jsonl` and `retention-days: 7`, each compared
+#      with its types, since GitHub lists a run's artifacts for the run, not for an attempt, so
+#      naming the artifact for the attempt keeps a rerun that uploads nothing from leaving an
+#      earlier attempt's report to be read for it; Dispatch reads the attempt's report by that name,
+#      within those 7 days; and each line of its run: steps that holds the word go and after it
+#      the word test, but a comment, a line of ci_report_rule.py's REPORT_FORMS, and one of them
+#      such a line, naming the step, the line and the list, as rule 26 reads a job
+#      (ci_report_rule.report_lines), since a -v replaces the -test.v=test2json of go test -json
+#      and a test could then print a line that reads as its own pass, and job formal-models' line
+#      runs the models command, which writes those go test -json events itself, with `--` before
+#      the model ids so no id a spec file names is read as a flag. In either file: (d) no
+#      expression reads the vars context, since GitHub prints a variable's value unmasked; and (q)
+#      no expression reads the secrets context, in any spelling (secrets.X, secrets['X'],
+#      toJSON(secrets), in any case), no `permissions:` of the file or of a job grants
+#      `id-token: write` (that key, or write-all), and no step uses tailscale/github-action, which
+#      joins the tailnet, or ./.github/actions/dispatch-results, the results action, which writes
+#      results through the secrets broker, since Dispatch reads the run with its own App, so no job
+#      needs a private input, and a push run runs the pushed branch's code, which can print what
+#      its job holds to the public log or hand on a token the job can read. And (m) each program
+#      check of a spec file (a file directly in .dispatch/spec whose name ends in .yaml; a
+#      document of it with `type: check`, `procedure: program` and a test mapping with a job)
+#      names, as its test's job, a job of ci-results.yaml that reports, naming the file, the
+#      check, its job and those jobs, since Dispatch takes a check's result only from the report
+#      of the job the check names, so such a check never gets a result; a spec file this rule
+#      cannot parse as YAML is refused naming it, and the spec-check job holds the tree's other
+#      rules.
 #
 # A branch made before the gates and the //ci: lines moved out of ci_job_reads.py keeps its old
 # RULES and GATES there, and .github/ci-filters.yaml, when it merges main: the table refuses to
@@ -699,8 +711,12 @@
 # available` on each, and every closure unknown (1,243 reported problems on an agent pod whose
 # go was go1.27.1 against this repository's go1.27.3). CI never sees it, since setup-go installs
 # the pinned version. The engine therefore resolves the toolchain first, once per module
-# directory and under this machine's own GOMODCACHE and GOPROXY (`go env GOROOT`), and runs
+# directory and GOWORK, under this machine's own GOMODCACHE and GOPROXY (`go env GOROOT`), and runs
 # every go command with that toolchain's own binary under GOTOOLCHAIN=local.
+# A formal model's test module outside the root workspace needs a temporary go.work. The
+# table reads the workspace and module directives with Go's file editors and writes the
+# highest required Go version itself, so writing the workspace does not need that toolchain.
+# The module's go list uses the temporary workspace to resolve its toolchain.
 #
 # EXCLUDED leaves worker_image and browser_image to check-image-trigger-paths.sh, which proves
 # each covers every file its image build reads; each is a file of .github/ci-gates holding its
@@ -723,9 +739,15 @@
 # remedy: it writes each PUSH_WORKFLOWS workflow's on.push.paths. `generate <path>` computes every
 # filter and writes them to <path>, running only what they are computed from - the table, the go
 # commands, the //ci: lines and the listed blocks, which need Bun and the workspace's node_modules
-# - and fails, writing nothing, on any problem of that work, since the filters would then be
-# unknown; ci-filters-generate.sh turns that failure into a file that selects every job. A run of
-# any mode that changes a file of the tree but those that mode writes - the PUSH_WORKFLOWS
+# - and fails, writing nothing, on any error of that work, since the filters would then be
+# unknown; ci-filters-generate.sh turns that failure into a file that selects every job. A warning
+# does not stop it: it writes the filters past one.
+#
+# If a formal model's Go workspace cannot be prepared, generate warns which module could
+# not be read and selects every path for the formal-models job alone. The other filters are
+# still computed, and check reports the unreadable workspace as an error.
+#
+# A run of any mode that changes a file of the tree but those that mode writes - the PUSH_WORKFLOWS
 # workflows for `write`, <path> and <path>.inputs for `generate` - fails as the header says above,
 # and a `generate` run that fails so removes what it wrote. Any other word fails naming the three.
 #

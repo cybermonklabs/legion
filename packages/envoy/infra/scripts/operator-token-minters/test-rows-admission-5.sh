@@ -46,9 +46,10 @@ pin_one_cpu() {
   : >"$world/clusters/operator-cluster/review-record-cpus"
 }
 want_one_cpu_calls() {
-  local call cpus wrong=""
+  local call cpus wrong="" recorded=0
   for call in "$world/clusters/operator-cluster"/review-call-*.json; do
     [ -e "$call" ] || continue
+    recorded=$((recorded + 1))
     call="${call%.json}"
     if [ ! -e "$call.cpus" ]; then
       wrong+="; ${call##*/} wrote no list of its CPUs"
@@ -58,6 +59,7 @@ want_one_cpu_calls() {
     read -r cpus <"$call.cpus" || true
     cpus_one "$cpus" || wrong+="; ${call##*/} ran with CPUs ${cpus:-none} allowed"
   done
+  [ "$recorded" -gt 0 ] || fail "$1: the fake recorded no review call on operator-cluster, so no call was held to one CPU"
   [ -z "$wrong" ] || fail "$1: a review call was not held to one CPU: ${wrong#; }"
 }
 

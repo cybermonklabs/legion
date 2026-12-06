@@ -255,7 +255,7 @@ func TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo(t *testing.T
 	r.wantUntold("after the root's re-admission, the old run's credit standing", pathChild)
 
 	r.inTx(func(tx pgx.Tx) error {
-		return r.records.FillTold(r.ctx, tx, pathChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 4}, time.Now())
+		return r.records.FillTold(r.ctx, tx, pathChild, record.AudienceHolder, r.holderAgent(pathChild), map[record.DesignStep]int{record.DesignStepSpec: 4}, time.Now())
 	})
 	r.wantTold("after the next run read the version its holder stood on, the old run's credit standing", pathChild, record.AudienceHolder, 4, false)
 

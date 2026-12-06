@@ -96,10 +96,11 @@ DEFAULT_EXCEPT=''
 # when the script starts. A test that skips on some servers only is not here: its skip is counted
 # where CI's server runs it (TestAdvancesListEachPriorityOnceHoweverTheDatabaseCollatesTheIDs
 # needs a PostgreSQL built with ICU, which CI's image is).
-EXPECTED_SKIPS='github.com/sjawhar/envoy/internal/cipher/proxyrules FuzzAirlock needs AIRLOCK_MODEL, a built Lean model of the airlock, which the airlock-lean job builds and runs it with
+EXPECTED_SKIPS='github.com/sjawhar/envoy/internal/cipher/proxyrules FuzzAirlock needs AIRLOCK_MODEL, a built Lean model of the airlock, which the formal-models job builds and runs it with
 github.com/sjawhar/envoy/internal/cipher/proxyrules TestModelAgreesOnHostShapes needs AIRLOCK_MODEL, as FuzzAirlock does
 github.com/sjawhar/envoy/internal/cipher/proxyrules TestTheModelRefusesAHostlessEntry needs AIRLOCK_MODEL, as FuzzAirlock does
 github.com/sjawhar/envoy/internal/dispatch/api TestDismissedScaleHoldsTheInboxsReads is a measurement, run only with LEGION_SCALE_TEST=1
+github.com/sjawhar/envoy/internal/dispatch/api TestAnIssuesLegionLiveViewOnTheClock is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestNearCopyRefusalReplay needs DISPATCH_NEARCOPY_CORPUS, a corpus scripts/near-copy-replay.sh writes
 github.com/sjawhar/envoy/internal/dispatch/api TestRelatedRecallOnDuplicates needs DISPATCH_RECALL_CORPUS, a corpus scripts/related-recall.sh writes
 github.com/sjawhar/envoy/internal/dispatch/api TestRelatedCheckLatencyOnRecallCorpus needs DISPATCH_RECALL_CORPUS and DISPATCH_RECALL_LATENCY_ISSUE
@@ -335,6 +336,7 @@ if [ -z "$report" ]; then
   artifacts=()
   if [ -n "${RUNNER_TEMP:-}" ]; then
     mkdir -p "$RUNNER_TEMP/go-test-events"
+    # go_cpu_record.py's RANDOM_INVOCATIONS reads this filename's shape.
     artifacts+=("$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/database-skips-XXXXXX")")
   fi
   pipeline_status=(0 0)

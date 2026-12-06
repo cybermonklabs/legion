@@ -98,7 +98,7 @@ func TestAPersonsAnswerOnAParkedTreeGoesToTheController(t *testing.T) {
 		{"dispatch-46", intake.DispatchAskClosed{Key: "LEGION-ROOT", Ask: "ask-3", Kind: "question", State: "resolved", Actor: scrum}},
 		{"dispatch-47", intake.DispatchAskReply{Key: "LEGION-ROOT", Ask: "ask-3", WaitingOn: "", Actor: scrum, Comment: "c-3"}},
 	} {
-		if _, err := intake.ApplyFact(ctx, pool, "dispatch", step.id, step.fact, admission.engine, admission); err != nil {
+		if _, err := applyRankedFact(t, ctx, pool, "dispatch", step.id, step.fact, admission.engine, admission); err != nil {
 			t.Fatalf("apply %s: %v", step.id, err)
 		}
 	}
@@ -130,7 +130,7 @@ func TestAPersonsResolutionAndReplyAreRelayed(t *testing.T) {
 		"dispatch-53": intake.DispatchAskReply{Key: "LEGION-ROOT", Ask: "ask-3", WaitingOn: "agent", Actor: alice},
 		"dispatch-54": intake.DispatchAskReply{Key: "LEGION-ROOT", Ask: "ask-4", WaitingOn: "", Actor: alice, Comment: "c-4"},
 	} {
-		if _, err := intake.ApplyFact(ctx, pool, "dispatch", id, fact, admission.engine, admission); err != nil {
+		if _, err := applyRankedFact(t, ctx, pool, "dispatch", id, fact, admission.engine, admission); err != nil {
 			t.Fatalf("apply %s: %v", id, err)
 		}
 	}
@@ -159,7 +159,7 @@ func TestAPersonsReplyOnAParkedChildNamesItsRoot(t *testing.T) {
 	root := "LEGION-ROOT"
 	putIssue(t, pool, record.Issue{Key: "LEGION-KID", Tree: root, Parent: &root, Project: testProject, Title: "kid", Phase: phase.Planning,
 		Generation: 1, Status: "in_progress", Rank: "B", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "dispatch-61",
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "dispatch-61",
 		intake.DispatchAskReply{Key: "LEGION-KID", Ask: "ask-9", WaitingOn: "agent", Actor: alice, Comment: "c-9"}, admission.engine, admission); err != nil {
 		t.Fatalf("apply the reply: %v", err)
 	}
@@ -183,7 +183,7 @@ func TestAnAnswerOnARunningTreeSendsNothing(t *testing.T) {
 		"dispatch-72": intake.DispatchAskReply{Key: "LEGION-ROOT", Ask: "ask-1", WaitingOn: "agent", Actor: scrum, Comment: "c-1"},
 		"dispatch-73": intake.DispatchAskReply{Key: "LEGION-ROOT", Ask: "ask-1", WaitingOn: "agent", Actor: alice, Comment: "c-2"},
 	} {
-		if _, err := intake.ApplyFact(ctx, pool, "dispatch", id, fact, admission.engine, admission); err != nil {
+		if _, err := applyRankedFact(t, ctx, pool, "dispatch", id, fact, admission.engine, admission); err != nil {
 			t.Fatalf("apply %s: %v", id, err)
 		}
 	}
@@ -204,7 +204,7 @@ func TestARootReadmittedAfterARelayedDecisionStartsItsArchitectNamingIt(t *testi
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	parkedRoot(t, pool)
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "dispatch-41",
+	if _, err := applyRankedFact(t, ctx, pool, "dispatch", "dispatch-41",
 		intake.DispatchAskClosed{Key: "LEGION-ROOT", Ask: "ask-1", Kind: "question", State: "answered", Actor: alice}, admission.engine, admission); err != nil {
 		t.Fatalf("apply the answer: %v", err)
 	}
@@ -234,7 +234,7 @@ func TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart(t *testing.T) {
 	pool := migratedPool(t)
 	var logged bytes.Buffer
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(&logged, nil)))
-	seedSlotted(t, pool, "LEGION-BUSY", "A")
+	seedSlotted(t, pool, "LEGION-751", "A")
 	parkedRoot(t, pool)
 	readmitRoot(t, pool, admission)
 	if tasks := architectStartTasks(t, pool); len(tasks) != 0 {
@@ -244,7 +244,7 @@ func TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart(t *testing.T) {
 		"dispatch-81": intake.DispatchAskReply{Key: "LEGION-ROOT", Ask: "ask-1", WaitingOn: "agent", Actor: alice, Comment: "c-1"},
 		"dispatch-82": intake.DispatchAskReply{Key: "LEGION-ROOT", Ask: "ask-1", WaitingOn: "agent", Actor: scrum, Comment: "c-2"},
 	} {
-		if _, err := intake.ApplyFact(ctx, pool, "dispatch", id, fact, admission.engine, admission); err != nil {
+		if _, err := applyRankedFact(t, ctx, pool, "dispatch", id, fact, admission.engine, admission); err != nil {
 			t.Fatalf("apply %s: %v", id, err)
 		}
 	}
@@ -255,8 +255,8 @@ func TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart(t *testing.T) {
 		`msg="workflow: a person's decision on a tree waiting for its slot is kept for its architect's start"`) != 1 {
 		t.Fatalf("log %q; want the person's reply logged as kept once and no parked-tree line", logged.String())
 	}
-	apply(t, pool, admission, "busy-parked", intake.DispatchIssue{Key: "LEGION-BUSY", ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated",
-		Status: "backlog", Title: "LEGION-BUSY", Rank: "A", HandedOver: true}, admission.engine)
+	apply(t, pool, admission, "busy-parked", intake.DispatchIssue{Key: "LEGION-751", ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated",
+		Status: "backlog", Title: "LEGION-751", Rank: "A", HandedOver: true}, admission.engine)
 	tasks := architectStartTasks(t, pool)
 	if len(tasks) != 1 || tasks[0] != architectStart(t, pool, admission, "LEGION-ROOT",
 		"While nobody in LEGION-ROOT's tree could hear it, a person decided on the tree: "+
@@ -304,7 +304,7 @@ func TestADecisionOnARootThatWaitsForNoSlotKeepsNothing(t *testing.T) {
 				{"dispatch-91", intake.DispatchAskReply{Key: "LEGION-ROOT", Ask: "ask-1", WaitingOn: "agent", Actor: alice, Comment: "c-1"}},
 				{"dispatch-92", intake.DispatchAskClosed{Key: "LEGION-ROOT", Ask: "ask-2", Kind: "question", State: "answered", Actor: alice}},
 			} {
-				if _, err := intake.ApplyFact(ctx, pool, "dispatch", step.id, step.fact, admission.engine, admission); err != nil {
+				if _, err := applyRankedFact(t, ctx, pool, "dispatch", step.id, step.fact, admission.engine, admission); err != nil {
 					t.Fatalf("apply %s: %v", step.id, err)
 				}
 			}
@@ -739,7 +739,7 @@ func TestAGateOpenedByPolicyNamesNoPerson(t *testing.T) {
 	admission := New(record.NewStore(), engine, 1, testProject, nil)
 	admission.now = func() time.Time { return fixedNow }
 	seedSlotted(t, pool, "LEGION-ROOT", "A")
-	if _, err := intake.ApplyFact(context.Background(), pool, "api", "registered-off",
+	if _, err := applyRankedFact(t, context.Background(), pool, "api", "registered-off",
 		intake.GateRegistered{Issue: "LEGION-ROOT", ArtifactID: "artifact-root", Version: 3, ApprovedVersion: 3, ReviewedBy: alice}, engine, admission); err != nil {
 		t.Fatalf("register the gate: %v", err)
 	}
@@ -762,7 +762,7 @@ func TestARegistrationAlreadyReviewedNamesTheReviewer(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, nil)
 			seedSlotted(t, pool, "LEGION-ROOT", "A")
-			if _, err := intake.ApplyFact(context.Background(), pool, "api", "registered", tc.fact, admission.engine, admission); err != nil {
+			if _, err := applyRankedFact(t, context.Background(), pool, "api", "registered", tc.fact, admission.engine, admission); err != nil {
 				t.Fatalf("register the gate: %v", err)
 			}
 			assertGateNotice(t, pool, "LEGION-ROOT", tc.kind, "user:alice", "dispatch://LEGION-ROOT/spec")
@@ -791,7 +791,7 @@ func TestASpecDecisionNoticeNamesWhoMadeItAndWhere(t *testing.T) {
 					t.Fatalf("put the gate: %v", err)
 				}
 			})
-			if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "review", tc.fact, admission.engine, admission); err != nil {
+			if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "review", tc.fact, admission.engine, admission); err != nil {
 				t.Fatalf("apply the review: %v", err)
 			}
 			notice := assertGateNotice(t, pool, "LEGION-ROOT", tc.kind, "user:alice", "dispatch://LEGION-ROOT/spec")
@@ -823,7 +823,7 @@ func TestARootAPersonsApprovalHandsOverIsToldNoStaleApproval(t *testing.T) {
 		HandedOver: true, PrimaryArtifactID: "artifact-root"}
 	approval := intake.DispatchArtifact{Key: "LEGION-ROOT", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved,
 		Version: 3, Mark: record.EventMark{Seq: 4, At: fixedNow}, Actor: alice, Issue: view}
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "approved", approval, admission.engine, admission); err != nil {
+	if _, err := applyRankedFact(t, ctx, pool, "dispatch", "approved", approval, admission.engine, admission); err != nil {
 		t.Fatalf("apply the person's approval: %v", err)
 	}
 	if told := gateNotices(t, pool, "LEGION-ROOT", "design-approved"); len(told) != 0 {

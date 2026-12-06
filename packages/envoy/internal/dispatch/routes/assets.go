@@ -30,9 +30,11 @@ const (
 var ErrAssetNotFound = errors.New("retained asset not found")
 
 // AssetStore holds the hashed assets of every dashboard build a server process has published
-// (internal/dispatch/dashboard), this process's own among them. The static handler asks it only
-// when this process's build does not hold the file a browser asks for: a page another process
-// served, of another build, while a rolling update or a rollback runs two builds at once.
+// (internal/dispatch/dashboard), this process's own among them, and each build's source maps,
+// under source-maps/<file name>. The static handler asks it only for a file under /assets/ that
+// this process's build does not hold: a page another process served, of another build, while a
+// rolling update or a rollback runs two builds at once. It never asks it for a map, which the API
+// alone reads (GET /api/v2/source-maps/{file}, through apiAssets).
 type AssetStore interface {
 	// GetAsset returns the first of keys, in order, that the store holds, with the whole object
 	// stored under it, at most MaxRetainedAssetSize bytes, in one read, or ErrAssetNotFound when it

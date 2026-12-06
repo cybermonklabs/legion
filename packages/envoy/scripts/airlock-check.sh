@@ -767,8 +767,8 @@ check_k1() {
 
 	# The negative control: the same two runs for names no profile has a proxy block for. A
 	# plain stored value no profile names is served by its own name, so the control adds one to
-	# the stack's memory store. A github-app secret no profile names is refused
-	# (github-app-no-profile), and a broker reads its profiles only at boot, so the github-app
+	# the stack's memory store. An uppercase github-app secret no profile names is refused
+	# (github-app-by-name), and a broker reads its profiles only at boot, so the github-app
 	# half is the stack's own AIRLOCK_PLAIN_GITHUB: a profile of the stack's github-app secret
 	# with no proxy block, whose value, the JSON object of installations, is released to the
 	# command.
@@ -2608,7 +2608,7 @@ check_k15() {
 	(cd "$LEAN_DIR" && lake env lean "$WORK_DIR/Statements.lean") >"$WORK_DIR/statements.txt" 2>&1
 	local statements_status=$?
 	# scripts/airlock-lean-axioms.sh is the one copy of the axiom check, and ci.yaml's
-	# airlock-lean job runs the same one: it runs lake env lean Axioms.lean, keeps the axiom
+	# formal-models job runs the same one: it runs lake env lean Axioms.lean, keeps the axiom
 	# text where this block reads it back, and says on its standard error what is wrong.
 	local bad
 	bad="$(bash "$SCRIPT_DIR/airlock-lean-axioms.sh" "$LEAN_DIR" --axioms-file "$WORK_DIR/axioms.txt" 2>&1 >/dev/null)"

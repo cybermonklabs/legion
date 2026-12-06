@@ -650,11 +650,14 @@ func do(t *testing.T, request *http.Request) (int, string) {
 // failures, webhook refusals and dropped stream subjects are space-delimited patterns anchored on
 // that format's date and time prefix (defined in the deployment repository's listener infrastructure), so
 // routing them into the JSON handler with slog.SetDefault stops three alarms without failing
-// anything. This test holds both halves, so reintroducing that SetDefault reds it. The listener
-// mounts the GitHub route, so all three caches warm up.
+// anything. This test holds both halves, so reintroducing that SetDefault reds it. Both halves
+// also name the process (ENVOY_INSTANCE_ID): the JSON records in an instance field, the bus's text
+// lines in their client name, with no word between the date and time and the message, since the
+// text filters match by position. The listener mounts the GitHub route, so all three caches warm up.
 func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 	t.Parallel()
 	const machineID = "logger-split"
+	const instance = "logger-split-pod"
 	server, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
@@ -671,7 +674,8 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 	registry.StopWatch()
 	client.Close()
 
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, machineID, githubWebhookEnv...)
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, machineID,
+		append([]string{"ENVOY_INSTANCE_ID=" + instance}, githubWebhookEnv...)...)
 	listener.waitHealthy(t)
 
 	restored := listenerJSONRecord(t, listener, "restored role claims")
@@ -696,24 +700,32 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 			warmUp = listenerJSONRecord(t, listener, msg)
 			return listener.Output.String(), warmUp != nil
 		})
-		if warmUp["machine_id"] != machineID {
-			t.Fatalf("the %q record's machine_id = %v, want %q", msg, warmUp["machine_id"], machineID)
+		if warmUp["machine_id"] != machineID || warmUp["instance"] != instance {
+			t.Fatalf("the %q record's machine_id, instance = %v, %v, want %q, %q", msg, warmUp["machine_id"], warmUp["instance"], machineID, instance)
 		}
 	}
 
 	// internal/bus logs its connection lines through the default logger. Taking the server away is
 	// how this test gets one to read.
 	server.Stop(t)
+	// The text line keeps its shape (date, time, then the message), since the deployed filters are
+	// positional; the process is named there by its NATS client name. The poll waits for the main
+	// client's own line: the listener's other clients log their disconnects too, and one of theirs
+	// can come first.
 	textLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} .*envoy nats disconnected`)
-	testwait.Until(t, "a disconnect line in Go's text format after the server stopped", func() (string, bool) {
+	instanceLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO envoy nats disconnected name="envoy-listener ` + instance + `"`)
+	testwait.Until(t, "the main client's disconnect line in Go's text format, date, time, message, naming the client envoy-listener "+instance+", after the server stopped", func() (string, bool) {
 		output := listener.Output.String()
-		if textLine.MatchString(output) {
+		if instanceLine.MatchString(output) {
 			return "", true
 		}
 		if listenerJSONRecord(t, listener, "envoy nats disconnected") != nil {
 			return "internal/bus's disconnect line is a JSON record: the default logger was replaced, and the deployed text metric filters for publish failures, webhook refusals and dropped stream subjects no longer match:\n" + output, false
 		}
-		return output, false
+		if !textLine.MatchString(output) {
+			return "no disconnect line in Go's text format:\n" + output, false
+		}
+		return "no disconnect line in Go's text format names the client envoy-listener " + instance + ":\n" + output, false
 	})
 }
 

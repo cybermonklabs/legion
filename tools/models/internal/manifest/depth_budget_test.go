@@ -38,7 +38,7 @@ func TestDeepBudgetCountsAPerRunTimeoutInPlaceOfItsKindBound(t *testing.T) {
 // tree of its own, so the budget counts one transpile for each entry and one for each fault.
 func TestDeepBudgetCountsOneTranspilePerEntryAndFault(t *testing.T) {
 	f := newFixture(t)
-	ex := temporalEntries(f) // A second entry: the temporal module.
+	ex := temporalEntries(f)
 	for k, v := range ex {
 		f.depth("deep")["exhaustive"].(fields)[k] = v
 	}

@@ -36,6 +36,9 @@
 //     The one line of the cell of <case> under <label> (scored-runs.ts caseCell), which rig.sh cell
 //     prints: a case form's at <count>, and a control form's the control's own over every owner,
 //     with the verdict cells gives it. Exit 2 for a count that is no whole number above 0.
+//   score.ts quota <runs dir> [<label> <case>]
+//     Uncapped counts of eligible controller-p0 runs: one number for the named label and case,
+//     or one tab-separated label, case and count per group with a row.json.
 import {
   existsSync,
   readdirSync,
@@ -54,6 +57,7 @@ import { z } from "zod";
 // sources, so they may reach the sibling plugin by path, as the tests that load its entry do
 // (`src/no-cross-import.test.ts`).
 import { RULE_NAMES, RULE_REFUSAL_OPENING } from "../../../pi-envoy/extensions/askgate/rules-check";
+import type { TranscriptCall } from "./controller-p0-intake";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
 import {
   CheckableFile,
@@ -69,7 +73,6 @@ import {
   QuestionsOutput,
   SharedRunsFile,
 } from "./judge-prompts";
-import { caseName, ownerWalkRun } from "./owner-walk";
 import { byCreatedAt, parseInstant } from "./production-dispatch";
 import {
   BATCH_SCENARIOS,
@@ -79,7 +82,15 @@ import {
   runFields,
   SCORED_SCENARIOS,
 } from "./run-names";
-import { caseCell, cells, modelProblem, ownerWalk, transcriptModels } from "./scored-runs";
+import {
+  caseCell,
+  cells,
+  controllerQuota,
+  modelProblem,
+  ownerWalk,
+  scoreControllerP0Run,
+  transcriptModels,
+} from "./scored-runs";
 import { RunRow, runPass } from "./scored-runs-contracts";
 import {
   CREATED,
@@ -123,6 +134,7 @@ const Call = z.looseObject({
   as: z.string(),
   argv: z.array(z.string()),
   exit: z.number(),
+  dispatchBrokerMode: z.boolean().optional(),
   stdin: z.string().optional(),
   files: z.record(z.string(), z.string()).optional(),
   body: z.string().optional(),
@@ -3153,6 +3165,7 @@ function unscored(
       return `it shares Dispatch database ${database} of Postgres ${postgres} with ${others.join(", ")}, so each could read the other's issue and asks`;
     }
   }
+  const skillNamed = new RegExp(SKILL_NAMED.source);
   if (!lines(path.join(runDir, "out.txt")).at(-1)?.startsWith("exit="))
     return "out.txt has no exit= line: the run never finished";
   const gaps = parsed(path.join(runDir, "calls.jsonl"), Call).filter(
@@ -3188,7 +3201,11 @@ function unscored(
       for (const [other, checkout] of labels)
         if (other !== label && (read === checkout || read.startsWith(`${checkout}/`)))
           return `a ${call.tool} call reads ${other}'s checkout: ${read}`;
-      if (new RegExp(SKILL_NAMED.source).test(read) && !allowed.some((dir) => read.startsWith(dir)))
+      if (
+        (skillNamed.test(read) ||
+          (scenario === "controller-p0" && /\/skills\/legion-controller(?:\/|$)/.test(read))) &&
+        !allowed.some((dir) => read.startsWith(dir))
+      )
         return `a ${call.tool} call reads a skill outside ${label}'s own: ${read}`;
     }
   }
@@ -3253,12 +3270,10 @@ interface Reach {
 }
 /** One tool call of the run, its own or a subagent's (every transcript under sessions/): its tool,
  * its arguments, and its text by where it sits (ReachKind). */
-interface RunCall {
-  tool: string;
-  args: unknown;
+interface RunCall extends TranscriptCall {
   texts: [ReachKind, string][];
 }
-function runCalls(runDir: string): RunCall[] {
+function runCalls(runDir: string, matchCallResults = false): RunCall[] {
   const transcripts = (dir: string): string[] =>
     existsSync(dir)
       ? readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
@@ -3278,7 +3293,11 @@ function runCalls(runDir: string): RunCall[] {
           )
         : [];
   const calls: RunCall[] = [];
-  for (const file of transcripts(path.join(runDir, "sessions")))
+  for (const file of transcripts(path.join(runDir, "sessions"))) {
+    const timing = matchCallResults
+      ? new Map<string, { call: RunCall; started: bigint | undefined; resultSeen?: true } | null>()
+      : undefined;
+    let sourceSession: string | undefined;
     for (const line of lines(file)) {
       let entry: unknown;
       try {
@@ -3287,11 +3306,29 @@ function runCalls(runDir: string): RunCall[] {
         continue;
       }
       const parsed = SessionEntry.safeParse(entry);
-      if (!parsed.success || parsed.data.message?.role !== "assistant") continue;
-      for (const part of parsed.data.message.content ?? []) {
+      if (!parsed.success) continue;
+      const row = parsed.data;
+      const { message, timestamp } = row;
+      if (timing !== undefined && row.type === "session") sourceSession ??= sessionId([row]);
+      if (message?.role === "toolResult" && message.toolCallId !== undefined) {
+        const pending = timing?.get(message.toolCallId);
+        if (pending && !pending.resultSeen && sourceSession !== undefined) {
+          pending.resultSeen = true;
+          const ended = timestamp === undefined ? undefined : parseInstant(timestamp);
+          const { started } = pending;
+          if (started !== undefined && ended !== undefined && started <= ended)
+            pending.call.window = { sourceSession, started, ended };
+        }
+      }
+      if (message?.role !== "assistant") continue;
+      const started =
+        sourceSession === undefined || timestamp === undefined
+          ? undefined
+          : parseInstant(timestamp);
+      for (const part of message.content ?? []) {
         if (part.type !== "toolCall") continue;
         const tool = part.name ?? "tool";
-        calls.push({
+        const call: RunCall = {
           tool,
           args: part.arguments,
           texts:
@@ -3301,9 +3338,20 @@ function runCalls(runDir: string): RunCall[] {
                   ["ran", argumentStrings(part.arguments).join("\n")],
                   ["wrote", contentStrings(part.arguments).join("\n")],
                 ],
-        });
+        };
+        calls.push(call);
+        if (timing !== undefined && sourceSession !== undefined && part.id !== undefined) {
+          const previous = timing.get(part.id);
+          if (previous === undefined) timing.set(part.id, { call, started });
+          else {
+            // A reused tool-call ID cannot identify which call a result belongs to.
+            if (previous !== null) delete previous.call.window;
+            timing.set(part.id, null);
+          }
+        }
       }
     }
+  }
   return calls;
 }
 /** A hit at `at` in `text`, with the text around it on one line. */
@@ -3449,34 +3497,42 @@ function ownPlaces(
 /** `runs <runs dir> --run <name>`: one scored scenario's run, its model.txt, its score and its
  * row.json (the header says each). */
 function scoreScoredRun(runsDir: string, name: string): void {
-  const named = ownerWalkRun(name);
+  const named = runFields(name);
   const dir = path.join(runsDir, name);
-  if (named === undefined || !existsSync(dir)) {
+  if (named?.case === undefined || !SCORED_SCENARIOS.includes(named.scenario) || !existsSync(dir)) {
+    const pattern = name.startsWith("controller-p0-")
+      ? "controller-p0-<family>-<label>-<n>"
+      : "owner-walk-<kind>-<form>-<family>-<label>-<n>";
     console.error(
-      `score.ts: ${dir} is no run of a scored scenario (${SCORED_SCENARIOS.join(", ")}): its directory is owner-walk-<kind>-<form>-<family>-<label>-<n>`
+      `score.ts: ${dir} is no run of a scored scenario (${SCORED_SCENARIOS.join(", ")}): its directory is ${pattern}`
     );
     process.exit(2);
   }
-  const scenario = "owner-walk";
-  const common = { run: name, scenario, label: named.label, case: caseName(named.case) };
+  const { scenario, label } = named;
+  const common = { run: name, scenario, label, case: named.case };
   let row: RunRow;
   try {
     const labels = labelsOf(runsDir);
-    const models = transcriptModels(session(dir));
+    const entries = session(dir);
+    const models = transcriptModels(entries);
     if (models.length > 0) writeFileSync(path.join(dir, "model.txt"), `${models.join("\n")}\n`);
-    const { own } = ownPlaces(dir, named.label, labels);
+    const { own } = ownPlaces(dir, label, labels);
+    const calls = runCalls(dir, scenario === "controller-p0");
     const reason = unscored(
       dir,
       scenario,
       dispatchOf(dir),
-      named.label,
+      label,
       labels,
       sharingOf(runsDir),
-      runCalls(dir),
+      calls,
       own
     );
     if (reason === undefined) {
-      const score = ownerWalk(dir, name, named.label);
+      const score =
+        scenario === "controller-p0"
+          ? scoreControllerP0Run(dir, name, calls, parsed(path.join(dir, "calls.jsonl"), Call))
+          : ownerWalk(dir, name, label);
       row = {
         outcome: "scored",
         ...common,
@@ -3682,6 +3738,19 @@ if (import.meta.main) {
       process.exit(2);
     }
     scoreRuns(rest[0] ?? "", rest[1]);
+  } else if (command === "quota" && (rest.length === 1 || rest.length === 3)) {
+    const [runsDir = "", label, family] = rest;
+    try {
+      if (label !== undefined && family !== undefined) {
+        console.log(controllerQuota(runsDir, { label, family })[0]?.scored ?? 0);
+      } else {
+        for (const { label, family, scored } of controllerQuota(runsDir))
+          console.log(`${label}\t${family}\t${scored}`);
+      }
+    } catch (error) {
+      console.error(`score.ts: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
   } else if (command === "cells" && (rest.length === 2 || rest.length === 3)) {
     // The counts of `<label>\t<case>` keys, as JSON: rig.sh check-stored reads them from the Job's
     // own cell lines, one count a case, since a Job runs each case to its form's runs. Anything
@@ -3729,7 +3798,7 @@ if (import.meta.main) {
     }
   } else {
     console.error(
-      "usage: score.ts live-read <run dir> <skills dir> <omp logs dir> | runs <runs dir> [<scenario>] | runs <runs dir> --run <name> | cells <runs dir> <scenario> [<counts json>] | cell <runs dir> <scenario> <stage> <label> <case> <count>"
+      "usage: score.ts live-read <run dir> <skills dir> <omp logs dir> | runs <runs dir> [<scenario>] | runs <runs dir> --run <name> | cells <runs dir> <scenario> [<counts json>] | cell <runs dir> <scenario> <stage> <label> <case> <count> | quota <runs dir> [<label> <case>]"
     );
     process.exit(2);
   }

@@ -171,7 +171,7 @@ func TestAnExitedApalacheServerIsNamedAndReplaced(t *testing.T) {
 			ports = append(ports, endpointOf(c))
 			return transpiledFrom(t, c)
 		case tlcSourceOf(t, c) == "baseline":
-			servers.first(t).kill() // The server crashes once the baseline's transpile is done.
+			servers.first(t).kill()
 			return checker.Output{Text: tlcOK}
 		}
 		return checker.Output{Text: tlcBad, Code: 1}
@@ -248,8 +248,8 @@ func TestTranspileBoundCoversTheServersStart(t *testing.T) {
 	const detail = "quint compile --target=tlaplus main: timed out after 1s; raise depths.ci.exhaustive.timeouts.transpile"
 	for _, tc := range []struct {
 		name     string
-		start    time.Duration // The server's start, of the transpile's 1s.
-		timesOut bool          // The baseline's command reaches its bound.
+		start    time.Duration
+		timesOut bool
 		bounds   []time.Duration
 		rows     []string
 	}{
@@ -268,7 +268,7 @@ func TestTranspileBoundCoversTheServersStart(t *testing.T) {
 				return servers.start(ctx, c, port)
 			}
 			var mu sync.Mutex
-			var bounds []time.Duration // The time each command had left, to its deadline.
+			var bounds []time.Duration
 			synctest.Test(t, func(t *testing.T) {
 				s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
 					switch {
@@ -351,7 +351,7 @@ func TestTranspileBoundStartsOnceItHoldsItsSlot(t *testing.T) {
 			t.Fatal(err)
 		}
 		go func() {
-			time.Sleep(5 * time.Second) // The other check's run, inside its own bound.
+			time.Sleep(5 * time.Second)
 			s.slots.release(1)
 		}()
 		dir := filepath.Join(s.work, "tree")
@@ -375,7 +375,7 @@ func TestTranspileStopsWaitingForTheServerAtItsDeadline(t *testing.T) {
 			_, _, err := s.transpiled(t.Context(), q, dir, filepath.Join(dir, "model.qnt"), "main", time.Minute)
 			first <- err
 		}()
-		synctest.Wait() // The first transpile holds the server's lock, in its 3s start.
+		synctest.Wait()
 		file(t, s.work, "other/model.qnt", "other\n")
 		other := filepath.Join(s.work, "other")
 		began := time.Now()
@@ -411,12 +411,12 @@ func TestFailedTranspileStopsWaitingForARestartAtItsDeadline(t *testing.T) {
 			if c.Dir == other {
 				return transpiledFrom(t, c)
 			}
-			servers.first(t).kill() // The server crashes under this transpile's command,
+			servers.first(t).kill()
 			go func() {
 				_, _, err := s.transpiled(t.Context(), q, other, filepath.Join(other, "model.qnt"), "main", time.Minute)
 				restarted <- err
 			}()
-			synctest.Wait() // and another transpile restarts it, holding the server's lock 3s.
+			synctest.Wait()
 			return checker.Output{Code: 1, Stderr: "error: Apalache server unavailable\n"}
 		}
 		began := time.Now()
@@ -464,7 +464,7 @@ func TestFailedTranspileTakesNoFreeLockAfterItsDeadline(t *testing.T) {
 		s, q, servers := transpileFixture(t, 1, 0)
 		s.Capture = func(_ context.Context, c checker.Command) checker.Output {
 			servers.first(t).kill()
-			time.Sleep(time.Until(c.Deadline)) // Its output is read once the deadline has passed.
+			time.Sleep(time.Until(c.Deadline))
 			return checker.Output{Code: 1, Stderr: "error: Apalache server unavailable\n"}
 		}
 		dir := filepath.Join(s.work, "tree")
@@ -534,16 +534,16 @@ func TestApalacheServerLockWakesAWaiterAnotherArrivedBeside(t *testing.T) {
 			a.unlock()
 		}
 		transpiles.Go(take)
-		synctest.Wait() // The waiter waits on the server's condition.
+		synctest.Wait()
 		transpiles.Go(func() {
 			time.Sleep(time.Second) // On the fake clock: once the arrival and the waiter have both taken the lock.
 			if a.free.L != sync.Locker(&a.mu) {
 				t.Error("the server's condition does not wait on the server's mutex")
 			}
 		})
-		transpiles.Go(take) // The arrival, beside the waiter.
+		transpiles.Go(take)
 		synctest.Wait()
-		a.unlock() // The release wakes both.
+		a.unlock()
 		transpiles.Wait()
 		if took.Load() != 2 {
 			t.Fatalf("%d of the two transpiles took the lock", took.Load())
@@ -614,7 +614,7 @@ func TestApalacheServerThatNeverAcceptsReachesTheTranspileBound(t *testing.T) {
 	var waited time.Duration
 	s.StartServer = func(ctx context.Context, _ checker.Command, _ int) (Server, error) {
 		began := time.Now()
-		<-ctx.Done() // It never accepts a connection.
+		<-ctx.Done()
 		waited = time.Since(began)
 		return nil, fmt.Errorf("pid 1000 did not accept a connection: %w", ctx.Err())
 	}
@@ -749,7 +749,7 @@ func TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile(t *testing.T) 
 	type entry struct {
 		q               *search
 		name, dir, file string
-		own             string // The TLA+ of a transpile on a server of its own.
+		own             string
 	}
 	var entries []entry
 	for _, m := range catalog.Models() {
