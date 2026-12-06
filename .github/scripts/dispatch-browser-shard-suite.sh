@@ -204,8 +204,9 @@ esac
 # that names no project, which this is not. The alone job names them, one machine each.
 #
 # `list` beside `blob`: the blob reporter prints nothing, and this leg's row count is
-# read from the list reporter's `Running N tests using M workers` line, which the merge
-# job reports against the merged report's own count. $projects and $lane_files are left
+# read from the list reporter's `Running N tests using M workers` line, which the leg's
+# own check (`dispatch-browser-leg-check.sh own`) holds against the leg's own blob, and
+# the report's reading one against the merged report. $projects and $lane_files are left
 # unquoted on purpose, to split into words.
 #
 # `./e2e/failure-reporter.ts` beside them, and it has to be named HERE: a `--reporter`

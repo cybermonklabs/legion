@@ -79,7 +79,7 @@ jobs:
       lane: full
       job: dispatch-browser
   # The lane's report, as ci.yaml's dispatch-browser-report makes it, and for the reasons
-  # .github/ci-notes/ci.md#the-report-jobs-of-the-browser-suite gives: it runs after the lane
+  # .github/ci-notes/ci-job-dispatch-browser-report.md#the-jobs gives: it runs after the lane
   # whatever the lane concluded, unless the run was cancelled or the lane skipped; it reads this
   # run's jobs itself (`actions: read`), then runs the report action, under `!cancelled()` so a
   # refused read skips none of the action's steps. It posts no check, so no `checks: write`. The

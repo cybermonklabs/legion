@@ -1188,6 +1188,15 @@ count (e2e/shard-split.ts says why), so a local `--shard` run holds the rows the
 that number holds; the shard job names it in its own list for the same reason as above. With
 E2E_MEASURE_FILE set, the timing fixture's reporter writes one row per test beside the list
 reporter's own output (e2e/measure-reporter.ts); without it the run is untouched.
+With DISPATCH_E2E_LEG_ROWS_DIR set, `shard-reporter.ts` also writes the leg's two row lists
+there, `shard-<N>.selection.jsonl` and `shard-<N>.ran.jsonl`, and
+`bun e2e/tools/leg-rows.ts <rows-dir> shard-1 shard-2 ...`, from packages/dispatch, holds the
+lists of the legs it names against each other: it fails on a row of the selection that no leg
+ran, that two ran, that one leg ran twice or that is outside the selection. Each shard and alone
+leg of the CI lane runs it in its step "Compare the shard legs' row ids"
+(.github/scripts/dispatch-browser-leg-check.sh), over the legs' rows artifacts, and so can a
+person, over the lists of a local `--shard` run or of a CI run's
+`<job>-rows-shard-<N>-<attempt>` artifacts copied into one directory.
 
 `trace`:
 One value for both runs. `retain-on-first-failure` records the first attempt and keeps it

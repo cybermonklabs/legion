@@ -2,7 +2,7 @@
 # Tests for the report job's reads of its own run: the step "Read this run's jobs" of ci.yaml's
 # dispatch-browser-report job writes $RUNNER_TEMP/jobs.json, readings one and three of the report
 # action read that list and no other copy of it, and readings two and four read the merged report
-# alone. Each case is one row of INFRA-7837's plan:
+# alone. Each case is one row:
 #
 #   R1  the first step writes the list, readings one and three read it, and neither writes it;
 #   R2  reading one stops at its usage check before it writes anything: reading three still names

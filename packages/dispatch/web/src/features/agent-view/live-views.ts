@@ -17,6 +17,8 @@ import { DEFAULT_PANE_SHARE } from "./workspace-width";
  *  it and hands it back here, and takes it from here when the view wakes. */
 export interface LivePlace {
   readonly id: string;
+  /** The same turn's stored key once known, for a waking view that has no local Send alias. */
+  readonly dispatchTurn?: string;
   /** Its top edge in pixels below the viewport's own top edge; negative once scrolled past. */
   readonly top: number;
 }
@@ -456,7 +458,14 @@ export class LiveViews {
     const held = entry?.place;
     // The same turn at the same offset is where the reader already was, which tells nobody
     // anything: the hook reports the place on every scroll event it answers.
-    if (entry === undefined || (held?.id === place?.id && held?.top === place?.top)) return;
+    if (
+      entry === undefined ||
+      (held?.id === place?.id &&
+        held?.top === place?.top &&
+        held?.dispatchTurn === place?.dispatchTurn)
+    ) {
+      return;
+    }
     entry.place = place;
     this.#notify();
   }

@@ -36,7 +36,7 @@ SCRIPTS = ".github/scripts"
 BROWSER = ".github/workflows/dispatch-browser.yaml"
 CI = ".github/workflows/ci.yaml"
 FALLBACKS = ("tool-fallback", "tool-fallback-arm")
-BASE_BUDGET = {"shard": 59, "alone": 37, "multiprocess": 33, "embedder": 19,
+BASE_BUDGET = {"shard": 75, "alone": 37, "multiprocess": 33, "embedder": 19,
                "visual": 15, "tool-fallback": 22, "tool-fallback-arm": 45}
 JOBS = tuple(BASE_BUDGET)
 PRODUCERS = {job: (("ci-images",) if job in FALLBACKS else
@@ -275,9 +275,12 @@ def inventory(root, docs, ci, job):
         check(wait.get("env", {}).get("WAIT_IN_PLACE_PRODUCERS") == "ci-images", "fallback must bind WAIT_IN_PLACE_PRODUCERS: ci-images")
         check("--step" in command and command[command.index("--step") + 1] == "Fill the copy of every tool asset the package does not hold",
               "fallback must wait for the tool-fill step, not producer completion")
-        check(all("actions/checkout@" in str(step.get("uses", "")) for step in steps[:position]),
+        # Before the wait stand only the steps that read no tool copy: the checkouts, and on
+        # tool-fallback the step that finds main's commit under a merge group (id base).
+        checkouts = [i for i, step in enumerate(steps) if "actions/checkout@" in str(step.get("uses", ""))]
+        check(all("actions/checkout@" in str(step.get("uses", "")) or step.get("id") == "base" for step in steps[:position]),
               "fallback must wait immediately after its independent checkouts")
-        check(position == (2 if job == "tool-fallback" else 1), "fallback wait must follow every checkout and precede mirror reads/watch")
+        check(bool(checkouts) and position == checkouts[-1] + 1, "fallback wait must follow every checkout and precede mirror reads/watch")
     else:
         check("WAIT_IN_PLACE_PRODUCERS" not in wait.get("env", {}), "internal browser waits must not set WAIT_IN_PLACE_PRODUCERS")
         check("--caller" in command and command[command.index("--caller") + 1] == "dispatch-browser", "browser wait must bind inputs.job as caller")
