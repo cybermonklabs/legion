@@ -75,16 +75,22 @@ module merge_window_test {
   }
 
   run sharedHeadTest = {
+    // 4 moves to 2's head, with its facts read there. It is approved only at the older head 5, so it is not ready
+    // and nothing its readiness needs is unread.
     val f = { ...initialFacts, prs: initialFacts.prs
       .setBy(1, p => { ...p, approvals: Set(1) })
-      .setBy(4, p => { ...p, head: 2, rank: rank(0, "B", "U") }) }
+      .setBy(4, p => { ...p, head: 2, factsHead: 2, rank: rank(0, "B", "U") }) }
     val v = evaluateHead(f, 2)
+    // The same move with 4's facts still read at its old head 4: its own `state` is unread.
+    val stale = { ...f, prs: f.prs.setBy(4, p => { ...p, factsHead: 4 }) }
     all {
       assert(v.members.keys() == Set(2, 4)),
       assert(v.members.get(2).holders == Set(1)),
       // R6 (spec version 15): 4 is not ready, so the head is judged at 2's rank and 4 shows 2's verdict.
       assert(v.members.get(4) == verdict(4, "held", Set(1), Set())),
       assert(not(v.passes)),
+      // R8: a member whose own readiness fact is unread keeps its own verdict (subjectUnread).
+      assert(evaluateHead(stale, 2).members.get(4) == verdict(4, "not-judged", Set(), Set("state"))),
     }
   }
 
@@ -1237,6 +1243,50 @@ module merge_window_test {
         .setBy(2, p => { ...p, unread: Set("checks") }) }, 2) == verdict(2, "not-judged", Set(), Set("checks"))),
       // Control: with the rank read and no conflicting holder, the same subject is Free.
       assert(judge({ ...initialFacts, conflicts: Set() }, 2) == verdict(2, "free", Set(), Set())),
+    }
+  }
+
+  // ## A member's own unread fact at a shared head keeps its own verdict (R8)
+  //
+  // A shared head is judged at its top ready request (R6), but a nonqueued member whose own stack, delivery rank
+  // or readiness fact is unread keeps its own Not judged verdict, so the head's one check fails: a passing check
+  // would let that member enter the queue too. The code keeps it so (window.go, judgeHead: `case w.queued(i),
+  // own[k].subjectUnread`); the Go replay found the model's head verdict free there (README, "A member's own
+  // unread fact at a shared head, found by the Go replay").
+  run sharedHeadMemberOwnUnreadChecksTest = {
+    // #3 is approved at head 2, which it shares with #2, and the read of its checks failed, so it is not ready and
+    // its readiness names `checks`. #2, ready at head 2, is the head's top, and nothing holds it.
+    val f = { ...initialFacts, prs: initialFacts.prs
+      .setBy(3, p => { ...p, head: 2, factsHead: 2, checksHead: 2, approvals: Set(2), unread: Set("checks") }) }
+    val read = { ...f, prs: f.prs.setBy(3, p => { ...p, unread: Set() }) }
+    val v = evaluateHead(f, 2)
+    all {
+      assert(topsAt(f, 2) == Set(2) and readiness(f.prs.get(3)) == { ready: false, unread: "checks" }),
+      assert(v.members.get(2) == verdict(2, "free", Set(), Set())),
+      // #3 is Not judged on its own checks, and the head fails.
+      assert(v.members.get(3) == verdict(3, "not-judged", Set(), Set("checks"))),
+      assert(not(v.passes)),
+      // Control: with its checks read, #3 is ready and free, and the head passes.
+      assert(evaluateHead(read, 2).members.get(3) == verdict(3, "free", Set(), Set())),
+      assert(evaluateHead(read, 2).passes),
+    }
+  }
+  run sharedHeadMemberOwnUnreadRankTest = {
+    // #4 shares head 2 with #2. It is approved only at the older head 5, so it is not ready and nothing its
+    // readiness needs is unread, and the read of its issue link failed, so its own delivery rank is unread.
+    val f = { ...initialFacts, prs: initialFacts.prs
+      .setBy(4, p => { ...p, head: 2, factsHead: 2, checksHead: 2, rank: { ...p.rank, known: false, unread: "issue" } }) }
+    val read = { ...f, prs: f.prs.setBy(4, p => { ...p, rank: initialFacts.prs.get(4).rank }) }
+    val v = evaluateHead(f, 2)
+    all {
+      assert(topsAt(f, 2) == Set(2) and readiness(f.prs.get(4)) == { ready: false, unread: "" }),
+      assert(v.members.get(2) == verdict(2, "free", Set(), Set())),
+      // #4 is Not judged on its own issue link, and the head fails.
+      assert(v.members.get(4) == verdict(4, "not-judged", Set(), Set("issue"))),
+      assert(not(v.passes)),
+      // Control: with its rank read, #4 shows its top #2's verdict, and the head passes (R6).
+      assert(evaluateHead(read, 2).members.get(4) == verdict(4, "free", Set(), Set())),
+      assert(evaluateHead(read, 2).passes),
     }
   }
 }

@@ -120,6 +120,14 @@ var modelScenarios = []modelScenario{
 	{"conflictAnswerRefused", 2, []modelReach{{"#4 Not judged on its conflict with #2 alone", func(p modelPost) bool {
 		return p.head == 4 && p.members[4].kind == "not-judged" && slices.Equal(p.members[4].unread, []string{"conflict"})
 	}}}},
+	{"sharedHeadOwnUnreadChecks", 1, []modelReach{{"head 2 failing, #3 Not judged on its own checks beside the free top #2 (R8)", func(p modelPost) bool {
+		return p.head == 2 && !p.passes && p.members[2].kind == "free" && p.members[3].kind == "not-judged" &&
+			slices.Equal(p.members[3].unread, []string{"checks"})
+	}}}},
+	{"sharedHeadOwnUnreadRank", 1, []modelReach{{"head 2 failing, #4 Not judged on its own issue beside the free top #2 (R8)", func(p modelPost) bool {
+		return p.head == 2 && !p.passes && p.members[2].kind == "free" && p.members[4].kind == "not-judged" &&
+			slices.Equal(p.members[4].unread, []string{"issue"})
+	}}}},
 }
 
 // TestVerdictAgreesWithTheModel replays the merge-window model's traces (tests/models/merge-window)

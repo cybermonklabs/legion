@@ -385,6 +385,16 @@ module merge_window {
     rs.forall(r => r.known) and qs.exists(s => s.known and rs.forall(r => compareRank(s, r) == -1))
   // The unread facts of the ranks rs.
   pure def unreadRanks(rs: Set[DeliveryRank]): Set[str] = rs.filter(r => not(r.known)).map(r => r.unread)
+  // R8 (spec b-r-unknown): a pull request's own unread facts, its delivery rank (its issue link or rank read failed)
+  // and the fact its readiness could not read. They are its own uncertainty, so they give it no new success.
+  pure def ownUnread(p: PullRequest): Set[str] =
+    (if (not(p.rank.known)) Set(p.rank.unread) else Set())
+      .union(if (unreadState(p)) Set(readiness(p).unread) else Set()).filter(r => r != "")
+  // Subject n's own stack (its trunk not read, or its chain broken), delivery rank or readiness fact is unread: the
+  // code's subjectUnread (window.go, judge). Such a subject is Not judged on its own fact unless a holder names it
+  // (judgeIn, judgeRun), and at a shared head it keeps that verdict (evaluateHeadIn).
+  pure def subjectUnread(f: Facts, cs: int -> Chain, n: int): bool =
+    not(trunkKnown(f.prs.get(n))) or cs.get(n).broken or ownUnread(f.prs.get(n)) != Set()
   // plan-window:402-405, `Evaluate`'s steps 4 and 5, and R25: subject n's conflict verdict read from its run, with
   // the change of each layer x compared at the ranks at.get(x), and each Q at its own effective ranks. A Q at the
   // subject's head or at the layer's head lands in the same commit, and a Q in the subject's stack lands with it,
@@ -422,12 +432,9 @@ module merge_window {
         .union(if (unreadHolder(other)) Set("state") else Set())
     }).flatten()
     val holders = held.map(e => e._2)
-    // R8 (spec b-r-unknown): the subject's own unread delivery rank (its issue link or rank read failed) and its own
-    // unread readiness fact are its own uncertainty, so they give it no new success; they appear in its unread facts
-    // and leave it Not judged when no holder names it, as production's judge does (window.go:427-434).
-    val ownUnread = (if (not(p.rank.known)) Set(p.rank.unread) else Set())
-      .union(if (unreadState(p)) Set(readiness(p).unread) else Set()).filter(r => r != "")
-    val allUnread = unread.union(ownUnread)
+    // R8 (spec b-r-unknown): the subject's own unread facts (ownUnread) appear in its unread facts and leave it Not
+    // judged when no holder names it, as the code's judge does (window.go, judge).
+    val allUnread = unread.union(ownUnread(p))
     verdict(n, if (holders.size() > 0) "held" else if (allUnread.size() > 0) "not-judged" else "free", holders, allUnread)
   }
   // A nonqueued subject's conflict verdict v with the order part of its head: held while a conflict or an order
@@ -487,6 +494,9 @@ module merge_window {
   // at h (judgeIn), so neither does the verdict the head shares. R18: one order part serves every request at h. It
   // joins each nonqueued member's verdict after the conflict verdicts are shared. A queued member preserves the
   // one check's success for its stay, even when an unqueued alias is Held or Not judged; its diagnostic stays.
+  // R8 (spec b-r-unknown): a nonqueued member whose own stack, delivery rank or readiness fact is unread
+  // (subjectUnread) keeps its own verdict, Not judged unless a holder names it, so the head fails: a passing check
+  // would let that member enter the queue too (window.go, judgeHead).
   pure def evaluateHeadIn(f: Facts, cx: Ctx, h: int, faults: Faults): HeadVerdict = {
     val order = orderPartWith(f, cx, h, faults)
     val own = subjectsAt(f, h).mapBy(n => judgeIn(f, cx, noOrderPart, n, faults))
@@ -497,7 +507,7 @@ module merge_window {
     val headHolders = if (best == 2) atBest.map(m => own.get(m).holders).flatten() else Set()
     val headUnread = if (best == 1) atBest.map(m => own.get(m).unread).flatten() else Set()
     val shared = if (faults.perMember or tops.size() == 0) own
-      else own.keys().mapBy(n => if (f.prs.get(n).queued) own.get(n)
+      else own.keys().mapBy(n => if (f.prs.get(n).queued or subjectUnread(f, cx.cs, n)) own.get(n)
         else { ...own.get(n), kind: headKind, holders: headHolders, unread: headUnread })
     val members = shared.keys().mapBy(n =>
       if (f.prs.get(n).queued) judgeIn(f, cx, order, n, faults) else withOrder(shared.get(n), order))
