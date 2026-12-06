@@ -4,6 +4,8 @@ body: |-
   message waits released after its pod is replaced or ends from outside. It keeps
   its session and end record, clears its locator, and starts again when work arrives.
   A held suspension keeps its source, and the controller still relaunches.
+  A gone-pod sweep reports a pod only while a settled claim still records it, not
+  from an earlier snapshot whose claims have since released that pod.
   Claim views show registrationDeadline, launchFailures and launchFailureLimit only
   while the matching live incarnation has an armed registration timer. Contract
   entry 20261206164843_claim-registration-view hides these fields from older callers.

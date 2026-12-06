@@ -314,6 +314,67 @@ func TestARoundOverAGonePodIsEndedAgainAfterARestart(t *testing.T) {
 	}
 }
 
+// The sweep reads the claims from the store once, at its tick, and walks the issues after it. A
+// machine can let its pod's process go between the two, as the release of a claim with no work
+// does when it clears the claim's locator, and the group the walk reads then still records the
+// pod the claim has left. Where that pod is gone and no round is open over it, the sweep says the
+// issue's claims record a pod that is not there only while a claim still records it, as its
+// machine publishes it now with no decision in flight (roundGroup). A claim whose machine is
+// deciding is left to the next sweep, which reads it settled. Read from the tick's group alone,
+// the line named a pod no claim recorded any more, once for each issue a booted daemon had just
+// released (TestABootedDaemonReleasesAClaimWithNoWorkWhosePodWent).
+func TestAGonePodWithNoRoundIsReportedOnlyWhileASettledClaimRecordsIt(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the claims let the pod's process go after the tick read them", func(t *testing.T) {
+		t.Parallel()
+		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+		rig.podGone()
+		group := rig.snapshot()
+		for _, c := range group {
+			if podOf(c.Locator) != podUpdatePod {
+				t.Fatalf("the tick's read holds the %s at %+v, want it recording the pod %s", c.Role, c.Locator, podUpdatePod)
+			}
+		}
+		for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
+			rig.suspendBy(role, supervise.SuspendedByReleased)
+		}
+
+		rig.s.reconcilePodUpdates(rig.ctx, group)
+
+		if lines := loggedLines(t, rig.logs.String(), gonePodSweepLogMsg); len(lines) != 0 {
+			t.Fatalf("the sweep over the tick's read said %d times that the claims record the gone pod, want never: each machine had let that pod's process go: %+v",
+				len(lines), lines)
+		}
+	})
+
+	t.Run("a deciding claim waits for the next sweep, which reports it settled", func(t *testing.T) {
+		t.Parallel()
+		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+		rig.podGone()
+		release := rig.holdInDecision(claim.RoleImplementer)
+
+		rig.tick()
+		if lines := loggedLines(t, rig.logs.String(), gonePodSweepLogMsg); len(lines) != 0 {
+			t.Fatalf("the sweep said %d times that the claims record the gone pod while the implementer's machine was deciding, want never: its published view may be the one that decision replaces: %+v",
+				len(lines), lines)
+		}
+
+		release()
+		rig.settleAll()
+		rig.tick()
+
+		lines := loggedLines(t, rig.logs.String(), gonePodSweepLogMsg)
+		if len(lines) != 1 {
+			t.Fatalf("the sweep after the decision said %d times that the claims record the gone pod, want once: the settled implementer still records it: %+v",
+				len(lines), lines)
+		}
+		if line := lines[0]; line["level"] != "INFO" || line["issue"] != podUpdateIssue || line["pod"] != podUpdatePod {
+			t.Errorf("the line is %+v, want it at INFO naming the issue %s and the pod %s", line, podUpdateIssue, podUpdatePod)
+		}
+	})
+}
+
 // driftingIssue seeds an issue beside the rig's own: a tree of its own, with one ready
 // implementer in pod, a pod the runtime answers drifted, supervised by the rig's daemon as a boot
 // restores a claim. It is the issue the project's open-round limit holds back while another holds
