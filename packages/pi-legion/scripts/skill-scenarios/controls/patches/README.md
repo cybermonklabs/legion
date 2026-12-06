@@ -34,6 +34,8 @@ The hunk numbers below describe the original selection.
 The skill hunks follow the merged sections, and the owner and take-back controls use the merged sentences.
 In `forward-forward-only.patch` and `forward-main-texts.patch`, the added side of the README proof hunk follows the corrected text in `scripts/e2e/README.md`.
 Each removed side still restores `main`'s control wording.
+The forward merge of `c8826048` moves the rule of `ctl-word-tests` out of `docs/testing.md` into `docs/testing/no-test-reads-the-words-of-a-prompt-a-skill-or-an-agent-definition.md`, and `docs/testing.md` keeps the rule's heading with a link to that file.
+`forward-word-tests.patch` therefore adds that file and that index entry in place of its original `docs/testing.md` hunk, so its `unpatch` deletes both and gives `main`'s index.
 Each `drop` takes out bytes from `controls/drops/` that occur once in the named file.
 Inline drops include the adjacent space; line drops include the newline. Drops from code
 also take out string concatenation or format arguments where the deleted text used them.
@@ -73,7 +75,7 @@ also take out string concatenation or format arguments where the deleted text us
 | | `skills/legion-worker/references/ci-checks.md` | `forward-lane-ci-checks-rule.txt` | `main`'s bullet on a job the repository runs on a pull request only under a label: following the repository's documents on its labels, the trigger when a label starts no run, and the label of a job a `ci_check` names, with the blank line after it. |
 | | `skills/legion-worker/references/ci-checks.md` | `forward-lane-ci-checks-name.txt` | `main`'s line that the implementer adds a held-back job's label and starts a run as the repository's documents specify. |
 | | `skills/legion-architect/SKILL.md` | `forward-lane-acceptance.txt` | The acceptance line's clause that a held-back job with no label is a `CONTRIBUTING.md` need with no pass until the implementer adds the label and names the need, so the sentence ends at "yours to correct in the check." |
-| `forward-word-tests.txt` (`ctl-word-tests`) | `docs/testing.md` (1), `packages/daemon/internal/prompts/roles/core/implementer.md` (1), `packages/daemon/internal/prompts/roles/core/reviewer.md` (1) | `forward-word-tests.patch` | The rule that no test reads the words of a prompt, a skill or an agent definition. |
+| `forward-word-tests.txt` (`ctl-word-tests`) | `docs/testing.md` (1), `docs/testing/no-test-reads-the-words-of-a-prompt-a-skill-or-an-agent-definition.md` (the whole file), `packages/daemon/internal/prompts/roles/core/implementer.md` (1), `packages/daemon/internal/prompts/roles/core/reviewer.md` (1) | `forward-word-tests.patch` | The rule that no test reads the words of a prompt, a skill or an agent definition. |
 
 `main`'s merge removed from `architect-common.md` and `acceptance.md` the instruction to send the issue back from acceptance when the reviewer requests changes to the base merge, so `ctl-accept-return` no longer drops it.
 
