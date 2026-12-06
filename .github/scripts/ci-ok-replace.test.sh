@@ -24,6 +24,12 @@
 # stopped, is a cancel of its whole run (CL4) as captured; its cases of one job cancelled from
 # outside take that run's annotation of the whole run's cancel out, as a stated mutation.
 #
+# The failure lines of the test runners that the required jobs run (runner-shutdown.sh, "The
+# failure markers") are put into F-a's log and F-q's, and into form 1's, each in its runner's own
+# format, as stated mutations: no captured log holds a go test, gotestsum, pytest or vitest
+# failure. The case of three `classify` calls on one cache holds their writes of one file in a
+# stand-in mv until all three have written, so their overlap is no matter of timing.
+#
 # The inventories read the checkout's workflow files through the script's own reader, sourced, and
 # through `classify`: each name the reader renders, and each name of the whole run F-i, is classed
 # as a job that a cancel ended before it ran, which is CL7 when the name has one limit and CL6b when
@@ -377,12 +383,14 @@ jobs "$(record 144727509829 ".started_at = \"$(started_for ci-job-claude-envoy.y
 annotate 144727509829
 expect 'claude-envoy / claude-envoy' CL6 failure
 
-echo "case: class: CL6 a matrix leg with no name cancelled at its 40 minutes"
+echo "case: class: CL6 a matrix leg with no name cancelled at its limit"
 # Stated mutations: F-b's job 143030674554, `dispatch-browser / shard (3)`, concluded `cancelled`,
-# it and its one cancelled step ending 40 minutes after its start, with no annotation.
+# it and its one cancelled step ending at 22:44:06, started so that this end is the shard job's
+# timeout-minutes in the checkout's dispatch-browser.yaml after its start, with no annotation.
 fresh
-jobs "$(record 143030674554 '.conclusion = "cancelled" | .completed_at = "2026-12-01T22:44:06Z"
-  | .steps |= map(if .conclusion == "cancelled" then .completed_at = "2026-12-01T22:44:06Z" else . end)')"
+jobs "$(record 143030674554 ".conclusion = \"cancelled\" | .completed_at = \"2026-12-01T22:44:06Z\"
+  | .started_at = \"$(started_for dispatch-browser.yaml shard 2026-12-01T22:44:06Z 0)\"
+  | .steps |= map(if .conclusion == \"cancelled\" then .completed_at = \"2026-12-01T22:44:06Z\" else . end)")"
 annotate 143030674554
 expect 'dispatch-browser / shard (3)' CL6 failure
 
@@ -483,6 +491,72 @@ serve $fa
 log_lines $fa 'NR == 884 { print "2026-12-04T02:55:53.0716900Z (fail) census > counts every row [0.12ms]"; print "2026-12-04T02:55:53.0716925Z  1 fail"; next } { print }'
 expect 'test / test' CL6c failure
 
+echo "case: class: a cancel after Bun's line of a test that failed, before its summary, is a failure"
+# Stated mutation: a `(fail)` line, in the shape of F-h's (job 143634541770), after F-a's last
+# `(pass)` line (879), and its lines 880 to 886, the group's end and Bun's summary, taken out: the
+# cancel stopped Bun before it summed up.
+fresh
+jobs "$(record $fa)"
+serve $fa
+log_lines $fa 'NR == 879 { print; print "2026-12-04T02:55:53.0716000Z (fail) census > counts every row [0.12ms]"; next } NR >= 880 && NR <= 886 { next } { print }'
+expect 'test / test' CL6c failure
+
+# put_before <id> <line number> <log line>...: that job's served log with those lines put in before
+# the line of that number (a stated mutation).
+put_before() {
+  local id=$1 at=$2
+  shift 2
+  printf '%s\n' "$@" > "$work/put"
+  log_lines "$id" "NR == $at { while ((getline line < \"$work/put\") > 0) print line } { print }"
+}
+
+# runner_marker <what> <line>: a case of one failure line of a test runner that a required job runs
+# (runner-shutdown.sh, "The failure markers"), as its runner prints it: F-a with that line in step
+# 74's segment before the cancel's own line (887), in the second of the cancel (a stated mutation).
+# The go test and gotestsum lines are those of the standard-quiet format the Go jobs run it in;
+# Playwright's are its list reporter's, in the shape F-t's log (job 143039316770) holds them; no
+# captured log holds a go test, gotestsum, pytest or vitest failure.
+runner_marker() {
+  echo "case: class: a cancel after $1 is a failure"
+  fresh
+  jobs "$(record $fa)"
+  serve $fa
+  put_before $fa 887 "2026-12-04T02:55:53.0900000Z $2"
+  expect 'test / test' CL6c failure
+}
+runner_marker "go test's line of a test that failed" '--- FAIL: TestCensus (0.02s)'
+runner_marker "go test's line of a subtest that failed" '    --- FAIL: TestCensus/counts_every_row (0.01s)'
+runner_marker "gotestsum's summary of a test that failed" '=== FAIL: internal/census TestCensus (0.02s)'
+runner_marker "go test's line of a package that failed" $'FAIL\tgithub.com/sjawhar/legion/daemon/internal/census\t0.123s'
+runner_marker "gotestsum's last line with a failure" 'DONE 812 tests, 1 failure in 41.236s'
+runner_marker "Playwright's line of a test that failed" '  ✘     1 [chromium] › e2e/census.e2e.ts:12:3 › counts every row (1.2s)'
+runner_marker "Playwright's summary with a test that failed" '  1 failed'
+runner_marker "pytest's summary with a test that failed" '============ 1 failed, 2 passed in 0.12s ============'
+runner_marker "vitest's summary of its tests with one that failed" '      Tests  1 failed | 2 passed (3)'
+runner_marker "vitest's summary of its files with one that failed" ' Test Files  1 failed | 2 passed (3)'
+
+# runner_near_miss <runner> <line>...: a case of lines of that runner that are no failure marker:
+# a count of 0, a pass, or a test name that holds the runner's word of a failure. F-a with those
+# lines in step 74's segment before the cancel's own line (a stated mutation) stays outside, so a
+# pattern wider than the runner's own format fails the case.
+runner_near_miss() {
+  local lines=("${@:2}")
+  echo "case: class: a cancel after $1's lines of no failure is outside"
+  fresh
+  jobs "$(record $fa)"
+  serve $fa
+  put_before $fa 887 "${lines[@]/#/2026-12-04T02:55:53.0900000Z }"
+  expect 'test / test' CL7 outside
+}
+runner_near_miss 'go test and gotestsum' '--- PASS: TestAFAILLineIsAFailure (0.00s)' '=== RUN   TestFAIL' \
+  $'ok  \tgithub.com/sjawhar/legion/daemon/internal/census\t0.123s' 'DONE 812 tests in 41.236s' 'DONE 812 tests, 0 failures in 41.236s'
+runner_near_miss Bun ' 0 fail' '(pass) run_verdict > reads FAIL for a run that failed a check [5.12ms]' \
+  '(pass) census > prints (fail) for each row that failed [0.10ms]'
+runner_near_miss Playwright '  0 failed' '  2173 passed (12.2m)' \
+  '  ✓     1 [chromium] › e2e/census.e2e.ts:12:3 › a row marked ✘ counts as failed (1.2s)'
+runner_near_miss pytest '============ 0 failed, 2 passed in 0.12s ============' '============ 2 passed, 1 xfailed in 0.12s ============'
+runner_near_miss vitest '      Tests  0 failed | 2 passed (2)' ' Test Files  3 passed (3)'
+
 echo "case: class: a cancel after an error line in the interrupted step is a failure"
 # Stated mutation: an exit-code line in step 74's segment, before the cancel's own line (887).
 fresh
@@ -546,6 +620,42 @@ fresh
 jobs "$(record $fa)"
 cp "$fixtures/annotations-$fa.json" "$stand_in/annotations/$fa.json"
 cp "$fixtures/job-140956701409.log.answer" "$stand_in/logs/$fa.answer"
+expect 'test / test' CL6c failure
+
+echo "case: class: a cancelled job whose log is empty is a failure"
+# Stated mutations: F-a with its step 74 concluded `success`, so that no step concluded `cancelled`,
+# as F-d's job 144727509829 records a cancel after steps that all succeeded. With its log as
+# captured it is outside; with its log answered empty, a job that ran shows nothing of what it did
+# before the cancel, as with a 404.
+fresh
+jobs "$(record $fa '.steps |= map(if .number == 74 then .conclusion = "success" else . end)')"
+serve $fa
+expect 'test / test' CL7 outside
+: > "$stand_in/logs/$fa"
+expect 'test / test' CL6c failure
+
+echo "case: class: a cancelled job whose log holds no cancel line of its cancelled step is a failure"
+# Stated mutation: F-a's log with its line 887, `##[error]The operation was canceled.` in the
+# seconds of its cancelled step 74, taken out, and the lines after it too, as a log cut short there
+# would end: else the error lines its ci-ok report step wrote after the cancel would stand before
+# no cancel line and be markers of their own. What is left holds no marker, its last lines Bun's
+# summary of a run that passed; a log without the cancel line of its cancelled step shows no proof
+# that nothing failed.
+fresh
+jobs "$(record $fa)"
+serve $fa
+log_lines $fa 'NR < 887'
+check "the cut log ends on the Bun run's last line" \
+  "$(is "$(tail -n 1 "$stand_in/logs/$fa")" '2026-12-04T02:55:53.0717422Z Ran 173 tests across 7 files. [5.93s]')"
+expect 'test / test' CL6c failure
+
+echo "case: class: a cancel line outside the seconds of the cancelled step is no cancel line of it"
+# Stated mutation: the time of F-a's line 887 made 02:55:55, past the end of step 74 (02:55:53).
+fresh
+jobs "$(record $fa)"
+serve $fa
+log_lines $fa 'NR == 887 { print "2026-12-04T02:55:55.0982303Z" substr($0, 29); next } { print }'
+check "the cancel line keeps its text" "$(is "$(sed -n '887p' "$stand_in/logs/$fa")" '2026-12-04T02:55:55.0982303Z ##[error]The operation was canceled.')"
 expect 'test / test' CL6c failure
 
 marker_of() { printf 'cancelled from outside, upstream: %s' "$1"; }
@@ -658,6 +768,51 @@ jobs "$(jq -c . "$fixtures/f-q-job-145804728034.json")"
 cp "$fixtures/f-q-annotations-145804728034.json" "$stand_in/annotations/145804728034.json"
 cp "$fixtures/f-q-job-145804728034.log" "$stand_in/logs/145804728034"
 expect probe CL8 outside
+
+# fq_served: the case's jobs file and GitHub's answers are F-q's, as the case above serves them.
+fq_served() {
+  fresh
+  jobs "$(jq -c . "$fixtures/f-q-job-145804728034.json")"
+  cp "$fixtures/f-q-annotations-145804728034.json" "$stand_in/annotations/145804728034.json"
+  cp "$fixtures/f-q-job-145804728034.log" "$stand_in/logs/145804728034"
+}
+
+echo "case: class: a form-2 lost runner after a failing Bun summary is a failure"
+# Stated mutation: a Bun summary ` 1 fail` in F-q's step 3 before its shutdown line (194): a test
+# that failed before the runner was lost failed of itself.
+fq_served
+put_before 145804728034 194 '2026-12-05T20:04:51.7400000Z  1 fail'
+expect probe CL10 failure
+
+echo "case: class: a form-2 lost runner with a failing Bun summary after its shutdown line is outside"
+# Stated mutation: the same summary after the shutdown line, before the cancel's own (195). A
+# shutdown can end a test and make it print a failure, so neither form reads a marker after it.
+fq_served
+put_before 145804728034 195 '2026-12-05T20:04:52.0000000Z  1 fail'
+expect probe CL8 outside
+
+# form1_killed <log line>: F-s as the case "CL8 form 1 with both lines in the killed step is
+# outside" states it, with that line put into the killed step 3 before form 1's two lines, at the
+# time of line 291 (a stated mutation).
+form1_killed() {
+  fresh
+  jobs "$(record $fs '.name = "tool-fallback / tool-fallback"
+    | .steps |= map(if .number > 3 and .name != "Complete job" then .conclusion = "skipped" else . end)')"
+  serve $fs
+  annotate $fs "${shutdown_lines[@]}"
+  log_lines $fs "NR == 291 { print substr(\$0, 1, 29) \"$1\"; print substr(\$0, 1, 29) \"##[error]${shutdown_lines[0]}\"; next } NR == 292 { print substr(\$0, 1, 29) \"##[error]${shutdown_lines[1]}\"; next } NR >= 293 && NR <= 329 { next } { print }"
+}
+
+echo "case: class: a form-1 lost runner after a failing Bun summary in the killed step is a failure"
+form1_killed ' 1 fail'
+expect 'tool-fallback / tool-fallback' CL10 failure
+# The same with a Bun summary of no failure is the shutdown it was (a control).
+form1_killed ' 0 fail'
+expect 'tool-fallback / tool-fallback' CL8 outside
+
+echo "case: class: a form-1 lost runner after a pool count of a failed harness in the killed step is a failure"
+form1_killed 'harness-pool: 3 harnesses, 1 failed'
+expect 'tool-fallback / tool-fallback' CL10 failure
 
 echo "case: class: CL8 form 3"
 # F-c, job 140956701409, `daemon-go / daemon-go-race (leg 4)`, as GitHub recorded it: no step
@@ -1012,6 +1167,62 @@ set -e
 check "exits 2" "$(is "$usage_status" 2)"
 check "names the usage" "$(contains "$usage" 'usage: ci-ok-replace.sh classify <jobs file> <producer job name>')"
 
+echo "case: classify: three calls that share one cache at the same moment each class the job"
+# F-a as captured (CL7), classed by three calls of `classify` started together on one
+# RUNNER_SHUTDOWN_CACHE. A stand-in mv first on their PATH holds each move onto a job's annotations
+# in that cache until all three calls have written theirs, then lets the three go together: the
+# widest overlap of three writers of one file, which a race of timings would give only by luck.
+# Every other move is the real mv's at once.
+fresh
+run_jobs $fi_jobs
+serve $fa
+held=$work/held
+rm -rf "$held"
+mkdir -p "$held/bin"
+mkfifo "$held/arrived"
+real_mv=$(type -P mv)
+cat > "$held/bin/mv" <<'MV'
+#!/usr/bin/env bash
+# The stand-in mv: a move onto `<id>.annotations.json` in $HELD_CACHE opens a fifo of its own, says
+# its pid on $HELD/arrived and waits on that fifo, for 60 s at most, before it moves; then, as every
+# other move does, it is the real mv ($REAL_MV).
+if [[ ${*: -1} == "$HELD_CACHE"/*.annotations.json ]]; then
+  mkfifo "$HELD/$$"
+  exec 5<> "$HELD/$$"
+  echo "$$" 1<> "$HELD/arrived"
+  read -r -t 60 _ <&5 || true
+fi
+exec "$REAL_MV" "$@"
+MV
+chmod +x "$held/bin/mv"
+exec 4<> "$held/arrived"
+callers=()
+for i in 1 2 3; do
+  (
+    set +e
+    PATH="$held/bin:$work/bin:$PATH" HELD=$held HELD_CACHE=$held/cache REAL_MV=$real_mv RUNNER_SHUTDOWN_CACHE=$held/cache \
+      STAND_IN=$stand_in GH_TOKEN=t GITHUB_REPOSITORY=o/r GH_RETRY_SECONDS=0 CI_OK_WORKFLOW=$workflow \
+      "$script_dir/ci-ok-replace.sh" classify "$work/jobs.json" 'test / test' > "$held/out.$i" 2> "$held/err.$i"
+    echo "$?" > "$held/status.$i"
+  ) &
+  callers+=("$!")
+done
+arrived=()
+for i in 1 2 3; do
+  if read -r -t 60 pid <&4; then arrived+=("$pid"); fi
+done
+for pid in "${arrived[@]}"; do printf 'go\n' 1<> "$held/$pid"; done
+wait "${callers[@]}"
+exec 4<&-
+check "all three calls wrote the job's annotations before any moved them into place" "$(is "${#arrived[@]}" 3)"
+for i in 1 2 3; do
+  check "call $i prints \"test / test<tab>outside\"" "$(is "$(cat "$held/out.$i")" "$(printf 'test / test\toutside')")"
+  check "and exits 0" "$(is "$(cat "$held/status.$i")" 0)"
+  check "its class line names CL7" "$(has_line "$(cat "$held/err.$i")" 'ci-ok-replace: test / test: CL7 (outside)')"
+done
+check "the cache holds the job's annotations and its log, and no file of one call's own" \
+  "$(is "$(cd "$held/cache" && find . -type f | sort | tr '\n' ' ')" "./$fa.annotations.json ./$fa.log ")"
+
 # The inventories. The reader of the workflow files, sourced, gives each job's names and limit; a
 # job that a cancel ended before it ran, with no annotation, is CL7 when its name has one limit.
 replace_scratch=$work/reader
@@ -1165,7 +1376,10 @@ check "every job the reader keeps renders names, each of which leads back to it 
 check "it reads ci.yaml and every file it calls" "$(is "$(jq '[.defs[] | select(.caller != null) | .file] | unique | length' "$inventory")" \
   "$(yq -o=json '.' "$checkout_workflow" | jq '[.jobs[] | select(.uses != null) | .uses] | unique | length')")"
 check "a named matrix leg renders with its values" "$(is "$(replace_limit 'envoy-go-race / envoy-go-race (leg 6)')" 105)"
-check "a leg with no name renders as <id> (<values>)" "$(is "$(replace_limit 'dispatch-browser / shard (3)')" 40)"
+check "dispatch-browser.yaml's shard job, a literal matrix, has no name of its own" \
+  "$(is "$(yq '[(.jobs.shard | has("name")), (.jobs.shard.strategy.matrix.shard | tag)] | join(" ")' "$script_dir/../workflows/dispatch-browser.yaml")" 'false !!seq')"
+check "a leg with no name renders as <id> (<values>), with that job's limit" \
+  "$(is "$(replace_limit 'dispatch-browser / shard (3)')" "$(yq '.jobs.shard."timeout-minutes"' "$script_dir/../workflows/dispatch-browser.yaml")")"
 check "a name of one expression renders as each name it can take" "$(is "$(replace_limit 'pr-title (schedule)')" 10)"
 check "a name that no job renders has no limit" "$(is "$(replace_limit 'test / no-such-job')" "")"
 check "a job that CI_OK_EXEMPT names, but pr-title, has no limit" "$(is "$(replace_limit ci-ok)" "")"

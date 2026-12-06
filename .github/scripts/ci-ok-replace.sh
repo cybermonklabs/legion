@@ -46,10 +46,21 @@
 #     stopped (harness-pool.sh's wait). The runner writes each of those `::error title=<name>::`
 #     lines as `##[error]<text>`, its seconds with one decimal, as F-w's two legs record it (jobs
 #     145810107177 and 145810107466 of run 47563557141, tests/ci/ci-ok-replace/README.md);
-#   - before the cancel's own line, a Bun summary line `<n> fail` with <n> of 1 or more;
-#   - anywhere in the log, a harness-pool count line with 1 or more failed.
+#   - before the cancel's own line, a failure line of a test runner that a required job of ci.yaml
+#     runs, as runner-shutdown.sh lists them ("The failure markers"), each read after the line's
+#     time and none with a count of 0: Bun's `(fail)` line and its `<n> fail` summary; go test's
+#     and gotestsum's `--- FAIL:`, `=== FAIL:` and `FAIL<tab><package>` lines and gotestsum's
+#     `DONE <n> tests, <m> failure(s)` line; Playwright's `✘` line and its `<n> failed` summary; and
+#     a pytest or vitest summary with 1 or more failed;
+#   - anywhere in the log, a harness-pool count line with 1 or more failed;
+#   - a log that holds no line of text, or, where a step concluded `cancelled`, no cancel line
+#     (`##[error]The operation was canceled.`) in the seconds of the first such step: such a log
+#     shows no proof that nothing failed, as a 404 does not.
 # A job that never ran on a runner (no `runner_name`, no step) has no log to read. A cancelled job
 # that ran and whose log GitHub answers 404 for shows no proof that nothing failed, so it is CL6c.
+# A test runner that a later change adds to a required job needs its own marker in
+# runner-shutdown.sh, whose markers the lost-runner forms 1 and 2 read too, before the shutdown
+# message (CL8).
 #
 # The limit of a job and the names it is listed under come from the workflow files of the
 # checkout, which is the group's tree: ci.yaml and each file its jobs call. A job of ci.yaml has
@@ -81,7 +92,9 @@
 #   GitHub, through runner-shutdown.sh, which reads each job's failure annotations and its log
 #                through gh-read.sh's ladder and reads the lost-runner forms (CL8). It keeps what it
 #                read in RUNNER_SHUTDOWN_CACHE, a directory of this run of the script unless the
-#                caller names one: only ended jobs are read, so a kept read stays true.
+#                caller names one: only ended jobs are read, so a kept read stays true. Each file
+#                is written there under a name of its own and moved into place, so several calls
+#                that share one cache at the same moment each read whole files.
 #
 # Its environment: GH_TOKEN (`actions: read`, `checks: read`), GITHUB_REPOSITORY, and the optional
 # CI_OK_WORKFLOW, RUNNER_SHUTDOWN_CACHE and GH_RETRY_SECONDS (gh-read.sh's delay, the tests' knob).
@@ -594,9 +607,9 @@ replace_producer() {
 }
 
 # _replace_markers <job JSON>: prints yes when a failure marker stands before the cancel of a job
-# concluded `cancelled` (CL6c); no otherwise.
+# concluded `cancelled` (CL6c), or its log shows no proof that nothing failed; no otherwise.
 _replace_markers() {
-  local job=$1 answer id log status=0
+  local job=$1 answer id log step status=0
   answer=$(replace_failed_before_cancel "$job") || return 1
   if [ "$answer" = true ]; then
     echo yes
@@ -617,26 +630,33 @@ _replace_markers() {
       ;;
     *) return 1 ;;
   esac
-  answer=$(jq -R -n "$_runner_shutdown_jq"'
+  # The first step that concluded `cancelled`, the one the cancel ended, whose cancel line the log
+  # must hold in its seconds; null where no step did.
+  step=$(jq -c 'first((.steps // []) | sort_by(.number)[] | select(.conclusion == "cancelled")) // null' <<<"$job") || return 1
+  answer=$(jq -R -n --argjson step "$step" "$_runner_shutdown_jq"'
     def allowed($wait):
       runner_shutdown_form_line
       or ($wait and (test("^was still waiting for a slot when the wait was stopped, and never ran$")
         or test("^ended after ([0-9]+(\\.[0-9]+)?|\\?) s, but its recorder had not yet written its status when the wait was stopped; ")
         or test("^was still running after ([0-9]+(\\.[0-9]+)?|\\?) s when the wait was stopped; ")));
-    first(foreach (inputs | runner_shutdown_line | .text) as $t (
-        {before: true, wait: false, marker: false};
-        (if ($t | startswith("##[group]Run ")) then .wait = false
-         elif ($t | test("^harness-pool: (waiting for the harnesses still running of [0-9]+ queued|the job was cancelled; judging the [0-9]+ harnesses queued as they are now)$")) then .wait = true
-         else . end)
+    reduce (inputs | ltrimstr("\ufeff") | rtrimstr("\r")) as $raw (
+        {text: false, before: true, wait: false, marker: false, cancel: false};
+        ($raw | runner_shutdown_line) as $line
+        | $line.text as $t
+        | .text = (.text or ($raw | test("\\S")))
+        | (if ($t | startswith("##[group]Run ")) then .wait = false
+           elif ($t | test("^harness-pool: (waiting for the harnesses still running of [0-9]+ queued|the job was cancelled; judging the [0-9]+ harnesses queued as they are now)$")) then .wait = true
+           else . end)
         | .wait as $wait
-        | if ($t | test("^harness-pool: [0-9]+ harnesses, [1-9][0-9]* failed"))
-            or ($t | test("^harness-pool: [1-9][0-9]* of [0-9]+ harnesses had failed when the report began$")) then .marker = true
+        | (if $t == "##[error]The operation was canceled." and $step != null and ($line | runner_shutdown_tied($step))
+           then .cancel = true else . end)
+        | if ($t | runner_shutdown_pool_failure) then .marker = true
           elif .before | not then .
           elif $t == "##[error]The operation was canceled." then .before = false
           elif ($t | startswith("##[error]")) and ($t | ltrimstr("##[error]") | allowed($wait) | not) then .marker = true
-          elif ($t | test("^\\s*[1-9][0-9]* fail$")) then .marker = true
-          else . end;
-        if .marker then true else empty end)) // false' "$log") || return 1
+          elif ($t | runner_shutdown_test_failure) then .marker = true
+          else . end)
+    | .marker or (.text | not) or ($step != null and (.cancel | not))' "$log") || return 1
   if [ "$answer" = true ]; then
     echo yes
   else

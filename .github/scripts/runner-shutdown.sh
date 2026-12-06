@@ -3,7 +3,8 @@
 # run read it the same way: ci-ok.sh, which takes every job's result from `toJSON(needs)` and
 # reads such a job as cancelled; ci-ok-report.sh, which posts no early failing ci-ok when that is
 # all that decided a merge-group run; and ci-ok-replace.sh, which classes such a job as lost from
-# outside its run (CL8) and cuts a job's log into steps with the cutter below (CL6c, CL9, CL9b).
+# outside its run (CL8), cuts a job's log into steps with the cutter below (CL6c, CL9, CL9b) and
+# reads a log's failure markers with the test below (CL6c).
 #
 # A lost runner. GitHub takes the machine away under a running job: a hosted runner reclaimed, a
 # runner service stopped, a runner the service stops hearing from. GitHub reports such a job
@@ -102,6 +103,16 @@
 # was canceled.", and its log holds an `##[error]` line that starts "The runner has received a
 # shutdown signal". A log GitHub answers 404 for holds no such line.
 #
+# Forms 1 and 2 also need a log with no failure marker (below) before its first shutdown message,
+# the `##[error]` line that starts "The runner has received a shutdown signal". A test that had
+# failed before the shutdown failed of itself, and a shutdown after it hides nothing, so such a job
+# stays a failure. Form 1's own reading above already holds the steps that failed and the error
+# lines of the step the shutdown ended, and form 2's holds them through the step record and its one
+# annotation, so these two forms read the markers' test-runner lines and pool counts, not every
+# error line: a step allowed to fail still leaves its error line, as job 131016374047 shows. A
+# marker after the shutdown message counts for neither form, since a shutdown that ends a test or a
+# harness can make it print a failure of its own.
+#
 # Form 3, a runner the service stopped hearing from. Such a runner never finalises the job's log,
 # so the logs route answers 404 (docs/testing.md, "A CI job that failed with no log at all"), and
 # the service writes one annotation itself. Job 140956701409 (run 46137393215, `daemon-go /
@@ -115,6 +126,30 @@
 # annotations or log GitHub refused at every attempt gh-read.sh made: nothing this script cannot
 # read is evidence that the platform killed anything, and a verdict that passed on a read it could
 # not make would let a real failure through.
+#
+# The failure markers. The lines a test runner that a required job of ci.yaml runs prints of a test
+# that failed, and the pool's counts of the harnesses that failed, each read after the time GitHub
+# puts in front of the line. Each is as narrow as its runner's own format, so a test name that holds
+# the word FAIL, or a count of 0, is none:
+#   Bun          `(fail) <test name>`, the line of a test that failed, and its summary `<n> fail`
+#                with <n> of 1 or more, as job 143634541770's log holds both;
+#   go test and gotestsum, in the standard-quiet and standard-verbose formats the Go jobs run it in:
+#                `--- FAIL: <test>` (go test's line, 4 spaces in for each level of a subtest),
+#                `=== FAIL: <package> <test>` (gotestsum's summary of a failed test),
+#                `FAIL<tab><package>` (go test's line of a package that failed), and gotestsum's
+#                last line `DONE <n> tests, <m> failure` or `failures`, with <m> of 1 or more;
+#   Playwright   the list reporter's line of a test that failed, `✘` where job 143039316770's log
+#                holds `✓` for one that passed, and its summary `<n> failed` with <n> of 1 or
+#                more, in the shape of that log's `2173 passed (12.2m)`;
+#   pytest       its summary with 1 or more failed, `=== 1 failed, 2 passed in 0.12s ===`;
+#   vitest       its summaries with 1 or more failed, `Tests  1 failed | 2 passed (3)` and
+#                `Test Files  1 failed | 2 passed (3)`;
+#   harness-pool.sh's two count lines with 1 or more failed: `harness-pool: <n> harnesses, <f>
+#                failed, ...` and `harness-pool: <f> of <n> harnesses had failed when the report
+#                began`.
+# No captured log holds a gotestsum, pytest or vitest failure, so those formats are the runners'
+# own documented ones. A test runner that a later change adds to a required job needs its own
+# marker here: until it has one, its failure before a cancel or a shutdown is read as no failure.
 #
 # The cutter. A job's log is cut into the segments of the steps that ended on their exit status,
 # by the order of its lines: each `run:` step's output starts with a line `##[group]Run <command>`,
@@ -159,6 +194,10 @@
 #                          a 404, `<job id>.log.404`), so a caller that asks several questions of
 #                          one job reads each once. The annotations of a job that has not ended
 #                          can still grow, so a cache that outlives one call is for ended jobs.
+#                          Every file a call writes there is written under a name of its own
+#                          (mktemp in the directory) and moved into place with mv, so callers that
+#                          share the directory at the same moment each read a whole file or none;
+#                          the call removes its form 1 reading's scratch file there itself.
 #                          Unset, each function below keeps them for its own call alone.
 #   GH_RETRY_SECONDS       optional: gh-read.sh's knob, the tests' way to retry without waiting.
 #
@@ -177,11 +216,12 @@
 #   conclusion, is read off it there.
 # runner_shutdown_form <job>: given one job object of the jobs route (its `id`, `status`,
 #   `conclusion` and `steps`), prints `1`, `2` or `3` when its failure was its runner's loss in
-#   that form and nothing when it was not, and returns 0. A job that completed with a conclusion
-#   other than `failure` did not fail, and is answered with nothing and no read. It returns 1,
-#   having warned, also when jq could not read the job's steps and log as form 1 needs (a status
-#   other than 1, its answer that the job is not form 1): a reading that did not happen decides
-#   nothing.
+#   that form and nothing when it was not, and returns 0. A job of form 1 or 2 whose log holds a
+#   failure marker before its first shutdown message failed of itself, and is answered with
+#   nothing. A job that completed with a conclusion other than `failure` did not fail, and is
+#   answered with nothing and no read. It returns 1, having warned, also when jq could not read the
+#   job's steps and log as form 1 needs (a status other than 1, its answer that the job is not form
+#   1), or the log for a failure marker: a reading that did not happen decides nothing.
 # runner_shutdown_annotations <job id>: prints one JSON array of the messages of the job's failure
 #   annotations, in GitHub's order, and returns 0.
 # runner_shutdown_log_file <job id>: prints the path of the job's log in RUNNER_SHUTDOWN_CACHE and
@@ -203,11 +243,13 @@
 # shellcheck source=.github/scripts/gh-read.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gh-read.sh"
 
-# The jq definitions the cutter and the tie are made of, put in front of each program that uses
-# them: a log line's time and text, a time in whole seconds, whether a segment or a log line is
-# tied to a step by its time, and whether the text of an `##[error]` line or a failure annotation
-# is one a lost runner's forms write (form 1's shutdown message and exit-143 line, form 2's
-# shutdown message, form 3's lost communication).
+# The jq definitions the cutter, the tie and the failure markers are made of, put in front of each
+# program that uses them: a log line's time and text, a time in whole seconds, whether a segment or
+# a log line is tied to a step by its time, whether the text of an `##[error]` line or a failure
+# annotation is one a lost runner's forms write (form 1's shutdown message and exit-143 line, form
+# 2's shutdown message, form 3's lost communication), and whether a log line's text is a failure
+# marker (the header's "The failure markers"): a test runner's failure line, or a pool count of a
+# harness that failed.
 _runner_shutdown_jq='
 def runner_shutdown_line:
   ltrimstr("\ufeff") | rtrimstr("\r")
@@ -222,6 +264,17 @@ def runner_shutdown_form_line:
   startswith("The runner has received a shutdown signal")
   or . == "Process completed with exit code 143."
   or startswith("The hosted runner lost communication with the server.");
+def runner_shutdown_test_failure:
+  test("^\\s*[1-9][0-9]* fail$") or test("^\\(fail\\) ")
+  or test("^( {4})*--- FAIL: ") or test("^=== FAIL: ") or test("^FAIL\t")
+  or test("^DONE ([0-9]+ runs, )?[0-9]+ tests?(, [0-9]+ skipped)?, [1-9][0-9]* failures?( in |, |$)")
+  or test("^  ✘ +[0-9]+ ") or test("^  [1-9][0-9]* failed$")
+  or test("^=+ ([0-9]+ [a-z]+, )*[1-9][0-9]* failed(, [0-9]+ [a-z]+)* in [0-9.]+s( \\([0-9:]+\\))? =+$")
+  or test("^ *(Test Files|Tests)  [1-9][0-9]* failed (\\||\\()");
+def runner_shutdown_pool_failure:
+  test("^harness-pool: [0-9]+ harnesses, [1-9][0-9]* failed")
+  or test("^harness-pool: [1-9][0-9]* of [0-9]+ harnesses had failed when the report began$");
+def runner_shutdown_marker: runner_shutdown_test_failure or runner_shutdown_pool_failure;
 '
 
 # _runner_shutdown_need <variable>...: returns 1, having warned, when one of them is empty.
@@ -297,7 +350,7 @@ runner_shutdown_step_segments() {
 
 # _runner_shutdown_annotations <job id>: runner_shutdown_annotations, the cache set.
 _runner_shutdown_annotations() {
-  local id=$1 file=$RUNNER_SHUTDOWN_CACHE/$1.annotations.json answer
+  local id=$1 file=$RUNNER_SHUTDOWN_CACHE/$1.annotations.json answer part=''
   if [ ! -e "$file" ]; then
     _runner_shutdown_need GH_TOKEN GITHUB_REPOSITORY || return 1
     if ! answer=$(gh_read gh api --paginate \
@@ -305,9 +358,12 @@ _runner_shutdown_annotations() {
       echo "::warning::GitHub refused the annotations of job $id at every attempt gh-read.sh made, so its failure cannot be read as a lost runner; it stands as a failure" >&2
       return 1
     fi
-    if ! { mkdir -p "$RUNNER_SHUTDOWN_CACHE" &&
-      jq -c -s '[.[] | select(.annotation_level == "failure") | .message]' <<<"$answer" > "$file.part" &&
-      mv "$file.part" "$file"; }; then
+    # Written under a name of its own and moved into place, so a caller that shares the cache at
+    # the same moment reads the whole file or none.
+    if ! { mkdir -p "$RUNNER_SHUTDOWN_CACHE" && part=$(mktemp "$file.XXXXXX") &&
+      jq -c -s '[.[] | select(.annotation_level == "failure") | .message]' <<<"$answer" > "$part" &&
+      mv "$part" "$file"; }; then
+      [ -z "$part" ] || rm -f "$part"
       echo "::warning::runner-shutdown.sh could not keep the annotations of job $id in $RUNNER_SHUTDOWN_CACHE, so its failure cannot be read as a lost runner; it stands as a failure" >&2
       return 1
     fi
@@ -333,24 +389,30 @@ _runner_shutdown_log_read() {
 # _runner_shutdown_log_file <job id>: prints the path of the job's log in the cache, read once, and
 # returns 0; returns 2 when GitHub answered 404.
 _runner_shutdown_log_file() {
-  local id=$1 file=$RUNNER_SHUTDOWN_CACHE/$1.log answer
+  local id=$1 file=$RUNNER_SHUTDOWN_CACHE/$1.log answer part target
   if [ ! -e "$file" ] && [ ! -e "$file.404" ]; then
     _runner_shutdown_need GH_TOKEN GITHUB_REPOSITORY || return 1
-    if ! mkdir -p "$RUNNER_SHUTDOWN_CACHE"; then
+    # Read under a name of its own and moved into place, as the annotations are.
+    if ! mkdir -p "$RUNNER_SHUTDOWN_CACHE" || ! part=$(mktemp "$file.XXXXXX"); then
       echo "::warning::runner-shutdown.sh could not keep the log of job $id in $RUNNER_SHUTDOWN_CACHE, so its failure cannot be read as a lost runner; it stands as a failure" >&2
       return 1
     fi
-    if ! answer=$(gh_read _runner_shutdown_log_read "$id" "$file.part"); then
-      rm -f "$file.part" "$file.part.err"
+    if ! answer=$(gh_read _runner_shutdown_log_read "$id" "$part"); then
+      rm -f "$part" "$part.err"
       echo "::warning::GitHub refused the log of job $id at every attempt gh-read.sh made, so its failure cannot be read as a lost runner; it stands as a failure" >&2
       return 1
     fi
-    rm -f "$file.part.err"
+    rm -f "$part.err"
+    # A 404 is kept as an empty file of its own name, moved into place the same way.
+    target=$file
     if [ "$answer" = 404 ]; then
-      rm -f "$file.part"
-      : > "$file.404"
-    else
-      mv "$file.part" "$file"
+      target=$file.404
+      : > "$part"
+    fi
+    if ! mv "$part" "$target"; then
+      rm -f "$part"
+      echo "::warning::runner-shutdown.sh could not keep the log of job $id in $RUNNER_SHUTDOWN_CACHE, so its failure cannot be read as a lost runner; it stands as a failure" >&2
+      return 1
     fi
   fi
   if [ -e "$file.404" ]; then
@@ -361,7 +423,7 @@ _runner_shutdown_log_file() {
 
 # _runner_shutdown_form <job>: runner_shutdown_form, the cache set.
 _runner_shutdown_form() {
-  local job=$1 facts id candidate status=0 log lines
+  local job=$1 facts id candidate status=0 log first lines
   if ! facts=$(jq -c '{
       id: .id,
       failure: (.status == "completed" and .conclusion == "failure"),
@@ -398,18 +460,30 @@ _runner_shutdown_form() {
     2) return 0 ;;
     *) return 1 ;;
   esac
+  # The log's first line that is a shutdown message or a failure marker: a marker before every
+  # shutdown message is a test that failed of itself, so the job is neither form 1 nor form 2, and
+  # a log with neither line holds no shutdown.
+  if ! first=$(jq -r -R -n "$_runner_shutdown_jq"'
+    first(inputs | runner_shutdown_line | .text
+      | if startswith("##[error]The runner has received a shutdown signal") then "shutdown"
+        elif runner_shutdown_marker then "marker" else empty end) // "none"' "$log"); then
+    echo "::warning::runner-shutdown.sh could not read the log of job $id for its shutdown message and a failure marker before it, so its failure cannot be read as a lost runner; it stands as a failure" >&2
+    return 1
+  fi
+  if [ "$first" != shutdown ]; then
+    return 0
+  fi
   if [ "$candidate" = 2 ]; then
-    if [ "$(jq -R -n "$_runner_shutdown_jq"'
-      any(inputs | runner_shutdown_line | .text; startswith("##[error]The runner has received a shutdown signal"))' \
-      "$log")" = true ]; then
-      echo 2
-    fi
+    echo 2
     return 0
   fi
   # The log's `##[error]` lines, each with its own time, and the lines that start a step (a
   # `##[group]Run ` line, start "run", or `Post job cleanup.`, start "post"), each with its number,
-  # read line by line as the cutter reads the log.
-  lines=$RUNNER_SHUTDOWN_CACHE/$id.lines
+  # read line by line as the cutter reads the log, into a scratch file of this call's own.
+  if ! lines=$(mktemp "$RUNNER_SHUTDOWN_CACHE/$id.lines.XXXXXX"); then
+    echo "::warning::runner-shutdown.sh could not keep the error lines of the log of job $id in $RUNNER_SHUTDOWN_CACHE, so its failure cannot be read as a lost runner; it stands as a failure" >&2
+    return 1
+  fi
   if ! jq -R -n -c "$_runner_shutdown_jq"'
     foreach (inputs | runner_shutdown_line) as $line (0; . + 1;
       if ($line.text | startswith("##[error]")) then
@@ -417,6 +491,7 @@ _runner_shutdown_form() {
       elif ($line.text | startswith("##[group]Run ")) then {line: ., time: $line.time, start: "run"}
       elif $line.text == "Post job cleanup." then {line: ., time: $line.time, start: "post"}
       else empty end)' "$log" > "$lines"; then
+    rm -f "$lines"
     echo "::warning::runner-shutdown.sh could not read the error lines of the log of job $id, so its failure cannot be read as a lost runner; it stands as a failure" >&2
     return 1
   fi
@@ -475,6 +550,7 @@ _runner_shutdown_form() {
             and any($errors[]; .text == $shutdown
               and (. as $message | all($starts[]; .line < ([$message.line, $line.line] | min)
                 or .line > ([$message.line, $line.line] | max)))))))' <<<"$job" > /dev/null || status=$?
+  rm -f "$lines"
   case $status in
     0) echo 1 ;;
     1) ;;

@@ -4839,8 +4839,14 @@ With no cancelled step, use the job's end; the early reporter uses the current c
 The limit comes from `timeout-minutes`, or the platform default of 360, never from `JOB_TIMEOUT_MINUTES`.
 Queue time alone does not reach a job's limit.
 Before cancellation, an error line, a failing Bun summary or a failed step is evidence of failure.
+So is a failure line of a test runner that a required job runs, read after the time GitHub puts before each line: Bun's `(fail)` line; the `--- FAIL:`, `=== FAIL:` and `FAIL<tab><package>` lines of go test and gotestsum, and gotestsum's `DONE` line with 1 or more failures; Playwright's `✘` line and its summary of 1 or more failed; and a pytest or vitest summary with 1 or more failed.
+A count of 0, or a test name that holds the word FAIL, is no such line.
+`runner-shutdown.sh` holds these markers, and a test runner that a later change adds to a required job needs its own marker there, or its failure before a cancel reads as no failure.
 The pool's failed-count lines also count during cleanup, because they describe harnesses that had ended before the report.
 Its three stopped-harness messages are cancellation evidence only inside its wait step.
+An empty log of a cancelled job that ran, or a log with no cancel line in the seconds of its first cancelled step, is evidence of failure too: such a log shows no proof that nothing failed, as a 404 log does not.
+Lost-runner forms 1 and 2 read the test runners' lines and the pool's failed counts before the log's first shutdown line, and a marker there keeps the job a failure rather than CL8.
+They read no marker after that line, since a shutdown that ends a test or a harness can make it print a failure.
 
 The marker is exactly `cancelled from outside, upstream: <producer job>`.
 The failed wait step's definition must name that producer's job id as a word in `run:`, `with:` or `env:`.
