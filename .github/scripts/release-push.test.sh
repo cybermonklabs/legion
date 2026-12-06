@@ -1303,12 +1303,13 @@ check "  and nested whole parentheses leave it held" \
 check "  whole parentheses do not hide an || bypass" \
   "$(is "$(attest_gate "((always() && needs.worker_image_attest.result == 'success') || true)")" "an || at its top level")"
 split_expressions="\${{ always() }} && \${{ needs.publish.outputs.tag != '' && needs.worker_image_attest.result == 'success' }}"
-check "  separate template expressions are refused with their own diagnostic, not a traceback" \
-  "$(is "$(attest_gate "$split_expressions" 2>&1)" "invalid condition: template delimiters outside a single-quoted literal")"
-for delimiter in "\${{" '}}'; do
-  check "  an unquoted $delimiter is refused with the template diagnostic" \
-    "$(is "$(attest_gate "always() $delimiter && needs.worker_image_attest.result == 'success'")" "invalid condition: template delimiters outside a single-quoted literal")"
-done
+one_expression="invalid condition: template text that is not exactly one complete \${{ }} expression with no text outside it"
+check "  separate template expressions are refused with the one-expression diagnostic, not a traceback" \
+  "$(is "$(attest_gate "$split_expressions" 2>&1)" "$one_expression")"
+check "  an unquoted \${{ in a condition written whole is refused with the one-expression diagnostic" \
+  "$(is "$(attest_gate "always() \${{ && needs.worker_image_attest.result == 'success'")" "$one_expression")"
+check "  an unquoted }} is refused with the template-delimiter diagnostic" \
+  "$(is "$(attest_gate "always() }} && needs.worker_image_attest.result == 'success'")" "invalid condition: template delimiters outside a single-quoted literal")"
 for literal in '||' '&&' '(' ')' ') && (' "\${{" '}}'; do
   check "  quoted $literal is literal text, not an operator, parenthesis or template delimiter" \
     "$(is "$(attest_gate "\${{ (always() && '$literal' != '' && needs.worker_image_attest.result == 'success') }}")" held)"
@@ -1321,17 +1322,17 @@ done
 # condition written whole, and the whole becomes a string, true whatever it says, or no
 # expression at all.
 for template in "\${{" "\${{ true }}"; do
-  check "  but a quoted $template in a condition written whole is refused with the template diagnostic" \
-    "$(is "$(attest_gate "always() && '$template' != '' && needs.worker_image_attest.result == 'success'")" "invalid condition: template delimiters outside a single-quoted literal")"
+  check "  but a quoted $template in a condition written whole is refused with the one-expression diagnostic" \
+    "$(is "$(attest_gate "always() && '$template' != '' && needs.worker_image_attest.result == 'success'")" "$one_expression")"
 done
 # One ${{ }} is the expression only where it is the whole raw text: GitHub formats the expression
 # into a space or a newline outside it, and the string it makes is true whatever it says.
 wrapped_if="\${{ $release_if }}"
 check "  one \${{ }} around the whole condition leaves it held" "$(is "$(attest_gate "$wrapped_if")" held)"
-check "  a space before that \${{ is refused with the template diagnostic" \
-  "$(is "$(attest_gate " $wrapped_if")" "invalid condition: template delimiters outside a single-quoted literal")"
+check "  a space before that \${{ is refused with the one-expression diagnostic" \
+  "$(is "$(attest_gate " $wrapped_if")" "$one_expression")"
 check "  and so is a space after its }}" \
-  "$(is "$(attest_gate "$wrapped_if ")" "invalid condition: template delimiters outside a single-quoted literal")"
+  "$(is "$(attest_gate "$wrapped_if ")" "$one_expression")"
 # block_if <indicator>: job_if of worker_image_release in a workflow whose if: is that one ${{ }},
 # written as a block scalar with <indicator>.
 block_if() {
@@ -1341,8 +1342,8 @@ block_if() {
 }
 for indicator in '|' '>'; do
   block_if "$indicator"
-  check "  that \${{ }} in a block scalar ($indicator) that keeps its trailing newline is refused with the template diagnostic" \
-    "$(is "$(attest_gate "$cond")" "invalid condition: template delimiters outside a single-quoted literal")"
+  check "  that \${{ }} in a block scalar ($indicator) that keeps its trailing newline is refused with the one-expression diagnostic" \
+    "$(is "$(attest_gate "$cond")" "$one_expression")"
 done
 block_if '|-'
 check "  while the block scalar that strips its trailing newline (|-) leaves it held" "$(is "$(attest_gate "$cond")" held)"

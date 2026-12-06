@@ -20,6 +20,9 @@ with this directory's absolute path, so nothing is written beside this file.
 """
 
 OPEN, CLOSE = "${{", "}}"
+NOT_ONE_EXPRESSION = (
+    "template text that is not exactly one complete ${{ }} expression with no text outside it"
+)
 TEMPLATE_DELIMITERS = "template delimiters outside a single-quoted literal"
 
 
@@ -30,8 +33,8 @@ class ConditionError(ValueError):
 def expression_of(raw: str) -> str:
     """raw's expression: raw itself where it holds no `${{`, else the text inside the one
     `${{ }}` that opens at raw's first character and closes, at the first `}}` no single-quoted
-    literal holds, at its last, as GitHub finds an expression's end. Raise ConditionError for any
-    other raw text holding a `${{`."""
+    literal holds, at its last, as GitHub finds an expression's end. Raise
+    ConditionError(NOT_ONE_EXPRESSION) for any other raw text holding a `${{`."""
     if OPEN not in raw:
         return raw
     if raw.startswith(OPEN):
@@ -43,14 +46,14 @@ def expression_of(raw: str) -> str:
                 if index + len(CLOSE) == len(raw):
                     return raw[len(OPEN):index]
                 break
-    raise ConditionError(TEMPLATE_DELIMITERS)
+    raise ConditionError(NOT_ONE_EXPRESSION)
 
 
 def condition_text(cond) -> str:
     """cond's expression on one line: expression_of the raw string, each run of whitespace in it
     then made one space. The empty string for a condition that is no string.
-    Raise ConditionError as expression_of does, and for a `${{` or `}}` left in the expression
-    outside a single-quoted literal."""
+    Raise ConditionError as expression_of does, and ConditionError(TEMPLATE_DELIMITERS) for a
+    `${{` or `}}` left in the expression outside a single-quoted literal."""
     if not isinstance(cond, str):
         return ""
     text = expression_of(cond)

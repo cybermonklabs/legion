@@ -879,6 +879,7 @@ check "names the missing job" "$(contains "$out" "^::error::$LISTENER:$(line_of 
 candidate_branch=$'      github.event.workflow_run.head_branch != github.event.repository.default_branch &&\n'
 candidate_events=$'      github.event.workflow_run.event == \'workflow_dispatch\'\n'
 candidate_event_message="job 'listener' runs on workflow_run, so its if: must hold 'github.event.workflow_run.event == 'workflow_dispatch'' as a conjunct of its top level: only a dispatch's run builds the branch head its tag names (a pull request's run builds the merge ref), and no other event's run is a candidate"
+candidate_one_expression_message="job 'listener' runs on workflow_run, but its if: has template text that is not exactly one complete \${{ }} expression with no text outside it"
 
 echo "case: the promoter, which holds packages: write, runs bun"
 # The control that this check reads the promoter at all: a dependency command in its job is caught
@@ -943,8 +944,8 @@ mutate "$root/$CANDIDATE" $'    if: >-\n' $'    if: >-\n      ${{ true }} && ${{
 mutate "$root/$CANDIDATE" "$candidate_events" "${candidate_events%$'\n'}"$' }}\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the unquoted template delimiters at the if: line" \
-  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: >-$'): job 'listener' runs on workflow_run, but its if: has template delimiters outside a single-quoted literal")"
+check "names the one-expression requirement at the if: line" \
+  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: >-$'): $candidate_one_expression_message")"
 check "reports the refusal without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
 # An if: holding a ${{ is one expression only where one ${{ }} spans it from its first raw
@@ -956,8 +957,8 @@ mutate "$root/$CANDIDATE" $'    if: >-\n' $'    if: |\n      ${{\n'
 mutate "$root/$CANDIDATE" "$candidate_events" "$candidate_events"$'      }}\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the template delimiters at the if: line" \
-  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: |$'): job 'listener' runs on workflow_run, but its if: has template delimiters outside a single-quoted literal")"
+check "names the one-expression requirement at the if: line" \
+  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: |$'): $candidate_one_expression_message")"
 check "reports the refusal without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
 echo "case: the same block scalar stripping its trailing newline"
@@ -985,16 +986,16 @@ root=$(fixture candidate-space-before)
 quoted_candidate_if "$root" " \${{" '}}'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the template delimiters at the if: line" \
-  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: "'): job 'listener' runs on workflow_run, but its if: has template delimiters outside a single-quoted literal")"
+check "names the one-expression requirement at the if: line" \
+  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: "'): $candidate_one_expression_message")"
 
 echo "case: the promoter's if: as one double-quoted expression with a space after its }}"
 root=$(fixture candidate-space-after)
 quoted_candidate_if "$root" "\${{" '}} '
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the template delimiters at the if: line" \
-  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: "'): job 'listener' runs on workflow_run, but its if: has template delimiters outside a single-quoted literal")"
+check "names the one-expression requirement at the if: line" \
+  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: "'): $candidate_one_expression_message")"
 
 # GitHub finds a template in an if: before it reads any quote, so a quoted ${{ opens one in a
 # condition written whole: the whole becomes a string, true whatever it says, or no expression.
@@ -1003,8 +1004,8 @@ root=$(fixture candidate-quoted-open)
 mutate "$root/$CANDIDATE" "$candidate_events" $'      \'${{\' != \'\' &&\n'"$candidate_events"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the template delimiters at the if: line" \
-  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: >-$'): job 'listener' runs on workflow_run, but its if: has template delimiters outside a single-quoted literal")"
+check "names the one-expression requirement at the if: line" \
+  "$(contains "$out" "^::error::$CANDIDATE:$(line_of "$root/$CANDIDATE" '^    if: >-$'): $candidate_one_expression_message")"
 check "reports the refusal without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
 echo "case: the promoter's if:, written whole, compares a quoted }}"
