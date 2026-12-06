@@ -103,6 +103,15 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	sent := &storetest.SentStatements{}
 	watched := storetest.SentStore(t, database, sent)
 
+	// Connection setup records its default statement_timeout before the first query. Acquire
+	// before either measurement, and hold this connection through both reads, so each count
+	// measures the map alone without hiding an extra statement the map sends.
+	mapConnection, err := watched.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire the question-map connection: %v", err)
+	}
+	defer mapConnection.Release()
+
 	readMap := func(c *QuestionBlocksCache, q Queryer, docID string) (QuestionMapMeta, int64, int64, []storetest.SentStatement) {
 		t.Helper()
 		beforeMD := c.MarkdownReads()
@@ -146,7 +155,7 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	}
 
 	// 1. Two reads at version 1: first parses, second binds (1, stamp) with < 1 KiB and 0/0 counters.
-	m1, md1, p1, stmts1 := readMap(cache, watched.Pool, doc)
+	m1, md1, p1, stmts1 := readMap(cache, mapConnection, doc)
 	if md1 != 1 || p1 != 1 {
 		t.Fatalf("first read: markdown=%d parses=%d, want 1, 1", md1, p1)
 	}
@@ -158,7 +167,7 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	}
 	assertMatchesCold("v1 first read", m1.Questions)
 
-	rec := &statementRecorder{Queryer: watched.Pool}
+	rec := &statementRecorder{Queryer: mapConnection}
 	m2, md2, p2, stmts2 := readMap(cache, rec, doc)
 	if md2 != 0 || p2 != 0 {
 		t.Fatalf("second read at v1: markdown=%d parses=%d, want 0, 0", md2, p2)
@@ -185,6 +194,7 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	if !okNums || !okStamps || !slices.Equal(boundNums, []int32{1}) || !slices.Equal(boundStamps, []int64{wantStamp1}) {
 		t.Fatalf("second read bound cached versions (%#v, %#v), want ([1], [%d])", rec.statements[0].args[1], rec.statements[0].args[2], wantStamp1)
 	}
+	mapConnection.Release()
 
 	// 2. Insert new version 2: parses once, then cached.
 	mustExec(`insert into artifact_versions (artifact_id, number, markdown) values ($1::uuid, 2, $2)`, doc, block("q1"))
