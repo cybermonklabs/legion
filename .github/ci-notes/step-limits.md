@@ -138,16 +138,24 @@ The reader completed all 211 candidates: 206 heads, 23,142 check runs and 281,00
 
 To reproduce, download `step-limits-entry7.tsv.gz`, `step-limits-entry8-runs.txt` and `read-one-call.py` from the linked issue into `$TMPDIR`.
 These commands use the attached ids and can populate an empty cache.
-The bootstrap changes only API concurrency to one call at a time for `read`; `limits` and `rebound` use the plain repository CLI.
+The plain reader permits up to four concurrent API calls.
 The restricted TSV is `step-limits-entry8-added.tsv.gz`; `rebound --add` keeps the earlier TSV's own rows and `#` lines, adding only the two missing keys.
 
 ```sh
 gunzip "$TMPDIR/step-limits-entry7.tsv.gz"
-python3 "$TMPDIR/read-one-call.py" .github/scripts/step-limits.py read --end 2026-12-04T17:00:00Z --days 7 --cache "$TMPDIR/step-limits-2026-12-04T17:00:00Z-main-steps" --files ci-job-envoy-go-race-api.yaml --runs "$TMPDIR/step-limits-entry8-runs.txt"
+python3 .github/scripts/step-limits.py read --end 2026-12-04T17:00:00Z --days 7 --cache "$TMPDIR/step-limits-2026-12-04T17:00:00Z-main-steps" --files ci-job-envoy-go-race-api.yaml --runs "$TMPDIR/step-limits-entry8-runs.txt"
 python3 .github/scripts/step-limits.py limits --end 2026-12-04T17:00:00Z --days 7 --cache "$TMPDIR/step-limits-2026-12-04T17:00:00Z-main-steps" --files ci-job-envoy-go-race-api.yaml --runs "$TMPDIR/step-limits-entry8-runs.txt" > "$TMPDIR/step-limits-entry8-added.tsv"
 python3 .github/scripts/step-limits.py rebound --limits "$TMPDIR/step-limits-entry7.tsv" --add "$TMPDIR/step-limits-entry8-added.tsv" > "$TMPDIR/step-limits-entry8.tsv"
 python3 .github/scripts/step-limits.py check --limits "$TMPDIR/step-limits-entry8.tsv"
 ```
+
+The published reading used this serialized command after the four-call run lost child processes to the shared pod's memory guard:
+
+```sh
+python3 "$TMPDIR/read-one-call.py" .github/scripts/step-limits.py read --end 2026-12-04T17:00:00Z --days 7 --cache "$TMPDIR/step-limits-2026-12-04T17:00:00Z-main-steps" --files ci-job-envoy-go-race-api.yaml --runs "$TMPDIR/step-limits-entry8-runs.txt"
+```
+
+This changes only API concurrency, not selection, joining or sizing.
 
 To reuse the attached rows without another API read, decompress `step-limits-entry7.tsv.gz` and `step-limits-entry8-added.tsv.gz` into `$TMPDIR` and run only `rebound` and `check` above.
 
