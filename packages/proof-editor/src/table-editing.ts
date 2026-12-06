@@ -80,11 +80,12 @@ export const DOCUMENT_LOAD_META = "proof-editor:document-load";
  *  ./table-repair.ts's `changedTables` reads it. */
 function lacksOnlyCells(before: ProseMirrorNode, doc: ProseMirrorNode): boolean {
   const start = before.content.findDiffStart(doc.content);
+  if (start === null) return true;
   const end = before.content.findDiffEnd(doc.content);
-  if (start === null || end === null) return true;
+  if (end === null) return true;
   let lacksOnly = true;
   doc.nodesBetween(start, end.b + Math.max(0, start - Math.min(end.a, end.b)), (node) => {
-    if (node.type.spec.tableRole !== "table") return lacksOnly;
+    if (node.type.spec.tableRole !== "table") return lacksOnly && !node.inlineContent;
     lacksOnly &&= TableMap.get(node).problems?.every(({ type }) => type === "missing") ?? true;
     return false;
   });
@@ -93,26 +94,23 @@ function lacksOnlyCells(before: ProseMirrorNode, doc: ProseMirrorNode): boolean 
 
 /** Whether the repair waits for this reader's first edit after `transactions`, which took the
  *  document from `before` to `doc`, read off each one or off the transaction it was appended to:
- *  after a document load it waits, and after another writer's change it waits only where each
- *  table that change touched lacks nothing but cells (`lacksOnlyCells`), so that a table it
- *  leaves broken otherwise, with no column or with two cells in one slot, is repaired as
- *  `tableEditing` alone repairs it, which ./table-repair.ts relies on to remove a table whose
- *  columns concurrent deletes took. */
+ *  after a document load, or after another writer's change where each table it touched lacks
+ *  nothing but cells (`lacksOnlyCells`). */
 function waitsForAnEdit(
   transactions: readonly Transaction[],
   before: ProseMirrorNode,
   doc: ProseMirrorNode
 ): boolean {
-  let anotherWriters = false;
+  let byAnotherWriter = false;
   for (const transaction of transactions) {
     const root: Transaction = transaction.getMeta("appendedTransaction") ?? transaction;
     if (root.getMeta(DOCUMENT_LOAD_META) === true) return true;
     const sync = root.getMeta(ySyncPluginKey) as
       | { isChangeOrigin?: boolean; isUndoRedoOperation?: boolean }
       | undefined;
-    anotherWriters ||= sync?.isChangeOrigin === true && sync.isUndoRedoOperation !== true;
+    byAnotherWriter ||= sync?.isChangeOrigin === true && sync.isUndoRedoOperation !== true;
   }
-  return anotherWriters && lacksOnlyCells(before, doc);
+  return byAnotherWriter && lacksOnlyCells(before, doc);
 }
 
 /** What prosemirror-tables' `TableMap` holds for a slot of the table's grid that no cell fills,

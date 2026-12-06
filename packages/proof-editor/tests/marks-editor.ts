@@ -9,6 +9,7 @@ import {
 } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withDomWindow } from "./dom-window";
+import { withDomGlobals } from "./paste";
 
 /**
  * The keydown each chord `press` sends, as a browser reports it. A browser reports Shift+Z as key
@@ -54,10 +55,9 @@ export interface MarksEditor {
   readonly handle: ProofEditorHandle;
   readonly view: EditorView;
   /** Offers the key to the view and its plugins as a reader's keydown reaches them (each
-   *  `handleDOMEvents.keydown`, then `handleKeyDown`): Mod-z, Mod-Shift-z or Mod-y, a bare
-   *  Backspace or Enter, a vertical arrow with or without Shift, or Shift+ArrowRight. Mod+Z takes
-   *  ProseMirror history first in local mode; in shared mode it takes Yjs first, falling back to
-   *  ProseMirror on an empty stack. */
+   *  `handleDOMEvents.keydown`, then `handleKeyDown`). Mod+Z takes ProseMirror history first in
+   *  local mode; in shared mode it takes Yjs first, falling back to ProseMirror on an empty
+   *  stack. */
   press(chord: keyof typeof KEYS): void;
   depths(): { history: number; yjs: number };
   readonly ydoc: Y.Doc;
@@ -114,19 +114,14 @@ export async function withMarksEditor(
           // harness makes the calls itself. The task checkboxes' and the link card's keydown
           // handlers ask whether the event is a `KeyboardEvent`, a global a browser has and Bun
           // does not, so for the press that global is the window's.
-          const previous = Object.getOwnPropertyDescriptor(globalThis, "KeyboardEvent");
-          Object.assign(globalThis, { KeyboardEvent: window.KeyboardEvent });
-          try {
+          withDomGlobals(["KeyboardEvent"], () => {
             const taken = view.someProp("handleDOMEvents", (handlers) =>
               handlers.keydown ? handlers.keydown(view, event) || event.defaultPrevented : false
             );
             if (!taken) {
               view.someProp("handleKeyDown", (handleKeyDown) => handleKeyDown(view, event));
             }
-          } finally {
-            if (previous === undefined) Reflect.deleteProperty(globalThis, "KeyboardEvent");
-            else Object.defineProperty(globalThis, "KeyboardEvent", previous);
-          }
+          });
         },
         view,
         ydoc,
