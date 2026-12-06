@@ -604,6 +604,69 @@ check "puts every job but the exempt ones in one class, and none in two" \
   "$(is "$(jq -c '[(.selected_by | keys[]), .always_run[]] | sort' <<<"$classes")" \
     "$(yq -o=json '.' "$real_workflow" | jq -c '(.env.CI_OK_EXEMPT | fromjson) as $exempt | [.jobs | keys[] | select(. as $j | $exempt | index($j) | not)] | sort')")"
 
+echo "case: router-local-class-inventory"
+# This tests the real router's new representation, so it deliberately fails while the router
+# still keeps CI_OK_EXEMPT and per-job outputs.
+# There is no case-name filter in this harness.
+inventory_marked=$(yq -o=json '[.jobs | to_entries[] | select(.key | line_comment == "ci-ok: outside its accounting") | .key]' "$real_workflow")
+inventory=$(python3 - "$real_workflow" "$classes" "$inventory_marked" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+import yaml
+
+path = Path(sys.argv[1]).resolve()
+document = yaml.safe_load(path.read_text())
+classes = json.loads(sys.argv[2])
+marked = set(json.loads(sys.argv[3]))
+problems = []
+if "CI_OK_EXEMPT" in (document.get("env") or {}):
+    problems.append("env.CI_OK_EXEMPT still exists; exemptions belong on each job's key line")
+for job in document["jobs"]:
+    memberships = (int(job in classes["selected_by"]) + classes["always_run"].count(job)
+                   + int(job in marked))
+    unclassified = job in classes["unclassified"]
+    if job in marked:
+        label = "marked"
+    elif job in classes["selected_by"]:
+        label = "selected by " + classes["selected_by"][job]
+    elif job in classes["always_run"]:
+        label = "always run"
+    else:
+        label = "unclassified or unmarked"
+    print(f"job {job}: {label}")
+    if memberships != 1 or unclassified:
+        problems.append(f"{job}: needs exactly one class from its own if: or "
+                        "the key-line marker '# ci-ok: outside its accounting'")
+shared = {"scope", "filter_verdicts", "matched_filters", "ref_is_main",
+          "requested_jobs", "refusal", "schedule"}
+producer_documents = [(path, document)]
+called = document["jobs"]["changes"].get("uses")
+if called:
+    called_path = path.parent.parent.parent / called
+    producer_documents.append((called_path, yaml.safe_load(called_path.read_text())))
+for producer_path, producer in producer_documents:
+    outputs = (producer.get("jobs", {}).get("changes") or {}).get("outputs") or {}
+    per_job = sorted(set(outputs) - shared)
+    if per_job:
+        problems.append(f"{producer_path.name}: jobs.changes publishes per-job outputs: "
+                        + ", ".join(per_job))
+    triggers = producer.get("on", producer.get(True)) or {}
+    published = (triggers.get("workflow_call") or {}).get("outputs") or {}
+    per_job = sorted(set(published) - shared)
+    if per_job:
+        problems.append(f"{producer_path.name}: workflow_call publishes per-job outputs: "
+                        + ", ".join(per_job))
+for problem in problems:
+    print("inventory: " + problem)
+print("inventory: " + ("FAIL" if problems else "PASS"))
+PY
+)
+printf '%s\n' "$inventory"
+check "router-local-class-inventory: every job classed or marked, no CI_OK_EXEMPT or per-job outputs" \
+  "$(contains "$inventory" '^inventory: PASS$')"
+
 echo "case: post-check-run.sh called with no marker"
 # The marker's prefix is what tells a posted check run from a job's own check run of the same
 # name, whose own external_id is a UUID, and ci-ok-reconcile.sh PATCHes only the check runs

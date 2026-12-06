@@ -1449,7 +1449,7 @@ generated_tree() {
 }
 generated_tree "$work/forced-all-tree"
 # No repository at all, so the base commit can be neither read nor fetched.
-GIT_DIR="$work/no-such-repository" GITHUB_OUTPUT="$work/forced-all.out" GITHUB_STEP_SUMMARY= \
+GIT_DIR="$work/no-such-repository" GITHUB_OUTPUT="$work/forced-all.out" GITHUB_STEP_SUMMARY='' \
   CI_FILTERS_BASE=0123456789abcdef0123456789abcdef01234567 \
   "$work/forced-all-tree/.github/scripts/ci-filters-generate.sh" "$work/forced-all.yaml" >/dev/null 2>&1 || true
 check "the script wrote an every-filter FORCED file for a base it cannot read" \
@@ -1480,7 +1480,7 @@ import sys, yaml
 filters = yaml.safe_load(open(sys.argv[1]))
 filters["envoy_go_race"] = list(filters["envoy_go_race"]) + ["packages/no-such-package/**"]
 yaml.safe_dump(filters, open(sys.argv[2], "w"))' "$filters" "$work/forced-names-base/ci-filters.yaml"
-GITHUB_OUTPUT="$work/forced-names.out" GITHUB_STEP_SUMMARY= CI_FILTERS_BASE="$forced_base" CI_FILTERS_BASE_COMPUTED="$work/forced-names-base" \
+GITHUB_OUTPUT="$work/forced-names.out" GITHUB_STEP_SUMMARY='' CI_FILTERS_BASE="$forced_base" CI_FILTERS_BASE_COMPUTED="$work/forced-names-base" \
   "$work/forced-names-tree/.github/scripts/ci-filters-generate.sh" "$work/forced-names.yaml" >/dev/null 2>&1 || true
 check "the script wrote a FORCED file naming envoy_go_race, whose base differs" \
   "$(is "$(head -1 "$work/forced-names.yaml")" "# FORCED: envoy_go_race differ from the base tree's filters, so each matches every path.")"
@@ -2521,5 +2521,164 @@ status=$?
 set -e
 check "unmodelled context under --all-steps exits 2" "$(is "$status" 2)"
 check "  naming github.actor" "$(contains "$err" 'context github\.actor is outside the modelled contexts')"
+
+# JSON job conditions use the captured job-level results, not the runner's step evaluator.
+# testdata/ci-scope/probe-fromjson-jobs.json records the runs and the capture command.
+# Service-dependent rows take their expected outcome from the named probe job's conclusion.
+# Empty and malformed JSON arguments produced skipped jobs without evaluation annotations.
+# Those observations do not distinguish errors from false conditions, so refusal rows check
+# exit 2 rather than assigning a boolean result to those arguments.
+json_probe="$script_dir/testdata/ci-scope/probe-fromjson-jobs.json"
+json_workflow() {
+  local name=$1 expression=$2 payload=$3
+  router_tree "$work/$name" "    outputs:
+      x: \${{ '$payload' }}" "  probe:
+    needs: changes
+    if: \${{ $expression }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ran"
+}
+json_outcome() {
+  local name=$1 workflow=$2 want=$3
+  shift 3
+  local out rc=0 selected=false
+  out=$("$script_dir/ci_router_outputs.py" "$workflow" --filters "$filters" --jobs "$@" \
+    2>"$work/json.err") || rc=$?
+  check "$name: exits 0" "$(is "$rc" 0)"
+  if [ "$(contains "$out" '^probe$')" = true ]; then selected=true; fi
+  check "$name: probe starts=$want" "$(is "$selected" "$want")"
+}
+json_refusal() {
+  local name=$1 workflow=$2 needle=$3
+  shift 3
+  local err rc=0
+  err=$("$script_dir/ci_router_outputs.py" "$workflow" --filters "$filters" --jobs "$@" \
+    2>&1 >/dev/null) || rc=$?
+  check "$name: exits 2" "$(is "$rc" 2)"
+  check "$name: names $needle" "$(contains "$err" "$needle")"
+}
+probe_selected() {
+  jq -er --arg job "$1" '
+    [.runs[].jobs[] | select(.name == $job) | .conclusion] | unique
+    | if . == ["success"] then "true"
+      elif . == ["skipped"] then "false"
+      else error("probe job \($job) has no single success/skipped conclusion")
+      end' "$json_probe"
+}
+
+echo "case: fromjson-property-true"
+jwf=$(json_workflow json-true "fromJSON(needs.changes.outputs.x).k == 'true'" '{"k":"true"}')
+json_outcome fromjson-property-true "$jwf" "$(probe_selected g_true)" --event push
+jwf=$(json_workflow json-true-opposite "fromJSON(needs.changes.outputs.x).k == 'true'" '{"k":"false"}')
+json_outcome fromjson-property-true-opposite "$jwf" false --event push
+
+echo "case: fromjson-property-false"
+jwf=$(json_workflow json-false "fromJSON(needs.changes.outputs.x).f == 'true'" '{"f":"false"}')
+json_outcome fromjson-property-false "$jwf" "$(probe_selected g_false)" --event push
+jwf=$(json_workflow json-false-opposite "fromJSON(needs.changes.outputs.x).f == 'true'" '{"f":"true"}')
+json_outcome fromjson-property-false-opposite "$jwf" true --event push
+
+echo "case: fromjson-missing-property-equal"
+jwf=$(json_workflow json-missing-eq "fromJSON(needs.changes.outputs.x).missing == 'true'" '{}')
+json_outcome fromjson-missing-property-equal "$jwf" "$(probe_selected h_missing)" --event push
+jwf=$(json_workflow json-missing-eq-opposite "fromJSON(needs.changes.outputs.x).missing == 'true'" '{"missing":"true"}')
+json_outcome fromjson-missing-property-equal-opposite "$jwf" true --event push
+
+echo "case: fromjson-missing-property-not-equal"
+jwf=$(json_workflow json-missing-ne "fromJSON(needs.changes.outputs.x).missing != 'true'" '{}')
+json_outcome fromjson-missing-property-not-equal "$jwf" "$(probe_selected h_missing_ne)" --event push
+jwf=$(json_workflow json-missing-ne-opposite "fromJSON(needs.changes.outputs.x).missing != 'true'" '{"missing":"true"}')
+json_outcome fromjson-missing-property-not-equal-opposite "$jwf" false --event push
+
+echo "case: fromjson-guarded-empty-output"
+json_guard="fromJSON(needs.changes.outputs.x || '{}').k"
+jwf=$(json_workflow json-empty-guard "$json_guard == 'true'" '')
+json_outcome fromjson-guarded-empty-output "$jwf" false --event push --no-outputs --changes-result failure
+# !cancelled() admits the failed producer, as in c_guarded and c2_guarded_ne.
+jwf=$(json_workflow json-empty-failed "!cancelled() && $json_guard == 'true'" '')
+json_outcome fromjson-guarded-empty-failed "$jwf" "$(probe_selected c_guarded)" --event push --no-outputs --changes-result failure
+jwf=$(json_workflow json-empty-ne "!cancelled() && $json_guard != 'true'" '')
+json_outcome fromjson-guarded-empty-not-equal "$jwf" "$(probe_selected c2_guarded_ne)" --event push --no-outputs --changes-result failure
+jwf=$(json_workflow json-guard-valid "$json_guard == 'true'" '{"k":"true"}')
+json_outcome fromjson-guarded-valid-opposite "$jwf" "$(probe_selected q_guard_valid)" --event push
+
+echo "case: fromjson-bare-property-truthiness"
+for property in k f; do
+  case $property in k) probe_job=n_value_true ;; f) probe_job=n_value_false_string ;; esac
+  jwf=$(json_workflow "json-bare-$property" "fromJSON(needs.changes.outputs.x).$property" '{"k":"true","f":"false"}')
+  json_outcome "fromjson-bare-$property" "$jwf" "$(probe_selected "$probe_job")" --event push
+  jwf=$(json_workflow "json-bare-$property-opposite" "fromJSON(needs.changes.outputs.x).$property" '{}')
+  json_outcome "fromjson-bare-$property-opposite" "$jwf" "$(probe_selected n_value_missing)" --event push
+done
+
+echo "case: fromjson-empty-output-refused"
+# probe-fromjson-jobs.json: b_unguarded_empty was skipped; the evaluator refuses this input.
+jwf=$(json_workflow json-empty "!cancelled() && fromJSON(needs.changes.outputs.x).k == 'true'" '')
+json_refusal fromjson-empty-output-refused "$jwf" fromJSON --event push --no-outputs --changes-result failure
+jwf=$(json_workflow json-empty-opposite "!cancelled() && fromJSON(needs.changes.outputs.x).k == 'true'" '{"k":"true"}')
+json_outcome fromjson-empty-output-valid-opposite "$jwf" true --event push
+
+echo "case: fromjson-malformed-json-refused"
+# probe-fromjson-jobs.json: j_malformed was skipped; the evaluator refuses this input.
+jwf=$(json_workflow json-malformed "fromJSON(needs.changes.outputs.x).k == 'true'" '{not json')
+json_refusal fromjson-malformed-json-refused "$jwf" fromJSON --event push
+jwf=$(json_workflow json-malformed-opposite "fromJSON(needs.changes.outputs.x).k == 'true'" '{"k":"true"}')
+json_outcome fromjson-malformed-valid-opposite "$jwf" true --event push
+
+echo "case: fromjson-and-bypasses-invalid-json"
+# k_and_bypass_malformed is consistent with lazy AND; a skipped job alone cannot establish it.
+# The refusal with the left side true distinguishes lazy execution in this evaluator.
+json_and="github.event_name == 'pull_request' && fromJSON(needs.changes.outputs.x).k == 'true'"
+jwf=$(json_workflow json-and "$json_and" '{not json')
+json_outcome fromjson-and-bypasses-invalid-json "$jwf" "$(probe_selected k_and_bypass_malformed)" --event push
+json_refusal fromjson-and-evaluates-needed-json "$jwf" fromJSON --event pull_request
+jwf=$(json_workflow json-and-valid "$json_and" '{"k":"true"}')
+json_outcome fromjson-and-left-false "$jwf" false --event push
+json_outcome fromjson-and-left-true-opposite "$jwf" true --event pull_request
+jwf=$(json_workflow json-and-empty "!cancelled() && needs.changes.result == 'success' && fromJSON(needs.changes.outputs.x).k == 'true'" '')
+json_outcome fromjson-and-bypasses-empty-output "$jwf" "$(probe_selected e_and_short_empty)" --event push --no-outputs --changes-result failure
+
+echo "case: fromjson-or-bypasses-invalid-json"
+json_or="github.event_name != 'pull_request' || fromJSON(needs.changes.outputs.x).k == 'true'"
+jwf=$(json_workflow json-or "$json_or" '{not json')
+json_outcome fromjson-or-bypasses-invalid-json "$jwf" "$(probe_selected l_or_bypass_malformed)" --event push
+json_refusal fromjson-or-evaluates-needed-json "$jwf" fromJSON --event pull_request
+jwf=$(json_workflow json-or-valid "$json_or" '{"k":"false"}')
+json_outcome fromjson-or-left-true "$jwf" true --event push
+json_outcome fromjson-or-left-false-opposite "$jwf" false --event pull_request
+jwf=$(json_workflow json-or-empty "!cancelled() && (needs.changes.result != 'success' || fromJSON(needs.changes.outputs.x).k == 'true')" '')
+json_outcome fromjson-or-bypasses-empty-output "$jwf" "$(probe_selected d_or_short_empty)" --event push --no-outputs --changes-result failure
+
+echo "case: unsupported-function-still-refused"
+jwf=$(json_workflow json-unsupported "join('x', '')" '{}')
+json_refusal unsupported-function-still-refused "$jwf" 'function join' --event push
+jwf=$(json_workflow json-unsupported-bypassed "true || join('x', '')" '{}')
+json_refusal unsupported-function-bypassed-still-refused "$jwf" 'function join' --event push
+jwf=$(json_workflow json-supported "contains('x', 'x')" '{}')
+json_outcome unsupported-function-supported-opposite "$jwf" true --event push
+jwf=$(json_workflow json-supported-false "contains('x', 'y')" '{}')
+json_outcome unsupported-function-supported-false "$jwf" false --event push
+
+echo "case: draft-skips-gated-caller"
+typecheck_if=$(yq -r '.jobs.typecheck.if' "$ci")
+check "a draft does not start typecheck" \
+  "$(is "$(contains "$(jobs_ci --event pull_request --draft)" '\btypecheck\b')" false)"
+check "the same inputs without --draft start typecheck" \
+  "$(contains "$(jobs_ci --event pull_request)" '\btypecheck\b')"
+
+echo "case: retry-guard-skips-attempt-2"
+retry_term="(github.event_name != 'merge_group' || github.run_attempt == '1')"
+check "attempt 1 starts typecheck" "$(contains "$(jobs_ci --event merge_group --run-attempt 1)" '\btypecheck\b')"
+check "attempt 2 skips typecheck" \
+  "$(is "$(contains "$(jobs_ci --event merge_group --run-attempt 2)" '\btypecheck\b')" false)"
+# Replace the whole if: value only to locate this job uniquely; remove just its retry term.
+if broken=$(copy_with "$work/typecheck-no-retry" ci.yaml "$typecheck_if" "${typecheck_if/ && $retry_term/}"); then
+  got=$(jobs_of "$broken" --event merge_group --run-attempt 2)
+  check "without only typecheck's retry term, attempt 2 starts typecheck" "$(contains "$got" '\btypecheck\b')"
+  check "changes is still skipped on attempt 2" "$(is "$(contains "$got" '\bchanges\b')" false)"
+else
+  check "copy_with found typecheck's own retry term" false
+fi
 
 summary "ci.yaml's router outputs, jobs, run-name, concurrency, statement step, filter generation, step limits and step gates"

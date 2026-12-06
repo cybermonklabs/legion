@@ -62,15 +62,23 @@ calls, and under --steps an input of the called workflow), `steps.<id>.outputs.<
 `steps.<id>.outputs` and `steps.<id>.outcome`, and under
 --jobs and --steps
 `needs.<job>.result`, `needs.<job>.outputs.<name>` and `needs.<job>`; `!`, `==`, `!=`, `&&`,
-`||` and parentheses; the functions `contains`, `toJSON` and `format`; and in job and step `if:`
-conditions the status functions `always()`, `cancelled()`, `success()` and `failure()`, with
-GitHub's implicit `success()` when an `if:` holds no status function. `&&` and `||` yield
-an operand, as GitHub's do (a non-empty string such as 'false' is truthy), `==` and `!=` compare
-strings without regard to case, `contains` of an array asks whether an element equals the item,
-and `contains` of a string whether it holds the item, without regard to case. `format` is
-GitHub's: in its first argument `{0}` is the argument after it written as text, `{1}` the one
-after that and so on, `{{` and `}}` are a brace each, and any other brace, or a number past the
-arguments given, is refused. The paths-filter
+`||` and parentheses; the functions `contains`, `toJSON`, `fromJSON` and `format`; property
+access `fromJSON(...).<key>` (a missing key reads null); and in job and step `if:` conditions the
+status functions `always()`, `cancelled()`, `success()` and `failure()`, with GitHub's implicit
+`success()` when an `if:` holds no status function.
+`&&` and `||` evaluate their right operand only when needed and yield an operand
+(a non-empty string such as 'false' is truthy).
+`fromJSON` parses a string as JSON.
+The captured job-level probe reported skipped jobs and no evaluation annotations for empty or
+malformed JSON arguments.
+Those observations do not distinguish an evaluation error from a false condition.
+This evaluator refuses such input by name with exit 2 rather than claiming a boolean result.
+`==` and `!=` compare strings without regard to case, `contains` of an array asks whether an
+element equals the item, and `contains` of a string whether it holds the item, without regard to case.
+`format` is GitHub's: in its first argument `{0}` is the argument after it written as text, `{1}`
+the one after that and so on, `{{` and `}}` are a brace each, and any other brace, or a number past
+the arguments given, is refused.
+The paths-filter
 step's `changes` output is the JSON array, without spaces as JSON.stringify writes it, of every
 filter whose verdict is 'true', in the filters file's order, while no filter is named `changes`.
 An output a step of the changes job did not write, or a `needs.<job>.outputs.<name>` that job did
@@ -183,6 +191,7 @@ TOKEN = re.compile(r"""\s*(?:
   | (?P<number>-?\d+(?:\.\d+)?)
   | (?P<op>==|!=|&&|\|\||!|\(|\)|,)
   | (?P<name>[A-Za-z_][A-Za-z0-9_-]*(?:\.(?:\*|[A-Za-z_][A-Za-z0-9_-]*))*)
+  | (?P<property>\.[A-Za-z_][A-Za-z0-9_-]*)
 )""", re.X)
 
 
@@ -284,40 +293,40 @@ class Evaluator:
         self.at += 1
         return kind, value
 
-    def either(self):
-        left = self.both()
+    def either(self, execute=True):
+        left = self.both(execute)
         while self.peek() == "||":
             self.take()
-            right = self.both()
+            right = self.both(execute and not truthy(left))
             left = left if truthy(left) else right
         return left
 
-    def both(self):
-        left = self.compare()
+    def both(self, execute=True):
+        left = self.compare(execute)
         while self.peek() == "&&":
             self.take()
-            right = self.compare()
+            right = self.compare(execute and truthy(left))
             left = right if truthy(left) else left
         return left
 
-    def compare(self):
-        left = self.unary()
+    def compare(self, execute=True):
+        left = self.unary(execute)
         while self.peek() in ("==", "!="):
             op = self.take()[1]
-            right = self.unary()
+            right = self.unary(execute)
             left = equal(left, right) if op == "==" else not equal(left, right)
         return left
 
-    def unary(self):
+    def unary(self, execute=True):
         if self.peek() == "!":
             self.take()
-            return not truthy(self.unary())
-        return self.primary()
+            return not truthy(self.unary(execute))
+        return self.primary(execute)
 
-    def primary(self):
+    def primary(self, execute=True):
         kind, value = self.take()
         if value == "(":
-            inner = self.either()
+            inner = self.either(execute)
             self.take(")")
             return inner
         if kind == "string":
@@ -330,34 +339,56 @@ class Evaluator:
             if value == "null":
                 return None
             if self.peek() == "(":
-                return self.call(value)
+                result = self.call(value, execute)
+                if value.lower() == "fromjson" and self.at < len(self.items) and self.items[self.at][0] == "property":
+                    key = self.take()[1][1:]
+                    return next((v for k, v in result.items() if k.lower() == key.lower()), None) if isinstance(result, dict) else None
+                return result
             if not self.modelled.fullmatch(value):
                 raise Refused(f"context {value} is outside the modelled contexts")
-            return self.lookup(value)
+            return self.lookup(value) if execute else None
         raise Refused(f"cannot read {value!r} here")
 
-    def call(self, function):
+    def call(self, function, execute=True):
         self.take("(")
         args = []
         if self.peek() != ")":
-            args.append(self.either())
+            args.append(self.either(execute))
             while self.peek() == ",":
                 self.take()
-                args.append(self.either())
+                args.append(self.either(execute))
         self.take(")")
         function = function.lower()
-        if self.status is not None and function in self.status and len(args) == 0:
+        supported = ((self.status is not None and function in self.status and len(args) == 0)
+                     or (function == "contains" and len(args) == 2)
+                     or (function in ("tojson", "fromjson") and len(args) == 1)
+                     or (function == "format" and len(args) >= 1))
+        if not supported:
+            raise Refused(f"function {function} with {len(args)} arguments is not modelled")
+        # Consume and validate even a bypassed branch, but never run its functions or context reads.
+        if not execute:
+            return None
+        if self.status is not None and function in self.status:
             return self.status[function]
-        if function == "contains" and len(args) == 2:
+        if function == "contains":
             search, item = args
             if isinstance(search, list):
                 return any(equal(element, item) for element in search)
             return text_of(item).lower() in text_of(search).lower()
-        if function == "tojson" and len(args) == 1:
+        if function == "tojson":
             return json.dumps(args[0], indent=2)
-        if function == "format":
-            return formatted(args[0], args[1:])
-        raise Refused(f"function {function} with {len(args)} arguments is not modelled")
+        if function == "fromjson":
+            if not isinstance(args[0], str):
+                raise Refused("fromJSON requires a string")
+
+            def invalid_constant(value):
+                raise ValueError(f"{value} is not JSON")
+
+            try:
+                return json.loads(args[0], parse_constant=invalid_constant)
+            except ValueError as error:
+                raise Refused(f"fromJSON cannot parse {args[0]!r}: {error}") from error
+        return formatted(args[0], args[1:])
 
     def lookup(self, path):
         parts = path.split(".")
