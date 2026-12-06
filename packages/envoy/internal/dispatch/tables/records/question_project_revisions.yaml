@@ -1,0 +1,11 @@
+table: question_project_revisions
+owner: graph
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by:
+  - project_access_question_revisions
+  - projects_question_revisions
+  - question_project_bump

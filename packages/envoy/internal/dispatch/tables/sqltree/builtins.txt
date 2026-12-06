@@ -2296,7 +2296,7 @@ pg_catalog	schema_to_xmlschema	s
 pg_catalog	session_user	s
 pg_catalog	set_bit	i
 pg_catalog	set_byte	i
-pg_catalog	set_config	v
+pg_catalog	set_config	v	Sets a configuration parameter, not a SQL object change.
 pg_catalog	set_masklen	i
 pg_catalog	setseed	v
 pg_catalog	setval	v

@@ -1,7 +1,9 @@
+place func Evaluator.end sites=2 writes=merge_window_post_attempts,merge_window_verdicts
 place func Evaluator.finishPass sites=2 writes=merge_window_passes
 place func Evaluator.observePublications sites=6 writes=merge_window_post_attempts,merge_window_verdicts
-place func Evaluator.post sites=5 writes=merge_window_post_attempts,merge_window_verdicts
+place func Evaluator.post sites=3 writes=merge_window_post_attempts,merge_window_verdicts
 place func Evaluator.publicationReceipt sites=1 writes=merge_window_post_attempts
+place func Evaluator.published sites=1 writes=
 place func Evaluator.readPass sites=1 writes=
 place func Evaluator.readVerdicts sites=1 writes=
 place func Evaluator.repository sites=1 writes=merge_window_passes

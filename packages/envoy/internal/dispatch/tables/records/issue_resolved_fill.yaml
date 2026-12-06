@@ -1,0 +1,17 @@
+table: issue_resolved_fill
+owner: issues
+class: backfill
+lifecycle: one-time
+retire: >-
+  The fill ends when production's issue_resolved_fill row reads done, which store.FillIssueResolved
+  sets after its last batch. Then a contract migration, naming the first legion-envoy release whose
+  boot neither runs that fill nor reads this row, drops the table, and the change that drops it
+  removes the fill's loop (api.RunIssueResolvedFill) and the listing's read of the row (api's
+  issueResolvedFilled).
+lifecycle_reason: >-
+  The boot's batched pass records the last issue key it filled, whether it finished, and the
+  transaction id after which no write can have missed the triggers of issue_resolved.
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

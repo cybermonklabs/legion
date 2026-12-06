@@ -9,8 +9,14 @@ triggers:
     owner: graph
     writes:
       - priority_members
+  - name: priority_tuples_priority_members_exclusive
+    function: priority_members_mark_exclusive
+    owner: graph
 functions:
   - priority_members_lock
+  - priority_members_lock_shared
+  - priority_members_mark_exclusive
   - priority_members_recompute
+  - priority_members_trigger_lock
   - priority_tuples_priority_members_recompute
 written_by: []

@@ -1,0 +1,17 @@
+table: refs_decisions_forms_seed_owed
+owner: graph
+class: queue
+lifecycle: one-time
+retire: >-
+  Kept for one release (decisions-ref-repair, packages/dispatch/e2e/acceptance/root-deletes.txt):
+  once no build that indexes the Decisions tab as a document can serve or be used for rollback,
+  and this queue and refs_decisions_forms_owed are both empty, the root's own pull request drops
+  the table with its seed's drain.
+lifecycle_reason: >-
+  the texts stored before the release, owed an index with the reading of an issue's Decisions
+  page; only migration `20261126040600` writes it, and its drain (`D/docs/refs_forms.go:116`)
+  stops reading it once a pass finds it empty
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

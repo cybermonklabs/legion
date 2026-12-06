@@ -15,6 +15,11 @@ triggers:
   - name: projects_owner_kept
     function: projects_owner_kept
     owner: projects
+  - name: projects_question_revisions_changed
+    function: projects_question_revisions
+    owner: graph
+    writes:
+      - question_project_revisions
   - name: projects_session_projects_swept
     function: projects_session_projects_swept
     owner: projects
@@ -23,6 +28,8 @@ triggers:
 functions:
   - projects_owner_from_default
   - projects_owner_kept
+  - projects_question_revisions
   - projects_session_projects_swept
+  - question_project_bump
   - record_project_made_private
 written_by: []

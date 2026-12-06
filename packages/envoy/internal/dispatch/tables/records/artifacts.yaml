@@ -4,6 +4,24 @@ class: entity
 lifecycle: lasting
 as_of: shadowed
 triggers:
+  - name: artifacts_question_revisions_changed
+    function: artifacts_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+      - question_owner_revisions
+  - name: artifacts_question_revisions_deleted
+    function: artifacts_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+      - question_owner_revisions
+  - name: artifacts_question_revisions_inserted
+    function: artifacts_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+      - question_owner_revisions
   - name: artifacts_ref_key
     function: artifacts_ref_key
     owner: documents
@@ -25,9 +43,12 @@ triggers:
       - search_coverage_deltas
       - search_coverage_issues
 functions:
+  - artifacts_question_revisions
   - artifacts_ref_key
   - issue_embedding_spec
   - issue_embedding_text
+  - question_document_bump
+  - question_owner_bump
   - search_coverage_artifacts_refresh
   - search_coverage_issue_inputs
   - search_coverage_issue_refresh

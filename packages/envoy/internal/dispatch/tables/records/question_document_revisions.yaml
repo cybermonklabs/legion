@@ -1,0 +1,15 @@
+table: question_document_revisions
+owner: graph
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by:
+  - artifact_versions_question_revisions
+  - artifacts_question_revisions
+  - asks_question_revisions
+  - document_blocks_question_revisions
+  - graph_nodes_question_revisions
+  - graph_tuples_question_revisions
+  - question_document_bump

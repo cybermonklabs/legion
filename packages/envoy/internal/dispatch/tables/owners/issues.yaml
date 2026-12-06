@@ -1,6 +1,9 @@
 owner: issues
 functions:
   - artifact_versions_issues_search
+  - issue_components_issue_resolved
+  - issue_resolved_recompute
   - issue_search_vector
+  - issues_issue_resolved
   - issues_open_notify
   - issues_search

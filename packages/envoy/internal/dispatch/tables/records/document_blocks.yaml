@@ -3,8 +3,25 @@ owner: graph
 class: projection
 lifecycle: lasting
 as_of: cut-read
-triggers: []
-functions: []
+triggers:
+  - name: document_blocks_question_revisions_changed
+    function: document_blocks_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+  - name: document_blocks_question_revisions_deleted
+    function: document_blocks_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+  - name: document_blocks_question_revisions_inserted
+    function: document_blocks_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+functions:
+  - document_blocks_question_revisions
+  - question_document_bump
 readers:
   - package: packages/envoy/internal/dispatch/graphcensus
     reason: >-

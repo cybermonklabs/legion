@@ -6,8 +6,14 @@ lifecycle_reason: >-
   owed form indexing, fed by the triggers of migrations `20261117025901`-`04`, drained in
   `D/refs/refs.go:233`
 as_of: refused-under-cut
-triggers: []
-functions: []
+triggers:
+  - name: refs_forms_owed_decisions_relay
+    function: refs_decisions_forms_relay
+    owner: graph
+    writes:
+      - refs_decisions_forms_owed
+functions:
+  - refs_decisions_forms_relay
 written_by:
   - refs_forms_owe
   - refs_forms_owe_deleted

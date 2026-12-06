@@ -1,3 +1,6 @@
+dynamic func CursorFill.Done sites=1 writes=
+dynamic func CursorFill.batch sites=4 writes=
+dynamic func CursorFill.waitForMigrationXid sites=1 writes=
 dynamic func LockMachineLoginApprovals sites=1 writes=
 dynamic func Pool.CopyFrom sites=1 writes=
 dynamic func Pool.Exec sites=1 writes=
@@ -25,6 +28,9 @@ dynamic func readSearchItems sites=1 writes=
 dynamic func returnedKeys sites=1 writes=
 dynamic func rewriteRepoRenameLine sites=3 writes=
 dynamic func tryMachineLoginApprovals sites=1 writes=
+owner decl IssueResolvedFill sites=1 writes=issue_resolved
+owner decl PriorityMembersFieldsFill sites=2 writes=priority_members
+owner decl PriorityMembersFill sites=1 writes=priority_members
 owner decl fillIssueSessionsFirstBatchQuery sites=1 writes=issue_sessions
 owner decl fillIssueSessionsNextBatchQuery sites=1 writes=issue_sessions
 owner decl revokeSessionsSQL sites=1 writes=user_sessions
@@ -44,5 +50,4 @@ owner func PgPeopleStore.retire sites=1 writes=people
 owner func PgSessionStore.EnsureSession sites=1 writes=user_sessions
 owner func PgSessionStore.RevokeSessions sites=1 writes=user_sessions
 owner func RecordMachineLoginRevocation sites=1 writes=machine_login_revocations
-owner func Store.fillPriorityMembersBatch sites=2 writes=priority_members,priority_members_fill
 owner func Store.tryFillIssueSessionsBatch sites=4 writes=issue_sessions,issue_sessions_fill

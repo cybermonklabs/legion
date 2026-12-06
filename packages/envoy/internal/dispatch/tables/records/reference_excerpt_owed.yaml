@@ -1,0 +1,11 @@
+table: reference_excerpt_owed
+owner: graph
+class: queue
+lifecycle: lasting
+lifecycle_reason: >-
+  documents owed every mention's excerpt of a version (`D/refs/excerpts.go:658`), cleared by the
+  record of that version
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

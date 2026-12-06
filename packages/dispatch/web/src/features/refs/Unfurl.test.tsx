@@ -1,5 +1,6 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { DISPATCH_BLOCK_UNITS } from "@legion/contracts/dispatch-tools-constants";
+import { GITHUB_ADDRESSES } from "@legion/contracts/github-addresses";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
@@ -64,6 +65,38 @@ test("Unfurl trims terminal punctuation before resolving a GitHub reference", as
     githubRest.mockRestore();
   }
 });
+
+// Each row of the shared address table (`@legion/contracts`), which the server's citation reader
+// is held to, as a body of that address alone. An issue or a pull request cards, linked to the
+// address the body wrote, and asks GitHub's issues endpoint, which answers for a pull request
+// too; any other address shows no GitHub card and asks GitHub nothing.
+for (const { value, address } of GITHUB_ADDRESSES) {
+  test(`a body of the address ${value} ${address === null ? "shows no GitHub card" : "shows its GitHub card"}`, async () => {
+    const answer = (path: string) => `The answer to ${path}`;
+    const githubRest = spyOn(api, "githubRest").mockImplementation(
+      async (path) => new Response(JSON.stringify({ title: answer(path) }))
+    );
+    const view = renderUnfurl(value);
+    try {
+      if (address === null) {
+        expect(view.container.querySelector("section")).toBeNull();
+        expect(githubRest).not.toHaveBeenCalled();
+        return;
+      }
+      const path = `/repos/${address.owner}/${address.name}/issues/${address.number}`;
+      // The card is read from the text alone, so it is drawn at once, before GitHub answers.
+      const card = within(view.container).getByRole("link");
+      // The address the body wrote is the value without the whitespace around it, which the
+      // body holds as space beside the word, not as part of it.
+      expect(card.getAttribute("href")).toBe(value.trim());
+      await within(card).findByText(answer(path));
+      expect(githubRest.mock.calls).toEqual([[path]]);
+    } finally {
+      view.unmount();
+      githubRest.mockRestore();
+    }
+  });
+}
 
 /** CORE-1's summary read, with its spec `design`. */
 const coreSummary: IssueReferenceSummary = {

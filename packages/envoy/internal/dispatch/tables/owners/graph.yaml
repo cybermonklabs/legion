@@ -1,16 +1,43 @@
 owner: graph
 functions:
+  - artifact_versions_question_revisions
+  - artifacts_question_revisions
+  - asks_question_revisions
   - block_grammar_owe
   - block_id_key
+  - block_moved_to
   - block_pointer_targets
   - block_ref_listed
   - block_schema_changed
+  - comments_question_revisions
   - document_block_versions_owe
+  - document_blocks_question_revisions
+  - graph_nodes_question_revisions
+  - graph_tuples_question_revisions
+  - issues_priority_members_delete
+  - issues_priority_members_fields
+  - issues_priority_members_pair
   - issues_priority_members_recompute
   - item_blocks_owe
+  - messages_question_revisions
+  - moved_to_reach
   - priority_members_lock
+  - priority_members_lock_shared
+  - priority_members_mark_exclusive
   - priority_members_recompute
+  - priority_members_trigger_lock
   - priority_tuples_priority_members_recompute
+  - project_access_question_revisions
+  - projects_question_revisions
+  - question_document_bump
+  - question_owner_bump
+  - question_project_bump
+  - question_version_bump
+  - refs_decisions_forms_owe_inserted_ask_block_refs
+  - refs_decisions_forms_owe_inserted_block_refs
+  - refs_decisions_forms_owe_inserted_comment_block_refs
+  - refs_decisions_forms_owe_inserted_message_block_refs
+  - refs_decisions_forms_relay
   - refs_excerpts_owed_notify
   - refs_forms_owe
   - refs_forms_owe_deleted

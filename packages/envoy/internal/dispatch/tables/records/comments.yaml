@@ -16,6 +16,16 @@ triggers:
       - ask_block_state
       - comment_block_state
       - message_block_state
+  - name: comments_question_revisions_changed
+    function: comments_question_revisions
+    owner: graph
+    writes:
+      - question_owner_revisions
+  - name: comments_question_revisions_deleted
+    function: comments_question_revisions
+    owner: graph
+    writes:
+      - question_owner_revisions
   - name: comments_refs_forms_owed_insert
     function: refs_forms_owe
     owner: graph
@@ -65,11 +75,13 @@ triggers:
 functions:
   - block_grammar_owe
   - comment_watermark_bump
+  - comments_question_revisions
   - comments_search
   - comments_search_term_queue
   - comments_watermark
   - comments_written_version
   - item_blocks_owe
+  - question_owner_bump
   - refs_forms_owe
   - refs_grammar_owe
   - search_items_queue_by_id

@@ -68,9 +68,8 @@ func drainSearchItemsQueue(ctx context.Context, database *store.Store) {
 const searchItemsFillLease = "search-items-fill"
 
 // searchItemsFillRetry is how long a process waits before trying for the lease again after a try
-// that neither finished the fill nor ran at all, for the reason embeddingProjectKeyFillRetry gives:
-// a holder that dies mid-pass costs the fill that wait rather than lasting until something next
-// boots.
+// that neither finished the fill nor ran at all: a holder that dies mid-pass costs the fill that
+// wait rather than lasting until something next boots.
 const searchItemsFillRetry = 5 * time.Minute
 
 // RunSearchItemsFill makes store.FillSearchItems' pass under searchItemsFillLease, and keeps

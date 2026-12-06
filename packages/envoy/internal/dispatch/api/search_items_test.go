@@ -759,8 +759,8 @@ func TestSearchTableFillHoldsItsLease(t *testing.T) {
 // and a database without that row answers neither the pass nor the loop's own check: nothing in
 // this release deletes it - 20261201082431 creates the table and inserts the row - so such a
 // database was repaired by hand or restored from a dump taken before that migration, and the loop
-// says so once and stops, as the embeddings fill's does
-// (TestTheEmbeddingProjectKeyFillStopsWhenItsProgressRowIsGone).
+// says so once and stops, as the priority members fill's does
+// (TestRunPriorityMembersFillStopsWhenItsProgressRowIsGone).
 //
 // Negative control: a loop that does not read store.ErrSearchItemsFillGone as the record gone
 // (runSearchItemsFillOn's gone set to nil) arms its wait for another try; seen failing so.

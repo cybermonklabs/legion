@@ -1,0 +1,22 @@
+table: refs_decisions_forms_owed
+owner: graph
+class: queue
+lifecycle: one-time
+retire: >-
+  Kept for one release (decisions-ref-repair, packages/dispatch/e2e/acceptance/root-deletes.txt):
+  once no build that indexes the Decisions tab as a document can serve or be used for rollback,
+  and this queue and refs_decisions_forms_seed_owed are both empty, the root's own pull request
+  drops the table with its relay and block-edge triggers and its drain.
+lifecycle_reason: >-
+  sources owed an index with the reading of an issue's Decisions page, fed by the triggers of
+  migrations `20261126040100`-`0500` while the release before serves, drained in
+  `D/docs/refs_forms.go:113`
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by:
+  - refs_decisions_forms_owe_inserted_ask_block_refs
+  - refs_decisions_forms_owe_inserted_block_refs
+  - refs_decisions_forms_owe_inserted_comment_block_refs
+  - refs_decisions_forms_owe_inserted_message_block_refs
+  - refs_decisions_forms_relay

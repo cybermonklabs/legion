@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, describe, expect, jest, setSystemTime, spyOn, test } from "bun:test";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the row hold's bare pointerover/pointerout with a relatedTarget, the motion hold's bare pointermove and its pointerleave, a blur naming no target, the Enter presses whose survival only fireEvent reports, and the reader's wheel in the reading column, which user-event has no form for.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
-import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -2010,6 +2011,20 @@ test("a row held after a server edit took it out of the typed search goes once t
   } finally {
     unmount();
     getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("pasting past the Inbox search cap drops an emoji that would be split in the address", async () => {
+  const user = userEvent.setup();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const { unmount } = renderInbox();
+  try {
+    await user.click(await screen.findByRole("searchbox", { name: "Search asks" }));
+    await user.paste(`${"x".repeat(SEARCH_QUERY_MAX - 1)}😀y`);
+    expect(address()).toBe(`/?q=${"x".repeat(SEARCH_QUERY_MAX - 1)}`);
+  } finally {
+    unmount();
     getInbox.mockRestore();
   }
 });
@@ -6009,6 +6024,7 @@ test("from 1280 px the Inbox is two columns: short rows in the list, the questio
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
+  setSystemTime(new Date(Date.parse(first.created_at) + 90 * 60_000));
   const { unmount } = renderInbox();
 
   try {
@@ -6027,12 +6043,14 @@ test("from 1280 px the Inbox is two columns: short rows in the list, the questio
     expect(within(row).getByRole("img", { name: "Question" })).toBeTruthy();
     expect(within(row).getByText("CORE-1")).toBeTruthy();
     expect(row.querySelector("time")?.getAttribute("datetime")).toBe(first.created_at);
+    expect(row.querySelector("time")?.textContent).toBe("1h");
     // The first row is selected when the Inbox opens, and the address says so.
     expect(selectedIds()).toEqual(["ask-a"]);
     expect(address()).toBe("/?item=ask-a");
     expect(shortRow("ask-b").getAttribute("data-inbox-selected")).toBeNull();
   } finally {
     unmount();
+    setSystemTime();
     narrow();
     getAsk.mockRestore();
     getInbox.mockRestore();

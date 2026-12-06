@@ -10,9 +10,11 @@ dynamic func seedRun.writeComments sites=1 writes=
 dynamic func seedRun.writeEmbeddings sites=1 writes=
 dynamic func transitionAsk sites=1 writes=
 owner decl recordExcerptsBeforeFreshness sites=1 writes=refs
+owner decl recordExcerptsBeforeOwed sites=1 writes=reference_excerpt_freshness,refs
 owner decl searchTermStatsBeforeSnapshotsPrelude sites=2 writes=search_term_stats,search_term_totals
 owner func mentionRows.write sites=1 writes=refs
 owner func queueRecordExcerptsBeforeFreshness sites=1 writes=refs
+owner func queueRecordExcerptsBeforeOwed sites=1 writes=reference_excerpt_freshness,refs
 owner func seedRun.settleEventCounters sites=4 writes=artifacts,issues,projects
 owner func seedRun.settleOwedWork sites=1 writes=block_grammar_owed
 owner func seedRun.writeArchitecture sites=4 writes=architecture_snapshots,architecture_sources,component_depends,components
@@ -30,6 +32,7 @@ owner func seedRun.writeSessionMention sites=1 writes=refs
 owner func transitionAsk sites=2 writes=asks
 place decl owedWorkCounts sites=1 writes=
 place decl recordExcerptsBeforeFreshness sites=1 writes=refs
+place decl recordExcerptsBeforeOwed sites=1 writes=reference_excerpt_freshness,refs
 place decl searchItemsOwed sites=1 writes=
 place decl searchTermStatsBeforeSnapshotsPrelude sites=3 writes=search_term_stats,search_term_totals
 place decl searchTermTotalsSnapshotColumn sites=1 writes=
@@ -40,6 +43,7 @@ place func commentCreatedPayload sites=4 writes=
 place func mentionRows.write sites=1 writes=refs
 place func messagePayload sites=2 writes=
 place func queueRecordExcerptsBeforeFreshness sites=1 writes=refs
+place func queueRecordExcerptsBeforeOwed sites=1 writes=reference_excerpt_freshness,refs
 place func refreshSearchTermStatsBeforeSnapshots sites=2 writes=
 place func refuseFilledDatabase sites=1 writes=
 place func schemaCarriesTable sites=1 writes=

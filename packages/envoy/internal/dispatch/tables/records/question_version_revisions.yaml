@@ -1,0 +1,10 @@
+table: question_version_revisions
+owner: graph
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by:
+  - artifact_versions_question_revisions
+  - question_version_bump

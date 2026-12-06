@@ -3,8 +3,28 @@ owner: issues
 class: entity
 lifecycle: lasting
 as_of: shadowed
-triggers: []
-functions: []
+triggers:
+  - name: issue_components_issue_resolved
+    function: issue_components_issue_resolved
+    owner: issues
+    writes:
+      - issue_resolved
+  - name: issue_components_issue_resolved_exclusive
+    function: priority_members_mark_exclusive
+    owner: graph
+  - name: issue_components_issue_resolved_moved
+    function: issue_components_issue_resolved
+    owner: issues
+    writes:
+      - issue_resolved
+  - name: issue_components_issue_resolved_moved_exclusive
+    function: priority_members_mark_exclusive
+    owner: graph
+functions:
+  - issue_components_issue_resolved
+  - issue_resolved_recompute
+  - priority_members_lock
+  - priority_members_mark_exclusive
 readers:
   - package: packages/envoy/internal/dispatch/graphcensus
     reason: >-

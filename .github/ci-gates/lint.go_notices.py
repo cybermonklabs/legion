@@ -5,6 +5,13 @@
 # of a gate on job lint to claim that go command, and this file holds one of the job's two gates, so
 # the Run is here: the go_notices filter gains the command's own closure, and a change to it also runs
 # the notices step. The tools module's tests run in the text-checks job (text-checks.py).
+#
+# The lint job's boundary step BOUNDARY_STEP and SQL baseline step BASELINE_STEP run under the
+# notices step's condition, so this filter claims their Go commands too. boundary_steps pins
+# their scripts whole. The boundary Run stands for a build of the packages BOUNDARY_PACKAGE_FILE
+# lists, without their tests, which run.tests false leaves out. The custom-gcl action builds
+# sqlowner, and this gate reads its configuration, version pin, module claims, table records
+# and baselines (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages).
 GATE = gate("go_notices", "lint", step=NOTICES_STEP, runs=go_notices_runs() + [
     step_run("lint", QUALITY_BUILD_STEP, "go -C tools/quality/cmd/quality build .", "tools/quality/cmd/quality", ["."], mode="build"),
     script_run(CUSTOM_GCL_ACTION, '"$dir/golangci-lint" custom -v --destination "$RUNNER_TEMP"',

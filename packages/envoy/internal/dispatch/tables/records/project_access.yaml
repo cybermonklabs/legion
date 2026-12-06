@@ -3,6 +3,18 @@ owner: projects
 class: entity
 lifecycle: lasting
 as_of: refused-under-cut
-triggers: []
-functions: []
+triggers:
+  - name: project_access_question_revisions_changed
+    function: project_access_question_revisions
+    owner: graph
+    writes:
+      - question_project_revisions
+  - name: project_access_question_revisions_written
+    function: project_access_question_revisions
+    owner: graph
+    writes:
+      - question_project_revisions
+functions:
+  - project_access_question_revisions
+  - question_project_bump
 written_by: []

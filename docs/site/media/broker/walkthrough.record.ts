@@ -36,9 +36,9 @@ import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { signIn } from "@legion/dispatch-e2e/users";
 import { type Browser, expect, type Locator, type Page, test } from "@playwright/test";
 
-import { signIn } from "../../../../packages/dispatch/e2e/users";
 import {
   agentHost,
   broker,

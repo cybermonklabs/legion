@@ -14,8 +14,29 @@ triggers:
     owner: graph
     notifies:
       - dispatch_block_schema
+  - name: graph_nodes_question_revisions_changed
+    function: graph_nodes_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+      - question_owner_revisions
+  - name: graph_nodes_question_revisions_deleted
+    function: graph_nodes_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+      - question_owner_revisions
+  - name: graph_nodes_question_revisions_inserted
+    function: graph_nodes_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+      - question_owner_revisions
 functions:
   - block_schema_changed
+  - graph_nodes_question_revisions
+  - question_document_bump
+  - question_owner_bump
 readers:
   - package: packages/envoy/internal/dispatch/graphcensus
     reason: >-

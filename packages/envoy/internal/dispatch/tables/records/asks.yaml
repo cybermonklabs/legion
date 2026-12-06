@@ -22,6 +22,18 @@ triggers:
   - name: asks_normalize_approval_documents
     function: asks_normalize_approval_documents
     owner: asks
+  - name: asks_question_revisions_changed
+    function: asks_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+      - question_owner_revisions
+  - name: asks_question_revisions_written
+    function: asks_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+      - question_owner_revisions
   - name: asks_refs_forms_owed_insert
     function: refs_forms_owe
     owner: graph
@@ -77,11 +89,14 @@ functions:
   - ask_search_suffix
   - asks_default_approval_requested_version
   - asks_normalize_approval_documents
+  - asks_question_revisions
   - asks_search
   - asks_search_term_queue
   - asks_written_version
   - block_grammar_owe
   - item_blocks_owe
+  - question_document_bump
+  - question_owner_bump
   - refs_forms_owe
   - refs_grammar_owe
   - refs_grammar_owe_ask_scope

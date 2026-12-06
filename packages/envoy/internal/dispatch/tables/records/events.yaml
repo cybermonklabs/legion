@@ -41,6 +41,8 @@ functions:
   - events_issue_sessions_updated
   - events_notify
   - events_session_title
+  - priority_members_lock
+  - priority_members_lock_shared
   - recompute_issue_session
 readers:
   - package: packages/envoy/internal/dispatch/deliveryaudit

@@ -104,7 +104,7 @@ place func PutSettings sites=1 writes=delivery_reconcile_progress,delivery_setti
 place func ReadDaysDeploys sites=2 writes=
 place func ReadDeployHistory sites=1 writes=
 place func ReadLatestShipBefore sites=1 writes=
-place func ReadWindow sites=2 writes=
+place func ReadWindow sites=3 writes=
 place func ReconcileProgressThrough sites=1 writes=
 place func RecordDeploy sites=1 writes=deploys
 place func RecordEventAt sites=1 writes=delivery_settings
@@ -176,6 +176,7 @@ place func recordWindowMergeGroup sites=3 writes=merge_window_merge_groups
 place func recordWindowObservation sites=3 writes=pull_request_window_checks
 place func recordWindowPullRequestEvent sites=3 writes=pull_request_window_facts
 place func recordWindowPush sites=1 writes=merge_window_repositories
+place func recordWindowQueue sites=3 writes=merge_window_queues
 place func recordWindowReview sites=2 writes=pull_request_reviews
 place func refuseHeldSessions sites=1 writes=
 place func refuseTakenName sites=1 writes=

@@ -26,6 +26,18 @@ triggers:
     owner: issues
     writes:
       - issues
+  - name: artifact_versions_question_revisions_changed
+    function: artifact_versions_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+      - question_version_revisions
+  - name: artifact_versions_question_revisions_written
+    function: artifact_versions_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+      - question_version_revisions
   - name: artifact_versions_refs_forms_owed
     function: refs_forms_owe_version
     owner: graph
@@ -64,6 +76,7 @@ triggers:
 functions:
   - artifact_versions_document_search
   - artifact_versions_issues_search
+  - artifact_versions_question_revisions
   - artifact_versions_search
   - document_block_versions_owe
   - embeddings_enqueue
@@ -72,6 +85,8 @@ functions:
   - issue_embedding_spec
   - issue_embedding_text
   - issue_search_vector
+  - question_document_bump
+  - question_version_bump
   - refs_forms_owe_version
   - refs_grammar_owe_version
   - search_coverage_artifact_versions_refresh

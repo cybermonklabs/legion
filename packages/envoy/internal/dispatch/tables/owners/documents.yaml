@@ -7,5 +7,6 @@ functions:
   - artifact_version_text_sha256
   - artifact_versions_search
   - artifacts_ref_key
+  - decisions_documents
   - document_edit_notices_notify
   - issue_embedding_spec

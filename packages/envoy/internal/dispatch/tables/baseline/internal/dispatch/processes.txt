@@ -1,6 +1,8 @@
 place decl selectEarlierLegionIntake sites=1 writes=
+place decl selectExcerptsOwedByRow sites=1 writes=
 place decl selectLive sites=1 writes=
 place func EarlierLegionIntake sites=1 writes=
+place func ExcerptsOwedByRow sites=1 writes=
 place func Live sites=1 writes=
 place func Registration.Deregister sites=1 writes=server_processes
 place func Registration.RefreshSchema sites=1 writes=server_processes

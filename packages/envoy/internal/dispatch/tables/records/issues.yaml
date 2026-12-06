@@ -11,13 +11,47 @@ triggers:
       - embeddings
     notifies:
       - dispatch_embeddings
+  - name: issues_issue_resolved_insert
+    function: issues_issue_resolved
+    owner: issues
+    writes:
+      - issue_resolved
+  - name: issues_issue_resolved_insert_exclusive
+    function: priority_members_mark_exclusive
+    owner: graph
+  - name: issues_issue_resolved_update
+    function: issues_issue_resolved
+    owner: issues
+    writes:
+      - issue_resolved
+  - name: issues_issue_resolved_update_exclusive
+    function: priority_members_mark_exclusive
+    owner: graph
   - name: issues_open_notify
     function: issues_open_notify
     owner: issues
     notifies:
       - dispatch_issue_open_changed
+  - name: issues_priority_members_delete
+    function: issues_priority_members_delete
+    owner: graph
+    writes:
+      - priority_members
+  - name: issues_priority_members_fields
+    function: issues_priority_members_fields
+    owner: graph
+    writes:
+      - priority_members
   - name: issues_priority_members_insert
     function: issues_priority_members_recompute
+    owner: graph
+    writes:
+      - priority_members
+  - name: issues_priority_members_insert_exclusive
+    function: priority_members_mark_exclusive
+    owner: graph
+  - name: issues_priority_members_pair
+    function: issues_priority_members_pair
     owner: graph
     writes:
       - priority_members
@@ -26,6 +60,9 @@ triggers:
     owner: graph
     writes:
       - priority_members
+  - name: issues_priority_members_parent_exclusive
+    function: priority_members_mark_exclusive
+    owner: graph
   - name: issues_search
     function: issues_search
     owner: issues
@@ -57,14 +94,22 @@ functions:
   - embeddings_owner_project_key
   - issue_embedding_spec
   - issue_embedding_text
+  - issue_resolved_recompute
   - issue_search_vector
+  - issues_issue_resolved
   - issues_open_notify
+  - issues_priority_members_delete
+  - issues_priority_members_fields
+  - issues_priority_members_pair
   - issues_priority_members_recompute
   - issues_search
   - issues_search_items_queue
   - issues_search_term_queue
   - priority_members_lock
+  - priority_members_lock_shared
+  - priority_members_mark_exclusive
   - priority_members_recompute
+  - priority_members_trigger_lock
   - search_coverage_issue_inputs
   - search_coverage_issue_refresh
   - search_coverage_issues_refresh

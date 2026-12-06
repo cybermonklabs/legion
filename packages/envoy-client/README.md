@@ -880,7 +880,7 @@ the missing file's notice, the missing-file text for a section still off when a 
 the other on, the lost-`DISPATCH_URL` notice for Dispatch when `DISPATCH_TOKEN_FILE` is set and no
 server is named (below), or a section's own error (`Dispatch is off: <error>`,
 `Envoy is off: <error>`), then what a checkout's files hold that the session does not read (its
-`envoy` section, its `askgate` section as `askgate in <checkout file> is not read; set it in
+`envoy` section, its `askgate` or `askNudge` section as `<section> in <checkout file> is not read; set it in
 <session file>`, the file's own error while `DISPATCH_URL` replaces it, or its
 `.opencode/envoy.json`), then, for a session that opens a NATS connection (`nats` not `false`),
 that an Envoy that is on takes no inbound messages: `Envoy's inbound messages are off:
@@ -892,6 +892,19 @@ its own, so a section that does not parse never fails the Dispatch or Envoy read
 section or `enabled: true` leaves it on. A section that does not parse, or a file that cannot be
 read or is not JSON, leaves it on with an `error` naming the file and `askgate.enabled` and ending
 `AskGate stays on`. A checkout's `.envoy/envoy.json` cannot set it.
+`askNudgeSetting(file)` reads the session file's top-level `askNudge` section independently, with the same validation rules.
+`{"askNudge":{"enabled":false}}` turns pi-envoy's run-end self-check off.
+A missing file or section leaves it on.
+An invalid setting leaves the file switch on, with an `error` naming the file and `askNudge.enabled`.
+Both session switches return `SessionSwitchSetting` and use one parser.
+It does not change Dispatch, Envoy or AskGate settings.
+The caller supplies only the session's file, never a checkout's `.envoy/envoy.json`.
+`readEnvoyConfig` records a checkout's `askNudge` section in `checkout.askNudgeError`, not in `warnings`.
+`sessionSettings` includes it only in the startup notice, so Dispatch CLI calls print no notice for this section.
+pi-envoy also disables this check when `ENVOY_ASK_NUDGE=off`, regardless of the file setting.
+The plugin adds the effective state to each invalid-setting warning at startup.
+It says the check stays on only when neither form disables it.
+Otherwise, it says which form turns the check off.
 `sessionDispatchSettings(file, env, { cwd })` reads
 Dispatch alone, now: `{ dispatch, warnings, missing }`, Dispatch's resolution beside the files the
 read found and did not read and the missing-file record, for a command, which says the `warnings`
@@ -1195,7 +1208,7 @@ target's origin and the body as one redacted line, as for any gateway's page.
 
 Successful write responses may include `advice`. The executor preserves that object as
 `details.advice` and appends short pointers after the subscription/follow suffix: a primary spec
-with no decision blocks, three or more session writes without a human response (with stronger
+with no ask blocks, three or more session writes without a human response (with stronger
 wording from six), a write while the issue is still in triage, and up to two still-open asks owned
 by the session. Ask replies do not trigger the write-cadence pointer and suppress an open-ask
 pointer when replying to that ask; a status-setting issue update does not trigger the triage
@@ -1984,8 +1997,9 @@ a signal ended, and 2 when it refuses its own arguments or cannot start.
 
 A CI job records its result of a check of the spec files with `dispatch result --project`, the
 one call that is no session's, run under `agent-secrets result-grant`, which gives it the airlock's
-placeholder of its run and no Dispatch credential; a session reads those results with `dispatch
-results --project`: [`docs/ci-results.md`](docs/ci-results.md) says how each works.
+placeholder of its run and no Dispatch credential; a session reads those results, and the results
+Dispatch's own read of a CI-results run writes, with `dispatch results --project`:
+[`docs/ci-results.md`](docs/ci-results.md) says how each works.
 
 `dispatch-session-state.ts` keeps one directory per session under `DISPATCH_STATE_DIR` (default
 `<XDG_STATE_HOME or ~/.local/state>/dispatch/sessions/<id>`): `state.json` carries what a
@@ -2343,7 +2357,7 @@ arguments and asks Dispatch nothing.
 own `priority`, `resolved_priority` and `priority_from` (neither of the two from a Dispatch older
 than that walk), parent and labels, as one JSON object and nothing else.
 `dispatch request-approval` refuses, before it sends anything, while the version the request would
-name (the document's latest, `approval.latest_version`) holds a decision block open. It reads the
+name (the document's latest, `approval.latest_version`) holds an ask block open. It reads the
 live document's `ask` blocks (`GET /api/v1/artifacts/{id}/blocks`), then that version's markdown
 and the owner's asks (the issue's for an issue document, since the artifact route refuses those),
 and judges each block by its `state` on every line of the version that opens it, so a line quoting

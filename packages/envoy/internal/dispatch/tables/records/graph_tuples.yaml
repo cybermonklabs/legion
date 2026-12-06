@@ -3,8 +3,25 @@ owner: graph
 class: log
 lifecycle: lasting
 as_of: shadowed
-triggers: []
-functions: []
+triggers:
+  - name: graph_tuples_question_revisions_changed
+    function: graph_tuples_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+  - name: graph_tuples_question_revisions_deleted
+    function: graph_tuples_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+  - name: graph_tuples_question_revisions_inserted
+    function: graph_tuples_question_revisions
+    owner: graph
+    writes:
+      - question_document_revisions
+functions:
+  - graph_tuples_question_revisions
+  - question_document_bump
 readers:
   - package: packages/envoy/internal/dispatch/deliveryaudit
     reason: >-

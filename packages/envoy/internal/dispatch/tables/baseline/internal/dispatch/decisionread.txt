@@ -1,0 +1,8 @@
+dynamic func readFacts sites=1 writes=
+dynamic func readLinks sites=1 writes=
+dynamic func readNodes sites=1 writes=
+place func markStale sites=1 writes=
+place func readFacts sites=1 writes=
+place func readLinks sites=1 writes=
+place func readNodes sites=1 writes=
+place func walker.version sites=1 writes=
