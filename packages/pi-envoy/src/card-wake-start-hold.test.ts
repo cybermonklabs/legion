@@ -9,7 +9,12 @@ import {
   twoCards,
   wakeMessage,
 } from "../test/card-wake-host";
-import { STARTUP_TURN_CAP_MS, STARTUP_TURN_POLL_MS } from "./card-wake";
+import {
+  CardWake,
+  type CardWakeContext,
+  STARTUP_TURN_CAP_MS,
+  STARTUP_TURN_POLL_MS,
+} from "./card-wake";
 
 // The Legion controller's start message is its session's first turn however slowly the pod
 // starts: no clock ends an unsent start-turn mark's hold, only the mark going does, and the Legion
@@ -26,6 +31,10 @@ import { STARTUP_TURN_CAP_MS, STARTUP_TURN_POLL_MS } from "./card-wake";
 /** Twice the 30 s an earlier version capped an unsent mark's hold at, from the wake's first read
  *  of it. */
 const TWO_OLD_CAPS_MS = 60_000;
+
+/** The sent mark's cap a test sets in place of `STARTUP_TURN_CAP_MS`
+ *  (`CardWakeDeps.startupTurnCapMs`, ENVOY_STARTUP_TURN_CAP_MS), a tenth of it. */
+const TEST_CAP_MS = 3_000;
 
 /** Runs the wake's checks for `ms` of the fake clock, one poll at a time: each sends no wake, and
  *  arms the next read of the mark one poll later. */
@@ -101,6 +110,49 @@ describe("the start-turn mark holds the startup wake until a fact clears it, or 
     await host.fire();
     expect(host.sent).toEqual([wakeMessage(oneCard)]);
     await phaseOver(host, 1);
+  });
+
+  // A test sets a shorter cap on the sent mark (`CardWakeDeps.startupTurnCapMs`): the hold ends at
+  // that cap from the send. An unsent mark has no cap and never reads it. `cardWakeHarness` passes
+  // no cap, so this row builds its wake from the same pieces.
+  test("a test's shorter cap: the sent mark holds the wake to it, 3 s from the send, and no further, and an unsent mark holds past it", async () => {
+    let clock = 1_000;
+    let sentAt: number | undefined;
+    const sent: unknown[] = [];
+    const timers: (() => void | Promise<void>)[] = [];
+    const wake = new CardWake({
+      now: () => clock,
+      sendMessage: (message, options) => {
+        sent.push({ message, options });
+      },
+      startupTurn: () => ({ session: "ses_own", sentAt }),
+      taskTurnPending: () => undefined,
+      isOwnSession: () => true,
+      startupTurnCapMs: TEST_CAP_MS,
+    });
+    const context: CardWakeContext = {
+      isIdle: () => true,
+      mode: "rpc",
+      setTimeout: (callback) => timers.push(callback),
+      sessionManager: { getBranch: () => [] },
+    };
+    // The checks the wake arms over `ms` of the fake clock, run one poll apart.
+    const polls = async (ms: number): Promise<void> => {
+      for (let held = 0; held < ms; held += STARTUP_TURN_POLL_MS) {
+        clock += STARTUP_TURN_POLL_MS;
+        for (const timer of timers.splice(0)) await timer();
+      }
+    };
+    const { details } = wake.deliveryFor(false, context);
+    wake.messageEnd({ role: "custom", customType: "envoy-message", details }, context);
+    // Unsent, the mark holds past the shorter cap: that branch never reads it.
+    await polls(2 * TEST_CAP_MS);
+    sentAt = clock;
+    await polls(TEST_CAP_MS - STARTUP_TURN_POLL_MS);
+    expect(sent).toEqual([]);
+    // The read at the shorter cap ends the hold with no fact behind it, and sends the one wake.
+    await polls(STARTUP_TURN_POLL_MS);
+    expect(sent).toEqual([wakeMessage(oneCard)]);
   });
 
   test("the claim refused before the send: the unsent mark cleared with no host event releases the wake at the next poll", async () => {

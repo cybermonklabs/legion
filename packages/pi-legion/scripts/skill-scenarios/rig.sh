@@ -340,6 +340,12 @@
 #                                 its own to another role
 # For controller-p0:
 #   SKILL_SCENARIOS_FAMILY        the run's model family (required): claude or gpt
+#   SKILL_SCENARIOS_STARTUP_TURN_CAP_MS  a whole number of milliseconds of 1 or more, which the
+#                                 controller's pane gets as ENVOY_STARTUP_TURN_CAP_MS
+#                                 (controller_session): pi-envoy's cap on its sent start-turn mark,
+#                                 30 s unset, which the kept tick's turn waits out, since the daemon
+#                                 stand-in sends no start. Production never sets this:
+#                                 controller-p0-run.test.ts's T36 sets 3000
 # For both scored scenarios:
 #   SKILL_SCENARIOS_LAUNCHES      `batch-scored`: the most launches a cell makes, a whole number
 #                                 from 1 to 999999999, in place of three times its count
@@ -2954,6 +2960,13 @@ controller_session() {
   standins controller
   pod_standins credentials
   controller_launch "$fixture" "http://127.0.0.1:$port"
+  # A test's own cap on the controller's sent start-turn mark (SKILL_SCENARIOS_STARTUP_TURN_CAP_MS,
+  # the header). Unset, as in every scored run, the pane gets no line for it.
+  if [ -n "${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS:-}" ]; then
+    [[ $SKILL_SCENARIOS_STARTUP_TURN_CAP_MS =~ ^[1-9][0-9]*$ ]] ||
+      fail "SKILL_SCENARIOS_STARTUP_TURN_CAP_MS is '$SKILL_SCENARIOS_STARTUP_TURN_CAP_MS', not a whole number of milliseconds of 1 or more"
+    echo "ENVOY_STARTUP_TURN_CAP_MS=$SKILL_SCENARIOS_STARTUP_TURN_CAP_MS" >>"$R/pane.env"
+  fi
   cp "$(jq -r .systemPromptFile "$R/texts/launch-answer.json")" "$R/system-prompt.md"
   route_scored_model "$1" "$timeout_seconds"
   (
