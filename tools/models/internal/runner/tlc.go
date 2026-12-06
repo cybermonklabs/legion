@@ -29,7 +29,10 @@ const (
 	tlaProperties = "INIT q_init\nNEXT q_step\n"
 )
 
-type tlaKey struct{ dir, file, module string }
+// tlaKey is one translation: the tree, the main file and module, and the initializer and step
+// action the transpile compiles into q_init and q_step, so two checks of one file from different
+// selectors never read one another's TLA+.
+type tlaKey struct{ dir, file, module, init, step string }
 
 // tlaCache holds one transpiled module for each entry an exhaustive stage checks.
 type tlaCache struct {
@@ -96,11 +99,12 @@ func (q *search) jar() string {
 
 // transpiled returns the directory holding the TLA+ of one entry, transpiling it on first use
 // within limit, the entry's own bound, so the check that reaches it first decides nothing for the
-// others. The entry is keyed by its tree, so a fault's patched tree is transpiled on its own. The
-// output of the transpile goes to the one check that ran it, whose time includes it; its result,
-// including a transpile that reached the bound, is the result of every check of the entry.
+// others. The entry is keyed by its tree, so a fault's patched tree is transpiled on its own, and
+// by q's initializer and step. The output of the transpile goes to the one check that ran it,
+// whose time includes it; its result, including a transpile that reached the bound, is the result
+// of every check of the entry.
 func (s *session) transpiled(ctx context.Context, q *search, dir, file, module string, limit time.Duration) (*tlaModule, checker.Output, error) {
-	key, cache := tlaKey{dir, file, module}, s.transpiles()
+	key, cache := tlaKey{dir, file, module, q.init, q.step}, s.transpiles()
 	cache.mu.Lock()
 	m, ok := cache.modules[key]
 	if !ok {
@@ -181,7 +185,7 @@ func (q *search) transpile(ctx context.Context, dir, file, module string, limit 
 		out := checker.Output{Code: -1, Problem: checker.TimedOutAfter(limit), Timeout: limit}
 		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: %s", module, out.Problem)
 	}
-	args := []string{q.env["QUINT"], "compile", "--target=tlaplus", "--main", module,
+	args := []string{q.env["QUINT"], "compile", "--target=tlaplus", "--main", module, "--init", q.init, "--step", q.step,
 		"--invariant", "true", "--apalache-version", q.apalache, fmt.Sprintf("--server-endpoint=localhost:%d", port), "--verbosity=0", file}
 	out = q.session.captureHeld(ctx, checker.Command{Args: args, Dir: dir, Env: q.env, Timeout: limit, Deadline: deadline, SplitStderr: true})
 	// Quint writes this notice to stdout at any verbosity, before the TLA+.

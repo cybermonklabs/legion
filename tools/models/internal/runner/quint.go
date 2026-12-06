@@ -39,6 +39,11 @@ func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifes
 		// A type error in the fault module fails here, not as NORESULT on each of its faults.
 		add(depth.Faults.Main)
 	}
+	// A file that only a selected property's own Quint call names fails here too, not as NORESULT
+	// on that property.
+	for _, p := range m.Properties {
+		add(p.Quint.Main)
+	}
 	result := filepath.Join(tree, "typecheck.json")
 	backend := "quint " + s.env["QUINT_VERSION"]
 	for _, file := range files {

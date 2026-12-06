@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/mergewindow/rank.go
++++ b/packages/envoy/internal/dispatch/mergewindow/rank.go
+@@ -35,7 +35,7 @@
+ 		return Below
+ 	}
+ 	switch {
+-	case a.Project != b.Project, a.BoardRank == b.BoardRank:
++	case a.BoardRank == b.BoardRank:
+ 		return Equal
+ 	case a.BoardRank < b.BoardRank:
+ 		return Above

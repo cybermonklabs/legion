@@ -767,16 +767,17 @@ func TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile(t *testing.T) 
 		}
 		seen := map[string]bool{}
 		for _, p := range m.Properties {
-			if !p.ChecksAt("ci") || !p.ChecksStage("exhaustive") {
-				continue
+			if !p.ChecksAt("ci") || !p.ChecksStage("exhaustive") || q.byApalache(p) {
+				continue // An Apalache check transpiles nothing.
 			}
 			e := q.forProperty(p)
-			if seen[e.file+" "+e.module] {
+			key := e.file + " " + e.module + " " + e.init + " " + e.step
+			if seen[key] {
 				continue
 			}
-			seen[e.file+" "+e.module] = true
+			seen[key] = true
 			dir := filepath.Join(tree, m.Dir)
-			entries = append(entries, entry{q: e, name: m.ID + " " + e.module, dir: dir, file: filepath.Join(dir, e.file)})
+			entries = append(entries, entry{q: e, name: m.ID + " " + e.module + " " + e.init + "/" + e.step, dir: dir, file: filepath.Join(dir, e.file)})
 		}
 	}
 	if len(entries) == 0 {
@@ -789,7 +790,7 @@ func TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile(t *testing.T) 
 		}
 		// The command the runner ran before it kept a server: quint finds none on the port and
 		// starts one of its own, which it stops when it exits.
-		out := checker.Capture(ctx, checker.Command{Args: []string{env["QUINT"], "compile", "--target=tlaplus", "--main", e.q.module,
+		out := checker.Capture(ctx, checker.Command{Args: []string{env["QUINT"], "compile", "--target=tlaplus", "--main", e.q.module, "--init", e.q.init, "--step", e.q.step,
 			"--invariant", "true", "--apalache-version", s.apalache, fmt.Sprintf("--server-endpoint=localhost:%d", port), "--verbosity=0", e.file},
 			Dir: e.dir, Env: env, Timeout: bound, SplitStderr: true})
 		release()

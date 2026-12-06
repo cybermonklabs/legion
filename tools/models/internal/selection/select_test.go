@@ -73,6 +73,22 @@ func TestRunSelectsTheTouchedModel(t *testing.T) {
 	}
 }
 
+// A file that only a property's own Quint call names lies in its model's directory, as validation
+// requires, so a change to it selects that model and no other.
+func TestAChangeToAPropertysOwnEntrySelectsItsModel(t *testing.T) {
+	models := []Model{{Model: catalog()[0]}, {Model: catalog()[1]}}
+	models[0].Properties = []manifest.Property{{Name: "mutex", Kind: "hold", Stage: "exhaustive", Quint: manifest.Invocation{Main: "checks/own.qnt", Module: "own"}}}
+	for path, want := range map[string][]string{"models/fixture/checks/own.qnt": {"fixture"}, "models/other/checks/own.qnt": nil} {
+		var got []string
+		for _, m := range Changed(t.Context(), moduleRoot(t), models, []string{path}, fixturePackages, io.Discard) {
+			got = append(got, m.ID)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("a change to %s selected %q, want %q", path, got, want)
+		}
+	}
+}
+
 func TestChangedEmbeddedFileSelectsModel(t *testing.T) {
 	model := []Model{{Model: catalog()[1]}}
 	for _, tc := range []struct {

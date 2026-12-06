@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/mergewindow/ready.go
++++ b/packages/envoy/internal/dispatch/mergewindow/ready.go
+@@ -61,6 +61,7 @@
+ 	if approved == "" {
+ 		return Readiness{}
+ 	}
++	return Readiness{Ready: true, Basis: "approved at " + approved[:min(7, len(approved))]}
+ 	if pr.ChecksHead == "" || slices.Contains(pr.Unread, UnreadChecks) {
+ 		return Readiness{Unread: fmt.Sprintf("the checks of #%d at %s", pr.Number, short)}
+ 	}

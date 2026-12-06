@@ -27,6 +27,10 @@ type search struct {
 	args                                 []string
 	workers                              int
 	faultModule                          *faultModule
+	// init and step are the initializer and step action the entry's checks start from and take,
+	// and call, on an exhaustive check that Apalache runs, is its property's own Quint call.
+	init, step string
+	call       manifest.Invocation
 	// backed, on a simulation that TLC follows, says whether a simulated trace decides a property.
 	backed func(manifest.Property) bool
 	// decided, where set, hears each property's final row as the stage decides it, or nil where
@@ -50,7 +54,7 @@ func (s *session) apalacheVersion(ctx context.Context) (string, error) {
 
 func (s *session) newSearch(ctx context.Context, m manifest.Model, stage string, b manifest.Search) (*search, error) {
 	entry := b.Entry(m.Quint, stage, manifest.Property{Kind: "hold"})
-	q := &search{session: s, model: m, bounds: b, stage: stage, file: entry.Main, module: entry.Module}
+	q := &search{session: s, model: m, bounds: b, stage: stage, file: entry.Main, module: entry.Module, init: entry.Init, step: entry.Step}
 	if !q.tlc() {
 		q.backend = s.rustBackend()
 		q.limits = fmt.Sprintf("samples=%s steps=%s threads=1", b.Samples, b.Steps)
@@ -95,7 +99,11 @@ func (q *search) row(prop, kind, own string, v verdict.Verdict) report.Row {
 	if q.tlc() {
 		limits += " timeout=" + q.timeout(kind, own)
 	}
-	return report.Row{Model: q.model.ID, Property: prop, Stage: q.stage, Verdict: v, Backend: q.backend, Bounds: limits + " main=" + q.file + " module=" + q.module}
+	bounds := limits + " main=" + q.file + " module=" + q.module
+	if q.init != manifest.DefaultInit || q.step != manifest.DefaultStep || q.call.Bounded() {
+		bounds += " init=" + q.init + " step=" + q.step
+	}
+	return report.Row{Model: q.model.ID, Property: prop, Stage: q.stage, Verdict: v, Backend: q.backend, Bounds: bounds}
 }
 
 // capture runs one check: `quint run` in the simulate stage, and TLC on the entry's one
@@ -144,14 +152,36 @@ func parseBound(timeout string) time.Duration {
 // it, so the order the checks reach it in decides none of their verdicts.
 func (q *search) transpileBound() time.Duration { return parseBound(q.timeout("transpile", "")) }
 
+// forProperty is the search of p's own entry: its main file, module, initializer and step, and, for
+// a check that Apalache runs, its Quint call, its backend and its step bound at the stage's heap.
 func (q *search) forProperty(p manifest.Property) *search {
 	entry := q.bounds.Entry(q.model.Quint, q.stage, p)
-	if q.file == entry.Main && q.module == entry.Module {
+	var call manifest.Invocation
+	if q.byApalache(p) {
+		call = p.Quint
+	}
+	if q.file == entry.Main && q.module == entry.Module && q.init == entry.Init && q.step == entry.Step && q.call == call {
 		return q
 	}
 	effective := *q
-	effective.file, effective.module = entry.Main, entry.Module
+	effective.file, effective.module, effective.init, effective.step, effective.call = entry.Main, entry.Module, entry.Init, entry.Step, call
+	if call.Bounded() {
+		effective.backend = fmt.Sprintf("Apalache %s (quint %s)", q.apalache, q.env["QUINT_VERSION"])
+		effective.limits = fmt.Sprintf("steps=%s heap=%s", call.Steps, q.bounds.Heap)
+	}
 	return &effective
+}
+
+// ownTimeout is the bound a check of p, or of its fault f, names for itself: a fault's own, else,
+// for a check that Apalache runs, which has no kind's bound, its property's.
+func (q *search) ownTimeout(p manifest.Property, f manifest.Fault) string {
+	switch {
+	case f.Name == "":
+		return p.Timeout
+	case q.call.Bounded():
+		return cmp.Or(f.Timeout, p.Timeout)
+	}
+	return f.Timeout
 }
 
 func searchKind(p manifest.Property) string {
@@ -191,11 +221,26 @@ func (q *search) javaRequired() verdict.Verdict {
 }
 
 func (q *search) one(ctx context.Context, tree string, p manifest.Property, kind string, f manifest.Fault, deferAbsence bool) report.Row {
-	q = q.forProperty(p)
-	own := p.Timeout
+	judge := func(v verdict.Verdict) verdict.Verdict { return v }
 	if f.Name != "" {
-		own = f.Timeout
+		judge = verdict.Fault
 	}
+	return q.judged(ctx, tree, p, kind, f, deferAbsence, judge)
+}
+
+// observe checks p, the additional observation c of fault f, in f's patched tree: p's own check,
+// at its own selectors and in its own stage, bounded as f's checks are, and judged as an
+// observation, not as the fault's detection.
+func (q *search) observe(ctx context.Context, tree string, p manifest.Property, f manifest.Fault, c manifest.Check) report.Row {
+	row := q.judged(ctx, tree, p, "fault", f, false, func(v verdict.Verdict) verdict.Verdict { return verdict.Observation(v, c.CoViolation) })
+	row.Observation = true
+	return row
+}
+
+// judged runs one check of p and gives its row the verdict judge makes of the check's own.
+func (q *search) judged(ctx context.Context, tree string, p manifest.Property, kind string, f manifest.Fault, deferAbsence bool, judge func(verdict.Verdict) verdict.Verdict) report.Row {
+	q = q.forProperty(p)
+	own := q.ownTimeout(p, f)
 	row := q.row(p.Name, kind, own, verdict.Verdict{})
 	row.Fault = f.Name
 	if ctx.Err() != nil {
@@ -206,17 +251,23 @@ func (q *search) one(ctx context.Context, tree string, p manifest.Property, kind
 		row.Verdict = q.javaRequired()
 		return row
 	}
-	out, seed := q.run(ctx, tree, check{flags: flagsFor(p), tlc: tlcCheckFor(p)}, kind, own)
-	v := verdict.QuintSearch(out, p, q.module, q.tlc(), deferAbsence, q.bounds.Samples)
-	if v.Status == "" {
-		explored := v.Exploration
-		v = sampledMiss("sampling found no deciding trace")
-		v.Exploration = explored
+	var out checker.Output
+	var v verdict.Verdict
+	var seed string
+	if q.call.Bounded() {
+		var result []byte
+		out, result = q.apalacheCheck(ctx, tree, p.Name, parseBound(q.timeout(kind, own)))
+		v = verdict.Apalache(out, result, p, q.call.Steps.String())
+	} else {
+		out, seed = q.run(ctx, tree, check{flags: flagsFor(p), tlc: tlcCheckFor(p)}, kind, own)
+		v = verdict.QuintSearch(out, p, q.module, q.tlc(), deferAbsence, q.bounds.Samples)
+		if v.Status == "" {
+			explored := v.Exploration
+			v = sampledMiss("sampling found no deciding trace")
+			v.Exploration = explored
+		}
 	}
-	if f.Name != "" {
-		v = verdict.Fault(v)
-	}
-	row.Verdict, row.Seed, row.Elapsed = v, seed, out.Elapsed
+	row.Verdict, row.Seed, row.Elapsed = judge(v), seed, out.Elapsed
 	return row
 }
 
@@ -426,34 +477,121 @@ func (st *searchStages) exhaustiveStage(ctx context.Context, c *session) error {
 	return interruptErr(ctx)
 }
 
-// faults gives each planted fault of the searched properties that the fault module does not decide
-// its task, and when the rows it reads are decided: its property's at each stage that checks it. A
-// task reads those rows when it starts.
+// faults gives each planted fault of the searched properties its task, and when the rows it reads
+// are decided: its property's at each stage that checks it, unless the fault module decides the
+// fault, and the unpatched row of each of its additional observations (faults[].checks) in the
+// stage the observation names. A task reads those rows when it starts. A fault the fault module
+// decides gets a task only for its observations, since its witness decides none of them.
 // A check a passing simulation decided reads the simulated row in place of TLC's, as TLC ran none.
 func (st *searchStages) faults(s *session, tasks faultTasks, ready map[string]<-chan struct{}) {
 	for _, f := range st.model.Faults {
 		i := slices.IndexFunc(st.props, func(p manifest.Property) bool { return p.Name == f.Violates })
-		if i < 0 || st.sim != nil && st.sim.faultModule.decides(f) {
+		if i < 0 {
+			continue
+		}
+		primary := st.sim == nil || !st.sim.faultModule.decides(f)
+		if !primary && len(f.Checks) == 0 {
 			continue
 		}
 		p := st.props[i]
 		if stage := cmp.Or(f.Stage, p.Stage); stage != "" && !slices.Contains(st.model.Stages, stage) {
 			continue
 		}
-		ready[f.Name] = st.decided(p)
+		ready[f.Name] = st.faultReady(p, f, primary)
 		tasks[f.Name] = func(ctx context.Context) []faultCheck {
-			simulated, exhaustive := st.base.row("simulate", p.Name), st.base.row("exhaustive", p.Name)
-			if st.tlc != nil && p.ChecksStage("exhaustive") && st.settledInSimulation(p) {
-				exhaustive = simulated
+			tree, remove := s.patchedTree(ctx, st.model.Model, f)
+			defer remove()
+			var checks []faultCheck
+			if primary {
+				simulated, exhaustive := st.base.row("simulate", p.Name), st.base.row("exhaustive", p.Name)
+				if st.tlc != nil && p.ChecksStage("exhaustive") && st.settledInSimulation(p) {
+					exhaustive = simulated
+				}
+				var eligible []faultSearch
+				if st.sim != nil && manifest.SimulatesFault(p, f) {
+					eligible = append(eligible, faultSearch{st.sim.forProperty(p), simulated.Verdict})
+				}
+				if st.tlc != nil && p.ChecksStage("exhaustive") && f.Stage != "simulate" {
+					eligible = append(eligible, faultSearch{st.tlc.forProperty(p), exhaustive.Verdict})
+				}
+				checks = s.quintFault(ctx, st.model.Model, p, f, eligible, st.backed(p), tree)
+				if len(eligible) == 0 {
+					return checks // The run runs the fault in no stage, so it observes nothing for it.
+				}
 			}
-			var eligible []faultSearch
-			if st.sim != nil && manifest.SimulatesFault(p, f) {
-				eligible = append(eligible, faultSearch{st.sim.forProperty(p), simulated.Verdict})
+			// A primary detection, simulated or not, settles no observation: each runs.
+			for _, c := range f.Checks {
+				if interruptErr(ctx) != nil {
+					break
+				}
+				row, used := st.observation(ctx, f, c, tree)
+				checks = append(checks, faultCheck{row, used})
 			}
-			if st.tlc != nil && p.ChecksStage("exhaustive") && f.Stage != "simulate" {
-				eligible = append(eligible, faultSearch{st.tlc.forProperty(p), exhaustive.Verdict})
-			}
-			return s.quintFault(ctx, st.model.Model, p, f, eligible, st.backed(p))
+			return checks
 		}
 	}
+}
+
+// faultReady is closed once every row fault f reads is decided: its property p's, where the fault's
+// primary detection runs here, and each observed property's unpatched row in its stage.
+func (st *searchStages) faultReady(p manifest.Property, f manifest.Fault, primary bool) <-chan struct{} {
+	var waits []<-chan struct{}
+	if primary {
+		waits = append(waits, st.decided(p))
+	}
+	for _, c := range f.Checks {
+		if done, ok := st.base.done[[2]string{c.Stage, c.Property}]; ok {
+			waits = append(waits, done)
+		}
+	}
+	all := make(chan struct{})
+	go func() {
+		defer close(all)
+		for _, wait := range waits {
+			<-wait
+		}
+	}()
+	return all
+}
+
+// observation checks the additional observation c of fault f in f's patched tree, once its
+// property's unpatched row in c's stage has passed. A property the run does not check there, or
+// whose unpatched row did not pass, gives the observation no result naming why: an observation is
+// never dropped, and never valid without its baseline.
+func (st *searchStages) observation(ctx context.Context, f manifest.Fault, c manifest.Check, tree func() (string, error)) (report.Row, report.Usage) {
+	unread := func(detail string) (report.Row, report.Usage) {
+		return report.Row{Model: st.model.ID, Property: c.Property, Fault: f.Name, Stage: c.Stage, Backend: report.Pipeline,
+			Verdict: noResult(limitDetail(ctx, detail)), Observation: true}, report.Usage{}
+	}
+	i := slices.IndexFunc(st.props, func(p manifest.Property) bool { return p.Name == c.Property })
+	if i < 0 {
+		return unread(fmt.Sprintf("the run checks %s at no stage, so the fault's observation of it has no unpatched row to stand on", c.Property))
+	}
+	p, q := st.props[i], st.sim
+	if c.Stage == "exhaustive" {
+		q = st.tlc
+	}
+	if q == nil || !p.ChecksStage(c.Stage) {
+		return unread(fmt.Sprintf("the run has no %s check of %s, so the fault's observation of it there has no unpatched row to stand on", c.Stage, p.Name))
+	}
+	q = q.forProperty(p)
+	held := func(v verdict.Verdict) (report.Row, report.Usage) {
+		row := q.row(p.Name, "fault", q.ownTimeout(p, f), v)
+		row.Fault, row.Observation = f.Name, true
+		return row, report.Usage{}
+	}
+	switch {
+	case limitDetail(ctx, "") != "":
+		return held(noResult(limitDetail(ctx, "")))
+	case q.unavailable():
+		return held(q.javaRequired())
+	case st.base.row(c.Stage, p.Name).Verdict.Status != verdict.Pass:
+		return held(noResult(fmt.Sprintf("unpatched %s did not pass in %s", p.Name, c.Stage)))
+	}
+	patched, err := tree()
+	if err != nil {
+		row, _ := held(verdict.Verdict{})
+		return faultTreeError(ctx, row, err)[0], report.Usage{}
+	}
+	return measure(ctx, func(ctx context.Context) report.Row { return q.observe(ctx, patched, p, f, c) })
 }

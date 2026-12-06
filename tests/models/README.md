@@ -34,14 +34,17 @@ The validator refuses unknown fields.
 | `properties[].temporal` | Boolean on a Quint property. Set it to `true` exactly when the definition is declared `temporal`. |
 | `properties[].stage` | Optional `simulate` or `exhaustive` on a Quint definition. A temporal property can name only `exhaustive`. The property and its faults run only in that stage. |
 | `properties[].depths` | Optional nonempty list of distinct `ci` and `deep` names. Only those depths check the property and its faults. The ad-hoc `sim` depth uses the `ci` selection. |
-| `properties[].timeout` | Optional positive Go duration for this property's own TLC run, in place of its kind's bound. Only a `violate` property, a temporal property or a `witness` of a Quint model can name one, because each of them runs alone. A property with no TLC run of its own is refused: a non-temporal `hold`, which shares the combined run, a Go or Lean property, a property with `stage: simulate`, and a property that no depth with `exhaustive` bounds checks. |
+| `properties[].timeout` | Optional positive Go duration for this property's own exhaustive run, in place of its kind's bound. Only a `violate` property, a temporal property, a `witness` or a property that Apalache checks (`quint.backend: apalache`) of a Quint model can name one, because each of them runs alone; the Apalache property must name one. A property with no exhaustive run of its own is refused: a non-temporal `hold` that TLC checks, which shares its selector group's combined run, a Go or Lean property, a property with `stage: simulate`, and a property that no depth with `exhaustive` bounds checks. |
+| `properties[].quint` | Optional Quint call of the property's own exhaustive check, on a Quint definition with `stage: exhaustive`, with at least one field. `main` (relative to `dir`, inside it) and `module` replace the stage's main file and module where set, and the file need be named by no stage. `init` and `step` name the initializer and step actions, `init` and `step` where omitted. `backend` is `tlc`, the default, or `apalache`. Validation reads the property's definition, with its temporal flag, and the actions `init` and `step` name, in the entry each depth's `exhaustive` stage gives the property. See [Quint search](#quint-search). |
+| `properties[].quint.steps` | Nonnegative integer step bound of an Apalache check, required with `backend: apalache` and refused otherwise. `0` checks the initial states alone. Apalache checks a non-temporal `hold` or `violate` property only. |
 | `go_tests` | Optional array of Go checks with a unique `name`, a `module` directory containing `go.mod`, a `package` relative to that module, and a `run` pattern. Lean models may also name a `fuzz` target. Each Go check must be named by a property. |
 | `go_tests[].tags` | Optional array of Go build tags, each matching `[A-Za-z0-9_.]+`. |
 | `go_tests[].postgres` | Optional `true` for a Go check that needs PostgreSQL. Omit the field otherwise. |
 | `go_tests[].parallel` | Optional positive integer passed to `go test -parallel` for subtests within this check. |
 | `faults` | Array of planted faults, each with a unique `name`, a unified diff `patch` that applies with `-p1`, and a `violates` property name. |
 | `faults[].stage` | Optional `simulate` or `exhaustive` on a Quint fault, restricted to a stage that checks its property. |
-| `faults[].timeout` | Optional positive Go duration for this fault's TLC run, in place of the `fault` bound. A fault with no TLC run is refused: one in a Lean model, one on a Go property, one that runs only in `simulate`, by its own `stage` or by its property's, and one whose property no depth with `exhaustive` bounds checks. |
+| `faults[].timeout` | Optional positive Go duration for this fault's exhaustive run, in place of the `fault` bound, or, for a fault of a property that Apalache checks, in place of that property's `timeout`. A fault with no exhaustive run is refused: one in a Lean model, one on a Go property, one that runs only in `simulate`, by its own `stage` or by its property's, and one whose property no depth with `exhaustive` bounds checks. |
+| `faults[].checks` | Optional nonempty array of a Quint fault's additional observations, the closed set of properties it is checked against besides `violates`: each names a Quint `hold` `property` other than `violates`, a `stage` (`simulate` or `exhaustive`) that property is checked in, and, where the fault may violate it, a nonempty `co_violation` reason. A property and stage appear once. Each depth that checks the fault's property must check the observed property and have bounds for the observation's stage; `validate` refuses one that does not, naming the fault, the property and the depth. See [Planted faults](#planted-faults). |
 | `depths` | Bounds for the `ci` and `deep` profiles. A Quint model can also set a `sim` limit. |
 | `depths.<depth>.limit` | Positive Go duration from the first check to the last, excluding tool installation. Required at `ci` (at most `5m`) and whenever `depths.sim` is present. Optional at `deep`. The limit binds only with `--enforce-limit`, which the CI leg passes. Without the flag, the run reports the time against the limit. |
 | `depths.<depth>.seeds` | Optional nonempty array of unsigned 64-bit integer strings for Go tests. Accepts decimal and `0x`, `0b` and `0o` prefixes. |
@@ -60,7 +63,7 @@ The validator refuses unknown fields.
 | `inputs[].generate` | Optional generator command. The program must be a regular repository file or a pinned `bun`, `go` or `quint`. It must not contain `{shard}`. Exactly one argument after the program contains one `{shard}`, which the runner replaces with the shard number. The runner executes the command without a shell from the scratch tree root. |
 
 A `hold` property must have no counterexample, a `violate` property must have one, and a `witness` must be reached.
-A Quint property without `go_test` names a definition in the main module.
+A Quint property without `go_test` names a definition in the main module, or, where it has a `quint` call of its own, in the entry that call gives it at each depth that checks it.
 A witness is a state observation, not a temporal property.
 Each fault names a `hold` or `witness` property of the same model.
 Each Quint depth needs at least one of `simulate` or `exhaustive`.
@@ -73,10 +76,11 @@ Validation, execution, reports, trace reuse and budgets use the same effective e
 
 Each override must be a positive Go duration such as `90s` or `2h30m`.
 A kind without an override uses `timeout`.
-A `violate` property, a temporal property, a `witness` and a fault can each name a `timeout` of their own, which that one run uses in place of its kind's bound.
-A non-temporal `hold` property cannot, because the hold properties share one run.
-The `hold` bound applies to one run for all non-temporal `hold` invariants, not to each invariant separately.
-After a combined violation, TLC reruns alone each invariant it left undecided, and the reruns share evenly what the combined TLC run left of the same `hold` bound, so the hold runs end within that one bound whatever they find and no rerun's bound depends on another's.
+A `violate` property, a temporal property, a `witness`, a property that Apalache checks and a fault can each name a `timeout` of their own, which that one run uses in place of its kind's bound; an Apalache check has no kind's bound, so its property names one.
+A non-temporal `hold` property that TLC checks cannot, because the hold properties of a selector group share one run.
+A selector group is the holds whose effective main file, module, initializer and step agree.
+The `hold` bound applies to one run for all the non-temporal `hold` invariants of a group, not to each invariant separately, and each group's run has the whole bound.
+After a combined violation, TLC reruns alone each invariant it left undecided, and the reruns share evenly what that group's combined TLC run left of the same `hold` bound, so the group's hold runs end within that one bound whatever they find and no rerun's bound depends on another's.
 A rerun with no time left, or one that reaches its share, returns `NORESULT` saying that it followed a combined violation.
 A run that reaches its bound returns `NORESULT`.
 The `transpile` bound is the bound of the entry's one transpile to TLA+, not of the check that happens to run it, so the order the checks reach it in decides no verdict; each check's own bound then covers its TLC run alone.
@@ -87,13 +91,16 @@ A transpile that reaches the `transpile` bound gives every check of that entry `
 
 The validator checks the 350-minute `deep` budget separately for each model.
 For a Lean model, the budget counts the fuzz duration once per Go fuzz target.
-For a Quint model, it adds the bound of every TLC run needed when the invariants hold and simulation finds every requested trace.
+For a Quint model, it adds the bound of every exhaustive run needed when the invariants hold and simulation finds every requested trace.
 Each run counts at its own `timeout` where it names one, and at its kind's bound otherwise.
-This counts the combined hold run, if needed, with the reruns that share its bound, and one run for each temporal property, fault on a temporal property, and fault on a witness.
+This counts one combined hold run for each selector group, if needed, with the reruns that share its bound, and one run for each temporal property, fault on a temporal property, and fault on a witness.
 If simulation is absent or a property's effective main file or module differs, the count also includes every non-temporal `violate` property, witness, and fault on a non-temporal `hold` property.
+It counts each property that Apalache checks, and each of its faults, at its own `timeout`, a fault without one at its property's.
 The count excludes properties not selected at `deep`, their faults, and properties and faults checked by Go.
-When at least one selected non-temporal hold can run in `exhaustive`, the count adds each family's `timeout` once, because one shard runs per family.
-It also adds the `transpile` bound once for each entry the counted runs read, and once for each counted fault, which patches a tree of its own.
+When at least one selected non-temporal hold that names no `quint` call can run in `exhaustive`, the count adds each family's `timeout` once, because one shard runs per family.
+It also adds the `transpile` bound once for each entry, initializer and step that the counted TLC runs read, and once for each counted TLC fault, which patches a tree of its own; an Apalache check transpiles nothing.
+Each `exhaustive` observation of a counted fault (`faults[].checks`) whose property the depth checks counts at the fault's bound, or at the fault's `timeout`, an Apalache one at that `timeout` or else its property's, and each selector pair the fault's tree has not yet transpiled adds a `transpile` bound.
+A correct sum past the limit is refused: the validator drops no run to fit it.
 The Job deadline (see [Build Jobs](#build-jobs)) counts otherwise: `job` runs `exhaustive` alone, with no simulation to settle a check, so it counts the depth it runs as if simulation were absent, adding the TLC run of each check that a sampled witness or another simulated result would otherwise settle, with the transpiles those runs read. It adds no family, since `job` refuses a model whose depth runs families.
 
 ## Commands
@@ -148,10 +155,10 @@ Without `--stage`, `run` selects every stage of each selected model.
 
 | Model | Stage | What it checks |
 | --- | --- | --- |
-| Quint | `typecheck` | Types and effects of the main file, the main file overrides at the chosen depth, and that depth's fault module file. |
+| Quint | `typecheck` | Types and effects of the main file, the main file overrides at the chosen depth, that depth's fault module file, and the `quint.main` of each selected property. |
 | Quint | `test` | Declared Quint tests and selected `quint-test` files, using `quint.test_backend`. |
 | Quint | `simulate` | Samples executions for invariants, expected violations, witnesses and the depth's fault module, using the pinned Rust evaluator. |
-| Quint | `exhaustive` | Checks invariants, temporal properties, expected violations and witnesses using TLC. |
+| Quint | `exhaustive` | Checks invariants, temporal properties, expected violations and witnesses using TLC, and the properties whose `quint.backend` is `apalache` using Apalache within their step bound. |
 | Lean | `build` | The selected Lean theorems and the model executable. |
 | Lean | `axioms` | Whether each selected theorem depends only on axioms that Lean's kernel admits. |
 | Both | `go-tests` | Properties that name a `go_test` entry. |
@@ -206,18 +213,24 @@ A witness passes if at least one trace reaches it.
 A property bound to `simulate` fails when a completed sample misses its requested violation or witness.
 For an unstaged property, a completed sample with no deciding trace records `DEFERRED` when TLC follows, and `NOTRUN` otherwise.
 TLC skips an expected violation, witness or fault that simulation decided only when both stages use the same effective main file and module for that property and the check does not explicitly name a stage.
-TLC checks non-temporal `hold` invariants together and checks each alone after a combined violation, within what the combined run left of the `hold` bound.
+TLC checks the non-temporal `hold` invariants of each selector group together, in a run of their entry from their initializer and step, and checks each alone after a combined violation, within what the group's combined run left of the `hold` bound.
 When `exhaustive` follows, a `hold` simulation can report `PASS` for the sample, but only TLC can pass the property.
 If an interrupt or the model's limit stops TLC, a sample that still needs a TLC result does not produce a property `pass` event.
 TLC checks each temporal property, remaining expected violation and remaining witness separately.
 A temporal invariant counterexample must name the property directly, use `q_temporalProps`, or exactly match `<effective module>_S_<property>`. A suffix match from another property or module does not decide the check.
+A property's `quint` call is its own exhaustive check: its `main`, `module`, `init` and `step` reach both the transpile and the check, so the checks of one file from different selectors never share a transpile.
+A property whose `quint.backend` is `apalache` is checked alone by `quint verify --backend=apalache` within `steps` steps, and its faults likewise, at the depth's `exhaustive.heap` (see [Tools](#tools)).
+Such a check is a bounded invariant result, not TLC's exhaustion of every reachable state: a completed clean run passes a `hold` and fails a `violate` with `no violation of <property> found within <steps> steps`, and only a counterexample to that property alone, of at most `steps` steps, fails a `hold`, passes a `violate` or catches a fault.
+A reported deadlock, a counterexample past the bound, a run that checked no invariant or another one, a source that quint does not verify, a result cut short, a timeout and a failed command give `NORESULT`, which neither passes a property nor catches a fault.
+The check turns Apalache's deadlock check off (`no-deadlock` in its checker config), since a step disabled in a state, as a part's step is outside its part, is no counterexample to an invariant.
+A clean run from an initializer with no state would say nothing, so a check's start is shown to have a state by a zero-step `violate` of `false` from the same initializer and step, which passes only on a counterexample, a state of that start.
 
 ### Deep input families
 
 Each family runs shard `N mod shards`, with zero-based shard numbers.
 Set `N` with `--run-number N` or `GITHUB_RUN_NUMBER`. The flag takes precedence.
 A `deep` run needs a run number only if it selects `exhaustive` and at least one non-temporal Quint `hold` that can run in that stage on a model with a family.
-A family runs its selected shard once in TLC, checking only the selected non-temporal Quint `hold` invariants that can run in `exhaustive` and are not checked by Go.
+A family runs its selected shard once in TLC, checking only the selected non-temporal Quint `hold` invariants that can run in `exhaustive`, name no `quint` call and are not checked by Go.
 It uses the workers and heap from `depths.deep.exhaustive`. Without those settings, it uses one worker and `1G` of heap.
 The module has the same name as the shard file without its extension.
 A family records `NORESULT` if the generator fails, the shard file is missing, the shard module lacks a selected hold, or the family reaches its `timeout`.
@@ -253,6 +266,15 @@ The call starts before the property checks, but the stage records it after them,
 A fault of a property checked by Go keeps its patch and runs in `go-tests`.
 `--depth sim` takes no fault module, so it runs the faults as patches.
 
+A Quint fault with `checks` is also checked against each of them in its one patched tree, after its primary detection and in manifest order, each as its property's own check, from that property's selectors, in the stage the observation names, at the fault's bound.
+A fault the fault module decides still gets that tree for its observations: neither a witness the module reaches nor a primary that simulation caught decides any observation.
+An observation waits for its property's unpatched row in its stage, and gives `NORESULT` where that row did not pass, or where the run checks the property at no stage or not in that stage, as a `--property`, `--stage`, `--leg` or depth can leave it out, rather than dropping the row.
+Each observation gives one row of the fault, named by the observed property and its stage, with that check's backend and bounds.
+An observation without `co_violation` must hold: its property's own verdict stands, `holds under the fault: …` or, for a counterexample, `FAIL unlisted violation: …`, which fails the run though the primary was caught.
+One with `co_violation` passes on the property's own counterexample, `co-violation observed: <reason>: …`, and on a completed clean check, `co-violation not observed: … (permitted: <reason>)`, and the summary lists both.
+A deadlock, a source that does not check, a timeout, a failed or cut check and an incomplete sample give `NORESULT` either way.
+The fault passes only when its primary is caught and every observation row passes.
+
 `--jobs N` is one pool of slots for all of a model's checkers, and defaults to the machine's CPU count.
 A TLC run takes as many slots as its `workers`, and every other checker (a Quint test file, a simulation, a transpile, a Go test) takes one; a checker waits until its slots are free, in arrival order.
 Each TLC check always gets its declared worker count, even when that exceeds `--jobs`. For example, `--jobs 1` with three workers runs one check at a time with all three workers; it does not make TLC single-threaded.
@@ -270,6 +292,7 @@ Ctrl-C stops running checkers and leaves queued tasks unstarted; the stage recor
 ### Results
 
 `run` prints each result with its backend, bounds, seed, completion, explored count and checker time.
+An exhaustive row whose initializer or step is not Quint's default ends its bounds with `init=` and `step=`. An Apalache row gives `Apalache <version> (quint <version>)` as its backend and `steps=<bound> heap=<heap> timeout=<timeout>`, its main file and module, and `init=` and `step=` as its bounds, and no explored count.
 TLC rows retain the last reported distinct-state count, including comma-grouped counts and progress before a timeout.
 Simulation rows retain the reported explored samples. A complete non-stopping run without a count uses its configured sample bound.
 An unreported count stays `states=unknown` or `samples=unknown`, not zero.
@@ -406,9 +429,15 @@ Standard error says when the server accepts connections and, when it stops, how 
 A port another process holds, a server that exits before it accepts a connection, and a transpile that fails while its server exits or stops accepting connections give `NORESULT` naming the server, not a verdict on the model; the next transpile starts another server and standard error names the one that exited.
 Each TLC run reads a wrapper module that extends the transpiled one and defines the one operator that `quint verify --backend=tlc` would generate for that check (`q_inv`, `q_temporalProps` or `q_noObservation0`), and a config that names it, so TLC prints what it prints under `quint verify`.
 A wrapper is named `<n>_run`, for the entry's nth run. A Quint module name cannot begin with a digit, so a wrapper never replaces the transpiled module.
-An entry is a scratch tree, a main file and a module, so the temporal module and each fault's patched tree get a transpile of their own.
+An entry is a scratch tree, a main file, a module, an initializer and a step, so the temporal module, each selector group and each fault's patched tree get a transpile of their own; the transpile passes the entry's `--init` and `--step`.
 A failed transpile gives `NORESULT` for each check of that entry, naming the module, and is not retried for the next check.
-Without `MODELS_JAVA=1`, each check that still needs TLC reports `NOTRUN`.
+An Apalache check (see [Quint search](#quint-search)) runs on an Apalache server of its own, which never serves a transpile.
+It takes every slot of the `--jobs` pool in one request, so it waits for the transpiles and checkers that hold one and keeps every checker that asks after it waiting behind it.
+With the slots held it stops the run's transpile server and waits for it to exit, starts `apalache-mc server` with `JVM_ARGS=-Xmx<heap>` from the depth's `exhaustive.heap` in place of the launcher's 4096m default, runs `quint verify` against it with `--out`, and stops it and waits for it to exit before it frees the slots, also after a counterexample, an error, a timeout or an interrupt; the next transpile starts the run's server again.
+So the check's JVM is the only JVM of the model while it runs, at any `--jobs`, and the Job's `--jobs 1` keeps one heap of `exhaustive.heap` resident at a time.
+The property's `timeout`, or its fault's, bounds the whole check from when it holds the slots: the stop of the run's server, the start of its own, `quint verify`, which ends at that deadline, and the stop of its own server, and the row's time is that span.
+Standard error says when the check's server accepts connections and when it stopped, with its CPU, which is in the check's `cpu`.
+Without `MODELS_JAVA=1`, each check that still needs TLC or Apalache reports `NOTRUN`.
 Use that option only in CI or a build Job, not in a development pod.
 
 The `modelreplay/fixturelock` test needs the pinned Quint on `PATH` and the exported `QUINT_HOME`.
@@ -440,7 +469,7 @@ It runs `--stage exhaustive --jobs 1` with `MODELS_JAVA=1`.
 `--commit SHA` requires a full commit SHA and defaults to `git rev-parse HEAD`.
 The Job provides no credentials and does not mount a service-account token.
 
-The Job deadline is 1,800 seconds for setup plus the sum of the TLC time bounds for the exhaustive stage alone.
+The Job deadline is 1,800 seconds for setup plus the sum of the exhaustive stage's time bounds alone: each TLC run, each transpile and each Apalache check, as [TLC time bounds](#tlc-time-bounds) counts them.
 It rounds the sum up to a whole second and counts each run by kind without relying on simulation.
 The Job does not pass `--enforce-limit`. The runner reports the time against any limit for the selected depth.
 

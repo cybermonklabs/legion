@@ -1,0 +1,7 @@
+--- a/tests/models/merge-window/merge_window.qnt
++++ b/tests/models/merge-window/merge_window.qnt
+@@ -94,3 +94,3 @@
+     else if (p.checksHead == 0 or p.unread.contains("checks")) { ready: false, unread: "checks" }
+-    else { ready: p.checksHead != p.head or p.failedChecks.intersect(REQUIRED).size() == 0, unread: "" }
++    else { ready: p.failedChecks.intersect(REQUIRED).size() == 0, unread: "" }
+   pure def ready(p: PullRequest): bool = readiness(p).ready

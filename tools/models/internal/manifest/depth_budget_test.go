@@ -63,3 +63,67 @@ func TestExhaustiveBudgetCountsPerRunTimeouts(t *testing.T) {
 		t.Fatalf("budget = %s, want 122s: hold 60s, witness 10s, temporal 30s, fault 20s, two transpiles of 1s", got)
 	}
 }
+
+// budgetSource keeps the fixture's first lines, which its fault patches, and adds the actions and
+// properties that a second selector group and an Apalache check read.
+const budgetSource = "module fixture {\n  invariant mutex = true\n  val bothEntered = false\n  var x: int\n" +
+	"  action init = all { x' = 0 }\n  action step = all { x' = x + 1 }\n  action altInit = all { x' = 1 }\n" +
+	"  invariant guard = true\n  val bounded = true\n}\n"
+
+// The deep budget and the Job deadline count the runs the runner makes: one combined hold run for
+// each selector group of TLC holds and one transpile for each entry, initializer and step that TLC
+// reads and for each TLC fault's tree, and each Apalache property and its fault at their own
+// timeout, with no transpile. A sum past the 350-minute limit is refused, not cut.
+func TestDeepBudgetCountsEachSelectorGroupAndApalacheRun(t *testing.T) {
+	f := newFixture(t)
+	f.write(fixtureMain, budgetSource)
+	deep := f.depth("deep")
+	delete(deep, "simulate")
+	deep["exhaustive"].(fields)["timeouts"] = fields{"hold": "1m", "witness": "1m", "fault": "1m", "transpile": "10s"}
+	budget := func(want time.Duration, what string) {
+		t.Helper()
+		if got := f.load().ExhaustiveBudget("fixture", "deep"); got.Int64() != int64(want) {
+			t.Fatalf("budget = %s, want %s: %s", time.Duration(got.Int64()), want, what)
+		}
+	}
+	budget(3*time.Minute+20*time.Second, "a hold, a witness and a fault, the entry's transpile and the fault tree's")
+	addProperty(f.model, fields{"name": "guard", "kind": "hold", "stage": "exhaustive", "quint": fields{"init": "altInit"}})
+	budget(4*time.Minute+30*time.Second, "a second selector group's own hold run and transpile")
+	addProperty(f.model, fields{"name": "bounded", "kind": "hold", "stage": "exhaustive", "timeout": "7m", "quint": fields{"backend": "apalache", "steps": 2}})
+	budget(11*time.Minute+30*time.Second, "an Apalache hold at its own timeout, with no transpile")
+	f.model["faults"] = append(f.model["faults"].([]fields), fields{"name": "loose", "patch": fixturePatch, "violates": "bounded"})
+	budget(18*time.Minute+30*time.Second, "its fault at the property's timeout, with no transpile")
+	f.model["faults"].([]fields)[1]["timeout"] = "1m"
+	budget(12*time.Minute+30*time.Second, "its fault at its own timeout")
+	delete(f.model["faults"].([]fields)[1], "timeout")
+	f.prop(3)["timeout"] = "170m"
+	f.valid(1)
+	f.prop(3)["timeout"] = "173m"
+	f.refused("depths.deep", "21030s, exceeding the 350-minute job limit (21000s)")
+}
+
+// A fault's additional exhaustive observations are runs of the fault: each counts at the fault's
+// bound, or its own timeout, and each observed selector pair its patched tree has not transpiled
+// yet adds a transpile. An observation in simulate adds no exhaustive run.
+func TestDeepBudgetCountsEachFaultObservation(t *testing.T) {
+	f := newFixture(t)
+	f.write(fixtureMain, budgetSource)
+	delete(f.depth("deep"), "simulate")
+	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "1m", "witness": "1m", "fault": "1m", "transpile": "10s"}
+	addProperty(f.model, fields{"name": "guard", "kind": "hold"})
+	addProperty(f.model, fields{"name": "bounded", "kind": "hold", "stage": "exhaustive", "quint": fields{"init": "altInit"}})
+	budget := func(want time.Duration, what string) {
+		t.Helper()
+		if got := f.load().ExhaustiveBudget("fixture", "deep"); got.Int64() != int64(want) {
+			t.Fatalf("budget = %s, want %s: %s", time.Duration(got.Int64()), want, what)
+		}
+	}
+	// Two hold groups, a witness, the fault, two entry transpiles and the fault tree's.
+	budget(4*time.Minute+30*time.Second, "the fault without observations")
+	f.fault()["checks"] = []fields{{"property": "guard", "stage": "exhaustive"}}
+	budget(5*time.Minute+30*time.Second, "an observation from the primary's own selectors in the fault's tree")
+	f.fault()["checks"] = []fields{{"property": "guard", "stage": "exhaustive"}, {"property": "bounded", "stage": "exhaustive", "co_violation": "altInit starts past the guard"}}
+	budget(6*time.Minute+40*time.Second, "an observation from other selectors, with its own patched transpile")
+	f.fault()["timeout"] = "2m"
+	budget(9*time.Minute+40*time.Second, "the fault's own timeout bounds its observations too")
+}

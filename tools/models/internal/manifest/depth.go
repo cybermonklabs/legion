@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"cmp"
 	"fmt"
 	"math/big"
 	"path/filepath"
@@ -66,9 +67,9 @@ func tlcTimeout(bounds object, kind string) string {
 	return tlcDefault(bounds)
 }
 
-// tlcRun is one TLC run, with the bound it names for itself, if any. A run of the `transpile`
-// kind is not a check but the one `quint compile --target=tlaplus` of an entry, which the checks
-// of that entry share.
+// tlcRun is one exhaustive run, with the bound it names for itself, if any: a TLC run, or an
+// Apalache check, which always names its bound. A run of the `transpile` kind is not a check but
+// the one `quint compile --target=tlaplus` of an entry, which the TLC checks of that entry share.
 type tlcRun struct{ kind, timeout string }
 
 func tlcRuns(config, depth object, props []property, faults []fault, stages []string) []tlcRun {
@@ -86,31 +87,36 @@ func tlcRuns(config, depth object, props []property, faults []fault, stages []st
 	}
 	cfg := entryConfig(config)
 	var runs []tlcRun
-	// One transpile for each entry the unpatched checks read, and one for each fault, which
-	// patches a tree of its own.
-	var entries []QuintEntry
+	// One transpile for each entry, initializer and step that the unpatched TLC checks read, and
+	// one for each TLC fault, which patches a tree of its own. An Apalache check transpiles nothing.
+	var entries, holds []QuintEntry
 	transpiles := 0
+	// The selector pairs each fault's patched tree transpiles for its TLC checks.
+	patched := map[string][]QuintEntry{}
 	reads := func(p property) {
 		e := d.Exhaustive.Entry(cfg, "exhaustive", p.routing())
-		if !slices.ContainsFunc(entries, func(o QuintEntry) bool { return SameQuintEntry(e.Main, e.Module, o.Main, o.Module) }) {
+		if !slices.ContainsFunc(entries, e.Same) {
 			entries = append(entries, e)
 		}
 	}
-	holds := false
 	for _, p := range props {
 		if !p.routing().ChecksStage("exhaustive") {
 			continue
 		}
 		decided := SimulationBacked(cfg, d, stages, p.routing()) && p.stage == "" && !p.temporal
+		bounded := p.call.Bounded()
 		switch {
+		case bounded:
+			runs = append(runs, tlcRun{p.kind, p.timeout})
 		case p.temporal:
 			runs = append(runs, tlcRun{"temporal", p.timeout})
 			reads(p)
 		case p.kind == "hold":
-			// Every non-temporal hold shares one run at its kind's bound, and the reruns after a
-			// combined violation share what that run left of it (runner/search_batch.go).
-			if !holds {
-				holds = true
+			// The non-temporal holds of one selector group share one run at their kind's bound, and
+			// the reruns after its combined violation share what that run left of it
+			// (runner/search_batch.go).
+			if e := d.Exhaustive.Entry(cfg, "exhaustive", p.routing()); !slices.ContainsFunc(holds, e.Same) {
+				holds = append(holds, e)
 				runs = append(runs, tlcRun{kind: "hold"})
 				reads(p)
 			}
@@ -119,9 +125,43 @@ func tlcRuns(config, depth object, props []property, faults []fault, stages []st
 			reads(p)
 		}
 		for _, f := range faults {
-			if f.violates == p.name && f.stage != "simulate" &&
-				(!decided || f.stage == "exhaustive" || p.kind == "witness") {
-				runs = append(runs, tlcRun{"fault", f.timeout})
+			if f.violates != p.name || f.stage == "simulate" || decided && f.stage != "exhaustive" && p.kind != "witness" {
+				continue
+			}
+			if bounded {
+				// A fault of an Apalache check runs at its own timeout, else its property's.
+				runs = append(runs, tlcRun{"fault", cmp.Or(f.timeout, p.timeout)})
+				continue
+			}
+			runs = append(runs, tlcRun{"fault", f.timeout})
+			transpiles++
+			patched[f.name] = append(patched[f.name], d.Exhaustive.Entry(cfg, "exhaustive", p.routing()))
+		}
+	}
+	// A fault's additional exhaustive observations run in its patched tree, each at the fault's
+	// bound, an Apalache one at the fault's timeout or else its property's, and each selector pair
+	// that tree has not transpiled yet adds a transpile (runner/search.go, observation).
+	for _, f := range faults {
+		i := slices.IndexFunc(props, func(p property) bool { return p.name == f.violates })
+		if i < 0 || len(f.checks) == 0 {
+			continue
+		}
+		if stage := cmp.Or(f.stage, props[i].stage); stage != "" && !slices.Contains(stages, stage) {
+			continue
+		}
+		for _, c := range f.checks {
+			j := slices.IndexFunc(props, func(p property) bool { return p.name == c.Property })
+			if c.Stage != "exhaustive" || j < 0 || !props[j].routing().ChecksStage("exhaustive") {
+				continue // The runner reports such an observation NORESULT, running nothing.
+			}
+			o := props[j]
+			if o.call.Bounded() {
+				runs = append(runs, tlcRun{"fault", cmp.Or(f.timeout, o.timeout)})
+				continue
+			}
+			runs = append(runs, tlcRun{"fault", f.timeout})
+			if e := d.Exhaustive.Entry(cfg, "exhaustive", o.routing()); !slices.ContainsFunc(patched[f.name], e.Same) {
+				patched[f.name] = append(patched[f.name], e)
 				transpiles++
 			}
 		}
@@ -157,12 +197,13 @@ func (m Manifest) ExhaustiveBudget(id, depth string) *big.Int {
 		if model.text("id") != id {
 			continue
 		}
-		props := array(model, "properties", func(p object) property {
-			return property{name: p.text("name"), kind: p.text("kind"), temporal: p.get("temporal") == true, goTest: p.has("go_test"), stage: p.text("stage"), timeout: p.text("timeout"), depths: texts(p, "depths")}
-		})
+		props := array(model, "properties", rawProperty)
 		props = slices.DeleteFunc(props, func(p property) bool { return !p.routing().ChecksAt(depth) })
 		faults := array(model, "faults", func(f object) fault {
-			return fault{violates: f.text("violates"), stage: f.text("stage"), timeout: f.text("timeout")}
+			return fault{name: f.text("name"), violates: f.text("violates"), stage: f.text("stage"), timeout: f.text("timeout"),
+				checks: array(f, "checks", func(c object) Check {
+					return Check{Property: c.text("property"), Stage: c.text("stage"), CoViolation: c.text("co_violation")}
+				})}
 		})
 		return tlcBudget(model.obj("quint"), model.obj("depths").obj(depth), props, faults, []string{"exhaustive"})
 	}
@@ -179,7 +220,7 @@ func (v validator) budget(depth object, facts *modelFacts) error {
 	props := slices.DeleteFunc(slices.Clone(facts.props), func(p property) bool { return !p.routing().ChecksAt("deep") })
 	total := tlcBudget(facts.config, depth, props, facts.faults, searchStages)
 	if slices.ContainsFunc(props, func(p property) bool {
-		return p.routing().ChecksStage("exhaustive") && p.kind == "hold" && !p.temporal
+		return p.routing().ChecksStage("exhaustive") && p.kind == "hold" && !p.temporal && p.call == (Invocation{})
 	}) {
 		total.Add(total, &facts.familyTimeout)
 	}
@@ -285,6 +326,16 @@ func (v validator) depths(value any, facts modelFacts) error {
 				}
 				if (p.temporal || p.kind == "witness") && f.stage != "simulate" {
 					requiredBy = append(requiredBy, fmt.Sprintf("faults[%d].violates", j))
+				}
+				// The fault's observations run wherever the fault runs, each in the stage it names.
+				for k, c := range f.checks {
+					at := fmt.Sprintf("faults[%d].checks[%d]", j, k)
+					if !slices.ContainsFunc(facts.props, func(o property) bool { return o.name == c.Property && o.routing().ChecksAt(name) }) {
+						return v.error(at+".property", fmt.Sprintf("fault %s runs at %s, which does not check %s", f.name, name, c.Property))
+					}
+					if !d.has(c.Stage) {
+						return v.error(at+".stage", fmt.Sprintf("fault %s's observation of %s runs at %s, which has no %s bounds", f.name, c.Property, name, c.Stage))
+					}
 				}
 			}
 		}
@@ -479,7 +530,7 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 		var missing, mismatched []string
 		for _, p := range facts.props {
 			prop := p.routing()
-			if !prop.ChecksAt(depth) || !prop.ChecksStage(stage) || b.Entry(config, stage, prop).ModuleField != entry.ModuleField {
+			if !prop.ChecksAt(depth) || !prop.ChecksStage(stage) || p.call != (Invocation{}) || b.Entry(config, stage, prop).ModuleField != entry.ModuleField {
 				continue
 			}
 			if defs[p.name] == "" {
@@ -496,6 +547,47 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 			slices.Sort(mismatched)
 			return v.error(field+"."+entry.ModuleField, mismatched[0]+" does not match its temporal flag")
 		}
+	}
+	for i, p := range facts.props {
+		if p.call == (Invocation{}) || !p.routing().ChecksAt(depth) || !p.routing().ChecksStage(stage) {
+			continue
+		}
+		if err := v.callEntry(fmt.Sprintf("properties[%d]", i), p, b.Entry(config, stage, p.routing()), config, facts.dir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// callEntry checks a property with a Quint call of its own in the entry that a depth's exhaustive
+// stage gives it, as the runner runs it there: the entry declares the property, with its temporal
+// flag, and the initializer and step the call names as actions.
+func (v validator) callEntry(field string, p property, entry QuintEntry, config Quint, dir string) error {
+	// The call names the module where it names one; otherwise the stage's module is read in the
+	// call's file, and quint.module is what would change it.
+	entry.ModuleField = "module"
+	defs, err := v.quintMain(entry, field+".quint", dir)
+	if err != nil {
+		return err
+	}
+	where := filepath.Base(entry.Main) + " module " + entry.Module
+	if main := (Search{}).Entry(config, "", Property{}); SameQuintEntry(entry.Main, entry.Module, main.Main, main.Module) {
+		where = "the main module"
+	}
+	if declared(defs, p.name) == "" {
+		return v.error(field+".name", "no such definition in "+where)
+	}
+	if temporal := defs[p.name] == "temporal"; temporal != p.temporal {
+		if temporal {
+			return v.error(field+".temporal", "must be true for a temporal declaration")
+		}
+		return v.error(field+".temporal", "must not be true for a non-temporal declaration")
+	}
+	if p.call.Init != "" && defs[p.call.Init] != "action" {
+		return v.error(field+".quint.init", "expected an action of "+where)
+	}
+	if p.call.Step != "" && defs[p.call.Step] != "action" {
+		return v.error(field+".quint.step", "expected an action of "+where)
 	}
 	return nil
 }
