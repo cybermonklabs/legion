@@ -1913,6 +1913,7 @@ What the two processes share, and what each keeps to itself:
   A process that finds the lease held waits for the record: it reads the record again every second, logs `msg="dispatch: the boot waits for the parent status fix, which another process runs under its lease"` at INFO every 15 seconds, and serves only once the record is there.
   A boot that finds the record runs nothing, also after the setting was off for a time, so turning the setting off and on again runs no second fix.
   A SIGTERM or Ctrl-C during the wait is a clean stop: the process logs `msg="dispatch: stopped while waiting for the parent status fix"` at INFO and exits 0.
+  Before its first change, the fix judges every unlink it plans with the merge-order move check: an unlink that would carry an open issue holding a merge order to a repository whose merge window does not enforce it fails the fix with `409 MERGE_ORDER_UNAVAILABLE` naming that issue, and nothing is changed and no record written, until that order is moved or cleared.
   A change that fails ends the boot with exit 1 and no record, and the next boot plans the fix again from what stands.
   Each change and its comment commit together, so no issue is changed or commented twice.
   With the setting off, the boot reads and writes nothing for the fix, and the fix's connection of the lease pool stays reserved, so the process holds the same count of connections either way.
@@ -7828,6 +7829,11 @@ Each item below names a path with its method and identity, then its purpose.
   - `400 INVALID_STATUS`: the status is not in the Legion lifecycle.
 
   - `409 PARENT_CONTENDED`: the issues of the call changed at each of two attempts to lock them, and nothing was applied.
+
+  - `409 MERGE_ORDER_UNAVAILABLE`: a write of the call reopens a closed issue that holds a merge order, or `unlink_children` carries an open issue that holds one to another repository, where that repository's merge window does not enforce it.
+    The route decides this before the first write, also for a dry run, after the `403`s and before `PARENT_STATUS_CONFLICT`, for the issue the call names and each ancestor `include_parent` reopens.
+    The route takes no `merge_after`, so its caller clears the order in a write of its own (`PATCH` with `merge_after: []`), then sends the call again.
+    Each step's write decides it again, so an enforcement that changed after the plan stops the call at that step, after the steps before it.
 
   - `409 ISSUE_CLOSED`: `done` on an issue that is closed.
 

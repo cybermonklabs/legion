@@ -301,15 +301,37 @@ const (
 // (IssueParentInProject, issueRowNoRepo), IssueRepository resolves one key through them, and
 // delivery's attribution splices them over the candidate keys of a pull request to hold its issue
 // to the repository it is in, so the results read and the pull-request head attribution can never
-// disagree with the issue page.
-var IssueRepoTerms = `repo_chain as (
+// disagree with the issue page. IssueRepoTermsUnlinkedFrom is this walk with one more stop.
+var IssueRepoTerms = issueRepoWalk("")
+
+// IssueRepoTermsUnlinkedFrom are IssueRepoTerms as each subject's repository stands once the
+// children of the issue parent names are unlinked from it: the same walk with one more stop, that
+// its recursive step does not join into that issue (c.parent_key <> parent). parent is an
+// expression of the statement that splices them, such as a parameter ("$2"). A subject under one
+// of those children then resolves to the nearest repository of its own project on its chain below
+// that issue, else its project's default repository, else null, which is what it resolves to once
+// the unlinks are written. The terms are IssueRepoTerms' own text with that stop added
+// (issueRepoWalk): the same steps (IssueParentInProject, issueRowNoRepo), the same IssueDepthCap
+// and the same answer (issueRepoAnswer), so the server keeps one repository-resolution rule. The
+// checks of a plan's unlinks read them before any unlink is written (api's
+// refuseUnenforcedUnlink), for the unlink_children of a status change and the unlinks of R25's fix.
+func IssueRepoTermsUnlinkedFrom(parent string) string {
+	return issueRepoWalk(` and c.parent_key <> ` + parent)
+}
+
+// issueRepoWalk is the text of IssueRepoTerms with stop, more conditions of the walk's recursive
+// step after its own: "" for IssueRepoTerms, and the stop at one issue for
+// IssueRepoTermsUnlinkedFrom.
+func issueRepoWalk(stop string) string {
+	return `repo_chain as (
 		select s.key as start, i.project_key, i.parent_key, i.repo, 0 as depth
 		from subjects s join issues i on i.key = s.key
 		union all
 		select c.start, c.project_key, p.parent_key, p.repo, c.depth + 1
 		from repo_chain c join issues p on p.key = c.parent_key and ` + IssueParentInProject + `
-		where ` + issueRowNoRepo + ` and c.depth < ` + issueDepthCapSQL + `
+		where ` + issueRowNoRepo + ` and c.depth < ` + issueDepthCapSQL + stop + `
 	), ` + issueRepoAnswer
+}
 
 // IssueRepoTermsOn are IssueRepoTerms over chain, an IssueChainTerm the statement defines before
 // them, rather than over a walk of their own: repo_chain keeps the rows of chain that
