@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -116,7 +116,7 @@ func (c *consumer) exec(t *testing.T, what, statement string, args ...any) {
 // (legiontest.SessionActor), so the event is work of that issue.
 func (c *consumer) writeEvent(t *testing.T, issue, role, kind, payload string, at time.Time) {
 	t.Helper()
-	c.writeEventAs(t, issue, legiontest.SessionActor(role, issue), kind, payload, at)
+	c.writeEventAs(t, issue, legionseed.SessionActor(role, issue), kind, payload, at)
 }
 
 // rows is every stored row of the history's project, by issue key, with every column (readWhole).
@@ -1024,8 +1024,8 @@ func TestAPassHoldsTheFreshnessRequirement(t *testing.T) {
 		what  string
 		trees int
 	}{
-		{"the rig's own population", legiontest.DefaultTrees},
-		{"four times the rig's population", 4 * legiontest.DefaultTrees},
+		{"the rig's own population", legionseed.DefaultTrees},
+		{"four times the rig's population", 4 * legionseed.DefaultTrees},
 	} {
 		t.Run(size.what, func(t *testing.T) {
 			run := newConsumer(t, size.trees)

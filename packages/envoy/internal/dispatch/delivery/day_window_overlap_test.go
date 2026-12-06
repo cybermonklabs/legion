@@ -49,7 +49,7 @@ func TestOverlappingDaysAreRefusedByEveryReadOfSeveralDays(t *testing.T) {
 			return err
 		}},
 		{"ReadCIDays", func(days []time.Time) error {
-			_, err := ReadCIDays(ctx, pool, settings.DeployRepo, days, nil)
+			_, err := ReadCIDays(ctx, pool, settings.DeployRepo, days, nil, true)
 			return err
 		}},
 	} {

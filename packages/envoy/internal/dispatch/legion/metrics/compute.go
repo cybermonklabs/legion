@@ -9,16 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// Scope is which of a project's Legion issues a series counts: the cut every series of the Legion
-// evals is stored in (CutSeries), every issue, the roots of their trees or the rest.
-type Scope string
-
-const (
-	ScopeAll      Scope = "all"
-	ScopeRoots    Scope = "roots"
-	ScopeChildren Scope = "children"
-)
-
 // The bars of metric 2: Legion's six roles, each holding the phases that role works, a bar for each
 // role the deployment defines that worked a step of an issue, holding that role's spans of `step`
 // (barsOf), and the bar for the phases no role works. "A seventh bar, 'no role', holds the phases
@@ -208,8 +198,9 @@ func (t phaseTimeline) statusesBefore(issue *Issue) []Mark {
 // workTimeRow is one memoised answer of workedOf: when the work time started (the first worker
 // event), its hours and the parked and queued hours taken out of the issue's life, the spans its
 // hours are the measure of, and whether the issue has a work time at all. The hours out of the
-// workflow it takes out too are no fact of the issue's (computeWorkTime): IssueFacts has no field
-// for them, and the work time and the bars already leave them out.
+// workflow it takes out too are no fact of the issue's (computeWorkTime): issue_facts has no
+// column for them, so no stored row or items list carries them, and the work time and the bars
+// already leave them out.
 type workTimeRow struct {
 	started               time.Time
 	hours, parked, queued float64

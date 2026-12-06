@@ -1,6 +1,6 @@
 import type { Row } from "@tanstack/react-table";
 import { type RefObject, useLayoutEffect, useRef } from "react";
-import { type KeymapScope, useKeymap } from "../features/shell/keymap";
+import { type KeyBinding, type KeymapScope, useKeymap } from "../features/shell/keymap";
 import { closestMatching } from "../features/shell/roving";
 import { CONTROL } from "./control-names";
 
@@ -30,8 +30,9 @@ export interface RowKeymap {
    *  the focus is in no other table (`page`, the default), for keys nothing else on the page
    *  answers, such as `j` and `k`; or only while the focus is in one of this table's own rows
    *  (`row`), for keys the page answers itself everywhere else, such as the arrows, which scroll
-   *  it - the Delivery page's pull requests are walked that way (`features/delivery/PRList.tsx`)
-   *  - so that table answers from its own rows and the page keeps those keys everywhere else. */
+   *  it - the Evals tab's merge timeline list walks its pull requests that way
+   *  (`features/delivery/PRList.tsx`) - so that table answers from its own rows and the page keeps
+   *  those keys everywhere else. */
   readonly moveFrom?: "page" | "row";
   /** Opens the row in hand; the one binding the palette lists. */
   readonly open: RowKeyBinding;
@@ -59,11 +60,15 @@ export type FocusRow = (
  *  key the table does not hold focuses nothing. */
 const NOTHING_PENDING = (): void => undefined;
 
+/** The bindings of a table whose rows no key walks (`useRowKeymap`'s `keymap` unset): none. */
+const NO_BINDINGS: readonly KeyBinding[] = [];
+
 /**
  * The keys a reader walks the table's rows with, under the ids and words the caller gives, the
  * same ids and palette rows the list they replace had: two keys move between rows, two open the
  * row in hand, and, in a table that selects, one marks it. A row the virtualizer has not drawn
- * yet is scrolled to first and focused when it lands.
+ * yet is scrolled to first and focused when it lands. A table given no `keymap` - a chart's, whose
+ * rows are no issues and no list a reader walks - binds no key.
  *
  * It hands back to a row (`FocusRow`) the same way. For a nearest-edge hand-off, keep the box's
  * starting scroll position so the draw of a virtual row does not decide its final placement.
@@ -80,7 +85,8 @@ export function useRowKeymap<TData>({
   scrollToIndex,
 }: {
   displayRows: readonly { row: Row<TData> }[];
-  keymap: RowKeymap;
+  /** The words and scope of the keys; none binds no key. */
+  keymap: RowKeymap | undefined;
   /** Shows a measured target whole, from the box's position before any virtual scroll. */
   landNearest: (element: HTMLElement, from?: number) => void;
   /** The attribute on the link inside a row that opening the row follows. */
@@ -168,7 +174,7 @@ export function useRowKeymap<TData>({
   // table's own and reaches the rows of no other table on the page. This table's own frame holds
   // its box.
   const canMove =
-    keymap.moveFrom === "row"
+    keymap?.moveFrom === "row"
       ? () => focusedRow() !== null
       : () => {
           const around = closestMatching(
@@ -181,55 +187,62 @@ export function useRowKeymap<TData>({
             displayRows.some(({ row }) => !row.getIsGrouped())
           );
         };
-  const { select } = keymap;
-  useKeymap(keymap.scope, [
-    {
-      ...keymap.next,
-      effect: "moves the reader",
-      palette: false,
-      run: () => moveFocus(1),
-      when: canMove,
-    },
-    {
-      ...keymap.previous,
-      effect: "moves the reader",
-      palette: false,
-      run: () => moveFocus(-1),
-      when: canMove,
-    },
-    {
-      ...keymap.open,
-      effect: "moves the reader",
-      run: openFocusedRow,
-      when: () => focusedRow() !== null,
-    },
-    {
-      ...keymap.openOnEnter,
-      effect: "moves the reader",
-      palette: false,
-      run: openFocusedRow,
-      when: () =>
-        document.activeElement?.matches(`[${rowAttribute}]`) === true && focusedRow() !== null,
-    },
-    ...(select === undefined
-      ? []
+  const select = keymap?.select;
+  // A table given no keymap registers no binding, in the scope of the page around it, so the hook
+  // is called the same way on every render.
+  const bindings: readonly KeyBinding[] =
+    keymap === undefined
+      ? NO_BINDINGS
       : [
           {
-            // Selecting walks the list with the row in hand, as the moving keys do, so it is no
-            // palette row. It ticks the row where the focus already is.
-            ...select,
-            effect: "moves nothing" as const,
+            ...keymap.next,
+            effect: "moves the reader",
             palette: false,
-            run: () => {
-              const key = focusedRow()?.getAttribute(rowAttribute);
-              const row = key === null || key === undefined ? undefined : rowsById[key];
-              if (row === undefined) return;
-              if (!row.getIsSelected()) onMark?.(row.id);
-              row.toggleSelected();
-            },
+            run: () => moveFocus(1),
+            when: canMove,
+          },
+          {
+            ...keymap.previous,
+            effect: "moves the reader",
+            palette: false,
+            run: () => moveFocus(-1),
+            when: canMove,
+          },
+          {
+            ...keymap.open,
+            effect: "moves the reader",
+            run: openFocusedRow,
             when: () => focusedRow() !== null,
           },
-        ]),
-  ]);
+          {
+            ...keymap.openOnEnter,
+            effect: "moves the reader",
+            palette: false,
+            run: openFocusedRow,
+            when: () =>
+              document.activeElement?.matches(`[${rowAttribute}]`) === true &&
+              focusedRow() !== null,
+          },
+          ...(select === undefined
+            ? []
+            : [
+                {
+                  // Selecting walks the list with the row in hand, as the moving keys do, so it is no
+                  // palette row.
+                  ...select,
+                  effect: "moves nothing" as const,
+                  palette: false,
+                  run: () => {
+                    const key = focusedRow()?.getAttribute(rowAttribute);
+                    const row = key === null || key === undefined ? undefined : rowsById[key];
+                    if (row === undefined) return;
+                    if (!row.getIsSelected()) onMark?.(row.id);
+                    row.toggleSelected();
+                  },
+                  when: () => focusedRow() !== null,
+                },
+              ]),
+        ];
+  useKeymap(keymap?.scope ?? "global", bindings);
   return focusRow;
 }

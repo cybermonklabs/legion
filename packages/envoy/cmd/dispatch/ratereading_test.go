@@ -1355,10 +1355,10 @@ func (h heldInstallation) Strike(context.Context, string, time.Duration) (rateli
 // an installation token makes with its counters. Its core reset is 62 s after the reading's
 // first core read. With a 60 s lead, the next pass is due soon and its core read waits until
 // the architecture import, the delivery reconcile, the CI reconcile, the API and both delivery
-// intakes have read GitHub with a token. The test saves delivery settings through the API,
-// which checks access to the deploy repository, and reads through the GitHub proxy. It also
-// publishes a merged pull request for the GitHub intake to fetch and a job event for a tracked
-// deploy run for the job intake to list jobs. The reading at
+// intakes have read GitHub with a token. The test saves deliveryProject's delivery settings
+// through the API, whose access check reads its source's repository, and reads through the
+// GitHub proxy. It also publishes a merged pull request for the GitHub intake to fetch and a job
+// event for a tracked deploy run for the job intake to list jobs. The reading at
 // start counts no call of the intakes, and the reading before the reset counts every one of their
 // reads as webhook_intake, the API's as two calls, the reading's own among the rest, and no call as
 // other. The webhook redelivery sweep reads with the App's JWT alone, which no installation pays
@@ -1399,9 +1399,9 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	env["DISPATCH_TEST_RATE_READING_BEFORE_RESET"] = "60s"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
 	process.waitHealthy(t)
-	process.call(t, http.MethodPut, "/api/v1/settings/delivery", `{"deploy_repo":"acme/deploy",
-		"deploy_workflow_path":".github/workflows/deploy.yaml","pr_checks_workflow_path":".github/workflows/pr.yaml",
-		"production_job_names":["production"],"population_authors":["octocat"]}`, http.StatusOK)
+	process.call(t, http.MethodPut, "/api/v1/projects/"+deliveryProject+"/settings/delivery", `{"delivery":true,
+		"sources":[{"kind":"github_workflow","repo":"acme/deploy","deploy_workflow_path":".github/workflows/deploy.yaml",
+		"pr_checks_workflow_path":".github/workflows/pr.yaml","production_job_names":["production"]}]}`, http.StatusOK)
 	process.call(t, http.MethodGet, "/api/github/rest/repos/acme/widgets/pulls/1", "", http.StatusOK)
 
 	first := serverReading(t, process, "the reading at start", func(map[string]any) bool { return true })

@@ -125,9 +125,9 @@ func TestAnEnvelopeUnderARenamedRepositorysOldNameReachesItsDeliveryRow(t *testi
 		serveFirstSourcePull(t, fake, number, &pull)
 		payload := firstSourceEnvelope(t, number, "closed", pull)
 		payload["repo"] = gadgetsOldRepo
-		settings := DeliverySettings{DeployRepo: "acme/widgets", PopulationAuthors: []string{"octocat"}}
+		rules := testRulesOf(DeliverySettings{DeployRepo: "acme/widgets", PopulationAuthors: []string{"octocat"}})
 		intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, attributor)
-		wrote, err := intake.handlePullRequestEnvelope(ctx, &settings, payload)
+		wrote, err := intake.handlePullRequestEnvelope(ctx, rules, payload)
 		if err != nil || !wrote {
 			t.Fatalf("handle the merge envelope of #%d under %s = stored a delivery row %v, %v; want true, nil", number, gadgetsOldRepo, wrote, err)
 		}

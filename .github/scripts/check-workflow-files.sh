@@ -49,7 +49,8 @@
 #      action of .github/actions, at the checkout's root or under another checkout (`./base/`),
 #      whose steps' `run:` does. A path named in a comment or echoed is no reach.
 #   7. a Postgres service (a `services:` entry whose key, or whose `image:`, holds `postgres` or
-#      `pgvector`) whose `command:` is not `.github/scripts/postgres-service-settings.sh --command`,
+#      `pgvector`) whose `command:` is not `.github/scripts/postgres-service-settings.sh --command`
+#      (or, in .github/workflows/ci-results.yaml, that line taken at run time through a job output),
 #      whose job has no step running that script with the service's container id
 #      (`${{ job.services.<service id>.id }}`) as its first argument, or whose read-back step does
 #      not set WORKFLOW_REPOSITORY to `${{ job.workflow_repository }}` and WORKFLOW_SHA to

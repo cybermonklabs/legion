@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
 import { type CSSProperties, type ReactNode, useRef } from "react";
 
-import { nextFrame } from "../../__tests__/frames";
+import { afterFirstFootMeasure, nextFrame } from "../../__tests__/frames";
 import {
   CLEARANCE_PROPERTY,
   DOCUMENT_SCROLL_ATTRIBUTE,
@@ -82,13 +82,14 @@ const HELD: CSSProperties = { bottom: 0, position: "sticky", top: "auto" };
 // keep clear of, so the float rides 1rem above its top edge; a box's edge landing on a fraction
 // of a pixel moves that by as much. Once the page has moved it up from that edge with room under
 // it for the float, the float sits on its floor and the page layer publishes nothing.
-test("a box held at the screen's foot lifts the float above it, and one scrolled away with room under it lifts nothing", () => {
+test("a box held at the screen's foot lifts the float above it, and one scrolled away with room under it lifts nothing", async () => {
   const held = render(
     <>
       <FootBox gap={0} height={58} style={HELD} />
       <Float />
     </>
   );
+  await afterFirstFootMeasure();
   expect(published()).toBe("58px");
   held.unmount();
   expect(published()).toBe("");
@@ -99,6 +100,7 @@ test("a box held at the screen's foot lifts the float above it, and one scrolled
       <Float />
     </>
   );
+  await afterFirstFootMeasure();
   expect(published()).toBe("58.5px");
   nearlyHeld.unmount();
   expect(published()).toBe("");
@@ -109,6 +111,7 @@ test("a box held at the screen's foot lifts the float above it, and one scrolled
       <Float />
     </>
   );
+  await afterFirstFootMeasure();
   expect(published()).toBe("");
   scrolledAway.unmount();
 });
@@ -117,13 +120,14 @@ test("a box held at the screen's foot lifts the float above it, and one scrolled
 // the 64 px `bottom` of its fixed look below 640 px. A box sticky to the top is in the page
 // wherever it stands, even where a short window puts its bottom edge on the screen's, so it lifts
 // nothing and the float sits where `main` draws it.
-test("a box sticky to the top lifts nothing, even where its bottom edge meets the screen's", () => {
+test("a box sticky to the top lifts nothing, even where its bottom edge meets the screen's", async () => {
   const docked = render(
     <>
       <FootBox gap={0} height={58} style={{ bottom: "4rem", position: "sticky", top: 0 }} />
       <Float />
     </>
   );
+  await afterFirstFootMeasure();
   expect(published()).toBe("");
   docked.unmount();
 });
@@ -166,6 +170,7 @@ test("the frame's column takes the room above a box sticky to its foot that its 
         <Float />
       </>
     );
+    await afterFirstFootMeasure();
     await nextFrame();
     expect(column()).toHaveAttribute(MARK_ATTRIBUTE, "padding");
     expect(column().style.paddingBottom).toBe("72px");
@@ -175,6 +180,7 @@ test("the frame's column takes the room above a box sticky to its foot that its 
         <Float />
       </>
     );
+    await afterFirstFootMeasure();
     await nextFrame();
     expect(column()).toHaveAttribute(MARK_ATTRIBUTE, "after");
     expect(column().style.getPropertyValue(CLEARANCE_PROPERTY)).toBe("72px");
@@ -187,6 +193,7 @@ test("the frame's column takes the room above a box sticky to its foot that its 
         <Float />
       </>
     );
+    await afterFirstFootMeasure();
     await nextFrame();
     expect(column()).not.toHaveAttribute(MARK_ATTRIBUTE);
     under.unmount();

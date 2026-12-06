@@ -2,12 +2,18 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
+import { DAY_MS } from "../web/src/features/delivery/lib/window";
+import { commitSha, seedDeliveryFixture, seedPipelineFixture } from "./delivery-seed";
+import { deploysWindow, windowQuery } from "./evals-seed";
 import {
-  PIPELINE_AT,
-  seedDeliveryFixture,
-  seededRunSha,
-  seedPipelineFixture,
-} from "./delivery-seed";
+  ciFigure,
+  DELIVERY_PROJECT,
+  evalsSection,
+  evalsTabPath,
+  expectEvalsTab,
+  openEvalsTimeline,
+  paintedSection,
+} from "./evals-tab";
 import { seedDeliveryReconcileGithub } from "./fake-github-helpers";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
@@ -25,9 +31,15 @@ interface LiveFrame extends LiveRecord {
 interface LiveSocket {
   readonly frames: LiveFrame[];
   readonly opened: Promise<void>;
+  /** The subscriptions the page sent for a `project-timeline` view: the merge timeline's. */
+  readonly timelineSubs: Set<string>;
 }
 
-const deliveryGet = /\/api\/v1\/delivery\/(timeline|measures|pipeline)(?:\?|$)/;
+/** A GET of a route the Evals tab's views mirror over the live socket (the project's timeline,
+ *  evals and items), or of a route the retired Delivery and Pipeline pages read: the tab, opened
+ *  and left alone, reads none of them by a GET. */
+const deliveryGet =
+  /^\/api\/v1\/(?:delivery\/(?:timeline|measures|pipeline)|projects\/[^/]+\/(?:timeline|evals(?:\/[^/]+\/items)?))$/;
 
 /** Stores review screenshots outside Playwright's success-cleaned output when a caller requests it. */
 function screenshotPath(testInfo: TestInfo, name: string): string {
@@ -53,13 +65,14 @@ function parseLiveFrame(payload: string): LiveFrame {
   return frame;
 }
 
-/** Whether one observed delta contains the named pull-request upsert. */
+/** Whether one observed delta contains the named pull-request upsert: a merge row of the
+ *  project-timeline view's one list, `items`, keyed by the pull request's id. */
 function deltaIncludesPR(frame: LiveFrame, id: string): boolean {
-  if (frame.type !== "delta" || !isLiveRecord(frame.items) || !isLiveRecord(frame.items.prs)) {
+  if (frame.type !== "delta" || !isLiveRecord(frame.items) || !isLiveRecord(frame.items.items)) {
     return false;
   }
-  const upsert = frame.items.prs.upsert;
-  return Array.isArray(upsert) && upsert.some((pr) => isLiveRecord(pr) && pr.id === id);
+  const upsert = frame.items.items.upsert;
+  return Array.isArray(upsert) && upsert.some((row) => isLiveRecord(row) && row.id === id);
 }
 
 /** The count entries a delta changed, preserving the family and facet that own every value. */
@@ -88,16 +101,22 @@ function snapshotCount(frame: LiveFrame, family: string, facet: string, value: s
   return facets[facet][value];
 }
 
-/** The complete Delivery GET set, in its server order, for comparison with the resumed page. */
-function deliveryPRIDs(body: unknown): string[] {
-  if (!isLiveRecord(body) || !Array.isArray(body.prs)) {
-    throw new Error("Delivery GET answered without a pull-request array");
+/** The merged pull requests of a project-timeline GET answer, by id, for comparison with the
+ *  resumed page's list. */
+function timelineMergeIDs(body: unknown): string[] {
+  if (!isLiveRecord(body) || !Array.isArray(body.items)) {
+    throw new Error("the project timeline GET answered without its items");
   }
-  return body.prs.map((pr) => {
-    if (!isLiveRecord(pr) || typeof pr.id !== "string") {
-      throw new Error("Delivery GET answered a pull request without an id");
+  return body.items.flatMap((row) => {
+    if (!isLiveRecord(row)) {
+      throw new Error("the project timeline GET answered a row that is no object");
     }
-    return pr.id;
+    // A deploy or failed_run row's id is its run's number; only a merge row is keyed by its PR.
+    if (row.kind !== "merge") return [];
+    if (typeof row.id !== "string") {
+      throw new Error("the project timeline GET answered a merge row without an id");
+    }
+    return [row.id];
   });
 }
 
@@ -106,6 +125,7 @@ function deliveryPRIDs(body: unknown): string[] {
 function watchDeliverySocket(page: Page): LiveSocket {
   const opened = Promise.withResolvers<void>();
   const frames: LiveFrame[] = [];
+  const timelineSubs = new Set<string>();
   let connected = false;
   page.on("websocket", (socket) => {
     if (new URL(socket.url()).pathname !== "/ws/live") return;
@@ -113,12 +133,25 @@ function watchDeliverySocket(page: Page): LiveSocket {
       connected = true;
       opened.resolve();
     }
+    socket.on("framesent", (event) => {
+      const payload = typeof event.payload === "string" ? event.payload : event.payload.toString();
+      const frame: unknown = JSON.parse(payload);
+      if (
+        isLiveRecord(frame) &&
+        frame.type === "subscribe" &&
+        typeof frame.sub === "string" &&
+        isLiveRecord(frame.view) &&
+        frame.view.kind === "project-timeline"
+      ) {
+        timelineSubs.add(frame.sub);
+      }
+    });
     socket.on("framereceived", (event) => {
       const payload = typeof event.payload === "string" ? event.payload : event.payload.toString();
       frames.push(parseLiveFrame(payload));
     });
   });
-  return { frames, opened: opened.promise };
+  return { frames, opened: opened.promise, timelineSubs };
 }
 
 /** Proxies the live route until a test cuts its connection, then rejects every reconnect so the
@@ -154,19 +187,24 @@ async function waitForFrame(
   return frame;
 }
 
-async function openLiveDelivery(page: Page): Promise<LiveSocket> {
-  const live = watchDeliverySocket(page);
-  await page.goto("/delivery?mode=list");
-  await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
-  await live.opened;
-  await waitForFrame(live.frames, (frame) => frame.type === "snapshot");
-  return live;
+/** The merge timeline's first snapshot: the project-timeline view's, of the subscription the page
+ *  sent for it, not one of the tab's evals views'. */
+function timelineSnapshot(live: LiveSocket): Promise<LiveFrame> {
+  return waitForFrame(
+    live.frames,
+    (frame) =>
+      frame.type === "snapshot" && typeof frame.sub === "string" && live.timelineSubs.has(frame.sub)
+  );
 }
 
-/** Opens the page without relying on Playwright's Chromium-only socket-inspection events. */
-async function openDeliveryPage(page: Page): Promise<void> {
-  await page.goto("/delivery?mode=list");
-  await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
+/** Opens ACME's Evals tab on its merge timeline's list, as the Delivery page opened on its list,
+ *  watching its live socket from before the navigation, and waits for the timeline's first
+ *  snapshot. */
+async function openLiveDelivery(page: Page): Promise<LiveSocket & { snapshot: LiveFrame }> {
+  const live = watchDeliverySocket(page);
+  await openEvalsTimeline(page, "mode=list");
+  await live.opened;
+  return { ...live, snapshot: await timelineSnapshot(live) };
 }
 
 /** Whether one observed delta changes a named map key to the expected value. */
@@ -221,14 +259,15 @@ async function deliveryRequest(page: Page, path: string): Promise<unknown> {
   return response.json();
 }
 
-// @pr: Live delivery: a merge reaches the open page over the socket, with no delivery GET behind it.
-test("a merge appears without a reload, and the page issues no delivery GET @pr", async ({
+// Off the pull-request lane, which keeps inside its budget
+// (e2e/__tests__/pull-request-lane.test.ts): the resume row below keeps there a merge reaching
+// the open page over the socket with no reload, and this row's own claim, that the tab sends no
+// GET of a route its views mirror, runs at the merge queue and the nightly.
+test("a merge appears without a reload, and the page issues no delivery GET", async ({
   browser,
 }, testInfo) => {
   await seedDeliveryFixture();
-  await sql(
-    `UPDATE delivery_settings SET last_event_at = now(), last_reconcile_at = now() WHERE singleton`
-  );
+  await sql(`UPDATE project_deploy_sources SET last_event_at = now(), last_reconcile_at = now()`);
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   const deliveryRequests: string[] = [];
@@ -261,7 +300,7 @@ test("a production job's success shows the deploy before its run ends", async ({
     `INSERT INTO delivery_runs (
        repo, run_id, kind, head_sha, head_commit_at, started_at, completed_at, conclusion, url, head_branch, event
      ) VALUES (
-       'acme/widgets', 691, 'deploy', '${seededRunSha("live", 691)}', now(), now(), null, null,
+       'acme/widgets', 691, 'deploy', '${commitSha("691")}', now(), now(), null, null,
        'https://github.com/acme/widgets/actions/runs/691', 'main', 'push'
      )`,
     `INSERT INTO delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion)
@@ -296,8 +335,7 @@ test("a reconcile-style re-write sends no frame", async ({ browser }) => {
   const page = await context.newPage();
 
   try {
-    const live = await openLiveDelivery(page);
-    const snapshot = await waitForFrame(live.frames, (frame) => frame.type === "snapshot");
+    const { snapshot, ...live } = await openLiveDelivery(page);
     const sub = snapshotSubscription(snapshot);
     // The snapshot's own trailing frames land first; a short margin of real time keeps them out
     // of the window this row reads.
@@ -327,17 +365,20 @@ test("each delta carries only what changed", async ({ browser }) => {
   const page = await context.newPage();
 
   try {
-    const live = await openLiveDelivery(page);
-    const snapshot = await waitForFrame(live.frames, (frame) => frame.type === "snapshot");
+    const { snapshot, ...live } = await openLiveDelivery(page);
     await insertMergedPR(692, "feat: one narrow delta");
     const delta = await waitForFrame(live.frames, (frame) =>
       deltaIncludesPR(frame, "acme/widgets#692")
     );
-    if (!isLiveRecord(delta.items) || !isLiveRecord(delta.items.prs) || !isLiveRecord(delta.maps)) {
+    if (
+      !isLiveRecord(delta.items) ||
+      !isLiveRecord(delta.items.items) ||
+      !isLiveRecord(delta.maps)
+    ) {
       throw new Error("Delivery delta omitted its item or map sections");
     }
-    const upsert = delta.items.prs.upsert;
-    const remove = delta.items.prs.remove;
+    const upsert = delta.items.items.upsert;
+    const remove = delta.items.items.remove;
 
     expect(upsert).toEqual([expect.objectContaining({ id: "acme/widgets#692" })]);
     expect(remove ?? []).toEqual([]);
@@ -384,15 +425,15 @@ test("after every socket is dropped, the page resumes and equals the GET answer 
 
     const body = await deliveryRequest(
       page,
-      "/api/v1/delivery/timeline?from=" +
-        encodeURIComponent(new Date(Date.now() - 28 * 24 * 60 * 60 * 1000).toISOString()) +
-        "&to=" +
-        encodeURIComponent(new Date().toISOString())
+      `/api/v1/projects/${DELIVERY_PROJECT}/timeline?limit=500&${windowQuery({
+        from: new Date(Date.now() - 28 * DAY_MS).toISOString(),
+        to: new Date().toISOString(),
+      })}`
     );
-    const rendered = await page
+    const rendered = await evalsSection(page, "timeline")
       .locator("tbody tr a[title]")
       .evaluateAll((links) => links.map((link) => link.getAttribute("title")));
-    expect([...rendered].sort()).toEqual(deliveryPRIDs(body).sort());
+    expect([...rendered].sort()).toEqual(timelineMergeIDs(body).sort());
   } finally {
     await context.close();
   }
@@ -401,8 +442,6 @@ test("after every socket is dropped, the page resumes and equals the GET answer 
 test("an issue title change reaches the page", async ({ browser }) => {
   await seedDeliveryFixture();
   await sql(
-    // Every project names a default assignee; alice is the person this fixture is read as.
-    `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`,
     `INSERT INTO issues (key, project_key, number, title, status, priority, created_by, rank)
      VALUES ('ACME-690', 'ACME', 690, 'Initial live issue title', 'todo', 1, '{"kind":"system","id":"e2e"}', 'U690')`,
     `INSERT INTO delivery_pull_requests (
@@ -438,23 +477,24 @@ test("the Pipeline page updates live", async ({ browser }) => {
 
   try {
     const live = watchDeliverySocket(page);
-    await page.goto(`/pipeline?at=${PIPELINE_AT}`);
-    await expect(page.getByRole("heading", { name: "Pipeline" })).toBeVisible();
+    // The Pipeline fixture's pinned day alone, as the tab's custom window (`deploysWindow`).
+    await page.goto(evalsTabPath(deploysWindow()));
+    await expectEvalsTab(page);
     await live.opened;
-    await waitForFrame(live.frames, (frame) => frame.type === "snapshot");
-    const production = page.locator('[data-metric="production_apply"]');
-    await expect(production).toContainText("1 run");
+    const ci = await paintedSection(page, "ci");
+    const production = ciFigure(ci, "production-deploy", "n");
+    await expect(production).toHaveText("1");
     await sql(
       `INSERT INTO delivery_runs (
          repo, run_id, kind, head_sha, head_commit_at, started_at, completed_at, conclusion, url, head_branch, event
        ) VALUES (
-         'acme/widgets', 6907, 'deploy', '${seededRunSha("live", 6907)}', '2026-10-02T08:00:00Z', '2026-10-02T08:00:00Z', null, null,
+         'acme/widgets', 6907, 'deploy', '${commitSha("6907")}', '2026-10-02T08:00:00Z', '2026-10-02T08:00:00Z', null, null,
          'https://github.com/acme/widgets/actions/runs/6907', 'main', 'push'
        )`,
       `INSERT INTO delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion)
        VALUES ('acme/widgets', 6907, 'widgets-release / widgets-release', '2026-10-02T08:00:00Z', '2026-10-02T09:00:00Z', 'success')`
     );
-    await expect(production).toContainText("2 runs");
+    await expect(production).toHaveText("2");
   } finally {
     await context.close();
   }
@@ -466,9 +506,7 @@ test("the freshness row says Live with the last change, and Reconnecting while d
 }) => {
   await seedDeliveryFixture();
   await seedDeliveryReconcileGithub();
-  await sql(
-    `UPDATE delivery_settings SET last_event_at = now(), last_reconcile_at = now() WHERE singleton`
-  );
+  await sql(`UPDATE project_deploy_sources SET last_event_at = now(), last_reconcile_at = now()`);
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
 
@@ -493,15 +531,14 @@ test("on a phone the delivery page shows a merge without a reload", async ({
 }, testInfo) => {
   await seedDeliveryFixture();
   await seedDeliveryReconcileGithub();
-  await sql(
-    `UPDATE delivery_settings SET last_event_at = now(), last_reconcile_at = now() WHERE singleton`
-  );
+  await sql(`UPDATE project_deploy_sources SET last_event_at = now(), last_reconcile_at = now()`);
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
 
   try {
-    // The delivery page is opened directly: this row never asserts arriving from the Inbox.
-    await openDeliveryPage(page);
+    // The tab is opened directly: this row never asserts arriving from the Inbox, and it reads
+    // no socket frame, since Playwright's socket-inspection events are Chromium's alone.
+    await openEvalsTimeline(page, "mode=list");
     const freshness = page
       .getByRole("region", { name: "Source freshness" })
       .locator('[data-source="prs"]');

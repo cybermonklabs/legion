@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -172,6 +173,18 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &open) {
 		code, status := refusalPair(r, apicode.ForeignChildOpen)
 		WriteJSON(w, status, open.body(code))
+		return
+	}
+	// A delivery settings save, or a move of the default repository a source of it reads, refused
+	// for what it would write names the field, the source's index and the other project beside its
+	// code (delivery.SettingsError), so it is written whole, under the name and the status r's
+	// version gives its code (deliverySettingsCodes).
+	var settings *delivery.SettingsError
+	if errors.As(err, &settings) {
+		code, status := refusalPair(r, deliverySettingsCodes[settings.Code])
+		refusal := *settings
+		refusal.Code = code
+		WriteJSON(w, status, refusal)
 		return
 	}
 	documentCode, documentError := documentErrorCode(err)

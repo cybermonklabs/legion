@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 )
 
 // base is the moment every fixture's hour is counted from, and `hour` is a whole number of hours
@@ -128,14 +129,15 @@ func factsAt(population *Population, wanted map[string]bool) map[string]IssueFac
 	return facts
 }
 
-// window is what the Legion evals answer of a population's window in one cut, built the way a
-// later slice of cybermonklabs/legion#3976 builds its stored day rows and folds them: the facts of
-// every issue that finished in the window (factsAt's entries that closed in [From, To)) and every
-// filing the population read (ProjectFilings), turned into each eval's day parts by the issue's
-// close day and the filing's day, and folded in the cut. finished and filed are the issues and
-// the filings the cut keeps, in the population's order.
+// window is what the Legion evals answer of a population's window in one cut, built the way the
+// refresher builds the day rows and the eval routes fold them (evals/legion_days.go): the facts of
+// every issue that finished in the window (factsAt's entries that closed in [From, To)) and
+// every filing the population read (ProjectFilings), turned into each eval's day parts by the
+// issue's close day and the filing's day, and folded in the cut. finished and filed are the
+// issues and the filings the cut keeps, in the population's order, which the eval items route
+// lists beside the numbers.
 type window struct {
-	cut      Scope
+	cut      seriescut.Scope
 	finished []string
 	facts    map[string]IssueFacts
 	filed    []IssueFiling
@@ -144,7 +146,7 @@ type window struct {
 }
 
 // windowOf is population's window in cut.
-func windowOf(population *Population, cut Scope) window {
+func windowOf(population *Population, cut seriescut.Scope) window {
 	w := window{cut: cut, facts: map[string]IssueFacts{}}
 	dayOf := func(at time.Time) time.Time { return at.UTC().Truncate(24 * time.Hour) }
 	closedOn := map[time.Time][]IssueFacts{}
@@ -157,13 +159,13 @@ func windowOf(population *Population, cut Scope) window {
 		}
 		w.facts[key] = issue
 		closedOn[dayOf(*issue.ClosedAt)] = append(closedOn[dayOf(*issue.ClosedAt)], issue)
-		if InCut(cut, issue.Root) {
+		if seriescut.InCut(cut, issue.Root) {
 			w.finished = append(w.finished, key)
 		}
 	}
 	for _, filing := range ProjectFilings(population) {
 		filedOn[dayOf(filing.At)] = append(filedOn[dayOf(filing.At)], filing)
-		if InCut(cut, filing.Root == filing.Key) {
+		if seriescut.InCut(cut, filing.Root == filing.Key) {
 			w.filed = append(w.filed, filing)
 		}
 	}
@@ -176,7 +178,7 @@ func windowOf(population *Population, cut Scope) window {
 	slices.SortFunc(days, func(a, b time.Time) int { return a.Compare(b) })
 	for _, day := range days {
 		// Five of the evals have input on a day with a closed issue, and legion-splitting on a
-		// day with a closed issue or a filing.
+		// day with a closed issue or a filing, as LegionDay.build writes them.
 		if finished := closedOn[day]; len(finished) > 0 {
 			w.workTimeParts = append(w.workTimeParts, WorkTimeDay(day, finished)...)
 			w.phaseTimeParts = append(w.phaseTimeParts, PhaseTimeDay(day, finished)...)
@@ -205,7 +207,7 @@ func (w window) fact(t *testing.T, key string) IssueFacts {
 
 // workTime is legion-work-time over the window in its cut, a fold of no value where it holds none.
 func (w window) workTime() SampleFold {
-	if fold := FoldWorkTime(w.workTimeParts, w.cut); fold != nil {
+	if fold := FoldWorkTime(measures.EveryPart(w.workTimeParts), w.cut); fold != nil {
 		return *fold
 	}
 	return SampleFold{}
@@ -214,7 +216,7 @@ func (w window) workTime() SampleFold {
 // phaseTime is legion-phase-time over the window in its cut.
 func (w window) phaseTime(t *testing.T) PhaseTimeFold {
 	t.Helper()
-	fold := FoldPhaseTime(w.phaseTimeParts, w.cut)
+	fold := FoldPhaseTime(measures.EveryPart(w.phaseTimeParts), w.cut)
 	if fold == nil {
 		t.Fatalf("legion-phase-time over the window, cut %s, holds no bar: %d issues finished", w.cut, len(w.finished))
 	}
@@ -247,7 +249,7 @@ func barOf(t *testing.T, w window, role string) BarFold {
 // rework is legion-rework over the window in its cut.
 func (w window) rework(t *testing.T) ReworkFold {
 	t.Helper()
-	fold := FoldRework(w.reworkParts, w.cut)
+	fold := FoldRework(measures.EveryPart(w.reworkParts), w.cut)
 	if fold == nil || fold.ReviewRounds == nil || fold.SentBack == nil {
 		t.Fatalf("legion-rework over the window, cut %s, holds no value: %d issues finished", w.cut, len(w.finished))
 	}
@@ -257,7 +259,7 @@ func (w window) rework(t *testing.T) ReworkFold {
 // splitting is legion-splitting over the window in its cut.
 func (w window) splitting(t *testing.T) SplittingFold {
 	t.Helper()
-	fold := FoldSplitting(w.splittingParts, w.cut)
+	fold := FoldSplitting(measures.EveryPart(w.splittingParts), w.cut)
 	if fold == nil {
 		t.Fatalf("legion-splitting over the window, cut %s, holds no value", w.cut)
 	}
@@ -280,14 +282,14 @@ func (w window) weeks() []splitWeek {
 // always counted by: the parts grouped by the UTC Monday their day's week begins on (mondayOf),
 // each group folded (FoldSplitting), oldest first, a week kept where it holds a filing or a
 // finished issue.
-func splittingWeeks(parts []measures.DayPart, cut Scope) []splitWeek {
+func splittingWeeks(parts []measures.DayPart, cut seriescut.Scope) []splitWeek {
 	byWeek := map[time.Time][]measures.DayPart{}
 	for _, part := range parts {
 		byWeek[mondayOf(part.Day)] = append(byWeek[mondayOf(part.Day)], part)
 	}
 	var weeks []splitWeek
 	for _, start := range slices.SortedFunc(maps.Keys(byWeek), time.Time.Compare) {
-		fold := FoldSplitting(byWeek[start], cut)
+		fold := FoldSplitting(measures.EveryPart(byWeek[start]), cut)
 		if fold == nil {
 			continue
 		}
@@ -312,7 +314,7 @@ func mondayOf(at time.Time) time.Time {
 // cut and which its all cut carries.
 func (w window) roots(t *testing.T) RootsFold {
 	t.Helper()
-	fold := FoldSplitting(w.splittingParts, ScopeAll)
+	fold := FoldSplitting(measures.EveryPart(w.splittingParts), seriescut.ScopeAll)
 	if fold == nil || fold.Roots == nil {
 		t.Fatalf("legion-splitting over the window holds no root figures")
 	}

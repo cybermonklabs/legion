@@ -1,0 +1,383 @@
+# The eval registry's measurement Job (dispatch://INFRA-2916, T15: k2, k8, k13, k16, and
+# dispatch://INFRA-978's k14, T19.9) on the build farm. Three containers share the pod's network
+# and scratch volume. `server` runs envoy-dispatch and nothing else, held to the size of the
+# deployment this judges (SERVER_CPU and SERVER_MEMORY, request equal to limit). `postgres` runs
+# Postgres 18 with pg_stat_statements, and keeps its data and WAL on a disk of its own (`postgres-data`).
+# `driver` serves nothing: it builds the generator, the instrument and envoy-dispatch from the
+# checkout, loads the fixture at INFRA's stated rate (or ten times its run rate), and measures the
+# first paint (evalbench/job.sh). A supervisor in each of the other two (supervise.sh) runs its
+# process on the driver's request, through files in /scratch/control, so the driver restarts the
+# server for every cold run and Postgres for the information round; the supervisors end once the
+# driver does, since the driver holds their lock for as long as it runs. MODE is head (this commit's
+# first paint, 8 times, each after a fresh start of the server, k2, k13, k16, and the Delivery
+# timeline's first paint over the history and again over it with INFRA's worst day of deploy
+# failures added), base (the base's Delivery page over the same two histories, k8's and k13's
+# negative controls) or k14 (this commit over the fixture with the two k14 projects added: k14's
+# writes with pages open and the two projects' first paints, run.sh's k14, with the GitHub stand-in
+# the driver runs on loopback for the server's App), tab (the Evals tab of dispatch://INFRA-2918,
+# T27, in Chromium over the full fixture, job.sh tab: the paint's four cases, the Inbox's at /
+# among them, each timed on its third load in one browser profile, after a restart, and the
+# recompute under INFRA-2916's write drive, k4 with TEN_TIMES=0 and k19 with TEN_TIMES=1; each
+# case measures the host's Lighthouse BenchmarkIndex first and judges its browser times at an
+# index of 1500, by INFRA-979's ruling, as run.sh's header says)
+# or k22 (job.sh base over the one-project fixture at BASE, the pull request's base, which captures
+# its timeline to /scratch/base-timeline.json, then job.sh head over the same fixture, which
+# compares this commit's pages with that capture). BASE is the base: main at the commit COMMIT
+# merges, `git merge-base <COMMIT> origin/main`, which base mode builds and loads.
+#
+# For k28, start the seeded server again on a test database with log_destination=jsonlog and
+# log_min_duration_statement=0. Before opening a page, run `measure items -database-file <file>
+# -url <server> -token-file <file> -pg-log <jsonlog> -view-file <items view JSON> -budget-ms <n>`.
+# Use 60 ms for a 28-day view without a compare range and 150 ms for an 84-day view with a compare
+# range. The command subscribes once to the given view, replays each SQL read from its snapshot
+# transaction once with EXPLAIN (ANALYZE, BUFFERS), and prints their total and the compressed body
+# bytes. Repeat from a server restart for each view.
+#
+# The log of the `driver` container is the evidence: judge it by its RESULT and FAIL lines and its
+# closing SHAPE and VERDICT lines, never by the Job's phase. The SHAPE line (job.sh's header says
+# what it holds) names the node, the machine's CPUs, CPU model and memory, each container's
+# requests and limits as the API server gave them and the limits the kernel holds the server's
+# container to, and reads gating when the pod runs on the class GATING_CLASS names, the server's
+# requests are its limits and the kernel holds it to them, and the machine's CPUs beside the pod's
+# request are fewer than the server's; record otherwise. The machine type is the node's label
+# (node.kubernetes.io/instance-type), which the pod, with no API access, cannot read: the SHAPE
+# line and each tab case print it where the run reads it some other way (job.sh's header) and
+# `unread` beside the node's name otherwise, which fails nothing: then read it while the pod runs
+# (`kubectl get node <node> -L node.kubernetes.io/instance-type`) and record it beside the log.
+# The VERDICT line names the scale, the rate and the shape the run had. A run with no FAIL
+# line reads pass only at SCALE=1, INFRA's size, in the gating shape; at SCALE=1 in any other shape
+# it reads record, and at any other scale smoke, which shows the script and its rules work and
+# judges no budget. At TEN_TIMES=1 a database time over a budget stated at the stated rate, and
+# k8's base control, print RECORD lines, which no verdict counts, while the first paint's server
+# time and body still fail (measure's -ten-times); in mode k14 every bound fails at both rates,
+# R14's, so a k14 run prints no RECORD line. A k14 verdict is k14's evidence only with its RESULT
+# lines' counts: three writes measured whole at least and both projects' first paints
+# (k14-writes, k14-paints), which the run fails without. The container exits 0 once
+# it has printed that verdict, FAIL lines or not, so a failed check never runs the hour-long
+# measurement again; only a pod that ends before its verdict (a lost machine, an eviction, a failed
+# clone) is retried.
+#
+# In mode tab the driver's log also holds, in every run, the recompute drive's trace of each
+# phase's slowest writes (`RESULT tab recompute trace`, read from the lines the server logged at
+# info, and at debug too in a split run), the recompute drive's server's lines of those kinds,
+# whole and behind `SERVERLOG ` (a plain run's are its slow refresher pages and passes, its
+# settings rewrites and its slow recomputes), and each step's `SERVER <step>` lines, the
+# server's warnings and errors (run.sh's header). The Job keeps no log of the server's, so a slow
+# write's cause is named in those lines or not at all.
+#
+# An interleaved run (mode tab with INTERLEAVE_PAIRS, FROZEN_PATCH_URL and FROZEN_PATCH_SHA256, below)
+# measures a code cut smaller than the 15 to 20% the same code runs slower on one host than on
+# another (Broadwell, no co-tenants, no throttling), which two separate runs cannot show: in this one
+# pod, on one host and with one Chromium build, it alternates a frozen web build and the candidate,
+# N timed loads each, and reports the candidate-to-frozen ratio of each case's first paint, its
+# median and 90th percentile and a 95% interval of the median (job.sh's header for the builds,
+# run.sh's for the loop, tab/lib.ts for the summary: `RESULT tab interleave` lines). Its server is
+# the candidate's in both variants, whose web build differs by the patch. It measures the first
+# paint alone: the recompute drive and every other step are skipped, and the paint's budget misses
+# print as INFO-FAIL lines, so a run that finished reads record (its SHAPE line says so; smoke at
+# any other scale) and fail only where the run itself broke (a FAIL line of job.sh's or run.sh's:
+# a patch refused, a build or a server that failed, a case no pair completes).
+#
+# The deployment that runs this Job chooses where it runs and how large it is: this public file
+# names no compute class, runtime class or machine size. Render it with render-job.py, which fills
+# the placeholders below from the environment, refuses when a required one is unset, and drops the
+# line of an optional one that is unset:
+#   COMMIT BASE MODE SCALE TEN_TIMES   the commit, its base, head, base, k14, tab or k22, INFRA's
+#                          scale (1) and whether the rate is ten times (0 or 1)
+#   JOB_NAME OWNER BRANCH  the Job's name prefix, its owner label and the branch it measures, which
+#                          the run supplies, so this file names no issue, session or deployment
+#   PAINT_RUNS             (optional) how many times each first paint is measured
+#                          (EVALBENCH_PAINT_RUNS); unset, the head's 8 times, k14's 2 a project
+#                          and the rest once; at least 2 in mode k14, whose two reads of each project
+#                          are each the first after a restart once, so the render refuses 1
+#   CATCHUP                (optional) how long the consumers' catch-up may take (EVALBENCH_CATCHUP);
+#                          unset, 1h, and 150m in mode k14
+#   SPLIT                  (optional, mode tab alone) 1 for a split run, whose instruments explain
+#                          a plain run's numbers and cost the page and the server time of their own,
+#                          its server logging at debug (EVALBENCH_SPLIT, run.sh's tab); unset or 0,
+#                          a plain run, which judges every bound and whose server logs at info
+#   FRESH_PROFILE          (optional, mode tab alone) 1 for the negative control of k4 and k19, each
+#                          load on a fresh browser profile, whose timed loads then fail their proof
+#                          of a hot run (EVALBENCH_FRESH_PROFILE, run.sh's tab); unset or 0, one
+#                          profile a case
+#   BOTH_WAYS              (optional, mode tab alone) 1 for the one-off both-ways run, which
+#                          judges nothing: each case once more with its CPU throttled at index ÷
+#                          1500 beside the scaled times (EVALBENCH_BOTH_WAYS, run.sh's tab); unset
+#                          or 0, none
+#   INTERLEAVE_PAIRS FROZEN_PATCH_URL FROZEN_PATCH_SHA256
+#                          (optional, mode tab alone, the three together) the interleaved run
+#                          (EVALBENCH_INTERLEAVE_PAIRS, EVALBENCH_FROZEN_PATCH_URL and
+#                          EVALBENCH_FROZEN_PATCH_SHA256, which job.sh and run.sh's tab read): the
+#                          number of pairs N, from 1; the patch, an object of the build bucket
+#                          (gs://<bucket>/<object>) that job.sh reads with the pod's metadata-server
+#                          token; and its sha256, 64 hexadecimal digits, which job.sh checks. The
+#                          patch turns the checkout's web app into the frozen one and may touch
+#                          packages/dispatch/web/ alone, which job.sh checks too. The render refuses
+#                          SPLIT, FRESH_PROFILE and BOTH_WAYS beside them, and gives the attempt an
+#                          hour and the time of N pairs where that is more than the tab's three
+#                          hours; unset, none of this
+#   OMP_SESSION OMP_SESSION_TITLE      the session that runs it, as the farm's policy reads it
+#   LABEL_DOMAIN           the build farm's label domain, under which its policy reads a Job's
+#                          session, cost, branch, head and CPU class
+#   COST_USD               the cost annotation: the hours below at the machine's hourly price
+#   COMPUTE_CLASS          the compute class the pod runs on
+#   RUNTIME_CLASS          (optional) the pod's runtime class; leave it unset for a class that
+#                          runs natively, which a runtime class would be refused on
+#   GATING_CLASS           (optional) the compute class a run is judged on; a run on any other class
+#                          is a record, and with it unset no run is judged
+#   SERVER_CPU SERVER_MEMORY           the server container's request and limit, 9 and 21Gi unless set:
+#                          the size of the deployment this judges, which the bench measures under
+#                          (dispatch://INFRA-2916/comment/180fdedf-0472-4d35-97e0-a31ef62b9532)
+#   PG_CPU PG_MEMORY       Postgres's request and limit, 6 and 12Gi unless set; a database's share is
+#                          not a served one's, and the run prints it
+#   POD_CPU                the whole pod's CPU request, 24 unless set: the driver gets what the
+#                          server and Postgres leave, 9
+#   DRIVER_MEMORY SCRATCH  the driver's memory and the shared scratch volume's size, 8Gi and
+#                          32Gi unless set. The Postgres volume is sized separately below.
+# Postgres's CPU and memory and the scratch volume are sized from measured peaks with a margin
+# (dispatch://INFRA-898/comment/fdb3f43c-6487-453a-958b-bd5e021e30dc):
+# over the 116 tab pods of 2026-11-24 to 2026-11-30, both rates, Cloud Monitoring's
+# kubernetes.io/container metrics (memory: all of it, page cache too, at its one-minute maximum;
+# CPU: the one-minute rate) and kubectl top's 15-second means gave Postgres 3.05 CPUs and 8.8 GiB,
+# the driver 4.01 CPUs (its limit then) and 6.5 GiB, the checkout 0.53 CPU and 271 MiB, and the
+# scratch volume 13.5 GiB. The driver takes 9 CPUs: at a 4-CPU limit the kernel can throttle
+# Chromium in a timed load, and with 24 the pod leaves a 32-CPU machine fewer CPUs than the
+# server's, which job.sh's shape requires of a run it judges
+# (dispatch://INFRA-2918/comment/c0ea003c-8ff0-4906-9015-5b82ed858216).
+# One attempt takes at most two hours (the pod's deadline), four in mode k14, whose load holds two
+# more projects at INFRA's size and whose catch-up is the longer for them, and three in modes tab
+# and k22; the render writes the deadlines from the mode, the Job's being three attempts', and the
+# CPU-hours and GiB-hours of the cost annotations from the sizes at one attempt's length. The tab's
+# web build and Chromium run in the driver, whose memory and volume a tab run sizes for them.
+# Example:
+#   export COMMIT=<pushed sha> BASE=$(git merge-base <pushed sha> origin/main) MODE=k14 SCALE=1 TEN_TIMES=0 JOB_NAME=<prefix> OWNER=<owner> BRANCH=<branch>
+#   export OMP_SESSION=<id> OMP_SESSION_TITLE=<title> LABEL_DOMAIN=<domain>
+#   # Any size above may be exported here too, to set it otherwise.
+#   export COMPUTE_CLASS=<class> GATING_CLASS=<class> COST_USD=<price>
+#   python3 render-job.py < job.yaml > "$TMPDIR/job.yaml"
+#   kubectl -n builds create --dry-run=server -f "$TMPDIR/job.yaml" && kubectl -n builds create -f "$TMPDIR/job.yaml"
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: ${JOB_NAME}-
+  namespace: builds
+  labels:
+    owner: ${OWNER}
+    ${LABEL_DOMAIN}/omp-session: &omp-session "${OMP_SESSION}"
+  annotations:
+    ${LABEL_DOMAIN}/omp-session-title: &omp-session-title "${OMP_SESSION_TITLE}"
+    # The requests for one attempt's length at most (ATTEMPT_SECONDS): the pod's CPUs and the
+    # three containers' memory, each times that length.
+    ${LABEL_DOMAIN}/cost-usd: "${COST_USD}"
+    ${LABEL_DOMAIN}/expected-cpu-hours: "${CPU_HOURS}"
+    ${LABEL_DOMAIN}/expected-memory-gib-hours: "${MEMORY_GIB_HOURS}"
+    ${LABEL_DOMAIN}/branch: "${BRANCH}"
+    ${LABEL_DOMAIN}/head: "${COMMIT}"
+spec:
+  # A pod that ends before its verdict runs the measurement again from the start: it keeps nothing
+  # between pods. The Job's deadline counts across every pod, the wait for a machine included, and
+  # ends the Job whatever backoffLimit allows, so it is the pod's own once per attempt:
+  # (backoffLimit + 1) x ATTEMPT_SECONDS.
+  backoffLimit: 2
+  podReplacementPolicy: Failed
+  ttlSecondsAfterFinished: 86400
+  activeDeadlineSeconds: ${JOB_DEADLINE_SECONDS}
+  template:
+    metadata:
+      labels:
+        ${LABEL_DOMAIN}/kind: legion-evalbench
+        ${LABEL_DOMAIN}/omp-session: *omp-session
+        # A timed run keeps its CPU request equal to its limit, in every container.
+        ${LABEL_DOMAIN}/cpu-qos: "guaranteed"
+      annotations:
+        ${LABEL_DOMAIN}/omp-session-title: *omp-session-title
+        kubectl.kubernetes.io/default-container: driver
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      runtimeClassName: ${RUNTIME_CLASS}
+      activeDeadlineSeconds: ${ATTEMPT_SECONDS}
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        # The worker image runs as UID/GID 1000. Initdb must be able to create PGDATA on the SSD.
+        fsGroup: 1000
+      nodeSelector:
+        cloud.google.com/compute-class: ${COMPUTE_CLASS}
+      volumes:
+      # The clone, worktrees, caches, builds, Chromium, logs, sockets and supervisor control files.
+      - name: scratch
+        emptyDir:
+          sizeLimit: ${SCRATCH}
+      # Production Cloud SQL uses PD_SSD. The farm's build-jobs policy admits "a new filesystem
+      # ephemeral volume of build-scratch, build-scratch-xfs or build-scratch-noatime whose claim
+      # template has no labels or annotations and names no data source, volume or selector".
+      # Postgres data and WAL get their own disk, but not pd-ssd. Use the default filesystem with
+      # noatime to avoid writes for file access times. The class picks hyperdisk-balanced where
+      # supported, otherwise pd-balanced.
+      # Of 36 phases in nine ten-times runs, c54a phase A had the highest boot-disk write rate:
+      # (1,213,588 - 657,665) / 315.892 s ≈ 1,760 IOPS, including writes other than Postgres's.
+      # Target 3 x 1,760 = 5,280 IOPS. At 6 IOPS/GiB, 5,280 / 6 = 880 GiB without counting
+      # the VM's shared 3,000 IOPS baseline. Use 900 GiB for 5,400 IOPS and 900 x 0.28 = 252 MiB/s
+      # from pd-balanced capacity, or 8,400 IOPS and 392 MiB/s with the shared baseline.
+      # Hyperdisk Balanced defaults at 900 GiB: 3,000 + 6 x 900 = 8,400 IOPS, and
+      # min(2,400, 140 + 1.5 x 900) = 1,490 MiB/s. Both disk types are subject to VM limits.
+      # https://cloud.google.com/compute/docs/disks/performance#balanced_sample_tables
+      # https://cloud.google.com/compute/docs/disks/hd-types/hyperdisk-balanced#default-perf
+      - name: postgres-data
+        ephemeral:
+          volumeClaimTemplate:
+            spec:
+              accessModes: [ReadWriteOnce]
+              storageClassName: build-scratch-noatime
+              resources:
+                requests:
+                  storage: 900Gi
+      # What the API server says each container's requests and limits are, in millicores and MiB,
+      # for the driver's SHAPE line.
+      - name: podinfo
+        downwardAPI:
+          items:
+          - {path: server.requests.cpu, resourceFieldRef: {containerName: server, resource: requests.cpu, divisor: 1m}}
+          - {path: server.limits.cpu, resourceFieldRef: {containerName: server, resource: limits.cpu, divisor: 1m}}
+          - {path: server.requests.memory, resourceFieldRef: {containerName: server, resource: requests.memory, divisor: 1Mi}}
+          - {path: server.limits.memory, resourceFieldRef: {containerName: server, resource: limits.memory, divisor: 1Mi}}
+          - {path: postgres.requests.cpu, resourceFieldRef: {containerName: postgres, resource: requests.cpu, divisor: 1m}}
+          - {path: postgres.limits.cpu, resourceFieldRef: {containerName: postgres, resource: limits.cpu, divisor: 1m}}
+          - {path: postgres.requests.memory, resourceFieldRef: {containerName: postgres, resource: requests.memory, divisor: 1Mi}}
+          - {path: postgres.limits.memory, resourceFieldRef: {containerName: postgres, resource: limits.memory, divisor: 1Mi}}
+          - {path: driver.requests.cpu, resourceFieldRef: {containerName: driver, resource: requests.cpu, divisor: 1m}}
+          - {path: driver.limits.cpu, resourceFieldRef: {containerName: driver, resource: limits.cpu, divisor: 1m}}
+          - {path: driver.requests.memory, resourceFieldRef: {containerName: driver, resource: requests.memory, divisor: 1Mi}}
+          - {path: driver.limits.memory, resourceFieldRef: {containerName: driver, resource: limits.memory, divisor: 1Mi}}
+      initContainers:
+      # The checkout, once, before any container of the run starts: the supervisors run from it.
+      - name: checkout
+        # The worker image of main at 12ba4e6afa71 (release 20.8.0), the multi-architecture index digest.
+        image: &image ghcr.io/cybermonklabs/legion-worker@sha256:edba670bc12c2e22fc510a4f50446b670899cb967d3e25c80fd1cc18bf1c825e
+        env:
+        - {name: HOME, value: /scratch/home}
+        - {name: COMMIT, value: "${COMMIT}"}
+        - {name: MODE, value: "${MODE}"}
+        - {name: BASE, value: "${BASE}"}
+        volumeMounts:
+        - {name: scratch, mountPath: /scratch}
+        command: ["/bin/bash", "-c"]
+        args:
+        - |
+          set -euo pipefail
+          mkdir -p "$HOME"
+          git clone --filter=blob:none --no-checkout https://github.com/cybermonklabs/legion /scratch/src
+          cd /scratch/src
+          git fetch --depth 1 origin "$COMMIT"
+          git checkout --detach "$COMMIT"
+          case "$MODE" in
+            base | k22) git fetch --depth 1 origin "$BASE" ;;
+          esac
+          echo "MARK checkout $(git rev-parse HEAD)"
+        resources:
+          requests: {cpu: "1", memory: 512Mi, ephemeral-storage: 1Gi}
+          limits: {cpu: "1", memory: 512Mi, ephemeral-storage: 1Gi}
+      containers:
+      # The server, at the size of the deployment this judges, and nothing else in it.
+      - name: server
+        image: *image
+        command: ["/bin/bash", "/scratch/src/packages/envoy/internal/dispatch/evals/evalbench/supervise.sh"]
+        args: ["serve", "/scratch/control/server"]
+        env:
+        - {name: HOME, value: /scratch/home}
+        volumeMounts:
+        - {name: scratch, mountPath: /scratch}
+        resources:
+          requests: {cpu: "${SERVER_CPU}", memory: "${SERVER_MEMORY}", ephemeral-storage: 8Gi}
+          limits: {cpu: "${SERVER_CPU}", memory: "${SERVER_MEMORY}", ephemeral-storage: 8Gi}
+      - name: postgres
+        image: *image
+        command: ["/bin/bash", "/scratch/src/packages/envoy/internal/dispatch/evals/evalbench/supervise.sh"]
+        args: ["serve", "/scratch/control/postgres"]
+        env:
+        - {name: HOME, value: /scratch/home}
+        volumeMounts:
+        - {name: scratch, mountPath: /scratch}
+        - {name: postgres-data, mountPath: &pg-volume /pg-volume}
+        resources:
+          requests: {cpu: "${PG_CPU}", memory: "${PG_MEMORY}", ephemeral-storage: 2Gi}
+          limits: {cpu: "${PG_CPU}", memory: "${PG_MEMORY}", ephemeral-storage: 2Gi}
+      - name: driver
+        image: *image
+        env:
+        - {name: HOME, value: /scratch/home}
+        - {name: TMPDIR, value: /scratch/tmp}
+        - {name: GOCACHE, value: /scratch/gocache}
+        - {name: GOMODCACHE, value: /scratch/gomod}
+        - {name: BUN_INSTALL_CACHE_DIR, value: /scratch/bun-cache}
+        - {name: COMMIT, value: "${COMMIT}"}
+        - {name: MODE, value: "${MODE}"}
+        - {name: BASE, value: "${BASE}"}
+        - {name: EVALBENCH_SCALE, value: "${SCALE}"}
+        - {name: EVALBENCH_TEN_TIMES, value: "${TEN_TIMES}"}
+        - {name: EVALBENCH_PAINT_RUNS, value: "${PAINT_RUNS}"}
+        - {name: EVALBENCH_CATCHUP, value: "${CATCHUP}"}
+        - {name: EVALBENCH_SPLIT, value: "${SPLIT}"}
+        - {name: EVALBENCH_FRESH_PROFILE, value: "${FRESH_PROFILE}"}
+        - {name: EVALBENCH_BOTH_WAYS, value: "${BOTH_WAYS}"}
+        - {name: EVALBENCH_INTERLEAVE_PAIRS, value: "${INTERLEAVE_PAIRS}"}
+        - {name: EVALBENCH_FROZEN_PATCH_URL, value: "${FROZEN_PATCH_URL}"}
+        - {name: EVALBENCH_FROZEN_PATCH_SHA256, value: "${FROZEN_PATCH_SHA256}"}
+        - {name: EVALBENCH_NODE, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
+        - {name: EVALBENCH_COMPUTE_CLASS, value: "${COMPUTE_CLASS}"}
+        - {name: EVALBENCH_GATING_CLASS, value: "${GATING_CLASS}"}
+        - {name: EVALBENCH_RUNTIME_CLASS, value: "${RUNTIME_CLASS}"}
+        - {name: EVALBENCH_CONTROL, value: /scratch/control}
+        - {name: EVALBENCH_PG_VOLUME, value: *pg-volume}
+        - {name: EVALBENCH_PODINFO, value: /podinfo}
+        volumeMounts:
+        - {name: scratch, mountPath: /scratch}
+        - {name: podinfo, mountPath: /podinfo}
+        command: ["/bin/bash", "-c"]
+        args:
+        - |
+          set -euo pipefail
+          mkdir -p "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" "$BUN_INSTALL_CACHE_DIR" "$EVALBENCH_CONTROL"
+          # The supervisors' lock, held until this script exits, however it exits (supervise.sh).
+          exec 9>"$EVALBENCH_CONTROL/driver.lock.new"
+          flock 9
+          mv "$EVALBENCH_CONTROL/driver.lock.new" "$EVALBENCH_CONTROL/driver.lock"
+          # One history's end for every load of the run, k22's two among them.
+          export EVALBENCH_NOW=$(date -u +%Y-%m-%dT00:00:00Z)
+          echo "MARK start $(date -u +%FT%TZ) commit=$COMMIT base=$BASE mode=$MODE scale=$EVALBENCH_SCALE ten_times=$EVALBENCH_TEN_TIMES now=$EVALBENCH_NOW compute_class=$EVALBENCH_COMPUTE_CLASS"
+          rc=0
+          bench=/scratch/src/packages/envoy/internal/dispatch/evals/evalbench
+          if [ "$MODE" = k22 ]; then
+            # k22's two halves: the base's capture over the one-project fixture, then this head's
+            # pages over the same fixture compared with it, each in a work directory of its own.
+            {
+              EVALBENCH_WORK=/scratch/work-base EVALBENCH_SOURCE=/scratch/src EVALBENCH_COMMIT="$COMMIT" EVALBENCH_BASE="$BASE" \
+                EVALBENCH_ONE_PROJECT=1 EVALBENCH_BASE_TIMELINE=/scratch/base-timeline.json bash "$bench/job.sh" base &&
+              EVALBENCH_WORK=/scratch/work-head EVALBENCH_SOURCE=/scratch/src EVALBENCH_COMMIT="$COMMIT" \
+                EVALBENCH_ONE_PROJECT=1 EVALBENCH_BASE_TIMELINE=/scratch/base-timeline.json bash "$bench/job.sh" head
+            } 2>&1 | tee /scratch/out.txt || rc=${PIPESTATUS[0]}
+          else
+            EVALBENCH_WORK=/scratch/work EVALBENCH_SOURCE=/scratch/src EVALBENCH_COMMIT="$COMMIT" EVALBENCH_BASE="$BASE" \
+              bash "$bench/job.sh" "$MODE" 2>&1 | tee /scratch/out.txt || rc=${PIPESTATUS[0]}
+          fi
+          echo "MARK failures:"; grep '^FAIL' /scratch/out.txt || echo "MARK none"
+          echo "MARK records: $(grep -c '^RECORD' /scratch/out.txt || true)"
+          echo "MARK end $(date -u +%FT%TZ) rc=$rc"
+          # The verdict: a pass is job.sh exiting 0 with no FAIL line, at SCALE=1, INFRA's size, the
+          # size k8 and k16 judge their budgets at, in the gating shape (job.sh's last SHAPE line,
+          # printed again here beside it); at SCALE=1 in another shape it is a record, and at any
+          # other scale a smoke run, which judges no budget. The run is over once it is printed, so
+          # the container exits 0 and the Job retries no failed check.
+          failures=$(grep -c '^FAIL' /scratch/out.txt || true)
+          shape_line=$(grep '^SHAPE ' /scratch/out.txt | tail -n 1 || true)
+          shape=$(printf '%s\n' "$shape_line" | sed -n 's/^SHAPE \([a-z]*\).*/\1/p')
+          if [ "$rc" -ne 0 ] || [ "$failures" -ne 0 ]; then verdict=fail
+          elif [ "$EVALBENCH_SCALE" != 1 ]; then verdict=smoke
+          elif [ "$shape" = gating ]; then verdict=pass
+          else verdict=record; fi
+          echo "${shape_line:-SHAPE none: job.sh printed no SHAPE line}"
+          echo "VERDICT $verdict mode=$MODE rc=$rc fail_lines=$failures scale=$EVALBENCH_SCALE ten_times=$EVALBENCH_TEN_TIMES shape=${shape:-none} compute_class=$EVALBENCH_COMPUTE_CLASS node=$EVALBENCH_NODE"
+          exit 0
+        resources:
+          requests: {cpu: "${DRIVER_CPU}", memory: "${DRIVER_MEMORY}", ephemeral-storage: "${SCRATCH}"}
+          limits: {cpu: "${DRIVER_CPU}", memory: "${DRIVER_MEMORY}", ephemeral-storage: "${SCRATCH}"}

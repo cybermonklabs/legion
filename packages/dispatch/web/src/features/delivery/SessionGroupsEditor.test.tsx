@@ -8,12 +8,12 @@ import { jump, realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { seedDeliveryReads } from "../../__tests__/live-socket-harness";
+import { seedEvalsReads } from "../../__tests__/live-socket-harness";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { deliveryTimelineQuery } from "../../api/queries";
-import type { Agent, DeliverySessionGroup, DeliveryTimelineWithMeasures } from "../../api/types";
+import { projectTimelineViewQuery } from "../../api/queries";
+import type { Agent, DeliverySessionGroup, ProjectTimelineResponse } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -45,8 +45,8 @@ interface DrawnEditor {
   readonly queryClient: QueryClient;
 }
 
-/** The editor over `groups`, as the Delivery page draws it; `draw` draws it again, over the same
- *  client, over the groups a live update brings, as the page does. `inMain` draws it in the
+/** The editor over `groups`, as ACME's Evals tab opens it; `draw` draws it again, over the same
+ *  client, over the groups a live update brings, as the tab does. `inMain` draws it in the
  *  shell's main content, as the app shell draws it. */
 function renderEditor(
   groups: readonly DeliverySessionGroup[] = [],
@@ -68,6 +68,7 @@ function renderEditor(
         counts={values.counts ?? counts}
         groups={shown}
         onClose={() => {}}
+        project="ACME"
         titles={values.titles ?? titles}
       />
     );
@@ -83,10 +84,10 @@ function renderEditor(
   return { draw: (next) => view.rerender(editor(next)), queryClient };
 }
 
-/** A Delivery page's timeline read in `queryClient`'s cache, holding `groups` as the live socket
- *  wrote its snapshot, with no observer. */
+/** ACME's Evals tab's merge timeline read in `queryClient`'s cache, holding `groups` as the live
+ *  socket wrote its snapshot, with no observer. */
 function seedTimeline(queryClient: QueryClient, groups: readonly DeliverySessionGroup[]) {
-  const timeline = deliveryTimelineQuery({ kind: "timeline", window: { preset: 28 }, query: "" });
+  const timeline = projectTimelineViewQuery({ project: "ACME", window: { preset: 28 }, query: "" });
   queryClient.getQueryCache().build(queryClient, {
     gcTime: Number.POSITIVE_INFINITY,
     meta: timeline.meta,
@@ -94,7 +95,7 @@ function seedTimeline(queryClient: QueryClient, groups: readonly DeliverySession
   });
   queryClient.setQueryData(timeline.queryKey, {
     session_groups: [...groups],
-  } as unknown as DeliveryTimelineWithMeasures);
+  } as unknown as ProjectTimelineResponse);
   return timeline.queryKey;
 }
 
@@ -212,7 +213,7 @@ test("create: two selected sessions and a name become a group; the live views he
   const user = userEvent.setup();
   const create = spyOn(api, "createDeliverySessionGroup").mockResolvedValue(crew);
   const { queryClient } = renderEditor();
-  const reads = seedDeliveryReads(queryClient);
+  const reads = seedEvalsReads(queryClient, "ACME");
   try {
     await user.click(screen.getByRole("checkbox", { name: "Planner one" }));
     await user.click(screen.getByRole("checkbox", { name: "Reviewer" }));
@@ -225,8 +226,10 @@ test("create: two selected sessions and a name become a group; the live views he
         keyedAttempt
       )
     );
-    await waitFor(() => expect(queryClient.getQueryState(reads.run)?.isInvalidated).toBe(true));
-    expect(queryClient.getQueryState(reads.live)?.isInvalidated).toBe(false);
+    await waitFor(() => expect(queryClient.getQueryState(reads.detail)?.isInvalidated).toBe(true));
+    for (const view of reads.live) {
+      expect(queryClient.getQueryState(view)?.isInvalidated).toBe(false);
+    }
   } finally {
     cleanup();
     create.mockRestore();
@@ -279,6 +282,40 @@ test("rename, add, remove and delete each write their one change", async () => {
   } finally {
     cleanup();
     update.mockRestore();
+    remove.mockRestore();
+  }
+});
+
+// A group's save moves the parent agents ACME's Evals tab draws: its merge timeline's lanes and
+// labels, and the numbers its Parent agent facet narrows. The tab's live views (evals, items and
+// timeline) hear of it from Dispatch, as a delta, so the save refreshes the tab's reads of ACME
+// that are not live (an eval's detail) and leaves the views; another project's reads and the
+// cross-project read, which no open tab of ACME draws, it leaves too.
+test("a save invalidates the Evals tab's reads that are not live and leaves its live views", async () => {
+  const user = userEvent.setup();
+  const remove = spyOn(api, "deleteDeliverySessionGroup").mockResolvedValue(undefined);
+  const { queryClient } = renderEditor([crew]);
+  const tab = seedEvalsReads(queryClient, "ACME");
+  const other = seedEvalsReads(queryClient, "BETA");
+  const invalidate = spyOn(queryClient, "invalidateQueries");
+  try {
+    const group = screen.getByRole("group", { name: "Release crew" });
+    await user.click(within(group).getByRole("button", { name: "Delete group" }));
+    await waitFor(() => expect(remove).toHaveBeenCalledWith(crew.id, keyedAttempt));
+    await waitFor(() =>
+      expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([
+        ["evals", "ACME"],
+      ])
+    );
+    expect(queryClient.getQueryState(tab.detail)?.isInvalidated).toBe(true);
+    for (const view of tab.live) {
+      expect(queryClient.getQueryState(view)?.isInvalidated).toBe(false);
+    }
+    expect(queryClient.getQueryState(other.detail)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(tab.across)?.isInvalidated).toBe(false);
+  } finally {
+    cleanup();
+    invalidate.mockRestore();
     remove.mockRestore();
   }
 });
@@ -1156,7 +1193,7 @@ test("a group made with its answer lost clears the form and says so, and a secon
     new ApiError(409, { code: "KEY_COMMITTED", error: "made; the answer was lost" })
   );
   const { queryClient } = renderEditor();
-  const reads = seedDeliveryReads(queryClient);
+  const reads = seedEvalsReads(queryClient, "ACME");
   try {
     await user.click(screen.getByRole("checkbox", { name: "Planner one" }));
     await user.click(screen.getByLabelText("New group name"));
@@ -1174,7 +1211,7 @@ test("a group made with its answer lost clears the form and says so, and a secon
     expect(screen.getByRole("button", { name: "Create group" }).getAttribute("aria-disabled")).toBe(
       "true"
     );
-    await waitFor(() => expect(queryClient.getQueryState(reads.run)?.isInvalidated).toBe(true));
+    await waitFor(() => expect(queryClient.getQueryState(reads.detail)?.isInvalidated).toBe(true));
     expect(create).toHaveBeenCalledTimes(1);
   } finally {
     cleanup();

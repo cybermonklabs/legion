@@ -499,8 +499,8 @@ test("a block of controls taken out of an open panel hands the focus to the cont
   }
 });
 
-/** A panel holding a menu of its own, as the Delivery page's facets each are, ahead of one
- *  more control: picking the menu's one value takes the whole menu away, its trigger and the
+/** A panel holding a menu of its own, as the Evals tab's merge timeline facets each are, ahead of
+ *  one more control: picking the menu's one value takes the whole menu away, its trigger and the
  *  list holding the focus with it. */
 function PanelWithMenu() {
   const [open, setOpen] = useState(false);
@@ -880,9 +880,9 @@ function layOut(trigger: HTMLElement, top: number, panelHeight: number): () => v
   };
 }
 
-// INFRA-3135, review round 1: a list low in the Delivery page's Filter panel was pushed up over
-// its own trigger to fit the window, so a press on the trigger landed on the list's search box
-// and the list could not be closed by the control that opened it.
+// INFRA-3135, review round 1: a list low in the Filter panel of what is now the Evals tab's merge
+// timeline was pushed up over its own trigger to fit the window, so a press on the trigger landed
+// on the list's search box and the list could not be closed by the control that opened it.
 test("a panel with no room under its trigger opens over it, never on it", async () => {
   const user = userEvent.setup();
   const view = render(<Host />);

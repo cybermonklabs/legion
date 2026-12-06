@@ -1,9 +1,9 @@
-import { expect, spyOn, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import { endWindowScroll } from "../../__tests__/scroll-box";
 import type { DeliveryPR } from "../../api/types";
+import { SORT_MARK_WIDTH } from "../../components/DataTable";
 import { surfaceMutedHoverBg } from "../../theme/classes";
 import { surfaceBg, surfaceMutedBg } from "../../theme/shell-classes";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -424,5 +424,90 @@ test("the list stacks its title's header in a box under 640 px, and no other", (
     cleanup();
     rect.mockRestore();
     restore();
+  }
+});
+
+/** Where the list keeps the reader's widths, order and visibility of its columns. */
+const LAYOUT_KEY = "dispatch.delivery-prs";
+
+const restores: (() => void)[] = [];
+afterEach(() => {
+  for (const restore of restores.splice(0)) restore();
+  localStorage.removeItem(LAYOUT_KEY);
+});
+
+// dispatch://INFRA-2918/spec#b-r7: a reader's stored widths may cut a header, drawing it narrower
+// than its label and its filter. Here the reader's stored widths are cut ones, under every
+// column's minimum, and each header still draws its label whole unsorted, and its label and its
+// sort mark's slot whole while the list is sorted by it, where that is wider than its column's
+// minimum. happy-dom lays nothing out: each label is given a width wider than its column's
+// minimum where the header reads it, a range over what it holds.
+test("its Parent agent, Lead time and Rework headers draw at their natural width, sorted and unsorted", () => {
+  const natural: Readonly<Record<string, number>> = {
+    "Lead time": 90,
+    "Parent agent": 120,
+    Rework: 80,
+  };
+  const range = spyOn(Range.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Range
+  ) {
+    return new DOMRect(0, 0, natural[this.startContainer.textContent ?? ""] ?? 0, 16);
+  });
+  restores.push(() => range.mockRestore());
+  localStorage.setItem(
+    LAYOUT_KEY,
+    JSON.stringify({
+      order: [],
+      sizing: { leadTime: 68, parentAgent: 60, rework: 36 },
+      visibility: {},
+    })
+  );
+  const sorting = (id?: string) => (id === undefined ? [] : [{ desc: false, id }]);
+  const list = (sortedBy?: string) => (
+    <KeymapProvider>
+      <PRList
+        allRepos={["acme/widgets"]}
+        colorBy="repo"
+        colorScale={new Map()}
+        columnFilters={[]}
+        counted
+        facetCounts={{}}
+        issueTitles={{}}
+        onColumnFiltersChange={() => {}}
+        onSelect={() => {}}
+        onSelectRun={() => {}}
+        onSortingChange={() => {}}
+        prs={prs(2)}
+        selectedId={undefined}
+        sessionGroups={[]}
+        sorting={sorting(sortedBy)}
+      />
+    </KeymapProvider>
+  );
+  const view = render(list());
+  try {
+    const widths = () =>
+      Object.keys(natural).map(
+        (label) => screen.getByRole("columnheader", { name: new RegExp(`^${label}`) }).style.width
+      );
+    // Each header's natural width, with the mark's slot where the list is sorted by its column.
+    const whole = (sortedBy?: string) =>
+      Object.entries(natural).map(
+        ([label, width]) => `${width + (label === sortedBy ? SORT_MARK_WIDTH : 0)}px`
+      );
+    expect(widths()).toEqual(whole());
+    for (const [label, id] of [
+      ["Parent agent", "parentAgent"],
+      ["Lead time", "leadTime"],
+      ["Rework", "rework"],
+    ] as const) {
+      view.rerender(list(id));
+      expect(screen.getByRole("columnheader", { name: new RegExp(`^${label}`) })).toHaveAttribute(
+        "aria-sort"
+      );
+      expect(widths()).toEqual(whole(label));
+    }
+  } finally {
+    cleanup();
   }
 });

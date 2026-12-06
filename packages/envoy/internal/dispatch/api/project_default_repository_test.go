@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -366,6 +369,167 @@ func TestAResultsReadResolvesTheDefaultRepositoryWithRepoProjectsDropped(t *test
 	result := decodeBody[recordedResult](t, recorded)
 	standsAt(t, readResults(t, handler, issue.Key), "k2", result.Result.ID,
 		"a result at a default-branch commit of the default repository", model.CommitAtBasis, false)
+}
+
+// deployRule is a rule of one deploy source reading repo, with job as its production job.
+func deployRule(repo, job string) delivery.DeliverySettings {
+	return delivery.DeliverySettings{
+		DeployRepo: repo, DeployWorkflowPath: ".github/workflows/deploy.yml", ProductionJobNames: []string{job},
+		PRChecksWorkflowPath: ".github/workflows/ci.yml", PopulationAuthors: []string{"octocat"},
+	}
+}
+
+// saveProjectRules saves rules as project's delivery settings (deliveryseed.SaveRules: delivery
+// on, a rule whose repository is the project's default names none).
+func saveProjectRules(t *testing.T, database *store.Store, project string, rules ...delivery.DeliverySettings) {
+	t.Helper()
+	if _, err := deliveryseed.SaveRules(t.Context(), database.Pool, project, rules...); err != nil {
+		t.Fatalf("save the delivery settings of %s: %v", project, err)
+	}
+}
+
+// progressSteps is the reconcile progress steps the store holds, sorted.
+func progressSteps(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `select step from delivery_reconcile_progress order by step`)
+	if err != nil {
+		t.Fatalf("read the reconcile progress: %v", err)
+	}
+	defer rows.Close()
+	var steps []string
+	for rows.Next() {
+		var step string
+		if err := rows.Scan(&step); err != nil {
+			t.Fatalf("read the reconcile progress: %v", err)
+		}
+		steps = append(steps, step)
+	}
+	return steps
+}
+
+// A delivery-on project whose deploy source names no repository reads its default repository, so
+// its default may not move onto a repository another source of this project or another delivery-on
+// project reads (409 DELIVERY_REPOSITORY_SHARED naming that project) and may not be cleared (409
+// DELIVERY_NEEDS_REPOSITORY). Each refusal leaves the settings and defaults as they were. A project whose every source
+// names its own repository moves and clears its default freely; and a move the rules allow clears
+// the reconcile progress of the old and the new repository, and no other.
+func TestTheDefaultRepositoryOfADeliveryProjectKeepsEachRepositoryOneProjects(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createTestProject(t, handler, "ALPHA", "BETA")
+	setDefaultRepository(t, handler, "ALPHA", "acme/alpha")
+	setDefaultRepository(t, handler, "BETA", "acme/beta")
+	saveProjectRules(t, database, "ALPHA", deployRule("acme/alpha", "alpha / release"), deployRule("acme/alpha-deploy", "explicit / release"))
+	saveProjectRules(t, database, "BETA", deployRule("acme/beta-deploy", "beta / release"))
+	put := func(project string, repo any) *http.Response {
+		t.Helper()
+		return dispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/default-repository",
+			map[string]any{"repo": repo}, "alice").Result()
+	}
+	for _, row := range []struct {
+		name, code, project string
+		repo                any
+		source              int
+	}{
+		{"a repository another source of ALPHA reads", delivery.CodeDeliveryRepositoryShared, "ALPHA", "acme/alpha-deploy", 1},
+		{"a repository a source of BETA reads", delivery.CodeDeliveryRepositoryShared, "BETA", "acme/beta-deploy", 0},
+		{"clearing the default", delivery.CodeDeliveryNeedsRepository, "ALPHA", nil, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			alpha := readProjectDelivery(t, handler, "ALPHA")
+			beta := readProjectDelivery(t, handler, "BETA")
+			response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/ALPHA/default-repository",
+				map[string]any{"repo": row.repo}, "alice")
+			got := refusedSettings(t, response, http.StatusConflict, row.code)
+			if got.Project != row.project || got.Source == nil || *got.Source != row.source || !strings.Contains(got.Message, row.project) {
+				t.Errorf("refusal %+v, want project %s and source %d named", got, row.project, row.source)
+			}
+			for project, before := range map[string][]byte{"ALPHA": alpha, "BETA": beta} {
+				if after := readProjectDelivery(t, handler, project); string(after) != string(before) {
+					t.Errorf("refused move left %s's settings and default %s, want %s", project, after, before)
+				}
+			}
+		})
+	}
+	for _, repo := range []any{"acme/beta-two", nil} {
+		if response := put("BETA", repo); response.StatusCode != http.StatusOK {
+			t.Fatalf("BETA, whose source names its own repository, moving its default to %v: status %d", repo, response.StatusCode)
+		}
+	}
+
+	at := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	for _, step := range []string{"runs/deploy/acme/alpha", "runs/deploy/acme/alpha-two", "runs/deploy/acme/beta-deploy"} {
+		if err := delivery.RecordReconcileProgress(t.Context(), database.Pool, step, "scope", at); err != nil {
+			t.Fatalf("record %s: %v", step, err)
+		}
+	}
+	if moved := setDefaultRepository(t, handler, "ALPHA", "acme/alpha-two"); moved.Repo == nil || *moved.Repo != "acme/alpha-two" {
+		t.Fatalf("ALPHA's move answered %+v, want acme/alpha-two", moved)
+	}
+	if steps := progressSteps(t, database); strings.Join(steps, " ") != "runs/deploy/acme/beta-deploy" {
+		t.Fatalf("after ALPHA's move the progress holds %v, want BETA's repository's alone", steps)
+	}
+	rules := seededDeliveryRules(t, database.Pool)
+	if rule, read := rules.For("acme/alpha-two"); !read || rule.Project != "ALPHA" {
+		t.Fatalf("after the move acme/alpha-two is read by %+v (%v), want ALPHA's source", rule, read)
+	}
+	if _, read := rules.For("acme/alpha"); read {
+		t.Fatal("after the move a source still reads acme/alpha")
+	}
+}
+
+// PATCH /api/v2/projects/{key} writes the default repository through the write PUT
+// /api/v1/projects/{key}/default-repository makes (writeProjectDefaultRepository), so a delivery-on
+// project whose deploy source reads its default is held to the same two refusals on /api/v2, each
+// a refusal the row declares, answered with the delivery settings' own body under the code /api/v2
+// names it: 409 DELIVERY_REPOSITORY_SHARED for a repository another source of the project or
+// another delivery-on project reads, and 409 DELIVERY_NEEDS_REPOSITORY for a clear. Each leaves the
+// settings and the default as they were, and a move the rules allow is answered 200.
+func TestV2PatchHoldsTheDefaultRepositoryOfADeliveryProjectToItsSources(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createTestProject(t, handler, "ALPHA", "BETA")
+	setDefaultRepository(t, handler, "ALPHA", "acme/alpha")
+	setDefaultRepository(t, handler, "BETA", "acme/beta")
+	saveProjectRules(t, database, "ALPHA", deployRule("acme/alpha", "alpha / release"), deployRule("acme/alpha-deploy", "explicit / release"))
+	saveProjectRules(t, database, "BETA", deployRule("acme/beta-deploy", "beta / release"))
+	var declared []apicode.Refusal
+	for _, row := range (&server{}).routeRows() {
+		if row.Method == http.MethodPatch && row.Pattern == "/projects/{key}" {
+			declared = row.Refusals
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		code    apicode.Code
+		project string
+		repo    any
+		source  int
+	}{
+		{"a repository another source of ALPHA reads", apicode.DeliveryRepositoryShared, "ALPHA", "acme/alpha-deploy", 1},
+		{"a repository a source of BETA reads", apicode.DeliveryRepositoryShared, "BETA", "acme/beta-deploy", 0},
+		{"clearing the default", apicode.DeliveryNeedsRepository, "ALPHA", nil, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if !slices.ContainsFunc(declared, func(refusal apicode.Refusal) bool { return refusal.Code == row.code }) {
+				t.Fatalf("PATCH /api/v2/projects/{key} declares %v, and no refusal of %s", declared, row.code)
+			}
+			alpha := readProjectDelivery(t, handler, "ALPHA")
+			beta := readProjectDelivery(t, handler, "BETA")
+			got := refusedSettings(t, patchDefaultRepositoryV2(t, handler, "ALPHA", row.repo), http.StatusConflict, row.code.Name())
+			if got.Project != row.project || got.Source == nil || *got.Source != row.source || got.Field != "repo" {
+				t.Errorf("refusal %+v, want project %s, source %d and field repo named", got, row.project, row.source)
+			}
+			for project, before := range map[string][]byte{"ALPHA": alpha, "BETA": beta} {
+				if after := readProjectDelivery(t, handler, project); string(after) != string(before) {
+					t.Errorf("refused patch left %s's settings and default %s, want %s", project, after, before)
+				}
+			}
+		})
+	}
+	if moved, _ := patchedDefaultRepository(t, "ALPHA's move to acme/alpha-two", patchDefaultRepositoryV2(t, handler, "ALPHA", "acme/alpha-two")); moved != `"acme/alpha-two"` {
+		t.Fatalf("ALPHA's move answered default_repository %s, want acme/alpha-two", moved)
+	}
 }
 
 // An issue read at a cut resolves its project's default repository without the repository mapping

@@ -66,18 +66,19 @@ func NotifyRead(ctx context.Context, db Execer, project string) error {
 // ObservationsLockKey is the first key of the observations' lock, the transaction advisory lock
 // (ObservationsLockKey, 0) that every insert this build makes into legion_observations takes
 // immediately before it draws its ids, and holds to its commit (QueueLockObservations): a whole
-// read's (recordObservations), a batch of state events' (recordEvents) and a seeded history's
-// (legiontest's seeding.write). It is the change log's lock in shape (delivery's
-// lockChangesStatement, (6900, 0)) under the next key, which no other lock of the module takes. An
-// id this build draws is therefore drawn only once every row of this build below it has committed
-// or rolled back, so a reader that pages the table by id, the Legion facts consumer's cursor
-// (legionfacts' readObservationPage), never meets a row of this build below one it has read.
-// Without it the intake's runners, one per project, insert at once, and a row of one project could
-// commit after a higher id of another project that a reader had already passed. That is true of
-// this build's writers alone: the previous release's intake takes no such lock, so while a process
-// of that release serves, one of its inserts can commit below an id the cursor has passed. The
-// Legion facts consumer covers it by reading each project whole once no live process serves
-// another stamped build (legionfacts' legionProjects).
+// read's (recordObservations), a batch of state events' (recordEvents), a seeded history's
+// (legionseed's seeding.write) and the eval fixture's cases and controller observations
+// (evalfixture's observedCases and observeController). It is the change log's lock in shape
+// (delivery's lockChangesStatement, (6900, 0)) under the next key, which no other lock of the
+// module takes. An id this build draws is therefore drawn only once every row of this build below
+// it has committed or rolled back, so a reader that pages the table by id, the Legion facts
+// consumer's cursor (legionfacts' readObservationPage), never meets a row of this build below one
+// it has read. Without it the intake's runners, one per project, insert at once, and a row of one
+// project could commit after a higher id of another project that a reader had already passed.
+// That is true of this build's writers alone: the previous release's intake takes no such lock,
+// so while a process of that release serves, one of its inserts can commit below an id the cursor
+// has passed. The Legion facts consumer covers it by reading each project whole once no live
+// process serves another stamped build (legionfacts' legionProjects).
 //
 // After it a writer locks only what no transaction waiting for it holds, so the lock closes no
 // cycle: its project's legion_current rows (the insert's trigger), which nothing but an insert into
@@ -483,8 +484,8 @@ type Current struct {
 // given a value, and an issue that left the daemon's state keeps its `phase` row, written `null`
 // when it left: it stays a Legion issue, so a child of it climbs through it to the tree above,
 // while it carries no card and no tree, since its `tree` was written `null` with the rest. The
-// rows under AdmissionKey belong to no issue — the admission block and the daemon's settings —
-// so they report nothing.
+// rows under AdmissionKey belong to no issue — the admission block, the daemon's settings and its
+// controller session — so they report nothing.
 func ReadCurrent(ctx context.Context, db Queryer, project string) (Current, error) {
 	rows, err := db.Query(ctx, `
 		select issue_key, field, nullif(value, 'null'::jsonb), observed_at
@@ -520,4 +521,29 @@ func ReadCurrent(ctx context.Context, db Queryer, project string) (Current, erro
 		return Current{}, fmt.Errorf("read the current Legion state of %s: %w", project, err)
 	}
 	return current, nil
+}
+
+// ControllerSession is the session project's daemon names as its registered controller, from the
+// newest good read (FieldController), and false where the daemon names none or Dispatch has read
+// no state of it. The reject of a production event proves the project's controller by it
+// (dispatch://INFRA-978, R8): a caller whose own session a credential proved and equals it.
+func ControllerSession(ctx context.Context, db Queryer, project string) (string, bool, error) {
+	rows, err := db.Query(ctx, `
+		select value #>> '{}' from legion_current
+		where project = $1 and issue_key = $2 and field = $3 and jsonb_typeof(value) = 'string'
+	`, project, AdmissionKey, FieldController)
+	if err != nil {
+		return "", false, fmt.Errorf("read %s's controller session: %w", project, err)
+	}
+	defer rows.Close()
+	session := ""
+	for rows.Next() {
+		if err := rows.Scan(&session); err != nil {
+			return "", false, fmt.Errorf("read %s's controller session: %w", project, err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", false, fmt.Errorf("read %s's controller session: %w", project, err)
+	}
+	return session, session != "", nil
 }

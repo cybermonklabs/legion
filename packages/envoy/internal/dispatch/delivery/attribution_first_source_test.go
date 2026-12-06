@@ -501,7 +501,7 @@ func TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile(t *testing.T) 
 
 			pull.body = tc.body
 			intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, unrenamed())
-			settings := DeliverySettings{DeployRepo: "acme/widgets", PopulationAuthors: []string{"octocat"}}
+			rules := testRulesOf(DeliverySettings{DeployRepo: "acme/widgets", PopulationAuthors: []string{"octocat"}})
 			for minute, action := range tc.actions {
 				pull.merged, pull.updated = action == "closed", fmt.Sprintf("2026-11-28T12:%02d:00Z", 58+minute)
 				payload := firstSourceEnvelope(t, tc.number, action, pull)
@@ -509,7 +509,7 @@ func TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile(t *testing.T) 
 					t.Fatalf("the %s envelope of #%d kept %d runes of a %d-rune body, want it cut: lengthen the body past the envelope's cap",
 						action, tc.number, kept, utf8.RuneCountInString(pull.body))
 				}
-				wrote, err := intake.handlePullRequestEnvelope(ctx, &settings, payload)
+				wrote, err := intake.handlePullRequestEnvelope(ctx, rules, payload)
 				if err != nil || wrote != pull.merged {
 					t.Fatalf("handle the %s envelope of #%d = stored a delivery row %v, %v; want %v, nil", action, tc.number, wrote, err, pull.merged)
 				}

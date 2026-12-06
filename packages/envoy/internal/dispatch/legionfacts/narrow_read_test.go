@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -39,8 +39,8 @@ func TestAFilingOutsideTheScopeHoldsTheRootTheProjectComputedWhole(t *testing.T)
 	at := run.at.Add(-2 * time.Hour)
 
 	parent := run.fileIssue(t, project, 901, "", `{"kind":"user","id":"alice"}`, at)
-	run.writeEventAs(t, parent, legiontest.SessionActor("planner", parent), "comment.created", `{}`, at.Add(time.Minute))
-	filed := run.fileIssue(t, project, 902, parent, legiontest.SessionActor("implementer", filer), at.Add(2*time.Minute))
+	run.writeEventAs(t, parent, legionseed.SessionActor("planner", parent), "comment.created", `{}`, at.Add(time.Minute))
+	filed := run.fileIssue(t, project, 902, parent, legionseed.SessionActor("implementer", filer), at.Add(2*time.Minute))
 
 	_, whole, err := ComputeProject(t.Context(), pool, project, run.at)
 	if err != nil {

@@ -26,7 +26,8 @@ type WokenLoop struct {
 	// and non-blocking send coalesce any number of changes into one signal. A signal that
 	// arrives while a pass runs stays in that buffer and earns one pass after it, so a change the
 	// running pass read too early is still served, and any number of changes during a pass earn
-	// that one pass. Nil is a loop that runs only at start and when its passes ask to.
+	// that one pass; the pass can see the signal waiting (WakeOwed). Nil is a loop that runs only
+	// at start and when its passes ask to.
 	Wake <-chan struct{}
 	// MinGap is the least time from the start of one pass to the start of the next, whatever woke
 	// it: wakes that arrive sooner collapse into the one pass at the end of the gap, so a loop under
@@ -82,8 +83,27 @@ func RunWoken(ctx context.Context, loop WokenLoop) {
 	loop.run(ctx, Exclusive)
 }
 
+// wakeKey is the key a pass's context carries its loop's wake under (WithWake).
+type wakeKey struct{}
+
+// WithWake is ctx carrying wake as the wake of the loop whose pass runs under it, which WakeOwed
+// reads: what a WokenLoop gives each of its passes, and what a test of a pass gives it.
+func WithWake(ctx context.Context, wake <-chan struct{}) context.Context {
+	return context.WithValue(ctx, wakeKey{}, wake)
+}
+
+// WakeOwed reports, without blocking and without taking it, whether a signal waits in the wake of
+// the loop whose pass runs under ctx: a change arrived that the loop runs another pass for as soon
+// as this one returns. A pass may stop work it can leave to a later pass, so that the owed pass,
+// and the change behind the wake, start sooner (evals.Store.RunRefresher's walks). It answers
+// false under a context no loop gave its wake, and for a loop with none.
+func WakeOwed(ctx context.Context) bool {
+	wake, _ := ctx.Value(wakeKey{}).(<-chan struct{})
+	return len(wake) > 0
+}
+
 // MergeWakes is the one wake a WokenLoop reads, signalled by any of wakes: a loop woken by more
-// than one channel (legionfacts.Run). It keeps the shape a pglisten.Hub
+// than one channel (legionfacts.Run, evals.Store.RunRefresher). It keeps the shape a pglisten.Hub
 // wake has: a buffer of one and a send that never blocks, so any number of changes collapse into
 // one signal and a change that arrives while a pass runs earns a pass after it. A nil wake is left out,
 // and only nil wakes answer nil, which is a loop that runs at start and at each due time alone.
@@ -202,9 +222,10 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 	}
 }
 
-// attempt runs one pass, under the lease when the loop has one, and reports whether it ran and
-// the due time it returned.
+// attempt runs one pass, under the lease when the loop has one, with the loop's wake on its
+// context (WakeOwed), and reports whether it ran and the due time it returned.
 func (l WokenLoop) attempt(ctx context.Context, exclusive ExclusiveFunc) (next time.Time, ran bool) {
+	ctx = WithWake(ctx, l.Wake)
 	if l.Lease == "" {
 		return l.Pass(ctx), true
 	}
@@ -236,7 +257,7 @@ func later(a, b time.Time) time.Time {
 
 // Backoff is a retry's wait that begins at First and doubles each time it is taken, up to Max,
 // until it is Reset: the retry of a pass that met something whose end no wake announces
-// (legionfacts.Run's pass whose safe horizon held an event back),
+// (evals.Store.RunRefresher's and legionfacts.Run's pass whose safe horizon held an event back),
 // so a brief one is retried soon after it ends and a long one costs one retry per Max once the
 // waits have grown to it. A new Backoff's first Next is First.
 type Backoff struct {

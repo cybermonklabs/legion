@@ -14,7 +14,7 @@ import { type ListMarks, MultiSelect } from "./MultiSelect";
 
 /** A multi-select as a host draws one, closed until its trigger opens it. With `pickedFirst` it
  *  lists the picked values first, in the order they were picked, and then the other options in
- *  their own order, as the Delivery page's facets do (`DeliveryPage`'s `Facet`). */
+ *  their own order, as the merge timeline's facets do (`DeliveryControls`' `Facet`). */
 function Host({
   onCreate,
   options,
@@ -716,11 +716,12 @@ test("Enter that ticks a multi-select's first value at the bottom of its box scr
   }
 });
 
-// INFRA-3135, round 27: the Delivery page lists a facet's picked values first, so Enter that
-// ticked acme/r06 took it to the top of its Repository list, above what the box the arrows had
-// scrolled showed, and Enter that unticked it took it back to its own place, below what the box
-// showed once it was back at its top. Once the host's pick holds the value otherwise, the list
-// shows the option it marks active whole in its new place, the list's own box alone scrolled.
+// INFRA-3135, round 27: what is now the Evals tab's merge timeline lists a facet's picked values
+// first, so Enter that ticked acme/r06 took it to the top of its Repository list, above what the
+// box the arrows had scrolled showed, and Enter that unticked it took it back to its own place,
+// below what the box showed once it was back at its top. Once the host's pick holds the value
+// otherwise, the list shows the option it marks active whole in its new place, the list's own box
+// alone scrolled.
 test("Enter in a multi-select whose host lists the picked values first scrolls the list to show the option it ticks whole at the top, and the option it unticks whole back in its place", async () => {
   const user = userEvent.setup();
   const labels = ["api", "docs", "frontend", "infra", "mobile", "ops", "qa", "web"];

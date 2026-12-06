@@ -795,3 +795,9 @@ func TestALegionBoardSendsAnIssuesEntryOnlyWhenItsStoredRowMoves(t *testing.T) {
 	t.Logf("a recompute a minute later sent %d issues entries; a write of one row sent %v; %d entries, %d of them growing, closed at the GET's moment %s land on its values to %g",
 		len(read.Maps["issues"]), slices.Sorted(maps.Keys(write.Maps["issues"])), len(got.Issues), grown, got.ComputedAt, storedPrecision)
 }
+
+// deliveryViewShowing is a view that reads the deployment's delivery rows, naming the issues
+// given. Its window is the last seven days, which this change's kind never reads.
+func deliveryViewShowing(kind string, issues ...string) *deliveryView {
+	return viewShowingIssues(deliveryLiveSpec{kind: kind, preset: 7}, issues)
+}

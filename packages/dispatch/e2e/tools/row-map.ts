@@ -75,7 +75,7 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
 // the bus project (`busProjectNames`, the same module), in one listing.
 // They carry `default: false`, the three since dispatch://INFRA-1280, so a listing that names no
 // project holds no row of `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts`,
-// `nested-directive.e2e.ts` or `answer-parties.bus.e2e.ts` - 51 rows of the first three files in
+// `nested-directive.e2e.ts` or the bus files (`*.bus.e2e.ts`) - 51 rows of the first three files in
 // this head's wall-clock listing - and with the default listing alone this generation refused
 // outright: "the listing names no real-stack row in them: heavy-bodies.e2e.ts,
 // nested-directive.e2e.ts", measured by running the tool before the second listing was added,

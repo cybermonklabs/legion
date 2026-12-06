@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -119,7 +120,7 @@ func TestReadProjectGathersEveryFactTheRulesRead(t *testing.T) {
 		t.Fatalf("the filings are %+v, want the child the architect filed and the follow-up the implementer filed", population.Filed)
 	}
 
-	w := windowOf(population, ScopeAll)
+	w := windowOf(population, seriescut.ScopeAll)
 	if len(w.finished) != 1 || w.finished[0] != "INFRA-2" {
 		t.Fatalf("the window finished %v, want the child alone", w.finished)
 	}
@@ -318,7 +319,7 @@ func TestOnlyAnAskOpenedByASessionOfTheIssuesOwnTreeMakesItWaitOnAPerson(t *test
 	}
 	// The child's seven bar hours: the unparked hour of its turn, the two hours of the asks its
 	// own tree opened, and four idle. The hour of the ask the other tree opened is idle too.
-	bar := barOf(t, windowOf(population, ScopeAll), "implementer")
+	bar := barOf(t, windowOf(population, seriescut.ScopeAll), "implementer")
 	if bar.Hours != 7 || bar.Segments.WaitingOnPerson != 2 || bar.Segments.InATurn != 1 || bar.Segments.Idle != 4 {
 		t.Fatalf("the implementer bar = %g hours, %+v, want seven hours with two waiting on a person", bar.Hours, bar.Segments)
 	}
@@ -428,7 +429,7 @@ func TestAWholeReadThatDropsAnIssueIsReadAsADrop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the population: %v", err)
 	}
-	w := windowOf(population, ScopeAll)
+	w := windowOf(population, seriescut.ScopeAll)
 	if row := w.fact(t, "INFRA-1"); row.WorkHours != 6 || row.QueuedHours != 0 {
 		t.Errorf("the root's work time = %g h with %g h queued, want 6 h with none queued: a drop releases no slot", row.WorkHours, row.QueuedHours)
 	}

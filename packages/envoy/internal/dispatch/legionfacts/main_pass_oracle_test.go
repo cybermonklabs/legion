@@ -46,6 +46,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -107,7 +108,7 @@ const (
 )
 
 // treeIssue is the issue at place of the tree at index of SeedOneTree's history.
-func treeIssue(fixture legiontest.Fixture, tree, place int) string {
+func treeIssue(fixture legionseed.Fixture, tree, place int) string {
 	return fixture.Keys[slices.Index(fixture.Keys, fixture.Roots[tree])+place]
 }
 
@@ -131,7 +132,7 @@ type passTables struct {
 // newOneTree is a loop over SeedOneTree's history with WriteOneTreeCases' cases, on a database of
 // its own, whose first pass runs at oneTreeNow. It fails the test unless the history is one tree of
 // at least 54 issues, as the tree walk the scope of a pass climbs reads it (metrics.TreeLinks).
-func newOneTree(t *testing.T) (*consumer, legiontest.OneTreeCases) {
+func newOneTree(t *testing.T) (*consumer, legionseed.OneTreeCases) {
 	t.Helper()
 	database := storetest.Open(t)
 	fixture := legiontest.SeedOneTree(t, database.Pool, oneTreeNow)
@@ -165,7 +166,7 @@ func newOneTree(t *testing.T) (*consumer, legiontest.OneTreeCases) {
 // cases' Child a minute before it, and runs a pass on it. It fails the test unless the pass changed
 // Child's row and read the project narrowly: a whole read moves the project's record to its own
 // moment (markComputedWhole), so the record still names the moment of the read before it.
-func narrowPass(t *testing.T, run *consumer, cases legiontest.OneTreeCases) {
+func narrowPass(t *testing.T, run *consumer, cases legionseed.OneTreeCases) {
 	t.Helper()
 	computed := run.computedAt(t)
 	run.at = run.at.Add(narrowAfter)
@@ -302,7 +303,7 @@ func TestAPassWritesMainsFactsAndFilings(t *testing.T) {
 			issue := treeIssue(run.fixture, secondUnseenTree, openChild)
 			requireOneRow(t, run, "delete the pair of "+issue+"'s implementer",
 				`delete from issue_sessions where issue_key = $1 and session_id = ($2::jsonb)->>'id'`,
-				issue, legiontest.SessionActor("implementer", issue))
+				issue, legionseed.SessionActor("implementer", issue))
 		}},
 		{"(b) a status mark between two marks", func(t *testing.T, run *consumer) {
 			issue := treeIssue(run.fixture, plannedTree, openChild)

@@ -2224,8 +2224,19 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
   },
   {
     file: `${FEATURES}/delivery/SourceFreshness.tsx`,
-    holds: "the page's own line on how fresh a source is",
-    written: "row.text",
+    holds:
+      "the page's own line on how fresh a source is, or on the project's newest Legion daemon read (`FreshnessLine`)",
+    written: "props.text",
+  },
+  {
+    file: `${FEATURES}/delivery/SpreadBars.tsx`,
+    holds: "a day's median, its digits as the page writes them (`judgeFigure`)",
+    written: "median",
+  },
+  {
+    file: `${FEATURES}/delivery/SpreadBars.tsx`,
+    holds: "a day's 90th percentile, its digits as the page writes them (`judgeFigure`)",
+    written: "p90",
   },
   {
     file: `${FEATURES}/delivery/lib/freshness.ts`,

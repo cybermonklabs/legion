@@ -543,11 +543,14 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/daemon/internal/store/kept_decisions.go#store.releaseKeptDecisions: update table":   {},
 	// The repository rename pass (store.RewriteRenamedRepositories): it writes a renamed repository's
 	// name or URL into the issues, projects, check, delivery, pull request head, branch commit,
-	// architecture source, CI reconcile and CI-results read tables, and deletes the rows the new
-	// name would collide with in them, none of which is projected.
-	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.nameWrite: update table":         {},
-	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.urlWrite: update table":          {},
-	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.collisionsOn: delete from table": {},
+	// architecture source, CI reconcile and CI-results read tables, and into the owner keys of the
+	// eval day rows, their members and their owed days, and deletes the rows the new name would
+	// collide with in them, none of which is projected.
+	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.nameWrite: update table":            {},
+	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.urlWrite: update table":             {},
+	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.collisionsOn: delete from table":    {},
+	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.ownerWrite: update table":           {},
+	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.ownerCollisions: delete from table": {},
 	// The advance of a boot fill's cursor and done flag (CursorFill.batch) over its own progress
 	// row: priority_members_fill, priority_members_fields_fill or issue_resolved_fill, none of them
 	// projected.

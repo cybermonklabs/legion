@@ -21,6 +21,8 @@ test("a run that selects a bus project beside another is refused, naming both", 
 
 test("the bus files are the bus spec's alone", () => {
   expect(busSpecPattern.test("answer-parties.bus.e2e.ts")).toBe(true);
+  expect(busSpecPattern.test("evals-admission.bus.e2e.ts")).toBe(true);
   expect(busSpecPattern.test("ask-answer-area.e2e.ts")).toBe(false);
   expect(busSpecPattern.test("writing-surfaces.e2e.ts")).toBe(false);
+  expect(busSpecPattern.test("evals-tab.e2e.ts")).toBe(false);
 });

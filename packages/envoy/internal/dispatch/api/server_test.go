@@ -380,6 +380,10 @@ const testTakeoverWindow = 750 * time.Millisecond
 // writes names, and what a DPoP proof's 'htu' is checked against (broker_token_test.go).
 const testServerURL = "https://dispatch.example"
 
+// testServerBuild is the build every test server runs as: what the day rows its eval readings
+// writes keep record as their writer (eval_days.built_by).
+const testServerBuild = "api-test-build"
+
 // testOrigins is testServerURL as the one origin dashboard links are read at: what a server built
 // with that ServerURL and neither list reads them with (Deps.Origins), for a test that builds a
 // reader of links without a server.
@@ -593,6 +597,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Files:                  options.files,
 		DashboardEntry:         options.dashboardEntry,
 		BuildCommit:            options.buildCommit,
+		Build:                  testServerBuild,
 		QuestionMapETagKeys:    questionMapKeys,
 		DashboardAssets:        options.dashboardAssets,
 		OutboxPublishes:        options.outboxPublishes,

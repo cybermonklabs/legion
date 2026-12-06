@@ -10,11 +10,11 @@ import { format, getInstanceByDom, init, use } from "echarts/core";
 import { CanvasRenderer } from "echarts/renderers";
 
 /**
- * The one module through which the Delivery feature loads ECharts. `Timeline.tsx` imports it
- * dynamically, so its chunk holds ECharts' core and only the parts below, never the charts,
- * components and renderers the full `echarts` package registers that the timeline does not draw
- * (`web/scripts/today-chunks.ts`, rule 4, holds the ECharts chunks to 600,000 bytes). Each part
- * serves what `Timeline`'s `setOption` and its mount effect ask for:
+ * The one module through which the web app loads ECharts. `Timeline.tsx`, the Evals tab's merge
+ * timeline, imports it dynamically, so its chunk holds ECharts' core and only the parts below,
+ * never the charts, components and renderers the full `echarts` package registers that the
+ * timeline does not draw (`web/scripts/today-chunks.ts`, rule 4, holds the ECharts chunks to
+ * 600,000 bytes). Each part serves what `Timeline`'s `setOption` and its mount effect ask for:
  *
  * - `LineChart`: the one `line` series, the step line of the merges waiting to deploy.
  * - `ScatterChart`: the three `scatter` series, the deploys, the pipeline failures and the merges.

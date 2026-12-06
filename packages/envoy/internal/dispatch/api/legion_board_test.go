@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -138,7 +142,7 @@ func seedLegionBoard(t *testing.T, database *store.Store, project string, now ti
 // rig's root gave its slot up at hour 50. It answers the root and the open child.
 func seedAwaitingChildrenTree(t *testing.T, database *store.Store, now, entered time.Time) (parent, openChild string) {
 	t.Helper()
-	tree := legiontest.Seed(t, database.Pool, legiontest.Spec{Project: "INFRA", Trees: 1, IssueOffset: 10, Now: now, AwaitingChildren: true})
+	tree := legiontest.Seed(t, database.Pool, legionseed.Spec{Project: "INFRA", Trees: 1, IssueOffset: 10, Now: now, AwaitingChildren: true})
 	parent, openChild = tree.Roots[0], tree.Open[0]
 	seedLegionObservation(t, database, "INFRA", parent, legion.FieldPhase, `"`+legion.PhaseAwaitingChildren+`"`, entered)
 	return parent, openChild
@@ -604,14 +608,24 @@ func (d *fakeLegionDaemon) read(t *testing.T, database *store.Store, body string
 
 // readLegionWhole reads project's daemon whole through the setting the settings API stored for
 // project (legion.GetSettings), with the Legion intake's own whole read (legion.ReadWhole), which
-// records what it observes, or the read's failure, as the intake records it.
+// records what it observes, or the read's failure, and the readings of the project's admission eval,
+// as the intake records them. The admission writer writes no document, so its registry is built
+// with no document service, broker or attributor. A registration of the eval writes the eval's
+// section of `evals-md` through the document service, and no state these tests serve carries
+// `capChanges` or `signalChanges`, so the helper registers nothing: a read that would register the
+// eval fails the test, and is recorded as a failed read.
 func readLegionWhole(t *testing.T, database *store.Store, project string) {
 	t.Helper()
 	setting, err := legion.GetSettings(t.Context(), database.Pool, project)
 	if err != nil {
 		t.Fatalf("read the Legion setting of %s: %v", project, err)
 	}
-	if err := legion.ReadWhole(t.Context(), database.Pool, setting, legion.ReadReasonStart); err != nil {
+	admissions := evals.AdmissionWriter(evals.New(database, nil, nil, nil), testServerBuild)
+	admissions.Register = func(_ context.Context, _ *slog.Logger, project string) error {
+		t.Errorf("a whole read of %s registers its admission eval, which readLegionWhole's registry, built with no document service, cannot write", project)
+		return fmt.Errorf("register the admission eval of %s: readLegionWhole's registry has no document service", project)
+	}
+	if err := legion.ReadWhole(t.Context(), database.Pool, admissions, setting, legion.ReadReasonStart); err != nil {
 		t.Fatalf("read the daemon of %s whole: %v", project, err)
 	}
 }

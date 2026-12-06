@@ -389,10 +389,12 @@ fi
 # would log a reconnect loop for every run. The publisher is the only writer of what a delivery
 # states in the node and tuple store - `delivered_to`, a role's `held_by`, a session's and a
 # page's `part_of`, and the role, session and page nodes themselves (outbox.recordBatch) - and
-# the only sender of what it publishes to each session's subject, so a run that proves those
-# starts a NATS and names it in DISPATCH_E2E_NATS_URLS, which this script hands the server as its
-# NATS_URLS and which turns the publisher on: the `chromium-bus` project's stacks each run a natsd
-# of their own for it (e2e/harness-bus.ts), and a driver of its own may name a `nats-server -js`.
+# the only sender of what it publishes to each session's subject, and the server's Legion intake
+# reads each project's state lane off the bus. So a run that proves those starts a NATS and names
+# it in DISPATCH_E2E_NATS_URLS, which this script hands the server as its NATS_URLS and which
+# turns the publisher and that intake on: the `chromium-bus` project's stacks each run a natsd of
+# their own for it (e2e/harness-bus.ts, which says why no two stacks share one), and a driver of
+# its own may name a `nats-server -js`.
 # It is a variable of this rig's own rather than NATS_URLS itself because a developer's shell
 # exports NATS_URLS for the Envoy listener, and a server that took it would publish test
 # notifications to the bus that listener delivers to real sessions. Every NATS_* variable a shell

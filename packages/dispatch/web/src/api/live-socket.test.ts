@@ -6,6 +6,9 @@ import { LIVE_SOCKET_BUILD_RETIRED_CLOSE } from "@legion/contracts/dispatch-api-
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
+import evalsAfter from "../../../../contracts/fixtures/live/evals_after.json";
+import evalsDelta from "../../../../contracts/fixtures/live/evals_delta.json";
+import evalsSnapshot from "../../../../contracts/fixtures/live/evals_snapshot.json";
 
 import { realClock } from "../__tests__/fake-clock";
 import {
@@ -14,20 +17,33 @@ import {
   installFakeLiveSockets,
 } from "../__tests__/live-socket-harness";
 import { runningPage } from "../__tests__/running-page";
+import {
+  mergeRow,
+  runRow,
+  timelineAnswer,
+  timelineGrowth,
+  timelineSnapshot,
+} from "../__tests__/timeline-fixture";
 import { ApiError, isDeliveryNotConfigured } from "./client";
 import { type ReloadReason, subscribeReload } from "./event-compatibility";
+import { startLiveBoot, takeLiveBoot } from "./live-boot";
 import {
   type AgentHandlers,
+  adoptLiveBoot,
   createLiveSocket,
   type EventsHandlers,
+  type FrameHold,
+  holdLiveFrames,
   LIVE_SOCKET_STUCK_MS,
   type LiveSocket,
   type LiveSocketState,
   liveFeedUp,
   liveSocketFor,
   onLiveFeedBack,
+  projectDeployRunKey,
   RECONNECT_SPREAD_MS,
   reconnectDelayMs,
+  releaseLiveBoot,
   useLiveSocketPill,
 } from "./live-socket";
 import { refreshQueries } from "./query-refresh";
@@ -155,6 +171,7 @@ beforeEach(() => {
 
 afterEach(() => {
   live.close();
+  takeLiveBoot()?.socket.close();
   queryClient.clear();
   sockets.restore();
   if (jest.isFakeTimers()) realClock();
@@ -336,6 +353,68 @@ test("a drop reconnects with backoff and resumes with seq and revs", async () =>
   }
 });
 
+test("a grown view is its one sub sent again with the view that holds more and a resume, which a reconnect resumes", async () => {
+  jest.useFakeTimers();
+  const random = spyOn(Math, "random").mockReturnValue(0.25);
+  const first: DeliveryLiveView = {
+    kind: "project-timeline",
+    project: "ACME",
+    window: { preset: 28 },
+    query: "limit=200",
+  };
+  const grown: DeliveryLiveView = { ...first, query: "limit=400" };
+  const timelineKey = ["evals", "timeline", "ACME"] as const;
+  const { unsubscribe } = observe(first, timelineKey);
+  try {
+    await settle();
+    const socket = sockets.latest();
+    socket.open();
+    const { sub } = socket.subscribed("project-timeline");
+    // Before its snapshot the view holds nothing to resume from, so it does not grow.
+    expect(live.grow(timelineKey, grown)).toBe(false);
+    expect(live.grow(["evals", "timeline", "OTHER"], grown)).toBe(false);
+    expect(socket.subscribes()).toHaveLength(1);
+
+    socket.receive(snapshot(sub));
+    await settle();
+    socket.receive(merged(sub, "41"));
+    await settle();
+    expect(live.grow(timelineKey, grown)).toBe(true);
+    const resume = {
+      seq: "41",
+      revs: {
+        ...revs,
+        items: { ...revs.items, prs: { "acme/widgets#1": "aaaaaaaaaaaaaaaa" } },
+        counts: { facet_counts: { repo: { "acme/widgets": "bbbbbbbbbbbbbbbb" } } },
+      },
+    };
+    expect(socket.subscribes()).toHaveLength(2);
+    expect(socket.subscribed("project-timeline")).toEqual({
+      type: "subscribe",
+      sub,
+      view: grown,
+      resume,
+    });
+    // The same subscription grew: nothing was unsubscribed, and the rows held stay in the cache.
+    expect(socket.unsubscribes()).toEqual([]);
+    expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(timelineKey)?.prs).toEqual([pr]);
+
+    socket.drop(1006);
+    jest.advanceTimersByTime(500);
+    const again = sockets.latest();
+    again.open();
+    expect(again.subscribed("project-timeline")).toEqual({
+      type: "subscribe",
+      sub,
+      view: grown,
+      resume,
+    });
+  } finally {
+    random.mockRestore();
+    unsubscribe();
+  }
+});
+
 test("a connection error before open reconnects with backoff", async () => {
   jest.useFakeTimers();
   const random = spyOn(Math, "random").mockReturnValue(0.75);
@@ -411,6 +490,28 @@ test("an error frame rejects the query with an ApiError carrying the code", asyn
     socket.receive(snapshot(retried.sub));
     await settle();
     expect(observer.getCurrentResult().status).toBe("success");
+  } finally {
+    unsubscribe();
+  }
+});
+
+// The evals, items, project-timeline, legion-read and legion_issue views answer these codes, each
+// refused with the status its GET route answers it with.
+test.each([
+  ["EVAL_NOT_FOUND", 404],
+  ["INVALID_PROJECT", 400],
+  ["LEGION_NOT_CONFIGURED", 404],
+  ["NOT_FOUND", 404],
+  ["PROJECT_NOT_FOUND", 404],
+])("an error frame of %s rejects the query with the route's status, %d", async (code, status) => {
+  const { observer, unsubscribe } = observe();
+  try {
+    const { socket, sub } = await opened();
+    socket.receive({ type: "error", sub, code, message: "refused" });
+    await settle();
+    const { error } = observer.getCurrentResult();
+    expect(error).toBeInstanceOf(ApiError);
+    expect([(error as ApiError).code, (error as ApiError).status]).toEqual([code, status]);
   } finally {
     unsubscribe();
   }
@@ -596,33 +697,39 @@ test("state is open with the last change time, reconnecting since <t>, or closed
   expect(live.state().state).toBe("closed");
 });
 
-test("for each run a delta upserts, an open drill-down's run is read again", async () => {
-  const { unsubscribe } = observe();
+test("for each run row a project-timeline delta upserts, an open drill-down's run is read again", async () => {
+  const timeline: DeliveryLiveView = {
+    kind: "project-timeline",
+    project: "ACME",
+    window: { preset: 28 },
+    query: "limit=200",
+  };
+  const { unsubscribe } = observe(timeline, ["evals", "timeline", "ACME"]);
   let runReads = 0;
   const run = new QueryObserver(queryClient, {
-    queryKey: ["delivery", "run", 42],
+    queryKey: projectDeployRunKey("ACME", "acme/deploys", 42),
     queryFn: async () => {
       runReads += 1;
-      return { id: 42, url: "", jobs: [] };
+      return { deploy: null, failures: [], id: 42, jobs: [], url: "" };
     },
   });
   const stopRun = run.subscribe(() => {});
   try {
-    const { socket, sub } = await opened();
-    socket.receive(snapshot(sub));
+    await settle();
+    const socket = sockets.latest();
+    socket.open();
+    const { sub } = socket.subscribed("project-timeline");
+    socket.receive(timelineSnapshot(sub, timelineAnswer([], 0)));
     await settle();
     expect(runReads).toBe(1);
 
-    // A delta that changes no run reads nothing; one that upserts run 42 reads its drill-down.
-    socket.receive(merged(sub));
+    // A delta upserting a merge or another run reads nothing; one upserting run 42 of the
+    // drill-down's repository reads it again.
+    const at = "2026-11-23T10:00:00Z";
+    socket.receive(timelineGrowth(sub, [mergeRow(1, at), runRow(43, at)], 200, "2"));
     await settle();
     expect(runReads).toBe(1);
-    socket.receive({
-      ...merged(sub, "42"),
-      items: { runs: { upsert: [{ id: 42 } as never], remove: [] } },
-      counts: {},
-      revs: { items: { runs: { "42": "cccccccccccccccc" } } },
-    });
+    socket.receive(timelineGrowth(sub, [runRow(42, at)], 200, "3"));
     await settle();
     expect(runReads).toBe(2);
   } finally {
@@ -2028,5 +2135,489 @@ test("the connection pill holds its value through a delta with a new change time
     stopObserver();
     shared.close();
     client.clear();
+  }
+});
+
+// The page's head subscribes its route's first views before the page's code has loaded
+// (dispatch://INFRA-2918; live-boot.ts). The page's socket takes the head's socket over as the
+// page starts, and the query of each view the head subscribed takes the head's subscription of it,
+// with what Dispatch has sent of it, so nothing is subscribed twice and no frame is lost.
+
+const readView: DeliveryLiveView = { kind: "legion-read", project: "ACME" };
+const readKey = ["legion-read", "ACME"] as const;
+
+/** The head's socket subscribing `views`, opened by Dispatch unless `open` is false, given the
+ *  frames `arrive` sends, and then taken over by the page's socket, made now. */
+function adoptHead(
+  views: DeliveryLiveView[],
+  arrive: (socket: FakeLiveSocket) => void,
+  open = true
+): FakeLiveSocket {
+  startLiveBoot(views);
+  const socket = sockets.latest();
+  if (open) socket.open();
+  arrive(socket);
+  live.close();
+  live = createLiveSocket(queryClient, takeLiveBoot());
+  return socket;
+}
+
+test("a query of a view the head subscribed takes the head's subscription over, with every frame that came before the page started", async () => {
+  const socket = adoptHead([view], (head) => {
+    head.receive(snapshot("h1"));
+    head.receive(merged("h1"));
+  });
+  expect(live.state().state).toBe("open");
+  const { observer, unsubscribe } = observe();
+  try {
+    await settle();
+    expect(observer.getCurrentResult().status).toBe("success");
+    expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)?.prs).toEqual([pr]);
+    expect(performance.getEntriesByName("dispatch:live-snapshot:h1", "mark")).toHaveLength(1);
+    // A frame that comes once the page has started reaches the query as any frame does.
+    socket.receive(snapshot("h1", "50"));
+    await settle();
+    expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)?.prs).toEqual([]);
+    // One socket, and the head's subscribe the one frame sent on it.
+    expect(sockets.sockets).toHaveLength(1);
+    expect(socket.sent).toEqual([{ sub: "h1", type: "subscribe", view }]);
+  } finally {
+    unsubscribe();
+  }
+});
+
+test("a query of a view the head subscribed waits for a snapshot that has not come, and fails as its own subscribe would where Dispatch refused the view first", async () => {
+  const socket = adoptHead([view, readView], (head) => {
+    head.receive({
+      code: "DELIVERY_NOT_CONFIGURED",
+      message: "delivery is not configured",
+      sub: "h2",
+      type: "error",
+    });
+  });
+  const timeline = observe();
+  const read = observe(readView, readKey);
+  try {
+    await settle();
+    expect(timeline.observer.getCurrentResult().status).toBe("pending");
+    const refused = read.observer.getCurrentResult();
+    expect(refused.status).toBe("error");
+    expect(refused.error).toBeInstanceOf(ApiError);
+    expect(isDeliveryNotConfigured(refused.error)).toBe(true);
+
+    socket.receive(snapshot("h1"));
+    await settle();
+    expect(timeline.observer.getCurrentResult().status).toBe("success");
+    expect(socket.subscribes()).toHaveLength(2);
+  } finally {
+    timeline.unsubscribe();
+    read.unsubscribe();
+  }
+});
+
+test("a view the head subscribed that Dispatch refuses after its snapshot is let go, and a query of it subscribes it on its own", async () => {
+  const socket = adoptHead([view, readView], (head) => head.receive(snapshot("h2")));
+  socket.receive({ code: "INTERNAL", message: "the read failed", sub: "h2", type: "error" });
+  expect(socket.unsubscribes()).toEqual([{ sub: "h2", type: "unsubscribe" }]);
+  const { unsubscribe } = observe(readView, readKey);
+  try {
+    await settle();
+    expect(socket.subscribes().at(-1)).toEqual({ sub: "s1", type: "subscribe", view: readView });
+  } finally {
+    unsubscribe();
+  }
+});
+
+test("the views the head subscribed that no query took over are unsubscribed as the route lets them go", async () => {
+  const socket = adoptHead([view, readView], () => {});
+  const { unsubscribe } = observe();
+  try {
+    await settle();
+    live.releaseUnclaimed();
+    expect(socket.unsubscribes()).toEqual([{ sub: "h2", type: "unsubscribe" }]);
+    expect(socket.subscribes()).toHaveLength(2);
+  } finally {
+    unsubscribe();
+  }
+});
+
+test("a socket the head has not seen open sends, as it opens, each view a query holds, the head's by its sub, and none no query took over", async () => {
+  const socket = adoptHead([view, readView], () => {}, false);
+  expect(live.state().state).toBe("connecting");
+  const { unsubscribe } = observe();
+  try {
+    await settle();
+    live.releaseUnclaimed();
+    socket.open();
+    expect(live.state().state).toBe("open");
+    expect(socket.sent).toEqual([{ sub: "h1", type: "subscribe", view }]);
+  } finally {
+    unsubscribe();
+  }
+});
+
+test("a view the head subscribed goes with a socket lost before any query took it over, and the next socket subscribes what the queries hold", async () => {
+  const socket = adoptHead([view, readView], (head) => head.receive(snapshot("h1")));
+  const timeline = observe();
+  try {
+    await settle();
+    socket.drop(LIVE_SOCKET_MAX_AGE_CLOSE);
+    const next = sockets.latest();
+    expect(next).not.toBe(socket);
+    next.open();
+    expect(next.subscribes()).toEqual([
+      { resume: { revs, seq: "40" }, sub: "h1", type: "subscribe", view },
+    ]);
+    // A query of the view that went subscribes it on its own.
+    const read = observe(readView, readKey);
+    await settle();
+    expect(next.subscribes().at(-1)).toEqual({ sub: "s1", type: "subscribe", view: readView });
+    read.unsubscribe();
+  } finally {
+    timeline.unsubscribe();
+  }
+});
+
+test("the page takes the head's socket over as it starts, and letting the head's views go opens no socket", () => {
+  const client = new QueryClient();
+  // No head socket, and no page socket: nothing to take over, and nothing opened.
+  adoptLiveBoot(client);
+  releaseLiveBoot(client);
+  expect(sockets.sockets).toHaveLength(0);
+
+  startLiveBoot([view]);
+  const head = sockets.latest();
+  head.open();
+  adoptLiveBoot(client);
+  const shared = liveSocketFor(client);
+  try {
+    expect(sockets.sockets).toHaveLength(1);
+    expect(shared.state().state).toBe("open");
+    releaseLiveBoot(client);
+    expect(head.unsubscribes()).toEqual([{ sub: "h1", type: "unsubscribe" }]);
+  } finally {
+    shared.close();
+    client.clear();
+  }
+});
+
+// The Evals tab's large evals views are kept unparsed until the tab's first screen has painted
+// (`holdLiveFrames`, `holdTabFrames`, dispatch://INFRA-2918): a snapshot and every delta after it
+// are kept as they came off the socket, in order, and applied in that order once the hold ends,
+// or once Dispatch refuses the layout view that stands in for the evals meanwhile.
+
+/** A view of the project `ACME`'s evals of `kind`, as the evals view or its layout view. */
+function evalsKindView(name: "evals" | "evals-layout", kind = "experiment"): DeliveryLiveView {
+  return { kind: name, project: "ACME", query: `kind=${kind}&limit=200`, window: { preset: 28 } };
+}
+
+/** The hold the tab puts on the evals views of `kind`, which the refusal of its layout view ends. */
+function holdOf(kind = "experiment"): FrameHold {
+  const reads = (view: DeliveryLiveView, name: string) =>
+    "query" in view && view.kind === name && new URLSearchParams(view.query).get("kind") === kind;
+  return {
+    endsOnRefusal: (view) => reads(view, "evals-layout"),
+    keeps: (view) => reads(view, "evals"),
+  };
+}
+
+const evalsKey = (kind = "experiment"): readonly unknown[] => [
+  "evals",
+  "ACME",
+  "view",
+  evalsKindView("evals", kind),
+];
+const layoutKey = (kind = "experiment"): readonly unknown[] => [
+  "evals",
+  "ACME",
+  "layout",
+  evalsKindView("evals-layout", kind),
+];
+
+/** What the cache holds of the evals view of `kind`. */
+const cachedEvals = (kind = "experiment") =>
+  queryClient.getQueryData<DeliveryLiveBody>(evalsKey(kind));
+
+/** The contract's evals snapshot and delta (`fixtures/live`), as subscription `sub` is sent them,
+ *  and the server's answer after the delta. */
+const evalsSnapshotOf = (sub: string) =>
+  ({ ...evalsSnapshot, sub }) as unknown as DeliveryLiveSnapshot;
+const evalsDeltaOf = (sub: string) => ({ ...evalsDelta, sub }) as unknown as DeliveryLiveDelta;
+const evalsAnswer = (evalsAfter as unknown as DeliveryLiveSnapshot).body;
+
+test("a delta that arrives with its snapshot before the hold ends is applied after it, in order, and the cached answer is the server's", async () => {
+  performance.clearMarks();
+  const release = holdLiveFrames(queryClient, holdOf());
+  const { observer, unsubscribe } = observe(evalsKindView("evals"), evalsKey());
+  try {
+    await settle();
+    const socket = sockets.latest();
+    socket.open();
+    const { sub } = socket.subscribed("evals");
+    socket.receive(evalsSnapshotOf(sub));
+    socket.receive(evalsDeltaOf(sub));
+    await settle();
+    // Nothing of either is applied: the query is out, and the socket has heard of no change.
+    expect(cachedEvals()).toBeUndefined();
+    expect(observer.getCurrentResult().status).toBe("pending");
+    expect(live.state().changedAt).toBeNull();
+    expect(performance.getEntriesByName(`dispatch:live-snapshot:${sub}`, "mark")).toHaveLength(0);
+
+    release();
+    await settle();
+    // Both are applied, the snapshot first: the cache holds the answer the server holds after the
+    // delta, and what a frame after the release brings applies to it as any does.
+    expect(observer.getCurrentResult().status).toBe("success");
+    expect(cachedEvals()).toEqual(evalsAnswer);
+    expect(live.state().changedAt).toBe("2026-10-28T23:00:00Z");
+    expect(performance.getEntriesByName(`dispatch:live-snapshot:${sub}`, "mark")).toHaveLength(1);
+    socket.receive({ ...evalsSnapshotOf(sub), seq: "50" });
+    await settle();
+    expect(cachedEvals()).toEqual(evalsSnapshotOf(sub).body);
+  } finally {
+    release();
+    unsubscribe();
+  }
+});
+
+test("a frame the head's socket kept before the page started is kept too, and applied in order after the hold ends", async () => {
+  const release = holdLiveFrames(queryClient, holdOf());
+  adoptHead([evalsKindView("evals")], (head) => {
+    head.receive(evalsSnapshotOf("h1"));
+    head.receive(evalsDeltaOf("h1"));
+  });
+  const { observer, unsubscribe } = observe(evalsKindView("evals"), evalsKey());
+  try {
+    await settle();
+    expect(observer.getCurrentResult().status).toBe("pending");
+    expect(cachedEvals()).toBeUndefined();
+    release();
+    await settle();
+    expect(observer.getCurrentResult().status).toBe("success");
+    expect(cachedEvals()).toEqual(evalsAnswer);
+  } finally {
+    release();
+    unsubscribe();
+  }
+});
+
+test("a frame of a view no hold keeps is applied at once, whatever a hold keeps beside it", async () => {
+  const release = holdLiveFrames(queryClient, holdOf("legion"));
+  const held = observe(evalsKindView("evals", "legion"), evalsKey("legion"));
+  const other = observe(evalsKindView("evals"), evalsKey());
+  try {
+    await settle();
+    const socket = sockets.latest();
+    socket.open();
+    const subs = socket.subscribes().map((frame) => frame.sub);
+    expect(subs).toHaveLength(2);
+    for (const sub of subs) socket.receive(evalsSnapshotOf(sub));
+    await settle();
+    expect(cachedEvals("legion")).toBeUndefined();
+    expect(cachedEvals()).toEqual(evalsSnapshotOf("s2").body);
+  } finally {
+    release();
+    held.unsubscribe();
+    other.unsubscribe();
+  }
+});
+
+test("the frames kept are dropped with a lost socket, and the next socket subscribes the view again, with no resume", async () => {
+  const release = holdLiveFrames(queryClient, holdOf());
+  const { observer, unsubscribe } = observe(evalsKindView("evals"), evalsKey());
+  try {
+    await settle();
+    const socket = sockets.latest();
+    socket.open();
+    const { sub } = socket.subscribed("evals");
+    socket.receive(evalsSnapshotOf(sub));
+    socket.receive(evalsDeltaOf(sub));
+    // Dispatch rotates the socket: it reopens at once, and what was kept is not applied.
+    socket.drop(LIVE_SOCKET_MAX_AGE_CLOSE);
+    const next = sockets.latest();
+    expect(next).not.toBe(socket);
+    next.open();
+    expect(next.subscribes()).toEqual([{ sub, type: "subscribe", view: evalsKindView("evals") }]);
+    release();
+    await settle();
+    expect(cachedEvals()).toBeUndefined();
+    expect(observer.getCurrentResult().status).toBe("pending");
+    // The next socket's answer is read as any is, once the hold has ended.
+    next.receive(evalsSnapshotOf(sub));
+    await settle();
+    expect(cachedEvals()).toEqual(evalsSnapshotOf(sub).body);
+  } finally {
+    release();
+    unsubscribe();
+  }
+});
+
+test("an error frame of a view whose frames are kept is kept with them, and one of a view with none is read at once", async () => {
+  const release = holdLiveFrames(queryClient, holdOf());
+  const kept = observe(evalsKindView("evals"), evalsKey());
+  const refused = observe(evalsKindView("evals", "legion"), evalsKey("legion"));
+  try {
+    await settle();
+    const socket = sockets.latest();
+    socket.open();
+    const [keptSub = "", refusedSub = ""] = socket.subscribes().map((frame) => frame.sub);
+    // The legion view is no hold's: its refusal fails it now. The experiment view's is the
+    // refusal of a view whose snapshot is kept, so it waits behind it.
+    socket.receive({
+      code: "INTERNAL",
+      message: "the read failed",
+      sub: refusedSub,
+      type: "error",
+    });
+    socket.receive(evalsSnapshotOf(keptSub));
+    socket.receive({ code: "INTERNAL", message: "the read failed", sub: keptSub, type: "error" });
+    await settle();
+    expect(refused.observer.getCurrentResult().status).toBe("error");
+    expect(kept.observer.getCurrentResult().status).toBe("pending");
+
+    release();
+    await settle();
+    // The snapshot first, then the refusal, which fails a view that answered as a failed refetch
+    // does: its data stays.
+    const result = kept.observer.getCurrentResult();
+    expect(result.status).toBe("error");
+    expect(result.error).toBeInstanceOf(ApiError);
+    expect(cachedEvals()).toEqual(evalsSnapshotOf(keptSub).body);
+  } finally {
+    release();
+    kept.unsubscribe();
+    refused.unsubscribe();
+  }
+});
+
+test("a refused layout view fails that subscription alone, leaves the socket open, and ends the hold of its kind", async () => {
+  const releases = [
+    holdLiveFrames(queryClient, holdOf()),
+    holdLiveFrames(queryClient, holdOf("legion")),
+  ];
+  const experiment = observe(evalsKindView("evals"), evalsKey());
+  const legion = observe(evalsKindView("evals", "legion"), evalsKey("legion"));
+  const layout = observe(evalsKindView("evals-layout"), layoutKey());
+  try {
+    await settle();
+    const socket = sockets.latest();
+    socket.open();
+    const subOf = (kind: string, name = "evals") =>
+      socket
+        .subscribes()
+        .find(
+          (frame) =>
+            frame.view.kind === name &&
+            new URLSearchParams("query" in frame.view ? frame.view.query : "").get("kind") === kind
+        )?.sub ?? "";
+    socket.receive(evalsSnapshotOf(subOf("experiment")));
+    socket.receive(evalsSnapshotOf(subOf("legion")));
+    await settle();
+    expect(cachedEvals()).toBeUndefined();
+
+    // An older process refuses the layout kind, as it refuses a kind it does not know.
+    socket.receive({
+      code: "INVALID_FRAME",
+      message: "view kind must be one of timeline, pipeline, evals, items",
+      sub: subOf("experiment", "evals-layout"),
+      type: "error",
+    });
+    await settle();
+    const refusal = layout.observer.getCurrentResult();
+    expect(refusal.status).toBe("error");
+    expect(refusal.error).toBeInstanceOf(ApiError);
+    expect((refusal.error as ApiError).code).toBe("INVALID_FRAME");
+    // The socket stays: it is not closed, and nothing reconnects.
+    expect(socket.closedWith).toBeUndefined();
+    expect(live.state().state).toBe("open");
+    expect(sockets.sockets).toHaveLength(1);
+    // The refused kind's frames are applied; the other kind's hold stands.
+    expect(cachedEvals()).toEqual(evalsSnapshotOf("s1").body);
+    expect(cachedEvals("legion")).toBeUndefined();
+    // Dispatch holds no subscription it refused, so the page sends none to unsubscribe, and a
+    // socket after this one does not send it again.
+    expect(socket.unsubscribes()).toEqual([]);
+    socket.drop(LIVE_SOCKET_MAX_AGE_CLOSE);
+    const next = sockets.latest();
+    next.open();
+    expect(next.subscribes().map((frame) => frame.view.kind)).toEqual(["evals", "evals"]);
+  } finally {
+    for (const release of releases) release();
+    experiment.unsubscribe();
+    legion.unsubscribe();
+    layout.unsubscribe();
+  }
+});
+
+test("a layout view the head subscribed that Dispatch refuses before a query takes it over fails that query alone and leaves the socket open", async () => {
+  holdLiveFrames(queryClient, holdOf());
+  const socket = adoptHead([evalsKindView("evals"), evalsKindView("evals-layout")], (head) => {
+    head.receive(evalsSnapshotOf("h1"));
+    head.receive({ code: "INVALID_FRAME", message: "unknown view kind", sub: "h2", type: "error" });
+  });
+  expect(socket.closedWith).toBeUndefined();
+  expect(live.state().state).toBe("open");
+  const evals = observe(evalsKindView("evals"), evalsKey());
+  const layout = observe(evalsKindView("evals-layout"), layoutKey());
+  try {
+    await settle();
+    const refusal = layout.observer.getCurrentResult();
+    expect(refusal.status).toBe("error");
+    expect((refusal.error as ApiError).code).toBe("INVALID_FRAME");
+    // The refusal ended the hold: the evals view's snapshot is applied.
+    expect(evals.observer.getCurrentResult().status).toBe("success");
+    expect(socket.closedWith).toBeUndefined();
+    expect(sockets.sockets).toHaveLength(1);
+    expect(socket.unsubscribes()).toEqual([]);
+  } finally {
+    evals.unsubscribe();
+    layout.unsubscribe();
+  }
+});
+
+test("a refusal of an evals view still replaces the socket, a hold standing or not", async () => {
+  jest.useFakeTimers();
+  const random = spyOn(Math, "random").mockReturnValue(0.5);
+  const release = holdLiveFrames(queryClient, holdOf());
+  const evals = observe(evalsKindView("evals"), evalsKey());
+  try {
+    await settle();
+    const socket = sockets.latest();
+    socket.open();
+    const { sub } = socket.subscribed("evals");
+    socket.receive({ code: "INVALID_FRAME", message: "unknown view kind", sub, type: "error" });
+    expect(socket.closedWith).toBe(4000);
+  } finally {
+    random.mockRestore();
+    release();
+    evals.unsubscribe();
+  }
+});
+
+test("a 4002 while frames are kept drops them, fails the held view as a retired build's, and a release applies nothing", async () => {
+  const release = holdLiveFrames(queryClient, holdOf());
+  const held = observe(evalsKindView("evals"), evalsKey());
+  try {
+    await settle();
+    const socket = sockets.latest();
+    socket.open();
+    const { sub } = socket.subscribed("evals");
+    socket.receive(evalsSnapshotOf(sub));
+    socket.receive(evalsDeltaOf(sub));
+    socket.drop(LIVE_SOCKET_BUILD_RETIRED_CLOSE);
+    await settle();
+    expect(held.observer.getCurrentResult()).toMatchObject({
+      error: { code: "BUILD_RETIRED" },
+      status: "error",
+    });
+    release();
+    await settle();
+    // What was kept died with the socket: nothing of it reaches the cache, and no socket opens.
+    expect(cachedEvals()).toBeUndefined();
+    expect(held.observer.getCurrentResult().status).toBe("error");
+    expect(sockets.sockets).toHaveLength(1);
+  } finally {
+    release();
+    held.unsubscribe();
   }
 });

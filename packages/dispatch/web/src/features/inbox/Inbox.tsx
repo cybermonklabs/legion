@@ -69,6 +69,7 @@ import { AskHandOn } from "../ask-body/AskHandOn";
 import { declineRefusal } from "../ask-body/DeclineControl";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
+import { useDrawnMark } from "../evals/useDrawnMark";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -2771,6 +2772,11 @@ function InboxBody({
   // with the rows it snoozed, is the reader's doing, and its hand-off lands the focus: at the
   // reading column's width the short rows draw no Snooze of their own to hold the pick.
   const bulkSnoozeHeld = useHeldThroughAnswer(bulkSnoozing.size !== 0);
+
+  // The commit in which the Inbox first draws its rows, its empty state or its refusal, in place
+  // of its skeleton: the end of the first paint of an address that draws it, which the browser
+  // bench of `/` reads (packages/envoy's evalbench/tab/paint.ts, `case=inbox`).
+  useDrawnMark("dispatch:inbox", !(inbox.isPending || whoAmI.isPending));
 
   // The list waits for the asks and the sign-in reads, and says it could not load where a read
   // failed, rather than drawing a list without the rows that read answers for. The header line

@@ -19,7 +19,9 @@ import (
 // came after the words the rules below quote: dispatch://INFRA-3320 added it, "a parent that held
 // a phase start because a Dispatch child of it is still open", which stands "outside RoleFor,
 // since no role works it" (packages/daemon/internal/phase), and each rule that names it says what
-// of that source it follows.
+// of that source it follows. `verifying` came after them too: an issue "whose pull request merged
+// and whose close waits" for the checks of its Verification document, which RoleFor gives no role
+// either (packages/daemon/internal/phase, phase.Verifying).
 const (
 	phaseAdmitted         = "admitted"
 	phaseAwaitingPerson   = "awaiting_person"
@@ -32,6 +34,7 @@ const (
 	phaseRetro            = "retro"
 	phaseMerging          = "merging"
 	phaseAwaitingMerge    = "awaiting_merge"
+	phaseVerifying        = "verifying"
 	phaseHeld             = "held"
 )
 
@@ -75,10 +78,12 @@ const noRole = "no_role"
 // `design` and `accepting`; planner, `planning`; implementer, `implementing` and `retro`; tester,
 // `testing`; reviewer, `reviewing`; merger, `merging` and `awaiting_merge`. Retro is on the
 // implementer's bar because the daemon gives retro to the implementer" (R6), and the seventh, "no
-// role: `awaiting_person`, `awaiting_children` and `held`" (legion-phase-time.md), the phases no
-// role works. `awaiting_children` is on it because RoleFor in packages/daemon/internal/phase gives
-// it no role (dispatch://INFRA-3320). Idle time by role reads the same bars for the six roles
-// (idleByRole).
+// role: `awaiting_person`, `awaiting_children`, `verifying` (a merged issue whose close waits for
+// the checks of its Verification document) and `held`" (legion-phase-time.md), the phases no role
+// works. `awaiting_children` and `verifying` are on it because RoleFor in
+// packages/daemon/internal/phase gives them no role (dispatch://INFRA-3320 for the first). A
+// `verifying` issue is still in the workflow, unlike `done`, so its hours are inside the work time.
+// Idle time by role reads the same bars for the six roles (idleByRole).
 var bars = []struct {
 	role   string
 	phases []string
@@ -89,7 +94,7 @@ var bars = []struct {
 	{"tester", []string{phaseTesting}},
 	{"reviewer", []string{phaseReviewing}},
 	{"merger", []string{phaseMerging, phaseAwaitingMerge}},
-	{noRole, []string{phaseAwaitingPerson, phaseAwaitingChildren, phaseHeld}},
+	{noRole, []string{phaseAwaitingPerson, phaseAwaitingChildren, phaseVerifying, phaseHeld}},
 }
 
 // The five segments each hour of a bar goes to, the first that holds: "Waiting on a person ... In

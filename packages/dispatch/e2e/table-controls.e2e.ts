@@ -1,13 +1,13 @@
 /** The shared search, sort and filter controls where proving them needs a server: seeded counts,
- *  writes, reloads, the keyboard, and the two pages a recording cannot answer - the Agents page,
- *  whose groups are a session's last-seen time against the clock, and the Delivery page, whose
- *  window is a range of dates. The rows that read only what a page draws over one fixed answer
- *  are in `table-controls.stub.e2e.ts`. The interaction rows added alongside these are in
- *  `table-controls-interactions.e2e.ts`.
+ *  writes, reloads, the keyboard, and the two surfaces a recording cannot answer - the Agents page,
+ *  whose groups are a session's last-seen time against the clock, and the Evals tab's merge
+ *  timeline, whose window is a range of dates. The rows that read only what a page draws over one
+ *  fixed answer are in `table-controls.stub.e2e.ts`. The interaction rows added alongside these
+ *  are in `table-controls-interactions.e2e.ts`.
  *
- *  @stack real the Agents page folds a session by its last_seen against the clock and the
- *  Delivery page reads a window of dates, both of which a recording freezes; the rest count
- *  seeded rows against each other - a filter's count beside each of its values, the number
+ *  @stack real the Agents page folds a session by its last_seen against the clock and the Evals
+ *  tab's merge timeline reads a window of dates, both of which a recording freezes; the rest
+ *  count seeded rows against each other - a filter's count beside each of its values, the number
  *  waiting on the reader, the pager's total - and write before they read: a column resize, a
  *  reorder and a visibility kept for the reader, a Board disclosure and an Artifacts narrowing
  *  read back after a reload, and Mark all read
@@ -57,20 +57,25 @@ import {
   putArchitectureSource,
   putProjectDefaultRepository,
   putStep,
+  registerEval,
   replyToMessageDelivery,
 } from "./api";
 import { recordClipboard } from "./clipboard";
 import {
-  FIXTURE_WINDOW,
-  PIPELINE_AT,
   seedDeliveryFixture,
-  seedMeasuresFixture,
-  seedPipelineFixture,
   seedSessionGroupsFixture,
   TIMELINE_FIXTURE_QUERY,
 } from "./delivery-seed";
 import { seedDismissedThreads } from "./dismissed-seed";
 import { documentEditor, placeCaret } from "./editor";
+import {
+  evalsSection,
+  evalsTabPath,
+  expectEvalsTab,
+  openEvalsTimeline,
+  openMergeTimeline,
+  paintedSection,
+} from "./evals-tab";
 import {
   setCredentialGrants,
   setLauncherCredentials,
@@ -159,7 +164,6 @@ import {
 } from "./table-controls";
 import {
   chipNames,
-  DELIVERY_WINDOW,
   focusedRowOf,
   focusOutcome,
   focusPlace,
@@ -169,11 +173,12 @@ import {
 import { expect, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 
-// SLOW(>=2s): two pages at each of this project's widths over two seeded fixtures, each read with
-// no narrowing and with six.
-// k-one-row on the Agents page and the Delivery page (`expectOneBarOn`, `table-controls.ts`): one
-// bar of one line above each list, with nothing else between the title and the first row.
-test("k-one-row: the Agents page and the Delivery page each draw one bar of one line above their list, its search box first and its placeholder whole, and nothing else between the title and the first row @phone", async ({
+// SLOW(>=2s): two surfaces at each of this project's widths over two seeded fixtures, each read
+// with no narrowing and with six.
+// k-one-row on the Agents page and the Evals tab's merge timeline (`expectOneBarOn`,
+// `table-controls.ts`): one bar of one line above each list, with nothing else between the title
+// and the first row.
+test("k-one-row: the Agents page and the Evals tab's merge timeline each draw one bar of one line above their list, its search box first and its placeholder whole, and nothing else between the title and the first row @phone", async ({
   page,
 }, testInfo) => {
   test.setTimeout(180_000);
@@ -229,11 +234,11 @@ test("k-bar: the phone Inbox puts its switch, Filter, View and Mark all read in 
   await expectPhoneInboxBar(page, await seedPhoneBar(4));
 });
 
-// SLOW(>=2s): two pages over two seeded fixtures, each read at rest and under one, three or six
+// SLOW(>=2s): two surfaces over two seeded fixtures, each read at rest and under one, three or six
 // narrowings.
-// k-bar on the Agents page and the Delivery page (`expectBarDesign`, `table-controls.ts`): the
-// search box, Filter and the chips, and no other control.
-test("k-bar: the Agents page and the Delivery page draw the search box, Filter and the chips and no other control, quiet at rest, with Filter's count, its chips and its panel's list @phone", async ({
+// k-bar on the Agents page and the Evals tab's merge timeline (`expectBarDesign`,
+// `table-controls.ts`): the search box, Filter and the chips, and no other control.
+test("k-bar: the Agents page and the Evals tab's merge timeline draw the search box, Filter and the chips and no other control, quiet at rest, with Filter's count, its chips and its panel's list @phone", async ({
   page,
 }, testInfo) => {
   test.setTimeout(180_000);
@@ -245,13 +250,13 @@ test("k-bar: the Agents page and the Delivery page draw the search box, Filter a
   }
 });
 
-// SLOW(>=2s): the same two pages, each narrowed, opened and - on the Agents page - selected at
+// SLOW(>=2s): the same two surfaces, each narrowed, opened and - on the Agents page - selected at
 // each of this project's widths.
-// k-no-growth on the Agents page and the Delivery page (`expectNoGrowth`, `table-controls.ts`).
-// The Delivery page's list marks no row: `PRList` hands `useDataTable` no `selection`
-// (`features/delivery/PRList.tsx`), and a press on a row opens that one pull request's details,
-// which marks nothing for an action.
-test("k-no-growth: no narrowing, panel or selection on the Agents page or the Delivery page moves the first row, in the layout its bar's width gives @phone", async ({
+// k-no-growth on the Agents page and the Evals tab's merge timeline (`expectNoGrowth`,
+// `table-controls.ts`). The Evals tab's merge timeline list marks no row: `PRList` hands
+// `useDataTable` no `selection` (`features/delivery/PRList.tsx`), and a press on a row opens that
+// one pull request's details, which marks nothing for an action.
+test("k-no-growth: no narrowing, panel or selection on the Agents page or the Evals tab's merge timeline moves the first row, in the layout its bar's width gives @phone", async ({
   page,
 }, testInfo) => {
   test.setTimeout(180_000);
@@ -263,7 +268,7 @@ test("k-no-growth: no narrowing, panel or selection on the Agents page or the De
   }
 });
 
-test("the Agents page and the Delivery page draw every shared control their design gives them, and no other", async ({
+test("the Agents page and the Evals tab's merge timeline draw every shared control their design gives them, and no other", async ({
   page,
 }) => {
   const scene = await seedRealStackSurfaces();
@@ -273,8 +278,8 @@ test("the Agents page and the Delivery page draw every shared control their desi
     // A chip is drawn only under a narrowing. The Agents page selects rows, for a broadcast, but
     // what a mark draws - the select-all header's count and the broadcast composer
     // (`features/agents/AgentsPage.tsx`) - carries no `data-control` and is no control the design
-    // gives the page, so no row is marked here. The Delivery page's list selects none: `PRList`
-    // hands `useDataTable` no `selection` (`features/delivery/PRList.tsx`).
+    // gives the page, so no row is marked here. The Evals tab's merge timeline list selects none:
+    // `PRList` hands `useDataTable` no `selection` (`features/delivery/PRList.tsx`).
     await surface.narrow();
     const expected = [...SURFACE_CONTROLS[name]].sort();
     for (const wanted of expected) {
@@ -398,7 +403,7 @@ test("k-inbox-height: the Inbox's first item starts within 203 px of the window 
 });
 
 // SLOW(>=2s): three pages' own controls, each pressed from the keyboard at two widths.
-test("the Agents page, the Delivery page and the project List keep the keyboard focus when a press takes its own control away, at 1440 and 390", async ({
+test("the Agents page, the Evals tab and the project List keep the keyboard focus when a press takes its own control away, at 1440 and 390", async ({
   page,
 }) => {
   await seedAgents();
@@ -445,31 +450,34 @@ test("the Agents page, the Delivery page and the project List keep the keyboard 
     await expect(clear).toHaveCount(0);
     await after(`Agents page at ${at}`, "Enter on Clear selection");
 
-    // The Delivery page's Window control: a new preset changes the window under the list's
-    // trigger the reader is on, which stays mounted (`WindowControl.tsx`). The seeded window is a
-    // custom range, the last option: ArrowUp opens the list on it, ArrowUp again moves to the last
+    // The Evals tab's Window control: a new preset changes the window under the list's trigger
+    // the reader is on, which stays mounted (`WindowControl.tsx`). The seeded window is a custom
+    // range, the last option: ArrowUp opens the list on it, ArrowUp again moves to the last
     // preset, and Enter picks that. The pick hands the focus back to the trigger, so `after`'s
     // poll ends at once; the read still sees the press's result, because `toHaveURL` waits for
     // the commit that wrote the new window.
-    await page.goto(`/delivery?${DELIVERY_WINDOW}&mode=list`);
+    await page.goto(evalsTabPath(`${TIMELINE_FIXTURE_QUERY}&mode=list`));
+    await expectEvalsTab(page);
     const windowList = listTrigger(main, "Window");
     await windowList.focus();
     await page.keyboard.press("ArrowUp");
     await page.keyboard.press("ArrowUp");
     await page.keyboard.press("Enter");
     await expect(page).not.toHaveURL(/from=2024-06-01/);
-    await after(`Delivery page at ${at}`, "Enter on the Window list's last preset");
+    await after(`Evals tab at ${at}`, "Enter on the Window list's last preset");
 
-    // The Delivery page's clear brush window: it goes with the brush.
+    // The Evals tab's merge timeline clear brush window: it goes with the brush.
     await page.goto(
-      `/delivery?${DELIVERY_WINDOW}&mode=list&ws=2024-06-01T06%3A00%3A00Z&we=2024-06-01T18%3A00%3A00Z`
+      evalsTabPath(
+        `${TIMELINE_FIXTURE_QUERY}&mode=list&ws=2024-06-01T06%3A00%3A00Z&we=2024-06-01T18%3A00%3A00Z`
+      )
     );
+    await expectEvalsTab(page);
     const brush = main.getByRole("button", { exact: true, name: "clear brush window" });
     await brush.focus();
     await page.keyboard.press("Enter");
     await expect(brush).toHaveCount(0);
-    await after(`Delivery page at ${at}`, "Enter on clear brush window");
-
+    await after(`Evals tab at ${at}`, "Enter on clear brush window");
     // The project List's interrupted-action notice: Dismiss and Finish each take the notice
     // with them. The action is the record a stopped New epic leaves, here naming an open epic,
     // so Finish adopts its member and ends.
@@ -582,10 +590,11 @@ const DELIVERY_COLUMN_FILTERS: Record<string, "picks" | "text"> = {
  *  holds. */
 async function readColumnFilters(
   page: Page,
+  scope: Locator | Page,
   table: string,
   expected: Record<string, "picks" | "text">
 ): Promise<void> {
-  const headers = page.getByRole("columnheader");
+  const headers = scope.getByRole("columnheader");
   // Each caller waited for the table's first row, so its header row is drawn, and the assertion
   // below fails a read that missed a filter.
   const named = await headers.evaluateAll((cells) =>
@@ -618,7 +627,7 @@ async function readColumnFilters(
   for (const [name, kind] of Object.entries(expected)) {
     // A column that already narrows reads `Filter Status: 4 picked`, which is the project
     // List's own opening view.
-    const trigger = page.getByRole("button", {
+    const trigger = scope.getByRole("button", {
       name: new RegExp(`^Filter ${name}(: \\d+ picked)?$`),
     });
     await expect(trigger, `${table}: no filter control on ${name}`).toHaveCount(1);
@@ -667,7 +676,7 @@ test("every column that narrows does it from its own header, and no page draws a
   const scene = await seedSurfaces();
   const list = await openSurface(page, "project List", scene);
   await expect(list.firstRow).toBeVisible();
-  await readColumnFilters(page, "the project List", LIST_COLUMN_FILTERS);
+  await readColumnFilters(page, list.root, "the project List", LIST_COLUMN_FILTERS);
 
   // Typing in a column of values leaves only the matching options.
   const status = page.getByRole("button", { name: /^Filter Status(: \d+ picked)?$/ });
@@ -685,12 +694,17 @@ test("every column that narrows does it from its own header, and no page draws a
   await status.click();
 
   await seedDeliveryFixture();
-  const delivery = await openSurface(page, "Delivery page", {
+  const delivery = await openSurface(page, "Evals merge timeline", {
     ...scene,
-    deliveryQuery: DELIVERY_WINDOW,
+    deliveryQuery: TIMELINE_FIXTURE_QUERY,
   });
   await expect(delivery.firstRow).toBeVisible();
-  await readColumnFilters(page, "the Delivery list", DELIVERY_COLUMN_FILTERS);
+  await readColumnFilters(
+    page,
+    delivery.root,
+    "the Evals merge timeline list",
+    DELIVERY_COLUMN_FILTERS
+  );
 });
 
 // SLOW(>=2s): eleven seeded rows read through each of the Inbox's own parameters.
@@ -883,19 +897,20 @@ test("the project List, the Board and the Agents page open the rows their parame
   await expect(page.locator("[data-agent-row]")).toHaveCount(0);
 });
 
-test("the Delivery page's facet parameters open the pull requests they name", async ({ page }) => {
+test("the Evals tab's merge timeline facet parameters open the pull requests they name", async ({
+  page,
+}) => {
   await page.setViewportSize({ height: 900, width: 1600 });
   await seedDeliveryFixture();
   const listed = async (query: string): Promise<string[]> => {
-    await page.goto(`/delivery?${DELIVERY_WINDOW}&mode=list&${query}`);
-    await expect(page.getByRole("heading", { level: 1, name: "Delivery timeline" })).toBeVisible();
-    await expect(page.locator("table")).not.toHaveCount(0);
-    return page
+    const timeline = await openEvalsTimeline(page, `${TIMELINE_FIXTURE_QUERY}&mode=list&${query}`);
+    await expect(timeline.locator("table")).not.toHaveCount(0);
+    return timeline
       .locator("[data-pr-row]")
       .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-pr-row") ?? ""));
   };
   // Two pull requests in the window: #1, shipped and attributed to ACME-1, and #2, a rework
-  // with no issue. The page spells each facet in the address with its own key, not the
+  // with no issue. The timeline spells each facet in the address with its own key, not the
   // server's: `parentAgent`, never `parent_agent`.
   // The list opens newest merge first, so #2, merged at 03:00, is above #1, merged at 01:00.
   const both = ["acme/widgets#2", "acme/widgets#1"];
@@ -911,7 +926,7 @@ test("the Delivery page's facet parameters open the pull requests they name", as
   expect(await listed("session=__no_session__"), "?session=").toEqual([]);
   // ACME-1, the issue #1 is attributed to, is the window's one P0; #2 links no issue at all.
   expect(await listed("priority=0"), "?priority=").toEqual(["acme/widgets#1"]);
-  const knownChips = await chipNames(page.locator("main"));
+  const knownChips = await chipNames(evalsSection(page, "timeline"));
   expect(knownChips, "?priority=: the known value's chip").not.toEqual([]);
   // A value that names no value of its facet is kept, as at the merge base (R5): Dispatch
   // selects no pull request by it, so beside a known value the list is the one the known value
@@ -921,7 +936,7 @@ test("the Delivery page's facet parameters open the pull requests they name", as
     "acme/widgets#1",
   ]);
   expect(
-    await chipNames(page.locator("main")),
+    await chipNames(evalsSection(page, "timeline")),
     "?priority= beside an unknown value: the control row's chips"
   ).toEqual(["Remove Priority: P9 filter", ...knownChips]);
   for (const [query, chip] of [
@@ -931,22 +946,23 @@ test("the Delivery page's facet parameters open the pull requests they name", as
   ] as const) {
     // The count is the answer's for the address (`counted`), so the rows read after it are
     // Dispatch's answer, not a table drawn before one came.
-    await page.goto(`/delivery?${DELIVERY_WINDOW}&mode=list&${query}`);
-    await expect(page.getByText("0 PRs in current filter/window"), `?${query} alone`).toBeVisible();
-    await expect(page.locator("[data-pr-row]"), `?${query} alone`).toHaveCount(0);
-    expect(await chipNames(page.locator("main")), `?${query} alone: its chip`).toEqual([chip]);
+    const timeline = await openEvalsTimeline(page, `${TIMELINE_FIXTURE_QUERY}&mode=list&${query}`);
+    await expect(
+      timeline.getByText("0 PRs in current filter/window"),
+      `?${query} alone`
+    ).toBeVisible();
+    await expect(timeline.locator("[data-pr-row]"), `?${query} alone`).toHaveCount(0);
+    expect(await chipNames(timeline), `?${query} alone: its chip`).toEqual([chip]);
   }
   // ACME-1 carries no component, and #2 links no issue at all, so the server counts only the
   // attributed pull request under the placeholder.
   expect(await listed("component=__no_component__"), "?component=").toEqual(["acme/widgets#1"]);
   // And the window and the mode: a preset window outside the fixture's day lists nothing, and
   // without `mode=list` there is no table at all.
-  await page.goto(`/delivery?window=7d&mode=list`);
-  await expect(page.getByRole("heading", { level: 1, name: "Delivery timeline" })).toBeVisible();
-  await expect(page.locator("[data-pr-row]")).toHaveCount(0);
-  await page.goto(`/delivery?${DELIVERY_WINDOW}`);
-  await expect(page.getByRole("heading", { level: 1, name: "Delivery timeline" })).toBeVisible();
-  await expect(page.locator("[data-pr-row]")).toHaveCount(0);
+  const sevenDays = await openEvalsTimeline(page, "window=7d&mode=list");
+  await expect(sevenDays.locator("[data-pr-row]")).toHaveCount(0);
+  const chartMode = await openEvalsTimeline(page, TIMELINE_FIXTURE_QUERY);
+  await expect(chartMode.locator("[data-pr-row]")).toHaveCount(0);
 });
 
 // SLOW(>=2s): four parameters, each set, read in the address and found again after a reload.
@@ -996,14 +1012,14 @@ test("the four parameters this change adds ride in the address and survive a rel
   await expect(control(controlRow(tab), CONTROL.searchBox)).toHaveValue("plan");
   await expect(page.locator('[data-testid^="artifact-"]')).toHaveCount(1);
 
-  // The Delivery page's `?sort=`, absent until a header is pressed.
-  await page.goto(`/delivery?${DELIVERY_WINDOW}&mode=list`);
-  await expect(page.locator("[data-pr-row]").first()).toBeVisible();
+  // The Evals tab's merge timeline list's `?sort=`, absent until a header is pressed.
+  const timeline = await openEvalsTimeline(page, `${TIMELINE_FIXTURE_QUERY}&mode=list`);
+  await expect(timeline.locator("[data-pr-row]").first()).toBeVisible();
   await expect(page).not.toHaveURL(/[?&]sort=/);
-  await page.getByRole("button", { exact: true, name: "Author" }).click();
+  await timeline.getByRole("button", { exact: true, name: "Author" }).click();
   await expect(page).toHaveURL(/[?&]sort=author/);
   await page.reload();
-  await expect(page, "the Delivery page's sort is gone after a reload").toHaveURL(
+  await expect(page, "the Evals tab's merge timeline sort is gone after a reload").toHaveURL(
     /[?&]sort=author/
   );
 
@@ -1706,7 +1722,7 @@ test("k-keep: the priorities page keeps its search, column filter and chip, grou
   await expect(control(main, CONTROL.selectionBar), "x again left it marked").toHaveCount(0);
 });
 
-test("k-keep: the Delivery list still answers the keyboard and stays windowed, and each page's own bindings still run", async ({
+test("k-keep: the Evals tab's merge timeline list still answers the keyboard and stays windowed, and each page's own bindings still run", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1600 });
@@ -1726,23 +1742,24 @@ test("k-keep: the Delivery list still answers the keyboard and stays windowed, a
             1, 1, false, null, ARRAY[]::text[], false
        FROM generate_series(1, ${extra}) AS n`
   );
-  await page.goto(`/delivery?${DELIVERY_WINDOW}&mode=list`);
-  const box = control(page.getByTestId("main-content"), CONTROL.dataTable);
+  const timeline = await openEvalsTimeline(page, `${TIMELINE_FIXTURE_QUERY}&mode=list`);
+  const box = control(timeline, CONTROL.dataTable);
   const prs = box.locator("tbody tr[data-pr-row]");
   const first = prs.and(box.locator('[data-index="0"]'));
   const last = prs.and(box.locator(`[data-index="${seeded - 1}"]`));
   await expect(first).toBeVisible();
   // The first row has mounted in the shared table, so the count is of its drawn window.
-  expect(await prs.count(), "the Delivery list draws all seeded pull requests").toBeLessThan(
-    seeded
-  );
+  expect(
+    await prs.count(),
+    "the Evals tab's merge timeline list draws all seeded pull requests"
+  ).toBeLessThan(seeded);
   await expect(last, "the last pull request is drawn before scrolling").toHaveCount(0);
   await box.evaluate((node) => {
     node.scrollTop = node.scrollHeight;
   });
   await expect(
     last,
-    "scrolling the Delivery list does not draw its last pull request"
+    "scrolling the Evals tab's merge timeline list does not draw its last pull request"
   ).toBeVisible();
   await box.evaluate((node) => {
     node.scrollTop = 0;
@@ -3358,7 +3375,7 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   ).toEqual(PILL_CLASSES_AT_THE_BASE);
 });
 
-// SLOW(>=2s): eleven tables across five pages, each seeded and read.
+// SLOW(>=2s): eight tables across three pages, each seeded and read.
 test("every table with no controls draws its rows in the shared markup and offers no search, filter or sort", async ({
   page,
 }) => {
@@ -3471,21 +3488,6 @@ test("every table with no controls draws its rows in the shared markup and offer
     await readPlainTable(name);
   }
 
-  await seedPipelineFixture();
-  await page.goto(`/pipeline?at=${PIPELINE_AT}`);
-  await expect(page.getByRole("heading", { level: 1, name: "Pipeline" })).toBeVisible();
-  for (const name of ["PR CI: slowest jobs", "PR CI: jobs that failed in the last 24 hours"]) {
-    await readPlainTable(name);
-  }
-
-  // No second delivery fixture: `seedPipelineFixture` already wrote the one delivery settings
-  // row, and a second insert is refused by its primary key. The measures table is behind the
-  // panel's own fold, which the page opens shut.
-  await page.goto(`/delivery?${TIMELINE_FIXTURE_QUERY}`);
-  await expect(page.getByRole("heading", { level: 1, name: "Delivery timeline" })).toBeVisible();
-  await page.getByRole("button", { name: /Definitions & alternatives/ }).click();
-  await readPlainTable("Per day (UTC), newest first");
-
   await page.goto(`/issues/${stepped.key}/steps`);
   await readPlainTable("Steps of task default");
 
@@ -3506,7 +3508,7 @@ interface DrawnItem {
 }
 
 /** The four lists R8's row reads, each named as its failures name it. */
-type ItemList = "project Board" | "project List" | "Agents page" | "Delivery list";
+type ItemList = "project Board" | "project List" | "Agents page" | "Evals merge timeline list";
 
 /** What R8 holds one row or card to: the parts it drew at the base, and its box there. Each size
  *  is the px the base's CSS gave it, which no font moves; a height the fonts decide is `"lines"`
@@ -3671,9 +3673,21 @@ async function drawnItems(items: Locator, list: string): Promise<DrawnItem[]> {
  * served to this row in place of `web/dist` by `DISPATCH_E2E_SERVER_WEB_DIST` (e2e/run-server.sh),
  * over the row's own seed, and the row was run over it in both projects, with a line that printed
  * each list's last reading (`drawnItems`, and `linedHeights` for the lists whose heights the fonts
- * decide). The Delivery list's rows are found by `tbody tr[aria-rowindex]`, because the rows of
- * the merge base bdbce69a carry no `data-pr-row`: every build read writes `aria-rowindex` on each
- * pull request's row in the list's body.
+ * decide). The Evals merge timeline list's rows are found by `tbody tr[aria-rowindex]`, because the
+ * rows of the merge base bdbce69a carry no `data-pr-row`: every build read writes `aria-rowindex`
+ * on each pull request's row in the list's body.
+ *
+ * Two sizes come from another base: INFRA-2918's branch before its merge of this row's commit,
+ * 94d1a8f8741d66ef5938bafcc74ee928cd306f11, where the Evals tab replaced the Delivery page. That
+ * branch draws the Delivery list (`features/delivery/PRList.tsx`) in the tab's merge timeline
+ * section, whose box is wider than the page's was, and it widens a column to its header's own
+ * width (`table-layout.ts`'s `headerWidths`), which takes the List's `chromium` rows from 2335.19
+ * to 2334 px. Each is that base's size, read the same way, with its web build served by
+ * `DISPATCH_E2E_SERVER_WEB_DIST` to the merge's head 3aca4e44, in builds Jobs
+ * `farm-e2e-rows-57z7p` (`chromium`) and `farm-e2e-rows-5jcsb` (`iphone`) on 2026-12-04: the
+ * Evals merge timeline list's rows at 1224 px in `chromium` and 1228 px in `iphone`, and the
+ * List's `chromium` rows at 2334 px. The head drew the same widths (Jobs `farm-e2e-rows-rdkt6`
+ * and `farm-e2e-rows-hwwrw`).
  *
  * Every size kept as a number is one the CSS fixes, which a runner with other fonts draws the
  * same: none moved when this pod drew the lists in three other fonts (`linedHeights`). The Board
@@ -3682,12 +3696,12 @@ async function drawnItems(items: Locator, list: string): Promise<DrawnItem[]> {
  * from `md`. A List row is the cell's `py-2` and border with its tallest cell: one 20 px title
  * line, `space-y-1` and the 20 px asks badge (61 px), else the 32 px priority control (49 px); at
  * 390 the title link's 44 px and `space-y-1`, with the badge (85 px) or without (65 px). The
- * List's 2335.19 and 2122.69 px are its columns' widths, the title's a share of the box
- * (`ISSUE_TABLE_COLUMNS`), so no text sets them. An Agents row at 1440 is one line from `md`
- * (`md:flex-nowrap`): `border`, `py-1.5` and its 32 px controls. The Delivery row is the table's
- * 36 px row height and its filled width. The heights the fonts do decide - the Board's cards and
- * the Agents rows at 390, where a link's line box and how many lines the controls wrap onto
- * follow the font - are `"lines"`.
+ * List's 2334 and 2122.69 px are its columns' widths, the title's a share of the box
+ * (`ISSUE_TABLE_COLUMNS`) and each column at least its header's width, so no text sets them. An
+ * Agents row at 1440 is one line from `md` (`md:flex-nowrap`): `border`, `py-1.5` and its 32 px
+ * controls. A row of the Evals merge timeline list is the table's 36 px row height and its filled
+ * width. The heights the fonts do decide - the Board's cards and the Agents rows at 390, where a
+ * link's line box and how many lines the controls wrap onto follow the font - are `"lines"`.
  */
 const ITEMS_AT_THE_BASE: Partial<Record<string, Record<ItemList, readonly ItemAtTheBase[]>>> = {
   chromium: {
@@ -3733,42 +3747,42 @@ const ITEMS_AT_THE_BASE: Partial<Record<string, Record<ItemList, readonly ItemAt
     ],
     "project List": [
       {
-        box: [61, 2335.19, 2335.19],
+        box: [61, 2334, 2334],
         parts:
           'checkbox "Select CORE-1" | "Priority" | combobox "Priority of CORE-1" | link "CORE-1" | link "CORE-1 Keyboard issue" | "1" | "Triage" | "No epic" | "alice" | "alice" | "1" | time',
       },
       {
-        box: [49, 2335.19, 2335.19],
+        box: [49, 2334, 2334],
         parts:
           'checkbox "Select CORE-2" | "Priority" | combobox "Priority of CORE-2" | link "CORE-2" | link "CORE-2 Rollout plan" | "Triage" | "No epic" | "alice" | "alice" | time',
       },
       {
-        box: [61, 2335.19, 2335.19],
+        box: [61, 2334, 2334],
         parts:
           'checkbox "Select CORE-3" | "Priority" | combobox "Priority of CORE-3" | link "CORE-3" | link "CORE-3 Rollout order" | "1" | "Todo" | "No epic" | "alice" | "alice" | "frontend" | "1" | time',
       },
       {
-        box: [61, 2335.19, 2335.19],
+        box: [61, 2334, 2334],
         parts:
           'checkbox "Select CORE-4" | "Priority" | combobox "Priority of CORE-4" | link "CORE-4" | link "CORE-4 Rollout budget" | "1" | "Todo" | "No epic" | "alice" | "alice" | "backend" | "1" | time',
       },
       {
-        box: [61, 2335.19, 2335.19],
+        box: [61, 2334, 2334],
         parts:
           'checkbox "Select CORE-5" | "Priority" | combobox "Priority of CORE-5" | link "CORE-5" | link "CORE-5 Ledger mirror" | "1" | "Todo" | "No epic" | "alice" | "alice" | "frontend" | "1" | time',
       },
       {
-        box: [61, 2335.19, 2335.19],
+        box: [61, 2334, 2334],
         parts:
           'checkbox "Select CORE-6" | "Priority" | combobox "Priority of CORE-6" | link "CORE-6" | link "CORE-6 Clock drift" | "1" | "Todo" | "No epic" | "alice" | "alice" | "backend" | "1" | time',
       },
       {
-        box: [61, 2335.19, 2335.19],
+        box: [61, 2334, 2334],
         parts:
           'checkbox "Select CORE-7" | "Priority" | combobox "Priority of CORE-7" | link "CORE-7" | link "CORE-7 Replay window" | "1" | "Todo" | "No epic" | "alice" | "alice" | "frontend" | "1" | time',
       },
       {
-        box: [61, 2335.19, 2335.19],
+        box: [61, 2334, 2334],
         parts:
           'checkbox "Select CORE-8" | "Priority" | combobox "Priority of CORE-8" | link "CORE-8" | link "CORE-8 Lease handover" | "1" | "Todo" | "No epic" | "alice" | "alice" | "backend" | "1" | time',
       },
@@ -3785,14 +3799,14 @@ const ITEMS_AT_THE_BASE: Partial<Record<string, Record<ItemList, readonly ItemAt
           'checkbox "Select Reviewer for broadcast" | button "Reviewer" | link "Open live conversation with Reviewer" | button "Copy session ID 019a1c03-2f0d-7c4c-ab85-0c7d1e4f5a03" | button "Copy session title Reviewer" | link "box-1" | "· reviewer" | "reviewer" | time | button "Pin Reviewer"',
       },
     ],
-    "Delivery list": [
+    "Evals merge timeline list": [
       {
-        box: [36, 1152, 1152],
+        box: [36, 1224, 1224],
         parts:
           '"Jun 1, 3:00 AM" | link "widgets#2" | "fix: a waiting widget" | "No issue" | "No session" | "octocat" | "+" | "4" | "-" | "1" | "waiting" | "rework"',
       },
       {
-        box: [36, 1152, 1152],
+        box: [36, 1224, 1224],
         parts:
           '"Jun 1, 1:00 AM" | link "widgets#1" | "feat: a shipped widget" | "ACME-1 · P0" | "No session" | "octocat" | "+" | "12" | "-" | "3" | button "Open deploy run #500" | "Jun 1, 1:40 AM" | "40m"',
       },
@@ -3893,14 +3907,14 @@ const ITEMS_AT_THE_BASE: Partial<Record<string, Record<ItemList, readonly ItemAt
           'checkbox "Select Reviewer for broadcast" | button "Reviewer" | link "Open live conversation with Reviewer" | button "Copy session ID 019a1c03-2f0d-7c4c-ab85-0c7d1e4f5a03" | button "Copy session title Reviewer" | link "box-1" | "· /srv/reviewer" | "reviewer" | time | button "Pin Reviewer"',
       },
     ],
-    "Delivery list": [
+    "Evals merge timeline list": [
       {
-        box: [36, 1152, 1152],
+        box: [36, 1228, 1228],
         parts:
           '"Jun 1, 3:00 AM" | link "widgets#2" | "fix: a waiting widget" | "No issue" | "No session" | "octocat" | "+" | "4" | "-" | "1" | "waiting" | "rework"',
       },
       {
-        box: [36, 1152, 1152],
+        box: [36, 1228, 1228],
         parts:
           '"Jun 1, 1:00 AM" | link "widgets#1" | "feat: a shipped widget" | "ACME-1 · P0" | "No session" | "octocat" | "+" | "12" | "-" | "3" | button "Open deploy run #500" | "Jun 1, 1:40 AM" | "40m"',
       },
@@ -3940,7 +3954,7 @@ function priorityAtTheHead(parts: string): string {
 // R8: "The rows, the cards, the reading pane and the panes' widths do not change." The Inbox's
 // rows and its reading pane are the stub row's (`table-controls.stub.e2e.ts`), and the tables
 // with no controls the row above; this one holds the Board's cards and the rows of the Agents
-// page, the project List and the Delivery list to what they drew at the base
+// page, the project List and the Evals tab's merge timeline list to what they drew at the base
 // (`ITEMS_AT_THE_BASE`), item by item: the same parts, in the same order, save the priority's,
 // which is the shared list's trigger now (`priorityAtTheHead`), in a box of the same
 // size, where a height the fonts decide is the one its lines and the base's classes give it
@@ -3948,13 +3962,13 @@ function priorityAtTheHead(parts: string): string {
 // to their heights at the base too, and the Repository row's value in the header's Details to the
 // box of the shared trigger that replaces the base's text box (`REPOSITORY_LINE`), at 1024x768,
 // between `md` and `xl`. With touch the trigger reaches 44 px without enlarging its wrapper.
-// The Delivery list draws clock times in the browser's own zone and words, so both are pinned to
-// those used to measure the base.
+// The merge timeline list draws clock times in the browser's own zone and words, so both are
+// pinned to those used to measure the base.
 test.describe("R8's rows and cards", () => {
   test.use({ locale: "en-US", timezoneId: "UTC" });
 
   // SLOW(>=2s): six pages over two seeded fixtures, each list read until it is the base's.
-  test("the Board's cards and the rows of the Agents page, the project List and the Delivery list draw the parts and the size they had at the base @phone", async ({
+  test("the Board's cards and the rows of the Agents page, the project List and the Evals tab's merge timeline list draw the parts and the size they had at the base @phone", async ({
     page,
   }, testInfo) => {
     // Measured in an issue pod (two cores), one worker: the row took 23.6 s in Chromium. A list
@@ -4001,12 +4015,12 @@ test.describe("R8's rows and cards", () => {
         list: "[data-agents-list]",
       },
       {
-        name: "Delivery list",
+        name: "Evals merge timeline list",
         noun: "row",
         open: async () => {
-          await page.goto(`/delivery?${DELIVERY_WINDOW}&mode=list`);
+          await openEvalsTimeline(page, `${TIMELINE_FIXTURE_QUERY}&mode=list`);
         },
-        items: main.locator("tbody tr[aria-rowindex]"),
+        items: evalsSection(page, "timeline").locator("tbody tr[aria-rowindex]"),
         list: "table",
       },
     ];
@@ -4260,9 +4274,10 @@ test("a table that holds the keyboard focus scrolls freely, and the focus moves 
   await expect(pickedBox).toBeChecked();
   await expect(bar).toContainText("1 selected");
 
-  // The Delivery list, over the delivery fixture and 120 more pull requests merged in its
-  // window. A press on one of its rows opens that row's details, so the row takes the focus as
-  // its keys give it one. It marks nothing, so its scroll and its focus are all there is to read.
+  // The Evals tab's merge timeline list, over the delivery fixture and 120 more pull requests
+  // merged in its window. A press on one of its rows opens that row's details, so the row takes
+  // the focus as its keys give it one. It marks nothing, so its scroll and its focus are all there
+  // is to read.
   await seedDeliveryFixture();
   await sql(
     `INSERT INTO delivery_pull_requests (
@@ -4275,17 +4290,17 @@ test("a table that holds the keyboard focus scrolls freely, and the focus moves 
             1, 1, false, null, ARRAY[]::text[], false
        FROM generate_series(1, 120) AS n`
   );
-  await page.goto(`/delivery?${DELIVERY_WINDOW}&mode=list`);
-  const prBox = control(main, CONTROL.dataTable);
+  const timeline = await openEvalsTimeline(page, `${TIMELINE_FIXTURE_QUERY}&mode=list`);
+  const prBox = control(timeline, CONTROL.dataTable);
   const pickedRow = prBox.locator("tbody tr[data-pr-row]").nth(2);
   await expect(pickedRow).toBeVisible();
   const pickedPR = (await pickedRow.getAttribute("data-pr-row")) ?? "";
   await pickedRow.focus();
   const delivery = await wheelOver(prBox, "data-pr-row", pickedPR);
   console.log(
-    `Delivery list, ${pickedPR} focused: ${delivery.readings.join(" ")}; the focus ends on ${delivery.ended}`
+    `Evals merge timeline list, ${pickedPR} focused: ${delivery.readings.join(" ")}; the focus ends on ${delivery.ended}`
   );
-  expect(delivery.wrong, `Delivery list: ${delivery.wrong.join("; ")}`).toEqual([]);
+  expect(delivery.wrong, `Evals merge timeline list: ${delivery.wrong.join("; ")}`).toEqual([]);
 });
 
 // INFRA-3135's review round 1 (thread PRRT_kwDORFy7ds63p6zU): Blocked on you counts the whole
@@ -4429,9 +4444,9 @@ test("a group card's Rename by Enter keeps the keyboard focus once its write lan
   ] as const) {
     const name = `Crew at ${width}`;
     await page.setViewportSize({ height, width });
-    await page.goto("/delivery?mode=list");
-    await expect(page.getByText("3 PRs in current filter/window")).toBeVisible();
-    await openFilterPanel(page);
+    const timeline = await openEvalsTimeline(page, "mode=list");
+    await expect(timeline.getByText("3 PRs in current filter/window")).toBeVisible();
+    await openFilterPanel(page, timeline);
     await page.getByRole("button", { name: "Edit groups" }).click();
     const editor = page.getByRole("dialog", { name: "Session groups" });
     await editor.getByRole("checkbox", { exact: true, name: session }).check();
@@ -4458,33 +4473,42 @@ test("a group card's Rename by Enter keeps the keyboard focus once its write lan
   }
 });
 
-// SLOW(>=2s): the Delivery page opened eight times, at two widths, by two presses, with its Window
-// control scrolled wholly out of sight and left wholly in sight.
+// SLOW(>=2s): the Evals tab opened eight times, at two widths, by two presses, with its merge
+// timeline toggle scrolled wholly out of sight and left wholly in sight.
 // INFRA-3135, round 22 (the tester's, measured in builds Jobs infra-3135-p3g-h and -p3g-b at
-// da0804df and a1c78223, and this row in -p3-red-h at da0804df): with a brush window set - the
-// address's `ws` and `we`, as a drag along the chart's time axis sets them - the Delivery page's
-// header draws "clear brush window" in its generated line. Its press takes the button away with
-// the brush, and the header's hand-off (`useFocusPlace` in DeliveryPage.tsx), finding no other
-// control in that line, focuses the Window control on the line above with the browser's own
-// scroll. With the page scrolled so that the select stands wholly above the window and the button
-// wholly in it, the page scrolls back to the select, by Enter and by a click. With the select's
-// foot 8 px above the window it scrolls 153 px in Chromium and Firefox and 52 px in WebKit at
-// 390, and 62, 62 and 68 px at 1440, at da0804df and at a1c78223 alike; with its foot 2 px above,
-// as this row places it, 147, 147 and 46 px at 390 and 56, 56 and 62 px at 1440 at da0804df, in
-// both runs of each. The architect's ruling of 2026-11-21 12:25Z: a walk-back never scrolls to
-// reach a control out of sight; it passes over those and lands on the region's own stop where
-// none is in sight, and only a landing partly in sight may be scrolled, the least distance that
-// shows it whole. With the select wholly in sight the focus lands on it and nothing scrolls. A
-// focused control taken away, for which Firefox and WebKit fire no `focusout`, and each engine's
-// own scroll of a focused control into view: the clause of the `webkit` and `firefox` projects
-// that names the page-own focus row (e2e/README.md, "The Playwright configuration").
-test("clear brush window pressed with the Window control scrolled out of sight scrolls the Delivery page nothing and hands the focus to no control out of sight @firefox @webkit", async ({
+// da0804df and a1c78223, and this row in -p3-red-h at da0804df, on the Delivery page the Evals
+// tab replaced): with a brush window set - the address's `ws` and `we`, as a drag along the
+// chart's time axis sets them - the page's header drew "clear brush window", and its press, which
+// takes the button away with the brush, handed the focus to the Window select on the line above
+// with the browser's own scroll. With the select's foot 8 px above the window it scrolled 153 px
+// in Chromium and Firefox and 52 px in WebKit at 390, and 62, 62 and 68 px at 1440, at da0804df
+// and at a1c78223 alike; with its foot 2 px above, 147, 147 and 46 px at 390 and 56, 56 and 62 px
+// at 1440 at da0804df, in both runs of each. The architect's ruling of 2026-11-21 12:25Z: a
+// walk-back never scrolls to reach a control out of sight; it passes over those and lands on the
+// region's own stop where none is in sight, and only a landing partly in sight may be scrolled,
+// the least distance that shows it whole. On the Evals tab the merge timeline's header draws
+// "clear brush window" in its brush line, and the section's hand-off (`useFocusPlace` in
+// web/src/features/evals/TimelineSection.tsx), finding no other control in that line, hands the
+// focus to the merge timeline toggle on the line above while any part of it is in sight, else to
+// the main content's own stop with no scroll. This row scrolls the toggle's foot 2 px above the
+// visible top, or its top 240 px under it, with the button wholly in sight, and presses the
+// button by Enter and by a click: the page scrolls no more than the cleared brushed-days lines
+// above shift it, and the focus lands on the toggle when it is in sight and on no control out of
+// sight. A focused control taken away, for which Firefox and WebKit fire no `focusout`, and each
+// engine's own scroll of a focused control into view: the clause of the `webkit` and `firefox`
+// projects that names the page-own focus row (e2e/README.md, "The Playwright configuration").
+test("clear brush window pressed with the merge timeline toggle scrolled out of sight scrolls the Evals tab nothing and hands the focus to no control out of sight @firefox @webkit", async ({
   page,
 }) => {
   test.setTimeout(120_000);
   await seedDeliveryFixture();
+  // One logged eval below the merge timeline guarantees scroll room to place the toggle above the
+  // viewport at 1440x900 while keeping `clear brush window` wholly in sight.
+  await registerEval("ACME", { name: "Logged spacer", slug: "logged-spacer" });
   // A brush window inside the fixture's day, as a drag along the chart's time axis sets it.
-  const brushed = `/delivery?${TIMELINE_FIXTURE_QUERY}&ws=2024-06-01T06%3A00%3A00Z&we=2024-06-01T18%3A00%3A00Z`;
+  const brushed = evalsTabPath(
+    `${TIMELINE_FIXTURE_QUERY}&ws=2024-06-01T06%3A00%3A00Z&we=2024-06-01T18%3A00%3A00Z`
+  );
   const wrong: string[] = [];
   for (const size of [
     { height: 900, width: 1440 },
@@ -4493,21 +4517,24 @@ test("clear brush window pressed with the Window control scrolled out of sight s
     await page.setViewportSize(size);
     for (const placed of ["out of sight", "in sight"] as const) {
       for (const press of ["Enter", "click"] as const) {
-        const at = `${size.width}x${size.height}, the Window control ${placed}, by ${press}`;
+        const at = `${size.width}x${size.height}, the merge timeline toggle ${placed}, by ${press}`;
         await page.goto(brushed);
-        const header = page.locator("header", {
-          has: page.getByRole("heading", { level: 1, name: "Delivery timeline" }),
+        await expectEvalsTab(page);
+        for (const id of ["cards", "ci", "deploys", "logged"]) {
+          await paintedSection(page, id);
+        }
+        const timeline = await openMergeTimeline(page);
+        const clear = timeline.getByRole("button", { exact: true, name: "clear brush window" });
+        const toggle = timeline.getByRole("button", {
+          exact: true,
+          name: "Hide the merge timeline",
         });
-        const clear = header.getByRole("button", { exact: true, name: "clear brush window" });
-        const windowSelect = listTrigger(header, "Window");
         await expect(clear, `${at}: the brush drew no clear brush window`).toBeVisible();
-        await expect(page.getByTestId("delivery-chart")).toBeVisible();
-        /** Marks the box the page scrolls in, as the reader's scroll finds it: from `xl` up the
-         *  page scrolls inside its own section where it overflows the window (main's #4631, the
-         *  section's `xl:overflow-y-auto` in DeliveryPage.tsx), else the document. Answers its
-         *  height, and whether it is the document. The reads below find the box by its mark. */
+        await expect(timeline.getByTestId("delivery-chart")).toBeVisible();
+        /** Marks the box the page scrolls in, as the reader's scroll finds it, and answers its
+         *  height and whether it is the document. The reads below find the box by its mark. */
         const markScrollBox = () =>
-          windowSelect.evaluate((node) => {
+          toggle.evaluate((node) => {
             for (const marked of document.querySelectorAll("[data-case-scroller]")) {
               marked.removeAttribute("data-case-scroller");
             }
@@ -4528,9 +4555,8 @@ test("clear brush window pressed with the Window control scrolled out of sight s
               height: scroller.scrollHeight,
             };
           });
-        // The page is drawn whole below the header, so it scrolls as far as the case needs: the
-        // box it scrolls in, and that box's height, hold across two frames. The section overflows
-        // only once the chart below has drawn, so the box is found again each time.
+        // The tab is drawn whole so it scrolls as far as the case needs: the box it scrolls in,
+        // and that box's height, hold across two frames.
         await expect
           .poll(async () => {
             const was = await markScrollBox();
@@ -4539,11 +4565,13 @@ test("clear brush window pressed with the Window control scrolled out of sight s
             return was.document === now.document && was.height === now.height;
           })
           .toBe(true);
-        // The reader's own scroll, of that box: the select's foot 2 px above the box's visible
-        // top, the button on the line under it wholly in sight; or the select's top 24 px under
-        // that top. Read with the window's own scroll, so that a hand-off that scrolls either one
-        // is caught at every width, as the row read the page before main's #4631.
-        const before = await windowSelect.evaluate((node, out) => {
+        // The reader's own scroll, of that box: the toggle's foot 2 px above the box's visible
+        // top, `clear brush window` on the line under it wholly in sight; or the toggle's top
+        // 240 px under that top (enough room for target cards above to drop their brushed-days
+        // lines without pulling the toggle out of sight in WebKit, which does no scroll
+        // anchoring). Read with the window's own scroll, so that a hand-off that scrolls either
+        // one is caught at every width.
+        const before = await toggle.evaluate((node, out) => {
           const scroller =
             document.querySelector("[data-case-scroller]") ??
             document.scrollingElement ??
@@ -4551,7 +4579,7 @@ test("clear brush window pressed with the Window control scrolled out of sight s
           const sightTop =
             scroller === document.scrollingElement ? 0 : scroller.getBoundingClientRect().top;
           const box = node.getBoundingClientRect();
-          scroller.scrollTop += out ? box.bottom - sightTop + 2 : box.top - sightTop - 24;
+          scroller.scrollTop += out ? box.bottom - sightTop + 2 : box.top - sightTop - 240;
           return {
             box: Math.round(scroller.scrollTop),
             document: scroller === document.scrollingElement,
@@ -4565,7 +4593,7 @@ test("clear brush window pressed with the Window control scrolled out of sight s
             ? 0
             : Math.round(scroller.getBoundingClientRect().top);
         });
-        const select = await windowSelect.evaluate((node) => {
+        const toggleBox = await toggle.evaluate((node) => {
           const box = node.getBoundingClientRect();
           return { bottom: Math.round(box.bottom), top: Math.round(box.top) };
         });
@@ -4574,13 +4602,13 @@ test("clear brush window pressed with the Window control scrolled out of sight s
           const box = node.getBoundingClientRect();
           return { bottom: Math.round(box.bottom), top: Math.round(box.top) };
         });
-        const selectAsPlaced =
+        const toggleAsPlaced =
           placed === "out of sight"
-            ? select.bottom < sightTop
-            : select.top >= sightTop && select.bottom <= size.height;
-        if (!selectAsPlaced || button.top < sightTop || button.bottom > size.height) {
+            ? toggleBox.bottom < sightTop
+            : toggleBox.top >= sightTop && toggleBox.bottom <= size.height;
+        if (!toggleAsPlaced || button.top < sightTop || button.bottom > size.height) {
           wrong.push(
-            `${at}: the page could not be scrolled to the case (scroll box ${before.box}, scrollY ${before.window}, select ${select.top}..${select.bottom} px, button ${button.top}..${button.bottom} px)`
+            `${at}: the page could not be scrolled to the case (scroll box ${before.box}, scrollY ${before.window}, toggle ${toggleBox.top}..${toggleBox.bottom} px, button ${button.top}..${button.bottom} px)`
           );
           continue;
         }
@@ -4595,7 +4623,7 @@ test("clear brush window pressed with the Window control scrolled out of sight s
         }
         await expect(clear, `${at}: clear brush window stayed drawn`).toHaveCount(0);
         await expect(page, `${at}: the brush stayed in the address`).not.toHaveURL(/[?&]ws=/);
-        // The header's hand-off runs in the commit that takes the button away, so it is done by now.
+        // The section's hand-off runs in the commit that takes the button away, so it is done by now.
         await nextFrames(page);
         await nextFrames(page);
         // One read is the answer: every hand-off has run, and nothing else moves the focus.
@@ -4624,22 +4652,30 @@ test("clear brush window pressed with the Window control scrolled out of sight s
           };
         }, sightTop);
         // Read after the same hand-offs as the reads above, so where the focus is is settled.
-        const onSelect = await windowSelect.evaluate((node) => node === document.activeElement);
-        const where = `${holder.name} at ${landed.top}..${landed.bottom} px, scroll box ${before.box} -> ${landed.scrolled.box}, scrollY ${before.window} -> ${landed.scrolled.window}`;
-        if (!before.document && landed.scrolled.box !== before.box) {
-          wrong.push(
-            `${at}: the page's scroll box scrolled ${landed.scrolled.box - before.box} px, to ${where}`
-          );
+        const onToggle = await toggle.evaluate((node) => node === document.activeElement);
+        const afterToggle = await toggle.evaluate((node) =>
+          Math.round(node.getBoundingClientRect().top)
+        );
+        // Clearing the brush removes the brushed-days line from every target card above the
+        // merge timeline, shrinking the document above `toggle` by `shrink`. Engines with CSS
+        // scroll anchoring (Chromium, Firefox) adjust `scrollTop` by `-shrink` so `toggle` stays
+        // at the same viewport pixel; engines without it (WebKit) leave `scrollTop` unchanged.
+        // Any scroll beyond those two is the hand-off scrolling the page.
+        const boxShrink = toggleBox.top + before.box - (afterToggle + landed.scrolled.box);
+        const windowShrink = toggleBox.top + before.window - (afterToggle + landed.scrolled.window);
+        const boxMoved = landed.scrolled.box - before.box;
+        const windowMoved = landed.scrolled.window - before.window;
+        const where = `${holder.name} at ${landed.top}..${landed.bottom} px, scroll box ${before.box} -> ${landed.scrolled.box} (shrink ${boxShrink}), scrollY ${before.window} -> ${landed.scrolled.window} (shrink ${windowShrink})`;
+        if (!before.document && Math.abs(boxMoved) > 1 && Math.abs(boxMoved + boxShrink) > 1) {
+          wrong.push(`${at}: the page's scroll box scrolled ${boxMoved} px, to ${where}`);
         }
-        if (landed.scrolled.window !== before.window) {
-          wrong.push(
-            `${at}: the window scrolled ${landed.scrolled.window - before.window} px, to ${where}`
-          );
+        if (Math.abs(windowMoved) > 1 && Math.abs(windowMoved + windowShrink) > 1) {
+          wrong.push(`${at}: the window scrolled ${windowMoved} px, to ${where}`);
         }
         if (landed.body) {
           wrong.push(`${at}: the focus is on the body, ${where}`);
-        } else if (placed === "in sight" && !onSelect) {
-          wrong.push(`${at}: the focus is on ${where}, not on the Window control`);
+        } else if (placed === "in sight" && !onToggle) {
+          wrong.push(`${at}: the focus is on ${where}, not on the merge timeline toggle`);
         } else if (!landed.ownStop && !landed.meets) {
           wrong.push(`${at}: the focus is on ${where}, out of sight`);
         }
@@ -4870,52 +4906,6 @@ test("the Inbox's agent narrowing draws the shared chip, as the row's other narr
       );
     }
   }
-  expect(wrong, wrong.join("; ")).toEqual([]);
-});
-
-/** The height of a row of the Delivery page's measures table at 1440x900 as main drew it before
- *  this change, at 143b57a7, where `MeasuresPanel.tsx` wrote its own table with `py-0.5` cells
- *  of a 16 px line: `getBoundingClientRect().height` of each `tbody tr` in Chromium, read in
- *  builds Job infra-3135-s-b-h4hh4 over the measures fixture. Rows 1 to 28 of its 29 read 21 px
- *  and the last 20.5 px, which the table's collapsed borders give it: both within the 0.5 px the
- *  row allows. */
-const MEASURES_ROW_HEIGHT = 21;
-
-// INFRA-3135, round 24 (the tester's, from the architect's goal red team of 2026-11-22T11:06Z;
-// measured in builds Jobs infra-3135-s-h-z2mdn at 3fce6150 and infra-3135-s-b-h4hh4 at
-// 143b57a7): the measures table of `features/delivery/MeasuresPanel.tsx`, in the Delivery page's
-// Definitions & alternatives fold, was drawn at 3fce6150 through `components/TableShell.tsx`'s
-// compact recipe, whose cells are `py-1` where main's own were `py-0.5`; it now draws the
-// shell's `tight` density, whose cells are `py-0.5`. Over the measures fixture at 1440x900 in
-// Chromium, rows 1 to 28 of 29 were 25 px tall and the last 24.5 px at 3fce6150, against 21 and
-// 20.5 px at 143b57a7, with 4 px above and below each cell's 16 px line against 2 px, and the
-// table was 749 px tall against 633 px inside its box held at 192 px. Spec v8, R8: "The rows,
-// the cards, the reading pane and the panes' widths do not change", and of the measures table,
-// "each draws the shared table markup with its behaviour unchanged".
-test("the Delivery page's measures table keeps the height of its rows from before the shared table markup, at 1440", async ({
-  page,
-}) => {
-  await seedMeasuresFixture();
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await page.goto(
-    `/delivery?mode=list&from=${encodeURIComponent(FIXTURE_WINDOW.from)}&to=${encodeURIComponent(FIXTURE_WINDOW.to)}`
-  );
-  await expect(page.getByLabel("KPI targets")).toBeVisible();
-  await page.getByRole("button", { name: "Definitions & alternatives" }).click();
-  const table = page.getByRole("table").filter({ hasText: "Reached production" });
-  await expect(table.locator("tbody tr").first()).toHaveText(/^2026-09-27 \(partial\)/);
-  // One read is the answer: the fold has drawn every row, and nothing redraws it.
-  const heights = await table
-    .locator("tbody tr")
-    .evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height));
-  expect(heights.length, "the measures table drew no rows").toBeGreaterThan(0);
-  const wrong = heights.flatMap((height, index) =>
-    Math.abs(height - MEASURES_ROW_HEIGHT) > 0.5
-      ? [
-          `row ${index + 1} of ${heights.length} is ${height} px tall, not ${MEASURES_ROW_HEIGHT} px`,
-        ]
-      : []
-  );
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
@@ -5481,7 +5471,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// SLOW(>=2s): the Delivery page opened three times in a fixture, with its live socket held, closed and open.
+// SLOW(>=2s): the Evals tab's merge timeline opened three times in a fixture, with its live socket held, closed and open.
 // INFRA-3135, round 25 (the tester's), by the architect's ruling of 2026-11-24 08:07Z: a count
 // beside a value is drawn only once the data it counts has answered, never as a 0 that stands for
 // "not read yet". Measured in builds Jobs infra-3135-dl-h2-pbn4c (head 683f1fdf) and
@@ -5494,16 +5484,19 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
 // not tracked 0, which this row reads too, so it can tell a count from a placeholder.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-25 tester pinned (e2e/README.md, "The Playwright configuration").
-test("the Delivery page's Filter panel draws no count beside a verdict before the timeline answers, nor after its socket fails @firefox @webkit", async ({
+test("the Evals tab's merge timeline Filter panel draws no count beside a verdict before the timeline answers, nor after its socket fails @firefox @webkit", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   await seedDeliveryFixture();
-  const main = page.getByTestId("main-content");
   /** The accessible name of each option of one facet of the open Filter panel, read once its
    *  list holds every verdict, so the read is of a list that is whole. */
-  const verdicts = async (facet: "Rework" | "Deployed", count: number): Promise<string[]> => {
-    const panel = await openFilterPanel(page, main);
+  const verdicts = async (
+    within: Locator,
+    facet: "Rework" | "Deployed",
+    count: number
+  ): Promise<string[]> => {
+    const panel = await openFilterPanel(page, within);
     await panel.getByRole("button", { name: new RegExp(`^${facet}: `) }).click();
     const options = page.getByRole("listbox", { name: `${facet} options` }).getByRole("option");
     await expect(options).toHaveCount(count);
@@ -5511,7 +5504,7 @@ test("the Delivery page's Filter panel draws no count beside a verdict before th
       elements.map((element) => element.getAttribute("aria-label") ?? element.textContent ?? "")
     );
     await page.keyboard.press("Escape");
-    await closeControlPanel(main);
+    await closeControlPanel(within);
     return names;
   };
   const wrong: string[] = [];
@@ -5522,18 +5515,23 @@ test("the Delivery page's Filter panel draws no count beside a verdict before th
     if (mode === "open") socket.connectToServer();
     if (mode === "closed") void socket.close({ code: 1011, reason: "test network drop" });
   });
-  // The control: the page with its socket open reads the fixture's own counts.
-  await page.goto(`/delivery?${DELIVERY_WINDOW}`);
-  await expect(main.getByRole("img", { name: /^Delivery timeline/ })).toBeVisible();
-  expect(await verdicts("Rework", 2)).toEqual(["value, 1 PR", "rework, 1 PR"]);
+  // The control: the tab with its socket open reads the fixture's own counts.
+  const opened = await openEvalsTimeline(page, TIMELINE_FIXTURE_QUERY);
+  await expect(opened.getByRole("img", { name: /^Delivery timeline/ })).toBeVisible();
+  expect(await verdicts(opened, "Rework", 2)).toEqual(["value, 1 PR", "rework, 1 PR"]);
   for (const how of ["held", "closed"] as const) {
     mode = how;
-    await page.goto(`/delivery?${DELIVERY_WINDOW}`);
+    await page.goto(evalsTabPath(TIMELINE_FIXTURE_QUERY));
+    await expectEvalsTab(page);
+    const section = evalsSection(page, "timeline");
+    await section.getByRole("button", { name: "Show the merge timeline" }).click();
     for (const [facet, count] of [
       ["Rework", 2],
       ["Deployed", 3],
     ] as const) {
-      const counted = (await verdicts(facet, count)).filter((name) => /\d+ PRs?$/u.test(name));
+      const counted = (await verdicts(section, facet, count)).filter((name) =>
+        /\d+ PRs?$/u.test(name)
+      );
       wrong.push(
         ...counted.map(
           (name) => `socket ${how}: ${facet} offers "${name}" before the timeline answered`
@@ -5780,8 +5778,8 @@ test("a Move with only closed issues marked keeps no press live: a live update t
 });
 
 // SLOW(>=2s): twenty labelled issues and fifteen repositories' pull requests seeded, and at each of
-// two widths a value of the project List's Labels filter ticked and one of the Delivery page's
-// Repository list ticked and unticked, each by Enter, with the list redrawn after each.
+// two widths a value of the project List's Labels filter ticked and one of the Evals tab's merge
+// timeline Repository list ticked and unticked, each by Enter, with the list redrawn after each.
 // INFRA-3135, round 26 (the tester's, measured in builds Jobs infra-3135-p-hc-pmzhr and
 // infra-3135-p-hfw-wx7zj at 8e7e463a and infra-3135-p-bc-td6pm and infra-3135-p-bfw-4tfm7 at
 // 34dc6a07, and this row in infra-3135-p-red-7lb7z and infra-3135-p-red2-p8kpf at 8e7e463a): the
@@ -5803,7 +5801,7 @@ test("a Move with only closed issues marked keeps no press live: a live update t
 // the shared list shows the option it marks active, on every list it draws.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
-test("Enter on a value of the shared multi-select keeps the option the list marks active wholly inside its box once the list has redrawn, in the project List's Labels filter and the Delivery page's Repository list, at 1440 and 390 @firefox @webkit", async ({
+test("Enter on a value of the shared multi-select keeps the option the list marks active wholly inside its box once the list has redrawn, in the project List's Labels filter and the Evals tab's merge timeline Repository list, at 1440 and 390 @firefox @webkit", async ({
   page,
 }) => {
   // Two widths, each with a Labels tick and a Repository tick and untick.
@@ -5814,12 +5812,12 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
     await patchIssue(labelled.key, { labels: [`lab-${String(label).padStart(2, "0")}`] });
   }
   await seedDeliveryFixture();
-  // Fourteen repositories more in the fixture's window, a pull request of the population's each,
-  // so the Repository list holds fifteen.
+  // Fourteen repositories more in the fixture's window, each attributed to ACME-1 so ACME's
+  // project timeline counts it, so the Repository list holds fifteen.
   const pullRequests = Array.from({ length: 14 }, (_, index) => {
     const repo = `acme/r${String(index + 1).padStart(2, "0")}`;
     const number = 100 + index;
-    return `('${repo}', ${number}, 'feat: a change in ${repo}', 'https://github.com/${repo}/pull/${number}', 'octocat', '2024-06-01T04:00:00Z', '2024-06-01T05:00:00Z', 1, 1, false, null, ARRAY[]::text[], false)`;
+    return `('${repo}', ${number}, 'feat: a change in ${repo}', 'https://github.com/${repo}/pull/${number}', 'octocat', '2024-06-01T04:00:00Z', '2024-06-01T05:00:00Z', 1, 1, false, 'ACME-1', ARRAY[]::text[], false)`;
   });
   await sql(
     `INSERT INTO delivery_pull_requests (
@@ -5898,7 +5896,7 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
       },
     },
     {
-      name: "the Delivery page's Repository list",
+      name: "the Evals tab's merge timeline Repository list",
       listbox: "Repository options",
       options: 15,
       clear: "Clear repository",
@@ -5908,9 +5906,15 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
         { change: "unticks it, which lists it at its own place", selected: "false", foot: 0 },
       ],
       reach: async () => {
-        await page.goto(`/delivery?${TIMELINE_FIXTURE_QUERY}&mode=list`);
-        await expect(page.locator("[data-pr-row]").first()).toBeVisible();
-        const panel = await openFilterPanel(page);
+        await page.goto(evalsTabPath(`${TIMELINE_FIXTURE_QUERY}&mode=list`));
+        await expectEvalsTab(page);
+        for (const id of ["cards", "ci", "deploys"]) {
+          await paintedSection(page, id);
+        }
+        const timeline = await openMergeTimeline(page);
+        await expect(timeline.locator("[data-pr-row]").first()).toBeVisible();
+        await timeline.evaluate((node) => node.scrollIntoView({ block: "start" }));
+        const panel = await openFilterPanel(page, timeline);
         return panel.getByRole("button", { name: /^Repository:/ });
       },
     },
@@ -5967,7 +5971,7 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// SLOW(>=2s): the Delivery page opened over the session-groups fixture, and its window changed while the live socket holds the new window's answer.
+// SLOW(>=2s): the Evals tab's merge timeline opened over the session-groups fixture, and its window changed while the live socket holds the new window's answer.
 // INFRA-3135, round 26 (the tester's), by the architect's ruling of 2026-11-24 08:07Z: a count
 // beside a value is drawn only once the data it counts has answered, and the class search's C14
 // (a previous answer's counts are not shown after a change). Measured in builds Jobs
@@ -5983,23 +5987,23 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
 // can tell a count from a placeholder.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
-test("the Delivery page's session-groups editor draws no count from the previous window while a new window's answer is held @firefox @webkit", async ({
+test("the Evals tab's session-groups editor draws no count from the previous window while a new window's answer is held @firefox @webkit", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   await seedSessionGroupsFixture();
   const main = page.getByTestId("main-content");
-  /** Whether a frame the page sends is a timeline view's subscribe, which `holding` keeps. */
+  /** Whether a frame the page sends is a project-timeline view's subscribe, which `holding` keeps. */
   const timelineSubscribe = (message: string | Buffer): boolean => {
     try {
       const frame = JSON.parse(String(message)) as { type?: string; view?: { kind?: string } };
-      return frame.type === "subscribe" && frame.view?.kind === "timeline";
+      return frame.type === "subscribe" && frame.view?.kind === "project-timeline";
     } catch {
       return false;
     }
   };
   // One route for the page's live socket: it passes every frame through to the server, and while
-  // `holding` keeps each timeline subscribe the page sends, so the new window has no answer.
+  // `holding` keeps each project-timeline subscribe the page sends, so the new window has no answer.
   let holding = false;
   const held: (() => void)[] = [];
   await page.routeWebSocket(isLiveSocketUrl, (socket) => {
@@ -6014,8 +6018,8 @@ test("the Delivery page's session-groups editor draws no count from the previous
   });
   /** Each row of the editor's "Sessions in this window", by its text, read once the list holds
    *  `count` rows, so the read is of a list that is whole. */
-  const sessions = async (count: number): Promise<string[]> => {
-    await openFilterPanel(page, main);
+  const sessions = async (within: Locator, count: number): Promise<string[]> => {
+    await openFilterPanel(page, within);
     await page.getByRole("button", { name: "Edit groups" }).click();
     const editor = page.getByRole("dialog", { name: "Session groups" });
     const rows = editor
@@ -6027,27 +6031,27 @@ test("the Delivery page's session-groups editor draws no count from the previous
     );
     await editor.getByRole("button", { name: "Close session groups" }).click();
     await expect(editor).toHaveCount(0);
-    await closeControlPanel(main);
+    await closeControlPanel(within);
     return names;
   };
-  await page.goto("/delivery");
-  await expect(main.getByText("3 PRs in current filter/window")).toBeVisible();
+  const timeline = await openEvalsTimeline(page);
+  await expect(timeline.getByText("3 PRs in current filter/window")).toBeVisible();
   // The control: the default window's answer counts each of its three sessions.
-  const answered = await sessions(3);
+  const answered = await sessions(timeline, 3);
   expect(answered.filter((name) => /\b1 PR$/u.test(name))).toHaveLength(3);
   holding = true;
-  await pickFromList(listTrigger(page, "Window"), "Last 7 days");
+  await pickFromList(listTrigger(main, "Window"), "Last 7 days");
   await expect(page).toHaveURL(/[?&]window=7d/u);
   await expect.poll(() => held.length).toBeGreaterThan(0);
-  await expect(main.getByText("Counting PRs in current filter/window…")).toBeVisible();
-  const wrong = (await sessions(3))
+  await expect(timeline.getByText("Counting PRs in current filter/window…")).toBeVisible();
+  const wrong = (await sessions(timeline, 3))
     .filter((name) => /\b\d+ PRs?\b/u.test(name))
     .map((name) => `window held: the editor offers "${name}" before the new window answered`);
   holding = false;
   for (const send of held.splice(0)) send();
-  await expect(main.getByText("2 PRs in current filter/window")).toBeVisible();
+  await expect(timeline.getByText("2 PRs in current filter/window")).toBeVisible();
   // The new window's own answer: its two sessions, each with its count, and no Reviewer.
-  const sevenDays = await sessions(2);
+  const sevenDays = await sessions(timeline, 2);
   expect(
     sevenDays.filter((name) => /^Planner, (first|second) run\b.*\b1 PR$/u.test(name))
   ).toHaveLength(2);

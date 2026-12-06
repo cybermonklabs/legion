@@ -6,8 +6,9 @@
 import type { DataTableNames, RowNoun } from "../components/DataTable";
 
 /** The caller's own words for its deploys, which the core reads: a scope of its own, the keys
- *  of the page that draws it, and the attributes its rows and links carry. */
-export const DEPLOY_NAMES: DataTableNames = {
+ *  of the page that draws it, and the attributes its rows and links carry. Its keymap is always
+ *  given, so a row that changes one of its words spreads it whole. */
+export const DEPLOY_NAMES = {
   groupAttribute: "data-deploy-group",
   keymap: {
     next: { id: "deploys-next", keys: "j", label: "Next deploy" },
@@ -19,7 +20,7 @@ export const DEPLOY_NAMES: DataTableNames = {
   },
   linkAttribute: "data-deploy-link",
   rowAttribute: "data-deploy-row",
-};
+} satisfies DataTableNames;
 
 /** What the deploys table calls its rows, which its filters and its pager count in. */
 export const DEPLOY_NOUN: RowNoun = {

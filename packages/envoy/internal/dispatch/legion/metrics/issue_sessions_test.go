@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1065,8 +1066,8 @@ func deleteScenario(t *testing.T, ctx context.Context, db *store.Store) findings
 	t.Helper()
 	var found findings
 	now := time.Date(2026, 11, 8, 0, 0, 0, 0, time.UTC)
-	a := legiontest.Seed(t, db.Pool, legiontest.Spec{Project: "DELA", Trees: 1, Now: now})
-	b := legiontest.Seed(t, db.Pool, legiontest.Spec{Project: "DELB", Trees: 1, Now: now})
+	a := legiontest.Seed(t, db.Pool, legionseed.Spec{Project: "DELA", Trees: 1, Now: now})
+	b := legiontest.Seed(t, db.Pool, legionseed.Spec{Project: "DELB", Trees: 1, Now: now})
 	if diff := pairsDiff(t, ctx, db.Pool); diff != "" {
 		t.Fatalf("issue_sessions differs from main's group by after the seeds, before any delete: %s", diff)
 	}
@@ -1184,7 +1185,7 @@ func truncateScenario(t *testing.T, ctx context.Context, db *store.Store) findin
 	t.Helper()
 	var found findings
 	now := time.Date(2026, 11, 8, 0, 0, 0, 0, time.UTC)
-	a := legiontest.Seed(t, db.Pool, legiontest.Spec{Project: "TRA", Trees: 1, Now: now})
+	a := legiontest.Seed(t, db.Pool, legionseed.Spec{Project: "TRA", Trees: 1, Now: now})
 	if n := countOf(t, ctx, db.Pool, `select count(*) from issue_sessions`); n == 0 {
 		t.Fatal("the seed wrote no pair, so the truncate has none to remove")
 	}
@@ -1195,7 +1196,7 @@ func truncateScenario(t *testing.T, ctx context.Context, db *store.Store) findin
 	if n := countOf(t, ctx, db.Pool, `select count(*) from issue_sessions`); n != 0 {
 		found.addf("truncate: issue_sessions holds %d pairs after the truncate of events, want none", n)
 	}
-	b := legiontest.Seed(t, db.Pool, legiontest.Spec{Project: "TRB", Trees: 1, Now: now})
+	b := legiontest.Seed(t, db.Pool, legionseed.Spec{Project: "TRB", Trees: 1, Now: now})
 	if diff := pairsDiff(t, ctx, db.Pool); diff != "" {
 		found.addf("new log: issue_sessions differs from main's group by: %s", diff)
 	}

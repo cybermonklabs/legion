@@ -36,10 +36,11 @@
  *     since Bun installs a package at
  *     `node_modules/.bun/<package>@<version>/node_modules/<package>/`. None of them is in the set
  *     of chunks the entry chunks reach through their static and dynamic imports, transitively,
- *     without entering the Delivery page's chunk (`DeliveryPage`): only that chunk and the chunks
- *     reached only through it may hold ECharts. Their raw bytes sum to at most 600,000. At least
- *     one chunk holds ECharts, since the Delivery page draws its timeline with it, so a build in
- *     which none does means the rule read nothing. This rule holds in every run.
+ *     without entering the open merge timeline's chunk (`OpenTimeline`, which the Evals tab loads
+ *     once a reader opens the timeline): only that chunk and the chunks reached only through it
+ *     may hold ECharts. Their raw bytes sum to at most 600,000. At least one chunk holds ECharts,
+ *     since the merge timeline draws with it, so a build in which none does means the rule read
+ *     nothing. This rule holds in every run.
  *
  * `bun web/scripts/today-chunks.ts --modules <outDir>` (c-today-files of dispatch://INFRA-5704)
  * prints the same sets, and under each chunk every module its source map lists, by its path below
@@ -58,7 +59,7 @@ const WEB_DIR = resolve(import.meta.dir, "..");
 /** Vite's root is `web/`, so a manifest's `src` is a path below `web/`. */
 const NEW_PAGE_SRC = "src/features/issue-page/IssueOutlinePage.tsx";
 const DASHBOARD_SRC = "src/features/dashboard/DashboardTab.tsx";
-const DELIVERY_SRC = "src/features/delivery/DeliveryPage.tsx";
+const TIMELINE_SRC = "src/features/evals/OpenTimeline.tsx";
 
 /** Where a module of the new page sits in a source path a map resolves to. */
 const ISSUE_PAGE_DIR = "/web/src/features/issue-page/";
@@ -282,9 +283,9 @@ function main(outDir: string): number {
   if (newPage === null) breaks.push(`no dynamic entry chunk has the src ${NEW_PAGE_SRC}`);
   const dashboard = dynamicEntryKey(manifest, DASHBOARD_SRC);
   if (dashboard === null) breaks.push(`no dynamic entry chunk has the src ${DASHBOARD_SRC}`);
-  const delivery = dynamicEntryKey(manifest, DELIVERY_SRC);
-  if (delivery === null) {
-    breaks.push(`rule (4): no dynamic entry chunk has the src ${DELIVERY_SRC}`);
+  const timeline = dynamicEntryKey(manifest, TIMELINE_SRC);
+  if (timeline === null) {
+    breaks.push(`rule (4): no dynamic entry chunk has the src ${TIMELINE_SRC}`);
   }
 
   const lazyPages = new Set([newPage, dashboard].filter((key) => key !== null));
@@ -349,8 +350,8 @@ function main(outDir: string): number {
     }
   }
 
-  // Rule (4): every chunk that holds ECharts is the Delivery page's chunk or one reached only
-  // through it, and together they hold at most ECHARTS_MAX_BYTES.
+  // Rule (4): every chunk that holds ECharts is the open merge timeline's chunk or one reached
+  // only through it, and together they hold at most ECHARTS_MAX_BYTES.
   const echartsChunks = [...manifest]
     .filter(([, entry]) => entry.file.endsWith(".js"))
     .map(([key]) => key)
@@ -360,12 +361,12 @@ function main(outDir: string): number {
   printSet("(4) The ECharts chunks", echartsChunks);
   if (echartsChunks.length === 0) {
     breaks.push(
-      `rule (4): no chunk's source map lists a module below ${ECHARTS_DIRS.join(" or ")}, though the Delivery page draws its timeline with ECharts`
+      `rule (4): no chunk's source map lists a module below ${ECHARTS_DIRS.join(" or ")}, though the merge timeline draws with ECharts`
     );
   }
-  if (delivery !== null) {
-    const deliveryName = chunkName(chunkOf(delivery));
-    const outside = closure(manifest, entries, allImports, new Set([delivery]));
+  if (timeline !== null) {
+    const timelineName = chunkName(chunkOf(timeline));
+    const outside = closure(manifest, entries, allImports, new Set([timeline]));
     for (const chunk of echartsChunks.filter(({ key }) => outside.includes(key))) {
       const importers = outside
         .filter((key) => {
@@ -379,7 +380,7 @@ function main(outDir: string): number {
         `rule (4): ${chunkName(chunk)}, ${chunk.bytes} bytes, holds ECharts and ${
           importers.length === 0
             ? "is an entry chunk"
-            : `is imported by ${importers.join(", ")}, which the entry chunks reach without entering the Delivery page's chunk, ${deliveryName}`
+            : `is imported by ${importers.join(", ")}, which the entry chunks reach without entering the open merge timeline's chunk, ${timelineName}`
         }`
       );
     }

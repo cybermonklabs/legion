@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -105,7 +104,7 @@ func (s *server) putDeliverySettings(w http.ResponseWriter, r *http.Request) {
 	// The access check runs before any write: a failed re-PUT leaves the stored settings
 	// untouched, matching putArchitectureSource's own ordering.
 	if _, err := s.deps.GitHub.CheckSource(r.Context(), repoOwner, repoName); err != nil {
-		if errors.Is(err, githubapp.ErrNoAppKey) || errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrNoContentsRead) {
+		if appCannotRead(err) {
 			writeError(w, r, apicode.DeliverySettingsAccess, err.Error())
 			return
 		}

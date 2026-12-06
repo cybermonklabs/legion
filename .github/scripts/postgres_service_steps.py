@@ -8,7 +8,13 @@ For every Postgres service (a `services:` entry whose key, or whose `image:`, ho
   - a `command:` that is not the line `.github/scripts/postgres-service-settings.sh --command`
     prints, the words compared as written. The command line is the server's settings (crash safety
     off, max_connections, max_prepared_transactions); that script's header says what each setting
-    costs or buys;
+    costs or buys. A `command:` that is `${{ needs.<job>.outputs.<output> }}` whole takes that line
+    at run time instead, and passes when its job needs <job>, a job of the same file whose output
+    <output> is one step's output (`${{ steps.<step>.outputs.<name> }}`), and that step has a line,
+    outside a comment, that runs the script with --command and a line that writes <name>= to
+    $GITHUB_OUTPUT: each missing link is refused by name. .github/workflows/ci-results.yaml is the
+    one such file, since a branch's push runs main's copy of it on the branch's checkout, whose
+    script can ask for other settings than main's;
   - a job with no step whose `run:` runs .github/scripts/postgres-service-settings.sh, in a place
     check-workflow-files.sh's COMMAND_PLACE counts as a run, with that service's container id
     (`${{ job.services.<service id>.id }}`, quoted or not, whitespace inside the braces free) as
@@ -100,6 +106,54 @@ def revision_faults(step: object) -> list[str]:
     return faults
 
 
+# A command: line taken at run time from SETTINGS --command through a job the service's job needs:
+# `${{ needs.<job>.outputs.<output> }}`, whose output is `${{ steps.<step>.outputs.<name> }}`.
+NEEDS_OUTPUT = re.compile(r"\$\{\{\s*needs\.([A-Za-z_][\w-]*)\.outputs\.([A-Za-z_][\w-]*)\s*\}\}")
+STEP_OUTPUT = re.compile(r"\$\{\{\s*steps\.([A-Za-z_][\w-]*)\.outputs\.([A-Za-z_][\w-]*)\s*\}\}")
+
+
+def needed_command(words: str, job: object, jobs: yaml.MappingNode, runs_any) -> str | None:
+    """For a command: line that is `${{ needs.<job>.outputs.<output> }}` whole, None when the line
+    it gives is the one SETTINGS --command prints at run time: the service's job needs <job>, a job
+    of the same file whose output <output> is `${{ steps.<step>.outputs.<name> }}`, and step <step>
+    of it has a line outside a comment that runs SETTINGS with --command and a line that writes
+    <name>= to $GITHUB_OUTPUT. Otherwise why not, naming the first link that is missing; and "" for
+    a command: line that is no such expression."""
+    match = NEEDS_OUTPUT.fullmatch(words)
+    if match is None:
+        return ""
+    source, output = match.groups()
+    needs = mapping_get(job, "needs")
+    needed = (
+        [scalar(needs)] if isinstance(needs, yaml.ScalarNode)
+        else [scalar(item) for item in needs.value] if isinstance(needs, yaml.SequenceNode)
+        else []
+    )
+    if source not in needed:
+        return f"its job does not need job {source}"
+    producer = mapping_get(jobs, source)
+    if not isinstance(producer, yaml.MappingNode):
+        return f"the file has no job {source}"
+    given = STEP_OUTPUT.fullmatch(scalar(mapping_get(mapping_get(producer, "outputs"), output)) or "")
+    if given is None:
+        return f"job {source} has no output {output} that is one step's output"
+    step_id, name = given.groups()
+    steps = mapping_get(producer, "steps")
+    step = next(
+        (step for step in steps.value if scalar(mapping_get(step, "id")) == step_id), None
+    ) if isinstance(steps, yaml.SequenceNode) else None
+    if step is None:
+        return f"job {source} has no step with the id {step_id}"
+    lines = [line for line in (scalar(mapping_get(step, "run")) or "").splitlines() if not line.lstrip().startswith("#")]
+    prints = re.compile(re.escape(SETTINGS) + r"[\"']?\s+--command(?=[\s\"')]|$)")
+    if not any(runs_any(line, {SETTINGS}) and prints.search(line) for line in lines):
+        return f"step {step_id} of job {source} does not run .github/scripts/{SETTINGS} --command"
+    writes = re.compile(r"(?:^|[\s\"'])" + re.escape(name) + r"=.*>>\s*[\"']?\$\{?GITHUB_OUTPUT\b")
+    if not any(writes.search(line) for line in lines):
+        return f"step {step_id} of job {source} writes no {name}= to $GITHUB_OUTPUT"
+    return None
+
+
 def check_postgres_services(path: Path, root: object, command: str | None, problem, runs_any) -> None:
     """Rule 7: each Postgres service starts on `command`, and its job reads the settings back with
     SETTINGS and the service's container id, in a step whose own `env:` sets the job's workflow
@@ -126,7 +180,17 @@ def check_postgres_services(path: Path, root: object, command: str | None, probl
             where = f"{path}:{line}: job {scalar(job_name)} runs the Postgres service '{service_id}'"
             given = mapping_get(service, "command")
             words = None if given is None else " ".join((scalar(given) or "").split())
-            if command is not None and words != command:
+            needed = "" if words is None else needed_command(words, job, jobs, runs_any)
+            if needed:
+                problem(
+                    path,
+                    f"{where} on the command: line '{words}', a job's output that nothing shows is the line "
+                    f"`.github/scripts/{SETTINGS} --command` prints: {needed}. Take the line from a job "
+                    f"the service's job needs, whose step runs `{SETTINGS} --command` and writes it to "
+                    f"$GITHUB_OUTPUT, or write `command: {command or '<that line>'}`.",
+                    line=line,
+                )
+            elif needed == "" and command is not None and words != command:
                 problem(
                     path,
                     f"{where} " + ("with no command: line" if given is None else f"on the command: line '{words}'")

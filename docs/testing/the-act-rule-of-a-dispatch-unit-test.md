@@ -16,7 +16,7 @@ Each `web/src/` path in this section is under `packages/dispatch`.
   `web/src/features/conversation/ConversationTab.test.tsx`'s row "a scroll event measures the reader position in O(1) rect reads" failed 1 run in 20 that way.
 
 - A row whose tree can still hold a real timer when its body ends, such as the 150 ms debounce of a composer's draft pills (`useSettled`), ends its body by unmounting inside `act`:
-  `cleanup()` in a `finally` around the body, as `web/src/features/delivery/DeliveryPage.test.tsx` and `web/src/features/inbox/ThreadBody.test.tsx` wrap their rows.
+  `cleanup()` in a `finally` around the body, as `web/src/features/evals/OpenTimeline.test.tsx` and `web/src/features/inbox/ThreadBody.test.tsx` wrap their rows.
   Bun gives the event loop a turn between a row's body and its `afterEach`, so a timer due then fires with the act environment on and no act scope open, and an `afterEach` that unmounts comes after that turn.
   Only a loaded run ends the body before the timer:
   `ThreadBody.test.tsx`'s row "an Agent card whose thread moves on under a refused reply says what its box can do" failed 1 run in 20 that way.

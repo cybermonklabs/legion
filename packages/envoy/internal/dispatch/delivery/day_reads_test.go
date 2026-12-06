@@ -52,9 +52,9 @@ func TestEachDaysReadAnswersWhatItsWindowsReadAnswers(t *testing.T) {
 				r := refused[i]
 				window := "[" + day.Format(time.RFC3339Nano) + ", " + to.Format(time.RFC3339Nano) + ")"
 				if len(got[i]) != 0 || r == nil || !r.From.Equal(day) || !r.To.Equal(to) || r.Repo != "" ||
-					r.Bound != maxPullRequestsPerWindow || r.Window() != window {
+					r.Bound != MaxPullRequestsPerWindow || r.Window() != window {
 					t.Errorf("%s: got %d pull requests and refusal %+v, want no rows and a refusal of %s at bound %d",
-						day, len(got[i]), r, window, maxPullRequestsPerWindow)
+						day, len(got[i]), r, window, MaxPullRequestsPerWindow)
 				}
 				continue
 			}
@@ -162,12 +162,18 @@ func TestEachDaysReadAnswersWhatItsWindowsReadAnswers(t *testing.T) {
 			}
 		}},
 		{"ReadCIDays", func(t *testing.T) {
-			got, err := ReadCIDays(ctx, pool, settings.DeployRepo, days, names)
+			got, err := ReadCIDays(ctx, pool, settings.DeployRepo, days, names, true)
 			if err != nil {
 				t.Fatalf("ReadCIDays: %v", err)
 			}
-			if len(got) != len(days) {
-				t.Fatalf("ReadCIDays returned %d rows for %d days", len(got), len(days))
+			// Without the PR-checks runs' jobs, each day answers the same runs and pushes, its
+			// checks with no job.
+			runsAlone, err := ReadCIDays(ctx, pool, settings.DeployRepo, days, names, false)
+			if err != nil {
+				t.Fatalf("ReadCIDays without the checks' jobs: %v", err)
+			}
+			if len(got) != len(days) || len(runsAlone) != len(days) {
+				t.Fatalf("ReadCIDays returned %d rows and, without the checks' jobs, %d for %d days", len(got), len(runsAlone), len(days))
 			}
 			for i, day := range days {
 				want, err := ReadCIRows(ctx, pool, settings.DeployRepo, day, day.AddDate(0, 0, 1), names)
@@ -183,6 +189,11 @@ func TestEachDaysReadAnswersWhatItsWindowsReadAnswers(t *testing.T) {
 				}
 				if !reflect.DeepEqual(got[i].Deploys, want.Deploys) {
 					t.Errorf("%s: CI deploys = %+v, want the window's %+v", day, got[i].Deploys, want.Deploys)
+				}
+				if alone := runsAlone[i]; !reflect.DeepEqual(alone.Checks.Runs, want.Checks.Runs) || len(alone.Checks.Jobs) != 0 ||
+					!reflect.DeepEqual(alone.Deploys, want.Deploys) || alone.Refused != nil {
+					t.Errorf("%s: without the checks' jobs, checks = %+v, CI deploys = %+v, refused %v; want the window's runs %v with no job and its deploys %+v",
+						day, alone.Checks, alone.Deploys, alone.Refused, runIDsOf(want.Checks.Runs), want.Deploys)
 				}
 			}
 		}},
@@ -229,7 +240,7 @@ func TestEachDaysReadAnswersWhatItsWindowsReadAnswers(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the day before adding pull requests: %v", err)
 			}
-			seedPullRequestsASecondApart(t, ctx, pool, "acme/overflow", 1000, maxPullRequestsPerWindow+1-len(prs), day)
+			seedPullRequestsASecondApart(t, ctx, pool, "acme/overflow", 1000, MaxPullRequestsPerWindow+1-len(prs), day)
 			checkPullRequests(t, overfull)
 		}},
 	} {

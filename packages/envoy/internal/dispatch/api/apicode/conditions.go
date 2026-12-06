@@ -552,6 +552,13 @@ var (
 	ProjectInputInvalid = Condition{"project input invalid"}
 	// ProjectKeyHeld is a project's key another project has.
 	ProjectKeyHeld = Condition{"project key held"}
+	// DefaultRepositoryShared is a project's default repository, moved where a delivery-on
+	// github_workflow source of the project reads it, that another delivery-on project's source
+	// reads or another source of the project names.
+	DefaultRepositoryShared = Condition{"default repository a delivery source would share"}
+	// DefaultRepositoryNeeded is the clear of a project's default repository that a delivery-on
+	// github_workflow source of the project reads, which would leave the source no repository.
+	DefaultRepositoryNeeded = Condition{"default repository a delivery source reads, cleared"}
 	// ProjectHasNoSource is a read or a sync of every architecture source of a project that has
 	// none.
 	ProjectHasNoSource = Condition{"project has no architecture source"}

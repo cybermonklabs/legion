@@ -2,7 +2,7 @@
  *  and every route's page is opened from one process with its assets fetched from the other */
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,11 +23,14 @@ import {
   patchIssue,
   publishAgentStreamFrame,
   putArchitectureSource,
+  registerEval,
   syncArchitectureSource,
   uploadAgentPicture,
 } from "./api";
-import { seedDeliveryFixture } from "./delivery-seed";
+import { seedDeliveryFixture, TIMELINE_FIXTURE_QUERY } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
+import { logReadings, type ReadingInput, windowQuery } from "./evals-seed";
+import { evalsSection } from "./evals-tab";
 import { seedFakeGithub } from "./fake-github-helpers";
 import {
   type DispatchProcess,
@@ -73,9 +76,12 @@ import { signIn } from "./users";
  * routes ask for every script and stylesheet its build emitted. The focus rows read the
  * new-version notice while both builds are live and once only A's is. The roll rows open a tab of
  * one build, stop every process of that build (e2e/process-control.ts), and have that tab fetch
- * each of its lazy files from the process left and walk every route in the same document. Where
- * the pair lacks a witness in either direction, the retention rows run the roll again with B
- * serving the newest earlier release that holds witnesses both ways (e2e/tools/retention-pair.ts).
+ * each of its lazy files from the process left and walk every route in the same document. A
+ * page of a build without the Evals tab, as a release before it is, reads its own Delivery and
+ * Pipeline pages at those addresses and skips the routes only the tab has, each skip named in the
+ * row's annotations (`openedOn`). Where the pair lacks a witness in either direction, the
+ * retention rows run the roll again with B serving the newest earlier release that holds
+ * witnesses both ways (e2e/tools/retention-pair.ts).
  * A missing asset answers 404 with a JSON body from each process.
  */
 
@@ -167,6 +173,7 @@ const session: FakeSession = {
 
 /** The text each seeded thing shows, which its route's landmark finds. */
 const shown = {
+  advancing: "Pin assets to one process",
   agentReply: "The release notes are read.",
   child: "Split the rollout",
   comment: "The rollout waits on the canary.",
@@ -208,6 +215,24 @@ const messageAuthor = {
   as: "agent" as const,
 };
 
+/** A logged eval of CORE that declares one chart, which CORE's Evals tab draws from the eval's
+ *  readings over `window` in a section below the target cards, and whose name opens the number's
+ *  panel: three readings of one series, a day apart. */
+const declaredEval = {
+  chart: { id: "rollout-wait", kind: "xy", title: "Wait per day", y: { series: "wait" } },
+  name: "Rollout wait",
+  readings: [3, 5, 4].map(
+    (value, day): ReadingInput => ({
+      measured_at: `2026-11-0${day + 1}T12:00:00Z`,
+      row_kind: "point",
+      series: "wait",
+      value,
+    })
+  ),
+  slug: "e2e-two-builds-wait",
+  window: { from: "2026-11-01T00:00:00Z", to: "2026-11-04T00:00:00Z" },
+};
+
 interface Seeded {
   readonly agentArtifact: string;
   readonly broadcast: string;
@@ -218,10 +243,11 @@ interface Seeded {
 }
 
 /** What every route needs to show its own content rather than an empty or missing state: a
- *  project with an architecture source, an issue with a spec, a child, a comment, a message
- *  holding a Mermaid diagram and a document artifact, a project document, a live session with a
- *  broadcast, a replayed conversation and a picture, a priority with a description and an issue
- *  in flight that advances it, and the delivery timeline's runs. */
+ *  project with an architecture source and a logged eval that declares a chart, an issue with a
+ *  spec, a child, a comment, a message holding a Mermaid diagram and a document artifact, a
+ *  project document, a live session with a broadcast, a replayed conversation and a picture, a
+ *  priority with a description and an issue in flight that advances it, and the delivery
+ *  timeline's runs. */
 async function seedEveryRoute(): Promise<Seeded> {
   await setLiveSessions([session]);
   await createProject({ key: "CORE", name: "Core" });
@@ -234,6 +260,12 @@ async function seedEveryRoute(): Promise<Seeded> {
   });
   await putArchitectureSource("CORE", { branch: "main", repo: "acme/architecture" });
   expect((await syncArchitectureSource("CORE", "acme/architecture")).last_error).toBeNull();
+  await logReadings("CORE", declaredEval.slug, declaredEval.readings);
+  await registerEval("CORE", {
+    charts: [declaredEval.chart],
+    name: declaredEval.name,
+    slug: declaredEval.slug,
+  });
   const issue = await createIssue({
     project: "CORE",
     spec: `# Rollout\n\n${shown.spec}`,
@@ -262,7 +294,7 @@ async function seedEveryRoute(): Promise<Seeded> {
     owner: "alice",
     title: "Serve every page from both builds",
   });
-  const advancing = await createIssue({ project: "CORE", title: "Pin assets to one process" });
+  const advancing = await createIssue({ project: "CORE", title: shown.advancing });
   await patchIssue(advancing.key, { advances: [priority.id], status: "in_progress" });
   const broadcast = await createBroadcast({
     body: "Report **status**.",
@@ -322,13 +354,38 @@ interface Visit {
   readonly url: string;
   readonly shows: (page: Page) => readonly Locator[];
   readonly loads?: readonly LazyPiece[];
+  /** Runs once the visit's page has loaded: the reader's presses that draw what the visit's lazy
+   *  pieces draw, each waiting for what it presses. */
+  readonly act?: (page: Page) => Promise<void>;
   /** Opens with the new issue page turned on for alice, which stays on for every visit after it:
    *  so it is the walk's last visit (`walkOf`). */
   readonly outline?: true;
+  /** What the visit reads on a page of a build without the Evals tab (dispatch://INFRA-2918),
+   *  such as the release CI gives B (`openedOn`): that build's own landmarks at the same address,
+   *  read with no `act`, or `"not opened"` where the route exists only in a build with the tab.
+   *  Unset where both builds draw the same thing. */
+  readonly withoutEvalsTab?: "not opened" | ((page: Page) => readonly Locator[]);
 }
 
 function heading(page: Page, name: string): Locator {
   return page.getByRole("heading", { exact: true, level: 1, name });
+}
+
+/** A project's Evals tab, selected: what `/projects/:key/evals` draws, and what `/delivery` and
+ *  `/pipeline` land on. */
+function evalsTab(page: Page): Locator {
+  return page.getByRole("tab", { name: "Evals", selected: true });
+}
+
+/** The control that shows the Evals tab's merge timeline. Its name is also how `openedOn` tells a
+ *  build with the tab from its scripts, as `buildHasEvalsTab` (e2e/cross-build.multiprocess.e2e.ts)
+ *  does. */
+const mergeTimelineControl = "Show the merge timeline";
+
+/** CORE's declared eval as its Evals tab's Logged section draws it, once its declared charts'
+ *  code has drawn them (`DeclaredEval`). */
+function declaredBox(page: Page): Locator {
+  return page.locator(`[data-section="logged"] [data-declared="${declaredEval.slug}"]`);
 }
 
 /** An issue's own title. The title is not the only `h1` an issue page can hold: the shell shows a
@@ -343,9 +400,6 @@ function issueHeading(page: Page, name: string): Locator {
 function openDocument(page: Page, text: string): readonly Locator[] {
   return [documentEditor(page).filter({ hasText: text }), connectedDot(page)];
 }
-
-/** The timeline fixture's day (`seedDeliveryFixture`). */
-const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
 
 function visits(seed: Seeded): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
@@ -542,11 +596,68 @@ function visits(seed: Seeded): readonly Visit[] {
       url: "/projects/CORE/issues",
     },
     {
+      // The Issues tab draws its list until the reader picks Board, whose code loads then. The
+      // pick is kept for the reader, and no visit after this one opens the Issues tab.
+      act: (page) =>
+        page
+          .getByRole("group", { name: "Issue view" })
+          .getByRole("button", { exact: true, name: "Board" })
+          .click(),
+      loads: ["issue-board"],
+      route: "/projects/:key/issues",
+      shows: (page) => [
+        page
+          .getByRole("region", { name: "Project board" })
+          .getByText(shown.advancing, { exact: true })
+          .first(),
+      ],
+      url: "/projects/CORE/issues",
+    },
+    {
       route: "/projects/:key/documents",
       shows: (page) => [
         page.locator("#project-documents-panel").getByRole("listitem", { name: "handbook.md" }),
       ],
       url: "/projects/CORE/documents",
+    },
+    {
+      // The eval's declared chart stands in the Logged section, below the target cards, so its
+      // code and the section's load after the tab's first render; the eval's name opens the
+      // number's panel, whose code loads as it opens, and the panel lists the rows behind it.
+      act: async (page) => {
+        await declaredBox(page).locator("figure[data-chart]").first().waitFor();
+        await declaredBox(page)
+          .getByRole("button", { exact: true, name: declaredEval.name })
+          .click();
+      },
+      loads: ["later-sections", "declared-charts", "eval-panel"],
+      route: "/projects/:key/evals",
+      shows: (page) => [
+        evalsTab(page),
+        declaredBox(page)
+          .locator(`section[data-declared-chart="${declaredEval.chart.id}"] figure[data-chart]`)
+          .first(),
+        page
+          .locator(`[data-eval-panel="${declaredEval.slug}"]`)
+          .getByRole("heading", { exact: true, name: "Rows" }),
+      ],
+      url: `/projects/CORE/evals?${windowQuery(declaredEval.window)}&compare=off`,
+      withoutEvalsTab: "not opened",
+    },
+    {
+      route: "/evals",
+      shows: (page) => [heading(page, "Evals")],
+      url: "/evals",
+      withoutEvalsTab: "not opened",
+    },
+    {
+      // The project's settings tab, holding its delivery settings editor.
+      route: "/projects/:key/settings",
+      shows: (page) => [
+        page.locator("#project-settings-panel").getByRole("switch", { name: "Delivery" }),
+      ],
+      url: "/projects/CORE/settings",
+      withoutEvalsTab: "not opened",
     },
     {
       loads: ["editor"],
@@ -565,17 +676,35 @@ function visits(seed: Seeded): readonly Visit[] {
       url: "/credentials/machine",
     },
     { route: "/settings", shows: (page) => [heading(page, "Settings")], url: "/settings" },
+    // The Delivery and Pipeline pages are each project's Evals tab now: both addresses land on
+    // the default project's, the window and filters kept. There the merge timeline is closed until
+    // the reader shows it, which loads its code; open, it draws the timeline fixture's day with
+    // ECharts on a canvas it creates inside the chart's host. A build without the tab draws its
+    // own Delivery page there, the same day on such a canvas, and its own Pipeline page, so a
+    // page of it still loads those pages' chunks.
     {
-      // ECharts draws the timeline on a canvas it creates inside the chart's host.
-      loads: ["echarts"],
+      act: (page) =>
+        evalsSection(page, "timeline")
+          .getByRole("button", { exact: true, name: mergeTimelineControl })
+          .click(),
+      loads: ["merge-timeline"],
       route: "/delivery",
       shows: (page) => [
+        evalsTab(page),
+        evalsSection(page, "timeline").getByTestId("delivery-chart").locator("canvas").first(),
+      ],
+      url: `/delivery?${TIMELINE_FIXTURE_QUERY}`,
+      withoutEvalsTab: (page) => [
         heading(page, "Delivery timeline"),
         page.getByTestId("delivery-chart").locator("canvas").first(),
       ],
-      url: `/delivery?${deliveryWindow}`,
     },
-    { route: "/pipeline", shows: (page) => [heading(page, "Pipeline")], url: "/pipeline" },
+    {
+      route: "/pipeline",
+      shows: (page) => [evalsTab(page)],
+      url: "/pipeline",
+      withoutEvalsTab: (page) => [heading(page, "Pipeline")],
+    },
     {
       // The walk is signed in as alice (`signIn` below), and alice is who `seedEveryRoute`
       // writes the issue's comment as (e2e/api.ts's default author), so her page lists that
@@ -630,6 +759,32 @@ function walkOf(seed: Seeded): readonly Visit[] {
   return planned;
 }
 
+/** The visits a page of `dist`, the build `build` names, opens: every one where its scripts hold
+ *  the Evals tab's merge timeline control, and otherwise each visit as `withoutEvalsTab` says,
+ *  every visit it leaves out named in the row's annotations with the reason. The dist's own
+ *  scripts are read, not its process's binary: CI gives B a release's web dist alone, served by
+ *  this tree's server. */
+function openedOn(planned: readonly Visit[], dist: Dist, build: string): readonly Visit[] {
+  const hasEvalsTab = [...dist.files.keys()].some(
+    (file) =>
+      file.endsWith(".js") &&
+      readFileSync(join(dist.dir, file), "utf8").includes(mergeTimelineControl)
+  );
+  if (hasEvalsTab) return planned;
+  return planned.flatMap((visit) => {
+    if (visit.withoutEvalsTab === undefined) return [visit];
+    if (visit.withoutEvalsTab !== "not opened") {
+      return [{ ...visit, act: undefined, shows: visit.withoutEvalsTab }];
+    }
+    const said =
+      `${visit.url} is not opened: ${build}'s page has no Evals tab (no script of ${dist.dir} ` +
+      `names "${mergeTimelineControl}"), and ${visit.route} is a route only a build with it has`;
+    test.info().annotations.push({ description: said, type: "a visit not opened" });
+    console.log(said);
+    return [];
+  });
+}
+
 /** Opens every visit with the page document, API calls and sockets on `pageProcess` (the pin
  *  cookie) and every `/assets/` request on `assetProcess` (the pin header, which wins over the
  *  cookie), and then asks that every script and stylesheet of `pageProcess`'s build was answered
@@ -639,7 +794,12 @@ async function walk(
   pageProcess: DispatchProcess,
   assetProcess: DispatchProcess
 ): Promise<void> {
-  const planned = walkOf(await seedEveryRoute());
+  const dist = given.dists[pageProcess];
+  const planned = openedOn(
+    walkOf(await seedEveryRoute()),
+    dist,
+    `Dispatch ${pageProcess.toUpperCase()}`
+  );
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
@@ -703,6 +863,9 @@ async function walk(
         if (visit.outline) await withIssuePage(page.context(), "alice");
         awaitingCommit = true;
         await page.goto(visit.url);
+        // A press waits for what it presses, so a failed asset that keeps that from drawing ends
+        // the visit at the press's own timeout.
+        await visit.act?.(page);
         // A failed asset ends the visit at once: the landmark it keeps from rendering would
         // only add a timeout.
         await expect
@@ -730,7 +893,6 @@ async function walk(
     await context.close();
   }
 
-  const dist = given.dists[pageProcess];
   expect
     .soft(
       failures,
@@ -944,7 +1106,7 @@ async function roll(
       `UNKNOWN: ${from.dist.dir} holds no lazy file, so the roll ${direction} has nothing to load`
     );
   }
-  const planned = walkOf(await seedEveryRoute());
+  const planned = openedOn(walkOf(await seedEveryRoute()), from.dist, `build ${from.name}`);
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
@@ -1077,6 +1239,9 @@ async function roll(
           );
         }
         await navigateInApp(page, visit.url);
+        // A press waits for what it presses, so a refused asset that keeps that from drawing ends
+        // the visit at the press's own timeout.
+        await visit.act?.(page);
         // A refused asset ends the visit at once: the landmark it keeps from rendering would
         // only add a timeout.
         await expect

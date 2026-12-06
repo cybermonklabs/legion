@@ -26,6 +26,10 @@ func init() {
 		"/me/agent-tokens", "/me/answers", "/near-copy-checks/{id}", "/priorities", "/projects/{key}/architecture",
 		"/projects/{key}/architecture-sources", "/projects/{key}/legion/board", "/projects/{key}/legion/daemon",
 		"/projects/{key}/plans", "/reference-targets", "/search-records", "/settings/delivery", "/settings/new-issue", "/users",
+		// The rows of the INFRA-979 tree this branch adds, each served in both versions.
+		"/evals", "/projects/{key}/deploy-runs/{id}", "/projects/{key}/evals", "/projects/{key}/evals-layout", "/projects/{key}/evals/{slug}",
+		"/projects/{key}/evals/{slug}/items", "/projects/{key}/legion/read", "/projects/{key}/production-events",
+		"/projects/{key}/settings/delivery",
 	} {
 		copyRead(path, path, "")
 	}
@@ -108,7 +112,7 @@ func init() {
 		fromMemory: "the drive's store of the dashboard builds' files is a fake that holds its one map in memory",
 	}
 
-	for _, pattern := range []string{"/delivery/timeline", "/delivery/measures", "/delivery/pipeline"} {
+	for _, pattern := range []string{"/delivery/timeline", "/delivery/measures", "/delivery/pipeline", "/projects/{key}/timeline"} {
 		drive := getWriteDrives["GET /api/v1"+pattern]
 		drive.target = strings.Replace(drive.target, "/api/v1", "/api/v2", 1)
 		getWriteDrives["GET /api/v2"+pattern] = drive

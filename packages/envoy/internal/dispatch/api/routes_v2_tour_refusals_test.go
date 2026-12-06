@@ -25,9 +25,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // tourRefusal is a refusal a route answers, its handler's or a layer's in front of it (the keyed
@@ -44,7 +42,7 @@ type tourRefusal struct {
 var tourRefusals = map[string][]tourRefusal{
 	"GET /api/v2/deploy-runs/{id}": {
 		{Name: "an id that is not a positive integer", Change: refusalPath("id", "0"), Code: apicode.RunIDInput},
-		{Name: "no delivery settings", Change: withoutDeliverySettings, Code: apicode.DeliveryNotConfigured},
+		{Name: "no project has delivery on", Change: withoutDeliveryOn, Code: apicode.DeliveryNotConfigured},
 	},
 	"GET /api/v2/source-maps/{file}": {
 		{Name: "a name that is no chunk's map", Change: refusalPath("file", "index-tour.js"), Code: apicode.SourceMapNotFound},
@@ -372,20 +370,17 @@ func refusalWindowOverADay(t *testing.T, tour *routeTour, request tourRequest) t
 	return request
 }
 
-// withoutDeliverySettings deletes the deployment's delivery settings for the length of the
-// subtest, and writes them back after it, so later steps find them as their setup left them.
-func withoutDeliverySettings(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+// withoutDeliveryOn turns delivery off for the tour's deploy project (deployRun), the one project
+// the tour turns it on for, so no project has it on, for the length of the subtest, and turns it
+// on again after it, so later steps find it as their setup left it.
+func withoutDeliveryOn(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	t.Helper()
-	settings, err := delivery.GetSettings(t.Context(), tour.database.Pool)
-	if err != nil {
-		t.Fatalf("read the delivery settings: %v", err)
-	}
-	if _, err := tour.database.Pool.Exec(t.Context(), `delete from delivery_settings`); err != nil {
-		t.Fatalf("delete the delivery settings: %v", err)
+	if err := tour.saveDeployDelivery(t.Context(), false); err != nil {
+		t.Fatalf("turn delivery off for %s: %v", tour.deployProject, err)
 	}
 	t.Cleanup(func() {
-		if _, err := delivery.PutSettings(context.Background(), tour.database.Pool, settings, model.Actor{Kind: "system", ID: "tour"}); err != nil {
-			t.Errorf("write the delivery settings back: %v", err)
+		if err := tour.saveDeployDelivery(context.Background(), true); err != nil {
+			t.Errorf("turn delivery on for %s again: %v", tour.deployProject, err)
 		}
 	})
 	return request

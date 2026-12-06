@@ -11,7 +11,7 @@ const PAGES = [
   "the project List",
   "the project Board",
   "the Agents page",
-  "the Delivery page",
+  "the Evals tab's merge timeline",
   "the search bar",
   "an issue's Artifacts tab",
   "the priorities page",
@@ -25,7 +25,7 @@ type Page = (typeof PAGES)[number];
 const BAR_FILES: Readonly<Record<string, readonly Page[]>> = {
   "agents/AgentsPage.tsx": ["the Agents page"],
   "artifacts/ArtifactsTab.tsx": ["an issue's Artifacts tab"],
-  "delivery/DeliveryPage.tsx": ["the Delivery page"],
+  "delivery/DeliveryControls.tsx": ["the Evals tab's merge timeline"],
   "inbox/Inbox.tsx": ["the Inbox at /", "the Inbox drawer"],
   "priorities/priority-table-controls.tsx": ["the priorities page"],
   "project/IssueBoard.tsx": ["the project Board"],

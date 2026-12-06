@@ -31,13 +31,14 @@ import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
 import { MachineLoginRoute } from "./features/credentials/MachineLoginRoute";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
+import { DefaultProjectRedirect } from "./features/evals/DefaultProjectRedirect";
+import { EvalsTabRoute } from "./features/evals/EvalsTabRoute";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { Inbox } from "./features/inbox/Inbox";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
 import { buildInboxPath } from "./features/inbox/inbox-route";
 import { useInboxCount } from "./features/inbox/useInboxCount";
-import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
 import { useIssuePageChoice } from "./features/issue-page/choice";
 import { IconRail } from "./features/issue-page/IconRail";
@@ -59,6 +60,7 @@ import {
   ANSWERS_PATH,
   buildPersonPath,
   buildProjectPath,
+  EVALS_PATH,
   PERSON_PATH,
   parseIssuePath,
   parseProjectPath,
@@ -73,7 +75,6 @@ import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
 import { useRecordRecents } from "./features/search/recents";
-import { SearchPalette } from "./features/search/SearchPalette";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { KeymapProvider } from "./features/shell/KeymapProvider";
 import {
@@ -82,9 +83,16 @@ import {
   MOD_KEY_LABEL,
   useKeymap,
 } from "./features/shell/keymap";
+import {
+  CreateIssueDialog,
+  LaterPart,
+  SearchPalette,
+  ShortcutHelp,
+} from "./features/shell/later-parts";
+import { useLaterShellParts } from "./features/shell/later-work";
 import { NotFoundPage } from "./features/shell/NotFoundPage";
+import { preloadable } from "./features/shell/preloadable";
 import { RailButton } from "./features/shell/RailButton";
-import { ShortcutHelp } from "./features/shell/ShortcutHelp";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
 import {
   SIGN_OUT_SETTLE_MS,
@@ -152,9 +160,14 @@ const IssuePage = lazy(() =>
   import("./features/issue-page/IssuePage").then((module) => ({ default: module.IssuePage }))
 );
 
-const ProjectPage = lazy(() =>
+/** The project page's code, which the page starts loading as it starts on an address of the
+ *  project's Evals tab (`preloadProjectPage`, main.tsx), so that the tab's route draws it in the
+ *  shell's first render (`features/shell/preloadable.ts`). */
+const projectPage = preloadable(() =>
   import("./features/project/ProjectPage").then((module) => ({ default: module.ProjectPage }))
 );
+export const preloadProjectPage = projectPage.preload;
+const ProjectPage = lazy(projectPage.load);
 const DocumentPage = lazy(() =>
   import("./features/document/DocumentPage").then((module) => ({ default: module.DocumentPage }))
 );
@@ -193,13 +206,6 @@ const BroadcastPage = lazy(() =>
   import("./features/agents/BroadcastPage").then((module) => ({ default: module.BroadcastPage }))
 );
 
-const DeliveryPage = lazy(() =>
-  import("./features/delivery/DeliveryPage").then((module) => ({ default: module.DeliveryPage }))
-);
-const PipelinePage = lazy(() =>
-  import("./features/delivery/PipelinePage").then((module) => ({ default: module.PipelinePage }))
-);
-
 const AnswersPage = lazy(() =>
   import("./features/answers/AnswersPage").then((module) => ({ default: module.AnswersPage }))
 );
@@ -208,6 +214,11 @@ const PersonPage = lazy(() =>
 );
 const SettingsPage = lazy(() =>
   import("./features/settings/SettingsPage").then((module) => ({ default: module.SettingsPage }))
+);
+const EvalsAcrossProjects = lazy(() =>
+  import("./features/evals/EvalsAcrossProjects").then((module) => ({
+    default: module.EvalsAcrossProjects,
+  }))
 );
 
 function IssuePageFallback(): ReactNode {
@@ -476,29 +487,37 @@ function NavigationContents({
         user={user}
       />
       {/* Identity is chrome: who you are and how to leave are read once, while the navigation
-          above is read on every visit, so the footer sits under it rather than over it. */}
+          above is read on every visit, so the footer sits under it rather than over it. An agent
+          viewer is shown by its label and offered no sign-out: its bearer is no session of this
+          browser's, so `POST /auth/logout` has nothing to end and refuses it. */}
       <div className={`mt-auto border-t pt-4 ${railBorder}`}>
-        {/* The login is the way in to the reader's own page: what they wrote and what reached
-            them, which no other surface lists. The underline is what tells the link from the
-            text around it, which colour alone does not. */}
-        <p className={`px-2 text-sm ${railMutedText}`}>
-          Signed in as{" "}
-          <Link
-            className={`underline ${railAccentText} ${railAccentHoverText}`}
-            onClick={onClose}
-            to={buildPersonPath(user.login)}
-          >
-            {user.login}
-          </Link>
-        </p>
-        <button
-          className={`mt-1 px-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 ${railAccentText} ${railAccentHoverText}`}
-          disabled={signOutPending}
-          onClick={onSignOut}
-          type="button"
-        >
-          Sign out
-        </button>
+        {user.kind === "user" ? (
+          <>
+            {/* The login is the way in to the reader's own page: what they wrote and what reached
+                them, which no other surface lists. The underline is what tells the link from the
+                text around it, which colour alone does not. */}
+            <p className={`px-2 text-sm ${railMutedText}`}>
+              Signed in as{" "}
+              <Link
+                className={`underline ${railAccentText} ${railAccentHoverText}`}
+                onClick={onClose}
+                to={buildPersonPath(user.login)}
+              >
+                {user.login}
+              </Link>
+            </p>
+            <button
+              className={`mt-1 px-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 ${railAccentText} ${railAccentHoverText}`}
+              disabled={signOutPending}
+              onClick={onSignOut}
+              type="button"
+            >
+              Sign out
+            </button>
+          </>
+        ) : (
+          <p className={`px-2 text-sm ${railMutedText}`}>Signed in as {user.login}</p>
+        )}
         {signOutError === undefined ? null : (
           // A sign-out Dispatch did not answer as done discarded nothing: every write is as it was.
           <p className={`mt-1 px-2 text-sm ${railDangerText}`} role="alert">
@@ -718,10 +737,12 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // leaves the key whole, so the next load writes the lot again, in the same order. The key the
   // run began under is held here rather than read back from storage, because the key outlives
   // the first write now: an effect that runs again - React runs it twice under StrictMode -
-  // would otherwise write every id a second time.
+  // would otherwise write every id a second time. The pins are a person's: an agent viewer has
+  // none to move, and its bearer may hold no `person` scope to write one with.
   const writePin = useAgentPinWrite();
   const migrated = useRef<string | null>(null);
   useEffect(() => {
+    if (user.kind !== "user") return;
     const key = legacyPinnedAgentsKey(user.login);
     if (migrated.current === key) return;
     const kept = window.localStorage.getItem(key);
@@ -733,12 +754,19 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       }
       window.localStorage.removeItem(key);
     })();
-  }, [user.login, writePin]);
+  }, [user.kind, user.login, writePin]);
+  // Whether the shell draws its later parts yet: on an address whose route holds them (the Evals
+  // tab's), only once that route's first screen has painted (`features/shell/later-work.ts`).
+  const laterParts = useLaterShellParts();
   const connection = useLiveSocketPill();
   // One number for the Inbox, composed in one place (`useInboxCount.ts`): the work
   // waiting on the reader plus the threads they have not read.
   const inboxCount = useInboxCount();
-  const unreadReplies = totalUnreadReplies(useQuery(userAgentStateQuery()).data);
+  // The person's conversations with sessions, read under the `person` scope: an agent viewer has
+  // none, and asks for none (`useIsHuman`).
+  const unreadReplies = totalUnreadReplies(
+    useQuery({ ...userAgentStateQuery(), enabled: user.kind === "user" }).data
+  );
 
   const mainRef = useRef<HTMLElement | null>(null);
   useKeyboardFit(mainRef, fillsViewport);
@@ -1271,12 +1299,24 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                 <Route element={<ProjectPage />} path="/projects/:key/architecture" />
                 <Route element={<ProjectPage />} path="/projects/:key/issues" />
                 <Route element={<ProjectPage />} path="/projects/:key/documents" />
+                {/* The Evals tab's route is under a layout route of its own, which opens the tab's
+                    first views as the route matches, while the page's code loads, and draws the
+                    page as soon as that code is in (EvalsTabRoute). */}
+                <Route
+                  element={<EvalsTabRoute fallback={<IssuePageFallback />} page={projectPage} />}
+                >
+                  <Route element={<ProjectPage />} path="/projects/:key/evals" />
+                </Route>
+                <Route element={<ProjectPage />} path="/projects/:key/settings" />
+                <Route element={<EvalsAcrossProjects />} path={EVALS_PATH} />
                 <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
                 <Route element={<InboxPage />} path="/credentials/*" />
                 <Route element={<MachineLoginRoute />} path="/credentials/machine" />
                 <Route element={<SettingsPage />} path="/settings" />
-                <Route element={<DeliveryPage />} path="/delivery" />
-                <Route element={<PipelinePage />} path="/pipeline" />
+                {/* The Delivery and Pipeline pages are each project's Evals tab now; an old link
+                    lands on the default project's, its window and filters kept. */}
+                <Route element={<DefaultProjectRedirect />} path="/delivery" />
+                <Route element={<DefaultProjectRedirect />} path="/pipeline" />
                 <Route element={<PersonPage />} path={PERSON_PATH} />
                 <Route element={<NotFoundPage />} path="*" />
               </Routes>
@@ -1286,37 +1326,57 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
               the iOS keyboard fit the live route already has, and beside the routes rather than
               under them: a view outlives the address that opened it, so neither leaving the
               live route, nor another page's throw, nor a lazy page suspending may unmount it.
-              The live route's own element renders nothing. */}
-          <MountedLiveViews
-            collapsed={agentColumnHidden}
-            compact={isCompactViewport}
-            onCollapsedChange={setAgentColumnHidden}
-            onSheetClose={() => setAgentSheetOpen(false)}
-            onWidthChange={(width) => setAgentColumnWidth(clampColumnWidth(width))}
-            sheetOpen={agentSheetOpen}
-            sheetTriggerRef={agentSheetTrigger}
-            width={agentColumnWidth}
-            workspace={workspace}
-          />
+              The live route's own element renders nothing. They are among the shell's later
+              parts (`useLaterShellParts`), as the margin, the bar, the Inbox drawer, the keyboard
+              help and the reference hover card's host below are. */}
+          {laterParts ? (
+            <MountedLiveViews
+              collapsed={agentColumnHidden}
+              compact={isCompactViewport}
+              onCollapsedChange={setAgentColumnHidden}
+              onSheetClose={() => setAgentSheetOpen(false)}
+              onWidthChange={(width) => setAgentColumnWidth(clampColumnWidth(width))}
+              sheetOpen={agentSheetOpen}
+              sheetTriggerRef={agentSheetTrigger}
+              width={agentColumnWidth}
+              workspace={workspace}
+            />
+          ) : null}
         </main>
         <ErrorBoundary region="the margin" resetKey={location.pathname}>
-          <MarginColumn
-            collapsed={marginHidden}
-            onCollapsedChange={setMarginHidden}
-            onWidthChange={setMarginWidth}
-            width={marginWidth}
-          />
+          {laterParts ? (
+            <MarginColumn
+              collapsed={marginHidden}
+              onCollapsedChange={setMarginHidden}
+              onWidthChange={setMarginWidth}
+              width={marginWidth}
+            />
+          ) : null}
         </ErrorBoundary>
-        <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
-        <InboxDrawer onClose={() => setInboxDrawerOpen(false)} open={inboxDrawerOpen} />
-        <ShortcutHelp onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
-        {createOpen ? (
-          <CreateIssueDialog
-            newPage={issuePageChoice === "outline"}
-            onClose={() => setCreateOpen(false)}
-          />
+        {/* The bar, the keyboard help and the create dialog draw nothing until the reader opens
+            them, and their code loads apart from the entry: each is drawn from its first open,
+            and opens once its code is in, which the shell asked for as it drew its later parts
+            (`features/shell/later-parts.tsx`). */}
+        {laterParts ? (
+          <>
+            <LaterPart region="the search bar" shown={barOpen}>
+              <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
+            </LaterPart>
+            <InboxDrawer onClose={() => setInboxDrawerOpen(false)} open={inboxDrawerOpen} />
+            <LaterPart region="the keyboard help" shown={helpSnapshot !== null}>
+              <ShortcutHelp onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
+            </LaterPart>
+          </>
         ) : null}
-        <RefPreviewHost surface="reference-hover-card" />
+        {createOpen ? (
+          <LaterPart region="the create dialog" shown>
+            <CreateIssueDialog
+              newPage={issuePageChoice === "outline"}
+              onClose={() => setCreateOpen(false)}
+            />
+          </LaterPart>
+        ) : null}
+        {laterParts ? <RefPreviewHost surface="reference-hover-card" /> : null}
       </div>
     </ShellProviders>
   );

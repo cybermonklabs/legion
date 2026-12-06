@@ -1,6 +1,10 @@
 package metrics
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
+)
 
 // TestAnAskCountsOnlyForTheIssueItWasOpenedOn: the spec's "Whose ask counts as waiting on a
 // person" reads "An ask counts for an issue when it is opened **on that issue** by any Legion
@@ -28,7 +32,7 @@ func TestAnAskCountsOnlyForTheIssueItWasOpenedOn(t *testing.T) {
 		worked("implementer", hour(0)).
 		closedAt(hour(6))
 
-	phase := windowOf(fixture(hour(-24), hour(24), root, asked, sibling), ScopeAll).phaseTime(t)
+	phase := windowOf(fixture(hour(-24), hour(24), root, asked, sibling), seriescut.ScopeAll).phaseTime(t)
 
 	var person float64
 	for _, bar := range phase.Bars {
@@ -60,7 +64,7 @@ func TestAReAdmissionDoesNotReopenTheDesignPhase(t *testing.T) {
 		statusAt(hour(5), "in_progress").
 		statusAt(hour(7), "done")
 
-	w := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll)
+	w := windowOf(fixture(hour(-24), hour(24), issue), seriescut.ScopeAll)
 
 	// Work time is the five hours outside the park: design 0-1, planning 1-2, implementing 2-3
 	// and 5-7.

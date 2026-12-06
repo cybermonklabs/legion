@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -44,7 +46,7 @@ type goldenReports struct {
 		From time.Time `json:"from"`
 		To   time.Time `json:"to"`
 	} `json:"window"`
-	Scopes  []Scope                 `json:"scopes"`
+	Scopes  []seriescut.Scope       `json:"scopes"`
 	Reports map[string]goldenReport `json:"reports"`
 }
 
@@ -150,7 +152,7 @@ func TestTheLegionFoldsAnswerTheBaseHeadsReports(t *testing.T) {
 // daemon publisher that publishes only the last value of each issue's field per batch of
 // observations moves Dispatch's Legion metrics. It runs
 // TestTheLegionFoldsAnswerTheBaseHeadsReports's comparison over the same history with its
-// observations coalesced per batch of 1, 10 and 100 (legiontest.Spec.Coalesce), each on a
+// observations coalesced per batch of 1, 10 and 100 (legionseed.Spec.Coalesce), each on a
 // database of its own, and each logs how many of the sampler's observations the coalesced history
 // kept.
 //
@@ -191,18 +193,18 @@ func TestTheFoldsOfAHistoryCoalescedPerPublisherBatchAnswerTheBaseHeadsReports(t
 
 // seedGoldenHistory seeds the history the golden reports were recorded over (legiontest.Seed of
 // the files' spec) on a database of its own, its observations coalesced per batch of coalesce
-// (legiontest.Spec.Coalesce, off at zero), and builds the parts of every day from ReadProject at
+// (legionseed.Spec.Coalesce, off at zero), and builds the parts of every day from ReadProject at
 // the files' now (windowOf).
-func seedGoldenHistory(t *testing.T, windows []goldenReports, coalesce int) (legiontest.Fixture, window) {
+func seedGoldenHistory(t *testing.T, windows []goldenReports, coalesce int) (legionseed.Fixture, window) {
 	t.Helper()
 	spec := windows[0].Spec
 	database := storetest.Open(t)
-	fixture := legiontest.Seed(t, database.Pool, legiontest.Spec{Project: spec.Project, Trees: spec.Trees, Now: spec.Now, Coalesce: coalesce})
+	fixture := legiontest.Seed(t, database.Pool, legionseed.Spec{Project: spec.Project, Trees: spec.Trees, Now: spec.Now, Coalesce: coalesce})
 	population, err := ReadProject(t.Context(), database.Pool, fixture.Project, spec.Now)
 	if err != nil {
 		t.Fatalf("read %s: %v", fixture.Project, err)
 	}
-	return fixture, windowOf(population, ScopeAll)
+	return fixture, windowOf(population, seriescut.ScopeAll)
 }
 
 // goldenControl is the negative control of a comparison that found no number to differ: with the
@@ -372,7 +374,7 @@ func compareGoldenWindows(built window, windows []goldenReports, removed *time.T
 				continue
 			}
 			check.where = fmt.Sprintf("%s to %s, %s", window.Window.From.Format(time.DateOnly), window.Window.To.Format(time.DateOnly), cut)
-			if cut == ScopeAll {
+			if cut == seriescut.ScopeAll {
 				for _, key := range closed {
 					check.finished[key] = struct{}{}
 				}
@@ -387,10 +389,10 @@ func compareGoldenWindows(built window, windows []goldenReports, removed *time.T
 }
 
 // compareGoldenFolds compares every number of report with the folds of parts in cut.
-func compareGoldenFolds(check *goldenCheck, parts goldenParts, cut Scope, report goldenReport) {
+func compareGoldenFolds(check *goldenCheck, parts goldenParts, cut seriescut.Scope, report goldenReport) {
 	finished := float64(report.Finished)
 
-	work := FoldWorkTime(parts.workTime, cut)
+	work := FoldWorkTime(measures.EveryPart(parts.workTime), cut)
 	if work == nil {
 		work = &SampleFold{}
 	}
@@ -398,7 +400,7 @@ func compareGoldenFolds(check *goldenCheck, parts goldenParts, cut Scope, report
 	check.hours("work time's median", work.Median, report.WorkTime.MedianHours)
 	check.hours("work time's p90", work.P90, report.WorkTime.P90Hours)
 
-	phase := FoldPhaseTime(parts.phaseTime, cut)
+	phase := FoldPhaseTime(measures.EveryPart(parts.phaseTime), cut)
 	if phase == nil {
 		phase = &PhaseTimeFold{}
 	}
@@ -424,7 +426,7 @@ func compareGoldenFolds(check *goldenCheck, parts goldenParts, cut Scope, report
 	}
 	check.share("the idle share", phase.IdleShare, report.PhaseTime.IdleShare)
 
-	rework := FoldRework(parts.rework, cut)
+	rework := FoldRework(measures.EveryPart(parts.rework), cut)
 	if rework == nil {
 		rework = &ReworkFold{}
 	}
@@ -447,7 +449,7 @@ func compareGoldenFolds(check *goldenCheck, parts goldenParts, cut Scope, report
 	check.hours("hours after the first review", &after.Sum, report.Rework.HoursAfterFirstReview)
 	check.hours("hours after the first review's median", after.Median, report.Rework.MedianHoursAfterFirstReview)
 
-	split := FoldSplitting(parts.splitting, cut)
+	split := FoldSplitting(measures.EveryPart(parts.splitting), cut)
 	if split == nil {
 		split = &SplittingFold{}
 	}
@@ -478,7 +480,7 @@ func compareGoldenFolds(check *goldenCheck, parts goldenParts, cut Scope, report
 	}
 	// The root figures count roots alone at every scope: the all cut carries them, the roots cut
 	// carries the same, and the children cut none.
-	all := FoldSplitting(parts.splitting, ScopeAll)
+	all := FoldSplitting(measures.EveryPart(parts.splitting), seriescut.ScopeAll)
 	roots := &RootsFold{}
 	if all != nil && all.Roots != nil {
 		roots = all.Roots
@@ -488,9 +490,9 @@ func compareGoldenFolds(check *goldenCheck, parts goldenParts, cut Scope, report
 	check.hours("roots with children's median", goldenSamples(roots.HoursWithChildren).Median, report.Splitting.MedianHoursRootsWithChildren)
 	check.hours("roots with no children's median", goldenSamples(roots.HoursWithoutChildren).Median, report.Splitting.MedianHoursRootsNoChildren)
 	switch {
-	case cut == ScopeChildren && split.Roots != nil:
+	case cut == seriescut.ScopeChildren && split.Roots != nil:
 		check.exact("the children cut's root figures", "a value", "no value")
-	case cut == ScopeRoots && all != nil && all.Roots != nil:
+	case cut == seriescut.ScopeRoots && all != nil && all.Roots != nil:
 		check.exact("the roots cut's finished roots", goldenRoots(split.Roots).FinishedRoots, all.Roots.FinishedRoots)
 		check.exact("the roots cut's children", goldenRoots(split.Roots).Children, all.Roots.Children)
 	}
@@ -514,11 +516,11 @@ func goldenRoots(fold *RootsFold) *RootsFold {
 // closed in the window in cut (closed, keys of facts) and the filings made in it: the work-time and
 // rework rows with IssueFacts, and the splitting rows with IssueFiling. A table's title and
 // priority are the issue's own columns, which the facts do not hold, so they are left out.
-func compareGoldenTables(check *goldenCheck, facts map[string]IssueFacts, closed []string, filed []IssueFiling, cut Scope, report goldenReport) {
+func compareGoldenTables(check *goldenCheck, facts map[string]IssueFacts, closed []string, filed []IssueFiling, cut seriescut.Scope, report goldenReport) {
 	rows := map[string]IssueFacts{}
 	timed := 0
 	for _, key := range closed {
-		if issue := facts[key]; InCut(cut, issue.Root) {
+		if issue := facts[key]; seriescut.InCut(cut, issue.Root) {
 			rows[key] = issue
 			if issue.StartedAt != nil {
 				timed++
@@ -555,7 +557,7 @@ func compareGoldenTables(check *goldenCheck, facts map[string]IssueFacts, closed
 	}
 	filings := map[string]IssueFiling{}
 	for _, filing := range filed {
-		if InCut(cut, filing.Root == filing.Key) {
+		if seriescut.InCut(cut, filing.Root == filing.Key) {
 			filings[filing.Key] = filing
 		}
 	}

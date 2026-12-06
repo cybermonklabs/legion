@@ -41,12 +41,17 @@ var (
 	sourceUnreadableRefusal          = apicode.Refusal{Condition: apicode.SourceUnreadable, Code: apicode.SourceAccess}
 	projectInputRefusal              = apicode.Refusal{Condition: apicode.ProjectInputInvalid, Code: apicode.InvalidProject}
 	projectKeyHeldRefusal            = apicode.Refusal{Condition: apicode.ProjectKeyHeld, Code: apicode.ProjectExists}
-	excludeIssueInvalidRefusal       = apicode.Refusal{Condition: apicode.ExcludeIssueInvalid, Code: apicode.ExcludeIssueInput}
-	repositoryPathInvalidRefusal     = apicode.Refusal{Condition: apicode.RepositoryPathInvalid, Code: apicode.InvalidRepository}
-	gitHubAppKeyMissingRefusal       = apicode.Refusal{Condition: apicode.GitHubAppKeyMissing, Code: apicode.GitHubAppUnconfigured}
-	priorityInputRefusal             = apicode.Refusal{Condition: apicode.PriorityInputInvalid, Code: apicode.PriorityInput}
-	priorityIDHeldRefusal            = apicode.Refusal{Condition: apicode.PriorityIDHeld, Code: apicode.PriorityExists}
-	priorityWrittenRefusal           = apicode.Refusal{Condition: apicode.PriorityWrittenSinceRead, Code: apicode.PriorityChanged}
+	// A default repository a delivery-on project's github_workflow source reads, moved onto a
+	// repository another source reads or cleared (defaultRepositoryMove), refused as the delivery
+	// settings save refuses the same source.
+	defaultRepositorySharedRefusal = apicode.Refusal{Condition: apicode.DefaultRepositoryShared, Code: apicode.DeliveryRepositoryShared}
+	defaultRepositoryNeededRefusal = apicode.Refusal{Condition: apicode.DefaultRepositoryNeeded, Code: apicode.DeliveryNeedsRepository}
+	excludeIssueInvalidRefusal     = apicode.Refusal{Condition: apicode.ExcludeIssueInvalid, Code: apicode.ExcludeIssueInput}
+	repositoryPathInvalidRefusal   = apicode.Refusal{Condition: apicode.RepositoryPathInvalid, Code: apicode.InvalidRepository}
+	gitHubAppKeyMissingRefusal     = apicode.Refusal{Condition: apicode.GitHubAppKeyMissing, Code: apicode.GitHubAppUnconfigured}
+	priorityInputRefusal           = apicode.Refusal{Condition: apicode.PriorityInputInvalid, Code: apicode.PriorityInput}
+	priorityIDHeldRefusal          = apicode.Refusal{Condition: apicode.PriorityIDHeld, Code: apicode.PriorityExists}
+	priorityWrittenRefusal         = apicode.Refusal{Condition: apicode.PriorityWrittenSinceRead, Code: apicode.PriorityChanged}
 )
 
 // projectDefaultAssigneeText is what the routes that read or write a project's default assignee
