@@ -22,7 +22,8 @@ const holdSigningKey = "spec-vector-hold"
 // version whole in any case. It writes a server_processes row as this build registers one, with
 // the columns processes.Register writes, this build's document schema numbers
 // (pmdoc.SchemaVersion, pmdoc.SchemaCreatable), owner lock protocol (store.OwnerLockProtocol) and
-// Legion state intake (processes.LegionStateIntake), no embedder and no bucket, but with
+// Legion state intake (processes.LegionStateIntake), that it reads the excerpts a document owes
+// from the document's row (processes.ExcerptsOwedByDocument), no embedder and no bucket, but with
 // keyword_spec_vectors 0, the one column that may differ: a row at 0 in the fleet columns reads
 // as a build before them, which holds every document read-only
 // (processes.Process.PredatesFleetColumns). The row's heartbeat is its insert's now(), which the
@@ -36,11 +37,11 @@ func HoldSpecVectors(t testing.TB, database *store.Store) (release func()) {
 	if err := database.Pool.QueryRow(t.Context(), `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys, schema_version,
 			schema_creatable, embedder_identity, file_store, owner_lock_protocol, legion_state_intake,
-			keyword_spec_vectors)
-		values (gen_random_uuid(), '', '', $1, $2, $3, '', false, $4, $5, 0)
+			excerpts_owed_by_document, keyword_spec_vectors)
+		values (gen_random_uuid(), '', '', $1, $2, $3, '', false, $4, $5, $6, 0)
 		returning instance::text`,
 		[]string{holdSigningKey}, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol,
-		processes.LegionStateIntake).Scan(&instance); err != nil {
+		processes.LegionStateIntake, processes.ExcerptsOwedByDocument).Scan(&instance); err != nil {
 		t.Fatalf("write a server process that holds the keyword spec vector pass: %v", err)
 	}
 	var once sync.Once
