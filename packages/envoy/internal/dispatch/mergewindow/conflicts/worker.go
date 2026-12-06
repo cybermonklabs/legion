@@ -512,13 +512,14 @@ func (h *handler) finalizeAnswer(key cacheKey, q Question, res judgeResult) Answ
 	return a
 }
 
-// eachPrepared fetches, together, the commits of groups that the clone of name lacks, each group
-// naming base. Where the clone then holds some group's commits, base's among them, it readies the
-// repository's base for a request at base (enterBase), then calls answer with each group whose
-// commits the clone holds, all at once, each within a comparison slot. It calls fail with the
-// error of each group it could not prepare or that found no slot. With no groups it makes no
+// eachPrepared fetches, together, the commits of groups that the clone of name lacks. Where enter
+// is not "" and the clone then holds some group's commits, it readies the repository's base for a
+// request at enter (enterBase): a comparison request names its base there, and a forward-merge
+// request names none, since its answers read no kept result. It then calls answer with each group
+// whose commits the clone holds, all at once, each within a comparison slot. It calls fail with
+// the error of each group it could not prepare or that found no slot. With no groups it makes no
 // clone.
-func (h *handler) eachPrepared(ctx context.Context, name, token, base string, groups [][]string, fail func(k int, err error), answer func(k int, repo *repository)) {
+func (h *handler) eachPrepared(ctx context.Context, name, token, enter string, groups [][]string, fail func(k int, err error), answer func(k int, repo *repository)) {
 	if len(groups) == 0 {
 		return
 	}
@@ -530,8 +531,8 @@ func (h *handler) eachPrepared(ctx context.Context, name, token, base string, gr
 		return
 	}
 	errs := repo.prepareAll(ctx, token, groups)
-	if slices.Contains(errs, nil) {
-		repo.enterBase(ctx, base)
+	if enter != "" && slices.Contains(errs, nil) {
+		repo.enterBase(ctx, enter)
 	}
 	var wg sync.WaitGroup
 	for k, err := range errs {
@@ -625,12 +626,18 @@ func (h *handler) forwardMerges(w http.ResponseWriter, r *http.Request) {
 	respond(w, response)
 }
 
+// forwardAll answers each pair of req at req.Base, fetching the commits of each pair and of the
+// base, and moves no recorded base (enterBase): a forward-merge answer reads req.Base alone, and
+// its re-merge verdicts are kept by merge SHA, so it needs no kept result of a base. The evaluator
+// asks a stacked layer's pairs at the head of the layer below it, which need not descend from the
+// recorded base: a move there would clear every comparison's kept results, and the next
+// comparison would move the base back.
 func (h *handler) forwardAll(ctx context.Context, req ForwardMergeRequest, answers []ForwardMergeAnswer) {
 	groups := make([][]string, len(req.Pairs))
 	for k, pair := range req.Pairs {
 		groups[k] = []string{req.Base, pair.From, pair.To}
 	}
-	h.eachPrepared(ctx, req.Repo, req.FetchToken, req.Base, groups, func(k int, err error) {
+	h.eachPrepared(ctx, req.Repo, req.FetchToken, "", groups, func(k int, err error) {
 		answers[k] = forwardErrorAnswer(req.Pairs[k], err)
 	}, func(k int, repo *repository) {
 		answers[k] = h.forward(ctx, repo, req, req.Pairs[k])

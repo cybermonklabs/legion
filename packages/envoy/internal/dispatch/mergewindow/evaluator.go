@@ -421,8 +421,9 @@ func needsCarry(p PullRequest) bool {
 }
 
 // approvalPairs reads the head's conflict merges, the first approved boundary, and each
-// approval's suffix to Head. Complete ranges prove which merges a historical reviewer saw;
-// the suffix's cleanliness separately decides whether a standing approval can carry.
+// approval's suffix to Head, base being the head of p's own base branch (baseHeads). Complete
+// ranges prove which merges a historical reviewer saw; the suffix's cleanliness separately
+// decides whether a standing approval can carry.
 func approvalPairs(p PullRequest, base string) []conflicts.ForwardMergePair {
 	if p.ApprovalReads == nil || p.FirstApproved == "" {
 		return nil
@@ -447,76 +448,135 @@ func approvalPairs(p PullRequest, base string) []conflicts.ForwardMergePair {
 	return pairs
 }
 
+// baseHeads is, by name, each base branch whose head s knows: the default branch's, s.BaseSHA,
+// and the head branch of each open, in-repository pull request of s, its head, but a branch that
+// two pull requests name, as newWindow pairs the layers of a stack (byHeadRef). An approval
+// carries across merges of its pull request's own base branch, so a stacked layer's merges of the
+// layer below it are read against that layer's head, not the default branch's.
+func baseHeads(s Snapshot) map[string]string {
+	heads := make(map[string]string, len(s.PullRequests)+1)
+	ambiguous := map[string]bool{}
+	for _, p := range s.PullRequests {
+		if p.HeadRef == "" {
+			continue
+		}
+		if _, seen := heads[p.HeadRef]; seen {
+			ambiguous[p.HeadRef] = true
+		}
+		heads[p.HeadRef] = p.Head
+	}
+	for ref := range ambiguous {
+		delete(heads, ref)
+	}
+	if s.DefaultBranch != "" {
+		heads[s.DefaultBranch] = s.BaseSHA
+	}
+	return heads
+}
+
 // carry obtains immutable Git proofs from the worker memo, but reads current account links for
 // every new input. It clones the loader's approval slices before applying derived Proof fields.
-// An older worker that omits conflict merges supplies no proof. With no base the
-// worker is asked nothing and the pass is complete, as before the first repository read.
+// It asks each pull request's pairs at the head of its own base branch (baseHeads), one request
+// for each base, and asks nothing for a pull request whose base head s does not know
+// (proveBaseUnknown). An older worker that omits conflict merges supplies no proof. With no base
+// the worker is asked nothing and the pass is complete, as before the first repository read.
 func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, cost *passCost) bool {
 	s.PullRequests = slices.Clone(s.PullRequests)
-	var pairs []conflicts.ForwardMergePair
+	heads := baseHeads(*s)
+	bases := make([]string, len(s.PullRequests))
+	unknown := make([]bool, len(s.PullRequests))
+	var keys []carryKey
 	for i := range s.PullRequests {
 		p := &s.PullRequests[i]
 		if !needsCarry(*p) {
 			continue
 		}
 		p.Approvals = slices.Clone(p.Approvals)
-		for _, pair := range approvalPairs(*p, s.BaseSHA) {
-			if !slices.Contains(pairs, pair) {
-				pairs = append(pairs, pair)
+		base, known := heads[p.BaseRef]
+		bases[i], unknown[i] = base, !known && s.BaseSHA != ""
+		if !known {
+			continue
+		}
+		for _, pair := range approvalPairs(*p, base) {
+			if key := (carryKey{Base: base, Pair: pair}); !slices.Contains(keys, key) {
+				keys = append(keys, key)
 			}
 		}
 	}
 	memo := e.memo(repo, s.BaseSHA)
-	carried := make(map[conflicts.ForwardMergePair]conflicts.ForwardMergeAnswer, len(pairs))
-	var pending []conflicts.ForwardMergePair
-	for _, pair := range pairs {
-		if value, ok := memo.carries[pair]; ok {
-			carried[pair] = value
-		} else {
-			pending = append(pending, pair)
+	// carried holds each answer by the base it was asked at, then by its pair.
+	carried := map[string]map[conflicts.ForwardMergePair]conflicts.ForwardMergeAnswer{}
+	answered := 0
+	keep := func(base string, a conflicts.ForwardMergeAnswer) {
+		if carried[base] == nil {
+			carried[base] = map[conflicts.ForwardMergePair]conflicts.ForwardMergeAnswer{}
 		}
+		carried[base][a.Pair] = a
+		answered++
 	}
-	cost.carries = len(pending)
-	if e.Worker != nil && token != "" && s.BaseSHA != "" && len(pending) > 0 {
-		response, err := e.Worker.ForwardMerges(ctx, conflicts.ForwardMergeRequest{Repo: repo, FetchToken: token, Base: s.BaseSHA, Pairs: pending})
-		if err != nil {
-			e.log().Warn("dispatch: merge window: ask the conflict worker about forward merges", "repository", repo, "error", err)
+	pending := map[string][]conflicts.ForwardMergePair{}
+	var asked []string
+	for _, key := range keys {
+		if value, ok := memo.carries[key]; ok {
+			keep(key.Base, value)
+			continue
 		}
-		for k, a := range response.Answers {
-			if k >= len(pending) || a.Pair != pending[k] || a.Error != "" {
-				continue
+		if _, ok := pending[key.Base]; !ok {
+			asked = append(asked, key.Base)
+		}
+		pending[key.Base] = append(pending[key.Base], key.Pair)
+	}
+	cost.carries = len(keys) - answered
+	if e.Worker != nil && token != "" && s.BaseSHA != "" {
+		for _, base := range asked {
+			pairs := pending[base]
+			response, err := e.Worker.ForwardMerges(ctx, conflicts.ForwardMergeRequest{Repo: repo, FetchToken: token, Base: base, Pairs: pairs})
+			if err != nil {
+				e.log().Warn("dispatch: merge window: ask the conflict worker about forward merges", "repository", repo, "base", base, "error", err)
 			}
-			if a.ConflictMerges == nil {
-				e.mu.Lock()
-				logged := e.olderWorkerLogged
-				e.olderWorkerLogged = true
-				e.mu.Unlock()
-				if !logged {
-					e.log().Warn("dispatch: merge window: an older conflict worker omits approval proof; approval carry is unread",
-						"repository", repo, "worker", redact.URL(e.Worker.URL()))
+			for k, a := range response.Answers {
+				if k >= len(pairs) || a.Pair != pairs[k] || a.Error != "" {
+					continue
 				}
-				continue
+				if a.ConflictMerges == nil {
+					e.mu.Lock()
+					logged := e.olderWorkerLogged
+					e.olderWorkerLogged = true
+					e.mu.Unlock()
+					if !logged {
+						e.log().Warn("dispatch: merge window: an older conflict worker omits approval proof; approval carry is unread",
+							"repository", repo, "worker", redact.URL(e.Worker.URL()))
+					}
+					continue
+				}
+				keep(base, a)
 			}
-			carried[a.Pair] = a
 		}
 	}
-	// The memo is of one base, at which an answer never changes, so a pull request that asked
-	// nothing this pass, a draft say, or one whose history is unread for now, keeps its answers for
-	// as long as its head is a head of the snapshot.
-	heads := make(map[string]bool, len(s.PullRequests))
+	// An answer never changes at the base it was asked at, so a pull request that asked nothing
+	// this pass, a draft say, or one whose history is unread for now, keeps its answers for as
+	// long as its head is a head of the snapshot, and so is the lower layer's head they were asked
+	// at, where that is their base.
+	open := make(map[string]bool, len(s.PullRequests))
 	for _, p := range s.PullRequests {
-		heads[p.Head] = true
+		open[p.Head] = true
 	}
-	maps.DeleteFunc(memo.carries, func(pair conflicts.ForwardMergePair, _ conflicts.ForwardMergeAnswer) bool { return !heads[pair.To] })
-	maps.Copy(memo.carries, carried)
+	maps.DeleteFunc(memo.carries, func(key carryKey, _ conflicts.ForwardMergeAnswer) bool {
+		return !open[key.Pair.To] || key.Base != s.BaseSHA && !open[key.Base]
+	})
+	for base, answers := range carried {
+		for pair, a := range answers {
+			memo.carries[carryKey{Base: base, Pair: pair}] = a
+		}
+	}
 	mergesByPull := make([][]string, len(s.PullRequests))
 	exactByPull := make([]bool, len(s.PullRequests))
 	var commits []string
 	for i, p := range s.PullRequests {
-		if !needsCarry(p) {
+		if !needsCarry(p) || unknown[i] {
 			continue
 		}
-		mergesByPull[i], exactByPull[i] = approvalMerges(p, s.BaseSHA, carried)
+		mergesByPull[i], exactByPull[i] = approvalMerges(p, bases[i], carried[bases[i]])
 		for _, sha := range mergesByPull[i] {
 			if !slices.Contains(commits, sha) {
 				commits = append(commits, sha)
@@ -524,17 +584,22 @@ func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, 
 		}
 	}
 	accounts, complete := e.conflictMergeAccounts(ctx, repo, token, commits)
-	cost.carryFailed = len(pairs) - len(carried)
+	cost.carryFailed = len(keys) - answered
 	for i := range s.PullRequests {
 		p := &s.PullRequests[i]
-		if needsCarry(*p) {
-			proveApprovals(p, mergesByPull[i], exactByPull[i], carried, accounts)
+		switch {
+		case !needsCarry(*p):
+		case unknown[i]:
+			proveBaseUnknown(p)
+		default:
+			proveApprovals(p, mergesByPull[i], exactByPull[i], carried[bases[i]], accounts)
 		}
 	}
 	return complete && (cost.carryFailed == 0 || s.BaseSHA == "")
 }
 
 // approvalMerges requires independent reads only after the historical first-approved boundary.
+// base is the head of p's own base branch, and answers are the answers asked at it.
 // An unread boundary leaves the full head range as a safe superset: clearing it proves
 // readiness, but a refusal of a possibly pre-boundary merge proves no settled refusal.
 func approvalMerges(p PullRequest, base string, answers map[conflicts.ForwardMergePair]conflicts.ForwardMergeAnswer) ([]string, bool) {
@@ -581,6 +646,35 @@ func proveApprovals(p *PullRequest, merges []string, exact bool, answers map[con
 				// found, so the verdict names the merge that refusal names.
 				proof = Readiness{Reason: proof.Reason}
 			}
+		}
+		p.Approvals[i].Proof = proof
+	}
+}
+
+// proveBaseUnknown proves p's approvals where the snapshot knows no head of p's base branch
+// (baseHeads), so no range to Head can be read at its base. An approval that needs one, at an
+// earlier commit or past a first approval at an earlier commit, is not ready, and its reason
+// names the branch. That holds until p is retargeted or one open pull request heads the branch,
+// so it is a refusal and no unread fact, which would let p hold lower pull requests. An approval
+// at Head where the first approval is at Head too has no merge to read and stands; with p's
+// review history unread it is unread, as at any base.
+func proveBaseUnknown(p *PullRequest) {
+	branch := "its base branch"
+	if p.BaseRef != "" {
+		branch = "base branch " + p.BaseRef
+	}
+	refused := Readiness{Reason: "the head of " + branch + " is not known"}
+	coverage := refused
+	switch {
+	case p.ApprovalReads == nil || p.FirstApproved == "":
+		coverage = carryUnread(p.Number)
+	case p.FirstApproved == p.Head:
+		coverage = Readiness{Ready: true}
+	}
+	for i, a := range p.Approvals {
+		proof := coverage
+		if a.Commit != p.Head {
+			proof = refused
 		}
 		p.Approvals[i].Proof = proof
 	}

@@ -979,6 +979,12 @@ Otherwise the pull request is not ready, and the verdict names that merge.
 These requirements do not apply to merges at or before the first approved commit.
 With complete review history, a first approval at the current head needs no conflict-worker or account proof.
 
+A base merge, in the carry and in the independent read alike, is a merge of the pull request's own base branch.
+For a layer of a stack, that branch is the head branch of the one open pull request of the repository below it, and the evaluator asks the conflict worker about the layer's merges at that pull request's head.
+So a merge of the lower layer into the layer is judged as a merge of the default branch is: one that resolved a conflict needs an independent read, and a clean one carries an approval, whose line says `approved at <sha7>, carried across merges of <its base branch>`.
+Where no open pull request, or more than one, has that head branch, the head of the base is not known, and an approval that needs the merges since an earlier commit is not ready: the verdict says `not ready: the head of base branch <ref> is not known` until the pull request is retargeted or such a pull request opens.
+An approval at the head, where the first approval is at the head too, needs no such read and still counts.
+
 Standing eligibility and historical coverage are separate.
 A stale approval can still record an independent read, even when later edits prevent it from establishing readiness.
 Different reviewers can cover different merges, including each other's merges.

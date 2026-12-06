@@ -148,6 +148,8 @@ func TestConflictWorkerMatchesTheScript(t *testing.T) {
 // same conflict does not.
 // Each successful answer also lists its conflict merges, including when an ordinary commit
 // prevents carry or From is not an ancestor of To. Repeating a range reuses each merge's verdict.
+// Asked at the head of a stacked layer's lower layer, a merge of that layer is judged as a merge
+// of main is, and the request moves none of the clone's base.
 func TestForwardMergeOnly(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
@@ -217,6 +219,47 @@ func TestForwardMergeOnly(t *testing.T) {
 	if after.Git["merge-tree"].Calls != before.Git["merge-tree"].Calls {
 		t.Fatalf("base move repeated re-merges: before %d, after %d", before.Git["merge-tree"].Calls, after.Git["merge-tree"].Calls)
 	}
+	t.Run("a stacked layer's merges of its lower layer, asked at that layer's head", func(t *testing.T) {
+		st := stackedLayer(t, o, work, o.SHA("main"))
+		// A comparison records the clone's base, newBase, which the lower layer's head does not
+		// descend from, so a request that moved the base there would move it.
+		if _, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: newBase, Questions: []conflicts.Question{{Head: o.SHA("p14"), Protected: o.SHA("p11")}}}); err != nil {
+			t.Fatal(err)
+		}
+		before, _ := conflicts.Stats(handler, "o/r")
+		if len(before.BaseMoves) == 0 || before.BaseMoves[len(before.BaseMoves)-1].Error != "" {
+			t.Fatalf("the comparison recorded no successful base move: %+v", before.BaseMoves)
+		}
+		// Forward-merge requests no longer move the recorded base. Repeat the original ranges
+		// after the comparison's actual move to keep proving that re-merge verdicts survive it.
+		repeated, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: newBase, Pairs: pairs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(repeated, r) {
+			t.Fatalf("the comparison's base move changed forward-merge answers: got %+v, want %+v", repeated, r)
+		}
+		if after, _ := conflicts.Stats(handler, "o/r"); after.Git["merge-tree"].Calls != before.Git["merge-tree"].Calls {
+			t.Fatalf("the comparison's base move repeated re-merges: before %d, after %d", before.Git["merge-tree"].Calls, after.Git["merge-tree"].Calls)
+		}
+		stacked := []conflicts.ForwardMergePair{{From: st.upperApart, To: st.clean}, {From: st.upperSame, To: st.resolved}}
+		got, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{Repo: "o/r", Base: st.lowerHead, Pairs: stacked})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, want := range []conflicts.ForwardMergeAnswer{
+			{Pair: stacked[0], ForwardMergeOnly: true, ConflictMerges: []string{}},
+			{Pair: stacked[1], ConflictMerges: []string{st.resolved}},
+		} {
+			if !reflect.DeepEqual(got.Answers[i], want) {
+				t.Errorf("pair %d at the lower layer's head: got %+v, want %+v", i, got.Answers[i], want)
+			}
+		}
+		after, _ := conflicts.Stats(handler, "o/r")
+		if len(after.BaseMoves) != len(before.BaseMoves) {
+			t.Fatalf("a forward-merge request at the lower layer's head moved the clone's base: %d base moves, want the %d before it", len(after.BaseMoves), len(before.BaseMoves))
+		}
+	})
 }
 
 // TestStackedQuestions asks about stacks: Below is the head of the lower layer, L1, and Head the
@@ -338,6 +381,32 @@ func mergeOn(t testing.TB, o *mergewindowtest.Origin, work, parent, other, messa
 	sha := o.Git(t, work, "rev-parse", "HEAD")
 	o.Push(t, work, sha)
 	return sha
+}
+
+// stackedMerges is a stacked layer's merges of the layer below it: the lower layer edits u5, and
+// its later head, lowerHead, edits u5 again; the upper layer branches from the lower layer's first
+// commit and merges lowerHead into a commit of its own that leaves u5 alone (clean, a merge into
+// upperApart) and into one that edits u5 too, resolving the conflict (resolved, a merge into
+// upperSame).
+type stackedMerges struct {
+	lowerHead, upperApart, clean, upperSame, resolved string
+}
+
+// stackedLayer makes stackedMerges on o through work, the lower layer branching from main, and
+// pushes each commit to the origin.
+func stackedLayer(t testing.TB, o *mergewindowtest.Origin, work, main string) stackedMerges {
+	t.Helper()
+	u5 := func(line string) map[string]string {
+		return map[string]string{"u.txt": body("u", map[int]string{5: line})}
+	}
+	lower := o.Commit(t, work, main, "the lower layer edits u5", u5("u5 lower"))
+	var m stackedMerges
+	m.upperApart = o.Commit(t, work, lower, "the upper layer adds a file", map[string]string{"upper.txt": "upper\n"})
+	m.upperSame = o.Commit(t, work, lower, "the upper layer edits u5", u5("u5 upper"))
+	m.lowerHead = o.Commit(t, work, lower, "the lower layer edits u5 again", u5("u5 lower again"))
+	m.clean = mergeOn(t, o, work, m.upperApart, m.lowerHead, "merge the lower layer")
+	m.resolved = mergeWithEdits(t, o, work, m.upperSame, u5("u5 lower again and upper"), "merge the lower layer, resolving u5", m.upperSame, m.lowerHead)
+	return m
 }
 
 // mergeWithEdits makes a merge commit of parents, in their order, whose tree is start's tree with

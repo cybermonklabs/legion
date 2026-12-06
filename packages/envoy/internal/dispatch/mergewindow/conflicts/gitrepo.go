@@ -26,8 +26,8 @@ import (
 // third stage, when it moves the rolled packs aside, renames alone (maintain): the passes bound pack
 // growth. A pass keeps every kept result and deletes no loose object in the object store. The loose
 // objects that comparisons and forward-merge answers write into the shared object store live until
-// the repository's base moves (enterBase), which moves them aside, and the next pass deletes those.
-// A pass falls wherever a base falls; 32768 bounds pack growth over uptime.
+// a comparison request moves the repository's base (enterBase), which moves them aside, and the
+// next pass deletes those. A pass falls wherever a base falls; 32768 bounds pack growth over uptime.
 var maintainEvery int64 = 32768
 
 // landingCacheSize bounds how many kept landings a repository retains in memory until its base
@@ -554,8 +554,9 @@ func (r *repository) startMaintenance(ctx context.Context) {
 	})
 }
 
-// enterBase readies r's kept results for a request at base, once prepareAll has fetched the
-// request's commits and before anything lands or is judged. The kept landings, step-2 merges,
+// enterBase readies r's kept results for a comparison request at base, once prepareAll has
+// fetched the request's commits and before anything lands or is judged; a forward-merge request
+// reads no kept result and does not call it (forwardAll). The kept landings, step-2 merges,
 // renames, change diffs and protected-head summaries hold the results of r.base, and name loose
 // objects the comparisons wrote. A request at that base keeps them, and so does a request at an
 // older base, one the recorded base descends from: its heads land again beside the newer base's
@@ -932,8 +933,10 @@ func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Q
 // judged alike. It also lists every conflict merge among From..To that base lacks, even when
 // From is not an ancestor or another new commit prevents carry: a merge of the base that has
 // more than two parents or cannot be re-merged cleanly to its recorded tree.
-// Re-merges can fetch blobs under token and write loose objects, which moveBase later removes.
-// Their memo keeps only a boolean by merge SHA, so those verdicts safely survive base moves.
+// Re-merges can fetch blobs under token and write loose objects, which the next comparison's
+// base move sets aside (moveBase). The range reads only the requested base, not r's recorded
+// base, and the re-merge memo keeps only a boolean by merge SHA. Moving the recorded base
+// invalidates neither, so forwardAll need not enterBase.
 func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, pair ForwardMergePair) (bool, []string, error) {
 	defer r.worked(ctx)
 	r.objects.RLock()
@@ -1021,9 +1024,9 @@ func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, p
 // reaches it or not. A pass deletes no loose object in the object store, and keeps every kept
 // result, which names loose objects: only comparisons and the re-merges of forward-merge answers
 // write loose objects, since a fetch from a promisor remote always keeps its pack, and they live
-// until the repository's base moves (enterBase), which moves them into maintenanceTrash, where the
-// next pass deletes them. It makes its own trash directory in maintenanceTrash, then runs in four
-// stages, and holds comparisons off in only the third:
+// until a comparison request moves the repository's base (enterBase), which moves them into
+// maintenanceTrash, where the next pass deletes them. It makes its own trash directory in
+// maintenanceTrash, then runs in four stages, and holds comparisons off in only the third:
 //   - under the fetch lock alone, which a base move holds while it renames into maintenanceTrash,
 //     it moves into its trash directory, or deletes where it has none, every other entry of
 //     maintenanceTrash (collectTrash), prunes the fetched refs, packs the refs (since fetches

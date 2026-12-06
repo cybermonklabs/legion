@@ -18,6 +18,7 @@ import (
 
 // TestApprovalCarry applies the actual evaluator's source and suffix proofs over the real
 // forward-merge worker, keeping the first-approved boundary separate from later independent reads.
+// A stacked layer's proofs are read at the head of the layer below it, its base branch's head.
 func TestApprovalCarry(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -349,6 +350,45 @@ func TestApprovalCarry(t *testing.T) {
 					}
 				} else if !strings.Contains(got.Summary, "not ready: ") || !strings.Contains(got.Summary, "merge "+reversedResolved[:7]) || strings.Contains(got.Summary, " not read)") {
 					t.Fatalf("reversed-parent conflict merge %s bypassed independent-read check: %s", reversedResolved[:7], got.Summary)
+				}
+			})
+		}
+	})
+	t.Run("a stacked layer's merges of its lower layer are judged as merges of its base", func(t *testing.T) {
+		// The lower layer, #300, is open on main at lowerHead, and each upper layer, U, on #300's
+		// head branch, b300, so U's merges of #300 are read at lowerHead, as a pull request's merges
+		// of main are at main's head; a U on a branch no open pull request heads has no such base.
+		st := stackedLayer(t, o, work, o.SHA("main"))
+		h.GitHub.SetCommitAccounts(st.resolved, "alice", "bill")
+		for i, row := range []struct {
+			name, head, baseRef, firstApproved string
+			approval                           mergewindow.Approval
+			// readiness is what U's line says of its readiness, between "; " and ")".
+			readiness string
+		}{
+			{"a merge of the lower layer that resolved a conflict needs an independent read", st.resolved, "b300", st.upperSame, approve("alice", st.resolved),
+				"not ready: approved at " + st.resolved[:7] + " by alice, who made merge " + st.resolved[:7] + ", which resolved a conflict"},
+			{"a clean merge of the lower layer carries the approval", st.clean, "b300", st.upperApart, approve("alice", st.upperApart),
+				"approved at " + st.upperApart[:7] + ", carried across merges of b300"},
+			{"a base branch that no open pull request heads has no known head", st.clean, "gone", st.upperApart, approve("alice", st.upperApart),
+				"not ready: the head of base branch gone is not known"},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				upper := pull(301+i, issueRank(2, "ACME", "A"), atHead(row.head), layerOf(9, row.baseRef))
+				upper.Approvals = []mergewindow.Approval{row.approval}
+				upper.FirstApproved, upper.ApprovalReads = row.firstApproved, upper.Approvals
+				s := window(pull(300, issueRank(2, "ACME", "A"), atHead(st.lowerHead), layerOf(9, "main")), upper)
+				s.Repo, s.BaseSHA = mergewindowtest.Repo, nextBase
+				h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
+				h.Pass()
+				var got mergewindowtest.PostedCheckRun
+				for _, p := range h.Posted() {
+					if p.Head == row.head {
+						got = p
+					}
+				}
+				if !strings.Contains(got.Summary, "; "+row.readiness+")") {
+					t.Fatalf("the verdict at #%d's head does not say %q: %+v", upper.Number, row.readiness, got)
 				}
 			})
 		}

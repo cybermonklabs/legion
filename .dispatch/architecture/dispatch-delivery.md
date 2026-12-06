@@ -109,7 +109,14 @@ Merges at or before the first approved commit need no such proof.
 With complete history, a first approval at the current head needs no worker or account read.
 Stale approvals can record independent reads, and different reviewers can cover different merges, including each other's merges.
 
+A base merge, in the carry and in historical coverage alike, is a merge of the pull request's own base branch.
+For a layer of a stack, that branch is the head branch of the one open, in-repository pull request below it (`baseHeads`, which pairs the layers as `newWindow` does).
+The evaluator asks the worker about the layer's merges at that pull request's head, so a merge of the lower layer into the layer is judged as a merge of the default branch is.
+Where no open pull request, or more than one, has that head branch, the head of the base is not known, and each approval that needs the merges since an earlier commit is not ready, its verdict naming the branch (`proveBaseUnknown`).
+That is a refusal rather than an unread fact, since it holds until the pull request is retargeted or such a pull request opens.
+
 `Evaluator.carry` obtains immutable Git proofs from the worker memo and current commit-account links for each changed input, including a new review ID.
+It sends one forward-merge request for each base it asks at, and the memo (`workerMemo`) keys each answer by its pair and that base, so the answers at a lower layer's head live beside those at the default branch's head, and the memo resets only when the default branch's head moves.
 GitHub's account links are mutable and have no indefinite cross-input cache.
 An unchanged completed input repeats no proof work.
 Failed reads and unsupported worker evidence remain unread.
@@ -124,8 +131,9 @@ An entry with no head commit that may land on the default branch gives no new su
 `Evaluator` runs under the `merge-window` lease and wakes on a Dispatch event commit or `dispatch_merge_window`, not on `dispatch_merge_window_refresh`.
 It loads a snapshot through `LoadWindowSnapshot`, asks the conflict worker the questions the verdict needs, and posts the check run when a head's verdict changes.
 The conflict worker (`conflicts`) lands each `(base, below, head)` once per base and keeps that landing in memory alongside each step-2 `(parent, protected)` base-merge result and the raw tree-diff summaries kept per `(parent, change)` and per `(parent, protected)`, never reusing an answer across bases.
-It keeps them, and the loose objects they name, for as long as the repository's base stays, through any maintenance pass; the first request at a base that the recorded base does not descend from (a newer base, the first base, or a base after a force-push) clears them and moves the loose objects aside, since none of them serves another base, and a request at an older base keeps the newer base's results.
-The re-merge verdict of each merge a forward-merge answer reads (`conflictMerges`, at most `conflictMergeCacheSize` a repository) is kept by merge SHA across base moves, since it depends only on the merge commit and names no loose object.
+It keeps them, and the loose objects they name, for as long as the repository's base stays, through any maintenance pass; the first comparison request (`POST /v1/conflicts`) at a base that the recorded base does not descend from (a newer base, the first base, or a base after a force-push) clears them and moves the loose objects aside, since none of them serves another base, and a request at an older base keeps the newer base's results.
+A forward-merge request moves no base (`forwardAll`): its answer reads only the base it names, so a request at a lower layer's head, which need not descend from the recorded base, leaves the comparisons' results in place.
+The re-merge verdict of each merge a forward-merge answer reads (`conflictMerges`, at most `conflictMergeCacheSize` a repository) is kept by merge SHA across base moves, since it depends only on the merge commit and names no loose object; the loose objects a re-merge writes go aside at the next base move a comparison request makes.
 It reuses bare comparison directories per concurrency slot.
 It lands a request's distinct heads first, as many at once as it has slots, then splits the request into as many sub-batches as slots, which share the slots with every other request in flight.
 It answers `clean` without the change's own step-1 merge or step 3 only when `(parent, protected)` has a single merge base, four raw diffs (merge base to parent, merge base to protected, parent to the step-2 result, and parent to the change) hold no deletion or rename (`A`/`M`/`T` only), the change adds or edits only regular files with no mode or type change and no `.gitattributes`/`.gitmodules`, and the change's paths and directories are disjoint from those of protected and the step-2 result.
