@@ -1,6 +1,6 @@
 ---
 name: legion-fast-feedback
-description: "Use when you start to plan, build or test a change, before the first edit or the first test run, and when one try of a change takes longer than a few minutes to show whether it works."
+description: "Use when you start to plan, build or test a change, before the first edit or test run. Also use when one try takes longer than a few minutes to show whether the change works."
 ---
 
 # Fast feedback
@@ -23,14 +23,14 @@ Get a pass or a fail for each change in minutes, not hours. Iterate on the small
    | A page | The page on a running build, with the back end stubbed. |
    | Behaviour that only a full system shows | The smallest part of the system that holds the behaviour, such as one service and its database. |
 
-3. **Time it.** Run the small case once and read how long it took. Where it takes longer than a few minutes, find what costs the time, such as a cold build of the base, a whole suite or a large fixture, and cut it: a narrower target, a cached build or a smaller fixture.
+3. **Time it.** Run the small case once and read how long it took. Where it takes longer than a few minutes, find what costs the time. Examples are a cold build of the base, a whole suite or a large fixture. Cut that cost with a narrower target, a cached build or a smaller fixture.
 4. **Iterate on it.** Change, run the small case, read the result, and change again. Run nothing larger while the small case fails.
 5. **Confirm once.** When the small case passes, run the full check once on the final head: the repository's required checks, through CI or the route that the deployment's instructions give for heavy work.
 6. **Keep every required check.** A small case adds speed. It removes no check, and it never stands in for a required check.
 
 ## When the only proof is slow
 
-Where no case shorter than minutes can show the change, say so where the work is recorded: in the plan for a planner, in the handoff note or the pull request body for a worker. Say why no smaller case exists, and what would make one, such as a fixture, a stub, a split job or a cache.
+Where no case shorter than minutes can show the change, say so where the work is recorded. A planner uses the plan. A worker uses the handoff note or the pull request body. Say why no smaller case exists, and what would make one, such as a fixture, a stub, a split job or a cache.
 
 Elapsed time alone is no proof that a run is stuck. Read the run's own progress before you stop or restart it.
 

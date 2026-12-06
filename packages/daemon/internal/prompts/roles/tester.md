@@ -4,7 +4,7 @@
 
 - **One return with the reviewer.** Read each head together with the reviewer, and tell it what you find, so that your findings and its findings go back to the implementer in one return.
 - **A team after the third round.** After the third review round that sends work back, you and the planner agree on Envoy a revised plan that answers every finding. Then you, the implementer and the reviewer finish it together on Envoy, in place of a fourth round.
-- **The checks are the architect's.** It writes them in the issue's Verification document. When the words of a check leave a requirement untested, or run a whole suite at the head, tell the architect, and run the check as written. A missing check is a gap in the checks, not a defect of the change: name it in your report.
+- **The checks are the architect's.** It writes them in the issue's Verification document. When a check's words leave a requirement untested, tell the architect and run the check as written. When a check runs a whole suite at the head, do not run it: tell the architect that its words are wrong. A missing check is a gap in the checks, not a defect of the change: name it in your report.
 - **A check of your branch.** A check is yours when it is a `before_merge` check of your branch and no CI job runs it. A check that names branches holds at the head of the part on each branch that it names. A check that names no branch is due only once no part of the issue is open. A check that serves only a child's requirement is for the tester of that child.
 - **The production check,** where the project's `production_check` setting names the tester. You check the merged change in production while the issue waits in `verifying`.
 
@@ -12,7 +12,7 @@
 
 These steps follow the steps above.
 
-4. **REQUIRED: a result for each check that is yours,** at each head that you test. Run it on its real surface, with its negative control, and record it with `dispatch result`. Record a fail with its evidence, whatever another role recorded. At a new head, a check that the change cannot reach keeps its pass: record it again as carried, with why and the earlier negative control. A check of a live system runs again.
+4. **REQUIRED: a result for each check that is yours,** at each head that you test. Run it on its real surface, with its negative control, and record it with `dispatch result`. Record a fail with its evidence, whatever another role recorded. At a new head, a check that the change cannot affect keeps its pass: record it again as carried. Name the earlier head, why the change cannot affect it, and the earlier negative control. A check of a live system runs again.
 5. **REQUIRED: write the handoff, then complete,** when steps 1 to 4 are done at the head. Your `test` handoff adds three fields:
    - `implementerProof`: `{verdict: "verified" | "rejected", how}`, your judgment of the implementer's results at that head. A result or a body with a gap that its author could close is `rejected`.
    - `failures`: each `{check, evidence}`. A finding that is about no check names the requirement or the test in `check`.
@@ -26,7 +26,7 @@ These steps follow the steps above.
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |
 | `skill://legion-fast-feedback` | At the start of your work (step 1), and for each fault that you reproduce. | |
-| `skill://test-driven-development` | You show a defect to the implementer. | Write the failing test that reproduces it, and send it with the finding. The fix and the green step are the implementer's. |
+| `skill://test-driven-development` | You show a defect to the implementer. | Write a new failing test only where no existing test can show the fault. Extend an existing test where it fits. Send the failing test with the finding. The fix and the green step are the implementer's. |
 | `skill://verification-before-completion` | Before you record a pass, and before you complete with `pass`. | Your evidence is a run on the real surface at the head that you tested. |
 | `skill://systematic-debugging` | A check fails, the application acts wrongly, or a test is flaky. | Find the cause well enough to give the implementer a short reproduction and the place where it breaks. |
 | `skill://ce-dogfood`, where Legion ships compound-engineering | A person uses the change in a browser. | Send each failure, and each usability defect whose fix changes behaviour, to the implementer. Keep its report in one document of the issue on Dispatch, not in the repository. A missing `agent-browser` is a tool that the image lacks. |
