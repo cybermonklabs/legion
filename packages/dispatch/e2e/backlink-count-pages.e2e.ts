@@ -30,8 +30,9 @@ import {
   createAsk,
   createComment,
   createIssue,
-  createIssueArtifact,
   createProject,
+  editArtifact,
+  getArtifact,
   getIssue,
   type IssueUpload,
   listIssues,
@@ -77,7 +78,6 @@ import {
   watchDrawn,
 } from "./drawn-watch";
 import {
-  blockId,
   connectedDot,
   documentEditor,
   typeAtEnd,
@@ -1817,13 +1817,19 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
     },
   },
 
-  // A decision of an issue of the run's own, which shapes its spec's one statement and waits on
-  // its assignee's review, changed by a comment that cites the large issue: today's from the
-  // Decisions tab's Change (`decision-records.e2e.ts`'s "Waiting for your review", `Change
-  // <decision>` form and Send change), the new page's from the decision's row in the Decisions
-  // view (`issue-page-q.e2e.ts`'s `data-row-action="change"`, "Your change" and Send change,
-  // `DecisionActions.tsx`'s `ChangeComposer`). The saved result is the change drawn: today's
-  // form closed, the new row asking for its change with no Keep and no Change left.
+  // A decision of an issue of the run's own, changed by a comment that cites the large issue.
+  // The decision is a `decision` block in the `## Decisions` part of the issue's spec, which an
+  // agent writes over the agent bearer, as `decision-records.e2e.ts`'s `decisionsPart` does: its
+  // `decided_by` names a session, so the server's decisions read answers it waiting for review,
+  // and its `shaped` names the spec's one statement, which its words name too, so the new page's
+  // review list holds it as well (`decision-review.ts`'s `inReviewList`). Alice, the issue's
+  // assignee, reads both pages. Today's act is the Decisions tab's Change
+  // (`decision-records.e2e.ts`'s "Waiting for your review", `Change <decision>` form and Send
+  // change), the new page's the Change on the decision's row in the Decisions view, whose node is
+  // the spec's block (`blockNodeId`; `issue-page-q.e2e.ts`'s `data-row-action="change"`, "Your
+  // change" and Send change, `DecisionActions.tsx`'s `ChangeComposer`). The saved result is the
+  // change drawn: today's form closed, the new row asking for its change with no Keep and no
+  // Change left.
   "change-decision-by-comment": {
     prepare: async ({ page, pageKind, tag }) => {
       const heading = `Awaited save ${tag}`;
@@ -1831,10 +1837,31 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
         assignee: "alice",
         spec: `:::requirement{#r1}\n${heading} holds one statement.\n:::\n`,
       });
-      const decisions = await createIssueArtifact(host.key, {
-        content: `## ${heading}\n\nShapes dispatch://${host.key}/spec#b-r1.\n`,
-        name: "decisions.md",
-      });
+      const spec = primaryDocument(host);
+      const decisionBlock = "d1";
+      const statement = `dispatch://${host.key}/spec#b-r1`;
+      await editArtifact(
+        spec,
+        {
+          ops: [
+            {
+              after: "end",
+              markdown: [
+                "## Decisions",
+                "",
+                `:::decision{#${decisionBlock} shaped="${statement}"}`,
+                `### ${heading}`,
+                "",
+                `Shapes ${statement}.`,
+                ":::",
+                "",
+              ].join("\n"),
+              op: "insert",
+            },
+          ],
+        },
+        { as: "agent" }
+      );
       const words = `${heading} asks for a change that cites ${CITATION}.`;
       if (pageKind === "today") {
         await loadIssue(page, "today", host.key, "decisions");
@@ -1855,10 +1882,7 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
           setup: NOTHING,
         };
       }
-      const decision = blockNodeId(
-        decisions.artifact.slug,
-        await blockId(decisions.artifact.id, `## ${heading}`)
-      );
+      const decision = blockNodeId((await getArtifact(spec)).slug, decisionBlock);
       await openPreset(page, host.key, "decisions");
       const row = nodeRow(page, decision).first();
       await row.locator('button[data-row-action="change"]').click();
