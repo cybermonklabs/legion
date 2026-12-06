@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    The worker image's Dockerfile holds no default for a tool pin: each build passes the pins as
+    build arguments, which `go run ./tools/bazelci/cmd/bazel-pins build-args` prints from the rows
+    of `.github/ci-tools.yaml` that CI reads. A build of the image by hand passes the same
+    arguments (`docs/kubernetes.md`), and `.omp-pin` and `.claude-code-pin` are gone.
+time: 2026-12-06T00:28:17Z
+custom:
+    Issue: INFRA-7803
