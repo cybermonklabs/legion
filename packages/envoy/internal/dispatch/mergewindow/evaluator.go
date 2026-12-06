@@ -492,9 +492,12 @@ func (p *publication) deferSuccesses() {
 }
 
 // classify reads what the pass needs of m's repository before it judges it, and calls GitHub for
-// nothing: its snapshot (snapshot), the runs published at the heads whose queue move waits
-// (published) and its pass state (readPass), from which it sets m's class, the snapshot as the pass
-// judges it (GiveWayUnreadSince), its fingerprint and its wake.
+// nothing: its snapshot (snapshot), its pass state (readPass) and then the runs published at the
+// heads whose queue move waits (published), from which it sets m's class, the snapshot as the pass
+// judges it (GiveWayUnreadSince), its fingerprint and its wake. The pass state comes first because
+// its watched_at gives a repository never read whole its give-way moment (giveWayAt): where a read
+// after the snapshot fails, m's wake is the give-way moment known by then, or a minute from now if
+// that is sooner.
 func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	ctx, log := m.ctx, m.log
 	m.class, m.now = classUnread, e.clock().Now()
@@ -506,11 +509,6 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	// Before readPass supplies watched_at, only a complete read's deadline is known.
 	if s.readAt != nil {
 		m.wake = giveWayAt(s, time.Time{})
-	}
-	if s.Published, err = e.published(ctx, lease, m.repo, s); err != nil {
-		log.Error("dispatch: merge window: read the runs published at heads whose queue move waits", "error", err)
-		m.wake = sooner(m.wake, m.now.Add(time.Minute))
-		return
 	}
 	for _, entry := range s.Queue {
 		if entry.AgainstHeld {
@@ -529,11 +527,17 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		return
 	}
 	s = GiveWayUnreadSince(s, state.watched, m.now)
+	m.unread, m.wake = s.Unread, giveWayAt(s, state.watched)
+	if s.Published, err = e.published(ctx, lease, m.repo, s); err != nil {
+		log.Error("dispatch: merge window: read the runs published at heads whose queue move waits", "error", err)
+		m.wake = sooner(m.wake, m.now.Add(time.Minute))
+		return
+	}
 	build := e.Build
 	if build == "" {
 		build = connectionBuild()
 	}
-	m.snapshot, m.unread, m.fingerprint, m.wake = s, s.Unread, fingerprintOf(build, s), giveWayAt(s, state.watched)
+	m.snapshot, m.fingerprint = s, fingerprintOf(build, s)
 	if s.GiveWay && m.token == "" {
 		// PostgreSQL keeps microseconds, so the marker compares equal on every replica.
 		since := state.watched.Truncate(time.Microsecond)

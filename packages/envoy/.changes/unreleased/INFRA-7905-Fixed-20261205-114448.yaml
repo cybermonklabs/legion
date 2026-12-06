@@ -29,16 +29,17 @@ body: |-
   minting; a failed lookup is bounded by the replica's pass backoff too. An App without Checks
   write is tried again at the pass backoff. Every GitHub call of the window made with an
   installation token, the reads that confirm the conflict worker's token mints included, is
-  counted in the
-  GitHub rate reading under the caller `merge_window`. The window
+  counted in the GitHub rate reading under the caller `merge_window`. The window
   gives way at the first moment the last completed repository read's start time, stored as
   `read_at`, is more than 15 minutes old, since the evaluator's pass is due then.
-  If a later classification read fails, the evaluator keeps a deadline already known from the
-  snapshot. The deferred count includes withheld successes and posts stopped by the cap.
   Partial reads do not renew it. Before any complete read, the window uses persistent
   `merge_window_passes.watched_at`. The first pass write that inserts the repository's row stores
   that time, and later writes preserve it.
-  Each head it would hold gets a success titled `Could not judge, holds nothing: <why>`.
+  If a later classification read fails, the evaluator keeps the give-way moment already known:
+  from the last complete read, or from `watched_at` for a repository never read whole.
+  The deferred count includes withheld successes and posts stopped by the cap.
+  When the window gives way, each head it would hold gets a success titled
+  `Could not judge, holds nothing: <why>`.
   Posting it requires a running evaluator with database and GitHub access.
   Existing checks stay while all Dispatch processes are down.
   Holds can apply again after a complete read stores a `read_at` within the 15-minute bound, and
