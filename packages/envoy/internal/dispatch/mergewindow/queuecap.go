@@ -10,7 +10,7 @@ import (
 
 // QueueCaps is each repository's queue cap, by the repository's name as the window's repository
 // list names it, read from the setting that sets the caps (ParseQueueCaps). A repository it does
-// not name has no cap, and the window judges it as it judged every repository before the cap.
+// not name has no cap.
 type QueueCaps map[string]int
 
 // ParseQueueCaps reads the caps' setting, raw: comma-separated `owner/name=<cap>` entries, each
@@ -168,7 +168,8 @@ func headKind(h headJudgement) VerdictKind {
 // every other rule frees at its head, while a pull request at the head of a queued one takes one
 // whatever its verdict, since that head's check stays a success. Each of them is logged by its
 // head's verdict (headKind). The cap judges no pull request at a head kept as published (kept),
-// and every other one there that may ride that run takes a place. With a place
+// and every other one there that may ride that run takes a place; for the layers above them, each
+// of them and each pull request kept as recorded is settled, as a queued one is. With a place
 // for each other pull request, every one is freed and no rank is compared. With fewer, a head
 // whose effective rank holds a rank not read is Not judged, naming it, and takes no place, since a
 // rank not read is above none and below none; the other heads take places in the order capOrder
@@ -181,19 +182,29 @@ func headKind(h headJudgement) VerdictKind {
 // the same pass: where that layer is freed, it was freed earlier in the pass and took its own
 // place; where it cannot be, the layer above waits for that layer, not for the cap (WaitsForLayer),
 // even behind the head that found too few, and while the line still runs it holds no place and
-// stops no one. With a cap and the queue not read, the queue's length is not known, and every head
+// stops no one. A wait for the cap counts above it (CapWait.Above) each pull request that waits for
+// the cap before it, and each layer that waits for layers below it that each wait for the cap or
+// are so counted, since that layer takes a place right after them; a layer that waits for a layer
+// below it that cannot be freed in this pass, or that is Not judged, takes no next place and is not
+// counted. With a cap and the queue not read, the queue's length is not known, and every head
 // is Not judged, naming the queue.
 func (w *window) admit(heads []headJudgement) []Admission {
 	var admissions []Admission
 	var candidates []capCandidate
+	// freed is the places settled for the layers above them: freed, charged a place or kept as
+	// recorded.
 	freed := map[int]bool{}
 	taken := 0
 	for k, h := range heads {
 		if w.kept(h) {
 			heads[k].kept = true
 			for m, i := range h.members {
-				if !w.keptAsRecorded(i) && (w.onItsWayIn(i) || h.judged[m].kind == Free) {
+				switch {
+				case w.keptAsRecorded(i):
+					freed[i] = true
+				case w.onItsWayIn(i) || h.judged[m].kind == Free:
 					taken++
+					freed[i] = true
 				}
 			}
 			continue
@@ -258,7 +269,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 			if blocked[k] < 0 {
 				admissions = w.admitted(admissions, heads[c.head], c, Free, reason)
 			} else {
-				waiting = w.wait(waiting, heads[c.head], c, CapWait{Length: length, Cap: limit, Below: w.prs[blocked[k]].Number})
+				waiting = w.waitForLayer(waiting, heads[c.head], c, w.prs[blocked[k]].Number)
 			}
 		}
 		return append(admissions, waiting...)
@@ -272,19 +283,21 @@ func (w *window) admit(heads []headJudgement) []Admission {
 		}
 	}
 	var waiting []Admission
-	stopped, first := false, true
-	above := 0
+	stopped, above := false, 0
+	// counted is the places of the pull requests counted above a later wait for the cap.
+	counted := map[int]bool{}
 	for _, c := range w.capOrder(known) {
-		wait := CapWait{Length: length, Cap: limit, Above: above}
-		if lower := slices.IndexFunc(c.below, func(x int) bool { return !freed[x] }); lower >= 0 {
-			wait.Below = w.prs[c.below[lower]].Number
-		}
+		lower := slices.IndexFunc(c.below, func(x int) bool { return !freed[x] })
 		switch {
-		case wait.Below != 0 && !stopped:
-			waiting = w.wait(waiting, heads[c.head], c, wait)
-		case !stopped && (len(c.subjects) <= free || first && free == limit):
+		case lower >= 0:
+			waiting = w.waitForLayer(waiting, heads[c.head], c, w.prs[c.below[lower]].Number)
+			// It takes a place right after the layers below it only where each of them not freed
+			// is counted: a layer below it that cannot be freed, or is Not judged, takes no place.
+			if slices.ContainsFunc(c.below, func(x int) bool { return !freed[x] && !counted[x] }) {
+				continue
+			}
+		case !stopped && (len(c.subjects) <= free || free == limit):
 			free -= len(c.subjects)
-			first = false
 			for _, i := range c.subjects {
 				freed[i] = true
 			}
@@ -293,9 +306,12 @@ func (w *window) admit(heads []headJudgement) []Admission {
 			continue
 		default:
 			stopped = true
-			waiting = w.wait(waiting, heads[c.head], c, wait)
+			waiting = w.wait(waiting, heads[c.head], c, CapWait{Length: length, Cap: limit, Above: above})
 		}
 		above += len(c.subjects)
+		for _, i := range c.subjects {
+			counted[i] = true
+		}
 	}
 	admissions = append(admissions, waiting...)
 	for _, c := range unread {
@@ -336,16 +352,19 @@ func (w *window) blocked(candidates []capCandidate, freed map[int]bool) []int {
 	return blocked
 }
 
-// wait judges candidate c's head as waiting on wait, and adds its pull requests to admissions with
-// the reason their line gives: for wait.Below, a layer below it that is neither queued nor freed,
-// where one is (WaitsForLayer, carrying that layer alone), else for the queue cap (WaitsForCap).
+// wait judges candidate c's head as waiting for the queue cap on wait (WaitsForCap), and adds its
+// pull requests to admissions with the reason their line gives.
 func (w *window) wait(admissions []Admission, h headJudgement, c capCandidate, wait CapWait) []Admission {
-	if wait.Below != 0 {
-		w.judgeFree(h, judgement{kind: WaitsForLayer, wait: CapWait{Below: wait.Below}})
-		return w.admitted(admissions, h, c, WaitsForLayer, "waits for "+layerWaitText(wait.Below))
-	}
 	w.judgeFree(h, judgement{kind: WaitsForCap, wait: wait})
 	return w.admitted(admissions, h, c, WaitsForCap, "waits for the queue cap: "+capWaitText(wait))
+}
+
+// waitForLayer judges candidate c's head as waiting for below, the number of a layer under it in
+// its stack that is neither queued nor freed (WaitsForLayer), not for the queue cap, and adds its
+// pull requests to admissions with the reason their line gives.
+func (w *window) waitForLayer(admissions []Admission, h headJudgement, c capCandidate, below int) []Admission {
+	w.judgeFree(h, judgement{kind: WaitsForLayer, lowerLayer: below})
+	return w.admitted(admissions, h, c, WaitsForLayer, "waits for "+layerWaitText(below))
 }
 
 // admitAll judges every candidate's head as j, where j is not Free, and adds each candidate's

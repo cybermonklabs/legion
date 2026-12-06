@@ -75,23 +75,27 @@ type Holder struct {
 }
 
 // PullRequestVerdict is the window's verdict of one pull request, and its line in its head's
-// summary. Wait is what a pull request the queue cap makes wait waits on (WaitsForCap,
-// WaitsForLayer).
+// summary. Wait is what a pull request that waits for the queue cap (WaitsForCap) waits on.
 type PullRequestVerdict struct {
 	Number  int
 	Kind    VerdictKind
 	Holders []Holder
 	Unread  []string
 	Wait    CapWait
-	Line    string
+	// LowerLayer is, for a pull request that waits for a layer below it in its stack
+	// (WaitsForLayer), the number of that layer, neither in the merge queue nor freed, which it
+	// cannot enter the queue before; 0 for every other verdict.
+	LowerLayer int
+	Line       string
 }
 
-// CapWait is what a pull request the queue cap makes wait waits on. One that waits for the cap
-// (WaitsForCap) carries the queue's length and its cap when it was judged, and how many pull
-// requests, ready or not, wait above it, and Below is 0. One that waits for a layer below it in
-// its stack (WaitsForLayer) carries Below alone: the number of that layer, neither in the queue
-// nor freed, which it cannot enter before.
-type CapWait struct{ Length, Cap, Above, Below int }
+// CapWait is what a pull request that waits for the queue cap (WaitsForCap) waits on: the
+// queue's length and its cap when it was judged, and Above, how many pull requests, ready or not,
+// wait above it: each that waits for the cap before it, and each layer that waits for layers below
+// it that each wait for the cap or are so counted, since that layer takes a place right after
+// them. A layer that waits for a layer below it that cannot be freed in the pass, or that is Not
+// judged, takes no next place and is not counted.
+type CapWait struct{ Length, Cap, Above int }
 
 // HeadVerdict is the check run one head gets: GitHub keeps one verdict for a commit, so the pull
 // requests that share a head share it. Kept is whether the run published at the head stays as it
@@ -457,13 +461,15 @@ func (w *window) needed() []conflicts.Question {
 }
 
 // judgement is one subject's own verdict before its head is judged, and, where the queue cap
-// makes it wait, for a place or for a layer below it, what it waits on.
+// makes it wait, what it waits on: a place in the queue (wait, WaitsForCap) or a layer below it in
+// its stack (lowerLayer, WaitsForLayer).
 type judgement struct {
 	kind          VerdictKind
 	holders       []Holder
 	unread        []string
 	subjectUnread bool
 	wait          CapWait
+	lowerLayer    int
 }
 
 // facts collects unread facts in the order found, each once.
@@ -667,7 +673,7 @@ func (w *window) render(h headJudgement) HeadVerdict {
 	verdict := HeadVerdict{Head: h.head, Conclusion: "success", Kept: h.kept, PullRequests: make([]PullRequestVerdict, len(h.members))}
 	for k, i := range h.members {
 		j := h.judged[k]
-		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, Unread: j.unread, Wait: j.wait}
+		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, Unread: j.unread, Wait: j.wait, LowerLayer: j.lowerLayer}
 		if j.kind == Held || j.kind == NotJudged || j.kind == WaitsForCap || j.kind == WaitsForLayer {
 			verdict.Conclusion = "failure"
 		}

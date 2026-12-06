@@ -85,12 +85,15 @@ func capWaitWords(length, limit, above int) string {
 }
 
 // requireWait fails the test unless #n waits for the queue cap at a head it is the first of:
-// its title names the wait, #n and the cap, and its line the queue's length, the cap and how many
-// pull requests wait above it.
+// its title names the wait, #n and the cap, its line the queue's length, the cap and how many
+// pull requests wait above it, and its verdict carries the wait with no layer below it.
 func requireWait(t *testing.T, verdicts []mergewindow.HeadVerdict, n, length, limit, above int) {
 	t.Helper()
 	requireKind(t, verdicts, n, mergewindow.WaitsForCap, capTitle(n, limit))
 	requireLine(t, verdicts, n, "waits for the queue cap: "+capWaitWords(length, limit, above))
+	if _, v := verdictOf(t, verdicts, n); v.Wait != (mergewindow.CapWait{Length: length, Cap: limit, Above: above}) || v.LowerLayer != 0 {
+		t.Fatalf("#%d waits on %+v for layer #%d, want the queue's %d entries at a cap of %d with %d above it, and no layer", n, v.Wait, v.LowerLayer, length, limit, above)
+	}
 }
 
 // With a cap of 3 and two entries in the queue, one place is free: of three ready pull requests
@@ -284,8 +287,8 @@ func TestQueueCapNotJudgesOnAQueueReadOlderThanTheLastCompleteRead(t *testing.T)
 	requireKind(t, evaluate(s).Heads, 10, mergewindow.NotJudged, "Not judged: the merge queue of acme/widgets")
 }
 
-// A repository with no cap is judged as before the cap: every ready pull request the other rules
-// free gets a success, however long its queue.
+// In a repository with no cap, every ready pull request the other rules free gets a success,
+// however long its queue.
 func TestQueueCapLeavesARepositoryWithNoCapAsItWas(t *testing.T) {
 	t.Parallel()
 	prs := append(queuedPulls(1, 2, 3, 4), pull(10, issueRank(2, "ACME", "M")), pull(11, issueRank(1, "ACME", "M")))
@@ -473,7 +476,7 @@ func keeping(limit int, moved mergewindow.PullRequest) mergewindow.Snapshot {
 // freed nor given a wait for the cap, so it gets no success ahead of its rank and no failure while
 // it may be in the queue, and it counts against the cap as the record says: with the record's
 // three entries under a cap of 4, the one free place goes to #10, and #11 waits with no pull
-// request above it. A repository with no cap judges it as before.
+// request above it. In a repository with no cap, its head is not kept.
 func TestQueueCapKeepsTheRunOfAPullRequestTheRecordNamesWhileItsMoveWaitsForARead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -546,6 +549,33 @@ func TestQueueCapKeepsARunOnlyWhereTheCapAloneDecides(t *testing.T) {
 	})
 }
 
+// A lower layer the recorded queue names, its queue move waiting for a read and a run published at
+// its head, keeps that run and counts against the cap as the record says, so for the layers above
+// it, it is settled as a layer in the queue is: a ready top layer is freed while that layer's queue
+// place is unread as it is once the place is read, and the read that answers it posts no new run
+// that would wake a merger.
+func TestQueueCapFreesALayerAboveALowerLayerKeptAsRecorded(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		unread []string
+	}{{"its queue place unread", []string{mergewindow.UnreadQueue}}, {"its queue place read", nil}} {
+		t.Run(row.name, func(t *testing.T) {
+			bottom := pull(30, issueRank(2, "ACME", "M"), layerOf(7, "main"), func(p *mergewindow.PullRequest) { p.Queued, p.Unread = true, row.unread })
+			top := pull(31, issueRank(2, "ACME", "M"), layerOf(7, "b30"))
+			s := capped(3, inQueue(1, 30), append(queuedPulls(1), bottom, top)...)
+			s.Published = []string{headOf(30)}
+			e := evaluate(s)
+			requireKind(t, e.Heads, 31, mergewindow.Free, freeTitle(31))
+			if row.unread != nil {
+				requireKept(t, e, 30)
+			} else {
+				requireKind(t, e.Heads, 30, mergewindow.Queued, queuedTitle(30))
+			}
+		})
+	}
+}
+
 // At the head of a pull request on its way into the queue, another pull request takes a place and
 // is logged free only where every other rule frees it: one whose rank was not read is Not judged,
 // takes no place and is not in the admission list as free. The pull request on its way in is
@@ -568,14 +598,18 @@ func TestQueueCapChargesAPullRequestAtAMovingHeadByItsOwnVerdict(t *testing.T) {
 }
 
 // requireBelow fails the test unless #n waits for #below, a layer under it that is neither queued
-// nor freed, and not for the cap: its title names that layer alone, stable as the queue moves, and
-// its line names the layer and that #n cannot enter the queue before it, and names no queue
-// length, cap or count above, so it never moves as the queue does.
+// nor freed, and not for the cap: its verdict carries that layer and no wait for the cap, its title
+// names that layer alone, stable as the queue moves, and its line names the layer and that #n
+// cannot enter the queue before it, and names no queue length, cap or count above, so it never
+// moves as the queue does.
 func requireBelow(t *testing.T, verdicts []mergewindow.HeadVerdict, n, below int) {
 	t.Helper()
 	requireKind(t, verdicts, n, mergewindow.WaitsForLayer, fmt.Sprintf("Waiting for #%d, a layer below it, to enter first", below))
 	requireLine(t, verdicts, n, fmt.Sprintf("waits for #%d, a layer below it, to enter first", below), "cannot enter the merge queue before that layer")
 	_, v := verdictOf(t, verdicts, n)
+	if v.LowerLayer != below || v.Wait != (mergewindow.CapWait{}) {
+		t.Fatalf("#%d waits for layer #%d on %+v, want layer #%d and no wait for the cap", n, v.LowerLayer, v.Wait, below)
+	}
 	for _, word := range []string{"queue holds", "cap"} {
 		if strings.Contains(v.Line, word) {
 			t.Fatalf("#%d's line %q says %q: a wait for a layer below it names nothing of the queue cap", n, v.Line, word)
@@ -587,8 +621,8 @@ func requireBelow(t *testing.T, verdicts []mergewindow.HeadVerdict, n, below int
 // upper layer while a lower layer of its landing run is neither queued nor freed in the same pass.
 // Where the lower layer cannot be freed at all, here one with no approval, the upper layer waits
 // for that layer, not for the cap, holds no place and stops no one: the place goes to the next
-// pull request, and the upper layer's admission names the layer and no queue cap. A repository
-// with no cap judges the upper layer as before.
+// pull request, and the upper layer's admission names the layer and no queue cap. In a repository
+// with no cap, the upper layer is freed.
 func TestQueueCapNeverFreesAnUpperLayerWhoseLowerLayerCannotEnter(t *testing.T) {
 	t.Parallel()
 	lower := pull(30, issueRank(2, "ACME", "M"), layerOf(7, "main"), func(p *mergewindow.PullRequest) { p.Approvals = nil })
@@ -628,6 +662,56 @@ func TestQueueCapPlacesAStackWhoseBottomIsNotReadyAfterEveryReadyPullRequest(t *
 	for _, n := range []int{30, 31, 40} {
 		requireKind(t, three, n, mergewindow.Free, freeTitle(n))
 	}
+}
+
+// The count of pull requests that wait above one that waits for the cap leaves out a layer that
+// waits for a lower layer that cannot be freed at all, here one with no approval: that layer does
+// not wait for the cap and does not take the next place. With one free place, the ready P0 top
+// layer #31 waits for #30, the P3 #40 takes the place, and the P4 #41 waits with no pull request
+// above it.
+func TestQueueCapCountsNoLayerAboveAWaitWhoseLowerLayerCannotEnter(t *testing.T) {
+	t.Parallel()
+	lower := pull(30, issueRank(2, "ACME", "M"), layerOf(7, "main"), func(p *mergewindow.PullRequest) { p.Approvals = nil })
+	upper := pull(31, issueRank(0, "ACME", "M"), layerOf(7, "b30"))
+	e := evaluate(capped(3, inQueue(1, 2), append(queuedPulls(1, 2), lower, upper, pull(40, issueRank(3, "ACME", "M")), pull(41, issueRank(4, "ACME", "M")))...))
+	requireBelow(t, e.Heads, 31, 30)
+	requireKind(t, e.Heads, 40, mergewindow.Free, freeTitle(40))
+	requireWait(t, e.Heads, 41, 2, 3, 0)
+}
+
+// After the line stops, a layer whose lower layer cannot be freed at all is left out of the count
+// too: the P1 #50 takes the one free place, the P2 #51 waits for the cap, the P2 top layer #31, at
+// a lower board rank, waits for #30, which has no approval, and the P4 #41 waits with #51 alone
+// above it.
+func TestQueueCapCountsNoLayerAfterTheStopWhoseLowerLayerCannotEnter(t *testing.T) {
+	t.Parallel()
+	lower := pull(30, issueRank(2, "ACME", "M"), layerOf(7, "main"), func(p *mergewindow.PullRequest) { p.Approvals = nil })
+	upper := pull(31, issueRank(2, "ACME", "N"), layerOf(7, "b30"))
+	prs := append(queuedPulls(1, 2), pull(50, issueRank(1, "ACME", "M")), pull(51, issueRank(2, "ACME", "M")), lower, upper, pull(41, issueRank(4, "ACME", "M")))
+	e := evaluate(capped(3, inQueue(1, 2), prs...))
+	requireKind(t, e.Heads, 50, mergewindow.Free, freeTitle(50))
+	requireWait(t, e.Heads, 51, 2, 3, 0)
+	requireBelow(t, e.Heads, 31, 30)
+	requireWait(t, e.Heads, 41, 2, 3, 1)
+}
+
+// A layer whose lower layer itself waits for the cap still counts above a later wait for the cap,
+// since it takes a place right after that layer: the P1 #50 takes the one free place, the stack's
+// bottom #30 waits for the cap, its top #31 waits for #30, the P3 top layer #61 waits for #60,
+// which has no approval, and the P4 #41 waits with #30 and #31 above it, not #61.
+func TestQueueCapCountsALayerAboveAWaitWhoseLowerLayerWaitsForTheCap(t *testing.T) {
+	t.Parallel()
+	bottom := pull(30, issueRank(2, "ACME", "M"), layerOf(7, "main"))
+	top := pull(31, issueRank(2, "ACME", "M"), layerOf(7, "b30"))
+	unapproved := pull(60, issueRank(3, "ACME", "M"), layerOf(8, "main"), func(p *mergewindow.PullRequest) { p.Approvals = nil })
+	blocked := pull(61, issueRank(3, "ACME", "M"), layerOf(8, "b60"))
+	prs := append(queuedPulls(1, 2), pull(50, issueRank(1, "ACME", "M")), bottom, top, unapproved, blocked, pull(41, issueRank(4, "ACME", "M")))
+	e := evaluate(capped(3, inQueue(1, 2), prs...))
+	requireKind(t, e.Heads, 50, mergewindow.Free, freeTitle(50))
+	requireWait(t, e.Heads, 30, 2, 3, 0)
+	requireBelow(t, e.Heads, 31, 30)
+	requireBelow(t, e.Heads, 61, 60)
+	requireWait(t, e.Heads, 41, 2, 3, 2)
 }
 
 // A head that takes more places than the cap, here two pull requests at one head under a cap of

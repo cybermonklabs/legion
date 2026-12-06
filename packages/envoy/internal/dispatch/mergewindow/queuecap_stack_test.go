@@ -1,8 +1,5 @@
 package mergewindow_test
 
-// Tester-written: this file pins a defect the change's independent tester found, for the
-// implementer to make pass. The tester owns the test; the fix does not change it.
-
 import (
 	"testing"
 	"time"

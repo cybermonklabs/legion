@@ -24,14 +24,13 @@ const queuedState = "QUEUED"
 // a repository: every entry behind the hindmost one whose merge group GitHub is building, tail
 // first, each with its place, and the entries being built. An entry is being built in every state
 // but QUEUED: AWAITING_CHECKS, MERGEABLE, LOCKED, UNMERGEABLE (taken as built, the safe side) and
-// a state GitHub names that the window does not know. An entry's head commit says nothing of it,
-// since the queue read records every entry's as an open merge group. The plan lists none at or
-// ahead of an entry being built, and every entry where none is. The entries that leave then wait
-// outside the queue by rank, as the cap judges every pull request. It lists nothing for a
-// repository with no cap, nothing while the snapshot's GitHub facts or its queue are not read,
-// nothing while an entry's state is not recorded, and nothing where an entry's place in the
-// recorded order is not the position GitHub gave it, as a read torn across pages would leave it,
-// and says why. It reads only s, and removes nothing: a role dequeues the entries it lists.
+// a state GitHub names that the window does not know. The plan lists none at or ahead of an entry
+// being built, and every entry where none is. The entries that leave then wait outside the queue
+// by rank, as the cap judges every pull request. It lists nothing for a repository with no cap,
+// nothing while the snapshot's GitHub facts or its queue are not read, nothing while an entry's
+// state is not recorded, and nothing where an entry's place in the recorded order is not the
+// position GitHub gave it, as a read torn across pages would leave it, and says why. It reads only
+// s, and removes nothing: a role dequeues the entries it lists.
 func TailRemovals(s Snapshot) TailPlan {
 	disorder := queueDisorder(s.Queue)
 	switch {

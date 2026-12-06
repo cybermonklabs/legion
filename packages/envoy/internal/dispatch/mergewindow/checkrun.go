@@ -56,7 +56,7 @@ func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) 
 	for _, v := range verdicts {
 		switch v.Kind {
 		case WaitsForLayer:
-			return fmt.Sprintf("%s%d, a layer below it, to enter first", layerWaitPrefix, v.Wait.Below)
+			return fmt.Sprintf("%s%d, a layer below it, to enter first", layerWaitPrefix, v.LowerLayer)
 		case WaitsForCap:
 			return fmt.Sprintf("%s#%d waits for a place in a queue capped at %d", queueCapPrefix, v.Number, v.Wait.Cap)
 		}
@@ -266,7 +266,7 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 	case WaitsForCap:
 		return fmt.Sprintf("%s waits for the queue cap: %s.%s", name, capWaitText(v.Wait), shared)
 	case WaitsForLayer:
-		return fmt.Sprintf("%s waits for %s.%s", name, layerWaitText(v.Wait.Below), shared)
+		return fmt.Sprintf("%s waits for %s.%s", name, layerWaitText(v.LowerLayer), shared)
 	}
 	return name + ": no ready pull request of higher delivery rank conflicts with it." + shared
 }

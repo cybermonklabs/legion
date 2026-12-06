@@ -169,8 +169,8 @@ type passCost struct {
 	heads, questions, answered, failed, carries, carryFailed int
 	created, patched, deferred, refused                      int
 
-	// kept counts the heads a queue stay kept their published run at, withheld those it left
-	// with no run because none was published there.
+	// kept counts the heads that kept their published run, for a queue stay or for the cap's keep
+	// (HeadVerdict.Kept), withheld those either left with no run because none was published there.
 	kept, withheld int
 
 	// againstHeld counts the queue's entries clients put in against a held verdict
@@ -264,12 +264,12 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 	// or one derived from it: the two token mints, the check-run writes, and, through the read
 	// context of observePublications, the App identity read and the check-run reads.
 	var cost passCost
+	ctx = cost.requests.Observe(ctx, repo)
 	for _, entry := range s.Queue {
 		if entry.AgainstHeld {
 			cost.againstHeld++
 		}
 	}
-	ctx = cost.requests.Observe(ctx, repo)
 	// end records the pass (finishPass) and writes its log line. It runs on every return from
 	// here on that answers no publication, so a pass whose check-token mint fails still logs the
 	// requests the mint made, its other counts zero; a publication runs it at its own end.
@@ -595,19 +595,17 @@ func (p *publication) stop(due time.Time) {
 }
 
 // change is one post at a head: a new run (create) or a patch of the published run's summary, with
-// the new summary's hash and the head's published row.
+// the new summary's hash and the head's published row. capWait is whether it patches the numbers
+// of a wait for the queue cap, which keeps its title as the queue moves (headTitle): a patch of a
+// verdict whose pull requests wait for the cap (WaitsForCap). A create, a queue stay's patch,
+// whatever the title of the run it keeps, and a patch of a wait for a layer below it, which has no
+// such numbers, are not.
 type change struct {
 	verdict HeadVerdict
 	summary string
 	create  bool
+	capWait bool
 	row     verdictRow
-}
-
-// capWait is whether c patches the numbers of a wait for the queue cap, which keeps its title as
-// the queue moves (headTitle). A wait for a layer below it (layerWaitPrefix) has no such numbers,
-// so a patch of it is any other patch.
-func (c change) capWait() bool {
-	return !c.create && strings.HasPrefix(c.verdict.Title, queueCapPrefix)
 }
 
 // failureFirst orders a failure before a success: a failure holds a merge, so a hold is posted
@@ -683,7 +681,8 @@ func (e *Evaluator) publish(p *publication, verdicts []HeadVerdict, stays map[st
 		case !ok || !row.confirmed || row.conclusion != v.Conclusion || row.title != v.Title:
 			creates = append(creates, change{verdict: v, summary: sum, create: true, row: row})
 		case row.summary != sum:
-			p.patches = append(p.patches, change{verdict: v, summary: sum, row: row})
+			capWait := slices.ContainsFunc(v.PullRequests, func(r PullRequestVerdict) bool { return r.Kind == WaitsForCap })
+			p.patches = append(p.patches, change{verdict: v, summary: sum, capWait: capWait, row: row})
 		}
 	}
 	slices.SortStableFunc(creates, func(a, b change) int {
@@ -720,11 +719,11 @@ func (e *Evaluator) patch(publications []*publication) {
 		}
 	}
 	slices.SortStableFunc(all, func(a, b pending) int {
-		if a.c.capWait() != b.c.capWait() {
-			return falseFirst(a.c.capWait(), b.c.capWait())
+		if a.c.capWait != b.c.capWait {
+			return falseFirst(a.c.capWait, b.c.capWait)
 		}
 		stalest := 0
-		if a.c.capWait() {
+		if a.c.capWait {
 			stalest = a.c.row.postedAt.Compare(b.c.row.postedAt)
 		}
 		return cmp.Or(failureFirst(a.c, b.c), stalest, cmp.Compare(a.p.order, b.p.order), strings.Compare(a.c.verdict.Head, b.c.verdict.Head))
@@ -768,7 +767,7 @@ func (e *Evaluator) renew(p *publication) {
 func (e *Evaluator) post(p *publication, c change) {
 	ctx, lease, log, repo := p.ctx, p.lease, p.log, p.repo
 	perMinute, perHour := PostsPerMinute, PostsPerHour
-	if c.capWait() {
+	if c.capWait {
 		perMinute, perHour = CapWaitPostsPerMinute, CapWaitPostsPerHour
 	}
 	reservation, due, err := e.reservePost(ctx, e.GitHub.TokenScope(p.token), e.clock().Now(), perMinute, perHour)

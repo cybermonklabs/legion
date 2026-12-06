@@ -118,6 +118,43 @@ func TestTheEvaluatorKeepsHalfOfEachPostBoundForCreates(t *testing.T) {
 	w.require(t, "the backlog out of the hour", patch(fresh))
 }
 
+// A queue stay's patch keeps the run published at its head, title and all, but it is no patch of
+// a wait's numbers even where that run is a wait for the queue cap: it posts on the whole of each
+// bound, before the patches of a wait's numbers, as any other patch does. Here #1 waits for the
+// cap and is enqueued, and a read of the queue then finds an entry that names no pull request, so
+// #1's head keeps its wait's run and gets a stay's patch, while #3, whose run was posted longer
+// ago, gets a patch of its wait's numbers. With a backlog that leaves the share of a wait's patches
+// one attempt after the pass's creates, the stay's patch posts and #3's waits.
+func TestTheEvaluatorPostsTheStayPatchOfAWaitsRunOnTheWholeBound(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h, w, heads, setting := newCapHarness(t)
+	setting("o/r=1")
+	h.Reconcile()
+	h.Pass()
+	w.require(t, "an empty queue at a cap of 1", create(heads[2], "success", freeTitle(2)),
+		create(heads[1], "failure", capTitle(1, 1)), create(heads[3], "failure", capTitle(3, 1)))
+	now := h.Clock.Now()
+	group := h.Enqueue(1)
+	h.GitHub.HideQueuePulls()
+	h.Reconcile()
+	backlog(t, h, 2)
+	if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_verdicts set posted_at = $2 where head_sha = $1`, heads[3], now.Add(-10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	h.Pass()
+	posted := w.require(t, "a stay at #1's waiting head beside #3's older wait", create(heads[2], "failure", capTitle(2, 1)),
+		create(group, "success", mergeGroupTitle), patch(heads[1]))
+	for _, p := range posted {
+		if p.Method == http.MethodPatch && !strings.Contains(p.Summary, "keeps the result it was given at this commit") {
+			t.Fatalf("the patch of #1's head says %q, want a stay's summary", p.Summary)
+		}
+	}
+	if conclusion, title, _, ok := published(t, h, heads[1]); !ok || conclusion != "failure" || title != capTitle(1, 1) {
+		t.Fatalf("#1's head holds %q %q (%t), want its wait's run kept", conclusion, title, ok)
+	}
+}
+
 // backlog fills the installation's attempts of the last hour so that, after creates more attempts
 // of the pass to come, the share of a wait's patches leaves exactly one. It was posted a minute
 // short of an hour ago, so it leaves the hour a minute from now, well within the bound on GitHub's
