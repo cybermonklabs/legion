@@ -357,19 +357,9 @@ func (c *templateConn) buildUnderLock(s scheme, name, login string, migrate func
 	return true, nil
 }
 
-// buildLock is the statement that takes s's build lock, as an error names the build lock: the
-// registry's take (advisorystore.StoretestTemplateBuild) with s's class in place of its parameter.
 func buildLock(s scheme) string {
-	return strings.TrimPrefix(strings.Replace(buildLockTake, "$1", "'"+s.buildClass+"'", 1), "select ")
+	return fmt.Sprintf("class %q", s.buildClass)
 }
-
-// buildLockTake and buildLockRelease take and release a scheme's build lock, whose class is their
-// one parameter, as the registry spells them (advisorystore.LockStoretestTemplateBuild): the
-// build's (waitForBuildLock, releaseBuildLock), and a row's that holds the build lock itself.
-var (
-	buildLockTake, _    = advisorystore.LockStoretestTemplateBuild("").SQL()
-	buildLockRelease, _ = advisorystore.LockStoretestTemplateBuild("").Unlock().SQL()
-)
 
 // releaseBuildLock releases s's build lock on c.
 func (c *templateConn) releaseBuildLock(s scheme) error {
@@ -511,7 +501,8 @@ func (c *templateConn) sweepEach(s scheme, names []string, key string) []string 
 		if !s.namesTemplate(other, key) || c.held[other] {
 			continue
 		}
-		free, err := advisorystore.LockStoretestTemplateHold(s.holdClass, other, advisorystore.Tried).Try(ctx, c.conn)
+		hold := advisorystore.LockStoretestTemplateHold(s.holdClass, other, advisorystore.Tried)
+		free, err := hold.Try(ctx, c.conn)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "storetest: could not sweep %s: take its hold key: %v\n", other, err)
 			return swept
@@ -520,7 +511,7 @@ func (c *templateConn) sweepEach(s scheme, names []string, key string) []string 
 			continue
 		}
 		_, dropErr := c.conn.Exec(ctx, "drop database "+pgx.Identifier{other}.Sanitize()+" with (force)")
-		_, unlockErr := advisorystore.LockStoretestTemplateHold(s.holdClass, other, advisorystore.Tried).Unlock().Try(ctx, c.conn)
+		_, unlockErr := hold.Unlock().Try(ctx, c.conn)
 		var pgError *pgconn.PgError
 		switch {
 		case errors.As(dropErr, &pgError) && pgError.Code == "3D000":

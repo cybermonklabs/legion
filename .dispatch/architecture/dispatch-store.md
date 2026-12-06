@@ -44,8 +44,8 @@ The lock order is learned from what runs, by the method of the kernel's lock val
 - `slack-channels`
 - `session-owner`
 - `test-hook`
-- `storetest-template-build`
 - `storetest-template-hold`
+- `storetest-template-build`
 - `dashboard-assets`
 - `deploy-program`
 - `delivery-session-groups`
