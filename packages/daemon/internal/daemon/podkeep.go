@@ -26,14 +26,13 @@ import (
 // roundKeeps is whether read, the read of the workspace before one of a round's replacements,
 // keeps the pod. read.allHeads is whether that read had to be the launcher's read of every head of
 // the pod's disk (roundClock.needsAllHeads, which the caller hands readPodWorkspace): a pause's
-// hold stands over the pod while it is unused, or a project's pause stopped a role in the pod (R7
-// of dispatch://INFRA-6576). Such a pod, whose read is the read of every head, is kept unless that
-// read found nothing that origin lacks, whatever drift opened the round, a drift that breaks the
-// pod included: the ordinary read counts only what a working copy or a bookmark reaches, and a
-// stopped role's commit may be on a head neither reaches. A pod in
-// which a pause stopped a role is kept so however many roles of it have run since the stop, since a
-// role that ran need not have pushed (D5 of dispatch://INFRA-6576), and the round asks no stopped
-// role to push (R3). The cost is a pod that stays on its old image under a drift that breaks it
+// hold stands over the pod while it is unused, or a project's pause stopped a role in the pod. Such
+// a pod, whose read is the read of every head, is kept unless that read found nothing that origin
+// lacks, whatever drift opened the round, a drift that breaks the pod included: the ordinary read
+// counts only what a working copy or a bookmark reaches, and a stopped role's commit may be on a
+// head neither reaches. A pod in which a pause stopped a role is kept so however many roles of it
+// have run since the stop, since a role that ran need not have pushed, and the round asks no
+// stopped role to push. The cost is a pod that stays on its old image under a drift that breaks it
 // until its work is pushed or carried out and the read is clean.
 //
 // With no such need, the read keeps the pod where it found work that no branch or tag on origin
@@ -70,9 +69,8 @@ const (
 // unused post-pause pod stays stopped, with its durable disk hold and no notice
 // that would wake its architect. A pod in which a project's pause stopped a role
 // (stopped, roundClock.stopCovers) is kept as silently, whatever role of it runs:
-// no notice wakes a role for it, and no stopped role is started to push its work
-// (R3 of dispatch://INFRA-6576); its line names a cause of its own. A controller
-// request can open another round, and
+// no notice wakes a role for it, and no stopped role is started to push its work;
+// its line names a cause of its own. A controller request can open another round, and
 // so can later breaking drift, except over a held pod a waiting launch needs whose
 // keep the controller was told of, while that keep stands
 // (podHolds.keptForWaitingLaunch), and over a pod a stop of a project's pause covers,
@@ -211,9 +209,9 @@ func declineView(issue, pod string, group []supervise.Claim) pods.IdleView {
 // has ended (pods.IdleDecline.TurnedSince). A turn that started after read.at owes that read
 // anyway (the Legion reviewer's point 1).
 //
-// A read of every head, the read of an unused post-pause disk or of a pod in which a project's
-// pause stopped a role (roundClock.needsAllHeads), records a silent keep: no role is woken only to
-// end the hold or to push a stopped role's work (R3 of dispatch://INFRA-6576). Where a
+// A read of every head, the read of an unused post-pause disk or of a pod in which a
+// project's pause stopped a role (roundClock.needsAllHeads), records a silent keep: no
+// role is woken only to end the hold or to push a stopped role's work. Where a
 // launch waits on the round over this pod (awaitsRoundPod), which only the round's replacement lets
 // go into a pod, the keep is the controller's decline instead (claim.RoleController) and carries an
 // update-stalled notice to it that names the pod, the waiting claims and what the read found

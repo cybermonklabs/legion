@@ -14,8 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// Case (n), decision 2 of dispatch://INFRA-6576/comment/6cc0f99d-20d7-4a2c-8944-f0e98955c1ef: a
-// release's teardown reads the claims' machines on their published views under the runtime's pod
+// A release's teardown reads the claims' machines on their published views under the runtime's pod
 // lock, and then the store's stopped rows in the transaction that commits the release
 // (store.Store.CommitIssueRelease's PauseStopFence). A stop whose record commits between the two
 // reads is read by the commit, which cancels the release; a stop after the commit finds the release

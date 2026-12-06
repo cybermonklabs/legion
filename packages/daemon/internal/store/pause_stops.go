@@ -323,15 +323,13 @@ func issuePauseStopPodsTx(ctx context.Context, tx pgx.Tx, project, issue string)
 }
 
 // PauseStopFence is the stop check of a write that authorizes an act that takes an issue's pod,
-// made in that write's own transaction (decision 2 of
-// dispatch://INFRA-6576/comment/6cc0f99d-20d7-4a2c-8944-f0e98955c1ef): a release's commit
-// (CommitIssueRelease) and a replacement's record (RecordPodReplacement). The daemon reads the
-// stops before it decides the act, and a stop whose record commits after that read and before the
-// write would go unseen by a read outside the write. The write takes the issue's pause lock
-// (LockIssueForPause) and then reads the stopped rows (refusesTx): every stop that stops a role
-// takes that lock before it writes its row (RecordPauseStopTx, EndPauseStop), so a stop that
-// commits before the write's read is in it, and one that commits after waits for the write and
-// finds the act authorized, which no stop undoes.
+// made in that write's own transaction: a release's commit (CommitIssueRelease) and a replacement's
+// record (RecordPodReplacement). The daemon reads the stops before it decides the act, and a stop
+// whose record commits after that read and before the write would go unseen by a read outside the
+// write. The write takes the issue's pause lock (LockIssueForPause) and then reads the stopped rows
+// (refusesTx): every stop that stops a role takes that lock before it writes its row
+// (RecordPauseStopTx, EndPauseStop), so a stop that commits before the write's read is in it, and
+// one that commits after waits for the write and finds the act authorized, which no stop undoes.
 //
 // Pod is the uid of the pod the act takes, "" where it takes none, which no stop covers.
 // AllHeadsClean is whether the act was decided over the pod's launcher's read of every head of

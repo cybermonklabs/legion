@@ -19,12 +19,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// R7 of dispatch://INFRA-6576 for the two release passes (check c-stopped-work, case (h)): after a
-// pause, the idle release and the release of a pod no claim owns remove a pod in which a project's
-// pause stopped a role only over the pod's launcher's read of every head of its disk that finds
-// nothing origin lacks (idleReleaseRows, unownedReleaseRows), whether or not the pause's hold of the
-// pod still stands. A commit that no working copy and no bookmark reaches keeps the pod, and so
-// does a launcher that does not affirm the read of every head; a clean read lets the pod go, and
+// After a pause, the idle release and the release of a pod no claim owns remove a pod in which a
+// project's pause stopped a role only over the pod's launcher's read of every head of its disk that
+// finds nothing origin lacks (idleReleaseRows, unownedReleaseRows), whether or not the pause's hold
+// of the pod still stands. A commit that no working copy and no bookmark reaches keeps the pod, and
+// so does a launcher that does not affirm the read of every head; a clean read lets the pod go, and
 // the lines of the release's check and of its teardown name the pod's uid, the read's scope and
 // what it found (checkRead, teardownRead).
 //
@@ -392,7 +391,7 @@ func TestAPauseStopOwedToTheStoreCoversThePodTheIdleReleaseReads(t *testing.T) {
 	}
 }
 
-// R7 of dispatch://INFRA-6576 at a release's teardown: the pass that marks a release reads the
+// The stops read again at a release's teardown: the pass that marks a release reads the
 // stops of the project's pauses before it chooses its check's read, and a pause that begins after
 // that reading can stop a role in the pod while the check reads it, before the release's own role
 // stop reaches the pod. The check then made the ordinary read, which cannot count a commit the

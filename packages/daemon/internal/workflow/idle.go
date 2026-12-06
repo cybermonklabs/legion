@@ -190,8 +190,8 @@ const (
 
 	// IdleHoldPauseStoppedAfterCheck: a project's pause stopped a role in the pod after the
 	// release's workspace check read the disk, and that read was not the read of every head, so the
-	// teardown cancelled the release before it took the pod (internal/daemon's releaseIssue, R7 of
-	// dispatch://INFRA-6576): a stop covers its pod until the pod goes, and such a pod goes only
+	// teardown cancelled the release before it took the pod (internal/daemon's releaseIssue):
+	// a stop covers its pod until the pod goes, and such a pod goes only
 	// after a read of every head of its disk finds nothing that origin lacks. The teardown of either
 	// rule's release records it; no pass decides it. The next pass decides the pod afresh, and since
 	// the stop covers the pod, its check is the pod's launcher's read of every head

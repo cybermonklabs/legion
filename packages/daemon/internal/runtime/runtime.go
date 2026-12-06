@@ -358,8 +358,7 @@ type LaunchTakes func(ctx context.Context, taken TakenPod) error
 // (LaunchTakes). A stop of a project's pause whose record committed after the last reading of the
 // stops before the act (for a launch's own, its PauseStopCovers) and before the record covers the
 // pod the act takes, and the act was not decided over the clean read of every head of that pod's
-// disk (R7 and decision 2 of dispatch://INFRA-6576). The daemon wrote no record, and the act takes
-// nothing.
+// disk. The daemon wrote no record, and the act takes nothing.
 var ErrPauseStopCovers = errors.New("a stop of a project's pause covers the pod the act would take, and the act was not decided over the clean read of every head of its disk")
 
 // LaunchTook is the daemon's word of a launch's own replacement of an issue pod, which the runtime

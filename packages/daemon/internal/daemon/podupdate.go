@@ -53,7 +53,7 @@ import (
 // next pod mounts (roundKeptVolume), and the issue's architect is told what the replacement took.
 // A pod a project's pause holds unused, or one in which a project's pause stopped a role, is the
 // exception whatever the drift: its read is the launcher's read of every head of its disk, and
-// anything but a clean answer keeps it (roundClock.needsAllHeads, R7 of dispatch://INFRA-6576).
+// anything but a clean answer keeps it (roundClock.needsAllHeads).
 // An answer from every role the round asks ends the round early once nothing else holds it
 // (roundEnd.holding); no answer holds it past the bound. A suspension that holds — the operator's
 // or the controller's (supervise.SuspendSource.Holds) — is the one wait that outlasts the bound,
@@ -1045,10 +1045,10 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	// claim of the issue starts a turn, a claim's process is started again, the claims record another
 	// pod, or, for a read that could not be made, the retry time passes (podDeclineStands,
 	// pods.IdleDecline.Stands) — the sweep opens no round over it (below), which would ask the pod's
-	// ready roles again and read the same work again at every sweep (R7 of dispatch://INFRA-6576). A
-	// decline that cannot be read opens nothing at that sweep, as for a waiting start (above). The
-	// project's controller can still open a round over either pod (requestPodUpdate reads neither),
-	// and that round's own read decides whether the pod goes.
+	// ready roles again and read the same work again at every sweep. A decline that cannot be read
+	// opens nothing at that sweep, as for a waiting start (above). The project's controller can still
+	// open a round over either pod (requestPodUpdate reads neither), and that round's own read decides
+	// whether the pod goes.
 	terms := drift.reasons.String()
 	// The drift this tick read opens a round and decides nothing of a round already open past the
 	// first reading after a boot: a round's terms are fixed at its open (dispatch://INFRA-2981
@@ -1616,7 +1616,7 @@ func (c roundClock) held() bool {
 // stopCovers is whether a stop of a project's pause that stopped a role of the issue covers pod
 // (pods.PauseStopPods.Covers): the stop names pod, or names no pod yet. Such a stop covers its pod
 // until the pod goes, however many roles of it have run since: a role that ran need not have
-// pushed what it held when the pause stopped it (D5 of dispatch://INFRA-6576).
+// pushed what it held when the pause stopped it.
 func (c roundClock) stopCovers(pod string) bool {
 	return c.stops.Covers(pod)
 }
@@ -1625,7 +1625,7 @@ func (c roundClock) stopCovers(pod string) bool {
 // launcher's read of every head of its disk (readPodWorkspace's allHeads), and the replacement may
 // go on only over that read's clean answer (roundKeeps, allHeadsRefusal): a hold of a project's
 // pause stands over the pod while it is unused (podHolds.unused), or a stop of a project's pause
-// covers the pod (stopCovers, R7 of dispatch://INFRA-6576). The ordinary read counts only the work
+// covers the pod (stopCovers). The ordinary read counts only the work
 // a working copy or a bookmark reaches, and a stopped role's work may be on a head neither reaches.
 func (c roundClock) needsAllHeads(pod string) bool {
 	return c.holds.unused() || c.stopCovers(pod)
@@ -2441,10 +2441,10 @@ func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string,
 
 // attrs is the read as the lines of the act after it name it (replacePodForRound, keepPodForRound,
 // roundReplaced, roundPodEndsAtLaunch, the finish after a restart, the release's check): who made
-// it, the role or the pod's launcher, its scope and the pod it read (R7 of dispatch://INFRA-6576),
-// and what it found — the working-copy commit, whether it held a change, the first work commits and
-// how many there are in all — or the error it failed with, in the words a launch's own lines name a
-// read by too (runtime.ReadAttrs).
+// it, the role or the pod's launcher, its scope and the pod it read, and what it found — the
+// working-copy commit, whether it held a change, the first work commits and how many there are in
+// all — or the error it failed with, in the words a launch's own lines name a read by too
+// (runtime.ReadAttrs).
 func (r workspaceRead) attrs() []any {
 	by := "launcher"
 	if r.role != "" {
@@ -2708,8 +2708,8 @@ var errReplacementNotDue = errors.New("the pod replacement is no longer due")
 // from those holds (roundClock.held), and so is whether a hold stands over an unused pod
 // (podHolds.unused, allHeadsRefusal), and the stops of the project's pauses are read again with
 // them (roundClock.stopCovers), so a stop of a role in the pod whose record landed, or whose machine
-// came to owe it, after the read refuses a replacement over an ordinary read (R7 of
-// dispatch://INFRA-6576). That read is the store's as it stands under the turn, so
+// came to owe it, after the read refuses a replacement over an ordinary
+// read. That read is the store's as it stands under the turn, so
 // it is the read that decision 12 of dispatch://INFRA-3759 asks for: a hold that a pause put on
 // the pod after the sweep's read refuses the replacement. The round's bound moves by the holds,
 // and the holds say which claims the pause still keeps (podHolds.owes): the round does not pass
@@ -3193,8 +3193,8 @@ func (s *supervision) issueReplacementDue(issue, round string, read workspaceRea
 // Where the round is over by that rule, the pod's launcher reads the issue's workspace before the
 // answer (readPodWorkspace, R7 of #5285), under the pod's launch turn, which that read does not
 // take: the read of every head of its disk where the clock needs it, for a pod a pause holds
-// unused or one a stop of a project's pause covers (roundClock.needsAllHeads, R7 of
-// dispatch://INFRA-6576). The read decides as the replacement by issue's does (roundKeeps): a read
+// unused or one a stop of a project's pause covers (roundClock.needsAllHeads). The read
+// decides as the replacement by issue's does (roundKeeps): a read
 // that finds work that no branch or tag on origin holds, or that cannot be made, over a drift the
 // pod's roles can keep working under, or whatever the drift where the read had to be of every
 // head, keeps the pod, ends the round with no replacement (keepPodForRound), and answers no, so the

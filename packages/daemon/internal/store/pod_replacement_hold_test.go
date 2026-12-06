@@ -29,8 +29,8 @@ func retellHeldWake(kind, detail, task string) string {
 
 // The records here are written over the clean read of every head of the disk of their pod
 // (RecordPodReplacement's allHeadsClean), which no stop refuses: the replacements here are of a pod
-// a pause's stop of the implementer covers (stopAndHold names no pod), and R7 lets such a pod go
-// over that read alone.
+// a pause's stop of the implementer covers (stopAndHold names no pod), and such a pod may go over
+// that read alone.
 
 // stopAndHold records pause's stop of the implementer at at, with the hold of its pod, as a
 // pause's stop transaction records them (LockIssueForPause, RecordPauseStopTx), and answers the

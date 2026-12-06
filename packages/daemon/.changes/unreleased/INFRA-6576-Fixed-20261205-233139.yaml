@@ -13,15 +13,20 @@ body: |-
     acts, read the stops themselves, so a stop that commits after the daemon's last reading of them
     and before that write is not missed; a stop after that write finds the act authorized. A
     machine of the issue's claims in a decision at the teardown's reading of the claims keeps the
-    pod for that attempt, and a launch into an update round's pod keeps it for a sibling in a
-    decision while a pause is in force.
+    pod for that attempt. While a pause is in force, a replacement through a process keeps it for
+    a machine in a decision too, and a launch into a round's pod, a launch's own replacement and
+    the relabel keep it for a sibling in a decision.
     A read that finds work or cannot be made, as on an older worker image, keeps the pod on its old
     image and tells no role, and a launch that would have replaced the pod waits for its update
-    round. A close, a park, a linger, the end of a production check's look and a tree's teardown
-    still take the pod. While a project is paused, a pause stop whose record the store did not
-    take, which the claim's machine still owes it, now holds the pod as the pause's hold does, so
-    no update round reads or replaces the pod; the daemon logs each such stop once. The lines of
-    these acts name the pod's UID, the read's scope (`allHeads` or `ordinary`) and what it found.
+    round. The launch records that keep as the issue's silent decline of the pod. While it stands,
+    later launch attempts make no disk read and log no second warning. A live claim's turn, a new
+    process start, another pod, or the retry time for a failed read allows another read.
+    A close, a park, a linger, the end of a production check's look and a tree's teardown still take
+    the pod. While a project is paused, a pause stop whose record the store did not take, which a
+    supervised claim's machine still owes it, retired claims included, holds the pod as the pause's
+    hold does, so no update round reads or replaces it. The daemon logs each such stop once.
+    The lines of these acts name the pod's UID, the read's scope and what it found. The scope is
+    `allHeads` or `ordinary`, or `unrecorded` when an older release row did not record its scope.
     Store migration `20261205195710_pause_stop_pod` adds `project_pause_stops.pod_uid` and the
     index `project_pause_stops_stopped_pods`; a stop row written before it names no pod, and the
     daemon binds it to the issue's live pod at its first read of the row. Its way back, in

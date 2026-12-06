@@ -39,10 +39,10 @@ import (
 // #5285), and a decline tells the issue's architect (declineFor).
 //
 // The idle release of a pod a stop of a project's pause covers makes the launcher's read of every
-// head of the disk (payload.Launcher with payload.AllHeads, R7 of dispatch://INFRA-6576): a role
-// the pause stopped can have left a commit on a head that no working copy and no bookmark reaches,
-// which no role's shim reads. Its decline tells nobody and keeps the pod under the idle release's
-// names, since live roles run in it (declineFor).
+// head of the disk (payload.Launcher with payload.AllHeads): a role the pause stopped can have
+// left a commit on a head that no working copy and no bookmark reaches, which no role's shim
+// reads. Its decline tells nobody and keeps the pod under the idle release's names, since live
+// roles run in it (declineFor).
 //
 // A read that finds nothing lets the release go on to its role stops and its teardown, which
 // deletes the pod's disk: nothing on it is lost, since all of it is on origin. A read that finds
@@ -297,10 +297,10 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 //
 // A read of every head is made of a pod a project's pause holds unused, by the release of a pod no
 // claim owns, or of a pod a stop of a project's pause covers, by that release or by the idle
-// release (R7 of dispatch://INFRA-6576). Its decline tells nobody, as the update round's keep after
+// release. Its decline tells nobody, as the update round's keep after
 // the same read does (recordPodKept): the work it finds may be a stopped role's, on a head that no
 // working copy and no bookmark reaches, and the daemon starts no turn of a role to push a stopped
-// role's work (R3). The check's row names no role to tell either, since the pod's launcher reads
+// role's work. The check's row names no role to tell either, since the pod's launcher reads
 // it. Its hold takes the idle release's names where live roles run in the pod, so the records tell
 // such a pod apart from a pod no role runs in, held under the unowned_ names.
 func (r *outbox) declineFor(ctx context.Context, issue string, payload record.IssueWorkspaceCheck, liveRoles bool, read workspaceRead) (store.IdleReleaseDecline, workflow.IdleHold, string, error) {
@@ -320,7 +320,7 @@ func (r *outbox) declineFor(ctx context.Context, issue string, payload record.Is
 // it, whether a release's check made that read (declineFor) or an update round's (recordPodKept):
 // of a pod a pause's hold stands on while the pod is unused, a notice would wake the architect the
 // pause stopped, only to tell it of a disk the pod keeps; and of a pod a stop of a project's pause
-// covers, the work may be the stopped role's, which no role is asked to push (R3).
+// covers, the work may be the stopped role's, which no role is asked to push.
 func silentKeptDecline(pod string, at time.Time, work runtime.WorkspaceWork, failed error) store.IdleReleaseDecline {
 	decline := declineOf(claim.RoleArchitect, pod, at, work, failed)
 	decline.Kept = true

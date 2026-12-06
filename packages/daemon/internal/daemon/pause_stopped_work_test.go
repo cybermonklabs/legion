@@ -22,13 +22,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// R7 of dispatch://INFRA-6576 for the update round (check c-stopped-work, cases (a) to (g), (i) and
-// (j)): after a pause, a round removes a pod in which a project's pause stopped a role only over
+// After a pause, an update round removes a pod in which a project's pause stopped a role only over
 // the launcher's read of every head of its disk that finds nothing origin lacks, whatever drift
-// opened the round, a drift that breaks the pod included (roundClock.needsAllHeads, roundKeeps), and
-// each replacement checks that again under the pod's launch turn (allHeadsRefusal). Each act's line
-// names the pod's uid, the read's scope and what it found (workspaceRead.attrs), a finish after a
-// daemon restart too (heldRead.AllHeads).
+// opened the round, a drift that breaks the pod included (roundClock.needsAllHeads, roundKeeps),
+// and each replacement checks that again under the pod's launch turn (allHeadsRefusal). Each act's
+// line names the pod's uid, the read's scope and what it found (workspaceRead.attrs), a finish
+// after a daemon restart too (heldRead.AllHeads).
 //
 // Unless a case says otherwise, an ended pause of LEGION stopped the implementer in the round's pod
 // P (podUpdatePod), as the stop transaction records it, naming P (stoppedInPod); the tester is
@@ -228,7 +227,7 @@ func wantRead(t *testing.T, what string, line map[string]any, pod, scope, found 
 // its disk found, or for a read that could not be made (found, as workspaceRead.attrs words it): no
 // deletion of the pod, the reads of its workspace in reads, one line of the keep, which names P,
 // the read of every head and what it found, with a cause of its own, and no notice and no role
-// message that would wake a role for it (R3 of dispatch://INFRA-6576).
+// message that would wake a role for it.
 func (r *podUpdateRig) wantStoppedPodKept(found string, reads ...string) map[string]any {
 	r.t.Helper()
 	if made := r.podDeletions(); len(made) != 0 {
@@ -251,10 +250,10 @@ func (r *podUpdateRig) wantStoppedPodKept(found string, reads ...string) map[str
 	return kept[0]
 }
 
-// stoppedPodRoute is one of the three replacements a round makes of its pod (R6 of
-// dispatch://INFRA-6576), as a case over a pod a pause stopped the implementer in drives it: the
-// round's members, the drive from the rig's start to the act that keeps or replaces P, the
-// runtime's method that deletes P, and the line of that deletion.
+// stoppedPodRoute is one of the three replacements a round makes of its pod, as a case over a pod
+// a pause stopped the implementer in drives it: the round's members, the drive from the rig's
+// start to the act that keeps or replaces P, the runtime's method that deletes P, and the line of
+// that deletion.
 type stoppedPodRoute struct {
 	name     string
 	members  func(floor runtime.DriftReason) []podUpdateRole
@@ -375,7 +374,7 @@ func TestARoundKeepsAPodAPauseStoppedARoleInWhereItsLauncherCannotReadEveryHead(
 
 // (d): the pause stopped the tester alone, and the tester has been ready in P since: every role the
 // pause stopped has run again. The read of every head still finds a commit no bookmark names, and
-// the round keeps P: a role that ran need not have pushed (D5 of dispatch://INFRA-6576).
+// the round keeps P: a role that ran need not have pushed.
 //
 // Where the protection ends once each stopped role has been ready, the round reads only through the
 // tester and replaces P over the drift that breaks it.

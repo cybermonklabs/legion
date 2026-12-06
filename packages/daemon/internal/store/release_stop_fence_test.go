@@ -20,13 +20,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Decision 2 of dispatch://INFRA-6576/comment/6cc0f99d-20d7-4a2c-8944-f0e98955c1ef, the store's
-// side (case (n)): a write that authorizes an act that takes an issue's pod reads the stops of the
-// project's pauses in its own transaction (PauseStopFence), so a stop whose record committed after
-// the daemon's last read of the stops and before the write is read by it. The writes are a
-// release's commit (CommitIssueRelease) and a replacement's record (RecordPodReplacement). The
-// stops here are the tester's, as a pause's stop transaction records them (recordStopIn), of an
-// ended pause of LEGION; the act takes pod-a.
+// The store's side of the stop fence: a write that authorizes an act that takes an issue's pod
+// reads the stops of the project's pauses in its own transaction (PauseStopFence), so a stop whose
+// record committed after the daemon's last read of the stops and before the write is read by it.
+// The writes are a release's commit (CommitIssueRelease) and a replacement's record
+// (RecordPodReplacement). The stops here are the tester's, as a pause's stop transaction records
+// them (recordStopIn), of an ended pause of LEGION; the act takes pod-a.
 
 // fencedPod is the pod each act here takes, and fencedOtherPod another pod of the issue.
 const fencedPod, fencedOtherPod = "pod-a", "pod-b"

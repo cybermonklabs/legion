@@ -144,9 +144,8 @@ type outbox struct {
 	// (supervision.issueStopViews): the stops of a project's pauses they owe the store, and the
 	// first claim whose machine is in a decision. A release's teardown reads it under the
 	// runtime's pod lock, just before the transaction that commits the release, which reads the
-	// store's stopped rows itself (releaseIssue, R7 of dispatch://INFRA-6576). attachIdleRelease
-	// sets it with idleReleases; a runner a test builds by hand leaves it nil, which reads no stop
-	// owed and no machine deciding.
+	// store's stopped rows itself (releaseIssue). attachIdleRelease sets it with idleReleases; a
+	// runner a test builds by hand leaves it nil, which reads no stop owed and no machine deciding.
 	pauseStopViews func(issue string) stopViews
 	// readPullRequest reads one pull request from GitHub (one GET /pulls/{number}) and answers the
 	// implement App's client of its repository with it; applyMergeability applies what that read
@@ -5104,8 +5103,8 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 // what it found, nothing that origin lacks, since a check that found work or failed cancelled the
 // release and the teardown waits for the check (store.IssueRelease); its scope (teardownScope,
 // which releaseIssue reads once); and podUID, the pod it was made over, the pod the teardown takes
-// (record.IssueRelease.PodUID), "" for a role's read, which binds none (R7 of
-// dispatch://INFRA-6576). A release whose check read no disk (scope "") names none.
+// (record.IssueRelease.PodUID), "" for a role's read, which binds none. A release whose check read
+// no disk (scope "") names none.
 func teardownRead(scope, podUID string) []any {
 	if scope == "" {
 		return []any{"workspaceRead", "none"}

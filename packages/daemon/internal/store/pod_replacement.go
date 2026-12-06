@@ -68,13 +68,13 @@ func (r PodReplacement) Targets() []runtime.RecordedAct {
 // Before it writes, it reads the stops of the project's pauses in its own transaction
 // (PauseStopFence of r's PodUID, the pod the act takes): where a stop covers that pod and the act
 // was not decided over the clean read of every head of its disk (allHeadsClean), it writes nothing
-// and answers runtime.ErrPauseStopCovers, so the act that waits on this record takes nothing (R7 of
-// dispatch://INFRA-6576). The record is the daemon's last write before the runtime acts on a
-// round's replacement and on a launch's own, so a stop whose record committed after the daemon's
-// last read of the stops and before this write is still read. The transaction takes the issue's
-// pause lock (LockIssueForPause) before that read and holds no other lock before it, so it orders
-// against a stop, which takes that lock before it writes its row, and waits on no lock a stop
-// holds while the stop waits on it. A fence with nothing to read takes no lock (refusesTx).
+// and answers runtime.ErrPauseStopCovers, so the act that waits on this record takes nothing. The
+// record is the daemon's last write before the runtime acts on a round's replacement and on a
+// launch's own, so a stop whose record committed after the daemon's last read of the stops and
+// before this write is still read. The transaction takes the issue's pause lock (LockIssueForPause)
+// before that read and holds no other lock before it, so it orders against a stop, which takes that
+// lock before it writes its row, and waits on no lock a stop holds while the stop waits on it. A
+// fence with nothing to read takes no lock (refusesTx).
 func (s *Store) RecordPodReplacement(ctx context.Context, project string, r PodReplacement, allHeadsClean bool) error {
 	if project == "" || r.Operation == "" || r.Issue == "" || r.Act.Takes == "" || r.Act.Target == "" || len(r.Record) == 0 {
 		return errors.New("the record of a pod's replacement needs its project, its operation, its issue, what it takes, its target and the record")

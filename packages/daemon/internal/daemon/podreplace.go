@@ -9,8 +9,8 @@ package daemon
 // recordedDue), one a launch makes as the round's own as the launch's reading of the round answers
 // it (roundPodEndsAtLaunch), and a launch's own replacement before its suspension
 // (recordLaunchTakes, runtime.LaunchTakes). The record holds the read of the
-// workspace made before the act. The record's write reads the stops of the project's pauses in its
-// own transaction (store.PauseStopFence, R7 and decision 2 of dispatch://INFRA-6576): a stop that
+// workspace made before the act. The record's write reads the stops of the project's
+// pauses in its own transaction (store.PauseStopFence): a stop that
 // covers the act's pod and committed after the daemon's last reading of the stops refuses the
 // record over any read but the clean read of every head of the pod's disk, and the act is not
 // made (recordRoundReplacement, recordLaunchTakes). Once the act is made the record goes, in the
@@ -65,8 +65,8 @@ type replacementRecord struct {
 // heldRead is the stored form of the read of the issue's workspace a record holds: the fields its
 // JSON carries, what the read found, or Failed, the error it failed with as the store keeps a far
 // side's error (storetext.FarSideErrorEnds), and AllHeads, whether the read was the launcher's read
-// of every head of the disk, so a finish after a daemon restart names the read's scope (R7 of
-// dispatch://INFRA-6576). A record written before the daemon kept the scope carries none and reads
+// of every head of the disk, so a finish after a daemon restart names the read's scope.
+// A record written before the daemon kept the scope carries none and reads
 // as the ordinary read. work decodes it, for a pod, into the work and the error it holds.
 type heldRead struct {
 	Repository string   `json:"repository,omitempty"`

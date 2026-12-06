@@ -16,15 +16,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// R6 of dispatch://INFRA-6576 (check c-owed-stop): while a pause of the project is in force, a
-// pause stop whose record the store did not take, which the claim's machine owes it
-// (supervise.ClaimView.OwedStops), holds the pod of the role it stopped in every check of an
-// update round that reads the pause's holds (podPauseHolds, owedStopHolds), whichever pause the
-// stop was for. In each case the stop's transaction fails as the store failed it in the
-// reproduction (dispatch://INFRA-6576/comment/51e6b9f5-7c42-458a-9ebb-0e729de4c1a3), with a
-// connection failure (owedPauseStop), so the machine owes the stop and the store holds no hold of
-// the pod, unless the case says otherwise. Each case counts the reads of the pod's workspace and
-// the deletions of the pod the runtime made, over a disk that holds nothing origin lacks.
+// While a pause of the project is in force, a pause stop whose record the store did not take,
+// which the claim's machine owes it (supervise.ClaimView.OwedStops), holds the pod of the role it
+// stopped in every check of an update round that reads the pause's holds (podPauseHolds,
+// owedStopHolds), whichever pause the stop was for. In each case the stop's transaction fails as
+// the store failed it in the reproduction, with a connection failure (owedPauseStop), so the
+// machine owes the stop and the store holds no hold of the pod, unless the case says otherwise.
+// Each case counts the reads of the pod's workspace and the deletions of the pod the runtime made,
+// over a disk that holds nothing origin lacks.
 
 // owedPauseStop is a project pause's stop transaction (projectPause.stopped) over a rig's store
 // that fails while it is armed as the server failed the stop's commit in the reproduction: with a
@@ -135,7 +134,7 @@ func (r *podUpdateRig) owedStopWrong(role claim.Role, pause int64) error {
 }
 
 // wantStopOwed fails the test where owedStopWrong finds something wrong: a case whose stop the
-// store took, or that the machine does not owe, proves nothing of R6.
+// store took, or that the machine does not owe, proves nothing of the hold an owed stop makes.
 func (r *podUpdateRig) wantStopOwed(role claim.Role, pause int64) {
 	r.t.Helper()
 	if err := r.owedStopWrong(role, pause); err != nil {
@@ -564,10 +563,10 @@ func TestAPauseStopOwedThroughItsResumeHoldsThePodUnderTheNextPause(t *testing.T
 // (f) A pause stops the implementer, the round's one member, and its stop is owed, which holds the
 // pod. The store then takes writes again, and the claim's next decision makes the owed write: the
 // stop's record lands and opens the store's hold of the pod, and the machine owes nothing. That
-// hold keeps the round waiting while the pause is in force, and the daemon forgets the stop it
-// logged. After the resume no claim of the pod is live, and the round goes on as R2 of
-// dispatch://INFRA-6576 says: the pod's launcher reads every head of the disk, finds nothing that
-// origin lacks, and the pod is replaced by issue.
+// hold keeps the round waiting while the pause is in force, and the line of the owed stop
+// (owedStopHoldsLine), written at the first read that counted the stop, is not written again.
+// After the resume no claim of the pod is live, and the round goes on: the pod's launcher reads
+// every head of the disk, finds nothing that origin lacks, and the pod is replaced by issue.
 func TestAnOwedPauseStopThatLandsLeavesThePodToTheStoresHold(t *testing.T) {
 	t.Parallel()
 	const stopped = claim.RoleImplementer
@@ -590,9 +589,7 @@ func TestAnOwedPauseStopThatLandsLeavesThePodToTheStoresHold(t *testing.T) {
 		t.Fatalf("the store holds %d holds of the pod that stand (%v), want the one the landed stop opened", held, err)
 	}
 	rig.wantHeld("the store's hold of the pod holds it while the pause is in force")
-	if logged := rig.loggedOwedStops(); logged != 0 {
-		t.Errorf("the daemon still remembers %d owed stops it logged, want none once the stop's record landed", logged)
-	}
+	rig.wantOwedStopLogged(stopped, pause)
 
 	rig.clock.advance(time.Minute)
 	rig.resumeLegion(flag, pause)
@@ -605,27 +602,13 @@ func TestAnOwedPauseStopThatLandsLeavesThePodToTheStoresHold(t *testing.T) {
 	}
 }
 
-// loggedOwedStops is how many claims the daemon remembers an owed pause stop it logged of
-// (supervision.owedStopsLogged).
-func (r *podUpdateRig) loggedOwedStops() int {
-	r.s.owedStopsLoggedMu.Lock()
-	defer r.s.owedStopsLoggedMu.Unlock()
-	return len(r.s.owedStopsLogged)
-}
-
 // (g) A pause stops the implementer, its stop is owed, and a sweep under the pause counts and logs
-// it (owedStopHoldsLine), so the daemon remembers the stop it logged. The store then takes writes
-// again, and the operator stops the claim while the pause is in force: that decision makes the
-// owed write first, so the stop's record lands and the machine owes nothing, and then the claim
-// retires. A retired claim is in no group of the sweep (podUpdateGroups), so no later read of the
-// pause's holds is handed it. The pause ends, and the next read, the next sweep's, still forgets
-// the stop: it reads the machine of each claim it remembers a logged stop of
-// (forgetRepairedOwedStops), whatever claims it was handed, so the daemon remembers none.
-//
-// Where the read forgets only the stops of the claims it was handed, the retired claim's stop is
-// remembered for good, and every later read made while no pause is in force reads every claim's
-// machine for nothing.
-func TestALoggedOwedStopRepairedAsItsClaimRetiresIsForgottenAtTheNextRead(t *testing.T) {
+// it (owedStopHoldsLine). The store then takes writes again, and the operator stops the claim while
+// the pause is in force: that decision makes the owed write first, so the stop's record lands and
+// the machine owes nothing, and then the claim retires. The pause ends, and the next sweep reads the
+// holds again. The daemon's log holds the stop's one line throughout: neither the repair, the
+// retirement nor the next read writes it again.
+func TestAnOwedStopRepairedAsItsClaimRetiresIsLoggedOnceAndOwedNoMore(t *testing.T) {
 	t.Parallel()
 	const stopped = claim.RoleImplementer
 	rig, flag, stop := newOwedStopRig(t, podUpdateRigOptions{}, readyWorker(stopped))
@@ -634,9 +617,6 @@ func TestALoggedOwedStopRepairedAsItsClaimRetiresIsForgottenAtTheNextRead(t *tes
 	rig.stopOwed(stopped, pause)
 	rig.tick()
 	rig.wantOwedStopLogged(stopped, pause)
-	if logged := rig.loggedOwedStops(); logged != 1 {
-		t.Fatalf("the daemon remembers %d owed stops it logged, want the implementer's", logged)
-	}
 
 	stop.armed.Store(false)
 	rig.handle(stopped, supervise.RequestStop{Claim: rig.tokens[stopped], By: supervise.SuspendedByOperator})
@@ -646,16 +626,12 @@ func TestALoggedOwedStopRepairedAsItsClaimRetiresIsForgottenAtTheNextRead(t *tes
 	if owed := rig.machineOf(stopped).OwedPauseStops(); len(owed) != 0 {
 		t.Fatalf("the %s's machine owes %+v after its repair landed, want nothing", stopped, owed)
 	}
-	if logged := rig.loggedOwedStops(); logged != 1 {
-		t.Fatalf("the daemon remembers %d owed stops it logged before the next read, want the implementer's: this case holds nothing", logged)
-	}
+	rig.wantOwedStopLogged(stopped, pause)
 
 	rig.clock.advance(time.Minute)
 	rig.resumeLegion(flag, pause)
 	rig.tick()
-	if logged := rig.loggedOwedStops(); logged != 0 {
-		t.Errorf("the daemon still remembers %d owed stops it logged after the next read, want none: the retired claim's stop landed", logged)
-	}
+	rig.wantOwedStopLogged(stopped, pause)
 }
 
 // A stop still in its transaction is neither owed nor recorded. The process replacement's last

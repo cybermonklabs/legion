@@ -19,18 +19,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Decision 2 of dispatch://INFRA-6576/comment/6cc0f99d-20d7-4a2c-8944-f0e98955c1ef at the record of
-// a replacement (store.PauseStopFence): the record is the daemon's last write before the runtime
-// acts, and it reads the store's stopped rows in its own transaction, after the issue's pause lock.
-// A stop whose record commits after the replacement's last reading of the stops and before the
-// record refuses the record over any read but the clean read of every head of the pod's disk: no
-// record is written and the runtime is asked for no deletion. Each case holds a pause's stop
-// transaction open on a connection of its own, as the stop transaction takes its locks
-// (projectPause.stopTx: the issue's release mark for share, then the issue's pause lock, then the
-// stop's row), so the replacement's readings before the record find no stop and the record waits
-// for that lock; the stop then commits. Over a drift that breaks the pod, a contract below the floor
-// (floorDrift), no hold and no stop covers P before the stop, so the round reads P's disk through its
-// launcher's ordinary read.
+// The stop fence at the record of a replacement (store.PauseStopFence): the record is the daemon's
+// last write before the runtime acts, and it reads the store's stopped rows in its own transaction,
+// after the issue's pause lock. A stop whose record commits after the replacement's last reading of
+// the stops and before the record refuses the record over any read but the clean read of every head
+// of the pod's disk: no record is written and the runtime is asked for no deletion. Each case holds
+// a pause's stop transaction open on a connection of its own, as the stop transaction takes its
+// locks (projectPause.stopTx: the issue's release mark for share, then the issue's pause lock, then
+// the stop's row), so the replacement's readings before the record find no stop and the record
+// waits for that lock; the stop then commits. Over a drift that breaks the pod, a contract below
+// the floor (floorDrift), no hold and no stop covers P before the stop, so the round reads P's disk
+// through its launcher's ordinary read.
 
 // recordFenceOtherPod is a pod Q of the issue other than P, which a control's stop names.
 const recordFenceOtherPod = "5c2a9e7b-3d14-4f6a-8b0c-1e9d7f3a2c64"

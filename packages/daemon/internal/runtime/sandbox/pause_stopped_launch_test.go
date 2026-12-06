@@ -1,6 +1,6 @@
 package sandbox
 
-// R7 of dispatch://INFRA-6576 (verification's c-stopped-work, cases (k) and (l)), the launch's
+// The cover of a pod by a stop of a project's pause, on the launch's
 // side: a launch removes a pod in which a project's pause stopped a role only after a launcher of
 // the pod has read every head of its disk and found nothing that origin lacks. The daemon says
 // whether a stop of a pause covers the pod (Options.PauseStopCovers); here a stand-in answers that
@@ -14,8 +14,8 @@ package sandbox
 // nothing and waits for P's update round (runtime.AwaitingPodRound). The third lets the act go on,
 // and its line names P's uid, the read's scope and what it found. A stop made during the
 // replacement's ordinary read, after its first question found none, keeps P too, since no read of
-// every head was made (D4); the relabel makes no read of its own, so it asks once. A control has no
-// stop cover P, and the act goes on as it did before R7.
+// every head was made; the relabel makes no read of its own, so it asks once. A control has no
+// stop cover P, and the act goes on as it does where no pause stopped a role.
 
 import (
 	"context"
@@ -431,15 +431,14 @@ func TestARelabelSuspendsAPodAPauseStoppedARoleInOnlyOverACleanReadOfEveryHead(t
 	}
 }
 
-// (k) at the daemon's record (decision 2 of dispatch://INFRA-6576/comment/6cc0f99d-20d7-4a2c-8944-f0e98955c1ef):
-// no stop covers P at either of the launch's readings of the stops, and the launch's own ordinary
-// read of P finds a commit origin lacks, so it has the daemon record what the replacement takes
-// (Options.LaunchTakes) before anything takes P. A stop of a project's pause that covers P commits
-// after the launch's second reading and before that record, which reads it in its own transaction
-// and refuses the act (runtime.ErrPauseStopCovers). The launch keeps P: it patches nothing, is told
-// of no replacement, and waits for P's update round, and one line names P's uid and the ordinary
-// read that found the commit. The control is a record that fails for another reason, which fails
-// the launch as before, with P kept and no wait for a round.
+// (k) at the daemon's record: no stop covers P at either of the launch's readings of the stops, and
+// the launch's own ordinary read of P finds a commit origin lacks, so it has the daemon record what
+// the replacement takes (Options.LaunchTakes) before anything takes P. A stop of a project's pause
+// that covers P commits after the launch's second reading and before that record, which reads it in
+// its own transaction and refuses the act (runtime.ErrPauseStopCovers). The launch keeps P: it
+// patches nothing, is told of no replacement, and waits for P's update round, and one line names
+// P's uid and the ordinary read that found the commit. The control is a record that fails for
+// another reason, which fails the launch as before, with P kept and no wait for a round.
 func TestALaunchKeepsAPodWhoseReplacementsRecordAPauseStopRefuses(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

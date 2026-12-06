@@ -2025,7 +2025,7 @@ func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 // Sandbox suspension alone, fenced on TurnStart. Such a row names no Role, since no role's shim
 // reads it; a decline it records tells the issue's architect (workspace-kept, WorkspaceKeptNotice).
 // With AllHeads it is also the check of the idle release of a pod a stop of a project's pause
-// covers (internal/daemon's idleReleaseRows, R7 of dispatch://INFRA-6576), since no role's shim
+// covers (internal/daemon's idleReleaseRows), since no role's shim
 // makes that read: the release's mark names the role it tells, and the row names none.
 // A release before these two fields refuses a row that carries either (DisallowUnknownFields), so
 // a rollback waits for such rows to run (docs/kubernetes.md, "Rolling back the release that keeps
