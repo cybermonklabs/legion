@@ -3724,7 +3724,7 @@ message writes wait, reads do not, and the census of 2026-10-30 gives `messages`
 Its census answers `0`.
 
 Migration `20261101182440_drop_asks_open_artifact` drops `asks_open_artifact`, `asks (artifact_id) where state = 'open' and artifact_id is not null` (`0009`).
-It was built for the one read that lists a document's open asks (`api/asks.go` `listArtifactAsksQueryOpen`), and that read uses `asks_artifact_id` (`0032`) instead, which a plan test holds it to;
+It was built for the one read that lists a document's open asks (`api/asks.go` `readerArtifactAsksQueryOpen`), and that read uses `asks_artifact_id` (`0032`) instead, which a plan test holds it to;
 the index audit of 2026-10-25 found `asks_open_artifact` unused from 2026-10-16 to 2026-10-25.
 An index nothing reads is write cost on every ask that opens, closes or changes its document, and one more plan for the planner to cost on every read of `asks`.
 The drop is a contracting change, and the expand-then-contract rule does not hold it to the next release:

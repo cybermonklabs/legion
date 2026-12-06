@@ -388,7 +388,7 @@ type askThreadPage struct {
 // The state, the answer and the resolution are the ones the ask's node holds, as the list reads
 // them (askNodeStateOf, askNodeAnsweredAtTextOf, askNodeAnswererOf, askNodeResolutionOf): every
 // read of an answer reads the node (R3). The state is written in as a literal, one statement per
-// state, as the list's are (listIssueAsksQueryOpen); no index of asks holds the node's state, so
+// state, as the list's are (readerIssueAsksQueryOpen); no index of asks holds the node's state, so
 // the page reaches the issue's asks through asks_issue_key and filters each by its node. The
 // answer and resolution times are cut as text before the timestamptz cast, which would otherwise
 // round them and move the cursor away from the entry's time at microsecond precision.
@@ -445,7 +445,7 @@ func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, st
 	if len(selected.positions) == 0 {
 		return result, nil
 	}
-	asks, lastReplies, err := queryAskReads(ctx, pool, who, true, askThreadRowsQuery, selected.ids())
+	asks, lastReplies, err := queryAskReads(ctx, pool, who, askThreadRowsQuery, selected.ids())
 	if err != nil {
 		return askThreadPage{}, err
 	}

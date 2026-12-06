@@ -81,21 +81,34 @@ func NamesCredential(actor model.Actor) bool {
 }
 
 // ActingCredential is the one value an author-private read binds beside its own arguments: the
-// author the acting credential proved (provedAuthor), as AuthorIsSQL compares it. A credential
-// that proves no author binds nil, which is SQL null, which that comparison answers false for -
-// so a reader the store cannot name reads no author-private node at all, rather than every node
-// written on the shared bearer.
+// author the acting credential proved (provedAuthor), as AuthorIsSQL compares it, in ActingAuthor's
+// bytes. A credential that proves no author binds nil, which is SQL null, which that comparison
+// answers false for - so a reader the store cannot name reads no author-private node at all,
+// rather than every node written on the shared bearer.
 func ActingCredential(actor model.Actor) any {
+	encoded, proved := ActingAuthor(actor)
+	if !proved {
+		return nil
+	}
+	return encoded
+}
+
+// ActingAuthor is the author the acting credential proved (provedAuthor), encoded as
+// ActingCredential binds it, and whether the credential proved one: nil and false for a credential
+// that proves no author. Two credentials of one author answer the same bytes and two authors
+// answer different ones, so a value kept for one reader is keyed by them (api's readerCredential)
+// rather than by an assertion of what type ActingCredential binds.
+func ActingAuthor(actor model.Actor) ([]byte, bool) {
 	proved, ok := provedAuthor(actor)
 	if !ok {
-		return nil
+		return nil, false
 	}
 	encoded, err := json.Marshal(proved)
 	if err != nil {
 		// Two strings: json.Marshal has nothing here to fail on.
-		return nil
+		return nil, false
 	}
-	return encoded
+	return encoded, true
 }
 
 // AuthorIsSQL is the SQL half of the one rule: true when the author a node's `made_by` column

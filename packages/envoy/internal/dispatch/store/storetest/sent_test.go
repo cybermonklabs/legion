@@ -960,10 +960,10 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 		{name: "warm batch", want: []wantTrip{warmBatch},
 			setup: send(batchSQL, "a", ""), run: send(batchSQL, "a", "")},
 		{name: "new connection", want: []wantTrip{prepareBatch, warmBatch}, run: send(batchSQL, "a", "")},
-		// The messages cybermonklabs/legion#6930's store.Pool.SendBatchInOneTrip sent
-		// (testdata/wire/one-trip-unnamed.jsonl), sent here on the pgconn: for each statement an
-		// unnamed Parse with no parameter types, a Bind of its text value, a Describe of the unnamed
-		// portal and an Execute, then one Sync, all in one write.
+		// The messages of an unnamed pipeline sent in one write (testdata/wire/one-trip-unnamed.jsonl),
+		// sent here on the pgconn: for each statement an unnamed Parse with no parameter types, a Bind
+		// of its text value, a Describe of the unnamed portal and an Execute, then one Sync, all in
+		// one write.
 		{name: "three unnamed statements sent in one write are one exchange of three",
 			want: []wantTrip{{kind: RoundTripSync, prepared: batchSQL, executed: batchSQL}},
 			run: func(t *testing.T, conn *pgxpool.Conn, _ *store.Pool, _ *SentStatements) {

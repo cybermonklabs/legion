@@ -15,7 +15,7 @@ import (
 )
 
 // scopeDependencyRoute is one route whose answer a validator read before its rows decides
-// (readCommentListBasis or issueEventSequence), and whose answer the server may keep.
+// (readCommentListBasis or issueEventBasis), and whose answer the server may keep.
 type scopeDependencyRoute struct {
 	route    string
 	target   func(f *scopeDependencyFixture) string
@@ -24,7 +24,7 @@ type scopeDependencyRoute struct {
 	events   bool // the route pages an issue's events
 }
 
-// scopeDependencyRoutes are the six routes that read readCommentListBasis or issueEventSequence:
+// scopeDependencyRoutes are the six routes that read readCommentListBasis or issueEventBasis:
 // answerCommentList for an issue's and a project document's comment list, listIssueCommentsV2,
 // listArtifactCommentsV2, listIssueEvents and listIssueEventsV2.
 var scopeDependencyRoutes = []scopeDependencyRoute{

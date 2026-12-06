@@ -576,7 +576,7 @@ func (s *server) hydrateComments(ctx context.Context, q queryer, who model.Actor
 		ids[index] = comments[index].ID
 		replies[index] = &comments[index]
 	}
-	mentions, scopes, err := s.loadCommentMentions(ctx, q, ids, scopeFor)
+	mentions, scopes, err := s.loadCommentMentionsAndScopes(ctx, q, ids, scopeFor)
 	if err != nil {
 		return nil, err
 	}
@@ -689,13 +689,15 @@ type commentScopes struct {
 	body, block model.TextScope
 }
 
-// loadCommentMentions reads the mentions of each comment of commentIDs, keyed by comment, an empty
-// list for a comment with none. Where scopeFor is not nil the same statement also reads, for
-// that reader, the document each comment's body resolves against and the document the excerpt of
-// the block it answers resolves against (commentScopes): each listed comment's scopes are read
-// once, beside its mentions, and a comment with no mention still answers one row, which carries
-// its scopes and no mention.
-func (s *server) loadCommentMentions(ctx context.Context, q queryer, commentIDs []string, scopeFor *model.Actor) (map[string][]model.Mention, map[string]commentScopes, error) {
+// loadCommentMentionsAndScopes reads the mentions of each comment of commentIDs, keyed by
+// comment, an empty list for a comment with none, and where scopeFor is not nil, in the same
+// statement, the scopes of each comment for that reader (commentScopes): the document its body
+// resolves against and the document the excerpt of the block it answers resolves against. Each
+// listed comment's scopes are read once, beside its mentions, and a comment with no mention still
+// answers one row, which carries its scopes and no mention. Both statements answer one shape
+// (commentMentionsQuery, scopedCommentMentionsQuery), so one loop reads either; the scopes are nil
+// where scopeFor is.
+func (s *server) loadCommentMentionsAndScopes(ctx context.Context, q queryer, commentIDs []string, scopeFor *model.Actor) (map[string][]model.Mention, map[string]commentScopes, error) {
 	mentions := make(map[string][]model.Mention, len(commentIDs))
 	for _, id := range commentIDs {
 		mentions[id] = []model.Mention{}
@@ -703,35 +705,19 @@ func (s *server) loadCommentMentions(ctx context.Context, q queryer, commentIDs 
 	if len(commentIDs) == 0 {
 		return mentions, nil, nil
 	}
-	if scopeFor == nil {
-		rows, err := q.Query(ctx, `
-		select comment_id::text, target, delivery, resolved_session_id
-		from comment_mentions
-		where comment_id = any($1::uuid[])
-		order by comment_id, target
-	`, commentIDs)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var commentID string
-			var mention model.Mention
-			if err := rows.Scan(&commentID, &mention.Target, &mention.Delivery, &mention.SessionID); err != nil {
-				return nil, nil, err
-			}
-			mentions[commentID] = append(mentions[commentID], mention)
-		}
-		return mentions, nil, rows.Err()
+	query, arguments := commentMentionsQuery, []any{commentIDs}
+	var scopes map[string]commentScopes
+	if scopeFor != nil {
+		// A comment two Inbox threads hold is listed twice (loadInboxAskReplyChains), so the ids
+		// are made distinct before each one's scope is read and its mentions joined.
+		query, arguments = scopedCommentMentionsQuery, append(arguments, refs.VisibilityArg(*scopeFor))
+		scopes = make(map[string]commentScopes, len(commentIDs))
 	}
-	// A comment two Inbox threads hold is listed twice (loadInboxAskReplyChains), so the ids are
-	// made distinct before each one's scope is read and its mentions joined.
-	rows, err := q.Query(ctx, scopedCommentMentionsQuery, commentIDs, refs.VisibilityArg(*scopeFor))
+	rows, err := q.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer rows.Close()
-	scopes := make(map[string]commentScopes, len(commentIDs))
 	for rows.Next() {
 		var commentID string
 		var body, block, target, delivery *string
@@ -739,7 +725,9 @@ func (s *server) loadCommentMentions(ctx context.Context, q queryer, commentIDs 
 		if err := rows.Scan(&commentID, &body, &block, &target, &delivery, &mention.SessionID); err != nil {
 			return nil, nil, err
 		}
-		scopes[commentID] = commentScopes{body: model.ScopeNamed(body), block: model.ScopeNamed(block)}
+		if scopes != nil {
+			scopes[commentID] = commentScopes{body: model.ScopeNamed(body), block: model.ScopeNamed(block)}
+		}
 		if target == nil {
 			continue
 		}
@@ -749,10 +737,21 @@ func (s *server) loadCommentMentions(ctx context.Context, q queryer, commentIDs 
 	return mentions, scopes, rows.Err()
 }
 
-// scopedCommentMentionsQuery is loadCommentMentions' statement for a read that names each
+// commentMentionsQuery is loadCommentMentionsAndScopes' statement for a read that names no
+// comment's document: the mentions of each comment of $1, in the scoped statement's columns, each
+// scope null (scopedCommentMentionsQuery). Each row is a mention, so its target is never null.
+const commentMentionsQuery = `
+		select comment_id::text, null::text, null::text, target, delivery, resolved_session_id
+		from comment_mentions
+		where comment_id = any($1::uuid[])
+		order by comment_id, target
+	`
+
+// scopedCommentMentionsQuery is loadCommentMentionsAndScopes' statement for a read that names each
 // comment's documents: every distinct comment of $1 with, for the reader bound at $2, the scope of
 // its body (refs.ScopeColumn) and of the block it answers (refs.ReplyBlockScopeColumn), each read
-// once per comment, left joined to its mentions in the order the plain statement answers them.
+// once per comment, left joined to its mentions in the order the plain statement answers them; a
+// comment with no mention answers one row whose target is null.
 var scopedCommentMentionsQuery = `
 		with listed as materialized (
 			select ids.id, ` + refs.ScopeColumn("comment", "ids.id", "$2") + ` as scope,

@@ -27,9 +27,9 @@ package api
 //     they are. It names the document of the text the event is about, payload.id read as a
 //     comment for comment.* and suggestion.* events, as a message for message.* events and as an
 //     ask for ask.* events: the source EventBody, SentenceParts and activity-model build each
-//     event's TextSource from (textSourceOf(kind, event.payload.id, event.issue_key)). Every
-//     event carries it, one an older server appended among them, since it is read for the reader
-//     at read time.
+//     event's TextSource from (textSourceOf(kind, event.payload.id, event.issue_key,
+//     event.question_document)). Every event carries it, one an older server appended among
+//     them, since it is read for the reader at read time.
 //   - model.AskLastReply (a row's last_reply) holds an author and a time and no text, and a
 //     document's own block asks (model.TextAsk) are drawn inside the document the page already
 //     holds, so neither carries it.

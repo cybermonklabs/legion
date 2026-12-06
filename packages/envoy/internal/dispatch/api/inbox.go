@@ -130,7 +130,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	// lets the partial index asks_open (0001) pick the candidates out of every ask of the
 	// instance, and the node, the state every row here shows (scanAskRead), decides (R3). An
 	// owner's lists by state read one owner's asks through that owner's own index and pick by the
-	// node alone (listIssueAsksQueryOpen); the Inbox reads every owner's, which without the row's
+	// node alone (readerIssueAsksQueryOpen); the Inbox reads every owner's, which without the row's
 	// test would probe the node of every ask stored. At a cut the asks shadow names no node, so
 	// the shadow's state decides.
 	//

@@ -495,7 +495,7 @@ type scopedGatedRead struct{}
 
 // scopedReadGate holds a marked read before its second statement - the first it sends once its
 // validator has answered, since each read the gated test makes reads its validator in one statement
-// first (readCommentListBasis, issueEventSequence) - until open. reached closes when the read
+// first (readCommentListBasis, issueEventBasis) - until open. reached closes when the read
 // arrives at the gate.
 type scopedReadGate struct {
 	mu       sync.Mutex

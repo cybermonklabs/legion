@@ -29,15 +29,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// updateTextReadCosts writes the base budget the cost test compares against. It is a flag of its
-// own, not the package's -update (updateFixtures): the budget is written once, on the pull
-// request's base, and a run of -update at the head to refresh the other fixtures must not
-// overwrite it with the head's counts.
+// updateTextReadCosts writes the budget the cost test compares against. It is a flag of its own,
+// not the package's -update (updateFixtures), so a run of -update to refresh the other fixtures
+// never moves a count. The budget holds the count of each read: a change that intends to move a
+// count writes the budget again with -update-text-read-costs and gives the reason in its pull
+// request, and every other change must match the budget.
 var updateTextReadCosts = flag.Bool("update-text-read-costs", false,
-	"write "+scopedReadCostsGolden+", the statements and round trips each text read sends: on the pull request's base only")
+	"write "+scopedReadCostsGolden+", the statements and round trips each text read sends: only for a change that "+
+		"intends to move a count, whose pull request gives the reason; every other change must match it")
 
-// scopedReadCostsGolden is the base budget: for each read of the inventory, with and without the
-// trees header, and each pass (scopedCostRig.measureRead), the statements the server ran and the
+// scopedReadCostsGolden is the budget: for each read of the inventory, with and without the trees
+// header, and each pass (scopedCostRig.measureRead), the statements the server ran and the
 // exchanges on the wire it waited for.
 const scopedReadCostsGolden = "testdata/text-read-costs.json"
 
@@ -49,7 +51,7 @@ type scopedReadCount struct {
 
 // TestEachTextReadKeepsItsStatementsAndRoundTrips: each read of the inventory
 // (text_read_inventory_test.go), with and without `Dispatch-Trees: 1`, sends the statements and
-// the wire round trips the base budget holds, exactly: on a cold physical connection, on the same
+// the wire round trips the budget holds, exactly: on a cold physical connection, on the same
 // connection warm, from the answer the server keeps where it keeps one, and as the 304 of a
 // validator where it gives one. The handlers are the server's own, on a real Postgres store whose
 // every connection records what it sends and what the server answers (storetest.SentStore), the
@@ -62,8 +64,9 @@ type scopedReadCount struct {
 // exchange of the startup kind is no round trip of the read's. The seed's server is another server
 // on the same database, whose rooms are closed before the first count.
 //
-// The budget is written with -update-text-read-costs on the pull request's base, before any
-// change of the server, and every later run compares with it exactly.
+// The budget (scopedReadCostsGolden) holds the count of each read, and every run compares with it
+// exactly: a change that intends to move a count writes it again with -update-text-read-costs and
+// gives the reason in its pull request, and every other change must match it.
 func TestEachTextReadKeepsItsStatementsAndRoundTrips(t *testing.T) {
 	t.Parallel()
 	reads := scopedReadInventory()
@@ -335,7 +338,7 @@ func (g *scopedCostGuard) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, d
 
 func (*scopedCostGuard) TraceCopyFromEnd(context.Context, *pgx.Conn, pgx.TraceCopyFromEndData) {}
 
-// compareScopedReadCosts writes the base budget under -update-text-read-costs, and otherwise holds
+// compareScopedReadCosts writes the budget under -update-text-read-costs, and otherwise holds
 // every count of every read this run measured to it exactly, failing on a pass either side lacks.
 //
 // Both judge what is missing against the inventory, reads (each with and without the trees
@@ -385,20 +388,20 @@ func compareScopedReadCosts(t *testing.T, reads []scopedRead, costs map[string]m
 	}
 	data, err := os.ReadFile(scopedReadCostsGolden)
 	if errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("no base budget at %s: run this test with -update-text-read-costs on the pull request's base, before "+
-			"any change of the server, and commit what it writes", scopedReadCostsGolden)
+		t.Fatalf("no budget at %s: it holds the count of each read; write it with -update-text-read-costs and commit "+
+			"what it writes, giving the reason in the pull request", scopedReadCostsGolden)
 	}
 	if err != nil {
 		t.Fatalf("read %s: %v", scopedReadCostsGolden, err)
 	}
-	var base map[string]map[string]scopedReadCount
-	if err := json.Unmarshal(data, &base); err != nil {
+	var golden map[string]map[string]scopedReadCount
+	if err := json.Unmarshal(data, &golden); err != nil {
 		t.Fatalf("decode %s: %v", scopedReadCostsGolden, err)
 	}
 	for _, name := range slices.Sorted(maps.Keys(costs)) {
-		budget, ok := base[name]
+		budget, ok := golden[name]
 		if !ok {
-			t.Errorf("%s has no base budget", name)
+			t.Errorf("%s has no budget", name)
 			continue
 		}
 		for _, pass := range slices.Sorted(maps.Keys(costs[name])) {
@@ -406,21 +409,23 @@ func compareScopedReadCosts(t *testing.T, reads []scopedRead, costs map[string]m
 			want, ok := budget[pass]
 			switch {
 			case !ok:
-				t.Errorf("%s %s: %d statements and %d round trips, and the base budget holds no such pass", name, pass, count.Statements, count.RoundTrips)
+				t.Errorf("%s %s: %d statements and %d round trips, and the budget holds no such pass", name, pass, count.Statements, count.RoundTrips)
 			case count != want:
-				t.Errorf("%s %s: %d statements and %d round trips, the base sent %d and %d", name, pass,
-					count.Statements, count.RoundTrips, want.Statements, want.RoundTrips)
+				t.Errorf("%s %s: %d statements and %d round trips, the budget holds %d and %d: a change that intends to "+
+					"move a count writes %s again with -update-text-read-costs and gives the reason in its pull request, "+
+					"and every other change must match it", name, pass,
+					count.Statements, count.RoundTrips, want.Statements, want.RoundTrips, scopedReadCostsGolden)
 			}
 		}
 		for pass := range budget {
 			if _, ok := costs[name][pass]; !ok {
-				t.Errorf("%s: the base budget holds a %s pass, which this run did not measure", name, pass)
+				t.Errorf("%s: the budget holds a %s pass, which this run did not measure", name, pass)
 			}
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(base)) {
+	for _, name := range slices.Sorted(maps.Keys(golden)) {
 		if !inventory[name] {
-			t.Errorf("the base budget holds %s, which is no read of the inventory", name)
+			t.Errorf("the budget holds %s, which is no read of the inventory", name)
 		}
 	}
 }

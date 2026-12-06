@@ -370,8 +370,8 @@ func (s *server) readMyAgentRows(
 		row.Ref = "/agents/" + session + "/live"
 		row.Subject = refs.FirstLine(subject, s.deps.Origins)
 		row.Reply.FirstLine = refs.FirstLine(body, s.deps.Origins)
-		// An Agent row's root and its replies are direct messages, on no issue (myAgentRoot), and
-		// a message on no issue resolves against no document for any reader (refs.ScopeOf).
+		// An Agent row's root and its replies are direct messages, on no issue (myAgentRootFilter),
+		// and a message on no issue resolves against no document for any reader (refs.ScopeOf).
 		row.NamedDocument = model.NamedDocumentOf(model.TextScope{Named: true})
 		row.Reply.NamedDocument = row.NamedDocument
 		row.Unread = row.UnreadCount > 0

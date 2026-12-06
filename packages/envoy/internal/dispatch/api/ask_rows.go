@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -212,29 +211,14 @@ var askReadColumns = askRowColumns + `, lr.author, lr.created_at, ` + waitingOnE
 // askScopeColumn is the document the texts of the ask aliased a resolve against for the reader
 // whose credential the placeholder $n binds (refs.ScopeColumn), which every read of asks that
 // answers its reader selects last, after askReadColumns and the columns of its own, and scans into
-// the ask's Scope. Each placeholder up to askScopeColumnsBound is built once (askScopeColumns), so
-// a read builds none of it; a read whose reader is bound past that is built where it is read.
+// the ask's Scope. Each placeholder is rendered once (askScopeColumns), so a read renders none of
+// it.
 func askScopeColumn(n int) string {
-	if n < len(askScopeColumns) {
-		return askScopeColumns[n]
-	}
-	return refs.ScopeColumn("ask", "a.id", "$"+strconv.Itoa(n))
+	return askScopeColumns.at(n)
 }
 
-// askScopeColumnsBound is the highest placeholder askScopeColumns is built for: past the most
-// arguments any read of asks binds before its reader today (a /api/v2 list's filters, the Inbox's
-// five).
-const askScopeColumnsBound = 16
-
-// askScopeColumns is askScopeColumn at each placeholder from $1 to askScopeColumnsBound, by its
-// number; the entry at 0 is no placeholder and empty.
-var askScopeColumns = func() []string {
-	columns := make([]string, askScopeColumnsBound+1)
-	for n := 1; n <= askScopeColumnsBound; n++ {
-		columns[n] = refs.ScopeColumn("ask", "a.id", "$"+strconv.Itoa(n))
-	}
-	return columns
-}()
+// askScopeColumns is askScopeColumn at each placeholder a read binds its reader at (readerSQL).
+var askScopeColumns = newReaderSQL(func(param string) string { return refs.ScopeColumn("ask", "a.id", param) })
 
 // askNodeAnswerColumn is the answer state of the ask aliased a as its node holds it: each fact of
 // its answer that stands on the node (asks.NodeAnswerTuples), as a JSON list of nodeFact, as
@@ -282,7 +266,7 @@ func askNodeRelationOf(ask, kind string) string {
 // askNodeStateOf is the answer state of the ask aliased ask as asks.NodeAnswer.ApplyTo lays it
 // over the row, for a statement that picks asks by it (R3): the answer_state its node holds where
 // the row names the node, open where the node holds none, and the row's own where the row names no
-// node. An owner's ask lists by state (listIssueAsksQueryOpen and its siblings) and a session's
+// node. An owner's ask lists by state (readerIssueAsksQueryOpen and its siblings) and a session's
 // open asks on one issue (your_open_asks) pick by it alone; a statement that reads open asks
 // across owners picks by it beside the row's state (askOpenOf). A read that decides a transition
 // reads the row's state instead, as the one writer of an answer state checks the state it moves

@@ -437,7 +437,7 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 		return nil, err
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
-	return s.readEventPage(ctx, who, true, eventScopedSelect[len(arguments)]+page, arguments...)
+	return s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+page, arguments...)
 }
 
 // readEventsAfterID reads one page of the global event log in id order: at most limit of the
@@ -665,22 +665,13 @@ func eventScopeColumns(alias, param string) string {
 		`, case when ` + quotesAsk + ` then ` + refs.ScopeColumn("ask", store.CastableUUID(alias+`.payload->>'ask_id'`), param) + ` end`
 }
 
-// eventScopedSelectBound is the highest placeholder an HTTP read of an owner's log binds its
-// reader at: /api/v2's page binds at most the owner, an after, a before, its ids, a limit and an
-// offset before it (ownerEventsPage), and /api/v1's at most four (eventPage).
-const eventScopedSelectBound = 7
-
-// eventScopedSelect is, at each placeholder n from 1 to eventScopedSelectBound, eventSelect with
-// the scope columns of the reader bound at $n between its select list and its from
-// (eventScopeColumns), each built once: a read appends its page to the one at the placeholder its
-// reader is bound at (readEvents, readOwnerEventsV2). The entry at 0 is no placeholder and empty.
-var eventScopedSelect = func() [eventScopedSelectBound + 1]string {
-	var selects [eventScopedSelectBound + 1]string
-	for n := 1; n <= eventScopedSelectBound; n++ {
-		selects[n] = eventColumns + `, ` + eventScopeColumns("e", "$"+strconv.Itoa(n)) + eventFrom
-	}
-	return selects
-}()
+// eventScopedSelect is eventSelect with the scope columns of the reader bound at a placeholder
+// between its select list and its from (eventScopeColumns), at each placeholder an HTTP read of an
+// owner's log binds its reader at (readerSQL): a read appends its page to the one at the
+// placeholder after its page's own arguments (readEvents, readOwnerEventsV2).
+var eventScopedSelect = newReaderSQL(func(param string) string {
+	return eventColumns + `, ` + eventScopeColumns("e", param) + eventFrom
+})
 
 // eventQuotesAsk is whether the events row aliased alias is a comment's event that quotes the
 // question of the ask the comment replies to (model.CommentEventPayload.AskQuestion), the text the

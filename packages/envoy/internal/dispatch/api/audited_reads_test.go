@@ -43,12 +43,14 @@ var auditedReads = []auditedRead{
 		literals:   []string{"'TEST-1'"},
 	},
 	{
+		// The list the route runs, which names each ask's scope for the reader bound at $2: a
+		// reader who proves no author, as a null credential.
 		name:       "a document's open asks",
-		query:      listArtifactAsksQueryOpen,
+		query:      readerArtifactAsksQueryOpen,
 		relation:   "asks",
 		index:      "asks_artifact_id",
-		parameters: []string{"uuid"},
-		literals:   []string{"'00000000-0000-4000-8000-00000000000a'"},
+		parameters: []string{"uuid", "jsonb"},
+		literals:   []string{"'00000000-0000-4000-8000-00000000000a'", "null"},
 	},
 	{
 		name:       "an issue's comment thread page",
