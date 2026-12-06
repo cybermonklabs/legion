@@ -69,7 +69,7 @@ function anchorInBox(event: MouseEvent, container: Element): HTMLAnchorElement |
  * the reader is at replaces it, as the router's `Link` does, so Back leaves the page as it does
  * from a tie's chip to that address. Where the page stands in an agent workspace (`workspace`,
  * `AgentWorkspaceNavigation`), a standalone agent's live view opens in its pane instead
- * (`openStandaloneAgentPath`), as `main`'s own rule for a row's words does.
+ * (`openStandaloneAgentPath`).
  *
  * Returns `true` when it followed the press and called `event.preventDefault()`.
  */

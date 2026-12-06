@@ -1309,7 +1309,6 @@ test.describe("the view row draws every control whole with a view on and long co
       };
       const [loaded, resized] = VIEW_ROW_WIDTHS;
       await page.setViewportSize(viewportAt(loaded));
-      // The first load of this seed takes the part's own deadline (`gotoIssueOnItsFirstLoad`).
       await gotoIssueOnItsFirstLoad(page, presetPath(seeded.key, "conversation"));
       await readAt(loaded);
       await closeDetails(page);

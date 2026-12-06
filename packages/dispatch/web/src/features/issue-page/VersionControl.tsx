@@ -211,8 +211,8 @@ function NameVersionButton({
 function NameVersion({ artifact, isClosed }: { artifact: Artifact; isClosed: boolean }): ReactNode {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
-  // jscpd:ignore-start: Name version's write as `ProofDocument.tsx` makes it; that file
-  // stays unchanged (R12)
+  // jscpd:ignore-start: Name version's write as `ProofDocument.tsx` makes it; R12 lets that file
+  // change by added lines alone, so its write is not shared
   const name = useKeyedWrite({
     // `write` comes first: `onSuccess` reads its answer.
     write: (summary: string, bounds) => api.createArtifactVersion(artifact.id, { summary }, bounds),

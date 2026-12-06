@@ -1141,7 +1141,7 @@ async function failOnOwnerSigns(
 const MOST_COMMENTS_DRAW_TIMEOUT_MS = 60_000;
 
 /** The one deadline of `gotoIssueOnItsFirstLoad`, counted from just before its navigation. */
-export const FIRST_LOAD_DEADLINE_MS = 180_000;
+const FIRST_LOAD_DEADLINE_MS = 180_000;
 
 /**
  * Opens `path` as `gotoIssue` (`e2e/issue-page.ts`) does, for the first load of a row whose page
@@ -1167,7 +1167,6 @@ export const FIRST_LOAD_DEADLINE_MS = 180_000;
  * (`e2e-rows-nvhkg`).
  */
 export async function gotoIssueOnItsFirstLoad(page: Page, path: string): Promise<void> {
-  // Each wait takes what is left of the one deadline, never below 1 ms.
   const deadline = Date.now() + FIRST_LOAD_DEADLINE_MS;
   await page.goto(path);
   await expect(issuePage(page), `${path} drew no [data-issue-page]`).toHaveCount(1, {
@@ -1190,7 +1189,6 @@ async function gotoScaleIssue(page: Page, copy: ScaleCopy, path: string): Promis
     await gotoIssue(page, path);
     return;
   }
-  // The first load of this copy takes the part's own deadline (`gotoIssueOnItsFirstLoad`).
   await gotoIssueOnItsFirstLoad(page, path);
 }
 

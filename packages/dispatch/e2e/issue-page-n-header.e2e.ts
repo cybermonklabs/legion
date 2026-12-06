@@ -226,7 +226,6 @@ test("the header fits its labels within 50 ms of a load @phone", async ({ browse
     let measures: { duration: number; detail: unknown }[];
     try {
       const traffic = watchApiRequests(page);
-      // The first load of this copy takes the part's own deadline (`gotoIssueOnItsFirstLoad`).
       await gotoIssueOnItsFirstLoad(page, `/issues/${copy.key}/conversation`);
       await expectHeaderDrawn(page);
       await expectLoadSettled(traffic);

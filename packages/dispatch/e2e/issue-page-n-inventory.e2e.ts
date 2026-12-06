@@ -636,11 +636,11 @@ async function carryEveryElement(
 }
 
 /**
- * A closed issue's own repository, read in Details (R7): since cybermonklabs/legion#3729 today's
- * page draws it as its list's trigger, disabled, and no Clear control, so Details draws the
- * repository's text button disabled and no Clear either. The text button is read by its name's
- * end and the Clear by its exact name, so a Details that draws the button enabled, or draws a
- * Clear beside it, fails here, where the inventory's own read finds a name and not its state.
+ * A closed issue's own repository, read in Details (R7): today's page draws it as its list's
+ * trigger, disabled, and no Clear control, so Details draws the repository's text button
+ * disabled and no Clear either. The text button is read by its name's end and the Clear by its
+ * exact name, so a Details that draws the button enabled, or draws a Clear beside it, fails
+ * here, where the inventory's own read finds a name and not its state.
  */
 async function expectClosedRepository(page: Page, key: string): Promise<void> {
   await openDetails(page);
@@ -706,8 +706,8 @@ async function writeFromAnOpenIssue(
   await identityBlock(page).getByRole("combobox", { name: "Status" }).selectOption("backlog");
   await expect.poll(async () => (await getIssue(seeded.key)).status).toBe("backlog");
 
-  // The priority and the assignee are each the shared list's single pick since `main`'s #3729
-  // (`MultiSelect`): a trigger named by the recorded name and then the value it draws.
+  // The priority and the assignee are each the shared list's single pick (`MultiSelect`): a
+  // trigger named by the recorded name and then the value it draws.
   await pickFromList(listTrigger(page, `Priority of ${seeded.key}`), "P3");
   await expect.poll(async () => (await getIssue(seeded.key)).priority).toBe(3);
 

@@ -52,14 +52,7 @@ export interface ColourStatePart {
 
 /** The four parts of the row "every colour of the page and of Details is a page colour", each a
  *  row of its own on a seed of its own, so that each stays well inside its bound beside a shard's
- *  other workers, each with its states in `COLOUR_STATES`' order: Conversation with Details open,
- *  at Details' lists and at the settled question's facts (`conversation`, `reworded-facts`);
- *  Dashboard, Documents' list, a view's loading line and the matches an item's address lists
- *  (`dashboard`, `documents`, `loading`, `item-matches`); a document opened from Documents' list
- *  and the spec at a short mark two comments share, with its Decline to answer dialog and with
- *  its settled question (`document`, `document-matches`, `decline-dialog`, `settled-question`);
- *  and the four views and Threads (`spec`, `verification`, `plan`, `decisions`, `threads`).
- *  Together the parts hold each state of `COLOUR_STATES` once, which the bun case
+ *  other workers. Together the parts hold each state of `COLOUR_STATES` once, which the bun case
  *  `e2e/__tests__/colour-state-parts.test.ts` holds. */
 export const COLOUR_STATE_PARTS = [
   { name: "Conversation with Details open", states: ["conversation", "reworded-facts"] },

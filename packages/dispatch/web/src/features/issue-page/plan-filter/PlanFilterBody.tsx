@@ -286,7 +286,8 @@ export function PlanFilterBody({
           is drawn in keeps the focus in the view when a line leaves with the focus in it, and
           hands a focus on the empty tree to a Retry or to the rows once they come
           (`slots/stage.tsx`). */}
-      {/* jscpd:ignore-start: the plan's failed reads, drawn as the Verification filter's are */}
+      {/* jscpd:ignore-start: the plan's failed reads, drawn as the Verification filter's are;
+          R12 lets VerificationFilterBody.tsx change only by the lines it names */}
       {failedLines.map((line) => (
         <div className="mb-2.5" data-plan-unreadable={line.key} key={line.key}>
           <FailedReadLine
