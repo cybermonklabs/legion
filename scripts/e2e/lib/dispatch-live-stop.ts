@@ -1961,10 +1961,13 @@ async function claudeUnsupported(
     const events = host.events.length;
     const sent = await claudeSend(proof, host, CLAUDE_UNSUPPORTED_PROMPT);
     const turn = await host.turnStarted(events);
+    // A wrong artifact, such as a negative control's head bridge or plugin, shows Stop and never
+    // draws a reason: each wait below reads Stop on every poll and fails on it, not on its bound.
     const frame =
       comparison === "base-plugin" || comparison === "released"
         ? undefined
-        : await until("the real unsupported Claude turn frame", UI_MS, () => {
+        : await until("the real unsupported Claude turn frame", UI_MS, async () => {
+            await sawNoStop(proof.page);
             const current = proof.frames.get(host.id)?.at(-1);
             if (
               current === undefined ||
@@ -1976,11 +1979,14 @@ async function claudeUnsupported(
             return current;
           });
     if (frame?.stoppable) fail("The unsupported turn frame has no refusal reason");
-    if (frame === undefined) {
-      await proof.page.getByText(/does not report its turns/).waitFor();
-    } else {
-      await proof.page.getByText(frame.reason, { exact: true }).waitFor();
-    }
+    const reason =
+      frame === undefined
+        ? proof.page.getByText(/does not report its turns/)
+        : proof.page.getByText(frame.reason, { exact: true });
+    await until("the page's reason for offering no Stop", UI_MS, async () => {
+      await sawNoStop(proof.page);
+      return (await reason.isVisible()) ? true : undefined;
+    });
     await sawNoStop(proof.page);
     expect(
       !host.turnComplete(turn, events),
