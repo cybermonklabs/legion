@@ -117,11 +117,12 @@ export type KeyedWriteKind<TVariables, D, K> =
 /** How a write is made: by an attempt of its own (`write`, under the bounds the store gives it:
  *  its key, its login and its deadline), with the `method` of the request it makes, which the
  *  write names because no attempt says it until it goes out (`WriteSpec.method`); or, on a line,
- *  from its request alone. Writes to one target - one issue's fields - go out in press order, so
- *  an older one never lands after a newer one; each names the request its client method's
- *  builder makes (`issuePatchRequest`), which is what goes out (`api.send`) and what a write
- *  waiting its turn is kept as for a reload, so the two can never differ, and nothing of it runs
- *  until its turn comes (`WriteSpec.request`). */
+ *  from its request, sent as it is or by the surface's attempt that wraps it (`write`). Writes to
+ *  one target - one issue's fields - go out in press order, so an older one never lands after a
+ *  newer one; each names the request its client method's builder makes (`issuePatchRequest`),
+ *  which is what goes out (`api.send`, or the attempt that wraps it, which must make it) and what
+ *  a write waiting its turn is kept as for a reload, so the two can never differ, and nothing of
+ *  it runs until its turn comes (`WriteSpec.request`). */
 export type KeyedWriteMade<TData, TVariables> =
   | {
       readonly write: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
@@ -132,7 +133,9 @@ export type KeyedWriteMade<TData, TVariables> =
       readonly request?: undefined;
     }
   | {
-      readonly write?: undefined;
+      /** The attempt that makes `request` where the surface wraps it, in place of
+       *  `api.send(request)`: it must make that same request (`WriteSpec.write`). */
+      readonly write?: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
       readonly method?: undefined;
       readonly target: (variables: TVariables) => string | undefined;
       readonly request: (variables: TVariables) => WriteRequest<TData>;
@@ -507,7 +510,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   const forgetUnanswered = useCallback(() => setUnanswered(undefined), []);
   /** The method of the request a press of `variables` makes. */
   const methodOf = (variables: TVariables): WriteMethod =>
-    write === undefined
+    request !== undefined
       ? request(variables).method
       : typeof method === "function"
         ? method(variables)
@@ -545,11 +548,16 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         if (stopped !== undefined) writes.supersede(stopped.id);
       };
       let started: Promise<TData | null>;
-      if (write === undefined) {
+      if (request !== undefined) {
         const builtRequest = request(variables);
         const builtTarget = target(variables);
         replaceStoppedRow();
-        started = writes.run({ ...spec, request: builtRequest, target: builtTarget });
+        started = writes.run({
+          ...spec,
+          request: builtRequest,
+          target: builtTarget,
+          write: write === undefined ? undefined : (bounds) => write(variables, bounds),
+        });
       } else {
         const builtMethod = methodOf(variables);
         replaceStoppedRow();

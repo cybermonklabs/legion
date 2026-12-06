@@ -13,6 +13,7 @@ import {
 import {
   ApiError,
   answerAskRequest,
+  api,
   apiErrorMessage,
   isSpecFormRefusal,
   type WriteMethod,
@@ -30,6 +31,8 @@ import type {
 } from "../../api/types";
 import { useTooltips } from "../../components/tooltips";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
+import { TIMING_MARK } from "../../lib/timing-contract";
 import { appendToDraft, type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import {
@@ -110,6 +113,7 @@ interface AnswerPress extends AskPress {
   readonly input: AnswerAskInput;
   readonly at: FormRefusalPress;
   readonly questionWords: string;
+  timing?: NamedPress | undefined;
 }
 
 /** Whether a press changes an answer the server has already recorded, which its input names by
@@ -191,12 +195,12 @@ export interface AskAnswerForm {
   readonly refusing: boolean;
   readonly selectRealOption: (label: string) => void;
   readonly selected: string[];
-  readonly sendAnswer: (text: string) => void;
+  readonly sendAnswer: (text: string, event?: Event) => void;
   readonly sendClarification: () => void;
   readonly setAnswerText: Dispatch<SetStateAction<string>>;
   readonly setQuestionChoice: Dispatch<SetStateAction<boolean>>;
   readonly startChanging: () => void;
-  readonly submit: (event: FormEvent<HTMLFormElement>) => void;
+  readonly submit: (event: FormEvent<HTMLFormElement>, press?: Event) => void;
   readonly submitGuard: SubmitGuard;
   /** Whether the press that opened the change gives its focus to the newly drawn form. */
   readonly takeChangeFocus: () => boolean;
@@ -499,6 +503,14 @@ export function useAskAnswerForm({
       invalidateOwnerReads(queryClient, ask);
     },
     request: (press: AnswerPress) => answerAskRequest(press.ask.id, press.input),
+    // The attempt that makes `request` registers the press under the write's key for its timing.
+    write: (press: AnswerPress, bounds) => {
+      if (press.timing !== undefined) {
+        registerNamedWrite(bounds.key, press.timing);
+        delete press.timing;
+      }
+      return api.answerAsk(press.ask.id, press.input, bounds);
+    },
     subject: (press: AnswerPress) => answerSubject(press.ask.id),
     // A change to an answer the server has already recorded leaves the Inbox alone: the ask has
     // no open row there to take out.
@@ -691,7 +703,7 @@ export function useAskAnswerForm({
       : selected.length > 0
         ? ASK_FORM_WORDS.placeholder.add_note
         : ASK_FORM_WORDS.placeholder.own_words;
-  const sendAnswer = (text: string) => {
+  const sendAnswer = (text: string, event?: Event) => {
     if (answerRefusal !== null) return;
     submitGuard.guard(() => {
       // Each press is answered on its own: the refusal of the last one goes with it.
@@ -703,6 +715,7 @@ export function useAskAnswerForm({
         at: pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk)),
         input: answerAskInput(displayedAsk, answerSelection, text, replacing.current),
         questionWords: question.line(),
+        timing: beginNamedPress(TIMING_MARK.askAnswer, event, displayedAsk.issue_key),
       });
     });
   };
@@ -737,7 +750,7 @@ export function useAskAnswerForm({
     setOtherSelected(true);
   };
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: FormEvent<HTMLFormElement>, press?: Event) => {
     event.preventDefault();
     // The buttons swallow their own refused clicks, but Ctrl/Cmd+Enter in the field submits the
     // form without passing through one, so the form owes the same refusal.
@@ -751,7 +764,7 @@ export function useAskAnswerForm({
       setQuestionChoice(true);
       return;
     }
-    sendAnswer(answerText);
+    sendAnswer(answerText, press);
   };
   const sendClarification = () => {
     if (clarificationRefusal !== null) return;

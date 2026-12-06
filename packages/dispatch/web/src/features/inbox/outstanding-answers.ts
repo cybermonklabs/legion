@@ -11,7 +11,7 @@ import {
   useState,
 } from "react";
 
-import type { WriteMethod, WriteRequest } from "../../api/client";
+import { api, type WriteBounds, type WriteMethod, type WriteRequest } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import type { InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
@@ -39,6 +39,9 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   /** The request the press sends (`KeyedWriteMade`), kept from the press so a reload with nothing
    *  sent still keeps the write. */
   readonly request: (variables: TVariables) => WriteRequest<TData>;
+  /** The attempt that makes `request` where the surface wraps it, which must make that same
+   *  request (`KeyedWriteMade`). Left out, each attempt sends `request` as it is. */
+  readonly write?: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
   /** Names the surface subject each press belongs to (`KeyedWriteOptions.subject`). */
   readonly subject?: (variables: TVariables) => string;
   /** Whether a press takes its ask's row out of the Inbox: false for one that leaves it alone.
@@ -102,12 +105,21 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
     inline: true,
     label: (press) => surfaceOf(press).label(press),
     made: (press) => surfaceOf(press).made,
-    // Made from its request alone, so the store keeps it from the press, and the subject of the
+    // Made from its request, so the store keeps it from the press, and the subject of the
     // surface that made it (`answer:<ask id>`, ...): a reload that ends it without Dispatch's
     // verdict leaves it for the surface drawn for that subject to take up (`drawnFor`).
     request: (press) => surfaceOf(press).request(press),
     subject: (press) => surfaceOf(press).subject?.(press),
     target: () => undefined,
+    // Each attempt is the attempt of the press's surface where that surface wraps its request (an
+    // answer's, which registers its press for its timing), and sends the request as it is where
+    // it does not: the Inbox's writes of one kind hold presses of surfaces of either sort.
+    write: (press, bounds) => {
+      const surface = surfaceOf(press);
+      return surface.write === undefined
+        ? api.send(surface.request(press), bounds)
+        : surface.write(press, bounds);
+    },
     onMutate: async (press) => {
       if (!removes(press)) return undefined;
       await queryClient.cancelQueries({ queryKey: inboxQuery().queryKey });
