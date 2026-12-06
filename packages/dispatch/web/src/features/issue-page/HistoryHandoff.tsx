@@ -187,15 +187,13 @@ function HandoffFields({
   // after (`handoffBodyQuery`): this query never reads it itself.
   const held = useQuery({ ...handoffBodyQuery(handoffId), staleTime: Number.POSITIVE_INFINITY });
   const body = held.data;
-  // Once an answer's body or failure is drawn, start the loader's wait for the ids it left at
-  // the next animation frame, which runs before that frame's layout and paint. The wait can end
-  // before `IntersectionObserver` reports a heavy commit's layout. Right before the loader asks
-  // for the ids left, its `beforeAskLeft` runs `HandoffBand.refresh` (`handoff-band.ts`), which
-  // reads the band from the current layout, so the ask names the band that layout shows.
+  // Once an answer's body or failure is drawn, start the loader's wait for the ids it left. The
+  // wait can end before `IntersectionObserver` reports a heavy commit's layout. Right before the
+  // loader asks for the ids left, its `beforeAskLeft` runs `HandoffBand.refresh`
+  // (`handoff-band.ts`), which reads the band from the current layout, so the ask names the band
+  // that layout shows.
   useEffect(() => {
-    if ((body === undefined && failures === 0) || loader === undefined) return;
-    const frame = requestAnimationFrame(() => loader.drawn());
-    return () => cancelAnimationFrame(frame);
+    if (body !== undefined || failures > 0) loader?.drawn();
   }, [body, failures, loader]);
   const failure = useRef<HTMLSpanElement>(null);
   // A focus on a line that goes - the Retry of the failure line once the read the reader's press
