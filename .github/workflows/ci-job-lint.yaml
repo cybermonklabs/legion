@@ -76,6 +76,11 @@ jobs:
       - name: Check the gitleaks the release lane fetches is the one the daemon links
         run: .github/scripts/check-gitleaks-version.sh
 
+      # why: .github/ci-notes/ci-job-lint.md#why-the-azure-cli-lock-check-reads-two-files-on-every-change
+      - name: Check the Azure CLI lock pins requirements.in's versions and records its compile command
+        timeout-minutes: 1
+        run: .github/scripts/check-azure-cli-lock.sh
+
       # The filters ci.yaml's changes job computed and selected this run's jobs by, which no file
       # of the repository holds: the two checks below hold them to the image builds and to the tsc
       # programs, so they read the very file the paths-filter step read.
@@ -96,7 +101,7 @@ jobs:
       - name: Check every tool asset of .github/ci-tools.yaml agrees with its pin
         run: .github/scripts/check-ci-tools.sh
 
-      - name: Check every remote action is pinned to a commit SHA, and every setup-go step reads Go from go.dev
+      - name: Check every remote action is pinned to a commit SHA, every setup-go step reads Go from go.dev, and every buildx step skips the builder's teardown
         run: .github/scripts/check-action-pins.sh
 
       - name: Check no current file names the pre-split Oh My Pi plugin
@@ -318,8 +323,8 @@ jobs:
       # After the install, which is what lets each build resolve its packages: it builds every
       # Bun build an image stage runs, with `bun build --metafile` or the build script's own report
       # of what it read, and holds each file read to the COPY lines above that stage's build. Here
-      # because the image builds run only on a pull request out of draft and after the merge, and
-      # this job runs on every change.
+      # because the image builds run only when a change reaches their inputs (the worker image's in
+      # a merge group alone) and after the merge, and this job runs on every change.
       - name: Check each image stage copies every file its Bun builds read
         run: .github/scripts/check-image-build-inputs.sh
 
