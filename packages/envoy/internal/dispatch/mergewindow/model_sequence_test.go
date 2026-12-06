@@ -108,14 +108,33 @@ var sequenceScenarios = []sequenceScenario{
 // apart, never as agreement, logs each, and goes on through the step and the trace; its log states that
 // full conformance stays FAIL while one remains. Any other difference fails the trace at its step, a step
 // that holds a known failure too.
+//
+// The scripted runs and the saved race run at once, beside the sample's Quint run (replayGroup), and the
+// sampled traces' replays as parallel subtests; each counts on its own, and once every one has ended the
+// test adds the counts up in the order a run of them one after another takes them. Each replay still
+// starts a harness on a database of its own (storetest.Open). The group's slots and go test's limit on
+// parallel tests both take the -parallel bound, which this package's TestMain sets to
+// storetest.DefaultParallel, and the group ends before the parallel subtests start, so the replays hold
+// no more databases at once than that bound.
 func TestWindowSequenceAgreesWithTheModel(t *testing.T) {
 	t.Parallel()
+	group := newReplayGroup(t)
+	defer group.wait()
+	sampling := group.hold() // first, before the scripted runs take slots: the sampled replays wait for the sample alone
+	defer sampling()
 	quint := modelreplay.Quint(t)
 	requireDatabase(t)
 	origin := mergewindowtest.NewOrigin(t)
-	count := &sequenceCount{checks: map[string]int{}, kinds: map[string]int{}, rank: newRankTally()}
+	var counts []*sequenceCount // each replay's own, in the order a run of them one after another takes them
+	newCount := func() *sequenceCount {
+		c := newSequenceCount()
+		c.rank.keep = true
+		counts = append(counts, c)
+		return c
+	}
 	for _, s := range sequenceScenarios {
-		t.Run(s.module, func(t *testing.T) {
+		count := newCount()
+		group.run(s.module, func(t *testing.T) {
 			traces := quint.Run(t, modelreplay.RunOptions{Main: sequenceScenarioFile, Module: s.module, Seed: "6540", Traces: 1, Samples: 1, Steps: s.steps})
 			if len(traces) != 1 || len(traces[0].States) != s.steps+1 {
 				t.Fatalf("the scripted run %s gave %d traces; want one of %d states", s.module, len(traces), s.steps+1)
@@ -127,12 +146,13 @@ func TestWindowSequenceAgreesWithTheModel(t *testing.T) {
 			}
 		})
 	}
-	t.Run("accepted-race", func(t *testing.T) {
+	race := newCount()
+	group.run("accepted-race", func(t *testing.T) {
 		raced := false
 		// The race records no perProject and takes no evaluation: each of its states posts on the start's facts,
 		// whose control the model's start records (rankControls.of holds it to those facts).
 		start := sequenceStart(t, quint)
-		replaySequence(t, origin, readSavedTrace(t, modelRacePath), count, func(prev, next sequenceState) {
+		replaySequence(t, origin, readSavedTrace(t, modelRacePath), race, func(prev, next sequenceState) {
 			raced = raced || next.raceEntry && !prev.raceEntry
 		}, start.control)
 		if !raced {
@@ -141,10 +161,22 @@ func TestWindowSequenceAgreesWithTheModel(t *testing.T) {
 	})
 	t.Logf("Quint replay main=%s, module=%s, seed=%s, traces=%d, samples=%d, steps=%d",
 		sequenceSampled.Main, sequenceSampled.Module, sequenceSampled.Seed, sequenceSampled.Traces, sequenceSampled.Samples, sequenceSampled.Steps)
-	for _, trace := range sampledTraces(t, quint, sequenceSampled) {
-		t.Run(trace.Name, func(t *testing.T) { replaySequence(t, origin, trace, count, nil, nil) })
+	traces := sampledTraces(t, quint, sequenceSampled)
+	sampling()
+	for _, trace := range traces {
+		count := newCount()
+		t.Run(trace.Name, func(t *testing.T) {
+			t.Parallel()
+			replaySequence(t, origin, trace, count, nil, nil)
+		})
 	}
-	count.require(t)
+	t.Cleanup(func() {
+		total := newSequenceCount()
+		for _, c := range counts {
+			total.merge(t, c)
+		}
+		total.require(t)
+	})
 }
 
 // capturedSteps is the window's run TestCapturedTraceIsAcceptedByTheModel captures, from the model's
@@ -1139,11 +1171,37 @@ func postedCheck(s sequenceState, head int) windowCheck {
 // fails: the steps by kind, the lost events, the reconciles that recorded what GitHub held, the
 // entries, the races, the agreeing check runs by kind, those that name a queued holder, and the
 // states at which the evaluator was held to owing nothing (owesNothing). rank counts agreements and
-// known failures separately, with a denominator for all check comparisons.
+// known failures separately, with a denominator for all check comparisons. A replay that runs at once
+// with others counts on its own, and merge adds every field of it to the test's.
 type sequenceCount struct {
 	states, steps, lost, recovered, entered, raced, queueHeld, owedNothing int
 	checks, kinds                                                          map[string]int
 	rank                                                                   rankTally
+}
+
+func newSequenceCount() *sequenceCount {
+	return &sequenceCount{checks: map[string]int{}, kinds: map[string]int{}, rank: newRankTally()}
+}
+
+// merge adds o, the count of a replay that ran apart from c's, to c: every count, and the rank's
+// tally, whose known failures it logs (rankTally.merge).
+func (c *sequenceCount) merge(t *testing.T, o *sequenceCount) {
+	t.Helper()
+	c.states += o.states
+	c.steps += o.steps
+	c.lost += o.lost
+	c.recovered += o.recovered
+	c.entered += o.entered
+	c.raced += o.raced
+	c.queueHeld += o.queueHeld
+	c.owedNothing += o.owedNothing
+	for kind, n := range o.checks {
+		c.checks[kind] += n
+	}
+	for kind, n := range o.kinds {
+		c.kinds[kind] += n
+	}
+	c.rank.merge(t, &o.rank)
 }
 
 // taken counts the step from prev to next.

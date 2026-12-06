@@ -8,6 +8,7 @@ package mergewindow_test
 import (
 	"cmp"
 	"errors"
+	"flag"
 	"fmt"
 	"maps"
 	"math/big"
@@ -17,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -178,12 +180,27 @@ var modelScenarios = []modelScenario{
 // the run the code keeps at each head (headView) and its admission list (compareAdmissions) with what the model's
 // verdicts imply. A base conflict or an approval behind a conflict-resolving merge is refused until the readiness
 // producer is integrated: such a failure is not a rank exception or a skipped state.
+//
+// The scripted runs and the saved race run at once, beside the sample's Quint run (replayGroup), and the sampled
+// traces' replays as parallel subtests. Each replay counts on its own; once every one has ended, the test adds the
+// counts up in the order a run of them one after another takes them, and logs and requires the totals.
 func TestVerdictAgreesWithTheModel(t *testing.T) {
 	t.Parallel()
+	group := newReplayGroup(t)
+	defer group.wait()
+	sampling := group.hold() // first, before the scripted runs take slots: the sampled replays wait for the sample alone
+	defer sampling()
 	quint := modelreplay.Quint(t)
-	count := newModelReplayCount()
+	var counts []*modelReplayCount // each replay's own, in the order a run of them one after another takes them
+	newCount := func() *modelReplayCount {
+		c := newModelReplayCount()
+		c.rank.keep = true
+		counts = append(counts, c)
+		return c
+	}
 	for _, s := range modelScenarios {
-		t.Run(s.module, func(t *testing.T) {
+		count := newCount()
+		group.run(s.module, func(t *testing.T) {
 			traces := quint.Run(t, modelreplay.RunOptions{Main: modelScenarioFile, Module: s.module, Seed: "6540", Traces: 1, Samples: 1, Steps: s.steps})
 			if len(traces) != 1 || len(traces[0].States) != s.steps+1 {
 				t.Fatalf("the scripted run %s gave %d traces; want one of %d states", s.module, len(traces), s.steps+1)
@@ -201,16 +218,65 @@ func TestVerdictAgreesWithTheModel(t *testing.T) {
 			}
 		})
 	}
-	t.Run("accepted-race", func(t *testing.T) {
-		replayModelVerdicts(t, readSavedTrace(t, modelRacePath), count, nil, modelStartControl(t, quint))
+	race := newCount()
+	group.run("accepted-race", func(t *testing.T) {
+		replayModelVerdicts(t, readSavedTrace(t, modelRacePath), race, nil, modelStartControl(t, quint))
 	})
 	t.Logf("Quint replay main=%s, module=%s, seed=%s, traces=%d, samples=%d, steps=%d",
 		modelSampled.Main, modelSampled.Module, modelSampled.Seed, modelSampled.Traces, modelSampled.Samples, modelSampled.Steps)
-	for _, trace := range sampledTraces(t, quint, modelSampled) {
-		t.Run(trace.Name, func(t *testing.T) { replayModelVerdicts(t, trace, count, nil, nil) })
+	traces := sampledTraces(t, quint, modelSampled)
+	sampling()
+	for _, trace := range traces {
+		count := newCount()
+		t.Run(trace.Name, func(t *testing.T) {
+			t.Parallel()
+			replayModelVerdicts(t, trace, count, nil, nil)
+		})
 	}
-	count.require(t)
+	t.Cleanup(func() {
+		total := newModelReplayCount()
+		for _, c := range counts {
+			total.merge(t, c)
+		}
+		total.require(t)
+	})
 }
+
+// replaySlots bounds the replays this package's model replay tests run at once (replayGroup), each a Quint run or a
+// harness's run of its own, by go test's -parallel: one bound for every such test, as for parallel tests.
+var replaySlots = sync.OnceValue(func() chan struct{} {
+	return make(chan struct{}, flag.Lookup("test.parallel").Value.(flag.Getter).Get().(int))
+})
+
+// replayGroup runs a test's replays at once, each a subtest of the test, while a slot of replaySlots is free. Each
+// runs in a goroutine of the test's function, not as a parallel subtest, which would wait for that function to
+// return, so a Quint run of the function's own (hold) runs beside them. A replay it runs must therefore not call
+// t.Parallel, and the function defers wait, so that it returns, also past a Fatal, only once every replay has ended
+// (testing.T.Run).
+type replayGroup struct {
+	t    *testing.T
+	runs sync.WaitGroup
+}
+
+func newReplayGroup(t *testing.T) *replayGroup { return &replayGroup{t: t} }
+
+// run runs f as the test's subtest name once a slot is free.
+func (g *replayGroup) run(name string, f func(t *testing.T)) {
+	g.runs.Go(func() {
+		replaySlots() <- struct{}{}
+		defer func() { <-replaySlots() }()
+		g.t.Run(name, f)
+	})
+}
+
+// hold takes a slot for work in the test's own goroutine until release, which may be called more than once.
+func (g *replayGroup) hold() (release func()) {
+	replaySlots() <- struct{}{}
+	return sync.OnceFunc(func() { <-replaySlots() })
+}
+
+// wait waits for every replay run started.
+func (g *replayGroup) wait() { g.runs.Wait() }
 
 // sampledTraces is the sample opts names, each trace whole: as many traces as it asks for, each of its
 // steps and one state more. The model's stutter keeps a step enabled in every state, so a shorter
@@ -966,12 +1032,20 @@ func gapOf(f modelFacts) rankGap {
 
 // rankTally counts each comparison a replay makes (Verification v28): it agreed; or it is a known failure of one of the
 // two rank gaps, which never counts as agreement; or it differs otherwise, which fails the replay. logged holds each
-// known failure logged, so stale posts compared again in later states log it once.
+// known failure logged, so stale posts compared again in later states log it once. A tally that keeps its known
+// failures (keep), one replay's among replays that run at once, logs none: kept holds each in the order the replay
+// met it, and merge logs them, so a test logs each known failure once, where a run of its replays one after another
+// would.
 type rankTally struct {
 	compared, agreed, differed int
 	known                      map[rankGap]int
 	logged                     map[string]bool
+	keep                       bool
+	kept                       []keptFailure
 }
+
+// keptFailure is a known failure a tally kept: the key it is logged once by, and its line.
+type keptFailure struct{ key, line string }
 
 func newRankTally() rankTally { return rankTally{known: map[rankGap]int{}, logged: map[string]bool{}} }
 
@@ -988,14 +1062,35 @@ func (r *rankTally) count(o rankOutcome, gap rankGap) {
 	}
 }
 
-// log logs line, a known failure, the first time the replay meets it by key.
+// log logs line, a known failure, the first time the replay meets it by key; a tally that keeps its known failures
+// keeps it instead.
 func (r *rankTally) log(t *testing.T, key, line string) {
 	t.Helper()
 	if r.logged[key] {
 		return
 	}
 	r.logged[key] = true
+	if r.keep {
+		r.kept = append(r.kept, keptFailure{key: key, line: line})
+		return
+	}
 	t.Log(line)
+}
+
+// merge adds o, the tally of a replay that ran apart from r's, to r, and logs each known failure o kept that r has
+// not logged, in the order o met them. A test that merges its replays' tallies in the order it starts them logs the
+// lines a run of them one after another logs.
+func (r *rankTally) merge(t *testing.T, o *rankTally) {
+	t.Helper()
+	r.compared += o.compared
+	r.agreed += o.agreed
+	r.differed += o.differed
+	for gap, n := range o.known {
+		r.known[gap] += n
+	}
+	for _, k := range o.kept {
+		r.log(t, k.key, k.line)
+	}
 }
 
 func (r *rankTally) knownFailures() int {
@@ -1317,12 +1412,13 @@ var modelUnreadKinds = []string{"checks", "conflict", "issue", "reviews", "stack
 // facts the verdict was judged on, which R25 holds at any rank. capped, pastGap and neverRead count the
 // head verdicts compared on facts with a queue cap, with a read age past the read gap, and of a
 // repository never read completely. rank tallies every comparison: agreed, a known failure of the rank,
-// or another difference (rankTally); admissions tallies the admission list's (compareAdmissions).
+// or another difference (rankTally); admissions tallies the admission list's (compareAdmissions). A
+// replay that runs at once with others counts on its own, and merge adds every field of it to the test's.
 type modelReplayCount struct {
 	states, heads, members, holders, queueHeld int
 	capped, pastGap, neverRead                 int
 	kinds, unread                              map[string]int // agreed pull request verdicts by kind, and naming each unread category
-	distinct                                   map[string]bool
+	distinct                                   map[string]modelPost
 	distinctKinds                              map[string]int
 	distinctUnread                             map[string]int
 	rank                                       rankTally
@@ -1335,8 +1431,16 @@ type modelReplayCount struct {
 // agreement; the known failures of the rank; and those that differ otherwise.
 type admissionTally struct{ compared, agreed, undecided, known, differed int }
 
+func (a *admissionTally) add(b admissionTally) {
+	a.compared += b.compared
+	a.agreed += b.agreed
+	a.undecided += b.undecided
+	a.known += b.known
+	a.differed += b.differed
+}
+
 func newModelReplayCount() *modelReplayCount {
-	return &modelReplayCount{kinds: map[string]int{}, unread: map[string]int{}, distinct: map[string]bool{},
+	return &modelReplayCount{kinds: map[string]int{}, unread: map[string]int{}, distinct: map[string]modelPost{},
 		distinctKinds: map[string]int{}, distinctUnread: map[string]int{}, rank: newRankTally()}
 }
 
@@ -1371,11 +1475,15 @@ func (c *modelReplayCount) on(f modelFacts) {
 
 // post counts p, a post compared, once for each distinct post.
 func (c *modelReplayCount) post(p modelPost) {
-	key := fmt.Sprintf("%d %+v %+v %t", p.head, p.facts, p.members, p.passes)
-	if c.distinct[key] {
+	c.distinctPost(fmt.Sprintf("%d %+v %+v %t", p.head, p.facts, p.members, p.passes), p)
+}
+
+// distinctPost counts p, the post of key, unless a post of key is counted already.
+func (c *modelReplayCount) distinctPost(key string, p modelPost) {
+	if _, ok := c.distinct[key]; ok {
 		return
 	}
-	c.distinct[key] = true
+	c.distinct[key] = p
 	for _, n := range sortedKeys(p.members) {
 		m := p.members[n]
 		c.distinctKinds[m.kind]++
@@ -1384,6 +1492,31 @@ func (c *modelReplayCount) post(p modelPost) {
 			c.distinctUnread[category]++
 		}
 	}
+}
+
+// merge adds o, the count of a replay that ran apart from c's, to c: every count, each distinct post of o's that c
+// has not counted, the admission list's tally, and the rank's, whose known failures it logs (rankTally.merge).
+func (c *modelReplayCount) merge(t *testing.T, o *modelReplayCount) {
+	t.Helper()
+	c.states += o.states
+	c.heads += o.heads
+	c.members += o.members
+	c.holders += o.holders
+	c.queueHeld += o.queueHeld
+	c.capped += o.capped
+	c.pastGap += o.pastGap
+	c.neverRead += o.neverRead
+	for kind, n := range o.kinds {
+		c.kinds[kind] += n
+	}
+	for category, n := range o.unread {
+		c.unread[category] += n
+	}
+	for key, p := range o.distinct {
+		c.distinctPost(key, p)
+	}
+	c.admissions.add(o.admissions)
+	c.rank.merge(t, &o.rank)
 }
 
 // summary logs what the replay compared, and its denominators and full result (rankTally.report).
