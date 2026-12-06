@@ -949,8 +949,9 @@ read as the write's answer, while a 307 or 308 sends it again to another origin 
 credential. The body is encoded once
 for the whole call, a multipart form under a boundary of its own, since a retry whose bytes differ
 from the first attempt's is a different request to Dispatch and its key is refused. A transport
-failure, any 5xx, a 408, a 429 and Dispatch's `409 KEY_IN_FLIGHT` (`retriesUnderKey`, the rule
-the page shares from `@legion/contracts`) are asked again under that key, `DISPATCH_WRITE_RETRY`'s
+failure, any 5xx but `503 CHECK_STATES_UNSETTLED`, a 408, a 429 and Dispatch's `409 KEY_IN_FLIGHT`
+(`retriesUnderKey`, the rule the page shares from `@legion/contracts`) are asked again under that
+key, `DISPATCH_WRITE_RETRY`'s
 pace: at most five attempts, 1, 2, 4 and 8 s apart, a longer `Retry-After` waited instead, and no
 attempt started more than 30 s after the first. An attempt that goes 20 s without progress before
 its answer begins (`silenceMs`) is cut off and asked again the same way, so a write Dispatch is
@@ -1011,7 +1012,14 @@ answer that does can settle it. A final refusal is one of these:
 - a fresh answer that has a 4xx status `storedStatus` keeps
   (not 401, 408 or 429), and has none of the keyed layer's own codes `KEY_IN_FLIGHT`,
   `KEY_COMMITTED` and `KEY_REUSED`: a handler answered under the key's claim, and Dispatch keeps
-  that answer for the key.
+  that answer for the key;
+- a fresh `503 CHECK_STATES_UNSETTLED` (`isStoredKeyAnswer`): a test handoff whose wait for the
+  check states its issue's results changed ran out, which records nothing. It is the one 5xx
+  Dispatch keeps for the key (`storedAnswer` in `request_keys.go`), so it is not asked again, and
+  a repeat under the key, such as the poll after an attempt cut off for silence, is answered it
+  again, replayed, rather than writing the handoff once the states settle later.
+  `dispatch handoff-write` prints it as `CHECK_STATES_UNSETTLED: …` and exits 1; a second
+  `dispatch handoff-write` mints a new key and records the handoff once the states are published.
 
 An echoed 401 settles nothing either: the keyed layer releases the key on it, and it can come
 after the handler committed, so the write may have landed (`uncommitted-401`). A refusal made
@@ -1061,7 +1069,8 @@ Every Dispatch that carries `b1c42d1d7d` runs the keyed layer on every `POST` an
 (the deploy order below says when the client may rely on that). A retry
 therefore always sends the same key and encoded body again, without probing `/healthz` or keeping
 process or session memory of a server capability. A transport failure, a silence cut, a gateway or
-Dispatch 5xx, a 408, a 429 and `409 KEY_IN_FLIGHT` each retry within the write's pacing and
+Dispatch 5xx (but `503 CHECK_STATES_UNSETTLED`, which Dispatch keeps for the key), a 408, a 429 and
+`409 KEY_IN_FLIGHT` each retry within the write's pacing and
 deadline. `dispatch-keyed-resend.test.ts` uses a Bun stand-in that stores one comment for a retry
 under its key while `/healthz` is unavailable. `dispatch-keyed-resend-live.test.ts` starts a real
 Dispatch whose first caller lookup answers 503 before it stores anything, then proves the client's

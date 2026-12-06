@@ -363,7 +363,8 @@ func TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState(t *testin
 }
 
 // TestTheSerialCountsEachStateEventOfTheIssue: the events of two heads carry the serials 1, 2, 3
-// and on, in the order the issue's log holds them, with no gap and no repeat.
+// and on, in the order the issue's log holds them, with no gap and no repeat, and a test handoff
+// written once they are published carries the serial of the newest, which counts them all.
 func TestTheSerialCountsEachStateEventOfTheIssue(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -376,7 +377,15 @@ func TestTheSerialCountsEachStateEventOfTheIssue(t *testing.T) {
 	settleOwed(t, rig)
 	writeHead(t, rig.database, ciJobRepository, 71, eachHeadH2, "open", rig.issue)
 	settleOwed(t, rig)
-	wantContiguousSerials(t, checkStateEventsAfter(t, rig.database, 0), 8)
+	events := checkStateEventsAfter(t, rig.database, 0)
+	wantContiguousSerials(t, events, 8)
+	handoff := recordedHandoff(t, rig.handler, rig.issue, "test", `{"tested":"H2"}`)
+	if handoff.CheckStatesSerial == nil {
+		t.Fatalf("the test handoff carries no check_states_serial, want %d, the count of the issue's state events", len(events))
+	}
+	if serial := *handoff.CheckStatesSerial; serial != int64(len(events)) {
+		t.Fatalf("the test handoff carries check_states_serial %d, want %d, the count of the issue's state events", serial, len(events))
+	}
 }
 
 // wantContiguousSerials fails the test unless events, an issue's state events, are at least least

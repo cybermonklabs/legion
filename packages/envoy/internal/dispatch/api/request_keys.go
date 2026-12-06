@@ -1576,17 +1576,34 @@ func storedStatus(status int) bool {
 	return !httpoutage.Is(status) && status != http.StatusUnauthorized
 }
 
-// settleRequestKey records what claim's handler answered: a stored status finishes the row with
-// it, and any other - or any answer of a route that never keeps one (answerHoldsSecret) - releases
-// the key (releaseRequestKey). A row another attempt has taken over is left as it is. A failure is
-// logged and the caller is still answered, since the handler has run: its row stays in flight, and
-// a repeat past the lease is answered KEY_COMMITTED (or from its recovery point) when the request
-// committed a write, and runs it again when it did not. The answer is kept with the values the
-// handler recorded on r for a /api/v1 answer's Link and with the facts of a marked file-picker
-// upload. Neither is part of the stored answer's public headers.
+// storedAnswer reports whether the answer of status whose kept body is body is a key's answer:
+// each storedStatus keeps, and the one 503 that is a verdict rather than an outage, 503
+// CHECK_STATES_UNSETTLED, a test handoff whose wait ran out (awaitCheckStatesSettled). That one is
+// kept so a repeat under the key, which a client sends after its attempt fell silent, is answered
+// the refusal again and never writes the handoff once the states settle later; the caller writes
+// it again under a new key. Every other 503 is an outage and releases the key.
+func storedAnswer(status int, body []byte) bool {
+	if storedStatus(status) {
+		return true
+	}
+	if status != http.StatusServiceUnavailable {
+		return false
+	}
+	var refusal errorBody
+	return json.Unmarshal(body, &refusal) == nil && refusal.Code == contracts.CheckStatesUnsettled
+}
+
+// settleRequestKey records what claim's handler answered: a stored answer (storedAnswer) finishes
+// the row with it, and any other - or any answer of a route that never keeps one
+// (answerHoldsSecret) - releases the key (releaseRequestKey). A row another attempt has taken over
+// is left as it is. A failure is logged and the caller is still answered, since the handler has
+// run: its row stays in flight, and a repeat past the lease is answered KEY_COMMITTED (or from its
+// recovery point) when the request committed a write, and runs it again when it did not. The
+// answer is kept with the values the handler recorded on r for a /api/v1 answer's Link and with
+// the facts of a marked file-picker upload. Neither is part of the stored answer's public headers.
 func (s *server) settleRequestKey(ctx context.Context, r *http.Request, claim requestKeyClaim, answer *keyedAnswer, keepsAnswer bool) {
 	status := answer.finalStatus()
-	if !storedStatus(status) || !keepsAnswer {
+	if !storedAnswer(status, answer.body.Bytes()) || !keepsAnswer {
 		s.releaseRequestKey(ctx, claim)
 		return
 	}

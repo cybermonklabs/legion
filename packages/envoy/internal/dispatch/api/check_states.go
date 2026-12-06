@@ -81,13 +81,20 @@ var checkStatesProduction = checkStatesSchedule{
 	fenceWait: 30 * time.Second, fencePoll: 100 * time.Millisecond, batch: 20, rounds: 5,
 }
 
-// checkStatesHooks hold a settle or the loop at fixed points in a test; nil in production.
+// checkStatesHooks hold a settle, the loop or a test handoff's wait at fixed points in a test; nil
+// in production.
 type checkStatesHooks struct {
 	afterMarks   func(issue string) // the due marks are read, the compute has not started
 	afterCompute func(issue string) // the compute is done, the transaction has not begun
 	// waiting is the loop's duty.WokenLoop.Waiting: told each time the loop is about to wait, so a
 	// test knows when a pass has ended.
 	waiting func(at time.Time, ok bool)
+	// fenceWaits is told once by each wait of a test handoff that finds a mark it waits for still
+	// owed (awaitCheckStatesSettled); afterFence once that wait has ended with every mark settled,
+	// before the handoff's transaction opens; afterOwnerLock once the handoff's transaction holds
+	// the issue's owner lock, before it reads the serial (recordHandoff). A server's own hooks
+	// (server.checkStatesHooks) are the ones its handoffs call.
+	fenceWaits, afterFence, afterOwnerLock func(issue string)
 }
 
 // checkStatesSettler settles the issues whose check states are owed. ciRecords is the read

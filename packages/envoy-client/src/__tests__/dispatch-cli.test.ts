@@ -1,20 +1,33 @@
-import { afterAll, afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  setSystemTime,
+  test,
+} from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ArtifactBlock, DispatchToolSpec } from "@legion/contracts";
 import {
+  CHECK_STATES_UNSETTLED,
   DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_HEADER,
   DISPATCH_BLOCK_UNITS,
   DISPATCH_READ_ONLY_TOKEN,
   dispatchToolSpecs,
   IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENCY_KEY_IN_FLIGHT,
+  IDEMPOTENCY_REPLAYED_HEADER,
   MARKDOWN_DOCUMENT_MAX_BYTES,
   PROJECT_KEY_RULE,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
@@ -33,6 +46,7 @@ import {
 import { DRY_RUN_HELP } from "../dispatch-command";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { readFileText } from "../dispatch-file-text";
+import { DISPATCH_WRITE_RETRY } from "../dispatch-http";
 import { forgetShownPictures } from "../dispatch-picture-tools";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
@@ -1076,6 +1090,99 @@ describe("the dispatch CLI", () => {
       expect(stdout).toContain("body is not one JSON object");
     }
     expect(requests).toEqual([]);
+  });
+
+  // A test handoff whose wait for the check states runs out is answered 503
+  // CHECK_STATES_UNSETTLED, which Dispatch keeps under the call's key. Here the first attempt hears
+  // nothing past the client's silence cut (20 s, on Bun's fake clock), the poll under its key finds
+  // that run still in flight, and the next poll gets the refusal the run stored: the command prints
+  // it and exits 1, starting no attempt that a later settle could let through, and nothing is
+  // recorded. A second command mints its own key and records version 1.
+  test("handoff-write reports 503 CHECK_STATES_UNSETTLED without retrying into a later settle", async () => {
+    const path = "/api/v1/issues/DSP-1/handoffs/test";
+    const argv = ["handoff-write", "DSP-1", "--phase", "test", "--body-file", "-"];
+    const keys: string[] = [];
+    const inFlight = {
+      code: IDEMPOTENCY_KEY_IN_FLIGHT,
+      error: "an earlier request with this key is still running",
+    };
+    const unsettled = {
+      code: CHECK_STATES_UNSETTLED,
+      error:
+        "the check states the results of DSP-1 changed are not all published 30s after this handoff began, so nothing was recorded: write the handoff again",
+    };
+    // Each attempt of the test handoff is answered in turn under the key it carries: the first
+    // never, so the client cuts it off; then the run still in flight; then the refusal the run
+    // stored. Any other request goes to the stand-in Dispatch.
+    const scripted = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.method !== "POST" || new URL(request.url).pathname !== path) {
+        return fetch(request);
+      }
+      const key = request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "";
+      keys.push(key);
+      switch (keys.length) {
+        case 1: {
+          const { promise, reject } = Promise.withResolvers<Response>();
+          const signal = init?.signal;
+          if (signal?.aborted) reject(signal.reason);
+          else signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+          return await promise;
+        }
+        case 2:
+          return Response.json(inFlight, {
+            status: 409,
+            headers: { [IDEMPOTENCY_KEY_HEADER]: key, "Retry-After": "1" },
+          });
+        case 3:
+          return Response.json(unsettled, {
+            status: 503,
+            headers: { [IDEMPOTENCY_KEY_HEADER]: key, [IDEMPOTENCY_REPLAYED_HEADER]: "?1" },
+          });
+        default:
+          throw new Error(`attempt ${keys.length} of the test handoff, past the script`);
+      }
+    }) as typeof fetch;
+
+    jest.useFakeTimers();
+    let ended: { code: number; stdout: string; stderr: string } | undefined;
+    try {
+      const call = run(argv, omp, '{"tested":"H1"}', { fetchImpl: scripted }).then((result) => {
+        ended = result;
+      });
+      await turnsUntil(() => keys.length === 1, "the first attempt to go out", {
+        each: () => jest.advanceTimersByTime(1),
+      });
+      jest.advanceTimersByTime(DISPATCH_WRITE_RETRY.silenceMs);
+      await turnsUntil(() => ended !== undefined, "the command to end", {
+        each: () => jest.advanceTimersByTime(100),
+      });
+      await call;
+    } finally {
+      jest.useRealTimers();
+    }
+    expect(ended?.code, ended?.stdout).toBe(1);
+    expect(ended?.stdout).toContain(`${CHECK_STATES_UNSETTLED}: `);
+    expect({ attempts: keys.length, keys: new Set(keys).size }).toEqual({ attempts: 3, keys: 1 });
+    expect(handoffs).toEqual([]);
+
+    const fresh: string[] = [];
+    const counted = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.method === "POST" && new URL(request.url).pathname === path) {
+        fresh.push(request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "");
+      }
+      return fetch(request);
+    }) as typeof fetch;
+    const again = await run(argv, omp, '{"tested":"H1"}', { fetchImpl: counted });
+    expect(again).toEqual({
+      code: 0,
+      stdout:
+        "Recorded the test handoff of DSP-1, version 1 (id 00000000-0000-4000-8000-000000000001)\n",
+      stderr: "",
+    });
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0]).not.toBe(keys[0]);
   });
 
   test("an empty session id counts as unset", async () => {

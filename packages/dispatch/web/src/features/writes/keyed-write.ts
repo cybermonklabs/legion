@@ -368,7 +368,8 @@ export class OneRequestPerWriteError extends Error {
  * is held to `KEYED_SEND_ATTEMPT_MS` of silence, and one that ends without Dispatch's verdict - the
  * connection failed (`NetworkError`), the attempt went silent (`RequestTimeoutError`), a 2xx was
  * not JSON (`UnreadableAnswerError`), the person's session lapsed (`401`, told to `unauthorized`),
- * or Dispatch answered a 5xx, a 408, a 429 or `409 KEY_IN_FLIGHT` (`retriesUnderKey`) - is made
+ * or Dispatch answered a 5xx but `503 CHECK_STATES_UNSETTLED`, a 408, a 429 or `409 KEY_IN_FLIGHT`
+ * (`retriesUnderKey`) - is made
  * again after 1 s, 2 s, 4 s … never more than 30 s apart, or after Dispatch's `Retry-After`. A
  * `401` is a lapse only while the page's sign-in check does not contradict it: a second `401` in a
  * row, each after the check said the person is still signed in, is Dispatch's verdict and refuses

@@ -95,6 +95,7 @@ import type {
 } from "@legion/contracts";
 import {
   answerNotKept,
+  CHECK_STATES_UNSETTLED,
   DEFAULT_ISSUE_READ_EVENTS,
   DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_FILLED_THROUGH_HEADER,
@@ -1332,13 +1333,18 @@ async function writeAnswer(response: Response, echoed: boolean): Promise<WriteAn
   };
 }
 
-/** Whether `storedStatus` (the Envoy module's `internal/dispatch/api/request_keys.go:1473-1475`)
- *  keeps this answer under the key, which this mirrors: a 4xx that is neither a 401 nor an outage
- *  (`outage`: a 408 or a 429). An outage does reach it: `answerEvent` hands no text refusal to
- *  `retriesUnderKey`, whatever its status, and the keyed layer answers a text refusal with the
- *  key, as it answers every handler's answer to a keyed write. */
-function isStoredKeyStatus(status: number): boolean {
-  return status >= 400 && status < 500 && status !== 401 && !outage(status);
+/** Whether `storedAnswer` (the Envoy module's `internal/dispatch/api/request_keys.go`) keeps an
+ *  answer of this status and code under the key, which this mirrors: a 4xx that is neither a 401
+ *  nor an outage (`outage`: a 408 or a 429), and `503 CHECK_STATES_UNSETTLED`, a test handoff's
+ *  wait that ran out, the one 5xx it keeps, so a repeat under the key is answered it again rather
+ *  than writing the handoff after a later settle. An outage does reach it: `answerEvent` hands no
+ *  text refusal to `retriesUnderKey`, whatever its status, and the keyed layer answers a text
+ *  refusal with the key, as it answers every handler's answer to a keyed write. */
+function isStoredKeyAnswer(status: number, code: string | undefined): boolean {
+  return (
+    (status >= 400 && status < 500 && status !== 401 && !outage(status)) ||
+    (status === 503 && code === CHECK_STATES_UNSETTLED)
+  );
 }
 
 /**
@@ -1375,8 +1381,9 @@ function isStoredKeyStatus(status: number): boolean {
  * - it is `422 KEY_REUSED`: every attempt of a call carries the call's one key (`#writeCall`) and
  *   the bytes encoded once for the call, so a key held under another digest
  *   (`writeRequestFields`, request_keys.go) proves no attempt of this write claimed it;
- * - it is a fresh answer with a 4xx `storedStatus` keeps and none of the keyed layer's own codes:
- *   a handler ran under the claim and its answer is the key's.
+ * - it is a fresh answer `storedAnswer` keeps (`isStoredKeyAnswer`: a 4xx `storedStatus` keeps,
+ *   or `503 CHECK_STATES_UNSETTLED`) and none of the keyed layer's own codes: a handler ran under
+ *   the claim and its answer is the key's.
  * Every other answer is `unjudged`. A layer before the claim and a build without the keyed layer
  * name no key back. Each rule holds only once every replica runs `b1c42d1d7d`: before it, an
  * attempt could land unkeyed. The key decides only how a final answer reads; every retry goes
@@ -1413,7 +1420,7 @@ function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent
   // another request's, is no verdict of it, whatever its headers or code say.
   if (!answer.echoed) return "unjudged";
   if (answer.replayed || answer.code === IDEMPOTENCY_KEY_COMMITTED) return "judged";
-  if (!isStoredKeyStatus(status)) return "unjudged";
+  if (!isStoredKeyAnswer(status, answer.code)) return "unjudged";
   if (answer.code === IDEMPOTENCY_KEY_REUSED) return "judged";
   // The fresh-handler clause: no keyed-layer code is a handler's stored answer. `KEY_COMMITTED`
   // and `KEY_REUSED` were read by their own clauses above.
