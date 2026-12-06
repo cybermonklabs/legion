@@ -1,0 +1,93 @@
+/**
+ * What each write route of the Dispatch replay stand-in (replay-writes.ts, comment-routes.ts,
+ * approval-request.ts, upload-input.ts) shares: the write it answers (`WriteRequest`), what it
+ * reads of the write's body (`jsonBody`, `actorOf`), and how it ends: an answer as Dispatch gives
+ * it (`Answer`), a refusal Dispatch makes (`Refused`, `refusal`, `parserRefused`), a write the
+ * stand-in does not answer as Dispatch would (`NotAnswered`), or one whose object no captured
+ * read holds (`NotCaptured`), which the run's memory names too (replay-memory.ts).
+ */
+import type { DispatchParser, ParserRefusal } from "./dispatch-blocks";
+import { parsedJson } from "./json-text";
+import { isJson, type Json } from "./replay-values";
+import type { DispatchCodeRefusal } from "./scored-runs-contracts";
+
+export type WriteRequest = {
+  readonly method: string;
+  readonly url: URL;
+  readonly headers: Headers;
+  readonly bytes: Uint8Array;
+};
+
+/** A write the stand-in does not answer as Dispatch would: 403 REBUILD_WRITE_RECORDED, kept with
+ *  `answered: false` and this reason. */
+export class NotAnswered extends Error {}
+
+/** A write whose object neither the run filed or wrote nor a captured read holds: 404
+ *  REBUILD_NOT_CAPTURED naming `holds`, what no captured read holds, as a read the capture holds
+ *  no answer of is answered (`notCapturedAnswer`), kept with `captured: false` and this reason. */
+export class NotCaptured extends Error {
+  constructor(
+    readonly holds: string,
+    reason: string
+  ) {
+    super(reason);
+  }
+}
+
+/** An answer as Dispatch gives it, the block pointers the write introduced that Dispatch would
+ *  refuse (replay-memory.ts `brokenPointers`) and the check blocks it stored without the rule of a
+ *  check block's own attributes (replay-writes.ts `#uncheckedCheckBlocks`), which change nothing
+ *  of it, and the refusal Dispatch's own code made that it is, where it is one. */
+export class Answer {
+  constructor(
+    readonly status: number,
+    readonly body: unknown,
+    readonly brokenPointers: readonly string[] = [],
+    readonly uncheckedCheckBlocks: readonly string[] = [],
+    readonly dispatchRefusal?: DispatchCodeRefusal
+  ) {}
+}
+
+/** A refusal Dispatch makes, which ends the write it refuses with `answer`; `keyed` false for one
+ *  Dispatch makes before its keyed layer sees the request, which names no Idempotency-Key back
+ *  (an upload to a closed issue, artifacts.go refuseUploadToAClosedIssue). */
+export class Refused extends Error {
+  constructor(
+    readonly answer: Answer,
+    readonly keyed = true
+  ) {
+    super(`Dispatch refuses the write: ${answer.status}`);
+  }
+}
+
+export function refusal(status: number, code: string, error: string, extra: Json = {}): Refused {
+  return new Refused(new Answer(status, { code, error, ...extra }));
+}
+
+/** Dispatch's refusal of a write as the case's parser answers it (dispatch-blocks.ts), which the
+ *  write's outcome names as its `dispatchRefusal`. */
+export function parserRefused({ status, body }: ParserRefusal): Refused {
+  return new Refused(
+    new Answer(status, body, [], [], { status, code: body.code, error: body.error })
+  );
+}
+
+/** The actor a write names in its body (every write of the CLI names one), else the one the CLI's
+ *  `toolActor` (dispatch-commands/command-context.ts) names for a host that names no session. */
+export const UNKNOWN_ACTOR: Json = { kind: "session", id: "unknown" };
+
+export function actorOf(body: Json): Json {
+  return isJson(body.actor) ? body.actor : UNKNOWN_ACTOR;
+}
+
+/** The JSON object `bytes`, a write's body, holds as `route`, its method and pattern, reads it:
+ *  Dispatch's own read refuses what that route refuses (dispatch-blocks.ts `readBody`, the
+ *  route's input type and reader), and a body it reads that is no object, such as `null`, reads
+ *  as an object with no member, as Go decodes it into the route's input. */
+export function jsonBody(parser: DispatchParser, route: string, bytes: Uint8Array): Json {
+  const body = new TextDecoder().decode(bytes);
+  const refused = parser.readBody(route, body);
+  if (refused !== undefined) throw parserRefused(refused);
+  const parsed = parsedJson(body);
+  return isJson(parsed) ? parsed : {};
+}

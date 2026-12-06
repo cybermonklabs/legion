@@ -41,7 +41,8 @@ import {
   type StandInFault,
 } from "./owner-cases-contracts";
 import { planTaskBlocks } from "./owner-walk";
-import { type AnsweredWorld, ReplayWrites } from "./replay-writes";
+import type { AnsweredWorld } from "./replay-memory";
+import { ReplayWrites } from "./replay-writes";
 import type { DispatchCodeRefusal } from "./scored-runs-contracts";
 
 const fresh = temporaryDirectories("skill-scenarios-replay-writes");
@@ -215,7 +216,7 @@ function undeclared(
 
 function served(writes: ReplayWrites, path: string) {
   const url = new URL(path, "http://127.0.0.1");
-  const answer = writes.read(url.pathname, url.searchParams);
+  const answer = writes.memory.read(url.pathname, url.searchParams);
   if (answer === undefined) throw new Error(`the run's writes serve no ${path}`);
   return {
     status: answer.status,
@@ -655,7 +656,7 @@ test("a write whose pointer check the parser fails is thrown as the parser's fai
   await expect(
     send(writes, "POST", "/api/v1/issues", { ...child, spec: pointing })
   ).rejects.toThrow(failure);
-  expect(writes.read("/api/v1/issues/DEMO-30", new URLSearchParams())).toBeUndefined();
+  expect(writes.memory.read("/api/v1/issues/DEMO-30", new URLSearchParams())).toBeUndefined();
   const filed = await send(writes, "POST", "/api/v1/issues", child);
   expect([filed.status, Filed.parse(filed.body).key]).toEqual([201, "DEMO-30"]);
 
@@ -855,7 +856,7 @@ const reword = { op: "replace", find: "first rule", with: "only rule" };
  *  the capture (capturedBlocks) lists, at `path`, or undefined where they answer none. */
 function capturedBlockIds(writes: ReplayWrites, path: string): [string, string][] | undefined {
   const url = new URL(path, "http://127.0.0.1");
-  const answer = writes.capturedBlocks(url.pathname, url.searchParams);
+  const answer = writes.memory.capturedBlocks(url.pathname, url.searchParams);
   if (answer === undefined) return undefined;
   expect(answer.status).toBe(200);
   return z
@@ -1050,7 +1051,7 @@ function captureOf(markdown: string, ...reads: CapturedRead[]): CapturedRead[] {
 /** The blocks a read of a captured document's blocks lists (capturedBlocks), as JSON. */
 function capturedList(writes: ReplayWrites, path: string): z.infer<typeof ListedBlocks> {
   const url = new URL(path, "http://127.0.0.1");
-  const answer = writes.capturedBlocks(url.pathname, url.searchParams);
+  const answer = writes.memory.capturedBlocks(url.pathname, url.searchParams);
   if (answer === undefined) throw new Error(`the parser answers no ${path}`);
   return ListedBlocks.parse(JSON.parse(String(answer.body)));
 }
@@ -1244,7 +1245,9 @@ test("a comment quote matching no text is Dispatch's TARGET_NOT_FOUND refusal", 
     error: 'target not found; nearest blocks: "One rule." | "Two rules."',
   });
   expect(sent.dispatchRefusal).toMatchObject({ status: 404, code: "TARGET_NOT_FOUND" });
-  expect(writes.read("/api/v1/issues/DEMO-21/comments", new URLSearchParams())).toBeUndefined();
+  expect(
+    writes.memory.read("/api/v1/issues/DEMO-21/comments", new URLSearchParams())
+  ).toBeUndefined();
 });
 
 // Catches: a repeated quote accepted without an occurrence, occurrence ignored/coerced as
@@ -1409,7 +1412,7 @@ test("a read of a captured document's blocks counts the captured comments anchor
 test("a read of a captured document's blocks whose text the case's parser refuses is not answered", () => {
   const url = "/api/v1/artifacts/art-21/blocks";
   const refused = replay(captureOf("# Plan\n\n::: note\nA Pandoc div.\n:::\n"), { at });
-  expect(refused.capturedBlocks(url, new URLSearchParams())).toBeUndefined();
+  expect(refused.memory.capturedBlocks(url, new URLSearchParams())).toBeUndefined();
   expect(capturedList(replay(capture, { at }), url).length).toBeGreaterThan(0);
 });
 
@@ -1505,7 +1508,7 @@ test("a write's body its route cannot read is refused in that route's words, as 
     ),
     refusedWith(400, "INVALID_JSON", "invalid JSON body"),
   ]);
-  expect(writes.read("/api/v1/issues/DEMO-30", new URLSearchParams())).toBeUndefined();
+  expect(writes.memory.read("/api/v1/issues/DEMO-30", new URLSearchParams())).toBeUndefined();
 });
 
 // Catches: an edit of no operation refused, where Dispatch answers it with the document as it
@@ -1789,7 +1792,9 @@ test("a write naming what neither the run nor the capture holds is answered as D
     { code: "NOT_FOUND", error: "not found" },
     true,
   ]);
-  expect(writes.read("/api/v1/issues/DEMO-21/comments", new URLSearchParams())).toBeUndefined();
+  expect(
+    writes.memory.read("/api/v1/issues/DEMO-21/comments", new URLSearchParams())
+  ).toBeUndefined();
   const unknownReply = "0190a1b2-c3d4-4e5f-8a6b-7c8d9e0f1a2b";
   const uncaptured = [
     ["POST", "/api/v1/issues/DEMO-99/comments", { body: "Here.", actor }],
@@ -1841,8 +1846,10 @@ test("a write naming what neither the run nor the capture holds is answered as D
     ["/api/v1/issues/DEMO-21/comments", ...cannotTell("ask")],
   ]);
   // Nothing of them is stored: no issue DEMO-99, and no comment of DEMO-21.
-  expect(writes.read("/api/v1/issues/DEMO-99", new URLSearchParams())).toBeUndefined();
-  expect(writes.read("/api/v1/issues/DEMO-21/comments", new URLSearchParams())).toBeUndefined();
+  expect(writes.memory.read("/api/v1/issues/DEMO-99", new URLSearchParams())).toBeUndefined();
+  expect(
+    writes.memory.read("/api/v1/issues/DEMO-21/comments", new URLSearchParams())
+  ).toBeUndefined();
 
   // The controls: each names what the capture or the run holds, and the filing takes the key the
   // filing under DEMO-99 took nothing of.
@@ -1996,10 +2003,10 @@ test("a comment anchored to a document with no version is answered 404 NOT_FOUND
   ]);
   // It stores nothing: no read of the issue or of its comments is the run's to answer.
   const none = new URLSearchParams();
-  expect([writes.read("/api/v1/issues/DEMO-21", none), writes.read(route, none)]).toEqual([
-    undefined,
-    undefined,
-  ]);
+  expect([
+    writes.memory.read("/api/v1/issues/DEMO-21", none),
+    writes.memory.read(route, none),
+  ]).toEqual([undefined, undefined]);
   // The quote's own refusal comes first, as Dispatch marks the quote before its snapshot.
   const missing = await send(writes, "POST", route, {
     ...comment,
@@ -2040,7 +2047,9 @@ test("an edit that changes a document with no version is answered 404 NOT_FOUND 
     true,
   ]);
   // It stores nothing: no read of the document's text is the run's to answer.
-  expect(writes.read("/api/v1/artifacts/art-21/text", new URLSearchParams())).toBeUndefined();
+  expect(
+    writes.memory.read("/api/v1/artifacts/art-21/text", new URLSearchParams())
+  ).toBeUndefined();
   const named = await send(writes, "POST", route, { ...edit, summary: "Add a line." });
   expect(named).toMatchObject({
     status: 200,
@@ -2269,7 +2278,7 @@ test("an approval request with include_verification names both documents on its 
   ]);
   expect([
     Read.parse(served(alone, "/api/v1/artifacts/art-21").body).approval,
-    alone.read("/api/v1/artifacts/art-ver", new URLSearchParams()),
+    alone.memory.read("/api/v1/artifacts/art-ver", new URLSearchParams()),
   ]).toEqual([
     {
       state: "awaiting",
@@ -2433,7 +2442,7 @@ test("a write on a document no captured read holds, or on its uncaptured text or
     "/api/v1/issues/DEMO-21/artifacts/spec-md",
     "/api/v1/issues/DEMO-21",
   ])
-    expect([path, writes.read(path, new URLSearchParams())]).toEqual([path, undefined]);
+    expect([path, writes.memory.read(path, new URLSearchParams())]).toEqual([path, undefined]);
   const filed = await send(writes, "POST", "/api/v1/issues", {
     project: "DEMO",
     title: "A child",
@@ -2707,7 +2716,7 @@ test("a write that stores a captured document is followed by reads that answer w
     approval,
   } of rows) {
     const writes = replay(capture, { at });
-    expect(reads.map((read) => writes.read(read, new URLSearchParams()))).toEqual(
+    expect(reads.map((read) => writes.memory.read(read, new URLSearchParams()))).toEqual(
       reads.map(() => undefined)
     );
     const sent = await send(writes, "POST", path, body);
@@ -3018,7 +3027,7 @@ test("a renewal that changes an approval request waiting on the human is refused
     opened.status,
     ...refused.map(({ status, body }) => [status, body]),
     questions(),
-    writes.read("/api/v1/artifacts/art-ver", new URLSearchParams()),
+    writes.memory.read("/api/v1/artifacts/art-ver", new URLSearchParams()),
   ]).toEqual([
     201,
     [409, waits],
@@ -3174,7 +3183,7 @@ test("a write whose object a captured read holds under any route the CLI reads i
     const sent = await send(writes, "POST", path, body);
     // What the write stored, as later reads give it: the issue's comments, or the document; nothing
     // where the run's writes serve no such read.
-    const later = writes.read(
+    const later = writes.memory.read(
       path === comments ? comments : path.replace(/\/[^/]+$/, ""),
       new URLSearchParams()
     );
@@ -3455,7 +3464,8 @@ const refusedWith = (status: number, code: string, error: string) => [
 
 /** Whether the run's writes hold a document of DEMO-21 of `slug`. */
 const holds = (writes: ReplayWrites, slug: string) =>
-  writes.read(`/api/v1/issues/DEMO-21/artifacts/${slug}`, new URLSearchParams()) !== undefined;
+  writes.memory.read(`/api/v1/issues/DEMO-21/artifacts/${slug}`, new URLSearchParams()) !==
+  undefined;
 
 /** A check block of id `id`. */
 const check = (id: string, text = "The check.") => `:::check{#${id}}\n${text}\n:::`;

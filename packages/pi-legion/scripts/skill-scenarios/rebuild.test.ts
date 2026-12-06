@@ -34,6 +34,7 @@ import {
   plansPath,
   repositoryParser,
 } from "./dispatch-fixtures";
+import { artifactSlug } from "./dispatch-model";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import { type CapturedRead, DispatchReadLine, DocumentText } from "./owner-cases-contracts";
 import {
@@ -46,7 +47,7 @@ import {
   runStagedCase,
 } from "./rebuild";
 import { RebuildCase, StagedCase, servedCommit } from "./rebuild-case";
-import { artifactSlug, ReplayWrites } from "./replay-writes";
+import { ReplayWrites } from "./replay-writes";
 import { fileRowLimit, rowLimit, SCRIPT_RUN } from "./test-limit";
 
 const agentStandIn = { ...SCRIPT_RUN, part: "the agent stand-in" };

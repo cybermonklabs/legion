@@ -22,7 +22,8 @@ import type {
   StandInFault,
 } from "./owner-cases-contracts";
 import { parseInstant } from "./production-dispatch";
-import type { ReplayWrites, ServedRead } from "./replay-writes";
+import type { ServedRead } from "./replay-memory";
+import type { ReplayWrites } from "./replay-writes";
 import { notCapturedAnswer, recordedWriteRefusal } from "./stand-in-answers";
 
 /** Appends `row` to `file` as one line of JSON, the file's mode 0600 where it makes it. */
@@ -239,16 +240,16 @@ function ownSessionRead(
 
 /** A read the run itself answers: from its answered writes, else, for a read of the blocks of a
  * document the case captured and the run has not written, from the case's parser's reading of the
- * captured text (replay-writes.ts capturedBlocks), else of its own session (`ownSessionRead`),
+ * captured text (replay-memory.ts capturedBlocks), else of its own session (`ownSessionRead`),
  * with where it came from, as `dispatch-reads.jsonl` names it. */
 function servedByTheRun(
   replay: DispatchReplay,
   asked: URL,
   now: bigint
 ): (ServedRead & { from: NonNullable<DispatchReadLine["from"]> }) | undefined {
-  const written = replay.writes?.read(asked.pathname, asked.searchParams);
+  const written = replay.writes?.memory.read(asked.pathname, asked.searchParams);
   if (written !== undefined) return { ...written, from: "writes" };
-  const parsed = replay.writes?.capturedBlocks(asked.pathname, asked.searchParams);
+  const parsed = replay.writes?.memory.capturedBlocks(asked.pathname, asked.searchParams);
   if (parsed !== undefined) return { ...parsed, from: "parser" };
   const own = ownSessionRead(replay.session, asked.pathname, asked.searchParams, now);
   return own === undefined ? undefined : { ...own, from: "session" };
@@ -272,7 +273,7 @@ function servedByTheRun(
  * a read the capture holds no answer of and stores nothing of, carries `captured: false` and its
  * `reason` in place of `answered`; an answered write that introduced any carries
  * `brokenPointers`: each block pointer it introduced that Dispatch's `pmdoc.CheckBlockPointers`
- * would refuse, which the stand-in did not refuse (replay-writes.ts `#brokenPointers`); and a
+ * would refuse, which the stand-in did not refuse (replay-memory.ts `brokenPointers`); and a
  * write answered with a refusal Dispatch's own code made (dispatch-blocks.ts) carries
  * `dispatchRefusal`: that refusal's status, code and words. For any other
  * case each write is answered 403 REBUILD_WRITE_RECORDED (`keptWrite`). A read whose path net/http
