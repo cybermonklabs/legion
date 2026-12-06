@@ -337,7 +337,7 @@ An issue takes a slot when the daemon starts it — a root at its admission, whi
 architect, a child at the start of its first phase. An issue holds one of the cap's slots while it
 stands in a phase that keeps one, from the moment the daemon starts it until it is done or Dispatch
 takes it out of the workflow, except while it waits on another issue there.
-In the default steps, the phases after review are `accepting`, `retro` and `merging`.
+In the default steps, the phases after review are `accepting` and `merging`, and `retro` before `merging` on a run that started before the retro moved beside the merge.
 In those phases an issue keeps its slot while it has a live binding to an effective review approval.
 An approval is effective when it approves the current head and moves the issue past its review.
 The daemon records that approval with the issue's tree, generation, task, pull request and head.
