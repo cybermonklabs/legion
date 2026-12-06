@@ -98,6 +98,8 @@ type Walk struct {
 	// more than one task). PlaceAgents uses it to select the step's claim name independently
 	// of its plan name (agentOf, stepAgentsAt). False where the run has no plan rows.
 	ClaimsByTask bool
+	// TaskAttestations is the immutable mode selected by the run's first start.
+	TaskAttestations bool
 }
 
 // todaysSteps is the steps of the task default of a run with no plan rows, which walks today's
@@ -164,7 +166,8 @@ func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, mer
 	w := Walk{Stored: true, Task: task.Task, Branch: task.BranchOf(key), Text: task.BlockText, Steps: stored.Steps[task.Task], Needs: task.Needs,
 		Merges: task.Task == merging, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
 		HoldReason: task.HoldReason, HeldStart: task.HeldStart, Wait: task.StepWait, WaitSince: task.StepWaitSince,
-		JoinAttempt: task.JoinAttempt, Version: stored.Version, ClaimsByTask: record.ClaimsByTask(stored)}
+		JoinAttempt: task.JoinAttempt, Version: stored.Version, ClaimsByTask: record.ClaimsByTask(stored),
+		TaskAttestations: stored.TaskAttestations}
 	w.walkLine(stored.RetroBesideMerge)
 	return w
 }
@@ -337,7 +340,7 @@ func standingOfTasks(tasks []Walk) (phase.Phase, *record.Hold, int) {
 	for i, w := range tasks {
 		at, held := taskStanding(w)
 		switch w.State {
-		case record.TaskDone, record.TaskLeft:
+		case record.TaskPassed, record.TaskDone, record.TaskLeft:
 			if done < 0 {
 				done = i
 			}

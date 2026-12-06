@@ -118,6 +118,9 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	if err := e.releaseHeldParents(ctx, tx, slices.Concat(record.IssuesWritten(ctx), runs.unrested)); err != nil {
 		return err
 	}
+	if err := e.settleAttestations(ctx, tx, slices.Concat(record.IssuesWritten(ctx), runs.named())); err != nil {
+		return err
+	}
 	if err := e.settleRuns(ctx, tx, runs, append(record.IssuesWritten(ctx), runs.named()...), nil); err != nil {
 		return err
 	}

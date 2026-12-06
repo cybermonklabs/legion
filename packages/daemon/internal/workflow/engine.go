@@ -1390,6 +1390,9 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	}
 	view := s.issue
 	issue = &view
+	if s.walk.State == record.TaskPassed {
+		return refused("HANDOFF_NOT_CURRENT_PHASE", fmt.Sprintf("Task %s of %s passed its own steps and waits for attestation. This completion changed nothing.", s.walk.Task, issue.Key)), nil
+	}
 	// The route judged the entry this completion is of on its own read of the role's row, before
 	// this lock (api's answerCompletion). An entry raised between that read and this transaction —
 	// a move back and the phase entered again, or a re-admission's promotion — would otherwise take
@@ -1489,6 +1492,12 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 			return refusal.Result(), nil
 		}
 	}
+	lateAttestation := current && intake.LateAttestationReport(s.plan, s.walk.Task, s.walk.Place.Position, row, fact.Role, fact.Commit)
+	correctedAttestation := current && intake.CorrectedAttestationReport(s.plan, s.walk.Task, s.walk.Place.Position, row, fact)
+	attestations, attestationRefusal := completionAttestations(s, row, fact, current)
+	if attestationRefusal != nil {
+		return intake.Result{Refusal: attestationRefusal, Unspent: true}, nil
+	}
 	if word, _, ok := phase.Handoff(reported); ok {
 		// A phase with a handoff ends with a Dispatch handoff record, which the route read back
 		// and held to this issue, the phase's word, the reported version and the claim's session:
@@ -1497,7 +1506,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 			return refused("HANDOFF_RECORD_REQUIRED", fmt.Sprintf("the %s's completion of phase %s of %s names no handoff record: write it with `dispatch handoff-write --issue %s --phase %s --body-file <file>`, then complete again; this completion changed nothing",
 				fact.Role, reported, issue.Key, issue.Key, word)), nil
 		}
-		if fact.HandoffRecord == row.LastHandoff {
+		if fact.HandoffRecord == row.LastHandoff && !correctedAttestation {
 			return refused("HANDOFF_NOT_NEW", fmt.Sprintf("the %s named handoff record %s for its previous phase of %s; write this phase's handoff with `dispatch handoff-write --issue %s --phase %s --body-file <file>` before completing",
 				fact.Role, fact.HandoffRecord, issue.Key, issue.Key, word)), nil
 		}
@@ -1528,6 +1537,14 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	if err := e.store.PutPhase(ctx, tx, row); err != nil {
 		return intake.Result{}, err
 	}
+	if current && s.walk.TaskAttestations {
+		if err := e.keepCompletionAttestations(ctx, tx, s, fact, attestations); err != nil {
+			return intake.Result{}, err
+		}
+		if s.plan, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	// Two of the six movements are this one write (the rule in dispatchIssue): the handoff the
 	// role recorded, and the completion that reports it. Every refusal above returned before it,
 	// so a completion that changed nothing marks nothing, and the completions that move the issue
@@ -1550,6 +1567,9 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 			return intake.Result{}, e.mergerCompleted(ctx, tx, issue.Key)
 		}
 		return intake.Result{}, nil
+	}
+	if lateAttestation {
+		return intake.Result{}, e.deliverLateAttestationReport(ctx, tx, s, row)
 	}
 	switch issue.Phase {
 	case phase.Planning:
@@ -3776,6 +3796,12 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
+	// An attesting task has no implementation step of its own. Return only the inputs its
+	// report failed, before the ordinary same-task return can stop it.
+	if w.TaskAttestations && returnsWork(trigger) && !s.plan.Implements(w.Task) &&
+		len(s.plan.AttestedInputs(w.Task, w.Place.Position)) > 0 {
+		return e.returnAttested(ctx, tx, s, trigger, handoff)
+	}
 	row, stops, err := w.returnOf(issue, trigger, target, row, snapshot)
 	if err != nil {
 		return err
@@ -3798,6 +3824,42 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// merge stays the task's place (Row.ToPlace), and nothing starts there.
 	if lost, ok := w.lostAt(row.ToPlace, e.cfg.Deployment); ok && row.To != phase.Done {
 		return e.stopLostRole(ctx, tx, s, lost, endOfTransition(w, trigger, record.PlacedAt(issue), stepSite{}, handoff))
+	}
+	if w.TaskAttestations && w.Wait != record.StepWaitAttestation && !returnsWork(trigger) && trigger != TriggerBackward {
+		step, _ := record.StepAt(w.Steps, w.Place)
+		lastPassed := row.To == phase.Done || w.Merges && row.To == w.afterSteps()
+		if step.Type == plan.TypeImplementation || lastPassed {
+			head := handoff.HandoffCommit
+			if trigger == TriggerReviewApproved && handoff.Decision != nil {
+				head = handoff.Decision.Head
+			}
+			if head == "" && pr != nil {
+				head = pr.HeadSHA
+			}
+			if step.Type == plan.TypeImplementation || !s.plan.Implements(w.Task) {
+				if err := e.store.SetPassedHead(ctx, tx, issue.Key, issue.Generation, w.Task, head); err != nil {
+					return err
+				}
+			}
+			if step.Type == plan.TypeImplementation || lastPassed {
+				task, _ := s.plan.TaskOf(w.Task)
+				if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, w.Task, head, task.JoinedInputs); err != nil {
+					return err
+				}
+			}
+			if s.plan, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
+				return err
+			}
+		}
+	}
+	if w.TaskAttestations && w.Merges && row.To == w.afterSteps() && !movedBack {
+		ready, err := e.mergeAttested(ctx, tx, &s)
+		if err != nil {
+			return err
+		}
+		if !ready {
+			return e.waitAttestation(ctx, tx, s, trigger, handoff)
+		}
 	}
 	if trigger == TriggerReviewApproved && pr != nil && handoff.Decision != nil && e.cfg.SlotRule.OrMain().BindsPastReview {
 		binding := record.SlotBinding{Tree: issue.Tree, Generation: issue.Generation, Task: w.Task,
@@ -3964,7 +4026,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if written.Phase == phase.Done {
 		return e.leave(ctx, tx, written, "done")
 	}
-	if w.State == record.TaskDone {
+	if w.State.StepsPassed() {
 		return e.startReady(ctx, tx, written, s.plan, trigger, fmt.Sprintf("task %s passed its last step", w.Task))
 	}
 	return nil
@@ -4112,6 +4174,9 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	if to == phase.Done || to == phase.Verifying {
 		state = record.TaskDone
 	}
+	if w.TaskAttestations && !w.Merges && to == phase.Done {
+		state = record.TaskPassed
+	}
 	said := moveReason(trigger, issue.Phase, to, reason)
 	if err := e.nameMoveEnd(ctx, *w, *issue, trigger, placeNamed(place, to), handoff); err != nil {
 		return "", record.Issue{}, err
@@ -4216,6 +4281,10 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 			if run != nil && run.RetroBesideMerge != w.RetroBesideMerge {
 				w.walkLine(run.RetroBesideMerge)
 				s.plan.RetroBesideMerge = run.RetroBesideMerge
+			}
+			if run != nil {
+				w.TaskAttestations = run.TaskAttestations
+				s.plan.TaskAttestations = run.TaskAttestations
 			}
 		}
 	}

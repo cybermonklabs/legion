@@ -268,6 +268,7 @@ test("the phase ops' fields, as a host declares them, are every field of every o
       plan_rating: { type: "integer", minimum: 1, maximum: 5 },
       plan_reason: { type: "string" },
       return_to: { type: "integer", minimum: 1 },
+      failed_tasks: { type: "array", items: { type: "string" }, minItems: 1 },
       to: { enum: [...LEGION_PHASE_BACKWARD_TARGETS] },
       reason: { type: "string" },
       task: { type: "string" },
@@ -997,7 +998,7 @@ test("a root architect's handoff_complete with no plan rating is refused as unav
   }
   await expect(executePhaseOp(root.ops, { op: "handoff_complete", phase: "plan" })).rejects.toThrow(
     new Error(
-      `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to; ${refusal}`
+      `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, failed_tasks; ${refusal}`
     )
   );
   expect(root.routes).toEqual([]);
@@ -1058,7 +1059,7 @@ test("a field an op does not take is refused naming the fields the op takes", as
     ],
     [
       { op: "handoff_complete", summary: "x", phase: "plan", other: 1 },
-      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to',
+      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, failed_tasks',
     ],
   ] as const;
   for (const [input, message] of refusals) {

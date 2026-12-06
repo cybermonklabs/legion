@@ -59,6 +59,11 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 			return nil, err
 		}
 	}
+	passed := s.walk.State == record.TaskPassed
+	if passed {
+		// A passed task still has its recorded place, but no active step or process.
+		s.issue.Phase = record.PhaseAt(s.walk.Line, s.walk.Place, record.TaskRunning)
+	}
 	from, waited := record.StandsAt(s.issue), s.walk.Wait
 	if step, ok := standingStep(s.walk, s.issue); ok {
 		if err := e.nameEnd(ctx, s.issue, step, end); err != nil {
@@ -116,7 +121,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	}
 	e.logOnCommit(ctx, "workflow: a task is stopped", "issue", issue.Key, "tree", issue.Tree, "task", w.Task, "from", from, "reason", why,
 		"wait", waited)
-	if waited != record.StepWaitNone {
+	if waited != record.StepWaitNone || passed {
 		return nil, nil
 	}
 	role, err := StoppedStepRole(ctx, e.store, tx, issue)

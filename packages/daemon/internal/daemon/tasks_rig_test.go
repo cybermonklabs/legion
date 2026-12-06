@@ -108,6 +108,9 @@ type tasksRig struct {
 	merged map[int]string
 	// unserved is each request the fake GitHub answered 404 for no route of its own.
 	unserved []string
+	// attestationCompareControl is the one false ancestry answer of the old-test-pass control.
+	// It is guarded by githubMu and is empty in every positive walk.
+	attestationCompareControl string
 
 	// What the walk saw.
 	// queue holds the prompts nextPrompt took while waiting for others (takeStarts).
@@ -256,7 +259,9 @@ func (r *tasksRig) boot() {
 	if r.logs == nil {
 		r.logs, r.readClock = &syncBuffer{}, newSwitchClock(supervise.RealClock{})
 	}
-	r.pod = &tasksPod{Runtime: fake.NewRuntime(), rig: r, pods: map[string]string{}, copies: map[string]podCopy{}}
+	if r.pod == nil {
+		r.pod = &tasksPod{Runtime: fake.NewRuntime(), rig: r, pods: map[string]string{}, copies: map[string]podCopy{}}
+	}
 	r.pod.InPod = true
 	r.rt, r.built = r.pod.Runtime, &built{}
 	o := fakeRuntime(r.pod, r.built)
@@ -553,6 +558,13 @@ func (r *tasksRig) podLaunches() ([]podLaunch, []string) {
 // that knows no pull request, as the step records' GitHub answers them. Every other request is
 // a 404, noted for diagnose.
 func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
+	r.githubMu.Lock()
+	oldPassControl := r.attestationCompareControl != "" && req.URL.Path == r.attestationCompareControl
+	r.githubMu.Unlock()
+	if oldPassControl {
+		_, _ = io.WriteString(w, `{"status":"ahead","ahead_by":1,"behind_by":0}`)
+		return
+	}
 	rest, ofRepo := strings.CutPrefix(req.URL.Path, "/repos/"+liveRepo)
 	pull := strings.TrimPrefix(rest, "/pulls/")
 	_, numbered := strconv.Atoi(pull)
@@ -1268,6 +1280,8 @@ func (r *tasksRig) personReviews(number int, state, head string) string {
 func (r *tasksRig) test(c *stepClaimant, step taskStep) {
 	t := r.t
 	t.Helper()
+	r.inPod(step.dir, "fetch", "--quiet", "origin")
+	r.inPod(step.dir, "merge", "--quiet", "--ff-only", "origin/"+step.branch)
 	at := r.local(r.key, step.dir)
 	for _, path := range strings.Fields(r.inPod(step.dir, "ls-files")) {
 		content, err := os.ReadFile(filepath.Join(at, path))
@@ -1276,7 +1290,7 @@ func (r *tasksRig) test(c *stepClaimant, step taskStep) {
 		}
 		r.tested[path] = string(content)
 	}
-	req := api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass"}
+	req := api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass", Commit: r.inPod(step.dir, "rev-parse", "HEAD")}
 	req.HandoffID, req.HandoffVersion = r.writeHandoff(c.session, "test")
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the tester's completion of task %s = %d %s, want 200", step.task, status, body)

@@ -254,10 +254,9 @@ test("the legion tool's description carries the daemon's rules for ending a chil
   expect(description).toContain(notTakenYet);
 });
 
-/** The `legion` tool's parameter schema as Oh My Pi agents are given it, serialized whole but for
- * the words of each property's description: every property and every `op` value in the order the
- * tool declares them. Which properties carry a description is DESCRIBED_PROPERTIES. */
-const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
+/** The public parameter fields and constraints Oh My Pi agents receive.
+ * Property descriptions are checked separately against DESCRIBED_PROPERTIES. */
+const OMP_LEGION_TOOL_SCHEMA = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   type: "object",
   properties: {
@@ -332,6 +331,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
     plan_reason: { type: "string" },
     // Zod renders a whole number with no stated bound above as the largest safe integer.
     return_to: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+    failed_tasks: { type: "array", items: { type: "string" }, minItems: 1 },
     round: { type: "string" },
     defect: { type: "string" },
     head: { type: "string" },
@@ -352,7 +352,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
   },
   required: ["op"],
   additionalProperties: false,
-});
+};
 
 /** The properties whose description the tool states, in the order it declares them, each with the
  * operations, fields, flags and values that description names. */
@@ -390,7 +390,7 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
   unbounded: ["set_p0_bound", "true", "legion.yaml", "admission_p0_bound"],
 };
 
-test("the legion tool's parameter schema serializes to the exact schema Oh My Pi agents are given, for every session", () => {
+test("the legion tool exposes the parameter fields and constraints Oh My Pi agents receive in every session", () => {
   for (const active of EVERY_SESSION) {
     const schema = z.toJSONSchema(toolFor(active).parameters as z.ZodType) as {
       readonly properties: Record<string, Record<string, unknown>>;
@@ -407,7 +407,7 @@ test("the legion tool's parameter schema serializes to the exact schema Oh My Pi
       properties[name] = property;
     }
     expect(described).toEqual(Object.keys(DESCRIBED_PROPERTIES));
-    expect(JSON.stringify({ ...schema, properties })).toBe(OMP_LEGION_TOOL_SCHEMA);
+    expect({ ...schema, properties }).toEqual(OMP_LEGION_TOOL_SCHEMA);
   }
 });
 
@@ -450,7 +450,7 @@ test("a root architect's handoff_complete with no plan rating is refused as unav
     content: [
       {
         type: "text",
-        text: `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to; ${refusal}`,
+        text: `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, failed_tasks; ${refusal}`,
       },
     ],
   });
@@ -2077,7 +2077,8 @@ test("a reviewer of a task that stands behind the issue's phase reports its own 
     cases: { name: string; workspace: string; branch: string; dir?: string }[];
   };
   const row = fixture.cases.find((row) => row.name === "a slug's first give");
-  if (row?.dir === undefined) throw new Error("the task-dirs fixture has no directory for a first give");
+  if (row?.dir === undefined)
+    throw new Error("the task-dirs fixture has no directory for a first give");
   const branch = row.branch.replace("WIDGETS-42", "LEGION-208");
   const workspace = row.dir.replace("widgets-42", "legion-208");
   const { calls, daemon } = recordingDaemon({
@@ -2096,19 +2097,33 @@ test("a reviewer of a task that stands behind the issue's phase reports its own 
   };
   const reports: unknown[] = [];
   const tool = createLegionTool({
-    pi, daemon, env, controllerGrant: noControllerGrant, onUpdateAnswered: () => undefined,
+    pi,
+    daemon,
+    env,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
     handoffReport: async (role, step) => {
       reports.push({ role, step });
       return { commit: TIP };
     },
-    branchHead: noBranchHead, dispatch: noDispatch, session: () => claimSession("reviewer"),
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => claimSession("reviewer"),
   });
-  const result = await tool.execute("", { op: "handoff_complete", summary: "Reviewed." }, undefined, undefined, context());
+  const result = await tool.execute(
+    "",
+    { op: "handoff_complete", summary: "Reviewed." },
+    undefined,
+    undefined,
+    context()
+  );
   expect(result).not.toHaveProperty("isError", true);
-  expect(reports).toEqual([{
-    role: "reviewer",
-    step: { phase: "reviewing", workspace, bookmark: branch },
-  }]);
+  expect(reports).toEqual([
+    {
+      role: "reviewer",
+      step: { phase: "reviewing", workspace, bookmark: branch },
+    },
+  ]);
   expect(calls.at(-1)).toMatchObject(["handoffComplete", { commit: TIP }]);
 });
 

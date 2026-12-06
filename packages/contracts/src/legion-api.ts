@@ -3127,6 +3127,13 @@ export const LegionHandoffCompleteRequest = z
     planRating: legionPlanRatingScale(z.number()).optional(),
     planReason: legionPlanReason.optional(),
     returnTo: z.number().int().positive().optional(),
+    /** Failed implementation inputs, not step positions. A multi-input failure must name all
+     * failures; inputs not listed passed this read. Review failures use this field too. */
+    failedTasks: z
+      .array(nonEmptyString)
+      .min(1)
+      .refine((tasks) => new Set(tasks).size === tasks.length)
+      .optional(),
   })
   .refine(
     (request) => legionPlanRatingLoneField(request.planRating, request.planReason) === undefined,
@@ -3140,7 +3147,8 @@ export const LegionHandoffCompleteRequest = z
       request.checkOpenedAt === undefined ||
       (request.commit === undefined &&
         request.handoffId === undefined &&
-        request.handoffVersion === undefined),
+        request.handoffVersion === undefined &&
+        request.failedTasks === undefined),
     {
       message: "a report naming checkOpenedAt carries no commit, handoffId or handoffVersion",
     }
