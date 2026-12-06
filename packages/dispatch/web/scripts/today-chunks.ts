@@ -300,7 +300,9 @@ export function routeChunkRule(
 ): { breaks: string[]; lines: string[] } {
   const breaks: string[] = [];
   const lines: string[] = [];
-  if (routes.length === 0) breaks.push("the route list holds no route, so the rule reads nothing");
+  if (routes.length === 0) {
+    breaks.push("rule (5): the route list holds no route, so the rule reads nothing");
+  }
 
   // Each module of the chunks the entry chunks import statically, never following a dynamic
   // import, with the file of the first chunk, in the closure's order, whose sources hold it.
@@ -316,6 +318,7 @@ export function routeChunkRule(
   }
 
   for (const { id, load, module } of routes) {
+    const broke = breaks.length;
     const src = `src/${module}`;
     const dynamicEntry = dynamicEntryKey(manifest, src);
     let file: string | undefined;
@@ -323,23 +326,23 @@ export function routeChunkRule(
       file = dynamicEntry === null ? undefined : manifest.get(dynamicEntry)?.file;
       if (file === undefined) {
         breaks.push(
-          `route ${id} is lazy, but ${src} is no dynamic entry of the manifest, so its page has no chunk of its own`
+          `rule (5): route ${id} is lazy, but ${src} is no dynamic entry of the manifest, so its page has no chunk of its own`
         );
       }
     } else {
       if (dynamicEntry !== null) {
         breaks.push(
-          `route ${id} is eager, but ${src} is a dynamic entry of the manifest, so its page is a chunk of its own`
+          `rule (5): route ${id} is eager, but ${src} is a dynamic entry of the manifest, so its page is a chunk of its own`
         );
       }
       file = staticFiles.get(`${ROUTE_MODULE_DIR}${module}`);
       if (file === undefined) {
         breaks.push(
-          `route ${id} is eager, but ${src} is in the source map of no chunk the entry chunks import statically, the entry chunks included`
+          `rule (5): route ${id} is eager, but ${src} is in the source map of no chunk the entry chunks import statically, the entry chunks included`
         );
       }
     }
-    if (file !== undefined && (load === "lazy" || dynamicEntry === null)) {
+    if (file !== undefined && breaks.length === broke) {
       lines.push(`rule (5): route ${id} ${load} ${src} in ${file}`);
     }
   }
@@ -467,10 +470,15 @@ function main(outDir: string): number {
     );
   }
 
-  // Rule (5): every route of ROUTES loads as its entry says.
-  const routeRule = routeChunkRule(manifest, ROUTES, (file) => mapSources(outDir, file));
+  // Rule (5): every route of ROUTES loads as its entry says. Each chunk the rule reads is one
+  // rule (4) has read already, so its sources come from that read.
+  const keyOfFile = new Map([...manifest].map(([key, entry]) => [entry.file, key]));
+  const routeRule = routeChunkRule(manifest, ROUTES, (file) => {
+    const key = keyOfFile.get(file);
+    return key === undefined ? mapSources(outDir, file) : chunkOf(key).modules;
+  });
   for (const line of routeRule.lines) console.log(line);
-  breaks.push(...routeRule.breaks.map((line) => `rule (5): ${line}`));
+  breaks.push(...routeRule.breaks);
 
   for (const line of breaks) console.error(`today-chunks: ${line}`);
   return breaks.length === 0 ? 0 : 1;

@@ -319,7 +319,7 @@
                   },
                   {
                     "group": ["**/*Page", "**/*Page/**"],
-                    "message": "A ui module (features/*/ui/) imports no page: web/src/route-table.tsx is the one module that imports a page."
+                    "message": "A ui module (features/*/ui/) imports no page: a page is drawn by the router (web/src/route-table.tsx) or by another page."
                   },
                   {
                     "group": [

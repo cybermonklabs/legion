@@ -445,7 +445,7 @@ function readRoutePaths(program: Program, unread: Set<string>): Map<string, stri
 interface RouteDrawing {
   readonly route: ts.Node;
   readonly page: ts.Node;
-  readonly hosts: readonly Comp[];
+  readonly parents: readonly Comp[];
 }
 
 /** The one `<Route>` of `app.tsx` in a map over `ROUTES`, read as drawing each entry's page at
@@ -497,10 +497,10 @@ function readRouteDrawing(program: Program, unread: Set<string>): RouteDrawing |
     ts.forEachChild(node, visit);
     if (!ts.isJsxSelfClosingElement(node) && !ts.isJsxElement(node)) return;
     if (text(tagOf(node) as ts.Node) !== "Route") return;
-    const entries = mapAround(node, (list) => resolves(list, ROUTES_ID));
-    if (entries === undefined) return;
+    const perEntry = mapAround(node, (list) => resolves(list, ROUTES_ID));
+    if (perEntry === undefined) return;
     inMap += 1;
-    const entry = entries.parameters[0];
+    const entry = perEntry.parameters[0];
     /** Whether `of` reads the field `name` of the entry: `route.paths`, `route.id`. */
     const field = (of: ts.Node | undefined, name: string) =>
       entry !== undefined &&
@@ -514,7 +514,7 @@ function readRouteDrawing(program: Program, unread: Set<string>): RouteDrawing |
     const local = tag !== undefined && ts.isIdentifier(tag) ? lookup(tag, scope) : undefined;
     const drawn =
       local?.kind === "local" && local.element === undefined ? local.decl.initializer : undefined;
-    const hosts = drawnIn(program, node);
+    const parents = drawnIn(program, node);
     let why: string | undefined;
     if (path === undefined || paramOf(passedExpression(attribute(node, "path"))) !== path) {
       why = "takes its path from no map over its entry's paths";
@@ -526,11 +526,11 @@ function readRouteDrawing(program: Program, unread: Set<string>): RouteDrawing |
       !field(drawn.argumentExpression, "id")
     ) {
       why = "draws no ROUTE_COMPONENTS[<entry>.id] of route-table.tsx as its element";
-    } else if (hosts.length === 0) {
+    } else if (parents.length === 0) {
       why = "is drawn by no component the census reads";
     }
     if (why === undefined && page !== undefined) {
-      read.push({ hosts, page, route: node });
+      read.push({ page, parents, route: node });
     } else {
       unread.add(
         `${where(node)}: the <Route> in the map over ROUTES ${why}, so the census cannot say which page it draws where`
@@ -551,9 +551,9 @@ function readRouteDrawing(program: Program, unread: Set<string>): RouteDrawing |
   return read.length === 1 ? read[0] : undefined;
 }
 
-/** The walk up from a page of `ROUTES` in `host`, read from `ROUTES` rather than walked: one route
- *  line for each path of its entry, at the `<Route>` that draws it there. */
-function routeWalk(route: ts.Node, paths: readonly string[], host: Comp): Walked {
+/** The walk up from a page of `ROUTES` in `parent`, read from `ROUTES` rather than walked: one
+ *  route line for each path of its entry, at the `<Route>` that draws it there. */
+function routeWalk(route: ts.Node, paths: readonly string[], parent: Comp): Walked {
   return {
     items: paths.map(
       (path): Item => ({
@@ -563,7 +563,7 @@ function routeWalk(route: ts.Node, paths: readonly string[], host: Comp): Walked
         inside: false,
         kind: "route",
         route: true,
-        unit: host,
+        unit: parent,
       })
     ),
     receivers: new Set(),
@@ -582,7 +582,8 @@ interface UnfollowedDrawing {
  *  sees no element that draws them, so a climb that reaches one stops there without a word. Every
  *  other component a climb reaches that no element draws and that is no page of `ROUTES` is
  *  unread. So is an entry here that no climb reaches, or whose component the census now sees
- *  drawn, so the list holds no more than it must. */
+ *  drawn, so the list holds no more than it must. dispatch://INFRA-8123 teaches the census both
+ *  drawings, with the coverage rows they then need, and takes both entries off this list. */
 const UNFOLLOWED_DRAWINGS: Readonly<Record<string, UnfollowedDrawing>> = {
   "features/dashboard/DashboardTab.tsx#DashboardTab": {
     drawnAt:
@@ -714,10 +715,10 @@ export function readTrees(program: Program): Trees {
       // at each path of its entry; a use of it elsewhere is climbed as any other.
       const paths = routePaths.get(step.id);
       if (paths !== undefined && routeDrawing !== undefined) {
-        const { hosts, page, route } = routeDrawing;
+        const { page, parents, route } = routeDrawing;
         const places = routePlaces.get(step.id) ?? new Map<string, Edge>();
         routePlaces.set(step.id, places);
-        for (const parent of hosts) {
+        for (const parent of parents) {
           reach(places, page, parent, (drawer) => routeWalk(route, paths, drawer));
         }
       }

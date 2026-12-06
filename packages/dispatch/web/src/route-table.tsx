@@ -17,12 +17,12 @@ import { RepliesRedirect } from "./replies-redirect";
 import type { ROUTES, RouteId } from "./route-data";
 
 /** The id of each entry of ROUTES whose page loads in a chunk of its own. */
-export type LazyRouteId = Extract<(typeof ROUTES)[number], { readonly load: "lazy" }>["id"];
+type LazyRouteId = Extract<(typeof ROUTES)[number], { readonly load: "lazy" }>["id"];
 
 /**
  * Each lazy entry's loader: the dynamic import of its `module`, resolving to its export
- * `component`, as a `lazy` page's import did in app.tsx, so Rollup still tree-shakes the module's
- * other exports. tsc refuses a lazy id with no loader and a loader for any other key.
+ * `component`, so Rollup still tree-shakes the module's other exports. tsc refuses a lazy id with
+ * no loader and a loader for any other key.
  */
 export const ROUTE_LOADERS = {
   answers: () => import("./features/answers/AnswersPage").then((module) => module.AnswersPage),

@@ -5,15 +5,14 @@
  * modules and the build's checks read the routes here without loading React, React Router or a
  * page, so this module imports nothing and each path is a literal. Five of the paths are also
  * constants of features/refs/page-routes.ts, which loads React Router; route-table.test.ts holds
- * each of those literals to its constant. INFRA-7729 later generates this list from each
- * feature's own route files.
+ * each of those literals to its constant.
  *
- * The entries are in the order of each one's first path, the order app.tsx wrote its routes in
- * before this list. React Router 6 ranks sibling routes by the score of their segments and breaks
- * a tie by their order, so two tied paths that can match one address keep their order here:
- * `/agents/broadcasts/:id` stays before `/agents/:sessionId/live`, and `/agents/broadcasts/live`
- * draws BroadcastPage. `/credentials/*` joins the Inbox's entry, the first, and ties with no
- * route: `/credentials/machine` scores higher, and no other path starts with `/credentials`.
+ * The entries are in the order of each one's first path. React Router 6 ranks sibling routes by
+ * the score of their segments and breaks a tie by their order, so two tied paths that can match
+ * one address keep their order here: `/agents/broadcasts/:id` stays before
+ * `/agents/:sessionId/live`, and `/agents/broadcasts/live` draws BroadcastPage. `/credentials/*`
+ * joins the Inbox's entry, the first, and ties with no route: `/credentials/machine` scores
+ * higher, and no other path starts with `/credentials`.
  */
 
 /** One route of the router: a page, or the one redirect. A field a later change adds is optional. */
