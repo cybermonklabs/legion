@@ -1216,8 +1216,8 @@ func relayClaimHolder(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 }
 
 // relayCopyFrame is the session relay's copy of a frame (keepTakenRoleFrame) within
-// roleKeepPublishWindow on the listener's clock (cfg.clk()), or the error the relayCopy seam
-// forces.
+// roleKeepPublishWindow, armed on the delivery configuration's clock as a keep's is
+// (keepRoleMessage), or the error the relayCopy seam forces.
 func relayCopyFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, seq uint64) error {
 	if refuse := cfg.takeoverFaults.faults().relayCopy; refuse != nil {
 		if err := refuse(role, seq); err != nil {

@@ -41,8 +41,10 @@ const sessionSuccessorsPattern = "/v1/sessions/{session}/successors"
 // names a principal no broker token acts for, so Dispatch refuses every broker-token successor
 // reply it reads it for, as it refuses one against a listener that predates the route.
 //
-// The read runs within sendRequestBudget of the request's own context, as the registry route's
-// does, and one that did not answer is the bus-unavailable 503 with Retry-After: 1
+// The read runs within the route's budget (listenerSendRequestBudget) of the request's own
+// context, as the registry route's does, on the listener's clock (listenerDeps.clk, the real one
+// in every deployment), as is each read of a principal inside it (recordedPrincipal), and one that
+// did not answer is the bus-unavailable 503 with Retry-After: 1
 // (writeBusUnavailable). A listener whose known-session bucket is not open can read no principal
 // any session registered as, so it names no successor, as the claim route refuses every handover
 // there (knownBucketNotOpenRefusal), and answers 200 rather than 503: the bucket opens only once
@@ -104,7 +106,8 @@ func sessionSuccessorsHandler(d *listenerDeps) http.HandlerFunc {
 // record of, has none, and so has every session on a listener whose known-session store cannot
 // answer (principalUnavailable: its bucket is not open, or it has no store). A read that did not
 // answer - one the request's budget ended before the whole chain was read among them - is the
-// error, never a list that names part of the chain.
+// error, never a list that names part of the chain. Each read of a principal is bounded on clk
+// (recordedPrincipal).
 func handoverSuccessors(ctx context.Context, clk clock.Timeouts, client *bus.Client, known *session.KnownSessions, sessionID string) (string, []string, error) {
 	principal, state, err := recordedPrincipal(ctx, clk, known, sessionID)
 	if err != nil || state != principalRecorded {

@@ -34,7 +34,8 @@ type sessionConsumerRig struct {
 }
 
 // newSessionConsumerRig is the rig on a server of its own, its session registry opened with
-// sessionOptions beside the harness's own (newListenerDeliveryHarnessOn).
+// sessionOptions beside the harness's own (newListenerDeliveryHarnessOn), and its listener's client
+// waiting to the shared give-up for its JetStream requests (answeredRequests).
 func newSessionConsumerRig(t *testing.T, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
 	t.Helper()
 	url := testnats.URL(t)
@@ -51,9 +52,20 @@ func newSessionConsumerRigOn(t *testing.T, client *bus.Client, url string, sessi
 	return newSessionConsumerRigWithConnections(t, client, url, url, nil, nil, sessionOptions...)
 }
 
+// newSessionConsumerRigWithConnections is newSessionConsumerRigOn with the session-consumer
+// connection on deliveryURL and the test's view of the session consumers on observerURL, each with
+// its options. Both connections' JetStream requests wait to the shared give-up and their own bounds
+// are held (heldClient), unless their options set their own.
 func newSessionConsumerRigWithConnections(t *testing.T, client *bus.Client, observerURL, deliveryURL string, observerOptions, deliveryOptions []bus.ConnectOption, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
 	t.Helper()
-	harness := newListenerDeliveryHarnessOn(t, client, sessionOptions...)
+	return newSessionConsumerRigOnHarness(t, newListenerDeliveryHarnessOn(t, client, sessionOptions...), observerURL, deliveryURL, observerOptions, deliveryOptions)
+}
+
+// newSessionConsumerRigOnHarness is newSessionConsumerRigWithConnections over harness, a delivery
+// harness its caller opened (newListenerDeliveryHarnessWith), and that harness's client.
+func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarness, observerURL, deliveryURL string, observerOptions, deliveryOptions []bus.ConnectOption) *sessionConsumerRig {
+	t.Helper()
+	client := harness.client
 	// The connection is opened with the threshold this listener's own windows derive, as main
 	// opens it (inactiveThresholdFor), so every consumer the rig creates carries what a
 	// deployment with these windows would give it.

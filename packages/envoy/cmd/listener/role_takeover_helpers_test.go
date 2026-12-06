@@ -719,22 +719,16 @@ func newRelayBounds() *heldBounds {
 	return &heldBounds{Fake: clocktest.New(time.Now())}
 }
 
-// answeredClient is options with a request wait (bus.WithRequestWait) of the time left to the
-// test's give-up (testwait.GiveUpAt) put first, for a bus client whose requests a row needs
-// answered: the stream ensure at each connect and the requests of the client's own JetStream
-// context (bus.Client.JS). The bus's own ten seconds are a margin a loaded runner can pass, and a
-// request answered after them would end as one nobody answered and fail the row; the time left to
-// the give-up is past every guard of the row, so a request left unanswered ends at the shared
-// give-up, where the row's own wait fails naming what it waited for. Under -timeout 0, whose waits
-// have no end, it puts no wait first and the client keeps the bus's. An option in options wins
-// over it, as each option applies over the ones before it.
+// answeredClient is options with the give-up's request wait (answeredRequests) put first, for a bus
+// client whose requests a row needs answered: the stream ensure at each connect and the requests of
+// the client's own JetStream context (bus.Client.JS). The bus's own ten seconds are a margin a
+// loaded runner can pass, and a request answered after them would end as one nobody answered and
+// fail the row; the time left to the give-up is past every guard of the row, so a request left
+// unanswered ends at the shared give-up, where the row's own wait fails naming what it waited for.
+// An option in options wins over it, as each option applies over the ones before it.
 func answeredClient(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
 	t.Helper()
-	end, bounded := testwait.GiveUpAt(t)
-	if !bounded {
-		return options
-	}
-	return append([]bus.ConnectOption{bus.WithRequestWait(time.Until(end))}, options...)
+	return append([]bus.ConnectOption{answeredRequests(t)}, options...)
 }
 
 // heldClient is answeredClient with the client's own bounds held as well, for a bus client whose
