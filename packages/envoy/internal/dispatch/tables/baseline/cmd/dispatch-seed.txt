@@ -2,13 +2,14 @@ dynamic func commentCreatedPayload sites=1 writes=
 dynamic func refreshSearchTermStatsBeforeSnapshots sites=2 writes=
 dynamic func refuseFilledDatabase sites=1 writes=
 dynamic func seedRun.checkNoOwedWork sites=1 writes=
+dynamic func seedRun.issuePayloads sites=1 writes=
 dynamic func seedRun.reportDistributions sites=1 writes=
 dynamic func seedRun.rowCounts sites=1 writes=
 dynamic func seedRun.settleEventCounters sites=1 writes=
-dynamic func seedRun.statusMovePayloads sites=1 writes=
 dynamic func seedRun.writeComments sites=1 writes=
-dynamic func seedRun.writeEmbeddings sites=1 writes=
+dynamic func seedRun.writeEmbeddings sites=3 writes=
 dynamic func transitionAsk sites=1 writes=
+owner decl hnswIndexes sites=4 writes=embeddings
 owner decl recordExcerptsBeforeFreshness sites=1 writes=refs
 owner decl recordExcerptsBeforeOwed sites=1 writes=reference_excerpt_freshness,refs
 owner decl searchTermStatsBeforeSnapshotsPrelude sites=2 writes=search_term_stats,search_term_totals
@@ -21,7 +22,7 @@ owner func seedRun.writeArchitecture sites=4 writes=architecture_snapshots,archi
 owner func seedRun.writeAsks sites=3 writes=ask_followers,asks,events
 owner func seedRun.writeDeliveries sites=1 writes=events
 owner func seedRun.writeDocument sites=2 writes=artifact_versions,artifacts
-owner func seedRun.writeEmbeddings sites=2 writes=embeddings
+owner func seedRun.writeEmbeddings sites=1 writes=embeddings
 owner func seedRun.writeEvents sites=1 writes=events
 owner func seedRun.writeIssueComponents sites=2 writes=issue_component_members,issue_components
 owner func seedRun.writeIssueLinks sites=1 writes=issue_links
@@ -29,7 +30,8 @@ owner func seedRun.writeIssues sites=1 writes=issues
 owner func seedRun.writeMessages sites=1 writes=messages
 owner func seedRun.writeProjects sites=2 writes=people,projects
 owner func seedRun.writeSessionMention sites=1 writes=refs
-owner func transitionAsk sites=2 writes=asks
+place decl hnswIndexes sites=4 writes=embeddings
+place decl keywordFillCursorAndNewest sites=1 writes=
 place decl owedWorkCounts sites=1 writes=
 place decl recordExcerptsBeforeFreshness sites=1 writes=refs
 place decl recordExcerptsBeforeOwed sites=1 writes=reference_excerpt_freshness,refs
@@ -52,6 +54,8 @@ place func seedRun.buildTermStatistics sites=1 writes=
 place func seedRun.checkNoOwedWork sites=5 writes=
 place func seedRun.commentsCarryAnswers sites=1 writes=
 place func seedRun.embeddedRows sites=1 writes=
+place func seedRun.issuePayloads sites=1 writes=
+place func seedRun.keywordFillStanding sites=1 writes=
 place func seedRun.ownerLastSeqs sites=1 writes=
 place func seedRun.report sites=1 writes=
 place func seedRun.reportDistributions sites=17 writes=
@@ -61,7 +65,6 @@ place func seedRun.rowCounts sites=1 writes=
 place func seedRun.settleEventCounters sites=5 writes=artifacts,issues,projects
 place func seedRun.settleOwedWork sites=1 writes=block_grammar_owed
 place func seedRun.settleSearchItems sites=1 writes=
-place func seedRun.statusMovePayloads sites=1 writes=
 place func seedRun.vacuum sites=1 writes=
 place func seedRun.writeArchitecture sites=4 writes=architecture_snapshots,architecture_sources,component_depends,components
 place func seedRun.writeAsks sites=3 writes=ask_followers,asks,events
@@ -76,4 +79,4 @@ place func seedRun.writeIssues sites=1 writes=issues
 place func seedRun.writeMessages sites=1 writes=messages
 place func seedRun.writeProjects sites=2 writes=people,projects
 place func seedRun.writeSessionMention sites=1 writes=refs
-place func transitionAsk sites=3 writes=asks
+place func transitionAsk sites=1 writes=

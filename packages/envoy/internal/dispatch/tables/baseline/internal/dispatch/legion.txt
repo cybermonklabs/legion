@@ -2,11 +2,14 @@ dynamic func insertObservations sites=1 writes=
 dynamic func readHandoffIssues sites=1 writes=
 dynamic func readPosition sites=2 writes=
 dynamic func readSessionIssues sites=1 writes=
+place decl cursorQuery sites=1 writes=
 place decl insertRead sites=1 writes=legion_reads
+place decl lockedCursorQuery sites=1 writes=
 place func DeleteSettings sites=1 writes=legion_settings
 place func FirstSessionEvents sites=1 writes=
 place func GetSettings sites=1 writes=
 place func Intake.applyBatch sites=3 writes=legion_event_cursors,legion_event_parts,legion_reads
+place func ListAdmissionBlocks sites=1 writes=
 place func ListSettings sites=1 writes=
 place func NotifyRead sites=1 writes=
 place func PruneReads sites=1 writes=legion_reads
@@ -20,7 +23,7 @@ place func insertObservations sites=2 writes=
 place func lockCursor sites=1 writes=legion_event_cursors
 place func owe sites=1 writes=legion_event_cursors
 place func readHandoffIssues sites=3 writes=
-place func readPosition sites=4 writes=
+place func readPosition sites=5 writes=
 place func readSessionIssues sites=3 writes=
 place func recordEvents sites=1 writes=legion_observations
 place func recordObservations sites=1 writes=legion_observations

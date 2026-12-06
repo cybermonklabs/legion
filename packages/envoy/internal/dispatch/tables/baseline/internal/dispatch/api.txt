@@ -94,7 +94,7 @@ dynamic func server.readDuplicateCandidates sites=3 writes=
 dynamic func server.readEventRows sites=1 writes=
 dynamic func server.readIssueAsks sites=1 writes=
 dynamic func server.readIssueAsksWithScope sites=1 writes=
-dynamic func server.readIssueParts sites=3 writes=
+dynamic func server.readIssueParts sites=4 writes=
 dynamic func server.readMyAgentRows sites=1 writes=
 dynamic func server.readMyAnswers sites=1 writes=
 dynamic func server.readMyReplies sites=1 writes=
@@ -165,6 +165,7 @@ owner func judgeSuggestionPage sites=2 writes=suggestion_outcome_cursor,write_su
 owner func markRequestKeyCommitted sites=1 writes=request_keys
 owner func markStatusChangeFinished sites=1 writes=request_keys
 owner func openCommentDeliveryAttempt sites=1 writes=comment_deliveries
+owner func putIssueRoleHoldersFrom sites=2 writes=issue_role_holders,issue_role_session_holders,project_role_holder_marks
 owner func queueCommentRow sites=1 writes=comments
 owner func queueRequestKeyRecovery sites=1 writes=request_keys
 owner func queueStatusChangeStep sites=1 writes=request_key_steps,request_keys
@@ -211,7 +212,6 @@ owner func server.openAsk sites=1 writes=asks
 owner func server.persistSuggestions sites=1 writes=write_suggestions
 owner func server.personalTokenActor sites=2 writes=agent_read_tokens,agent_tokens
 owner func server.putArchitectureSourceFrom sites=1 writes=architecture_sources
-owner func server.putIssueRoleHoldersFrom sites=2 writes=issue_role_holders,project_role_holder_marks
 owner func server.putSpecSource sites=1 writes=spec_sources
 owner func server.queueFileVersion sites=1 writes=artifact_versions
 owner func server.recordCommentDeliveryResolution sites=1 writes=comment_deliveries
@@ -299,12 +299,13 @@ place decl inboxRestoreAgentThreadRows sites=1 writes=user_agent_thread_dismisse
 place decl inboxRestoreThreads sites=1 writes=user_threads
 place decl issueArtifactsStatement sites=1 writes=
 place decl issueAskRepairCandidates sites=1 writes=
-place decl issueBlocksStatement sites=1 writes=
+place decl issueAsksOwed sites=1 writes=
 place decl issueCommentCountStatement sites=1 writes=
 place decl issueDesignGatesStatement sites=1 writes=
 place decl issueExternalLinksStatement sites=1 writes=
 place decl issueMarksQuery sites=1 writes=
 place decl issuePullRequestStatement sites=1 writes=
+place decl issueRoleHolderSetStatement sites=1 writes=
 place decl issueRoleHoldersStatement sites=1 writes=
 place decl issueRowStatement sites=1 writes=
 place decl issueRowStatementAtCut sites=1 writes=
@@ -386,6 +387,7 @@ place decl touchedSuggestions sites=1 writes=
 place decl unlinkedArtifactRead sites=1 writes=
 place decl userAgentStatesQuery sites=1 writes=
 place decl versionAtTheCutStatement sites=1 writes=
+place func IssueAsksOwed sites=1 writes=
 place func SpecForm.approvedSpecTexts sites=1 writes=
 place func answerReplyRows sites=1 writes=
 place func answerTransition sites=1 writes=
@@ -480,6 +482,7 @@ place func previousProjectRank sites=1 writes=
 place func probeRelatedCandidates sites=1 writes=
 place func projectOfRetractedCheck sites=1 writes=
 place func projectVisibility sites=1 writes=
+place func putIssueRoleHoldersFrom sites=5 writes=issue_role_holders,issue_role_session_holders,project_role_holder_marks
 place func queryAskReads sites=1 writes=
 place func queryControllerP0Role sites=1 writes=
 place func querySources sites=2 writes=
@@ -500,6 +503,7 @@ place func readInboxAgentRows sites=1 writes=
 place func readInboxDismissThreads sites=1 writes=
 place func readInboxReplyRows sites=1 writes=
 place func readIssuePriorityStanding sites=1 writes=
+place func readIssueRoleHolderSet sites=1 writes=
 place func readIssueRoleHolders sites=1 writes=
 place func readIssueWriteRows sites=1 writes=
 place func readItemBlockRows sites=1 writes=
@@ -529,6 +533,8 @@ place func runSuggestionRules sites=1 writes=
 place func scanAskReaches sites=1 writes=
 place func searchAsOfKeywordLegs sites=2 writes=
 place func searchAsOfVersions sites=3 writes=
+place func searchMeaningIssueArm sites=2 writes=
+place func searchMeaningIssueArmJoined sites=1 writes=
 place func searchTermStatsProjects sites=1 writes=
 place func selectThreads sites=1 writes=
 place func server.acceptDeliveryAs sites=3 writes=message_deliveries
@@ -698,6 +704,7 @@ place func server.personalTokenActor sites=4 writes=agent_read_tokens,agent_toke
 place func server.pickRelatedTerms sites=1 writes=
 place func server.planCommentReply sites=1 writes=
 place func server.planMessageReply sites=1 writes=
+place func server.postDeliveryRank sites=1 writes=
 place func server.postHistory sites=2 writes=
 place func server.postIsDeleted sites=1 writes=
 place func server.projectOfArtifact sites=1 writes=
@@ -708,7 +715,6 @@ place func server.projectOfMessage sites=1 writes=
 place func server.projectOfProject sites=1 writes=
 place func server.putArchitectureSourceFrom sites=2 writes=architecture_sources
 place func server.putIssueDesignGates sites=1 writes=
-place func server.putIssueRoleHoldersFrom sites=4 writes=issue_role_holders,project_role_holder_marks
 place func server.putResultStateV2 sites=1 writes=
 place func server.putSpecSource sites=2 writes=spec_sources
 place func server.queueFileVersion sites=1 writes=artifact_versions

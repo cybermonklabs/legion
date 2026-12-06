@@ -3,6 +3,12 @@ owner: legion
 class: projection
 lifecycle: lasting
 as_of: refused-under-cut
-triggers: []
-functions: []
+triggers:
+  - name: role_holders_mirror
+    function: role_holders_mirror
+    owner: legion
+    writes:
+      - issue_role_session_holders
+functions:
+  - role_holders_mirror
 written_by: []

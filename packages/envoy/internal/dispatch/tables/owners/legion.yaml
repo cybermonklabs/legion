@@ -6,3 +6,4 @@ functions:
   - events_issue_sessions_updated
   - legion_observations_current
   - recompute_issue_session
+  - role_holders_mirror

@@ -144,6 +144,7 @@ place func Service.admitConditionalEdit sites=3 writes=doc_conditional_edit_queu
 place func Service.anchorBlockCandidates sites=1 writes=
 place func Service.backfillAnchorBlock sites=2 writes=
 place func Service.checkCompaction sites=1 writes=
+place func Service.checkTheEventLogUnderTheCursor sites=1 writes=
 place func Service.documentRooms sites=1 writes=
 place func Service.editNoticePass sites=1 writes=
 place func Service.historyReplacedUnderLock sites=1 writes=
@@ -155,7 +156,7 @@ place func Service.lockSettlementCursor sites=11 writes=
 place func Service.openAnchoredMarks sites=1 writes=
 place func Service.openAskBlocks sites=1 writes=
 place func Service.owedDocuments sites=1 writes=
-place func Service.readEventsAfterCursor sites=4 writes=block_index_event_cursors
+place func Service.readEventsAfterCursor sites=5 writes=block_index_event_cursors
 place func Service.readRoomIssueStates sites=1 writes=
 place func Service.rebuildUpload sites=1 writes=doc_retired_clients
 place func Service.recheckRemovedRooms sites=1 writes=
@@ -176,6 +177,7 @@ place func Service.sendDueEditNotices sites=1 writes=
 place func Service.sendEditNotice sites=3 writes=document_edit_notices
 place func Service.settleRoomWithin sites=1 writes=
 place func Service.settledEditNotice sites=1 writes=document_edit_notices
+place func Service.startAgainFromTheFirstEvent sites=1 writes=block_index_event_cursors
 place func Service.storedText sites=1 writes=
 place func Service.windowDocument sites=1 writes=
 place func Service.writeObjectNodesAnotherBuildWrote sites=1 writes=block_index_event_cursors

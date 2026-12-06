@@ -1,0 +1,1 @@
+place func ShipLinearly sites=3 writes=delivery_changes,deploys,pull_request_deploys

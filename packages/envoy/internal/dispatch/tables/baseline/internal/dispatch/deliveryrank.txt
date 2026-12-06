@@ -1,0 +1,4 @@
+dynamic func Loaded.readInputs sites=1 writes=
+place func Loaded.readInputs sites=1 writes=
+place func load sites=1 writes=
+place func readClosure sites=1 writes=

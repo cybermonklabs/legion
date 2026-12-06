@@ -26,7 +26,7 @@ import (
 // message arms) rather than a sequential scan sorted in memory. It explains searchQueryMeaning,
 // the shape a search that names no project runs (meaningProjectScope), every parameter bound as
 // runMeaningSearch binds it for one ($2 empty, $11 the fake embedder's identity), and reads each
-// meaning_<kind>_candidates subtree of the plan, so the statements under test are the ones search
+// candidate walk's subtree of the plan, so the statements under test are the ones search
 // runs, not a copy of them. The scoped shape's own plan is
 // TestTheScopedMeaningStatementReadsTheProjectIndex below. meaningQueryPlan forces
 // enable_seqscan and enable_sort off for this EXPLAIN only: a handful of test rows is too small
@@ -53,7 +53,12 @@ func TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan(t *testing.T) {
 	for kind, index := range searchMeaningArmIndexes {
 		t.Run(kind, func(t *testing.T) {
 			alias := "meaning_" + kind + "_candidates"
-			leg := root.find(func(node planNode) bool { return node.Alias == alias })
+			if kind == "issue" || kind == "ask" || kind == "message" {
+				alias = "meaning_" + kind + "_walk"
+			}
+			leg := root.find(func(node planNode) bool {
+				return node.SubplanName == "CTE "+alias || node.Alias == alias
+			})
 			if leg == nil {
 				t.Fatalf("the plan has no node for %s:\n%s", alias, planString(t, planJSON))
 			}
@@ -226,8 +231,8 @@ func TestTheCrossProjectQuestionStatementReadsTheHNSWIndex(t *testing.T) {
 // through embeddings_kind_project (migration 20261110155257) and a sort of them, not a walk of
 // embeddings_cosine filtered down to them: on the load-test deployment that is 800 of 800
 // windows in 13.7 ms against 2 of 800 in 225 ms (INFRA-988). The unscoped statement's own plan
-// is the test above, which reads embeddings_cosine for all five arms; one "$2 is empty, or it
-// matches" predicate would have to be planned once for all of them and can lose any.
+// is the test above, which reads each arm's HNSW index (searchMeaningArmIndexes); one "$2 is
+// empty, or it matches" predicate would have to be planned once for all of them and can lose any.
 //
 // Explain what the live read path picks for an unfiltered search of this project.
 //
@@ -417,6 +422,7 @@ type planNode struct {
 	RecheckCond string     `json:"Recheck Cond,omitempty"`
 	Filter      string     `json:"Filter,omitempty"`
 	JoinFilter  string     `json:"Join Filter,omitempty"`
+	SubplanName string     `json:"Subplan Name,omitempty"`
 	Plans       []planNode `json:"Plans,omitempty"`
 }
 

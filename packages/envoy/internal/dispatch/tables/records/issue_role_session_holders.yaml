@@ -1,0 +1,9 @@
+table: issue_role_session_holders
+owner: legion
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by:
+  - role_holders_mirror

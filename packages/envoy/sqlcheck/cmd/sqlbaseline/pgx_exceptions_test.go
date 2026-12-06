@@ -114,6 +114,42 @@ func TestSharedPGXExceptionsDoNotHideOwnedFiles(t *testing.T) {
 	}
 }
 
+// TestAPGXGlobNamesExactlyAFileWhoseNameHoldsGlobCharacters: the baseline must be able to hold a
+// file whose name holds a character depguard's glob reads as syntax, as the API's route files
+// named for a {key} do, so pgxGlob escapes each such character and anchoredPGXPath reads the
+// escaped glob back as that one file; an unescaped glob character, a dangling escape and a `$`
+// name no exact file.
+func TestAPGXGlobNamesExactlyAFileWhoseNameHoldsGlobCharacters(t *testing.T) {
+	for _, tc := range []struct {
+		name, glob string
+	}{
+		{"packages/envoy/api/own.go", "!${config-path}/api/own.go"},
+		{"packages/envoy/api/route_api_v2_projects_{key}_delivery-rank+post.go", `!${config-path}/api/route_api_v2_projects_\{key\}_delivery-rank+post.go`},
+		{"packages/envoy/api/odd[1]*?.go", `!${config-path}/api/odd\[1\]\*\?.go`},
+	} {
+		glob, ok := pgxGlob(tc.name)
+		if !ok || glob != tc.glob {
+			t.Errorf("pgxGlob(%q) = %q, %t; want %q, true", tc.name, glob, ok, tc.glob)
+		}
+		if name, exact := anchoredPGXPath(tc.glob); !exact || name != tc.name {
+			t.Errorf("anchoredPGXPath(%q) = %q, %t; want %q, true", tc.glob, name, exact, tc.name)
+		}
+	}
+	if glob, ok := pgxGlob("packages/envoy/api/$cost.go"); ok {
+		t.Errorf("pgxGlob of a name holding $ = %q, want none: golangci-lint substitutes ${...}", glob)
+	}
+	for _, glob := range []string{
+		"!${config-path}/api/route_{key}.go",
+		"!${config-path}/api/*.go",
+		`!${config-path}/api/own.go\`,
+		`!${config-path}/api/o\wn.go`,
+	} {
+		if name, exact := anchoredPGXPath(glob); exact {
+			t.Errorf("anchoredPGXPath(%q) = %q, true; want no exact file", glob, name)
+		}
+	}
+}
+
 func TestPGXExceptionsNameTheRetainedGlobOfARename(t *testing.T) {
 	const (
 		oldGlob = "!${config-path}/api/old.go"

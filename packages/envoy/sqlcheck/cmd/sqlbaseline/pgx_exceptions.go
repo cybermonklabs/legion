@@ -80,23 +80,56 @@ func pgxExceptions(data []byte) (pgxGroups, error) {
 	return groups, nil
 }
 
+// pgxGlobSpecial holds the characters depguard's glob library (github.com/gobwas/glob) reads as
+// syntax; a backslash before one of them matches it literally.
+const pgxGlobSpecial = `\*?[]{}`
+
 // anchoredPGXPath accepts only an exact Envoy-relative path, so a shared exemption
-// cannot also match a file of the same name under a module's directory.
+// cannot also match a file of the same name under a module's directory. A file whose name holds
+// a glob character, such as a route file named for its {key}, is exact where each such character
+// is escaped with a backslash; the answer is the file's path with the escapes taken out.
 func anchoredPGXPath(glob string) (string, bool) {
-	rel, ok := strings.CutPrefix(glob, pgxPathPrefix)
-	if !ok || rel == "." || !fs.ValidPath(rel) || strings.ContainsAny(rel, `*?[]{}\$`) {
+	escaped, ok := strings.CutPrefix(glob, pgxPathPrefix)
+	if !ok || strings.Contains(escaped, "$") {
 		return "", false
 	}
-	return path.Join("packages/envoy", rel), true
+	var rel strings.Builder
+	for i := 0; i < len(escaped); i++ {
+		c := escaped[i]
+		if c == '\\' {
+			if i+1 == len(escaped) || !strings.ContainsRune(pgxGlobSpecial, rune(escaped[i+1])) {
+				return "", false
+			}
+			i++
+			rel.WriteByte(escaped[i])
+			continue
+		}
+		if strings.ContainsRune(pgxGlobSpecial, rune(c)) {
+			return "", false
+		}
+		rel.WriteByte(c)
+	}
+	if rel.Len() == 0 || rel.String() == "." || !fs.ValidPath(rel.String()) {
+		return "", false
+	}
+	return path.Join("packages/envoy", rel.String()), true
 }
 
+// pgxGlob is the exemption that names exactly the file name, escaping its glob characters.
 func pgxGlob(name string) (string, bool) {
 	rel, ok := strings.CutPrefix(name, envoyPath)
 	if !ok {
 		return "", false
 	}
-	glob := pgxPathPrefix + rel
-	if _, exact := anchoredPGXPath(glob); !exact {
+	var escaped strings.Builder
+	for _, c := range rel {
+		if strings.ContainsRune(pgxGlobSpecial, c) {
+			escaped.WriteByte('\\')
+		}
+		escaped.WriteRune(c)
+	}
+	glob := pgxPathPrefix + escaped.String()
+	if exact, ok := anchoredPGXPath(glob); !ok || exact != name {
 		return "", false
 	}
 	return glob, true
