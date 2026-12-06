@@ -57,6 +57,7 @@ from ci_filter_coverage import (
     RepositoryInputError,
     around_reason,
     called_workflows,
+    carried_names,
     clean_dir,
     conditions,
     error,
@@ -64,7 +65,6 @@ from ci_filter_coverage import (
     job_up_to,
     load_repository_yaml,
     pin_difference,
-    quoted_names,
     read_repository_text,
     script_lines,
     squash,
@@ -204,7 +204,7 @@ def check_push_conditions(documents: dict, problems: list) -> None:
 # the check a failure; .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own
 # and .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step say so.
 # Such a job is read by the name it can carry, not by its id: its `name:`, or its id where it has
-# none, as a plain word or each name quoted in an expression (quoted_names). So ci-ok-merge-group,
+# none, as a plain word or each name quoted in an expression (carried_names). So ci-ok-merge-group,
 # whose name is ci-ok on a merge group, the one event it runs on, is held as ci-ok is, though its
 # `if:` admits a merge group alone.
 # A MERGE_GROUP_CHECKS job is the exception, held as a merge-group-only job is: its name is an
@@ -234,7 +234,7 @@ def check_rerun_guard(document: dict, problems: list) -> None:
     for job_id, job in (document.get("jobs") or {}).items():
         condition = str((job or {}).get("if", ""))
         named = str((job or {}).get("name", job_id)).strip()
-        checks = (({named} if "${{" not in named else quoted_names(named)) & set(REQUIRED_CHECKS)) - set(MERGE_GROUP_CHECKS)
+        checks = (carried_names(named) & set(REQUIRED_CHECKS)) - set(MERGE_GROUP_CHECKS)
         if checks:
             if found.search(condition) or ATTEMPT_ONE.search(condition):
                 problems.append(error(WORKFLOW, f"job {job_id} is named for a check main's ruleset "

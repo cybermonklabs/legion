@@ -2874,35 +2874,14 @@ from ci_router_outputs import Evaluator, expression_of, interpolate, text_of, tr
 holder, state = json.loads(sys.argv[1]), json.loads(sys.argv[2])
 failed = state["failed"]
 STATUS = re.compile(r"\b(?:success|failure|cancelled|always)\s*\(", re.I)
-
-
-class Runner(Evaluator):
-    def __init__(self):
-        super().__init__({"steps": {i: {"outputs": s.get("outputs") or {}} for i, s in state["steps"].items()}})
-        known = {"github.event_name": "merge_group", "github.run_attempt": state["attempt"], "github.sha": state["sha"],
-                 "github.token": "t", "github.event.pull_request.head.sha": None,
-                 "job.status": "failure" if failed else "success", "job.check_run_id": state["check_run_id"]}
-        for step_id, step in state["steps"].items():
-            known[f"steps.{step_id}.outcome"] = step.get("outcome")
-            known[f"steps.{step_id}.conclusion"] = step.get("conclusion")
-        self.known = {path.lower(): value for path, value in known.items()}
-
-    def primary(self):
-        kind, value = self.items[self.at]
-        following = self.items[self.at + 1][1] if self.at + 1 < len(self.items) else None
-        if kind == "name" and following != "(" and value.lower() in self.known:
-            self.at += 1
-            return self.known[value.lower()]
-        return super().primary()
-
-    def call(self, function):
-        name = function.lower()
-        if name in ("success", "failure", "cancelled", "always"):
-            self.take("(")
-            self.take(")")
-            return {"success": not failed, "failure": failed, "cancelled": False, "always": True}[name]
-        return super().call(function)
-
+known = {"github.event_name": "merge_group", "github.run_attempt": state["attempt"], "github.sha": state["sha"],
+         "github.token": "t", "github.event.pull_request.head.sha": None,
+         "job.status": "failure" if failed else "success", "job.check_run_id": state["check_run_id"]}
+for step_id, step in state["steps"].items():
+    known[f"steps.{step_id}.outcome"] = step.get("outcome")
+    known[f"steps.{step_id}.conclusion"] = step.get("conclusion")
+runner = Evaluator({"steps": {i: {"outputs": s.get("outputs") or {}} for i, s in state["steps"].items()}}, known=known,
+                   status={"success": not failed, "failure": failed, "cancelled": False, "always": True})
 
 condition = holder.get("if", "success()")
 if isinstance(condition, bool):
@@ -2913,8 +2892,8 @@ else:
     expression = text if inner is None else inner
     if not STATUS.search(expression):
         expression = f"success() && ({expression})"
-    runs = truthy(Runner().evaluate(expression))
-env = {str(k): text_of(interpolate(v, Runner())) for k, v in (holder.get("env") or {}).items()} if runs else {}
+    runs = truthy(runner.evaluate(expression))
+env = {str(k): text_of(interpolate(v, runner)) for k, v in (holder.get("env") or {}).items()} if runs else {}
 print(json.dumps({"runs": runs, "env": env}))
 PY
 starts() { PYTHONPATH=$script_dir python3 -c "$starts_py" "$1" "$2"; }

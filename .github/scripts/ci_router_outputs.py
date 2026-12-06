@@ -159,8 +159,16 @@ def equal(a, b):
 
 
 class Evaluator:
-    def __init__(self, context):
+    """Evaluates an expression over `context`. A caller that reads an expression outside the
+    changes job hands it what that place holds besides: `known`, context paths read as given, in
+    any case as GitHub reads them, before MODELLED is asked; and `status`, what each status
+    function it reads (`always`, `cancelled`, `success`, `failure`) answers. Both are empty by
+    default, so a status function is refused, as is a context neither `known` nor MODELLED holds."""
+
+    def __init__(self, context, known=None, status=None):
         self.context = context
+        self.known = {path.lower(): value for path, value in (known or {}).items()}
+        self.status = {name.lower(): answer for name, answer in (status or {}).items()}
 
     def evaluate(self, text):
         self.items, self.at = tokens(text), 0
@@ -226,6 +234,8 @@ class Evaluator:
                 return None
             if self.peek() == "(":
                 return self.call(value)
+            if value.lower() in self.known:
+                return self.known[value.lower()]
             if not MODELLED.fullmatch(value):
                 raise Refused(f"context {value} is outside the modelled contexts")
             return self.lookup(value)
@@ -233,6 +243,9 @@ class Evaluator:
 
     def call(self, function):
         self.take("(")
+        if function.lower() in self.status:
+            self.take(")")
+            return self.status[function.lower()]
         args = [self.either()]
         while self.peek() == ",":
             self.take()

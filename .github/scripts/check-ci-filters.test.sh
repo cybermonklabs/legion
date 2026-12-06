@@ -3193,12 +3193,12 @@ check "saying ci-ok runs on no merge group" \
 
 # I3, over the repository's own ci.yaml and large-pr-lanes.yaml rather than this file's fixture:
 # the one job that carries ci-ok on each event check_ci_ok reads. ci_filter_coverage.py's
-# ci_ok_carriers(documents) takes the documents check_ci_ok takes, each workflow file loaded by its
-# repository-relative path, ci.yaml's and every workflow that calls ci.yaml, as check() builds them
-# (.github/workflows/large-pr-lanes.yaml among them), and returns, for each event by its label, the
-# sorted names of the jobs that can carry ci-ok there: a job of ci.yaml by its id, and under the
-# call of ci.yaml that large-pr-lanes.yaml makes, the caller's id, a slash and the job's id
-# (`<caller> / <job id>`). The labels, exactly:
+# ci_ok_carriers(documents, callers) takes what check_ci_ok takes, each workflow file loaded by its
+# repository-relative path: the documents, ci.yaml's and every workflow it calls, and the callers,
+# every workflow that calls ci.yaml, as check() builds them (.github/workflows/large-pr-lanes.yaml
+# among them), and returns, for each event by its label, the sorted names of the jobs that can carry
+# ci-ok there: a job of ci.yaml by its id, and under the call of ci.yaml that large-pr-lanes.yaml
+# makes, the caller's id, a slash and the job's id (`<caller> / <job id>`). The labels, exactly:
 # pull_request, pull_request (draft), merge_group
 # (attempt 1), merge_group (attempt 2), workflow_dispatch (main), workflow_dispatch (other ref),
 # workflow_dispatch (changes failed), schedule and pull_request_review (large-pr-lanes.yaml). A
@@ -3215,9 +3215,9 @@ import ci_filter_coverage as engine
 import ci_workflow_rules as rules
 
 documents = engine.workflow_documents([])
-documents |= {path: doc for path, doc in rules.directory_workflows().items()
-              if isinstance(doc, dict) and engine.WORKFLOW in engine.workflow_callers(doc)}
-print(json.dumps(engine.ci_ok_carriers(documents)))
+callers = {path: doc for path, doc in rules.directory_workflows().items()
+           if isinstance(doc, dict) and engine.WORKFLOW in engine.workflow_callers(doc)}
+print(json.dumps(engine.ci_ok_carriers(documents, callers)))
 PY
 )
 carriers_status=$?

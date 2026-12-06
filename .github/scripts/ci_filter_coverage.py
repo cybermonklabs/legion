@@ -44,6 +44,7 @@ import tempfile
 import threading
 import traceback
 from collections import defaultdict
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -2785,12 +2786,12 @@ RECONCILE_IF = (f"${{{{ always() && (github.event_name != 'workflow_dispatch' ||
 # changes' artifact, `checks: write` for the check-run reads and the reconcile step), the token every
 # step of it reads (the job's own GITHUB_TOKEN, with which the replacement script dispatches), and
 # its steps in their order, each with the fields held: its checkout and its reconcile step's env are
-# aliases of ci-ok's (MERGE_GROUP_ALIASES), read as the YAML loader resolves them; each other step
-# but the upload runs the subcommand of MERGE_GROUP_SCRIPT of its name, under the `if:` written
-# beside it, which for the hold and the reconcile step keys on MERGE_GROUP_HOLD_TERM, and None is a
-# field the step must not carry. The upload of merge-group-work is the one step that is an action,
-# actions/upload-artifact pinned by a full commit SHA (UPLOAD_USES): the replacement script asks
-# for it at most once in a group, and the verdict step's resumed wait reads its outcome.
+# aliases of ci-ok's (the Alias in that step's entry), read as the YAML loader resolves them; each
+# other step but the upload runs the subcommand of MERGE_GROUP_SCRIPT of its name, under the `if:`
+# written beside it, which for the hold and the reconcile step keys on MERGE_GROUP_HOLD_TERM, and
+# None is a field the step must not carry. The upload of merge-group-work is the one step that is
+# an action, actions/upload-artifact pinned by a full commit SHA (UPLOAD_USES): the replacement
+# script asks for it at most once in a group, and the verdict step's resumed wait reads its outcome.
 MERGE_GROUP_VERDICT = "ci-ok-merge-group"
 MERGE_GROUP_VERDICT_IF = "github.event_name == 'merge_group'"
 MERGE_GROUP_VERDICT_NAME = f"${{{{ {MERGE_GROUP_VERDICT_IF} && '{VERDICT_JOB}' || '{VERDICT_JOB} (not run)' }}}}"
@@ -2801,29 +2802,49 @@ UPLOAD_USES = re.compile(r"actions/upload-artifact@[0-9a-f]{40}")
 REFUSE_STEP = "Refuse a re-run attempt of a merge-group run"
 HOLD_STEP = "Hold a failing verdict until this group is the front of the queue"
 MERGE_GROUP_HOLD_TERM = "steps.verdict.outcome == 'failure' && github.run_attempt == '1'"
+
+
+@dataclass(frozen=True)
+class Alias:
+    """A part of a step of MERGE_GROUP_STEPS that is a YAML alias of a part of VERDICT_JOB: `what`
+    names that part in a refusal, `key` is the field of the step that is the alias (None: the whole
+    step), and `own` reads that part off VERDICT_JOB's steps, ABSENT where they do not hold it."""
+    what: str
+    key: str | None
+    own: Callable[[list], object]
+
+
+def ci_ok_checkout(steps: list):
+    """ci-ok's first step, which carries the anchor, where it is a checkout."""
+    first = steps[0] if steps else {}
+    return first if str(first.get("uses", "")).startswith("actions/checkout@") else ABSENT
+
+
+def ci_ok_reconcile_env(steps: list):
+    """The env of ci-ok's step RECONCILE_STEP, which carries the anchor."""
+    return next((step.get("env") for step in steps if step.get("name") == RECONCILE_STEP), ABSENT)
+
+
 MERGE_GROUP_STEPS = (
-    ("the checkout", {}),
+    ("the checkout", {}, Alias("ci-ok's checkout, its first step (`- *ci_ok_checkout`)", None, ci_ok_checkout)),
     ("the refusal of a re-run attempt", {("name",): REFUSE_STEP, ("if",): "${{ github.run_attempt != '1' }}",
-                                         ("run",): f"{MERGE_GROUP_SCRIPT} refuse"}),
+                                         ("run",): f"{MERGE_GROUP_SCRIPT} refuse"}, None),
     ("the wait", {("name",): "Wait in place for every job this verdict judges", ("id",): "wait", ("if",): None,
-                  ("run",): f"{MERGE_GROUP_SCRIPT} wait"}),
+                  ("run",): f"{MERGE_GROUP_SCRIPT} wait"}, None),
     ("the upload of merge-group-work", {("id",): "upload_work", ("if",): "steps.wait.outputs.upload_dir",
                                         ("continue-on-error",): True,
                                         ("uses",): UPLOAD_USES,
                                         ("with", "name"): "merge-group-work",
-                                        ("with", "path"): "${{ steps.wait.outputs.upload_dir }}"}),
+                                        ("with", "path"): "${{ steps.wait.outputs.upload_dir }}"}, None),
     ("the verdict", {("name",): "Judge every job of this run", ("id",): "verdict", ("if",): "${{ !cancelled() }}",
                      ("env", "MERGE_GROUP_WORK_UPLOAD"): "${{ steps.upload_work.outcome }}",
-                     ("run",): f"{MERGE_GROUP_SCRIPT} verdict"}),
+                     ("run",): f"{MERGE_GROUP_SCRIPT} verdict"}, None),
     ("the hold", {("name",): HOLD_STEP, ("if",): f"${{{{ !cancelled() && {MERGE_GROUP_HOLD_TERM} }}}}",
-                  ("run",): f"{MERGE_GROUP_SCRIPT} hold"}),
+                  ("run",): f"{MERGE_GROUP_SCRIPT} hold"}, None),
     ("the reconcile step", {("name",): RECONCILE_STEP, ("if",): f"${{{{ always() && !({MERGE_GROUP_HOLD_TERM}) }}}}",
-                            ("run",): f"{MERGE_GROUP_SCRIPT} reconcile"}),
+                            ("run",): f"{MERGE_GROUP_SCRIPT} reconcile"},
+     Alias(f"the env of ci-ok's step \"{RECONCILE_STEP}\" (`env: *ci_ok_reconcile_env`)", "env", ci_ok_reconcile_env)),
 )
-# The two steps of MERGE_GROUP_STEPS that are ci-ok's own, through a YAML alias: the checkout (its
-# first step, which carries the anchor) and the env of the reconcile step.
-MERGE_GROUP_ALIASES = {0: ("ci-ok's checkout, its first step (`- *ci_ok_checkout`)", None),
-                       6: (f"the env of ci-ok's step \"{RECONCILE_STEP}\" (`env: *ci_ok_reconcile_env`)", "env")}
 # The events ci_ok_carriers reads ci.yaml's jobs on, each by its label, with what a job's `if:` and
 # `name:` read there: the event's name, the run's attempt, whether its pull request is a draft (null
 # where the event carries none), and the changes job's ref_is_main and result. A draft's and a
@@ -2857,6 +2878,12 @@ def quoted_names(named: str) -> set:
     return set(re.findall(r"'([^']*)'", named)) if "${{" in named else set()
 
 
+def carried_names(named: str) -> set:
+    """The names a job's `name:` can carry, as the rules of the required checks read it: the plain
+    name, or for an expression each name quoted in it (quoted_names)."""
+    return quoted_names(named) if "${{" in named else {named}
+
+
 # ci.yaml's env entry naming the jobs outside ci-ok's accounting: the job that exists to stop a
 # doomed merge-group run, which runs only on merge_group, holds `actions: write`, runs no
 # dependency code, reports no result to ci-ok and is no job a verdict waits for, VERDICT_JOB,
@@ -2869,7 +2896,7 @@ EXEMPT_LIST = "CI_OK_EXEMPT"
 # ENV_ALLOWED above reads the same key.
 
 
-def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
+def check_ci_ok(documents: dict, callers: dict, problems: list[Annotation]) -> None:
     """ci-ok.sh fails a job its classes say `changes` selected unless the job succeeded, and
     ci-ok-report.sh reads every selected job's result for the verdict it posts. Both take the
     classes from ci-ok-classes.jq, which reads each job's class off its own if: and leaves
@@ -2899,8 +2926,9 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
     steps to a called file keeps its caller here, which is the job ci-ok's verdict needs and the
     one the report step of the called file names. What that called file owes is checked from here
     all the same, through the caller's `uses:`, read out of the document set main() loaded: the
-    report step below. Beside ci.yaml it reads each workflow of the set that calls ci.yaml, on whose
-    events ci_ok_carriers reads ci.yaml's jobs too."""
+    report step below. Beside ci.yaml it reads `callers`, each workflow of the repository that
+    calls ci.yaml, by its repository-relative path, on whose events ci_ok_carriers reads ci.yaml's
+    jobs too."""
     # Imported here, not at the top: the harnesses that copy this module into a tree of their own
     # run no check of ci.yaml's verdict and copy no reader of its classes.
     import ci_ok_classes
@@ -2964,17 +2992,12 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
         # The one job beside VERDICT_JOB that may carry ci-ok: the merge group's verdict, held to
         # its one name below.
         admitted = {VERDICT_JOB} if job_id == MERGE_GROUP_VERDICT else set()
-        if named in REQUIRED_CHECKS:
-            if named not in admitted:
-                problems.append(error(WORKFLOW, f"job {job_id} is named {named}, a check main's ruleset "
-                                                f"requires, and is not the {named} job: a job posts its own check, and a skipped one "
-                                                f"posts a pass, so the job of that name is the only one that may carry it"))
-            continue
-        for check in sorted((quoted_names(named) & set(REQUIRED_CHECKS)) - admitted):
-            problems.append(error(WORKFLOW, f"job {job_id} carries `name: {named}`, which evaluates to {check} on "
-                                            f"some run, a check main's ruleset requires, and is not the {check} job: a "
-                                            f"job posts its own check, and a skipped one posts a pass, so the job of "
-                                            f"that name is the only one that may carry it"))
+        for check in sorted((carried_names(named) & set(REQUIRED_CHECKS)) - admitted):
+            how = f"is named {check}" if check == named else \
+                f"carries `name: {named}`, which evaluates to {check} on some run"
+            problems.append(error(WORKFLOW, f"job {job_id} {how}, a check main's ruleset requires, and is not the "
+                                            f"{check} job: a job posts its own check, and a skipped one posts a pass, so "
+                                            f"the job of that name is the only one that may carry it"))
     verdict = jobs.get(VERDICT_JOB)
     verdict_steps = [s for s in (verdict or {}).get("steps") or [] if isinstance(s, dict)]
     for step in verdict_steps:
@@ -3059,7 +3082,7 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
             problems.append(error(WORKFLOW, f"job {VERDICT_JOB} needs {job_id}, but {why}; drop it from "
                                             f"its needs:"))
     check_merge_group_verdict(jobs, exempt, verdict_steps, problems)
-    for event, carriers in ci_ok_carriers(documents).items():
+    for event, carriers in ci_ok_carriers(documents, callers).items():
         if len(carriers) > 1:
             problems.append(error(WORKFLOW, f"on {event}, {len(carriers)} jobs can carry {VERDICT_JOB}, a check "
                                             f"main's ruleset requires: {', '.join(carriers)}; one job at most may, since "
@@ -3150,9 +3173,9 @@ def check_merge_group_verdict(jobs: dict, exempt: list, verdict_steps: list, pro
     """MERGE_GROUP_VERDICT's one shape (the comments above VERDICT_JOB and MERGE_GROUP_VERDICT): its
     name and its `if:`, no needs:, exactly its two scopes, a place in EXEMPT_LIST, the job's own
     GITHUB_TOKEN as its GH_TOKEN with no step binding another, and the steps of MERGE_GROUP_STEPS in
-    their order, each field held as written there, and each of MERGE_GROUP_ALIASES the same as the
-    part of ci-ok it is an alias of (`verdict_steps`, ci-ok's steps). A file with no such job is
-    refused through ci_ok_carriers, since no job then carries ci-ok on a merge group."""
+    their order, each field held as written there, and the part of a step its entry's Alias names
+    the same as the part of ci-ok it is an alias of (`verdict_steps`, ci-ok's steps). A file with no
+    such job is refused through ci_ok_carriers, since no job then carries ci-ok on a merge group."""
     job = jobs.get(MERGE_GROUP_VERDICT)
     if not isinstance(job, dict):
         return
@@ -3188,7 +3211,7 @@ def check_merge_group_verdict(jobs: dict, exempt: list, verdict_steps: list, pro
                                         f"step reads GitHub, and the replacement script dispatches, with this job's own "
                                         f"GITHUB_TOKEN, under the scopes its permissions: grant"))
     steps = job.get("steps") or []
-    labels = [label for label, _ in MERGE_GROUP_STEPS]
+    labels = [label for label, _, _ in MERGE_GROUP_STEPS]
     for index, step in enumerate(steps, 1):
         bound = step_field(step, ("env", "GH_TOKEN"))
         if bound is not ABSENT and str(bound).strip() != MERGE_GROUP_TOKEN:
@@ -3201,19 +3224,16 @@ def check_merge_group_verdict(jobs: dict, exempt: list, verdict_steps: list, pro
                                         f"merge group's verdict, in this order: {', '.join(labels)}, each but the "
                                         f"checkout and the upload running its subcommand of {MERGE_GROUP_SCRIPT}"))
         return
-    reconcile_env = next((s.get("env") for s in verdict_steps if s.get("name") == RECONCILE_STEP), ABSENT)
     why = (f"so that each step of the merge group's verdict runs under the one `if:` its end of the wait needs, and "
            f"runs the part of {MERGE_GROUP_SCRIPT} that decides it")
-    for index, ((label, held), step) in enumerate(zip(MERGE_GROUP_STEPS, steps)):
-        if index in MERGE_GROUP_ALIASES:
-            what, key = MERGE_GROUP_ALIASES[index]
-            own = (verdict_steps[0] if verdict_steps else ABSENT) if key is None else reconcile_env
-            have = step if key is None else step.get(key, ABSENT)
-            checkout = key is not None or str(step.get("uses", "")).startswith("actions/checkout@")
-            if own is ABSENT or have != own or not checkout:
-                problems.append(error(WORKFLOW, f"{where}'s step {index + 1} ({label}) is not the same as {what}: write it "
-                                                f"as that alias, so the two verdicts check out and set the head's ci-ok "
-                                                f"check runs one way"))
+    for index, ((label, held, alias), step) in enumerate(zip(MERGE_GROUP_STEPS, steps)):
+        if alias is not None:
+            own = alias.own(verdict_steps)
+            have = step if alias.key is None else step.get(alias.key, ABSENT)
+            if own is ABSENT or have != own:
+                problems.append(error(WORKFLOW, f"{where}'s step {index + 1} ({label}) is not the same as {alias.what}: "
+                                                f"write it as that alias, so the two verdicts check out and set the head's "
+                                                f"ci-ok check runs one way"))
         for path, want in held.items():
             have = step_field(step, path)
             if want is None:
@@ -3235,77 +3255,53 @@ def check_merge_group_verdict(jobs: dict, exempt: list, verdict_steps: list, pro
             problems.append(error(WORKFLOW, f"{where}'s step {index + 1} ({label}) {carried}: {wanted}, {why}"))
 
 
-def ci_ok_carriers(documents: dict) -> dict:
+def ci_ok_carriers(documents: dict, callers: dict) -> dict:
     """For each event a run of ci.yaml can be started on, by its label, the sorted names of the jobs
     of ci.yaml that can carry ci-ok there: the events of CARRIER_EVENTS, and each event of each
-    workflow in `documents` that calls ci.yaml, under whose call a job is named `<caller> / <job
-    id>` (`approval / ci-ok` under large-pr-lanes.yaml's call). A job carries ci-ok on an event
-    where its name is the plain word ci-ok, since a skipped job posts a passing check run of its
-    plain name, or where it can run and its name can evaluate to ci-ok: GitHub evaluates no name for
-    a job it skips, and that job's check run carries the expression's text. Each `if:` and name is
-    read with ci_router_outputs' Evaluator over the event's context (CARRIER_EVENTS), always() true
-    and cancelled() false, as where a job of ci.yaml starts; a term with any other function or
-    context is unread, and an unread `if:` can run, an unread name can evaluate to each name quoted
-    in it. A caller whose own `if:` is false on an event carries nothing there."""
+    workflow of `callers` (each workflow that calls ci.yaml, by its repository-relative path), under
+    whose call a job is named `<caller> / <job id>` (`approval / ci-ok` under large-pr-lanes.yaml's
+    call). A job carries ci-ok on an event where its name is the plain word ci-ok, since a skipped
+    job posts a passing check run of its plain name, or where it can run and its name can evaluate
+    to ci-ok: GitHub evaluates no name for a job it skips, and that job's check run carries the
+    expression's text. Each `if:` and name is read with ci_router_outputs' Evaluator over the
+    event's context (CARRIER_EVENTS), always() true and cancelled() false, as where a job of ci.yaml
+    starts; a term with any other function or context is unread, and an unread `if:` can run, an
+    unread name can evaluate to each name quoted in it. A caller whose own `if:` is false on an
+    event carries nothing there."""
     # Imported here, as check_ci_ok imports its reader of the classes: a harness that copies this
     # module into a tree of its own runs no check of ci.yaml's verdict.
     from ci_router_outputs import Evaluator, Refused, interpolate, runs, text_of
 
     unread = (Refused, IndexError)
 
-    class Reader(Evaluator):
-        """The Evaluator over one event: each path of `known` reads as given, always() as true and
-        cancelled() as false; any other context or function is refused, as the Evaluator refuses
-        one."""
+    def reader(event: str, attempt: str, draft, ref_is_main: str, result: str) -> Evaluator:
+        return Evaluator({}, known={"github.event_name": event, "github.run_attempt": attempt,
+                                    "github.event.pull_request.draft": draft,
+                                    f"needs.changes.outputs.{REF_OUTPUT}": ref_is_main, "needs.changes.result": result},
+                         status={"always": True, "cancelled": False})
 
-        def __init__(self, known: dict):
-            super().__init__({})
-            self.known = {path.lower(): value for path, value in known.items()}
-
-        def primary(self):
-            kind, value = self.items[self.at]
-            following = self.items[self.at + 1][1] if self.at + 1 < len(self.items) else None
-            if kind == "name" and following != "(" and value.lower() in self.known:
-                self.at += 1
-                return self.known[value.lower()]
-            return super().primary()
-
-        def call(self, function):
-            if function.lower() in ("always", "cancelled"):
-                self.take("(")
-                self.take(")")
-                return function.lower() == "always"
-            return super().call(function)
-
-    def reader(event: str, attempt: str, draft, ref_is_main: str, result: str) -> Reader:
-        return Reader({"github.event_name": event, "github.run_attempt": attempt,
-                       "github.event.pull_request.draft": draft,
-                       f"needs.changes.outputs.{REF_OUTPUT}": ref_is_main, "needs.changes.result": result})
-
-    def can_run(holder: dict, where: str, read: Reader) -> bool:
+    def can_run(holder: dict, where: str, read: Evaluator) -> bool:
         try:
             return runs(holder, read, where)
         except unread:
             return True
 
-    def carries(job_id: str, job: dict, read: Reader) -> bool:
+    def carries(job_id: str, job: dict, read: Evaluator) -> bool:
         named = str(job.get("name", job_id)).strip()
-        if "${{" not in named:
-            return named == VERDICT_JOB
-        if not can_run(job, f"job {job_id}", read):
-            return False
-        try:
-            return text_of(interpolate(named, read)) == VERDICT_JOB
-        except unread:
-            return VERDICT_JOB in quoted_names(named)
+        if "${{" in named:
+            if not can_run(job, f"job {job_id}", read):
+                return False
+            try:
+                return text_of(interpolate(named, read)) == VERDICT_JOB
+            except unread:
+                pass
+        return VERDICT_JOB in carried_names(named)
 
     jobs = {job_id: job for job_id, job in ((documents.get(WORKFLOW) or {}).get("jobs") or {}).items()
             if isinstance(job, dict)}
     readings = [(label, reader(*context), "") for label, context in CARRIER_EVENTS.items()]
-    for path, document in documents.items():
-        if path == WORKFLOW or not isinstance(document, dict):
-            continue
-        for caller in workflow_callers(document).get(WORKFLOW, []):
+    for path, document in callers.items():
+        for caller in workflow_callers(document)[WORKFLOW]:
             for event in events(document):
                 if event == "workflow_call":
                     continue
@@ -4555,8 +4551,8 @@ def check() -> int:
         return 0
 
     # Rule 7, with each workflow that calls ci.yaml, on whose events ci_ok_carriers reads it too.
-    check_ci_ok(documents | {path: doc for path, doc in rules.directory_workflows().items()
-                             if isinstance(doc, dict) and WORKFLOW in workflow_callers(doc)}, problems)
+    check_ci_ok(documents, {path: doc for path, doc in rules.directory_workflows().items()
+                            if isinstance(doc, dict) and WORKFLOW in workflow_callers(doc)}, problems)
     # Rule 22: a harness's gate reads every script the harness links, sources or imports.
     report += check_harness_reads(data, gate_files, problems)
     check_called_jobs(documents, problems)
