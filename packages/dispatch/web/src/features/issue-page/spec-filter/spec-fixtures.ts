@@ -12,6 +12,7 @@ import { DECISIONS_SLUG, KEY } from "../../decision-card/decision-fixture";
 import { askRow } from "../../refs/reference-fixture";
 import {
   artifact,
+  issueDetails as decisionsIssueDetails,
   node,
   READER,
   READER_ACTOR,
@@ -42,57 +43,16 @@ import type { TreeNode } from "../issue-tree";
  */
 
 /** The issue, with its spec and its decisions document, which is all the addressing rule reads
- *  of it. Its `artifacts` is typed as present, so a case can add a document to the list. */
+ *  of it: the Decisions filter's issue, with its decisions document `artifact-dec`. Its
+ *  `artifacts` is typed as present, so a case can add a document to the list. */
 export function issueDetails(): IssueDetails & { artifacts: ArtifactV2[] } {
   return {
-    advances: [],
-    advances_revision: 0,
+    ...decisionsIssueDetails(),
     artifacts: [
       artifact("artifact-spec", SPEC_SLUG, true),
       artifact("artifact-dec", DECISIONS_SLUG),
     ],
-    assignee: null,
-    blocked_by: [],
-    children: [],
-    claim: null,
-    closed_at: null,
-    components: { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] },
-    created_at: "2026-11-05T00:00:00Z",
-    created_by: READER_ACTOR,
     decisions_artifact_id: "artifact-dec",
-    design_gates: [],
-    due_date: null,
-    external_links: [],
-    key: KEY,
-    labels: [],
-    last_seq: 1,
-    number: 1,
-    open_asks: [],
-    parent: null,
-    plan_artifact_id: "",
-    primary_artifact_id: "artifact-spec",
-    priority: null,
-    priority_from: null,
-    progress: { children: null, tasks: null },
-    project: "CORE",
-    rank: "U",
-    reach: {
-      holder_state: null,
-      last_seen: null,
-      route_holder: null,
-      route_status: null,
-      route_status_reason: null,
-      takeable_at: null,
-    },
-    referenced_by_count: 0,
-    repo: null,
-    resolved_priority: null,
-    resolved_repo: null,
-    route: null,
-    status: "todo",
-    title: "The issue page draws one ordered body",
-    updated_at: "2026-11-05T00:00:00Z",
-    verification_artifact_id: "",
   };
 }
 

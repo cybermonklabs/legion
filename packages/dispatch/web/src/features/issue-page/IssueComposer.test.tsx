@@ -65,7 +65,6 @@ import {
   keptLines,
   keptReplyLine,
   messageNode,
-  node,
   outline,
   outlineRewritten,
   outlineWithout,
@@ -82,6 +81,7 @@ import {
   targetWords,
   writeField,
 } from "./composer-fixture";
+import { node } from "./decisions-filter/decisions-fixtures";
 import { FOOT_HEIGHT_PROPERTY } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import type { OutlineWriter } from "./outline-writer";

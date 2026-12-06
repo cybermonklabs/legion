@@ -14,7 +14,8 @@ import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
-import { BOB, KEY, node, SPEC_SOURCE, STATEMENT_WORDS } from "./composer-fixture";
+import { BOB, KEY, SPEC_SOURCE, STATEMENT_WORDS } from "./composer-fixture";
+import { node } from "./decisions-filter/decisions-fixtures";
 import { IssueTree } from "./IssueTree";
 import type { TreeNode } from "./issue-tree";
 import {

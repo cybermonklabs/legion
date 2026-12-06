@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 
 import type { ArtifactBlock, ArtifactV2, CheckV2, IssueDetails } from "../../../api/types";
 import { COMMIT_CHARACTERS, shortCommit } from "../../../lib/commits";
+import { node } from "../decisions-filter/decisions-fixtures";
 import { buildIssueTree, type TreeNode } from "../issue-tree";
 import { NODE_STATE_WORDS, RESULT_STANDS_WORDS } from "../page-words";
 import { filterSignals, presetView } from "../presets";
@@ -18,7 +19,6 @@ import {
   check,
   checkNode,
   ISSUE_KEY,
-  node,
   OTHER_COMMIT,
   result,
   SPEC_SLUG,

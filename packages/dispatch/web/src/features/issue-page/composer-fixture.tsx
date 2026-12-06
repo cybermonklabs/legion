@@ -22,6 +22,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { KEY_HOURS } from "../writes/write-words";
 import { useCurrentPoint } from "./current-point";
+import { node } from "./decisions-filter/decisions-fixtures";
 import { IssueComposer } from "./IssueComposer";
 import { IssueTree } from "./IssueTree";
 import { FOOT_BOX_TEST_ID } from "./identity-block";
@@ -117,24 +118,6 @@ export function commentRecord(
     turn: null,
     ...commentDeliveryFields(),
     ...fields,
-  };
-}
-
-/** A node of the outline's tree, with nothing on it but what `partial` gives. */
-export function node(partial: Partial<TreeNode> & { id: string; type: NodeType }): TreeNode {
-  return {
-    alsoUnder: [],
-    children: [],
-    chips: [],
-    facts: [],
-    gaps: [],
-    held: 0,
-    question: false,
-    replaced: false,
-    text: partial.id,
-    transcluded: false,
-    waiting: false,
-    ...partial,
   };
 }
 

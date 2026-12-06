@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 
 import { isContentsEntry, producingMessages } from "./contents-entries";
+import { node } from "./decisions-filter/decisions-fixtures";
 import type { TreeNode } from "./issue-tree";
-import { node } from "./verification-filter/verification-fixtures";
 
 const READER = { id: "alice", kind: "user" as const };
 const OTHER = { id: "bob", kind: "user" as const };

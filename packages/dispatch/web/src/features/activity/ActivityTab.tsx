@@ -15,7 +15,7 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
 } from "../../theme/shell-classes";
-import { writePin } from "../issue/pin-write";
+import { toggleItemPin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { Timestamp } from "../refs/Timestamp";
@@ -77,10 +77,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   );
 
   const togglePin = (eventId: number) =>
-    writePin(queryClient, issueKey, (pinnedItems) => ({
-      id: eventItemId({ id: eventId }),
-      op: isPinnedEvent(pinnedItems, eventId) ? "unpin" : "pin",
-    }));
+    toggleItemPin(queryClient, issueKey, eventItemId({ id: eventId }));
 
   if (log.isPending) {
     return <p className={textMutedOnCanvas}>Loading activity…</p>;

@@ -27,7 +27,7 @@ import { type PublishedReferences, ReferenceNamesProvider } from "../../refs/ref
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap } from "../../shell/keymap";
 import { measureNearWords } from "../clamp-fixtures";
-import { issueDetails } from "../decisions-filter/decisions-fixtures";
+import { issueDetails, node } from "../decisions-filter/decisions-fixtures";
 import type { IssueTreeReads, TreeNode } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
 import { NO_FAILED_READS } from "../outline-reads";
@@ -65,7 +65,6 @@ import {
   check,
   checkNode,
   ISSUE_KEY,
-  node,
   OTHER_COMMIT,
   result,
   statementNode,

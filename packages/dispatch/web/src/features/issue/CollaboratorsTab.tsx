@@ -49,7 +49,7 @@ export interface CollaboratorSections {
 
 /** The session rows of the list: `GET /api/v2/issues/{key}/collaborators` answers people and
  *  sessions as one list, each row's `kind` saying which. */
-export function sessionRows(collaborators: IssueCollaboratorsV2): SessionCollaborator[] {
+function sessionRows(collaborators: IssueCollaboratorsV2): SessionCollaborator[] {
   return (collaborators.items ?? []).filter(
     (row): row is SessionCollaborator => row.kind === "session" && row.session_id !== undefined
   );
@@ -90,34 +90,52 @@ function SectionHeading({ children }: { children: ReactNode }): ReactNode {
   return <h2 className={`text-sm font-semibold ${textSecondaryOnCanvas}`}>{children}</h2>;
 }
 
-/** One collaborator's row: who, then the line that says how they worked the issue. `card` carries
- *  the colours and no border width, as every other card in this app pairs it with one.
- *  `data-collaborator` marks the row's own name, which a test selects instead of the row's shape,
- *  since the detail line can name another session (the one that replaced this row's). */
-function Row({ detail, name }: { detail: ReactNode; name: ReactNode }): ReactNode {
-  return (
-    <li className={`min-w-0 rounded-lg border p-3 break-words ${borderDefault} ${card}`}>
-      <div className={`min-w-0 font-medium ${textPrimaryOnSurface}`} data-collaborator="">
-        {name}
-      </div>
-      <div
-        className={`mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm ${textMutedOnSurface}`}
-      >
-        {detail}
-      </div>
-    </li>
-  );
+/** The classes of a collaborator's row on the surface it is drawn on: the box's line and fill,
+ *  the name's ink, and the detail line's. */
+interface CollaboratorRowClasses {
+  readonly box: string;
+  readonly detail: string;
+  readonly name: string;
 }
 
-/** How a collaborator worked the issue - `assignee`, `claimed`, `posted`, `answered` - and when
- *  they last did. */
-function Worked({
-  lastAt,
-  reasons,
-}: {
-  lastAt: string | null;
-  reasons: CollaboratorV2["reasons"];
-}): ReactNode {
+/** The row a surface draws each collaborator in, in that surface's `classes`: who, then the line
+ *  that says how they worked the issue. `data-collaborator` marks the row's own name, which a
+ *  test selects instead of the row's shape, since the detail line can name another session (the
+ *  one that replaced this row's). */
+export function collaboratorRow(classes: CollaboratorRowClasses) {
+  return function Row({ detail, name }: { detail: ReactNode; name: ReactNode }): ReactNode {
+    return (
+      <li className={`min-w-0 rounded-lg border p-3 break-words ${classes.box}`}>
+        <div className={`min-w-0 font-medium ${classes.name}`} data-collaborator="">
+          {name}
+        </div>
+        <div
+          className={`mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm ${classes.detail}`}
+        >
+          {detail}
+        </div>
+      </li>
+    );
+  };
+}
+
+/** The tab's row: `card` carries the colours and no border width, as every other card in this
+ *  app pairs it with one. */
+const Row = collaboratorRow({
+  box: `${borderDefault} ${card}`,
+  detail: textMutedOnSurface,
+  name: textPrimaryOnSurface,
+});
+
+/** What a row's detail line says of a collaborator: how they worked the issue - `assignee`,
+ *  `claimed`, `posted`, `answered` - and when they last did. */
+export interface WorkedProps {
+  readonly lastAt: string | null;
+  readonly reasons: CollaboratorV2["reasons"];
+}
+
+/** How a collaborator worked the issue, in the contract's tokens, and when they last did. */
+function Worked({ lastAt, reasons }: WorkedProps): ReactNode {
   // The document types every list as nullable, though this handler always sends `[]`.
   const worked = reasons ?? [];
   return (
@@ -126,6 +144,21 @@ function Worked({
       {lastAt === null ? null : <Timestamp at={lastAt} />}
     </>
   );
+}
+
+/** What either list of collaborators draws from the read's answer: its three sections, each
+ *  session's stored title by its id (a replaced agent's `replaced_by` is drawn by it), whether
+ *  Legion's record of the issue's agents could not be read, and whether no one has worked the
+ *  issue. */
+export function collaboratorList(collaborators: IssueCollaboratorsV2) {
+  const sections = collaboratorSections(collaborators);
+  const agents = sessionRows(collaborators);
+  return {
+    empty: agents.length === 0 && sections.people.length === 0,
+    sections,
+    titles: new Map(agents.map((agent) => [agent.session_id, agent.title ?? undefined])),
+    unavailable: collaborators.legion_registry === "unavailable",
+  };
 }
 
 /**
@@ -149,12 +182,7 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode 
       />
     );
   }
-  const collaborators = query.data;
-  const sections = collaboratorSections(collaborators);
-  const agents = sessionRows(collaborators);
-  const titles = new Map(agents.map((agent) => [agent.session_id, agent.title ?? undefined]));
-  const unavailable = collaborators.legion_registry === "unavailable";
-  const empty = agents.length === 0 && sections.people.length === 0;
+  const { empty, sections, titles, unavailable } = collaboratorList(query.data);
   return (
     <div className="min-w-0 space-y-6">
       {unavailable ? (

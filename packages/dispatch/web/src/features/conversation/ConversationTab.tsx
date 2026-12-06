@@ -3,9 +3,8 @@ import { type MutationKey, useQuery, useQueryClient } from "@tanstack/react-quer
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { api, issueStateRequest, type WriteBounds } from "../../api/client";
+import { api, type WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import { replaceQueryData } from "../../api/query-client";
 import type {
   Agent,
   ArtifactV2,
@@ -20,7 +19,6 @@ import { PinButton } from "../../components/PinButton";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { compareTimestamps } from "../../lib/timestamps";
 import {
   surfaceMutedHoverBg,
   textMutedOnCanvas,
@@ -44,8 +42,9 @@ import {
 import { deliveryAttempts } from "../agents/attempts";
 import { placeInView } from "../doc/readers-place";
 import { AskCard } from "../inbox/AskCard";
-import { writePin } from "../issue/pin-write";
+import { toggleItemPin } from "../issue/pin-write";
 import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";
+import { useIssueReadMark } from "../issue/useIssueReadMark";
 import { ThreadCard } from "../margin/ThreadCard";
 import { type CommentActionFailure, useCommentActionQueue } from "../margin/useCommentActionQueue";
 import type { Thread as CommentThread } from "../margin/useMarginItems";
@@ -67,13 +66,12 @@ import { documentItemPath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
-import { type DwellRef, useDwell } from "../shell/useDwell";
+import type { DwellRef } from "../shell/useDwell";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 import { Avatar } from "./Avatar";
 import { type ReplyTarget, replyParentOf } from "./composer-model";
 import {
@@ -89,10 +87,10 @@ import {
   matchesFilter,
 } from "./conversation-model";
 import {
-  deliveryMode,
   duplicateText,
   endedByDeleteText,
   failureGuidance,
+  inheritedDelivery,
   isSafeRetry,
   MODE_LABELS,
   queuedParts,
@@ -153,6 +151,19 @@ function recipientOf(deliveries: readonly MessageDelivery[], target: string | nu
     : { sessionId: last.session_id, storedTitle: undefined };
 }
 
+/** The Retry of message `messageId`'s delivery to `targetName`, in the mode the reader picks: a
+ *  new attempt, after which the issue's messages are read again to draw it. */
+function useDeliveryRetry(issueKey: string, messageId: string, targetName: AgentPart) {
+  const queryClient = useQueryClient();
+  const text = useAgentText();
+  return useKeyedWrite({
+    label: (delivery: MessageDeliveryMode) =>
+      `Delivery to ${text.part(targetName)} again, as ${MODE_LABELS[delivery]}`,
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["issue-messages", issueKey] }),
+    write: (delivery, bounds) => api.createMessageDelivery(messageId, delivery, bounds),
+  });
+}
+
 /** The mark an unread conversation carries: its newest activity is at or after the reader's
  *  watermark (`user_issue_state.last_read_seq`). It is exactly as tall as the `text-sm` line it
  *  sits in (`h-5`, that line's 20 px box) and centred in it rather than aligned on its own
@@ -187,17 +198,7 @@ function threadDelivery(root: MessageConversation): ReplyTarget["thread"] | unde
   if (root.kind !== "targeted-message" || root.root.target === null) {
     return undefined;
   }
-  let last: MessageDelivery | undefined;
-  for (const attempt of [
-    ...(root.root.deliveries ?? []),
-    ...root.replies.flatMap((reply) => reply.deliveries ?? []),
-  ]) {
-    if (last === undefined || compareTimestamps(attempt.created_at, last.created_at) >= 0) {
-      last = attempt;
-    }
-  }
-  const mode = last === undefined ? undefined : deliveryMode(last.delivery);
-  return { delivery: mode ?? "steer", target: root.root.target };
+  return inheritedDelivery(root.root.target, [root.root, ...root.replies]);
 }
 
 /** What the composer quotes when the reader replies to `message`. */
@@ -241,15 +242,8 @@ function ConversationReply({
   replyDisabled: boolean;
   root: MessageConversation;
 }): ReactNode {
-  const queryClient = useQueryClient();
-  const text = useAgentText();
   const targetName = recipientOf(reply.deliveries ?? [], root.root.target);
-  const retry = useKeyedWrite({
-    label: (delivery: MessageDeliveryMode) =>
-      `Delivery to ${text.part(targetName)} again, as ${MODE_LABELS[delivery]}`,
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["issue-messages", issueKey] }),
-    write: (delivery, bounds) => api.createMessageDelivery(reply.id, delivery, bounds),
-  });
+  const retry = useDeliveryRetry(issueKey, reply.id, targetName);
   const capabilities = capabilitiesForTarget(root.root.target, agents);
   const lastAttempt = (reply.deliveries ?? []).at(-1);
   const answer = root.replies.find(
@@ -945,15 +939,8 @@ function TargetedMessageTurn({
   register?: DwellRef;
   replyDisabled: boolean;
 }): ReactNode {
-  const queryClient = useQueryClient();
-  const text = useAgentText();
   const targetName = recipientOf(item.root.deliveries ?? [], item.root.target);
-  const retry = useKeyedWrite({
-    label: (delivery: MessageDeliveryMode) =>
-      `Delivery to ${text.part(targetName)} again, as ${MODE_LABELS[delivery]}`,
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["issue-messages", issueKey] }),
-    write: (delivery, bounds) => api.createMessageDelivery(item.root.id, delivery, bounds),
-  });
+  const retry = useDeliveryRetry(issueKey, item.root.id, targetName);
   const capabilities = capabilitiesForTarget(item.root.target, agents);
   const asker = item.root.author;
 
@@ -1350,7 +1337,7 @@ export function ConversationTab({
   // screen for a second reads the issue through its head. A single watermark cannot say "I read
   // the third conversation only", so a dwell lower down writes nothing, and under-marking never
   // hides an unread conversation. The mark is a quiet write of the one write store
-  // (`useSendMarkOnce`): made as the person reading, tried under its key until Dispatch decides
+  // (`useIssueReadMark`): made as the person reading, tried under its key until Dispatch decides
   // it, kept across a reload and never shown; one Dispatch refuses is sent again once the stored
   // mark changes. It names its issue, so an answer that lands after the reader moved on is put
   // where it belongs.
@@ -1374,42 +1361,19 @@ export function ConversationTab({
   // The thread the reader has open is the newest conversation itself, the one card the mark is
   // written from, so the dwell runs in the thread rather than waiting for Back.
   const phoneThreadIsNewest = phoneThread !== undefined && phoneThread.id === newestId;
-  const [readThrough, setReadThrough] = useState<{
-    readonly issueKey: string;
-    readonly seq: number;
-  }>();
-  const read = readThrough?.issueKey === issueKey ? readThrough : undefined;
-  const registerNewest = useDwell({
+  const registerNewest = useIssueReadMark({
     enabled:
       visible &&
       (phoneThread === undefined || phoneThreadIsNewest) &&
       newestId !== undefined &&
       headSeq > 0,
-    onDwell: () => setReadThrough({ issueKey, seq: headSeq }),
+    headSeq,
+    issueKey,
+    lastReadSeq,
     resetKey: `${issueKey} ${newestId ?? ""} ${headSeq}`,
-    shouldDwell: () => headSeq > Math.max(lastReadSeq, read?.seq ?? 0),
-  });
-  // The mark's answer goes over any read of the state still out, which was asked before it and
-  // would put back the conversation's unread mark (`replaceQueryData`).
-  useSendMarkOnce({
-    mark: read === undefined ? undefined : { key: `${read.issueKey} ${read.seq}`, value: read },
-    onSuccess: (next, mark) =>
-      replaceQueryData<Marks>(queryClient, ["user-state"], (current) => ({
-        ...current,
-        [mark.issueKey]: next,
-      })),
-    request: (mark: { issueKey: string; seq: number }) =>
-      issueStateRequest(mark.issueKey, { last_read_seq: mark.seq }),
-    shouldSend: read !== undefined && read.seq > lastReadSeq,
-    target: `read:issue:${issueKey}`,
-    wake: lastReadSeq,
   });
 
-  const pinConversation = (id: string) =>
-    writePin(queryClient, issueKey, (pinnedItems) => ({
-      id,
-      op: isPinnedConversation(pinnedItems, id) ? "unpin" : "pin",
-    }));
+  const pinConversation = (id: string) => toggleItemPin(queryClient, issueKey, id);
 
   if (loading) {
     return <p className={textMutedOnCanvas}>Loading conversation…</p>;

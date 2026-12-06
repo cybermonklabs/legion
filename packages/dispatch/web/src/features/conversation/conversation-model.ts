@@ -139,6 +139,20 @@ export function rootOf(
   return root;
 }
 
+/** Sorts `replies` into the order they were written (by `created_at`, then by id) and answers
+ *  when their thread last moved: its newest reply, else its root, written at `rootAt`. */
+function sortThread(rootAt: string, replies: { created_at: string; id: string }[]): string {
+  replies.sort(
+    (left, right) =>
+      compareTimestamps(left.created_at, right.created_at) || left.id.localeCompare(right.id)
+  );
+  let at = rootAt;
+  for (const reply of replies) {
+    at = newest(at, reply.created_at);
+  }
+  return at;
+}
+
 function askConversation(ask: AskWithThread, unreadFrom: string | undefined): Conversation {
   let at = ask.created_at;
   for (const reply of ask.thread.replies ?? []) {
@@ -180,14 +194,7 @@ function commentConversations(
     threads.set(root.id, thread);
   }
   return [...threads.values()].map(({ replies, root }) => {
-    replies.sort(
-      (left, right) =>
-        compareTimestamps(left.created_at, right.created_at) || left.id.localeCompare(right.id)
-    );
-    let at = root.created_at;
-    for (const reply of replies) {
-      at = newest(at, reply.created_at);
-    }
+    const at = sortThread(root.created_at, replies);
     return {
       at,
       closed: isClosedComment(root),
@@ -206,14 +213,8 @@ function messageConversation(
   { replies: unsorted, ...root }: MessageThreadV2,
   unreadFrom: string | undefined
 ): Conversation {
-  const replies = [...(unsorted ?? [])].sort(
-    (left, right) =>
-      compareTimestamps(left.created_at, right.created_at) || left.id.localeCompare(right.id)
-  );
-  let at = root.created_at;
-  for (const reply of replies) {
-    at = newest(at, reply.created_at);
-  }
+  const replies = [...(unsorted ?? [])];
+  const at = sortThread(root.created_at, replies);
   const base = {
     at,
     closed: false,

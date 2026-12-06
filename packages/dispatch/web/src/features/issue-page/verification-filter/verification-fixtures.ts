@@ -1,7 +1,7 @@
 import type { CheckResult, CheckV2 } from "../../../api/types";
 import { checkFacts, resultFacts } from "../check-node-facts";
+import { node } from "../decisions-filter/decisions-fixtures";
 import type { TreeNode } from "../issue-tree";
-import type { NodeType } from "../page-words";
 import { type PresetView, presetView } from "../presets";
 import { blockNodeId, checkStanding } from "../statement-rules";
 
@@ -26,24 +26,6 @@ export const OTHER_COMMIT = "99887766554433221100ffeeddccbbaa99887766";
 
 export const VERIFICATION_SLUG = "verification-md";
 export const SPEC_SLUG = "spec";
-
-/** One node of the tree, with whatever the case gives it. */
-export function node(partial: Partial<TreeNode> & { id: string; type: NodeType }): TreeNode {
-  return {
-    alsoUnder: [],
-    children: [],
-    chips: [],
-    facts: [],
-    gaps: [],
-    held: 0,
-    question: false,
-    replaced: false,
-    text: partial.id,
-    transcluded: false,
-    waiting: false,
-    ...partial,
-  };
-}
 
 /** One check of the Verification document as the results read answers it. */
 export function check(partial: Partial<CheckV2> & { block_id: string }): CheckV2 {

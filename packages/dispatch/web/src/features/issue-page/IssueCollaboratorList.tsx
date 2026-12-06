@@ -12,7 +12,7 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
-import { collaboratorSections, sessionRows } from "../issue/CollaboratorsTab";
+import { collaboratorList, collaboratorRow, type WorkedProps } from "../issue/CollaboratorsTab";
 import { AgentName } from "../refs/AgentName";
 import { standsFailed } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
@@ -35,34 +35,16 @@ function SectionHeading({ children }: { children: ReactNode }): ReactNode {
   );
 }
 
-/** One collaborator's row: who, then the line that says how they worked the issue, on the
- *  page's paper inside its line. `data-collaborator` marks the row's own name, which a test
- *  selects instead of the row's shape, since the detail line can name another session (the one
- *  that replaced this row's). */
-function Row({ detail, name }: { detail: ReactNode; name: ReactNode }): ReactNode {
-  return (
-    <li className={`min-w-0 rounded-lg border p-3 break-words ${pageLineBorder} ${pagePaperBg}`}>
-      <div className={`min-w-0 font-medium ${pageInkText}`} data-collaborator="">
-        {name}
-      </div>
-      <div
-        className={`mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm ${pageMutedText}`}
-      >
-        {detail}
-      </div>
-    </li>
-  );
-}
+/** The page's row of a collaborator, on the page's paper inside its line. */
+const Row = collaboratorRow({
+  box: `${pageLineBorder} ${pagePaperBg}`,
+  detail: pageMutedText,
+  name: pageInkText,
+});
 
 /** How a collaborator worked the issue - `assignee`, `claimed`, `posted`, `answered` - in the
  *  page's words, and when they last did. */
-function Worked({
-  lastAt,
-  reasons,
-}: {
-  lastAt: string | null;
-  reasons: CollaboratorV2["reasons"];
-}): ReactNode {
+function Worked({ lastAt, reasons }: WorkedProps): ReactNode {
   const worked = reasons ?? [];
   return (
     <>
@@ -129,12 +111,7 @@ export function IssueCollaboratorList({
       )
     );
   }
-  const collaborators = query.data;
-  const sections = collaboratorSections(collaborators);
-  const agents = sessionRows(collaborators);
-  const titles = new Map(agents.map((agent) => [agent.session_id, agent.title ?? undefined]));
-  const unavailable = collaborators.legion_registry === "unavailable";
-  const empty = agents.length === 0 && sections.people.length === 0;
+  const { empty, sections, titles, unavailable } = collaboratorList(query.data);
   return (
     <section aria-label={PROPERTY_LABELS.collaborators} className="min-w-0 space-y-6">
       {unavailable ? (

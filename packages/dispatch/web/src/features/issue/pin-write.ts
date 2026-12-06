@@ -163,6 +163,16 @@ export function writePin(
     .finally(release);
 }
 
+/** Unpins item `id` of `issueKey` where the viewer's stored `pinned_items` hold it pinned, and
+ *  pins it where they do not (`writePin`): the toggle every Pin button of an issue's item makes,
+ *  `id` an `eventItemId` or a `conversationItemId`. */
+export function toggleItemPin(client: QueryClient, issueKey: string, id: string): void {
+  writePin(client, issueKey, (pinnedItems) => ({
+    id,
+    op: pinnedItems.includes(pinnedItemMarker(id)) ? "unpin" : "pin",
+  }));
+}
+
 /** Forgets every issue state a pin answer left: the unit-test preload, between tests. */
 export function resetPinState(): void {
   authoritative.clear();

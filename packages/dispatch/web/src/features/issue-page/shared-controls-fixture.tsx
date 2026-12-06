@@ -18,10 +18,10 @@ import { PAGE_COLORS, THEME_COLORS, THEME_TINTS } from "../../theme/classes";
 import { COLOR_FAMILIES, isRawColorUtility } from "../../theme/raw-color-pattern";
 import { ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
+import { answeredAsk } from "../inbox/ask-card-fixture";
 import { issuePriority } from "../issue/issue-priority";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { MarginProvider } from "../margin/margin-context";
-import { askRow } from "../refs/reference-fixture";
 import { NoTooltips } from "./NoTooltips";
 
 /** What `shared-controls.options.test.tsx` and `shared-controls.tooltips.test.tsx` both draw the
@@ -335,23 +335,18 @@ export function doc(id: string, name: string, approval?: ArtifactApprovalWithTre
   };
 }
 
-/** An open blocking question the live session asked, as the Inbox hands it (`AskCard.test.tsx`'s
- *  `answeredAsk`, still open). */
+/** An open blocking question the live session asked, as the Inbox hands it: the card fixture's
+ *  `answeredAsk` (`inbox/ask-card-fixture.tsx`), still open. */
 export function openAsk(overrides: Partial<AskV2> = {}): AskV2 {
-  return askRow({
+  return answeredAsk({
+    answer: null,
     author: {
       id: LIVE_SESSION,
       kind: "session",
       origin: { session_title: "Implementer", tmux: "legion:3" },
     },
-    created_at: "2026-10-08T00:00:00Z",
-    id: "ask-1",
-    issue: { assignee: "alice", key: "CORE-1", title: "Fix the thing" },
-    options: [{ label: "Ship" }, { label: "Hold" }],
-    question: "Which release path?",
-    ref: "dispatch://CORE-1/ask/ask-1",
+    state: "open",
     urgency: "blocking",
-    waiting_on: "human",
     ...overrides,
   });
 }

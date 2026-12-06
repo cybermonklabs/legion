@@ -11,16 +11,9 @@ import {
 } from "react";
 
 import { issueAsksQuery } from "../../api/queries";
-import type {
-  Actor,
-  Comment,
-  IssueDetails,
-  MessageDelivery,
-  MessageThreadV2,
-} from "../../api/types";
-import { compareTimestamps } from "../../lib/timestamps";
+import type { Actor, Comment, IssueDetails, MessageThreadV2 } from "../../api/types";
 import type { ReplyTarget } from "../conversation/composer-model";
-import { deliveryMode } from "../conversation/delivery";
+import { inheritedDelivery } from "../conversation/delivery";
 import { redirectedReplyTarget, useHeldReplyTo, useHeldSends } from "../conversation/held-sends";
 import {
   type SentRequest,
@@ -823,15 +816,5 @@ function replyTargetOf(
  *  thread's most recent attempt, root or reply. A thread aimed at no session has none. */
 function threadDelivery(thread: MessageThreadV2): ReplyTarget["thread"] | undefined {
   if (thread.target === null) return undefined;
-  let last: MessageDelivery | undefined;
-  for (const attempt of [
-    ...(thread.deliveries ?? []),
-    ...(thread.replies ?? []).flatMap((reply) => reply.deliveries ?? []),
-  ]) {
-    if (last === undefined || compareTimestamps(attempt.created_at, last.created_at) >= 0) {
-      last = attempt;
-    }
-  }
-  const mode = last === undefined ? undefined : deliveryMode(last.delivery);
-  return { delivery: mode ?? "steer", target: thread.target };
+  return inheritedDelivery(thread.target, [thread, ...(thread.replies ?? [])]);
 }
