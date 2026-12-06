@@ -1,4 +1,5 @@
 import type { CreateMessageInput } from "@legion/contracts";
+import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 
@@ -12,6 +13,7 @@ import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { composerNameOf } from "../../conversation/composer-names";
 import { deliveryModesOf } from "../../conversation/delivery";
 import { deliveryPlan } from "../../conversation/send-request";
+import { textareaListKey } from "../../conversation/textarea-list-tab";
 import { useUnsentDrafts } from "../../conversation/unsent-drafts";
 import {
   type AgentRow,
@@ -106,6 +108,10 @@ export function MessageBox({
   const name = composerNameOf(sendKey);
   const body = unsent.useUnsent(name)?.body ?? "";
   const field = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const node = field.current;
+    return () => cancelListTabExit(node);
+  }, []);
   const { sending } = useSending(sendKey);
   const target = address?.thread?.target;
   const { agents, current } = useAgentStates(addressNames([target]), false);
@@ -157,6 +163,7 @@ export function MessageBox({
             unsent.write(name, next === "" ? undefined : { body: next, replacement: "" });
           }}
           onKeyDown={(event) => {
+            if (textareaListKey(event, event.currentTarget)) return;
             if (submitOnModifiedEnter(event)) return;
             if (event.key === "Escape" && onLeave !== undefined && !inputMethodKey(event)) {
               event.preventDefault();

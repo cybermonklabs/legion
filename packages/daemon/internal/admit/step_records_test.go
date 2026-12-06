@@ -269,7 +269,7 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 		if architectStarts(t, pool, finishedRoot) != 0 {
 			t.Fatalf("the reopened root was promoted with every slot taken")
 		}
-		if result, err := intake.ApplyFact(context.Background(), pool, "github", "merged-5", intake.PullRequestMerged{Repo: "acme/widgets", Number: 5, MergeSHA: "merge-5"}, engine, admission); err != nil || result.Refusal != nil {
+		if result, err := applyRankedFact(t, context.Background(), pool, "github", "merged-5", intake.PullRequestMerged{Repo: "acme/widgets", Number: 5, MergeSHA: "merge-5"}, engine, admission); err != nil || result.Refusal != nil {
 			t.Fatalf("merge %s = %+v, %v", awaiting, result.Refusal, err)
 		}
 		assertStepWrites(t, pool, awaiting, start("merge", 0, 1, 1), end("passed", "merge", 0, 1, 1))
@@ -303,7 +303,7 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 		if got := issue(t, pool, awaiting); got.Generation != 2 {
 			t.Fatalf("the handed-over member stands at generation %d, want 2", got.Generation)
 		}
-		if result, err := intake.ApplyFact(context.Background(), pool, "github", "merged-5", intake.PullRequestMerged{Repo: "acme/widgets", Number: 5, MergeSHA: "merge-5"}, engine, admission); err != nil || result.Refusal != nil {
+		if result, err := applyRankedFact(t, context.Background(), pool, "github", "merged-5", intake.PullRequestMerged{Repo: "acme/widgets", Number: 5, MergeSHA: "merge-5"}, engine, admission); err != nil || result.Refusal != nil {
 			t.Fatalf("merge %s = %+v, %v", awaiting, result.Refusal, err)
 		}
 		assertStepWrites(t, pool, awaiting, start("merge", 0, 1, 1), end("stopped", "merge", 0, 1, 1), start("merge", 0, 2, 2), end("passed", "merge", 0, 2, 2))
