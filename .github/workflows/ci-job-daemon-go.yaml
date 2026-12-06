@@ -258,7 +258,7 @@ jobs:
       # the pull step above pulled. No other test of the module starts it, so it is pulled here, in
       # leg 2 alone, the leg that runs that step, for the reason the action gives.
       - name: Pull the PostgreSQL 16 test container image
-        if: matrix.leg == 2
+        if: ${{ !cancelled() && matrix.leg == 2 }}
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
@@ -280,7 +280,7 @@ jobs:
       # package out of leg 2. The 10-minute -timeout is Go's own default written out, so that the
       # job's timeout-minutes counts it.
       - name: Test the session client under left settings
-        if: matrix.leg == 2
+        if: ${{ !cancelled() && matrix.leg == 2 }}
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/session-client-left-settings.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -v -timeout 10m -run '^(TestTheClientHoldsUnderEveryLeftSetting)$' ./internal/ompsessions/
         working-directory: packages/daemon
 
