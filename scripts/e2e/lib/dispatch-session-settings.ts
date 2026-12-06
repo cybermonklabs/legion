@@ -1099,7 +1099,7 @@ async function fallback(context: Context): Promise<void> {
       return cooled && recovered ? { cooldown: cooled, ...recovered } : undefined;
     }
   );
-  const entryAt = Date.parse(patch.timestamp ?? "");
+  const cooledAt = Date.parse(cooldown.timestamp ?? "");
   const usersAtFallback = userMessages(file).length;
   expect(
     served === A,
@@ -1108,8 +1108,8 @@ async function fallback(context: Context): Promise<void> {
   const { header } = await page.headerUntil(A, SHOWN_WITHIN_MS + 10_000, (h) => h.model === A);
   const shownAt = Date.now();
   expect(
-    shownAt - entryAt <= SHOWN_WITHIN_MS,
-    `the header showed ${A} ${shownAt - entryAt} ms after the retryRecovery patch`
+    shownAt - cooledAt <= SHOWN_WITHIN_MS,
+    `the header showed ${A} ${shownAt - cooledAt} ms after the model-cooldown`
   );
   expect(
     userMessages(file).length === usersAtFallback,
@@ -1135,7 +1135,7 @@ async function fallback(context: Context): Promise<void> {
     `the prompt's first request ran on ${turnModel(turns[0] as Entry)}, want a failed one on ${BROKEN_MODEL}`
   );
   note(
-    `the session file's model-cooldown at ${cooldown.timestamp}: route ${cooldown.data?.route}; its retryRecovery patch at ${patch.timestamp}: superseded by ${served}; the header showed ${header.model} ${shownAt - entryAt} ms after the patch, with no further user message`
+    `the session file's model-cooldown at ${cooldown.timestamp}: route ${cooldown.data?.route}; its retryRecovery patch at ${patch.timestamp}: superseded by ${served}; the header showed ${header.model} ${shownAt - cooledAt} ms after the model-cooldown, with no further user message`
   );
 }
 

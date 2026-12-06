@@ -1427,7 +1427,7 @@ Each item below names a check, then what it holds.
 
   a pick of `rig-broken/broken-model`, then a composer prompt.
   That request fails, and the session file gains a `model-cooldown` for `rig-broken/broken-model` and a `retryRecovery` naming the first model, which serves the retry.
-  The header shows the first model within 20 s of the `retryRecovery` record, with no further user message.
+  The header shows the first model within 20 s of the `model-cooldown` entry, with no further user message.
   The check prints how each request of the run ended, including the retry on the fallback model
 
 - `attribution`
