@@ -157,4 +157,8 @@ Migration `20261130120828_issues_due_date` adds nullable `issues.due_date date` 
 `issuesShadow` (`asof/shadows_issues.go`) answers `(s.payload->>'due_date')::date as due_date` in the table's column order, with no `asof.AbsentFields` entry.
 Payloads written before the field existed, and payloads the previous release writes while it serves the migrated database (during the roll or after a rollback, `TestThePreviousBuildKeepsADueDateItDoesNotKnow`), carry no `due_date`, so a read at a cut after such an event answers null even where the issue's row holds a day, as it does for `repo`.
 
-Migration `20261201141645_project_rank_order` adds the nullable `projects.rank_order` (`priority_first` or `board_rank_alone`, null read as `priority_first`) with a `select 0` census; the `projects` shadow answers it from the newest `project.created` or `project.updated` at the cut that carries it, else the present value while no such event is later than the cut.
+A project's delivery-rank setting lives in `project_rank_orders`: one row per project that has one, the project's key and its value (`priority_first` or `board_rank_alone`), and a project with no row reads `priority_first`.
+Migration `20261201141645_project_rank_order` creates the table with a `select 0` census and takes no lock on `projects`.
+Its first text added the column `projects.rank_order` instead, whose `ALTER TABLE` takes ACCESS EXCLUSIVE on `projects`, and the edited file names that text in a replaces line.
+A database that ran the first text gets the table, and each value its column holds, from `20261206233626_project_rank_orders_carry`, which reads `projects` under ACCESS SHARE alone and keeps the column, which nothing reads.
+The `project_rank_orders` shadow answers the setting at a cut from the newest `project.created` or `project.updated` at the cut that carries it, else the present row while no such event is later than the cut.
