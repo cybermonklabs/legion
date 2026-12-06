@@ -240,16 +240,24 @@ const (
 // for the given project and date scope. The kinds the arms leave out are left out of
 // search_matches too, so a search of one kind materializes none of another kind's matches.
 func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScope, window searchWindow, kinds searchKinds) string {
-	kindFilter := ""
-	if names := kinds.ranked(); len(names) > 0 {
-		kindFilter = " and s.kind in ('" + strings.Join(names, "', '") + "')"
-	}
-	matches := `with search_matches as materialized (
+	return buildSearchKeywordLegsFrom(rank, projects, window, kinds, "")
+}
+
+// buildSearchKeywordLegsFrom also accepts an already-scored search_matches CTE.
+// The O5 prototype supplies bounded candidates; other callers keep their own scan.
+func buildSearchKeywordLegsFrom(rank func(string) string, projects searchProjectScope, window searchWindow, kinds searchKinds, matches string) string {
+	if matches == "" {
+		kindFilter := ""
+		if names := kinds.ranked(); len(names) > 0 {
+			kindFilter = " and s.kind in ('" + strings.Join(names, "', '") + "')"
+		}
+		matches = `with search_matches as materialized (
   select s.kind, s.id, s.written_at, ` + rank("s.search") + ` as r
     from search_items s, q
    where s.search @@ q.tsq and ` + projects.of("s.project_key") + kindFilter + `
 )
 `
+	}
 	issue := `
   select 'issue' as kind, 'keyword' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
          null::text as window_id, null::text[] as covers,
@@ -3065,6 +3073,9 @@ func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameter
 // (searchEndedAt). A failed fallback keeps the original timeout.
 // Rollback releases the connection even when the caller has left.
 func (s *server) runKeywordSearch(ctx context.Context, parameters searchParameters, bound time.Duration) (model.SearchResponse, error) {
+	if s.impactSearch && parameters.versions == nil {
+		return s.runImpactSearch(ctx, parameters, bound, nil)
+	}
 	started := time.Now()
 	tx, err := s.beginKeywordScan(ctx, bound)
 	if err != nil {
@@ -3119,6 +3130,9 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 func (s *server) runMeaningSearch(ctx context.Context, parameters searchParameters, vector []float32) (model.SearchResponse, error) {
 	started := time.Now()
 	bound, _ := s.searchBounds(ctx)
+	if s.impactSearch && parameters.versions == nil {
+		return s.runImpactSearch(ctx, parameters, bound, vector)
+	}
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
 		return model.SearchResponse{}, searchEndedAt(err, bound)

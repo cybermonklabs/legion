@@ -588,6 +588,12 @@ type server struct {
 	// server register did not build has none, and its records name "", which only a test's server
 	// does.
 	searchPipeline string
+	// impactSearch routes searches of the present through the seeded O5 measurement prototype
+	// (runImpactSearch) rather than O2's statements. register copies it once from the build
+	// (impactSearchBuilt, true only under the seedspeedimpact tag), so it is fixed for the
+	// server's life; only a test sets it otherwise (testServerOptions.impactSearch). Off, the
+	// default, every search runs exactly as it did before the prototype existed.
+	impactSearch bool
 	// searchRecordFailures counts the search records that could not be stored
 	// (storeSearchRecord); nil, which counts nothing, where Deps.Metrics is nil.
 	searchRecordFailures *metrics.Counter
@@ -1195,6 +1201,10 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	// Every input of the search pipeline's version is fixed for the process's life, so it is
 	// computed once here; it reads the embedder's identity, a string, and nothing else of Deps.
 	s.searchPipeline = searchPipelineVersion(searchPipelineInputsOf(deps))
+	s.impactSearch = impactSearchBuilt
+	if s.impactSearch {
+		slog.Info(impactSearchEnabledMessage, "scorer", "seedspeed-impact-o5", "build_tag", impactSearchBuildTag)
+	}
 	s.liveKinds = map[string]liveKind{
 		liveEventsView: {resumes: true, start: s.startEventsView},
 		liveAgentView:  {start: s.startAgentView},
