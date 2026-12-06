@@ -300,9 +300,17 @@ export function BroadcastSends({
  * and that is not running, which gets the message when it runs again. A queued copy is counted on
  * its own, because a message that waits is not a message delivered. The broadcast is made either
  * way; nothing here is a write still unconfirmed.
+ *
+ * The row draws Dispatch's answer only until its own read of the broadcast lands, a read it makes
+ * once as it mounts, as the compose dialog's outcomes do (`SentOutcomes` in
+ * `features/inbox/ComposeDialog.tsx`). The write's landing and every recipient's delivery event
+ * can all come before React mounts the row, and a refresh reaches no query that nothing has
+ * mounted yet. The answer is not seeded into the query (`initialData`): seeded, it would count as
+ * fresh for the page's `staleTime` (`APP_QUERY_DEFAULTS`), the mount would read nothing, and the
+ * row would wait for an event that never comes once every delivery has ended.
  */
 function SentBroadcast({ created }: { created: BroadcastCreated }): ReactNode {
-  const read = useQuery({ ...broadcastQuery(created.id), initialData: created }).data;
+  const read = useQuery(broadcastQuery(created.id)).data ?? created;
   const states = (read.recipients ?? []).map((recipient) => {
     const state = (recipient.message.deliveries ?? []).at(-1)?.state;
     return state === undefined ? undefined : deliveryOutcomeState(state);
