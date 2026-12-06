@@ -8854,16 +8854,17 @@ func TestDashboardBuildsAnswersTheBuildsTheLiveProcessesServe(t *testing.T) {
 	}
 
 	// A process on B's build that is beating, and then one whose last heartbeat left the window. It
-	// serves this tree's binary, so its row carries this build's schema numbers and owner lock
-	// protocol, as processes.Register writes them: a row without the schema numbers reads as a
-	// build that predates the fleet columns, which every document socket's admission and the ask
-	// attributes' fleet guard read as another build, and one at owner lock protocol 0 as a build
-	// before that protocol, which holds every owner lock in the legacy mode.
+	// serves this tree's binary, so its row carries this build's schema numbers, owner lock protocol
+	// and rule project writer, as processes.Register writes them: a row without the schema numbers
+	// reads as a build that predates the fleet columns, which every document socket's admission and
+	// the ask attributes' fleet guard read as another build, one at owner lock protocol 0 as a build
+	// before that protocol, which holds every owner lock in the legacy mode, and one at rule
+	// project writer 0 as a build before the copied projects, whose insert turns them off.
 	var instance string
 	if err := pair.database.Pool.QueryRow(ctx, `
-		insert into server_processes (instance, dashboard_build, signing_keys, schema_version, schema_creatable, owner_lock_protocol)
-		values (gen_random_uuid(), $1, '{fingerprint}', $2, $3, $4)
-		returning instance::text`, routes.DashboardBuild(buildB.dir), pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol).Scan(&instance); err != nil {
+		insert into server_processes (instance, dashboard_build, signing_keys, schema_version, schema_creatable, owner_lock_protocol, rule_project_writer)
+		values (gen_random_uuid(), $1, '{fingerprint}', $2, $3, $4, $5)
+		returning instance::text`, routes.DashboardBuild(buildB.dir), pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol, processes.RuleProjectWriter).Scan(&instance); err != nil {
 		t.Fatal(err)
 	}
 	if _, live := dashboardBuildsOf(t, a); !slices.Equal(live, []string{entryA, entryB}) {

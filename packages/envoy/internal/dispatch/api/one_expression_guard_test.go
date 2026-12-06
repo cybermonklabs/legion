@@ -37,7 +37,7 @@ package api
 // the race job was the only one that ran it and the module walk under it was declared by
 // nobody. It is a file of its own under `//go:build !race` now, so the text-check job runs it
 // and the lines below are the declarations that hold that job's filter to what it reads.
-//ci:reads packages/envoy/**/*.go !**/*_test.go `packages/envoy/internal/dispatch/api/module_source_test.go#scanModuleSources` walks packages/envoy (infra, testdata and all) and parses every .go file it finds but the test files, for the tests that ask it for the module's sources: `packages/envoy/internal/dispatch/api/lock_level_test.go#TestNoForUpdateOnOwnerTables`, `packages/envoy/internal/dispatch/api/event_insert_guard_test.go#TestOnlyTheBrokerInsertsEvents`, `packages/envoy/internal/dispatch/api/review_order_guard_test.go#TestEveryReviewReadOrdersByReviewOrder`, `packages/envoy/internal/dispatch/api/review_write_guard_test.go#TestOnlyQueueReviewWritesReviews`, `packages/envoy/internal/dispatch/api/one_expression_guard_test.go#TestOneExpressionDecidesWhoWaitsInOneSpelling`, `packages/envoy/internal/dispatch/api/issue_route_writer_guard_test.go#TestOnlyTheIssuePatchWritesTheRoute`; that last also walks packages/envoy and reads every non-test file of it as text
+//ci:reads packages/envoy/**/*.go !**/*_test.go `packages/envoy/internal/dispatch/sourcetest/source.go#ScanModuleSources` reads the module's non-test Go sources for the static guards
 //ci:reads packages/envoy/**/*.sql `packages/envoy/internal/dispatch/api/one_expression_guard_test.go#sqlFilesSpellingTheRule`, which `packages/envoy/internal/dispatch/api/one_expression_guard_test.go#TestOneExpressionDecidesWhoWaitsInOneSpelling` calls, walks packages/envoy and reads every .sql file it finds, its comments blanked, for a copy of the rule
 
 import (
@@ -50,6 +50,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sourcetest"
 )
 
 // askedOfPersonExpressionName is the identifier every read must name instead of spelling the
@@ -219,8 +221,8 @@ func sqlFilesSpellingTheRule(t *testing.T) []string {
 	t.Helper()
 	copies := []string{}
 	read, migrations := 0, 0
-	migrationDir := filepath.Join(moduleRoot, "internal", "dispatch", "store", "migrations")
-	if err := filepath.WalkDir(moduleRoot, func(path string, entry fs.DirEntry, err error) error {
+	migrationDir := filepath.Join(sourcetest.ModuleRoot, "internal", "dispatch", "store", "migrations")
+	if err := filepath.WalkDir(sourcetest.ModuleRoot, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".sql") {
 			return err
 		}
@@ -237,7 +239,7 @@ func sqlFilesSpellingTheRule(t *testing.T) []string {
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("walk %s for .sql files: %v", moduleRoot, err)
+		t.Fatalf("walk %s for .sql files: %v", sourcetest.ModuleRoot, err)
 	}
 	if migrations == 0 {
 		t.Fatalf("read %d .sql files and none of %s: the migrations this check holds were not seen", read, migrationDir)
@@ -251,13 +253,13 @@ func sqlFilesSpellingTheRule(t *testing.T) []string {
 // precedent for reading the source rather than the behaviour is api/lock_level_test.go.
 func TestOneExpressionDecidesWhoWaitsInOneSpelling(t *testing.T) {
 	t.Parallel()
-	sources := moduleSources(t)
+	sources := sourcetest.ModuleSources(t)
 	declarations := map[string]ast.Node{}
 	for _, source := range sources {
-		if filepath.Base(filepath.Dir(source.path)) != "api" {
+		if filepath.Base(filepath.Dir(source.Path)) != "api" {
 			continue
 		}
-		for _, declared := range source.file.Decls {
+		for _, declared := range source.File.Decls {
 			switch node := declared.(type) {
 			case *ast.FuncDecl:
 				declarations[node.Name.Name+"'s query"] = node
@@ -306,18 +308,18 @@ func TestOneExpressionDecidesWhoWaitsInOneSpelling(t *testing.T) {
 	copies := []string{}
 	joins := []string{}
 	for _, source := range sources {
-		text, err := os.ReadFile(source.path)
+		text, err := os.ReadFile(source.Path)
 		if err != nil {
-			t.Fatalf("read %s: %v", source.path, err)
+			t.Fatalf("read %s: %v", source.Path, err)
 		}
 		if spelled := goRuleCount(string(text)); spelled > 0 {
-			copies = append(copies, fmt.Sprintf("%s (%d)", filepath.ToSlash(source.path), spelled))
+			copies = append(copies, fmt.Sprintf("%s (%d)", filepath.ToSlash(source.Path), spelled))
 		}
 		joined := strings.Count(string(text), "left join projects p on p.key = ` + ownerProjectKey") +
 			strings.Count(string(text), "left join projects p on p.key = case when i.project_key is not null then i.project_key else ar.project_key end") +
 			strings.Count(string(text), "left join projects p on p.key = coalesce(i.project_key, ar.project_key)")
 		if joined > 0 {
-			joins = append(joins, fmt.Sprintf("%s (%d)", filepath.ToSlash(source.path), joined))
+			joins = append(joins, fmt.Sprintf("%s (%d)", filepath.ToSlash(source.Path), joined))
 		}
 	}
 	slices.Sort(copies)

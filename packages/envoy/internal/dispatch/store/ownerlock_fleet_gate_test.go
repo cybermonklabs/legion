@@ -283,7 +283,7 @@ func TestTheFleetReadAfterTheGateSeesAnArrivalCommittedAfterTheFirstRead(t *test
 			// The pause's row: registered at this build's protocol, which makes no arrival and
 			// stamps no mark, then moved to 0, which no trigger watches, so that every condition
 			// of the fleet read but the pause's policy holds for it.
-			paused := registerFleetProcess(t, s, OwnerLockProtocol, 0)
+			paused := registerFleetProcess(t, s, OwnerLockProtocol, 1, 0)
 			if _, err := s.Pool.Exec(ctx, `update server_processes set owner_lock_protocol = 0 where instance = $1::uuid`, paused); err != nil {
 				t.Fatal(err)
 			}

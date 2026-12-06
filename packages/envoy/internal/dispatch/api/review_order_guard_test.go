@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/sourcetest"
 )
 
 var (
@@ -76,20 +77,20 @@ func wrongOrderColumns(statement string) *regexp.Regexp {
 // statements on purpose.
 func TestEveryReviewReadOrdersByReviewOrder(t *testing.T) {
 	t.Parallel()
-	sources := moduleSources(t)
-	constants, err := stringConstants(sources)
+	sources := sourcetest.ModuleSources(t)
+	constants, err := sourcetest.StringConstants(sources)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var offences []string
 	seen := map[string]struct{}{}
 	for _, source := range sources {
-		for _, statement := range sqlStatements(source.file, constants) {
+		for _, statement := range sourcetest.SQLStatements(source.File, constants) {
 			clause := reviewOrderOffence(statement)
 			if clause == "" {
 				continue
 			}
-			offence := filepath.ToSlash(source.path) + ": " + clause + "\n\t\tin " + statement
+			offence := filepath.ToSlash(source.Path) + ": " + clause + "\n\t\tin " + statement
 			if _, repeat := seen[offence]; repeat {
 				continue
 			}

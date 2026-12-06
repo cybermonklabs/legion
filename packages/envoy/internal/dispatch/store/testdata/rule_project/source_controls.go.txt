@@ -1,0 +1,6 @@
+// Parsed by the store's source inventories, never compiled or sent to a database.
+package store
+func changesBlockAddress() { _ = `update document_blocks set node_id = $1 where artifact_id = $2 and block_id = $3` }
+func copiesWithoutColumns() { _ = `copy issues from stdin` }
+func handlerWritesMembers() { _ = `insert into priority_members select * from priority_members` }
+func unorderedOwedRows() { _ = `delete from pull_request_reads_owed where repo = $1` }

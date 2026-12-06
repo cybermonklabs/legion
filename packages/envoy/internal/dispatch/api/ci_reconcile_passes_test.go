@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -57,19 +58,21 @@ func endedCIPass(t *testing.T, database *store.Store, instance string, startedAg
 }
 
 // seedServerProcess writes the registry row processes.Register writes for a process of this
-// build, its schema numbers and owner lock protocol among them, with a heartbeat of the given age,
-// and answers the instance id. A row without the schema numbers reads as a build that predates the
-// fleet columns, which the document service reads as another build (docs' anotherBuildServes),
-// and one at the owner lock protocol's default, 0, is an earlier build's arrival, whose insert
-// waits for the owner lock gate (fleetProcess in internal/dispatch/docs says why).
+// build, its schema numbers, owner lock protocol and rule project writer among them, with a
+// heartbeat of the given age, and answers the instance id. A row without the schema numbers reads
+// as a build that predates the fleet columns, which the document service reads as another build
+// (docs' anotherBuildServes); one at the owner lock protocol's default, 0, is an earlier build's
+// arrival, whose insert waits for the owner lock gate (fleetProcess in internal/dispatch/docs says
+// why); and one at the rule project writer's default, 0, is a build before the copied projects,
+// whose insert turns them off (processes.RuleProjectWriter).
 func seedServerProcess(t *testing.T, database *store.Store, heartbeatAge time.Duration) string {
 	t.Helper()
 	var instance string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into server_processes (instance, heartbeat_at, schema_version, schema_creatable, owner_lock_protocol)
-		values (gen_random_uuid(), now() - make_interval(secs => $1), $2, $3, $4)
+		insert into server_processes (instance, heartbeat_at, schema_version, schema_creatable, owner_lock_protocol, rule_project_writer)
+		values (gen_random_uuid(), now() - make_interval(secs => $1), $2, $3, $4, $5)
 		returning instance::text
-	`, heartbeatAge.Seconds(), pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol).Scan(&instance); err != nil {
+	`, heartbeatAge.Seconds(), pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol, processes.RuleProjectWriter).Scan(&instance); err != nil {
 		t.Fatalf("seed a server process: %v", err)
 	}
 	return instance

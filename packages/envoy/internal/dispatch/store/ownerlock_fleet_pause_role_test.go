@@ -54,7 +54,7 @@ func TestTheFleetReadPauseRoleLeavesNoRoleWhenItsGrantsCannotBeDroppedFirst(t *t
 	})
 
 	s, _ := openFleetStore(t)
-	paused := registerFleetProcess(t, s, OwnerLockProtocol, 0)
+	paused := registerFleetProcess(t, s, OwnerLockProtocol, 1, 0)
 	role, _ = pauseFleetReadsAt(t, s, paused)
 	// The role owns a table, and a view of the login depends on it: `drop owned by` the role,
 	// which drops that table, is refused while the view stands.

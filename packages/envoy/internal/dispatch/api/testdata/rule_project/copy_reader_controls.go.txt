@@ -1,0 +1,57 @@
+// The negative controls of TestEachRowHoldsTheProjectItsRuleReads/every_copy_reader_has_its_base_branch
+// (P13): reads of a copy whose guard only seems to stand beside the read, and a read beside a null
+// answered under the copy's name, each of which the inventory must name; and one guarded read and one
+// null cast under the copy's name (the asof shadows' form), which it must not. No build compiles this
+// file: it is a .go.txt under testdata, which the module's source walk does not read.
+package fixture
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// guardInABlockComment names the viewer's set inside a block comment, which runs nothing.
+func guardInABlockComment(ctx context.Context, tx pgx.Tx, id string) error {
+	_, err := tx.Exec(ctx, `select c.rule_project /* dispatch_viewer_projects() */ from public.comments c where c.id = $1`, id)
+	return err
+}
+
+// guardInALineComment names the switch inside a line comment, which runs nothing.
+func guardInALineComment(ctx context.Context, tx pgx.Tx, id string) error {
+	_, err := tx.Exec(ctx, `select c.rule_project -- and (select public.dispatch_rule_project_reading())
+		from public.comments c where c.id = $1`, id)
+	return err
+}
+
+// guardInASecondStatement calls the viewer's set in a statement of its own, after the read.
+func guardInASecondStatement(ctx context.Context, tx pgx.Tx, id string) error {
+	_, err := tx.Exec(ctx, `select c.rule_project from public.comments c where c.id = $1; select public.dispatch_viewer_projects()`, id)
+	return err
+}
+
+// guardInAStringConstant names the viewer's set inside a string constant, which runs nothing.
+func guardInAStringConstant(ctx context.Context, tx pgx.Tx, id string) error {
+	_, err := tx.Exec(ctx, `select c.rule_project, 'dispatch_viewer_projects()' from public.comments c where c.id = $1`, id)
+	return err
+}
+
+// guardedRead reads the copy only while reading is on, in the statement that reads it.
+func guardedRead(ctx context.Context, tx pgx.Tx, id string) error {
+	_, err := tx.Exec(ctx, `select case when (select public.dispatch_rule_project_reading()) then c.rule_project end from public.comments c where c.id = $1`, id)
+	return err
+}
+
+// shadowAlias answers the copy column as a null of its type, as the asof shadows do (section 8): it
+// reads no copy, so the inventory must not name it.
+func shadowAlias(ctx context.Context, tx pgx.Tx, id string) error {
+	_, err := tx.Exec(ctx, `select c.id, null::text as rule_project from public.comments c where c.id = $1`, id)
+	return err
+}
+
+// aliasBesideARead answers a null under the copy's name and reads the copy itself too: the inventory
+// must name it.
+func aliasBesideARead(ctx context.Context, tx pgx.Tx, id string) error {
+	_, err := tx.Exec(ctx, `select null::text as rule_project, c.rule_project as held from public.comments c where c.id = $1`, id)
+	return err
+}

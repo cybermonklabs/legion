@@ -4,26 +4,12 @@
 // and leaving it out of the -race run spares that job compiling the guard and running its scan
 // over every .go file of packages/envoy a second time.
 //
-// The tag is here for that saving rather than for the compiler. What this guard and the
-// others share - moduleSource, moduleSources, stringConstants, sqlStatements, sqlStatementsIn,
-// literalText, sqlWhitespace - is declared in module_source_test.go, which carries no tag
-// because tests of this package use declarations of it untagged and so must have them under
-// -race too (ask_asked_of_test.go:480, which normalises a migration's SQL with sqlWhitespace, and
-// the item-writer census, which walks the module). Declarations alone compile wherever nothing
-// calls them, so keeping them there costs the race build one file's compile and, of the walk,
-// only what the census asks of it (module_source_test.go's header says why it is the one caller
-// left in). The work stays behind the tag: the constant fixpoint and the statement walk this
-// guard runs over the whole module, and
-// TestNoForUpdateOnOwnerTables, which would otherwise run twice, once under the detector and
-// once in the text-check run that names the tests of these guards and
-// one_expression_guard_test.go. That file is where the module's second walk went: main had it
-// as a subtest of who_waits_test.go, parsing the same tree in the race binary, and its subject
-// is the module's text, which R15 of dispatch://INFRA-1066 has run in the text-check job rather
-// than inside a product suite - so it is on this side of the tag now.
+// The shared reader lives in sourcetest without a build tag: the item-writer census and
+// AskAskedOf use it in the race build too. This static guard itself runs in text-check only.
 
 package api
 
-//ci:reads packages/envoy/**/*.go !**/*_test.go `packages/envoy/internal/dispatch/api/module_source_test.go#scanModuleSources` walks packages/envoy (infra, testdata and all) and parses every .go file it finds but the test files, for the tests that ask it for the module's sources: `packages/envoy/internal/dispatch/api/lock_level_test.go#TestNoForUpdateOnOwnerTables`, `packages/envoy/internal/dispatch/api/event_insert_guard_test.go#TestOnlyTheBrokerInsertsEvents`, `packages/envoy/internal/dispatch/api/review_order_guard_test.go#TestEveryReviewReadOrdersByReviewOrder`, `packages/envoy/internal/dispatch/api/review_write_guard_test.go#TestOnlyQueueReviewWritesReviews`, `packages/envoy/internal/dispatch/api/one_expression_guard_test.go#TestOneExpressionDecidesWhoWaitsInOneSpelling`, `packages/envoy/internal/dispatch/api/issue_route_writer_guard_test.go#TestOnlyTheIssuePatchWritesTheRoute`; that last also walks packages/envoy and reads every non-test file of it as text
+//ci:reads packages/envoy/**/*.go !**/*_test.go `packages/envoy/internal/dispatch/sourcetest/source.go#ScanModuleSources` reads the module's non-test Go sources for the static guards
 
 import (
 	"path/filepath"
@@ -31,6 +17,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sourcetest"
 )
 
 // ownerLockTables are the tables the room lock's rule covers: the two owner rows of a document,
@@ -129,26 +117,26 @@ var (
 // did not spell, an owner table outside its `from` or a lock clause the query never assembles.
 func TestNoForUpdateOnOwnerTables(t *testing.T) {
 	t.Parallel()
-	sources := moduleSources(t)
-	constants, err := stringConstants(sources)
+	sources := sourcetest.ModuleSources(t)
+	constants, err := sourcetest.StringConstants(sources)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var forUpdates, rowLocks []string
 	seen := map[string]struct{}{}
 	for _, source := range sources {
-		path := filepath.ToSlash(source.path)
-		for _, located := range sqlStatementsByFunction(source.file, constants) {
+		path := filepath.ToSlash(source.Path)
+		for _, located := range sourcetest.SQLStatementsByFunction(source.File, constants) {
 			offence := statementAt(path, located)
 			if _, repeat := seen[offence]; repeat {
 				continue
 			}
-			if locksOwnerTableForUpdate(located.statement) {
+			if locksOwnerTableForUpdate(located.Statement) {
 				seen[offence] = struct{}{}
 				forUpdates = append(forUpdates, offence)
 				continue
 			}
-			if locksOwnerRow(located.statement) && !ownerRowLockSite(path, located) {
+			if locksOwnerRow(located.Statement) && !ownerRowLockSite(path, located) {
 				seen[offence] = struct{}{}
 				rowLocks = append(rowLocks, offence)
 			}
@@ -184,13 +172,13 @@ func locksOwnerRow(statement string) bool {
 
 // ownerRowLockSite reports whether the statement located, declared in the file at path, is in a
 // function or a package-level value the owner-row rule allows (ownerRowLockSites).
-func ownerRowLockSite(path string, located locatedStatement) bool {
+func ownerRowLockSite(path string, located sourcetest.LocatedStatement) bool {
 	for file, sites := range ownerRowLockSites {
 		if !strings.HasSuffix(path, "/"+file) {
 			continue
 		}
-		if located.function != "" && slices.Contains(sites, located.function) ||
-			located.value != "" && slices.Contains(sites, located.value) {
+		if located.Function != "" && slices.Contains(sites, located.Function) ||
+			located.Value != "" && slices.Contains(sites, located.Value) {
 			return true
 		}
 	}
@@ -199,12 +187,12 @@ func ownerRowLockSite(path string, located locatedStatement) bool {
 
 // statementAt names a statement as a failure prints it: its file, the function or package-level
 // value it is declared in when it is in one, and its text.
-func statementAt(path string, located locatedStatement) string {
+func statementAt(path string, located sourcetest.LocatedStatement) string {
 	switch {
-	case located.function != "":
-		path += " " + located.function
-	case located.value != "":
-		path += " " + located.value
+	case located.Function != "":
+		path += " " + located.Function
+	case located.Value != "":
+		path += " " + located.Value
 	}
-	return path + ": " + located.statement
+	return path + ": " + located.Statement
 }

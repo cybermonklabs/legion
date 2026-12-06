@@ -22,17 +22,19 @@ import (
 // registerProcess writes the row processes.Register writes for a live server process, with a
 // heartbeat of the given age, and answers the instance id. Written here rather than by calling
 // Register because these tests need a heartbeat older than the live window, which a registration
-// that keeps beating cannot have. It names this build's owner lock protocol, as Register does: a
-// row at the column's default, 0, is an earlier build's arrival, whose insert waits for the owner
-// lock gate (fleetProcess in internal/dispatch/docs says why).
+// that keeps beating cannot have. It names this build's owner lock protocol and rule project
+// writer, as Register does: a row at the owner lock protocol's default, 0, is an earlier build's
+// arrival, whose insert waits for the owner lock gate (fleetProcess in internal/dispatch/docs says
+// why), and one at the rule project writer's default, 0, a build before the copied projects, whose
+// insert turns them off (processes.RuleProjectWriter).
 func registerProcess(t *testing.T, pool *store.Pool, heartbeatAge time.Duration) string {
 	t.Helper()
 	var instance string
 	if err := pool.QueryRow(t.Context(), `
-		insert into server_processes (instance, heartbeat_at, owner_lock_protocol)
-		values (gen_random_uuid(), now() - make_interval(secs => $1), $2)
+		insert into server_processes (instance, heartbeat_at, owner_lock_protocol, rule_project_writer)
+		values (gen_random_uuid(), now() - make_interval(secs => $1), $2, $3)
 		returning instance::text
-	`, heartbeatAge.Seconds(), store.OwnerLockProtocol).Scan(&instance); err != nil {
+	`, heartbeatAge.Seconds(), store.OwnerLockProtocol, processes.RuleProjectWriter).Scan(&instance); err != nil {
 		t.Fatalf("register a server process: %v", err)
 	}
 	return instance

@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -2708,11 +2709,11 @@ func TestBackfillFilesRefusesWhileAProcessWithoutABucketIsLive(t *testing.T) {
 	seedBackfillFile(t, database)
 	var bucketless, older string
 	// The bucketless process is this build's, started without DISPATCH_FILE_STORE_BUCKET, so its
-	// row names this build's owner lock protocol (processes.Register).
+	// row names this build's owner lock protocol and rule project writer (processes.Register).
 	if err := database.Pool.QueryRow(ctx, `
-		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, file_store, owner_lock_protocol)
-		values (gen_random_uuid(), 'bucketless0commit', '{fingerprint}', 1, 1, false, $1) returning instance::text`,
-		store.OwnerLockProtocol).Scan(&bucketless); err != nil {
+		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, file_store, owner_lock_protocol, rule_project_writer)
+		values (gen_random_uuid(), 'bucketless0commit', '{fingerprint}', 1, 1, false, $1, $2) returning instance::text`,
+		store.OwnerLockProtocol, processes.RuleProjectWriter).Scan(&bucketless); err != nil {
 		t.Fatalf("add a bucketless server process: %v", err)
 	}
 	// A build that predates the fleet columns predates the owner lock protocol too: its row reads 0.
@@ -2818,12 +2819,12 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	writeKeywordFillComments(t, database, 200)
 	// The heartbeat of the peer is an hour ahead of the database's clock, so the peer stays live
 	// (processes.Live) for the whole test with no heartbeat of its own. The peer has the owner
-	// lock protocol of this build, as a peer of this build registers it (processes.admit), so the
-	// process does not find an earlier build in the fleet.
+	// lock protocol and the rule project writer of this build, as a peer of this build registers
+	// them (processes.admit), so the process does not find an earlier build in the fleet.
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol)
-		values (gen_random_uuid(), 'peer0commit', '{a-fingerprint-this-process-does-not-hold}', now() + interval '1 hour', $1)`,
-		store.OwnerLockProtocol); err != nil {
+		insert into server_processes (instance, commit, signing_keys, heartbeat_at, owner_lock_protocol, rule_project_writer)
+		values (gen_random_uuid(), 'peer0commit', '{a-fingerprint-this-process-does-not-hold}', now() + interval '1 hour', $1, $2)`,
+		store.OwnerLockProtocol, processes.RuleProjectWriter); err != nil {
 		t.Fatalf("add a live peer that does not share the keys of the process: %v", err)
 	}
 

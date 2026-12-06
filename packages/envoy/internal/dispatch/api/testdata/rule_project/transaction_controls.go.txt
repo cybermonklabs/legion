@@ -1,0 +1,5 @@
+// api/v2_asks.go's REPEATABLE READ transaction with its AccessMode: pgx.ReadOnly removed.
+package api
+func listAsksV2() {
+ pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error { return nil })
+}

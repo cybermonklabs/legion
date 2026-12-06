@@ -45,7 +45,7 @@ func TestAnEarlierBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *testi
 	t.Parallel()
 	s, owners := openFleetStore(t)
 	ctx := context.Background()
-	mine := registerFleetProcess(t, s, OwnerLockProtocol, 0)
+	mine := registerFleetProcess(t, s, OwnerLockProtocol, 1, 0)
 	holder, err := s.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

@@ -79,7 +79,7 @@ const raceRounds = 300
 func TestTheOwnerLockModesRaceEachOtherAndTheEarlierBuildsWriter(t *testing.T) {
 	t.Parallel()
 	s, owners := openFleetStore(t)
-	registerFleetProcess(t, s, 0, 0)
+	registerFleetProcess(t, s, 0, 0, 0)
 	pairs := []struct {
 		a, b writerShape
 		safe bool
@@ -135,7 +135,7 @@ func TestTheOwnerLockGateRacesAnEarlierBuildArrivingWritingAndLeaving(t *testing
 	s, owners := openFleetStore(t)
 	ctx := context.Background()
 	waitRegistrationsOut(ctx, t, s)
-	mine := registerFleetProcess(t, s, OwnerLockProtocol, 0)
+	mine := registerFleetProcess(t, s, OwnerLockProtocol, 1, 0)
 	all := owners.all()
 	start := ownerSeqs(t, s, all)
 	ledger := newRaceLedger()

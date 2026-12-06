@@ -1359,6 +1359,27 @@ var laterGraphNodesIndexes = []requiredGraphIndex{
 	},
 }
 
+// laterGraphTuplesIndexes are the indexes of graph_tuples a migration after the first declares,
+// each held, as laterGraphNodesIndexes are, to a concurrent build in a non-transactional migration
+// of its own, and each with its key list and its predicate, so every other index of graph_tuples
+// outside requiredGraphIndexes is still refused. INFRA-7591's graphstore repair (its plan's section
+// 5 rule 4) sets the copied projects of the tuples whose end is an item's block after a write fills
+// that item's node, and finds them by the owner address the rule reads, the kind and the id an
+// end's address names before its '#': graph_tuples_from_block_owner and graph_tuples_to_block_owner,
+// each partial on its end's three block kinds, so a value and every other end stay out of it.
+var laterGraphTuplesIndexes = []requiredGraphIndex{
+	{
+		name: "graph_tuples_from_block_owner", table: "graph_tuples",
+		keys:      "split_part(split_part(from_id, '#', 1), '/', 1), split_part(split_part(from_id, '#', 1), '/', 2)",
+		predicate: "from_kind in ('ask_block', 'comment_block', 'message_block')",
+	},
+	{
+		name: "graph_tuples_to_block_owner", table: "graph_tuples",
+		keys:      "split_part(split_part(to_id, '#', 1), '/', 1), split_part(split_part(to_id, '#', 1), '/', 2)",
+		predicate: "to_kind in ('ask_block', 'comment_block', 'message_block')",
+	},
+}
+
 // declaredIndex is one create index a migration file holds, with the statement that declares
 // it. An index declared under no name of its own has the empty name: Postgres makes one up.
 type declaredIndex struct {
@@ -1432,7 +1453,7 @@ func requireIndexSetOfTheFirstMigration(t *testing.T) {
 				want.unique, want.table, want.keys, wherePart(want.predicate))
 		}
 	}
-	for _, want := range laterGraphNodesIndexes {
+	for _, want := range slices.Concat(laterGraphNodesIndexes, laterGraphTuplesIndexes) {
 		found := declared[want.name]
 		if len(found) != 1 {
 			t.Errorf("%s is declared %d times, want once, in a migration of its own", want.name, len(found))
@@ -1441,8 +1462,8 @@ func requireIndexSetOfTheFirstMigration(t *testing.T) {
 		index := found[0]
 		if index.migration == graphStoreMigration || !index.concurrent {
 			t.Errorf("%s is declared in %s with concurrent=%v, want a concurrent build in a later, non-transactional migration:"+
-				" graph_nodes holds a row for every block by then, and a plain build stops every writer of the store while it scans",
-				want.name, index.migration, index.concurrent)
+				" %s holds rows by then (graph_nodes one for every block, graph_tuples one for every fact), and a plain build stops every writer of the store while it scans",
+				want.name, index.migration, index.concurrent, want.table)
 		}
 		if index.table != want.table || index.keys != want.keys || index.predicate != want.predicate || index.unique != want.unique {
 			t.Errorf("%s is declared as unique=%v on %s (%s)%s, want unique=%v on %s (%s)%s",
@@ -1470,15 +1491,16 @@ func requireIndexSetOfTheFirstMigration(t *testing.T) {
 		}
 	}
 
-	// The set is the whole of graph_tuples' indexes. Each index on that table is one more write
-	// every tuple pays for, and the set leaves out the ones no read needs: an index keyed on the
-	// far end with the near end after it cost a delivered_to tuple 8.1 WAL records where the four
-	// read indexes cost 6.1, and served no read graph_tuples_as_of_in does not.
+	// The set is the whole of graph_tuples' indexes, with the later concurrent builds
+	// laterGraphTuplesIndexes lists. Each index on that table is one more write every tuple pays
+	// for, and the set leaves out the ones no read needs: an index keyed on the far end with the near
+	// end after it cost a delivered_to tuple 8.1 WAL records where the four read indexes cost 6.1,
+	// and served no read graph_tuples_as_of_in does not.
 	for _, indexes := range declared {
 		for _, index := range indexes {
-			inTheSet := slices.ContainsFunc(requiredGraphIndexes, func(want requiredGraphIndex) bool { return want.name == index.name })
+			inTheSet := slices.ContainsFunc(slices.Concat(requiredGraphIndexes, laterGraphTuplesIndexes), func(want requiredGraphIndex) bool { return want.name == index.name })
 			if index.table == "graph_tuples" && !inTheSet {
-				t.Errorf("%s declares %s on graph_tuples (%s)%s, an index outside the store's index set: graph_tuples carries its four read indexes %v and its two repeat keys, and no other; the statement: %s",
+				t.Errorf("%s declares %s on graph_tuples (%s)%s, an index outside the store's index set: graph_tuples carries its four read indexes %v, its two repeat keys and the later builds of laterGraphTuplesIndexes, and no other; the statement: %s",
 					index.migration, index.called(), index.keys, wherePart(index.predicate), graphTupleReadIndexes, index.statement)
 			}
 		}

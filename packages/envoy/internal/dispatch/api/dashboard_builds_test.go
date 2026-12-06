@@ -43,26 +43,28 @@ func getDashboardBuildsAs(t *testing.T, handler http.Handler, credential string)
 
 // registerProcess writes a registry row for a process of this build's binary serving the dashboard
 // build build, whose last heartbeat was ageSeconds ago by the database's clock. It carries this
-// build's schema numbers and owner lock protocol, as processes.Register writes them: a row without
-// the schema numbers reads as a build that predates the fleet columns, which the document service
-// reads as another build (docs' anotherBuildServes), and one without the owner lock protocol as a
-// build before it (store.OwnerLockProtocol).
+// build's schema numbers, owner lock protocol and rule project writer, as processes.Register writes
+// them: a row without the schema numbers reads as a build that predates the fleet columns, which the
+// document service reads as another build (docs' anotherBuildServes), one without the owner lock
+// protocol as a build before it (store.OwnerLockProtocol), and one without the rule project writer
+// as a build before the copied projects, whose insert turns them off (processes.RuleProjectWriter).
 func registerProcess(t *testing.T, database *store.Store, build string, ageSeconds float64) string {
 	t.Helper()
 	var instance string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into server_processes (instance, dashboard_build, signing_keys, heartbeat_at, schema_version, schema_creatable, owner_lock_protocol)
-		values (gen_random_uuid(), $1, '{fingerprint}', now() - make_interval(secs => $2), $3, $4, $5)
-		returning instance::text`, build, ageSeconds, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol).Scan(&instance); err != nil {
+		insert into server_processes (instance, dashboard_build, signing_keys, heartbeat_at, schema_version, schema_creatable, owner_lock_protocol, rule_project_writer)
+		values (gen_random_uuid(), $1, '{fingerprint}', now() - make_interval(secs => $2), $3, $4, $5, $6)
+		returning instance::text`, build, ageSeconds, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol, processes.RuleProjectWriter).Scan(&instance); err != nil {
 		t.Fatalf("register a process on build %q: %v", build, err)
 	}
 	return instance
 }
 
-// publishBuild writes the dashboard_builds row a process writes at boot for build, naming entry.
+// publishBuild writes the dashboard_builds row a process of this build writes at boot for build,
+// naming entry and this build's rule project writer, as dashboard.Publish writes it.
 func publishBuild(t *testing.T, database *store.Store, build, entry string) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `insert into dashboard_builds (build, entry) values ($1, $2)`, build, entry); err != nil {
+	if _, err := database.Pool.Exec(context.Background(), `insert into dashboard_builds (build, entry, rule_project_writer) values ($1, $2, $3)`, build, entry, processes.RuleProjectWriter); err != nil {
 		t.Fatalf("publish build %q: %v", build, err)
 	}
 }

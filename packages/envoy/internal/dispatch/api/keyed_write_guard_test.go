@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sourcetest"
 )
 
 // writeStatement is SQL that writes a row: an insert, an update (not a FOR UPDATE lock), a delete,
@@ -154,7 +156,7 @@ func writingFunctions(root string) ([]string, error) {
 			return nil, err
 		}
 		for _, definition := range sqlFunctionDefinition.FindAllStringSubmatch(string(data), -1) {
-			bodies[strings.ToLower(definition[1])] = sqlWhitespace.ReplaceAllString(strings.ToLower(definition[2]), " ")
+			bodies[strings.ToLower(definition[1])] = sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(definition[2]), " ")
 		}
 	}
 	writing := map[string]bool{}
@@ -391,7 +393,7 @@ func tableRowsInSource(t *testing.T, graph *lockGraph) []sourceRow {
 		rows = append(rows, row)
 	}
 	for _, source := range graph.sources {
-		if source.file.Name.Name != "api" || strings.HasSuffix(source.path, "_test.go") {
+		if source.File.Name.Name != "api" || strings.HasSuffix(source.Path, "_test.go") {
 			continue
 		}
 		// declare reads one declaration, a routeDecl or a routeRow literal, kind naming which, and
@@ -412,22 +414,22 @@ func tableRowsInSource(t *testing.T, graph *lockGraph) []sourceRow {
 			if !ok {
 				return
 			}
-			pattern, readable := literalText(columns["Pattern"], "api", graph.constants)
+			pattern, readable := sourcetest.LiteralText(columns["Pattern"], "api", graph.constants)
 			if !readable {
-				t.Errorf("%s holds a %s %s whose pattern the guard cannot read", source.path, method, kind)
+				t.Errorf("%s holds a %s %s whose pattern the guard cannot read", source.Path, method, kind)
 				return
 			}
 			if kind == "routeRow" {
-				add(source.path, method, columns["Handler"], true, "/api/v1"+pattern, "/api/v2"+pattern)
+				add(source.Path, method, columns["Handler"], true, "/api/v1"+pattern, "/api/v2"+pattern)
 				return
 			}
 			patterns := []string{pattern}
 			if hook, ok := columns["TestHook"].(*ast.Ident); ok && hook.Name == "true" {
 				patterns = append(patterns, testHookV2Pattern(pattern))
 			}
-			add(source.path, method, columns["Handler"], false, patterns...)
+			add(source.Path, method, columns["Handler"], false, patterns...)
 		}
-		ast.Inspect(source.file, func(node ast.Node) bool {
+		ast.Inspect(source.File, func(node ast.Node) bool {
 			literal, ok := node.(*ast.CompositeLit)
 			if !ok {
 				return true
@@ -545,8 +547,8 @@ func (g *keyedWriteGuard) offences() []keyedWriteOffence {
 		}
 	}
 	judge := func(fn *lockFunction, call ast.Node, sql ast.Expr, what string) {
-		text, known := literalText(sql, fn.pkg, g.graph.constants)
-		statement := sqlWhitespace.ReplaceAllString(strings.ToLower(text), " ")
+		text, known := sourcetest.LiteralText(sql, fn.pkg, g.graph.constants)
+		statement := sourcetest.SQLWhitespace.ReplaceAllString(strings.ToLower(text), " ")
 		switch {
 		case !known:
 			refuse(fn, call, "a bare "+what+" whose SQL the guard cannot read, so cannot tell from a write: name it with a constant")

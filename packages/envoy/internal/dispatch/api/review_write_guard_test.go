@@ -5,7 +5,7 @@
 
 package api
 
-//ci:reads packages/envoy/**/*.go !**/*_test.go `packages/envoy/internal/dispatch/api/module_source_test.go#scanModuleSources` walks packages/envoy (infra, testdata and all) and parses every .go file it finds but the test files, for the tests that ask it for the module's sources: `packages/envoy/internal/dispatch/api/lock_level_test.go#TestNoForUpdateOnOwnerTables`, `packages/envoy/internal/dispatch/api/event_insert_guard_test.go#TestOnlyTheBrokerInsertsEvents`, `packages/envoy/internal/dispatch/api/review_order_guard_test.go#TestEveryReviewReadOrdersByReviewOrder`, `packages/envoy/internal/dispatch/api/review_write_guard_test.go#TestOnlyQueueReviewWritesReviews`, `packages/envoy/internal/dispatch/api/one_expression_guard_test.go#TestOneExpressionDecidesWhoWaitsInOneSpelling`, `packages/envoy/internal/dispatch/api/issue_route_writer_guard_test.go#TestOnlyTheIssuePatchWritesTheRoute`; that last also walks packages/envoy and reads every non-test file of it as text
+//ci:reads packages/envoy/**/*.go !**/*_test.go `packages/envoy/internal/dispatch/sourcetest/source.go#ScanModuleSources` reads the module's non-test Go sources for the static guards
 
 import (
 	"go/ast"
@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sourcetest"
 )
 
 // reviewWriter is the one source file allowed to write a row of artifact_reviews.
@@ -51,17 +53,17 @@ var (
 // as are the migrations, which are SQL files the scan does not read.
 func TestOnlyQueueReviewWritesReviews(t *testing.T) {
 	t.Parallel()
-	sources := moduleSources(t)
-	constants, err := stringConstants(sources)
+	sources := sourcetest.ModuleSources(t)
+	constants, err := sourcetest.StringConstants(sources)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var offences []string
 	inserts, updates := 0, 0
 	for _, source := range sources {
-		path := filepath.ToSlash(source.path)
+		path := filepath.ToSlash(source.Path)
 		writer := strings.HasSuffix(path, reviewWriter)
-		for _, statement := range sqlStatements(source.file, constants) {
+		for _, statement := range sourcetest.SQLStatements(source.File, constants) {
 			insert := reviewInsertStatement.MatchString(statement)
 			update := reviewUpdateStatement.MatchString(statement)
 			if !insert && !update {
@@ -79,7 +81,7 @@ func TestOnlyQueueReviewWritesReviews(t *testing.T) {
 			offences = append(offences, path+": "+statement)
 		}
 		if !writer {
-			for _, line := range reviewTableIdentifiers(source.file, source.positions) {
+			for _, line := range reviewTableIdentifiers(source.File, source.Positions) {
 				offences = append(offences, path+":"+strconv.Itoa(line)+": pgx.Identifier naming artifact_reviews")
 			}
 		}

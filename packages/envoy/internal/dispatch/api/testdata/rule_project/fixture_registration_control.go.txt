@@ -1,0 +1,5 @@
+// This build's process must name rule_project_writer; the omitted column means an earlier build.
+package api
+func TestThisBuildRegisters() {
+ database.Pool.Exec(ctx, `insert into server_processes (id, commit) values ($1, 'this-build')`, id)
+}

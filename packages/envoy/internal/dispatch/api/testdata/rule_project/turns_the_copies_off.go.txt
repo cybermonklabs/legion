@@ -1,0 +1,57 @@
+// The negative control of TestEachRowHoldsTheProjectItsRuleReads/only_the_arrivals_turn_the_copies_off
+// (plan section 6, "Arrivals"): server statements that turn R1's copies off, which no statement of the
+// module but the two arrival triggers and the trigger at the last graceful deregistration may make, each
+// a spelling of a SET the inventory must name, and one that turns them on as the fill does, which it must
+// not. No build compiles this file: it is a .go.txt under testdata, which the module's source walk does
+// not read.
+package fixture
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// turnTheCopiesOff sets writing false and raises generation, as an arrival does, from Go.
+func turnTheCopiesOff(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `update public.rule_project_earlier_mark set writing = false, generation = generation + 1 where singleton`)
+	return err
+}
+
+// turnReadingOffInParentheses sets reading to a parenthesized false.
+func turnReadingOffInParentheses(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `update public.rule_project_reading set reading = (false)`)
+	return err
+}
+
+// turnOffWithARowOfTargets sets writing and generation as one row of targets.
+func turnOffWithARowOfTargets(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `update public.rule_project_earlier_mark set (writing, generation) = (false, generation + 1) where singleton`)
+	return err
+}
+
+// raiseGenerationFromTheLeft raises generation with its operands the other way round.
+func raiseGenerationFromTheLeft(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `update public.rule_project_earlier_mark m set generation = 1 + m.generation where m.singleton`)
+	return err
+}
+
+// turnOffInAnUpsert turns reading off in an upsert's update arm.
+func turnOffInAnUpsert(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `insert into public.rule_project_reading (singleton, reading) values (true, true)
+		on conflict (singleton) do update set reading = not excluded.reading`)
+	return err
+}
+
+// turnOffThroughQuotedNames names the table and the target quoted and sets writing from a string.
+func turnOffThroughQuotedNames(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `update "public"."rule_project_earlier_mark" set "writing" = 'f'`)
+	return err
+}
+
+// turnTheCopiesOnAsTheFillDoes sets writing and then reading true, which turns nothing off.
+func turnTheCopiesOnAsTheFillDoes(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `update public.rule_project_earlier_mark set writing = true where singleton;
+		update public.rule_project_reading set reading = (true)`)
+	return err
+}

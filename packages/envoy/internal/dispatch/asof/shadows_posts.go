@@ -244,7 +244,8 @@ func commentsShadow(cut string) string {
 		c.deleted_at as deleted_at,
 		c.deleted_by as deleted_by,
 		c.replies_to_quote as replies_to_quote,
-		c.replies_to_occurrence as replies_to_occurrence
+		c.replies_to_occurrence as replies_to_occurrence,
+		null::text as rule_project
 	from public.comments c
 	cross join lateral (select from ` + commentCreatedEvent("c.id", cut) + ` e) created
 	cross join lateral public.dispatch_comment_state_at(c.id::text, ` + cut + `) p
@@ -315,7 +316,8 @@ func messagesShadow(cut string) string {
 		m.deleted_by as deleted_by,
 		m.replies_to_quote as replies_to_quote,
 		m.replies_to_occurrence as replies_to_occurrence,
-		m.send_request_key as send_request_key
+		m.send_request_key as send_request_key,
+		null::text as rule_project
 	from public.messages m
 	left join lateral public.dispatch_message_state_at(m.id::text, ` + cut + `) p on true
 	left join lateral public.dispatch_message_rewrite_after(m.id::text, ` + cut + `) f on true
@@ -376,7 +378,8 @@ func commentDeliveriesShadow(cut string) string {
 			when r.id is not null then (r.payload->>'reply_id')::uuid end as reply_id,
 		d.created_at as created_at,
 		null::timestamptz as claimed_at,
-		case when r.id is not null then coalesce((r.payload->>'duplicate')::boolean, false) else false end as duplicate
+		case when r.id is not null then coalesce((r.payload->>'duplicate')::boolean, false) else false end as duplicate,
+		null::text as rule_project
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id
 	left join lateral public.dispatch_comment_delivery_at(d.comment_id::text, d.target, d.attempt::text, c.issue_key, c.artifact_id, ` + cut + `) r on true
@@ -427,7 +430,8 @@ func messageDeliveriesShadow(cut string) string {
 		case when d.accepted_at <= ` + cut + ` then d.accepted_as end as accepted_as,
 		d.urgency as urgency,
 		d.connected_only as connected_only,
-		case when d.withdrawn_at <= ` + cut + ` then d.withdrawn_at end as withdrawn_at
+		case when d.withdrawn_at <= ` + cut + ` then d.withdrawn_at end as withdrawn_at,
+		null::text as rule_project
 	from public.message_deliveries d
 	join public.messages m on m.id = d.message_id
 	left join lateral public.dispatch_message_delivery_at(d.message_id::text, d.attempt::text, m.issue_key, ` + cut + `) r on true

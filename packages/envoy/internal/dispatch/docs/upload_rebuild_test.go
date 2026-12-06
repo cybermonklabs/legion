@@ -15,6 +15,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -298,17 +299,17 @@ func listenerConnection(t *testing.T, service *Service, id string) func() {
 }
 
 // liveProcess writes the registry row of a live server process of build commit, as
-// processes.Register does (this build's owner lock protocol, document schema and owed row of a
-// document's excerpts, so it changes nothing else a write reads), and answers the function that
-// deletes it.
+// processes.Register does (this build's owner lock protocol, document schema, owed row of a
+// document's excerpts and rule project writer, so it changes nothing else a write reads), and
+// answers the function that deletes it.
 func liveProcess(t *testing.T, service *Service, commit string) func() {
 	t.Helper()
 	var instance string
 	if err := service.store.Pool.QueryRow(context.Background(), `
-		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, owner_lock_protocol, excerpts_owed_by_document)
-		values (gen_random_uuid(), $1, '{fingerprint}', $2, $3, $4, true)
+		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, owner_lock_protocol, excerpts_owed_by_document, rule_project_writer)
+		values (gen_random_uuid(), $1, '{fingerprint}', $2, $3, $4, true, $5)
 		returning instance::text`,
-		commit, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol).Scan(&instance); err != nil {
+		commit, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol, processes.RuleProjectWriter).Scan(&instance); err != nil {
 		t.Fatalf("add a live server process of build %q: %v", commit, err)
 	}
 	return func() {
