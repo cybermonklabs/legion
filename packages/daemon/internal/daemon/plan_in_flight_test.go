@@ -372,7 +372,9 @@ func migrationsFrom(t *testing.T, suffix string) []string {
 // seedInFlight writes issue as the release before leaves it in seeded, with plain SQL in that
 // release's columns: the root handed to Legion, its tree under the workflow, its design gate
 // approved on spec, the issue's own document a person approved at version 1 (approvedIssue), its
-// slot while its phase holds one, the pull request it opened once it is past
+// slot while its phase holds one, at the issue's place among the rig's issues (each caller appends
+// issue to r.issues first, so no two issues of a rig share an index, whatever titles the rig
+// names), the pull request it opened once it is past
 // implementing, the implementer's phases row once it has implemented (pass and rounds 1 on the
 // issue in reviewing, which had one round that requested changes), the row of the role at work at
 // entry 1, and the claim of that role and of the architect each a launch the release before began
@@ -399,7 +401,7 @@ func (r *inFlightRig) seedInFlight(issue *inFlightIssue, seeded phase.Phase, sta
 	order := slices.Index(phase.Order, seeded)
 	if record.MainRule.PhaseKeepsSlot(seeded) {
 		exec("the slot of "+key, `insert into slots (issue, index, admitted_at) values ($1, $2, now() - interval '1 day')`,
-			key, slices.Index(inFlightTitles, issue.title)+1)
+			key, len(r.issues))
 	}
 	if order > slices.Index(phase.Order, phase.Implementing) {
 		exec("the pull request of "+key, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at,

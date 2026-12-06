@@ -60,6 +60,7 @@ type factRuns struct {
 	closed   map[string]bool
 	unrested []string
 	settled  bool
+	owesSlot bool
 }
 
 // factRunsKey is the context key of a fact's factRuns.
@@ -235,6 +236,28 @@ func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 	e.logOnCommit(ctx, "workflow: a freed agent starts the step that waited for it", "issue", key, "tree", issue.Tree, "task", id,
 		"place", placeWords(w.Place), "role", role, "agent", agent)
 	return e.start(ctx, tx, s, role, row.WaitedStart)
+}
+
+// SlotOwedInFact reports whether the fact may owe a slot since admission last accounted for
+// the project's owed marks. Admission still reads the binding, which another move may have ended.
+func SlotOwedInFact(ctx context.Context) bool {
+	runs, _ := factRunsOf(ctx)
+	return runs != nil && runs.owesSlot
+}
+
+// SlotOwedAccounted records that admission has checked the project's live issues and cleared
+// their owed marks. A later start of a held retro can set the flag again (noteSlotOwed).
+func SlotOwedAccounted(ctx context.Context) {
+	if runs, err := factRunsOf(ctx); err == nil {
+		runs.owesSlot = false
+	}
+}
+
+// noteSlotOwed records that admission should check for a slot owed by this fact at settle.
+func noteSlotOwed(ctx context.Context) {
+	if runs, err := factRunsOf(ctx); err == nil {
+		runs.owesSlot = true
+	}
 }
 
 // named is the key of each issue the fact named the end of a run of (nameEnd), in key order.

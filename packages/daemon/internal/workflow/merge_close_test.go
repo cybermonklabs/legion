@@ -489,9 +489,8 @@ func seedMergedRoot(t *testing.T, children ...record.Issue) mergedRootRig {
 // its open tree, and one child of it per entry of children — each seeded with the key, phase,
 // status and hold its entry names — then merges the root's pull request at merge, under an engine
 // whose production checks are role's, and which opens none when role is empty. The slot rows are
-// the ones the admission pass leaves such a tree: the root in merging stands past its review and
-// holds none (record.KeepsSlot), and a child holds one where it has started in a phase that keeps
-// one, which is every phase it is seeded in here but admitted.
+// the ones the admission pass leaves such a tree: the root in merging has no live binding,
+// and a child holds a slot where it has started in a phase that keeps one (record.KeepsSlot).
 func seedMergedRootUnder(t *testing.T, role claim.Role, children ...record.Issue) mergedRootRig {
 	t.Helper()
 	pool := migratedPool(t)
