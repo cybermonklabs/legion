@@ -607,9 +607,9 @@ describe("a shared owner's standby startup failures", () => {
             if (text.includes("Codex Envoy standby")) warnings.push(text.trim())
             return write(chunk, ...args)
           })
-          const hasStandby = owners.hasSeparateStandby
+          const hasSeparateStandby = owners.hasSeparateStandby
           spyOn(owners, "hasSeparateStandby").mockImplementation((...args) => {
-            let result = hasStandby(...args)
+            let result = hasSeparateStandby(...args)
             if (holdProvision) {
               holdProvision = false
               const held = Promise.withResolvers()

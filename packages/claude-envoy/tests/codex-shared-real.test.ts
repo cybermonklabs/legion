@@ -546,13 +546,16 @@ async function daemon(home: Home) {
   }
 }
 
-function launches(standby = false) {
+function launchRows() {
   if (!existsSync(launchLog)) return []
   return readFileSync(launchLog, "utf8")
     .trimEnd()
     .split("\n")
     .map((line) => JSON.parse(line) as ServerStart)
-    .filter((row) => row.standby === standby)
+}
+
+function launches(standby = false) {
+  return launchRows().filter((row) => row.standby === standby)
 }
 
 async function mcpLaunch(home: Home, before: number, deadline: number, what: string) {
@@ -1751,7 +1754,6 @@ interface ThreadRecordRead {
 
 interface ServerRecords {
   readonly entries: readonly ServerEntryRead[]
-  readonly records: readonly ThreadRecordRead[]
   /** The mtime of the first thread record; undefined when no thread has a record. */
   readonly firstRecordNs: bigint | undefined
 }
@@ -1779,8 +1781,7 @@ function serverEntries(
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { entries: [], unreadable: [] }
     throw error
   }
-  const servers = launches()
-  const standbys = launches(true)
+  const launched = launchRows()
   const entries: ServerEntryRead[] = []
   const unreadable: string[] = []
   for (const name of names) {
@@ -1815,8 +1816,10 @@ function serverEntries(
       pid,
       started,
       live: started === null ? running !== undefined : running?.started === started,
-      standby: standbys.some((launch) => launch.pid === pid),
-      pluginServer: servers.some((launch) => launch.pid === pid && launch.parent === appServer),
+      standby: launched.some((launch) => launch.standby && launch.pid === pid),
+      pluginServer: launched.some(
+        (launch) => !launch.standby && launch.pid === pid && launch.parent === appServer,
+      ),
       ...times,
     })
   }
@@ -1826,11 +1829,7 @@ function serverEntries(
 
 /** Reads, before the stop, the server entries of app server `appServer` and the records of
  *  `threads`, each with the time it was written, and prints one line for each. */
-async function serverRecords(
-  home: Home,
-  appServer: number,
-  threads: readonly string[],
-): Promise<ServerRecords> {
+function serverRecords(home: Home, appServer: number, threads: readonly string[]): ServerRecords {
   const { entries, unreadable } = serverEntries(home, appServer)
   const records: ThreadRecordRead[] = []
   const missing: string[] = []
@@ -1876,17 +1875,17 @@ async function serverRecords(
     )
   }
   for (const thread of missing) console.log(`thread record ${thread}.json: none`)
-  return { entries, records, firstRecordNs }
+  return { entries, firstRecordNs }
 }
 
 // The Together order is confirmed from the published entries, not from which processes run: the
 // owner first looks for a standby when it reads the first thread record, and that look
-// (`hasStandbyServer`) reads the entries in `codex-servers/<app server pid>/`. So the order holds
-// when two live plugin servers of this app server, one per thread, had their entries in place
-// before the first thread record was written: each entry's ctime is before that record's mtime.
+// (`hasSeparateStandby`) reads the entries in `codex-servers/<app server pid>/`. So the order
+// holds when two live plugin servers of this app server had their entries in place before the
+// first thread record was written: each entry's ctime is before that record's mtime.
 // A standby is never one of the two; a plugin may start a separate standby after that boundary.
-// On 0.164.0 to 0.171.0, `threadServers` names each thread's own plugin server, and the two
-// entries must be theirs.
+// On 0.164.0 to 0.171.0 the two must be each thread's own plugin server, which `threadServers`
+// names; on 0.172.0 and 0.173.0 the case cannot tie a server to a thread.
 function togetherConfirmed(
   read: ServerRecords,
   appServer: number,
@@ -1973,7 +1972,7 @@ async function togetherThreads(home: Home) {
 scenario("stopped", () =>
   viaDaemon(async (home) => {
     const { a, aServer, b } = await ownerThenSecondThread(home)
-    await serverRecords(home, aServer.parent, [a.id, b.id])
+    serverRecords(home, aServer.parent, [a.id, b.id])
     await stopAndCheck(home, aServer.parent, [a.id, b.id])
   }),
 )
@@ -1983,7 +1982,7 @@ scenario("stopped", () =>
 scenario("stopped-together", () =>
   viaDaemon(async (home) => {
     const { a, b, appServer, threadServers } = await togetherThreads(home)
-    const read = await serverRecords(home, appServer, [a.id, b.id])
+    const read = serverRecords(home, appServer, [a.id, b.id])
     const order = togetherConfirmed(read, appServer, threadServers)
     if (!order.confirmed) {
       console.error(`CODEX_SHARED_ORDER_UNKNOWN: ${order.reason}`)

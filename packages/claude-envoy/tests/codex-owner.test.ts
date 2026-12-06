@@ -147,7 +147,7 @@ describe("the owner of a codex process's Envoy session", () => {
     const standby = await registerServer(directory, 103, "s103", undefined, undefined, true)
     expect(sibling).toStrictEqual({ pid: 102, seq: sibling.seq, started: "s102" })
     expect(standby).toStrictEqual({ pid: 103, seq: standby.seq, started: "s103", standby: true })
-    // A standby's entry alone carries the flag; every other entry is written as before.
+    // A standby's entry alone carries the flag; every other entry holds only pid and started.
     expect(readFileSync(join(directory, `${sibling.seq}.json`), "utf8")).toBe(
       '{"pid":102,"started":"s102"}',
     )

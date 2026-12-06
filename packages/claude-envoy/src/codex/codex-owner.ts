@@ -74,16 +74,17 @@ export async function registerServer(
 ): Promise<CodexServerEntry> {
   await mkdir(directory, { mode: 0o700, recursive: true })
   const temporary = join(directory, `.${pid}.${process.hrtime.bigint()}.tmp`)
-  const text = JSON.stringify(standby ? { pid, started, standby } : { pid, started })
+  const server: Omit<CodexServerEntry, "seq"> = standby
+    ? { pid, started, standby: true }
+    : { pid, started }
+  const text = JSON.stringify(server)
   try {
     await writeFile(temporary, text, { mode: 0o600 })
     let seq = Math.max(0, ...numbered(await list(directory)).map(({ seq: taken }) => taken)) + 1
     for (;;) {
       try {
         await place(temporary, join(directory, entryName({ seq })), text)
-        const entry: CodexServerEntry = standby
-          ? { pid, seq, started, standby: true }
-          : { pid, seq, started }
+        const entry: CodexServerEntry = { ...server, seq }
         published(entry)
         return entry
       } catch (error) {

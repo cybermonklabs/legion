@@ -139,6 +139,13 @@ run_case() {
   ) >"$1" 2>&1
 }
 
+# Run the case's test $2 into the log file $1, set $result to its exit status, and print the log.
+run_shown() {
+  result=0
+  run_case "$1" "$2" || result=$?
+  sed "s/^/Codex $version | /" "$1"
+}
+
 # Judge the log $1 of a run that exited $2, setting $outcome to UNKNOWN, completed or FAIL.
 judge() {
   if grep -qE 'CODEX_SHARED_SETUP_FAILED|CODEX_SHARED_STOP_HANG|CODEX_SHARED_ORDER_UNKNOWN|^[[:space:]]*[1-9][0-9]* skip' "$1"; then
@@ -153,14 +160,13 @@ judge() {
 
 # Run order $1 of the `stopped` case on Codex $version and judge it, setting $outcome.
 # after-owner starts B once A's first turn has ended and its owner entry is published;
-# together starts B before A's first prompt.
+# together starts B before A's first prompt and gives both first prompts at once.
 # A run that fails on Codex's own daemon stop hang, or that cannot confirm its order, runs once
 # more, and only the last run is judged.
 run_stopped_order() {
   local order=$1 test_name=stopped log=$scratch/$version-$1.log result=0 why=''
   if [[ $order == together ]]; then test_name=stopped-together; fi
-  run_case "$log" "$test_name" || result=$?
-  sed "s/^/Codex $version | /" "$log"
+  run_shown "$log" "$test_name"
   if (( result != 0 )); then
     # A shared app server still running ten seconds after `daemon stop` is Codex's own hang.
     if grep -q CODEX_SHARED_STOP_HANG "$log"; then
@@ -172,9 +178,7 @@ run_stopped_order() {
   if [[ -n $why ]]; then
     echo "UNKNOWN Codex $version $order run 1: $why; running once more"
     log=$scratch/$version-$order-2.log
-    result=0
-    run_case "$log" "$test_name" || result=$?
-    sed "s/^/Codex $version | /" "$log"
+    run_shown "$log" "$test_name"
   fi
   judge "$log" "$result"
   if [[ $outcome == completed ]]; then
@@ -206,9 +210,7 @@ for version in "${versions[@]}"; do
     outcome=$version_outcome
   else
     log=$scratch/$version.log
-    result=0
-    run_case "$log" "$case_name" || result=$?
-    sed "s/^/Codex $version | /" "$log"
+    run_shown "$log" "$case_name"
     judge "$log" "$result"
   fi
   if [[ $outcome == UNKNOWN ]]; then
