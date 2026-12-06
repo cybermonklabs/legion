@@ -366,7 +366,7 @@ const OLDEST_ONLY: DisplayMenuSection = {
 };
 
 // With the narrow display rule, the display menu that moves into More hands it the focus only
-// where the focus was in the menu as the bar narrowed (INFRA-5611). A live update that takes the
+// where the focus was in the menu as the bar narrowed. A live update that takes the
 // open menu's focused choice away leaves the focus on the page's body, and the narrowing that
 // then moves the menu into More closes the menu and leaves the focus there.
 test("with the narrow display rule, a focus a live update took out of the open display menu stays on the page's body as the bar narrows and the menu closes", () => {
@@ -882,7 +882,7 @@ function LiveBar({ link, newDocument }: { link: boolean; newDocument: boolean })
 }
 
 // The hand-off to More follows an action the focus is on as the bar narrows, and moves no focus a
-// live update left on the page's body (INFRA-5611): neither one that had left New document for a
+// live update left on the page's body: neither one that had left New document for a
 // link outside the bar that the update then took away, nor one the update left there by taking
 // New document itself away while the bar kept its width.
 test("a focus a live update left on the page's body stays there as the bar narrows, whether it had left the action for a link the update took away or the update took the action away", () => {

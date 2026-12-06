@@ -2045,8 +2045,8 @@ test("the empty page's first Add puts the keyboard focus on the table's New prio
   }
 });
 
-// INFRA-5611: the priorities bar hands the focus to More as it narrows only where the focus is on
-// the action that moves there (`ControlRow`). Here the focus left New priority for the second
+// The priorities bar hands the focus to More as it narrows only where the focus is on the action
+// that moves there (`ControlRow`). Here the focus left New priority for the second
 // priority's title in the table, and bob's delete of that priority over the API, which the page
 // reads from its live feed as it reads any other session's change, took the row and its title
 // away and left the focus on the page's body. The window then narrows to 600 px, which narrows
