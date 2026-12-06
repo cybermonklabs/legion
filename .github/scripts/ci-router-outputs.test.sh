@@ -166,6 +166,22 @@ copy_with() {
   echo "$dir/.github/workflows/ci.yaml"
 }
 
+# wait_step <workflow file> <job> <producers>: a native wait step first in that job.
+wait_step() {
+  python3 - "$@" <<'PY'
+import sys
+
+path, job, producers = sys.argv[1:]
+body = open(path).read()
+start = f"  {job}:\n"
+if body.count(start) != 1:
+    sys.exit(f"wait_step: {path} holds {start!r} {body.count(start)} times, not once")
+at = body.index("    steps:\n", body.index(start)) + len("    steps:\n")
+body = body[:at] + f"      - env:\n          WAIT_IN_PLACE_PRODUCERS: {producers}\n        run: echo wait\n" + body[at:]
+open(path, "w").write(body)
+PY
+}
+
 # Formula text is discovered by the production closed reader only to locate a mutation. Expected
 # job outcomes below are checked by the existing expression evaluator, not reconstructed here.
 formula() {
@@ -449,7 +465,7 @@ echo "case: a run over the computed header leaves no bytecode beside the script"
 # it alone, so a harness started with bytecode off cannot pass the check for the script.
 bytecode_tree="$work/statement-no-bytecode"
 mkdir -p "$bytecode_tree/.github/workflows"
-cp "$ci_yaml" "$host" "$bytecode_tree/.github/workflows/"
+cp "$repo/.github/workflows/"*.yaml "$bytecode_tree/.github/workflows/"
 left=$(unset PYTHONDONTWRITEBYTECODE
   statement_of "$bytecode_tree/.github/workflows/ci.yaml" pull_request
   echo "exit $said_status, $([ -e "$bytecode_tree/.github/scripts/__pycache__" ] && echo a || echo no) __pycache__")
@@ -1421,7 +1437,7 @@ except Exception as error:
 }
 engine="$work/engine-does-not-import"
 mkdir -p "$engine/.github/workflows" "$engine/.github/scripts"
-cp "$repo/.github/workflows/ci.yaml" "$host" "$engine/.github/workflows/"
+cp "$repo/.github/workflows/"*.yaml "$engine/.github/workflows/"
 cp "${verdicts_modules[@]/#/$script_dir/}" "$engine/.github/scripts/"
 # The copy imports before the break is planted, so a module verdicts_modules leaves out fails
 # here, by name, rather than as the break.
@@ -1449,7 +1465,7 @@ check "  and all ${#held[@]} say the widening is UNKNOWN" \
 generated_tree() {
   mkdir -p "$1/.github/scripts" "$1/.github/workflows"
   cp "$script_dir/ci-filters-generate.sh" "$1/.github/scripts/"
-  cp "$repo/.github/workflows/ci.yaml" "$host" "$1/.github/workflows/"
+  cp "$repo/.github/workflows/"*.yaml "$1/.github/workflows/"
   printf '#!/bin/sh\ncp "%s" "$2" && : > "$2.inputs"\n' "$filters" > "$1/.github/scripts/check-ci-filters.sh"
   chmod +x "$1/.github/scripts/check-ci-filters.sh"
 }
@@ -1773,13 +1789,31 @@ check "a refused dispatch starts only changes and ci-ok: job=test with no values
     --sha "$pr_tip" --input job=test)" "changes ci-ok ")"
 
 # The request inventory: expected outcomes computed from this harness's own yq walk of `needs:`
-# and the producers file, plus the hard-coded refused set below, never from ci-job-graph.jq.
+# and native wait steps, plus the hard-coded refused set below, never from ci-job-graph.jq.
 yq_inventory_plan() {
-  python3 - "$1" "$2" <<'PY'
+  python3 - "$1" <<'PY'
 import json, subprocess, sys
-wf = json.loads(subprocess.check_output(["yq", "-o=json", ".", sys.argv[1]], text=True))
-prod = json.loads(subprocess.check_output(["yq", "-o=json", ".", sys.argv[2]], text=True)) or {}
+from pathlib import Path
+import yaml
+
+workflow = Path(sys.argv[1])
+wf = json.loads(subprocess.check_output(["yq", "-o=json", ".", str(workflow)], text=True))
 jobs = wf.get("jobs") or {}
+callers = {}
+for name, job in jobs.items():
+    path = (job or {}).get("uses", "")
+    if path.startswith("./.github/workflows/"):
+        callers.setdefault(path, []).append(name)
+steps = {name: list((job or {}).get("steps") or []) for name, job in jobs.items()}
+for path, owners in callers.items():
+    called = yaml.load((workflow.parent / Path(path).name).read_text(),
+                       Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    for name, job in (called.get("jobs") or {}).items():
+        for owner in ([name] if len(owners) > 1 and name in owners else owners):
+            steps[owner] += (job or {}).get("steps") or []
+prod = {name: {producer for step in own_steps
+               for producer in str(((step or {}).get("env") or {}).get("WAIT_IN_PLACE_PRODUCERS", "")).split()}
+        for name, own_steps in steps.items()}
 for jid in sorted(jobs):
     if jid in ("changes", "ci-ok", "cancel-started"):
         continue
@@ -1807,7 +1841,7 @@ echo "case: a request on an open pull request's branch reaches the scope step as
 on_pr_request=(--event workflow_dispatch --ref refs/heads/legion/INFRA-7684 --sha "$pr_head"
   --pulls "$fixtures/pulls-one.json" --pull "$fixtures/pull-one.json" --input job=text-checks
   --input pull-request=7154 --input head-sha="$pr_head" --input issue=INFRA-7843 --input check=c-text-checks-at-head)
-text_checks_closure=$(yq_inventory_plan "$ci" "$repo/.github/wait-in-place-producers.yaml" | awk -F'\t' '$1 == "text-checks" { print $2 " " }')
+text_checks_closure=$(yq_inventory_plan "$ci" | awk -F'\t' '$1 == "text-checks" { print $2 " " }')
 got=$(outputs "${on_pr_request[@]}")
 check "the walk gives text-checks a closure ($text_checks_closure)" "$(is "$([ -n "$text_checks_closure" ] && echo yes)" yes)"
 check "requested_jobs is text-checks' closure" \
@@ -1865,8 +1899,8 @@ check "a pull request changing the changes job's file alone holds every slow sui
 
 no_dispatch_reason='its `if:` admits no workflow_dispatch'
 run_jobs_inventory() {
-  local workflow=$1 producers=$2
-  shift 2
+  local workflow=$1
+  shift
   local -A refused_map=()
   local pair jid closure member first bad="" count=0
   for pair in "$@"; do refused_map[${pair%%=*}]=${pair#*=}; done
@@ -1880,13 +1914,13 @@ run_jobs_inventory() {
         if [ -n "${refused_map[$member]:-}" ]; then first=$member; break; fi
       done
     fi
-    got=$(jobs_of "$workflow" --producers "$producers" --event workflow_dispatch --ref refs/heads/feature --verdicts true --input "job=$jid" 2>/dev/null || echo "ERROR")
+    got=$(jobs_of "$workflow" --event workflow_dispatch --ref refs/heads/feature --verdicts true --input "job=$jid" 2>/dev/null || echo "ERROR")
     if [ -n "$first" ]; then
       want="changes ci-ok "
       if [ "$got" != "$want" ]; then
         bad+="$jid: expected refused ($want), got ($got); "
       else
-        outs=$(outputs_of "$workflow" --producers "$producers" --event workflow_dispatch --ref refs/heads/feature --verdicts true --input "job=$jid")
+        outs=$(outputs_of "$workflow" --event workflow_dispatch --ref refs/heads/feature --verdicts true --input "job=$jid")
         refusal=$(value "$outs" refusal)
         if [ "$first" = "$jid" ]; then
           need="$jid cannot be requested: ${refused_map[$jid]}"
@@ -1899,7 +1933,7 @@ run_jobs_inventory() {
       want=$(printf '%s\n' changes ci-ok $closure | sort -u | tr '\n' ' ')
       [ "$got" = "$want" ] || bad+="$jid: expected ($want), got ($got); "
     fi
-  done < <(yq_inventory_plan "$workflow" "$producers")
+  done < <(yq_inventory_plan "$workflow")
   echo "${count}|${bad}"
 }
 
@@ -1913,13 +1947,13 @@ ci_refused_spec=(
 )
 
 echo "case: a request of each job of ci.yaml starts its closure alone, and each of the six jobs refused is refused with its reason"
-inv_res=$(run_jobs_inventory "$ci" "$repo/.github/wait-in-place-producers.yaml" "${ci_refused_spec[@]}")
+inv_res=$(run_jobs_inventory "$ci" "${ci_refused_spec[@]}")
 inv_count=${inv_res%%|*}
 inv_bad=${inv_res#*|}
 check "walked all $inv_count jobs of ci.yaml (excluding changes, ci-ok, cancel-started)" "$(is "$((inv_count >= 50))" 1)"
 check "every job matches its yq-walked closure or refusal reason${inv_bad:+ ($inv_bad)}" "$(is "$inv_bad" "")"
 
-echo "case: tool-fallback and tool-fallback-arm start ci-images on both graphs (needs: and producers file)"
+echo "case: tool-fallback and tool-fallback-arm start ci-images through needs: or native wait steps"
 check "today's graph: job=tool-fallback starts changes, ci-images, ci-ok and tool-fallback" \
   "$(is "$(jobs_ci --event workflow_dispatch --ref refs/heads/feature --input job=tool-fallback)" "changes ci-images ci-ok tool-fallback ")"
 check "today's graph: job=tool-fallback-arm starts changes, ci-images, ci-ok and tool-fallback-arm" \
@@ -1927,16 +1961,48 @@ check "today's graph: job=tool-fallback-arm starts changes, ci-images, ci-ok and
 if no_needs=$(copy_with "$work/fb-no-needs" ci.yaml \
   $'  tool-fallback:\n    needs: [changes, ci-images]\n' $'  tool-fallback:\n    needs: changes\n' \
   $'  tool-fallback-arm:\n    needs: [changes, ci-images]\n' $'  tool-fallback-arm:\n    needs: changes\n'); then
-  printf '%s\n' 'tool-fallback: [ci-images]' 'tool-fallback-arm: [ci-images]' > "$work/fb-producers.yaml"
-  check "producers-only graph: job=tool-fallback starts ci-images" \
-    "$(is "$(jobs_of "$no_needs" --producers "$work/fb-producers.yaml" --event workflow_dispatch --ref refs/heads/feature --input job=tool-fallback)" "changes ci-images ci-ok tool-fallback ")"
-  check "producers-only graph: job=tool-fallback-arm starts ci-images" \
-    "$(is "$(jobs_of "$no_needs" --producers "$work/fb-producers.yaml" --event workflow_dispatch --ref refs/heads/feature --input job=tool-fallback-arm)" "changes ci-images ci-ok tool-fallback-arm ")"
+  check "with no needs edge and no native wait, no producer is invented" \
+    "$(is "$(jobs_of "$no_needs" --event workflow_dispatch --ref refs/heads/feature --input job=tool-fallback)" "changes ci-ok tool-fallback ")"
+  for job in tool-fallback tool-fallback-arm; do
+    wait_step "${no_needs%/*}/ci-job-$job.yaml" "$job" ci-images
+    check "native-wait-only graph: job=$job starts ci-images from its non-changes called workflow" \
+      "$(is "$(jobs_of "$no_needs" --event workflow_dispatch --ref refs/heads/feature --input "job=$job")" "changes ci-images ci-ok $job ")"
+  done
   bad_graph=$(scripts_model_copy "$work/graph-no-prod" ci-job-graph.jq \
-    'def _producers($job): (.producers // {})[$job] | _list;' 'def _producers($job): [];')
-  check "negative: ci-job-graph.jq ignoring producers starts tool-fallback without ci-images" \
-    "$(is "$("$bad_graph" "$no_needs" --filters "$filters" --producers "$work/fb-producers.yaml" --event workflow_dispatch --ref refs/heads/feature --jobs --input job=tool-fallback | sort | tr '\n' ' ')" \
+    'wait_producers as $producers | _closure($job; $producers)' '_closure($job; {})')
+  check "negative: ci-job-graph.jq ignoring native waits starts tool-fallback without ci-images" \
+    "$(is "$("$bad_graph" "$no_needs" --filters "$filters" --event workflow_dispatch --ref refs/heads/feature --jobs --input job=tool-fallback | sort | tr '\n' ' ')" \
       "changes ci-ok tool-fallback ")"
+  wait_step "${no_needs%/*}/ci-job-test.yaml" test ci-images
+  wait_step "${no_needs%/*}/ci-job-test.yaml" tooling-checks tool-fallback-arm
+  cat >> "${no_needs%/*}/ci-job-test.yaml" <<'YAML'
+  common:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - env:
+          WAIT_IN_PLACE_PRODUCERS: typecheck
+        run: echo wait
+YAML
+  check "shared called file: test owns its own wait and the common sub-job's wait, not tooling-checks' wait" \
+    "$(is "$(jobs_of "$no_needs" --event workflow_dispatch --ref refs/heads/feature --input job=test)" "changes ci-images ci-ok test typecheck ")"
+  check "shared called file: tooling-checks owns its own wait and common wait, including transitive wait edges" \
+    "$(is "$(jobs_of "$no_needs" --event workflow_dispatch --ref refs/heads/feature --input job=tooling-checks)" "changes ci-images ci-ok tool-fallback-arm tooling-checks typecheck ")"
+  native_plan=$(yq_inventory_plan "$no_needs")
+  check "the independent walker keeps test's named and common producers separate" \
+    "$(contains "$native_plan" $'^test\tci-images test typecheck$')"
+  check "the independent walker follows tooling-checks' transitive native waits" \
+    "$(contains "$native_plan" $'^tooling-checks\tci-images tool-fallback-arm tooling-checks typecheck$')"
+  bad_owners=$(scripts_model_copy "$work/graph-all-owners" ci-job-graph.jq \
+    'then [$subjob] else $called.value end' 'then $called.value else $called.value end')
+  check "negative: assigning every named sub-job to every caller starts tooling-checks' producer on job=test" \
+    "$(is "$("$bad_owners" "$no_needs" --filters "$filters" --event workflow_dispatch --ref refs/heads/feature --jobs --input job=test | sort | tr '\n' ' ')" \
+      "changes ci-images ci-ok test tool-fallback-arm typecheck ")"
+  wait_step "${no_needs%/*}/ci-job-tool-fallback.yaml" tool-fallback gone
+  check "unknown native producer still refuses the whole request" \
+    "$(is "$(jobs_of "$no_needs" --event workflow_dispatch --ref refs/heads/feature --input job=tool-fallback)" "changes ci-ok ")"
+  unknown_out=$(outputs_of "$no_needs" --event workflow_dispatch --ref refs/heads/feature --input job=tool-fallback)
+  check "the unknown producer refusal names gone" \
+    "$(contains "$(value "$unknown_out" refusal)" "job tool-fallback needs gone, which cannot be requested: it is no job of ci.yaml")"
 else
   check "copy_with built no-needs tool-fallback copy" false
 fi
@@ -2058,7 +2124,7 @@ PY
 
 echo "case: a request of each job of the fixture copy, and the fixture rows over it"
 if rfix=$(router_fixture_copy "$work/router-fixture"); then
-  fix_res=$(run_jobs_inventory "$rfix" "$repo/.github/wait-in-place-producers.yaml" \
+  fix_res=$(run_jobs_inventory "$rfix" \
     "${ci_refused_spec[@]}" "pr-only=$no_dispatch_reason" "no-dispatch=$no_dispatch_reason")
   fix_count=${fix_res%%|*}
   fix_bad=${fix_res#*|}
@@ -2090,6 +2156,7 @@ if rfix=$(router_fixture_copy "$work/router-fixture"); then
     "$(is "$("$bad_selected" "$rfix" --filters "$filters" --event workflow_dispatch --ref refs/heads/feature --jobs --input job=text-checks | sort | tr '\n' ' ')" "changes ci-ok own-report text-checks ")"
   no_term_fix="$work/exempt-no-term/.github/workflows/ci.yaml"
   mkdir -p "${no_term_fix%/ci.yaml}"
+  cp "${rfix%/*}/"*.yaml "${no_term_fix%/*}/"
   python3 - "$rfix" "$no_term_fix" <<'PY'
 import sys
 body = open(sys.argv[1]).read()
@@ -2097,7 +2164,6 @@ line = "    if: ${{ github.event_name != 'workflow_dispatch' || needs.changes.re
 assert body.count(line) == 1
 open(sys.argv[2], "w").write(body.replace(line, ""))
 PY
-  cp "$(host_of "$rfix")" "${no_term_fix%/ci.yaml}/"
   check "negative: exempt-report without the dispatch term starts on a request of dispatch-browser" \
     "$(is "$(jobs_of "$no_term_fix" --event workflow_dispatch --ref refs/heads/feature --input job=dispatch-browser)" "changes ci-ok dispatch-browser exempt-report ")"
 else
@@ -2417,7 +2483,7 @@ while IFS=$'\t' read -r jid closure; do
     done
     [ "$allowed" = yes ] || step_inv_unexpected+="$jid:$item; "
   done <<<"$diff_out"
-done < <(yq_inventory_plan "$ci" "$repo/.github/wait-in-place-producers.yaml")
+done < <(yq_inventory_plan "$ci")
 check "checked all $step_inv_count requestable jobs with --all-steps" "$(is "$((step_inv_count >= 50))" 1)"
 check "zero steps or called jobs missed outside the exception list${step_inv_unexpected:+ ($step_inv_unexpected)}" \
   "$(is "$step_inv_unexpected" "")"

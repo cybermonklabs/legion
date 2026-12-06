@@ -1,3 +1,18 @@
+# ---------------------------------------------------------------- the step-models chain
+# Two tests of internal/daemon carry the e2e build tag. They drive both real harnesses behind the
+# real shim and the real daemon. TestStepModelsLive runs the pinned Oh My Pi and the pinned Claude
+# Code over two issues. It judges each step record's set model and counts against the agents' own
+# transcripts. TestTheStandInGivesEachResponseItsOwnID holds the stand-ins those counts rest on to
+# one id per response. They are a job of their own because nothing else of ci.yaml runs the
+# daemon's e2e tag. The step joins -tags with -run, so it runs those two alone. The package's
+# untagged tests stay the daemon-go race step's (the TAG_RUNS entry of the job's gate file).
+STEP_MODELS_CHAIN_TESTS = ["TestStepModelsLive", "TestTheStandInGivesEachResponseItsOwnID"]
+STEP_MODELS_CHAIN_PACKAGE = "internal/daemon"
+STEP_MODELS_CHAIN_JOB = "step-models-chain"
+STEP_MODELS_CHAIN_STEP = "Run the step-models chain on the real harnesses"
+STEP_MODELS_CHAIN_PATTERN = names_pattern(STEP_MODELS_CHAIN_TESTS)
+STEP_MODELS_CHAIN_SCRIPT = (f"go test -tags e2e -count=1 -timeout 40m -v -run {STEP_MODELS_CHAIN_PATTERN} "
+                            f"./{STEP_MODELS_CHAIN_PACKAGE}/")
 # The step-models-chain job runs the two e2e-tagged tests of internal/daemon that
 # STEP_MODELS_CHAIN_TESTS names. Its steps share .github/workflows/ci-job-plugin-pack.yaml with
 # plugin-pack (the `.github/workflows/ci.yaml#uses:` of the job). TestStepModelsLive runs the pinned Oh My Pi and the

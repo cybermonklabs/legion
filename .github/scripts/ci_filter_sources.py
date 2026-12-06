@@ -11,12 +11,13 @@ Two kinds of fact are written by hand, each beside its owner rather than in one 
                           coverage .github/scripts/check-image-trigger-paths.sh proves). Beside
                           either, a file may bind `TAG_RUNS = [TagRun(...)]`, the entries of the
                           tag steps its filter gates that run a tag with -run, each naming that
-                          filter first, and every name only its gate uses (a step's name, a
-                          script): ci_job_reads.py keeps what two or more gates share.
-                          TypeScript PROGRAMS, BUNDLES and LISTED entries and their supporting
-                          constants form a self-contained prefix before other bindings.
-                          ci_ts_programs.py reads only that prefix through load_gate_files,
-                          requesting those metadata names.
+                          filter first, and the job-owned step names, scripts and expectations.
+                          TypeScript PROGRAMS/BUNDLES/LISTED, LEG_ENTRIES, AUDITED_COMMANDS,
+                          GO_TEST_STEPS and image-check collections are projections of those
+                          same files, not separate per-job tables. load_gate_files reads only
+                          their requested assignments and dependencies. Early lane/skip holds
+                          request individual symbols before full gate execution; standalone
+                          readers need no engine import.
 
   //ci: lines in Go files   what a test does outside its package when a run compiles it, in one
                           block at the top of the test file, right after its package clause, each
@@ -102,8 +103,8 @@ OLD_TABLE_HOMES = {
 }
 
 
-def load_gate_files(namespace: dict, *, metadata: tuple[str, ...] = (), root: Path | None = None,
-                    paths: tuple[str, ...] | None = None) -> tuple:
+def load_gate_files(namespace: dict, *, metadata: tuple[str, ...] = (), symbols: tuple[str, ...] = (),
+                    root: Path | None = None, paths: tuple[str, ...] | None = None) -> tuple | dict:
     """(the gates, {filter: Excluded}, the TagRuns) of .github/ci-gates, each file run in a copy of
     `namespace` (ci_job_reads.py's globals), so a file names a helper or a constant the way a GATES
     entry did. A file must bind exactly one of GATE and EXCLUDED, and may bind TAG_RUNS, a list of
@@ -114,15 +115,19 @@ def load_gate_files(namespace: dict, *, metadata: tuple[str, ...] = (), root: Pa
     unknown. Each gate reads its own file, as a job read the filters file that held its filter: a
     change to what a job is declared to read selects that job.
 
-    With metadata, return the requested TypeScript tables in that order instead. Each participating
-    gate binds a nonempty list and its supporting constants in a self-contained prefix before
-    other bindings. Only the prefix through the last requested binding runs, with standard-library
-    imports alone: the dashboard's census requests only PROGRAMS from its own gate, without
-    PyYAML or Go discovery. An unreadable prefix raises ValueError naming its gate file.
+    With metadata, return the requested tables in that order instead. With symbols, return the
+    requested bootstrap bindings by name, refusing missing or duplicate declarations. Both modes
+    run only the requested assignments and their local dependencies, never GATE or EXCLUDED.
+    This lets the early lane and skip holds read job-owned expectations before full gate loading,
+    and keeps standalone metadata readers free of Go discovery and PyYAML.
     An explicit root allows imports from any working directory; paths limits the files read.
-    Requested PROGRAMS must have entries; BUNDLES and LISTED may have no declaring gates.
+    Requested PROGRAMS must have entries; BUNDLES, LISTED and image-check collections may have
+    no declaring gates.
     """
-    if metadata:
+    if metadata and symbols:
+        raise ValueError("request metadata tables or bootstrap symbols, not both")
+    projected = metadata or symbols
+    if projected:
         root = root or Path.cwd().resolve()
     else:
         from ci_filter_coverage import REPO, Read, RepositoryInputError, TagRun, read_repository_text
@@ -130,7 +135,7 @@ def load_gate_files(namespace: dict, *, metadata: tuple[str, ...] = (), root: Pa
 
     # A branch made before a table moved out of ci_job_reads.py keeps its copy when it merges main,
     # and the loaded one would replace it, dropping its rows without a word.
-    if not metadata:
+    if not projected:
         for old, carry in OLD_TABLES.items():
             if old in namespace:
                 raise RepositoryInputError(".github/scripts/ci_job_reads.py", RuntimeError(
@@ -138,31 +143,68 @@ def load_gate_files(namespace: dict, *, metadata: tuple[str, ...] = (), root: Pa
                     f".github/scripts/{carry}, which moves what a branch added to the old table into those files"))
     gates, excluded_filters, tag_runs = [], {}, []
     tables = {name: [] for name in metadata}
+    values = {}
     for path in (gate_files(root) if paths is None else paths):
         scope = dict(namespace)
         try:
-            text = (root / path).read_text() if metadata else read_repository_text(root / path)
-            if metadata:
+            text = (root / path).read_text() if projected else read_repository_text(root / path)
+            if projected:
                 tree = ast.parse(text, filename=path)
-                bindings = {
-                    name: [index for index, node in enumerate(tree.body)
-                           if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign))
-                           and any(isinstance(target, ast.Name) and isinstance(target.ctx, ast.Store)
-                                   and target.id == name
-                                   for item in (node.targets if isinstance(node, ast.Assign) else [node.target])
-                                   for target in ast.walk(item))]
-                    for name in metadata
-                }
+                declarations = {}
+                for index, node in enumerate(tree.body):
+                    if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                        for target in targets:
+                            for name in ast.walk(target):
+                                if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store):
+                                    declarations.setdefault(name.id, []).append(index)
+                bindings = {name: declarations.get(name, []) for name in projected}
                 bindings = {name: indices for name, indices in bindings.items() if indices}
                 if not bindings:
                     continue
                 for name, indices in bindings.items():
                     if len(indices) != 1 or not isinstance(tree.body[indices[0]], (ast.Assign, ast.AnnAssign)):
                         raise ValueError(f"{name} must be bound once by a top-level assignment")
-                tree.body = tree.body[:max(indices[0] for indices in bindings.values()) + 1]
+                selected = set()
+
+                def select(name):
+                    indices = declarations.get(name, [])
+                    if not indices:
+                        return
+                    if len(indices) != 1 or not isinstance(tree.body[indices[0]], (ast.Assign, ast.AnnAssign)):
+                        raise ValueError(f"{name} must be bound once by a top-level assignment")
+                    index, = indices
+                    if index in selected:
+                        return
+                    selected.add(index)
+                    for used in ast.walk(tree.body[index].value):
+                        if isinstance(used, ast.Name) and isinstance(used.ctx, ast.Load) and used.id not in scope:
+                            select(used.id)
+
+                for name in bindings:
+                    select(name)
+                last = max(selected)
+                tree.body = [node for index, node in enumerate(tree.body)
+                             if index in selected or (index < last and isinstance(node, (ast.Import, ast.ImportFrom)))]
                 exec(compile(tree, path, "exec"), scope)
                 for name in bindings:
+                    if symbols:
+                        if name in values:
+                            raise ValueError(f"{name} is declared by more than one gate")
+                        values[name] = scope[name]
+                        continue
                     entries = scope[name]
+                    if name in ("NOT_A_BUILD_STEPS", "PINNED_IMAGE_GATES", "COMPUTED_BUILD_INPUTS",
+                                "BUILD_PLUMBING_STEPS"):
+                        if not isinstance(entries, list) or not all(isinstance(entry, tuple) for entry in entries):
+                            raise ValueError(f"{name} must be a list of tuples")
+                        tables[name].extend(entries)
+                        continue
+                    if name not in ("PROGRAMS", "BUNDLES", "LISTED"):
+                        if not isinstance(entries, dict) or not entries:
+                            raise ValueError(f"{name} must be a nonempty mapping")
+                        tables[name].append(entries)
+                        continue
                     fields = ("filter, tree, sources, why" if name == "LISTED" else
                               "filter, entry, why" if name == "BUNDLES" else "filter, project, why")
                     kind = "tuples" if name == "LISTED" else "string tuples"
@@ -180,7 +222,7 @@ def load_gate_files(namespace: dict, *, metadata: tuple[str, ...] = (), root: Pa
                 continue
             exec(compile(text, path, "exec"), scope)
         except Exception as exc:  # the file is repository input: name it, never trace it
-            if metadata:
+            if projected:
                 raise ValueError(f"cannot read repository input {path}: {exc}") from exc
             if isinstance(exc, RepositoryInputError):
                 raise
@@ -209,6 +251,11 @@ def load_gate_files(namespace: dict, *, metadata: tuple[str, ...] = (), root: Pa
                 raise RepositoryInputError(path, RuntimeError(f"excludes filter {kept.filter}, which "
                                                               f"{excluded_filters[kept.filter].source} excludes too"))
             excluded_filters[kept.filter] = replace(kept, source=path)
+    if symbols:
+        missing = set(symbols) - values.keys()
+        if missing:
+            raise ValueError(f"cannot read repository input {GATES_DIR}: no gate declares {', '.join(sorted(missing))}")
+        return values
     if metadata:
         if "PROGRAMS" in tables and not tables["PROGRAMS"]:
             raise ValueError(f"cannot read repository input {GATES_DIR}: no gate declares a TypeScript PROGRAMS entry")

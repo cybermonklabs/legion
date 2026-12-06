@@ -3,8 +3,8 @@
 # file the build reads, and the check must fail loud on a build it cannot read.
 #
 # Each case builds a miniature repository under a temporary directory and symlinks the real
-# script and the path model it imports (workflow_paths.py) into it, so the code under test is the
-# file CI runs.
+# script and its readers (workflow_paths.py and ci_filter_sources.py) into it, so the code under
+# test is the file CI runs.
 #
 # Run from anywhere: .github/scripts/check-image-trigger-paths.test.sh
 # CI runs it in ci.yaml's test job.
@@ -36,6 +36,7 @@ fixture() {
   ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
   ln -s "$script_dir/ci_ok_classes.py" "$root/.github/scripts/ci_ok_classes.py"
   ln -s "$script_dir/ci-job-graph.jq" "$root/.github/scripts/ci-job-graph.jq"
+  ln -s "$script_dir/ci_filter_sources.py" "$root/.github/scripts/ci_filter_sources.py"
   echo '{}' > "$root/package.json"
   echo 'export {};' > "$root/packages/app/src/index.ts"
   echo 'export {};' > "$root/packages/app/src/deep/nested.ts"
@@ -1229,22 +1230,18 @@ echo "case: one gate is admitted as data, for one workflow and one job and no ot
 # already built from the tree's Dockerfile, which no path filter can say. The hatch is an entry
 # in PINNED_IMAGE_GATES, keyed to the workflow, the job and the term's exact text.
 #
-# pin_gate <root> <workflow file> <job id> <term>: replaces the symlinked checker with a copy
-# whose PINNED_IMAGE_GATES names one gate - the reviewed edit a refusal asks for. Editing the
-# script is the point: the hatch is data in a reviewed file, not a shape a gate can claim.
+# pin_gate <root> <workflow file> <job id> <term>: writes the owner's metadata-only prefix.
+# No selection gate is needed: this data belongs to the workflow and job that build.
 pin_gate() {
   local root=$1
-  rm -f "$root/.github/scripts/check-image-trigger-paths.sh"
-  python3 - "$check_script" "$root/.github/scripts/check-image-trigger-paths.sh" "$2" "$3" "$4" <<'PYEOF'
+  mkdir -p "$root/.github/ci-gates"
+  python3 - "$root" "$2" "$3" "$4" <<'PYEOF'
 import sys
-source, destination, workflow, job, term = sys.argv[1:6]
-text = open(source).read()
-anchor = "PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [\n"
-entry = f"    ({workflow!r}, {job!r}, {term!r}, 'the argument a reviewer read'),\n"
-assert anchor in text
-open(destination, "w").write(text.replace(anchor, anchor + entry, 1))
+from pathlib import Path
+root, workflow, job, term = sys.argv[1:5]
+destination = Path(root) / ".github/ci-gates" / f"{Path(workflow).stem}.{job}.py"
+destination.write_text(f"PINNED_IMAGE_GATES = [({workflow!r}, {job!r}, {term!r}, 'the argument a reviewer read')]\n")
 PYEOF
-  chmod +x "$root/.github/scripts/check-image-trigger-paths.sh"
 }
 published="steps.decide.outputs.publish == 'true'"
 
@@ -1316,22 +1313,18 @@ echo "case: a file computed into a build's inputs is data, and then read like th
 # the build pushes while no `COPY` names it and no key of the step holds its path. The hatch is
 # an entry in COMPUTED_BUILD_INPUTS, keyed to the workflow and the job that builds.
 #
-# computed_input <root> <workflow file> <job id> <path>: replaces the symlinked checker with a
-# copy whose COMPUTED_BUILD_INPUTS names one file - the reviewed edit this hatch asks for, as
-# pin_gate above does for a gate term.
+# computed_input <root> <workflow file> <job id> <path>: writes the input in its owner's
+# metadata-only prefix, as pin_gate above does for a gate term.
 computed_input() {
   local root=$1
-  rm -f "$root/.github/scripts/check-image-trigger-paths.sh"
-  python3 - "$check_script" "$root/.github/scripts/check-image-trigger-paths.sh" "$2" "$3" "$4" <<'PYEOF'
+  mkdir -p "$root/.github/ci-gates"
+  python3 - "$root" "$2" "$3" "$4" <<'PYEOF'
 import sys
-source, destination, workflow, job, path = sys.argv[1:6]
-text = open(source).read()
-anchor = "COMPUTED_BUILD_INPUTS: list[tuple[str, str, str, str]] = [\n"
-entry = f"    ({workflow!r}, {job!r}, {path!r}, 'the argument a reviewer read'),\n"
-assert anchor in text
-open(destination, "w").write(text.replace(anchor, anchor + entry, 1))
+from pathlib import Path
+root, workflow, job, path = sys.argv[1:5]
+destination = Path(root) / ".github/ci-gates" / f"{Path(workflow).stem}.{job}.py"
+destination.write_text(f"COMPUTED_BUILD_INPUTS = [({workflow!r}, {job!r}, {path!r}, 'the argument a reviewer read')]\n")
 PYEOF
-  chmod +x "$root/.github/scripts/check-image-trigger-paths.sh"
 }
 
 root=$(fixture computed-input-unlisted)
@@ -1531,26 +1524,19 @@ open(path, "w").write(text.replace(marker, marker + f"        id: {identifier}\n
 PYEOF
 }
 
-# list_step <root> <table> <step id> <texts> <reason>: replaces the symlinked checker with a copy
-# whose <table> - NOT_A_BUILD_STEPS or BUILD_PLUMBING_STEPS, which carry the same five fields -
-# names one step of the fixture's docker job, pinned to <texts> and carrying <reason>. Editing the
-# script is the point: each list is data in a reviewed file, not something a step can claim for
-# itself.
+# list_step <root> <table> <step id> <texts> <reason> [workflow]: writes an owner-local
+# declaration for NOT_A_BUILD_STEPS or BUILD_PLUMBING_STEPS, which carry the same five fields.
+# These are reviewed data, not something a step can claim for itself.
 list_step() {
   local root=$1
-  rm -f "$root/.github/scripts/check-image-trigger-paths.sh"
-  python3 - "$check_script" "$root/.github/scripts/check-image-trigger-paths.sh" "$2" "$3" "$4" "$5" <<'PYEOF'
+  mkdir -p "$root/.github/ci-gates"
+  python3 - "$root" "$2" "$3" "$4" "$5" "${6:-.github/workflows/image.yaml}" <<'PYEOF'
 import sys
-source, destination, table, identifier, texts, reason = sys.argv[1:7]
-text = open(source).read()
-anchor = f"{table}: list[tuple[str, str, str, tuple[str, ...], str]] = [\n"
-entry = (
-    f"    ('.github/workflows/image.yaml', 'docker', {identifier!r}, ({texts},), {reason!r}),\n"
-)
-assert anchor in text
-open(destination, "w").write(text.replace(anchor, anchor + entry, 1))
+from pathlib import Path
+root, table, identifier, texts, reason, workflow = sys.argv[1:7]
+destination = Path(root) / ".github/ci-gates" / f"{Path(workflow).stem}.docker.py"
+destination.write_text(f"{table} = [({workflow!r}, 'docker', {identifier!r}, ({texts},), {reason!r})]\n")
 PYEOF
-  chmod +x "$root/.github/scripts/check-image-trigger-paths.sh"
 }
 
 allowlist() {
@@ -1561,6 +1547,31 @@ allowlist() {
 # edit that says a step is the image build's own plumbing, so a job holding it still reads as
 # building only.
 plumbing_reason="the fixture pins it as plumbing of the image build"
+
+echo "case: each image collection keeps its own absent-workflow behavior"
+root=$(fixture pinned-gate-workflow-gone)
+pin_gate "$root" ".github/workflows/absent.yaml" "docker" "$published"
+run_check "$root"
+check "a pinned gate for an absent workflow is passed over" "$(is "$status" 0)"
+
+root=$(fixture computed-input-workflow-gone)
+computed_input "$root" ".github/workflows/absent.yaml" "docker" "scripts/gone.py"
+run_check "$root"
+check "a computed input for an absent workflow is passed over" "$(is "$status" 0)"
+
+root=$(fixture listed-workflow-gone)
+list_step "$root" NOT_A_BUILD_STEPS "compiles-only" "'docker run --rm golang go build ./...'" \
+  "the workflow this described was deleted" ".github/workflows/absent.yaml"
+run_check "$root"
+check "a non-build entry for an absent workflow is refused" "$(is "$status" 1)"
+check "  and identifies the stale entry" \
+  "$(contains "$out" "NOT_A_BUILD_STEPS names .github/workflows/absent.yaml job docker step id 'compiles-only', which matches 0 steps that build")"
+
+root=$(fixture plumbing-workflow-gone)
+list_step "$root" BUILD_PLUMBING_STEPS "tag" "'echo tag'" \
+  "the workflow this described was deleted" ".github/workflows/absent.yaml"
+run_check "$root"
+check "a plumbing entry for an absent workflow is passed over" "$(is "$status" 0)"
 
 echo "case: every build shape is refused, and only a listed step is excused"
 # A table, not single literals: every row is a real invocation, asserting the refusal, that the

@@ -211,9 +211,11 @@ except ex.Refused:
     print("refused")
 else:
     print("none" if read is None else f"{read.workdir} {read.script}")' "$@"; }
-unit_listing=$(py 'import audited_scripts
+unit_listing=$(py 'from ci_filter_sources import load_gate_files
+pin = load_gate_files({}, symbols=("AUDIT_UNIT_SKIP",), root=ex.ROOT,
+                      paths=(".github/ci-gates/envoy-go.py",))["AUDIT_UNIT_SKIP"]
 print("packages/envoy set -o pipefail\npython3 ../../.github/scripts/go_legs.py packages/envoy envoy-go "
-      "${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r go test -json -count=1 -skip " + audited_scripts.UNIT_SKIP + " -timeout 20m")')
+      "${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r go test -json -count=1 -skip " + pin + " -timeout 20m")')
 check "envoy-go's unit legs pipe go_legs.py's packages into the counter's go test, less the fixture's, the backend count's and the alone rows' tests" \
   "$(is "$(read_audited .github/workflows/ci-job-envoy-go.yaml "Unit test envoy Go package" "")" "$unit_listing")"
 check "the unit legs' step with one more argument, which the entry's xargs does not list, is refused" \
@@ -246,14 +248,16 @@ else:
     print(command.step.workdir, " ".join(command.packages), command.run)')" \
     "packages/envoy ./cmd/cipher/ ./internal/cipher/api/ ^(TestEverySecretFormNamesTheSourceItUses|TestNoSecretFormAsksTheBrokerForACredential|TestUseCommandOutsideASessionReachesTheMachineSource|TestTheChainSkipsAbsenceAndStopsOnABrokenSource|TestSettingsNameTheGoogleExchangeAudienceOnEitherStore)\$")"
 check "every unit leg skips all five, the four of cmd/cipher and the one of internal/cipher/api" \
-  "$(is "$(py 'import audited_scripts
+  "$(is "$(py 'from ci_filter_sources import load_gate_files
+pins = load_gate_files({}, symbols=("AUDIT_BACKEND_COUNT_TESTS",), root=ex.ROOT,
+                       paths=(".github/ci-gates/envoy-go.py",))["AUDIT_BACKEND_COUNT_TESTS"]
 ex.shell = lambda script, cwd, what: "(not-run)"
 steps = {step.row: step for step in ex.steps_of(ex.documents())
          if step.key == (".github/workflows/ci-job-envoy-go.yaml", "Unit test envoy Go package") and step.row}
 skipping = {name: {test for command in ex.commands_of(step) for test in ex.skip_names(command.skip) or ()}
             for name, step in steps.items()}
 print(len(steps), " ".join(test + ":" + str(sum(test in tests for tests in skipping.values()))
-                           for test in audited_scripts.BACKEND_COUNT_TESTS))')" \
+                           for test in pins))')" \
     "5 TestEverySecretFormNamesTheSourceItUses:5 TestNoSecretFormAsksTheBrokerForACredential:5 TestUseCommandOutsideASessionReachesTheMachineSource:5 TestTheChainSkipsAbsenceAndStopsOnABrokenSource:5 TestSettingsNameTheGoogleExchangeAudienceOnEitherStore:5")"
 
 # The script stops at exit 2 on the first step it cannot read, and it runs by hand, so nothing
@@ -330,9 +334,10 @@ echo "case: each script AUDITED_SCRIPTS reads still has the text its entry was r
 pins=$(py 'import audited_scripts
 for path, audited in audited_scripts.AUDITED_SCRIPTS.items(): print(path + "\t" + audited.sha256)')
 check "AUDITED_SCRIPTS names at least one script" "$(is "$([ -n "$pins" ] && echo yes || echo no)" yes)"
-declared=$(cd "$repo" && py 'import ci_job_reads
-print("\n".join(read.glob for gate in ci_job_reads.GATES
-                if gate.filter == "go_test_step_expansion_test" for read in gate.reads))')
+declared=$(cd "$repo" && py 'from ci_filter_sources import load_gate_files
+subjects = load_gate_files({"SCRIPTS": ".github/scripts"}, symbols=("HARNESS_SUBJECTS",), root=ex.ROOT,
+                          paths=(".github/ci-gates/test.go_test_step_expansion_test.py",))["HARNESS_SUBJECTS"]
+print("\n".join(path for path, _ in subjects))')
 while IFS=$'\t' read -r path pinned; do
   actual=$(sha256sum "$repo/$path" | cut -d' ' -f1)
   check "$path has its entry's SHA-256 (read the script again, then update its AuditedScript entry in .github/scripts/audited_scripts.py)" \
@@ -442,5 +447,41 @@ check "the same script with an argument list no entry reads is refused by both" 
   "$(contains "$agreement" '^other arguments: refused$')"
 check "the unit legs' xargs form run from the root is refused by both" \
   "$(contains "$agreement" '^xargs from the root: refused$')"
+
+echo "case: standalone metadata readers need neither PyYAML nor Go discovery"
+lightweight=$(cd "$repo" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -S -c '
+import sys
+import audited_scripts, ci_ts_programs, go_test_step_exceptions
+assert "yaml" not in sys.modules
+assert "ci_job_reads" not in sys.modules
+assert "ci_filter_coverage" not in sys.modules
+assert audited_scripts.AUDITED_SCRIPTS and ci_ts_programs.PROGRAMS and go_test_step_exceptions.EXCEPTIONS
+print("lightweight")')
+check "all three real readers load with standard-library imports alone" "$(is "$lightweight" lightweight)"
+
+echo "case: exception matching keeps exact complete step sets and collapses matrix rows"
+matching=$(py 'entry = next(e for e in ex.EXCEPTIONS if e.functions ==
+                           ("TestACalloutStormAfterAServerRestartAdmitsEveryConnection",))
+runners = [ex.Step(w, "job", n, "packages/envoy", "", "leg 1") for w, n in sorted(entry.steps)]
+name = entry.functions[0]
+print(ex.match_exception(entry.package, name, runners) is entry)
+print(ex.match_exception(entry.package, name, runners + [runners[0]]) is entry)
+print(ex.match_exception(entry.package, name, runners[:1]) is None)
+extra = ex.Step("another.yaml", "job", "another step", "packages/envoy", "")
+print(ex.match_exception(entry.package, name, runners + [extra]) is None)
+print(ex.match_exception(entry.package, "another function", runners) is None)')
+check "only the declared pair and its full collapsed participant set match" \
+  "$(is "$matching" $'True\nTrue\nTrue\nTrue\nTrue')"
+
+echo "case: an exception with no requirement is refused before any discovery"
+no_requirement=$(py 'import contextlib, dataclasses, io
+ex.EXCEPTIONS = (dataclasses.replace(ex.EXCEPTIONS[0], requirement="  "),)
+ex.expansion = lambda: (_ for _ in ()).throw(AssertionError("must not discover"))
+sys.argv = [sys.argv[0]]
+errors = io.StringIO()
+with contextlib.redirect_stderr(errors):
+    status = ex.main()
+print(status, "names no requirement" in errors.getvalue())')
+check "the existing requirement refusal stays eager" "$(is "$no_requirement" "2 True")"
 
 summary "go-test-step-expansion.py reads a go command behind the variables and wrapper a step writes"

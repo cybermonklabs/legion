@@ -10,10 +10,9 @@ name: CI job tool-fallback-arm
 # tool-fallback job's own file, so a change to these steps selects this job alone, where a change
 # to ci.yaml selects every job.
 #
-# The job id here is the one ci.yaml calls this file under, and it has to stay: a composite
-# action reads `github.job` as the id of the job that called it, and .github/actions/setup-bun
-# passes no-cache for every job whose id starts with `tool-fallback`, so no call of it here can be
-# served by the Actions cache.
+# This job's env sets CI_SETUP_BUN_NO_CACHE to "true", which .github/actions/setup-bun reads, so
+# no call of that action here can be served by the Actions cache, on any ref and any event.
+# The request is in this file and not in that action, so the job's id plays no part in it.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -95,6 +94,7 @@ jobs:
     timeout-minutes: 45
     env:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      CI_SETUP_BUN_NO_CACHE: "true" # every .github/actions/setup-bun call of this job skips the Actions cache, on every ref
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

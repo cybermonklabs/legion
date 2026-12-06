@@ -1,3 +1,7 @@
+BROKER_MP_STEP = "Two-process tests of the secrets broker"
+BROKER_MP_SCRIPT = f"""\
+pattern=$(../../{TAGGED_TESTS} multiprocess ./cmd/cipherd)
+{gotestsum_prefix('broker-multiprocess', verbose=True)} -tags multiprocess -count=1 -timeout 20m -v -run "$pattern" ./cmd/cipherd"""
 # The broker_multiprocess filter's gate: what job broker-multiprocess reads.
 GATE = gate("broker_multiprocess", "broker-multiprocess", exact=[
     pinned_step("broker-multiprocess", BROKER_MP_STEP, ENVOY, BROKER_MP_SCRIPT, [

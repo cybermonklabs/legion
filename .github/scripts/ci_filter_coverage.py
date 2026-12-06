@@ -3255,14 +3255,9 @@ def check_tag_runs(documents: dict, data, filters: dict, quantifiers: dict, gate
 
 
 # ---------------------------------------------------------------- the references lane's spec files
-# The `references` lane of dispatch-browser.yaml runs the spec files that one shell variable of the
-# script its shard job's browser step runs lists, and the dispatch_references filter, an EXCLUDED
-# one whose patterns its file of .github/ci-gates keeps by hand, is what starts the job calling
-# that lane. The arm is read from that script with comments and blank lines aside (script_lines),
-# so a comment that spells an assignment is no entry.
-BROWSER_WORKFLOW = ".github/workflows/dispatch-browser.yaml"
-LANE_SCRIPT = ".github/scripts/dispatch-browser-shard-suite.sh"
-REFERENCES_FILTER = "dispatch_references"
+# A references lane's owner binds its filter, workflow and script in REFERENCES_LANES in its gate
+# file. The arm is read from that script with comments and blank lines aside (script_lines), so a
+# comment that spells an assignment is no entry.
 REFERENCES_ARM = re.compile(r"^references\)$(.*?)^;;$", re.M | re.S)
 LANE_FILES = re.compile(r'^lane_files="([^"]*)"', re.M)
 
@@ -3274,8 +3269,8 @@ LANE_FILES = re.compile(r'^lane_files="([^"]*)"', re.M)
 LANE_SCRIPT_START = r"(?:^|[\s'\"=(`]|(?:^|[\s'\"=(`])\./|(?:\$[A-Za-z_][A-Za-z0-9_]*|[})])/)"
 
 
-def runs_lane_script(holder: dict, job: dict, step: dict) -> bool:
-    """Whether a run: step names LANE_SCRIPT as a whole word of its run: text after one of
+def runs_lane_script(holder: dict, job: dict, step: dict, script: str) -> bool:
+    """Whether a run: step names `script` as a whole word of its run: text after one of
     LANE_SCRIPT_START's starts, by its path from the repository root or from the directory the
     step runs in; nothing that goes on the path after it (`.old`, a longer name) counts. This
     reads only where the references lane's spec files are read from: which step starts a script
@@ -3283,69 +3278,102 @@ def runs_lane_script(holder: dict, job: dict, step: dict) -> bool:
     no step, and rule 24 fails rather than holding the filter to nothing."""
     run = str(step.get("run", ""))
     workdir = step_workdir(holder, job, step)
-    paths = {LANE_SCRIPT, os.path.relpath(LANE_SCRIPT, workdir)} if workdir != "." else {LANE_SCRIPT}
+    paths = {script, os.path.relpath(script, workdir)} if workdir != "." else {script}
     return any(re.search(rf"{LANE_SCRIPT_START}{re.escape(path)}(?![\w.-])", run) for path in paths)
 
 
-def check_references_lane(data, quantifier: str, problems: list[Annotation]) -> list:
-    """Rule 24: every spec file the references lane runs is one the dispatch_references filter
-    matches. That filter names less than its job reads on purpose (EXCLUDED holds it to no gate's
-    reads), but the lane's own spec files are the least it must name: a spec file it misses is a
-    change to the lane's own rows that starts no run of the lane, and nothing fails. The entries
-    are the lane_files LANE_SCRIPT sets in its `references)` arm. Each is a path from the directory
-    of the step of BROWSER_WORKFLOW that runs that script, which is where Playwright reads it, and
-    is held to the filter as the repository path it names there, under the changes job's
-    quantifier. A tree without that workflow holds no such lane; one whose script is absent, sets
-    lane_files in no `references)` arm, in more than one, or in an arm that lists no file, or whose
-    workflow runs the script from no step or from steps of two directories, or where no file of
-    .github/ci-gates declares the filter as EXCLUDED, fails, rather than holding the filter to
-    nothing. Returns the report lines."""
-    if not (REPO / BROWSER_WORKFLOW).is_file():
+def check_references_lane(documents: dict, changes: Router | None, data, quantifier: str,
+                          problems: list[Annotation]) -> list:
+    """Rule 24: read each owner's lane binding, refusing a native references caller whose
+    positive filter has no binding. Deleting metadata must not disable an active lane's check;
+    full and pull-request callers create no references-lane obligation."""
+    from ci_filter_sources import load_gate_files
+
+    lanes = {name: binding for fragment in load_gate_files({}, metadata=("REFERENCES_LANES",), root=REPO)[0]
+             for name, binding in fragment.items()}
+    jobs = documents[WORKFLOW].get("jobs") or {}
+    for workflow, callers in workflow_callers(documents[WORKFLOW]).items():
+        if not (REPO / workflow).is_file():
+            continue
+        for caller in callers:
+            job = jobs[caller] or {}
+            if (job.get("with") or {}).get("lane") != "references":
+                continue
+            # The caller's own filters are its complete positive selections, read as rules 2 and 3
+            # read a caller's gate; its negative scope tests name no filter of its own.
+            for name in gated_filters(str(job.get("if", ""))):
+                if changes is None:
+                    continue
+                if name not in lanes or lanes[name][0] != workflow:
+                    problems.append(error(GATES_DIR, f"job {caller} calls the references lane of {workflow}, "
+                                                     f"but no REFERENCES_LANES binding names its filter {name} "
+                                                     f"and that workflow; declare the binding in the filter's "
+                                                     f"gate file so deleting metadata cannot disable rule 24"))
+    report = []
+    for name, (workflow, script) in lanes.items():
+        report += check_references_lane_files(data, quantifier, name, workflow, script, problems)
+    return report
+
+
+def check_references_lane_files(data, quantifier: str, name: str, workflow: str, script: str,
+                                problems: list[Annotation]) -> list:
+    """Every spec file the references lane runs is one its filter matches. That filter names
+    less than its job reads on purpose (EXCLUDED holds it to no gate's reads), but the lane's own
+    spec files are the least it must name: a spec file it misses is a change to the lane's own rows
+    that starts no run of the lane, and nothing fails. The entries are the lane_files its script
+    sets in its `references)` arm. Each is a path from the directory of the step of its workflow
+    that runs that script, which is where Playwright reads it, and is held to the filter as the
+    repository path it names there, under the changes job's quantifier. A tree without that
+    workflow holds no such lane; one whose script is absent, sets lane_files in no `references)`
+    arm, in more than one, or in an arm that lists no file, or whose workflow runs the script from
+    no step or from steps of two directories, or where no file of .github/ci-gates declares the
+    filter as EXCLUDED, fails, rather than holding the filter to nothing. Returns the report lines."""
+    if not (REPO / workflow).is_file():
         return []
-    kept = data.EXCLUDED.get(REFERENCES_FILTER)
+    kept = data.EXCLUDED.get(name)
     source = kept.source if kept is not None else GATES_DIR
-    held = f"so the filter {REFERENCES_FILTER} cannot be held to the spec files the references lane runs"
-    if not (REPO / LANE_SCRIPT).is_file():
-        problems.append(error(BROWSER_WORKFLOW, f"{LANE_SCRIPT}, the script whose `references)` arm lists the spec "
-                                                f"files {BROWSER_WORKFLOW}'s references lane runs, is absent, {held}"))
+    held = f"so the filter {name} cannot be held to the spec files the references lane runs"
+    if not (REPO / script).is_file():
+        problems.append(error(workflow, f"{script}, the script whose `references)` arm lists the spec "
+                                       f"files {workflow}'s references lane runs, is absent, {held}"))
         return []
-    arms = REFERENCES_ARM.findall("\n".join(script_lines(read_repository_text(REPO / LANE_SCRIPT))))
+    arms = REFERENCES_ARM.findall("\n".join(script_lines(read_repository_text(REPO / script))))
     lists = [listed.group(1).split() for listed in (LANE_FILES.search(arm) for arm in arms) if listed]
     if not lists:
-        problems.append(error(LANE_SCRIPT, f"{LANE_SCRIPT} sets lane_files=\"...\" in no `references)` arm of its "
-                                           f"script, {held}"))
+        problems.append(error(script, f"{script} sets lane_files=\"...\" in no `references)` arm of its "
+                                      f"script, {held}"))
         return []
     if len(lists) > 1:
-        problems.append(error(LANE_SCRIPT, f"{LANE_SCRIPT} sets lane_files in {len(lists)} `references)` arms, "
-                                           f"where this check reads one, {held}"))
+        problems.append(error(script, f"{script} sets lane_files in {len(lists)} `references)` arms, "
+                                      f"where this check reads one, {held}"))
         return []
     entries = lists[0]
     if not entries:
-        problems.append(error(LANE_SCRIPT, f"{LANE_SCRIPT} sets lane_files to no spec file in its `references)` "
-                                           f"arm, {held}"))
+        problems.append(error(script, f"{script} sets lane_files to no spec file in its `references)` "
+                                      f"arm, {held}"))
         return []
-    browser = load_repository_yaml(REPO / BROWSER_WORKFLOW) or {}
+    browser = load_repository_yaml(REPO / workflow) or {}
     runs = [(f'job {job_id} step "{step_label(step or {})}"', step_workdir(browser, job or {}, step or {}))
             for job_id, job in (browser.get("jobs") or {}).items()
             for step in (job or {}).get("steps") or []
-            if runs_lane_script(browser, job or {}, step or {})]
+            if runs_lane_script(browser, job or {}, step or {}, script)]
     if not runs:
-        problems.append(error(BROWSER_WORKFLOW, f"no step of {BROWSER_WORKFLOW} runs {LANE_SCRIPT}, so the "
-                                                f"directory its references lane's spec files are read from is "
-                                                f"unknown, {held}"))
+        problems.append(error(workflow, f"no step of {workflow} runs {script}, so the "
+                                       f"directory its references lane's spec files are read from is "
+                                       f"unknown, {held}"))
         return []
     if len({workdir for _, workdir in runs}) > 1:
-        problems.append(error(BROWSER_WORKFLOW, f"{len(runs)} steps of {BROWSER_WORKFLOW} run {LANE_SCRIPT} from "
-                                                f"more than one directory "
-                                                f"({'; '.join(f'{where} from {workdir}' for where, workdir in runs)}), "
-                                                f"where this check reads one, {held}"))
+        problems.append(error(workflow, f"{len(runs)} steps of {workflow} run {script} from "
+                                       f"more than one directory "
+                                       f"({'; '.join(f'{where} from {workdir}' for where, workdir in runs)}), "
+                                       f"where this check reads one, {held}"))
         return []
     where, workdir = runs[0]
     if kept is None:
-        problems.append(error(GATES_DIR, f"no file of {GATES_DIR} declares the filter {REFERENCES_FILTER} "
-                                         f"(`EXCLUDED = excluded({REFERENCES_FILTER!r}, ...)`), which must match "
-                                         f"every spec file the references lane of {LANE_SCRIPT} runs ({where} "
-                                         f"of {BROWSER_WORKFLOW} runs it)"))
+        problems.append(error(GATES_DIR, f"no file of {GATES_DIR} declares the filter {name} "
+                                         f"(`EXCLUDED = excluded({name!r}, ...)`), which must match "
+                                         f"every spec file the references lane of {script} runs ({where} "
+                                         f"of {workflow} runs it)"))
         return []
     matcher = PathsFilter(list(kept.patterns), quantifier or "some-with-excludes")
     unmatched = 0
@@ -3354,13 +3382,12 @@ def check_references_lane(data, quantifier: str, problems: list[Annotation]) -> 
         if matcher.covers(path):
             continue
         unmatched += 1
-        problems.append(error(LANE_SCRIPT, f"{LANE_SCRIPT} runs {entry} in the references lane (lane_files, run "
-                                           f"from {workdir} by {where} of {BROWSER_WORKFLOW}), which the filter "
-                                           f"{REFERENCES_FILTER} ({source}) does not match as {path}, so a change "
-                                           f"to that spec file starts no run of the lane that runs it; add '{path}' "
-                                           f"to the patterns of {source}, or take the entry out of lane_files"))
-    return [f"{LANE_SCRIPT} references lane: {len(entries)} spec files, {unmatched} unmatched by filter "
-            f"{REFERENCES_FILTER}"]
+        problems.append(error(script, f"{script} runs {entry} in the references lane (lane_files, run "
+                                      f"from {workdir} by {where} of {workflow}), which the filter "
+                                      f"{name} ({source}) does not match as {path}, so a change "
+                                      f"to that spec file starts no run of the lane that runs it; add '{path}' "
+                                      f"to the patterns of {source}, or take the entry out of lane_files"))
+    return [f"{script} references lane: {len(entries)} spec files, {unmatched} unmatched by filter {name}"]
 
 
 def declared_reads(data) -> list:
@@ -4251,11 +4278,11 @@ def check() -> int:
     check_filter_inputs(rules.directory_workflows(), problems)
     rules.check_push_conditions(documents, problems)
     rules.check_rerun_guard(document, problems)
-    # Rule 28: the producers file names, for each job, the producers its wait steps wait for.
+    # Rule 28: every native wait producer is a job of ci.yaml.
     rules.check_wait_producers(documents, problems)
     # Rule 29: a job a request may name starts on a request of it and on no other dispatch, and
     # every other job is skipped on every dispatch.
-    rules.check_request_conditions(document, problems)
+    rules.check_request_conditions(documents, problems)
     rules.check_cache_round_trip(documents, problems)
     rules.check_race_fill_packages(data.RACE_FILLS, problems)
     rules.check_race_fill_scripts(data.RACE_FILL_SCRIPTS, problems)
@@ -4275,7 +4302,7 @@ def check() -> int:
     report += check_tag_runs(documents, data, filters, quantifiers, gate_files, Selection(filters, quantifiers, files),
                              listed, problems)
     # Rule 24: the references lane's spec files are ones its EXCLUDED filter matches.
-    report += check_references_lane(data, quantifier, problems)
+    report += check_references_lane(documents, changes, data, quantifier, problems)
     report.append(f"{GENERATED_FILE}: {len(computed)} filters, {sum(len(c.positives) for c in computed.values())} "
                   f"patterns and {sum(len(c.negations) for c in computed.values())} `!` patterns")
     if report:

@@ -1,3 +1,7 @@
+DISPATCH_MP_STEP = "Two-process tests of the Dispatch server"
+DISPATCH_MP_SCRIPT = f"""\
+pattern=$(../../{TAGGED_TESTS} multiprocess ./cmd/dispatch)
+{gotestsum_prefix('dispatch-multiprocess', verbose=True)} -tags multiprocess -count=1 -timeout 20m -v -run "$pattern" ./cmd/dispatch"""
 # The dispatch_multiprocess filter's gate: what job dispatch-multiprocess reads.
 GATE = gate("dispatch_multiprocess", "dispatch-multiprocess", runs=[ceiling_run("dispatch-multiprocess")], exact=[
     pinned_step("dispatch-multiprocess", DISPATCH_MP_STEP, ENVOY, DISPATCH_MP_SCRIPT, [

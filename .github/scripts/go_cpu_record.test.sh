@@ -194,6 +194,9 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 reader="$script_dir/go_cpu_record.py"
 fixtures="$script_dir/testdata/go-cpu"
+# Imports and the CLI use the reader's checkout; --root still names only a fixture Go module.
+export PYTHONDONTWRITEBYTECODE=1
+export PYTHONPATH="$script_dir${PYTHONPATH:+:$PYTHONPATH}"
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
@@ -906,14 +909,14 @@ workflow_names=$(yq -o=json '.jobs' "$workflow" | jq -r '
   .[] | select(.services.postgres)
   | if .strategy.matrix.leg then .name as $name | .strategy.matrix.leg[]
     | . as $leg | $name | sub("\\$\\{\\{ matrix\\.leg \\}\\}"; ($leg | tostring)) else .name end')
-actual_names=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+actual_names=$(python3 -c '
 import go_cpu_record as r
 print(*r.GO_JOBS, sep="\n")')
 check "both inventories have the same nine job names" \
   "$(is "$(sort <<< "$actual_names")" "$(printf '%s\n' "$workflow_names" | sed 's/^/envoy-go \/ /' | sort)")"
 
-echo "case R0 step names: the reader's copied names match named workflow steps"
-step_specs=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+echo "case R0 step names: the reader's bindings match named workflow steps"
+step_specs=$(python3 -c '
 import go_cpu_record as r
 
 def step(symbol, files, match="exact"):
@@ -947,7 +950,7 @@ echo "case R0 direct steps: each named workflow step runs its mapped harness"
 direct_pairs=$(
   yq -o=json -I=0 '.jobs[].steps[] | select(has("name") and has("run")) | {"name": .name, "run": .run}' \
     "$script_dir/../workflows/"{ci-job-test,ci-job-envoy-go,ci-job-envoy-go-race}.yaml |
-    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+    python3 -c '
 import json
 import sys
 
@@ -979,7 +982,7 @@ rt_names=("envoy-go (leg 1)" "envoy-go (leg 2)" "envoy-go (leg 3)" "envoy-go (le
 race="envoy-go / envoy-go (race-impossible)"
 helper="$leg2:half-bound:internal/cipher/helper"
 api=internal/dispatch/api
-default_inv=race-impossible-internal-dispatch-api
+default_inv="race-impossible-internal-dispatch-api"
 stat_inv="$default_inv-pg-stat"
 default_key="$race:$default_inv:$api"
 pg_stat="$race:$stat_inv:$api"
@@ -1059,7 +1062,7 @@ rt_probe() {
 rt_job() { echo "$(( $1 * 100 + $2 + ($2 == 1 ? 20 : 0) ))"; }
 
 rt_run() {
-  local run=$1 mode=$2 replicate=$3 i id art inc=0 delay_log= sample plain half full1 full2
+  local run=$1 mode=$2 replicate=$3 i id art inc=0 delay_log='' sample plain half full1 full2
   local invocation offset=0 wall load package at with_mixed=0
   [[ $mode == default ]] || with_mixed=1
   case $mode in
@@ -1586,7 +1589,7 @@ for old_id in "$skip_b" "$skip_shared"; do
         "0:$second_control|$first_control")"
   else
     # Invoke the shared matcher on all packages, including the non-Postgres route adopter.
-    overlap=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+    overlap=$(python3 -c '
 import go_cpu_record as r
 import json
 from pathlib import Path
@@ -1778,7 +1781,7 @@ k_job_line() {
   local dir=$1 id=$2 prefix
   prefix=$(cut -d ' ' -f 1 "$dir/logs/$id.txt")
   printf '%s ' "$prefix" > "$dir/logs/$id.txt"
-  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+  python3 -c '
 import go_cpu_record as r
 import sys
 print(r.go_cpu_runner.job_line(sys.argv[1]))

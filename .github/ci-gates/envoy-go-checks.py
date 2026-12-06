@@ -1,3 +1,16 @@
+# This harness-only job is counted in spread/factors, but keeps no Go CPU artifact.
+CPU_REPORT = {
+    "jobs": (("envoy-go-checks / envoy-go-checks", "checks", 10, False),),
+    "bindings": {},
+    "direct_harness_steps": (),
+}
+
+LOADTEST_RUN_STEP = "One-run-at-a-time test for loadtest/run-step.sh and run-series.sh (fakes go and uv; no stack)"
+LOADTEST_LOCK = "Lock test for loadtest/common.sh (inherited lock, refusals, holders in another PID namespace; no stack)"
+LOADTEST_CLUSTER = "Test loadtest/cluster/cluster.sh (fakes kubectl, gh and curl; no cluster) and compare nats.yaml with a fresh render"
+# The step of envoy-go-checks that runs the scan tests of approve-check's session, which spawn
+# scripts/approve/scan.ts.
+SCAN_TESTS_STEP = "Scan tests of approve-check's session (bun; a stand-in Dispatch, no stack)"
 BUNDLES = [
     ("envoy_go_checks", "packages/envoy/scripts/approve/scan.ts",
      "ci-job-envoy-go-checks.yaml's envoy-go-checks job: Scan tests of approve-check's session "

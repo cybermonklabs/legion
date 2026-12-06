@@ -56,11 +56,12 @@ description: >-
   no-cache is setup-bun's only cache input and also skips the restore, so a run off main
   downloads Bun (about 34 MB) instead of restoring it.
   ci.yaml's tool-fallback and tool-fallback-arm jobs pass it on every ref and every event as
-  well, which is the second term of that expression: both prove what an install reads when the
-  release asset serves nothing, and a Bun the Actions cache restored would be bytes no case of
-  theirs installed.
-  `github.job` is the id of the job that called this action, so those two are held out of the
-  cache by their own ids and no other job loses an entry.
+  well: the env of each of those jobs, in .github/workflows/ci-job-tool-fallback.yaml and
+  .github/workflows/ci-job-tool-fallback-arm.yaml, sets CI_SETUP_BUN_NO_CACHE to "true", and
+  that variable is the second term of the setup-bun step's expression. Both jobs prove what an
+  install reads when the release asset serves nothing, and a Bun the Actions cache restored
+  would be bytes no case of theirs installed.
+  A job that does not set the variable keeps the rule for main, so no other job loses an entry.
 
 runs:
   using: composite
@@ -105,7 +106,7 @@ runs:
       continue-on-error: true
       with:
         bun-version-file: .bun-version
-        no-cache: ${{ github.ref != 'refs/heads/main' || startsWith(github.job, 'tool-fallback') }}
+        no-cache: ${{ github.ref != 'refs/heads/main' || env.CI_SETUP_BUN_NO_CACHE == 'true' }}
 
     - id: bun-second-source
       name: Install Bun from npm when the release asset did not serve it

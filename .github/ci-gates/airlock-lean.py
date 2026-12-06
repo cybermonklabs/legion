@@ -1,3 +1,30 @@
+# This job's exact memberships in shared Go-test exceptions, keyed by package/functions.
+GO_TEST_STEPS = {
+    ('github.com/sjawhar/envoy/internal/cipher/proxyrules', ('FuzzAirlock',)): frozenset({
+        ('.github/workflows/ci-job-airlock-lean.yaml', 'Compare the Go airlock with the model over the seed corpus'),
+        ('.github/workflows/ci-job-airlock-lean.yaml', 'Fuzz the Go airlock against the model'),
+    }),
+    ('github.com/sjawhar/envoy/internal/cipher/proxyrules', ('TestModelAgreesOnHostShapes',)): frozenset({
+        ('.github/workflows/ci-job-airlock-lean.yaml', 'Compare the Go airlock with the model over the seed corpus'),
+    }),
+    ('github.com/sjawhar/envoy/internal/cipher/proxyrules', ('TestTheModelRefusesAHostlessEntry',)): frozenset({
+        ('.github/workflows/ci-job-airlock-lean.yaml', 'Compare the Go airlock with the model over the seed corpus'),
+    }),
+}
+# The airlock-lean job's two runs of the model comparison. `-run`, `-fuzz` and `-fuzztime` are no
+# flags the simple form reduces, so each step is pinned whole; they move no closure, since both
+# runs compile the proxyrules package's tests, whichever cases they then drive.
+AIRLOCK_JOB = "airlock-lean"
+AIRLOCK_LEAN = f"{ENVOY}/internal/cipher/proxyrules/lean"
+AIRLOCK_PKGS = ["./internal/cipher/proxyrules/"]
+AIRLOCK_SEED_STEP = "Compare the Go airlock with the model over the seed corpus"
+AIRLOCK_SEED_SCRIPT = (f"{gotestsum_prefix('airlock-seed', verbose=True)} "
+                       "-v -run '^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)$' ./internal/cipher/proxyrules/")
+AIRLOCK_FUZZ_STEP = "Fuzz the Go airlock against the model"
+AIRLOCK_FUZZ_SCRIPT = f"{gotestsum_prefix('airlock-fuzz')} -fuzz FuzzAirlock -fuzztime=120s -run FuzzAirlock ./internal/cipher/proxyrules/"
+AIRLOCK_BUILD_STEP = "Build the Lean model"
+AIRLOCK_AXIOMS_STEP = "Print the theorems' axioms"
+AIRLOCK_AXIOMS_SCRIPT = f"{ENVOY}/scripts/airlock-lean-axioms.sh"
 # The airlock_lean filter's gate: what job airlock-lean reads.
 GATE = gate("airlock_lean", AIRLOCK_JOB, exact=[
     pinned_step(AIRLOCK_JOB, AIRLOCK_SEED_STEP, ENVOY, AIRLOCK_SEED_SCRIPT, [

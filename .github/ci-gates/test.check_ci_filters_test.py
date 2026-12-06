@@ -16,8 +16,12 @@ GATE = harness("check_ci_filters_test", "Test the CI filter check", f"{SCRIPTS}/
                                    "ci.yaml, over ci.yaml itself and over its fixture copy"),
     (f"{SCRIPTS}/testdata/ci-scope/fixture-jobs.yaml", "rule 29's cases add its jobs to the fixture copy of ci.yaml "
                                                        "they run the rule over"),
-    (".github/wait-in-place-producers.yaml", "rule 29's cases over ci.yaml and its fixture copy read each closure "
-                                             "through it"),
+    (".github/workflows/ci-job-*.yaml", "rules 28 and 29 read every called workflow's native wait steps in their "
+                                        "isolated roots and derive each request closure through the job graph"),
+    (".github/workflows/browser-image.yaml", "a called workflow rules 28 and 29 read for native waits"),
+    (".github/workflows/dispatch-browser.yaml", "a shared called workflow rules 28 and 29 read for native waits"),
+    (".github/workflows/docs-site.yaml", "a called workflow rules 28 and 29 read for native waits"),
+    (".github/workflows/worker-image.yaml", "a called workflow rules 28 and 29 read for native waits"),
     (f"{SCRIPTS}/go_legs.py", "ci_job_reads.py imports it, and its import reads .github/go-legs.yaml"),
     (f"{SCRIPTS}/bun_test_record.py", "ci_job_reads.py imports the bun test wrapper's path and its upload action from it"),
     (".github/go-legs.yaml", "the import of ci_job_reads.py reads the daemon's legs from it"),
@@ -29,7 +33,8 @@ GATE = harness("check_ci_filters_test", "Test the CI filter check", f"{SCRIPTS}/
     (f"{SCRIPTS}/ci-reads-convert", "the converter cases load it and run its gate and filter steps"),
     (f"{SCRIPTS}/ci_table_merge.py", "the converter's table step strips the old tables and merges the table through it"),
     (f"{SCRIPTS}/ci_ts_programs.py", "the converter's filters step imports it for each filter's listed trees"),
-    (".github/ci-gates/*.py", "the derived function's import of ci_job_reads.py loads every gate file"),
+    (".github/ci-gates/*.py", "the derived function's import of ci_job_reads.py loads every gate file, and rule 24 "
+                             "projects REFERENCES_LANES from the fixture gate files through ci_filter_sources.py"),
     (".github/workflows/ci-job-typecheck.yaml", "check-ci-filters.test.sh runs its darwin vet step's own run text "
                                                 "over a module with a negated tag"),
     (FORCED_ORDER, "check-ci-filters.test.sh reads its go flags, which must pass -tags odatrace, the one name "

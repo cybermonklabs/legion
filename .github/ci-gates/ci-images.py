@@ -1,3 +1,6 @@
+COPY_STEP = "Copy every image the package does not hold"
+PACKAGE_STEP = "Check the package holds every row of .github/ci-images.yaml"
+TOOL_COPY_STEP = "Fill the copy of every tool asset the package does not hold"
 # The ci-images job: the image copy, the package mode of the image gate, which reads
 # ghcr.io, and the tool copy, which fills the second source of every tool install. These are
 # the files that decide what those three steps do. The image gate's tree mode is a step of

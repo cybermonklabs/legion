@@ -1,3 +1,25 @@
+# This job's exact memberships in shared Go-test exceptions, keyed by package/functions.
+GO_TEST_STEPS = {
+    ('github.com/sjawhar/envoy/cmd/dispatch', None): frozenset({
+        ('.github/workflows/ci-job-dispatch-two-builds.yaml', 'Two-build tests of the Dispatch server'),
+        ('.github/workflows/ci-job-dispatch-two-builds.yaml', 'Two-build tests of the Dispatch server against its own build'),
+    }),
+}
+# The two-build job's Go step runs only what the twobuild tag adds:
+# envoy-go's unit step runs ./cmd/dispatch's untagged tests, so a run of them here would be a
+# second one. The step is a gate of its own (dispatch_two_builds_go), so the TAG_RUNS entry of
+# that gate's file holds envoy_go to this step's reads and not to the browser half's.
+TWO_BUILDS_JOB = "dispatch-two-builds"
+TWO_BUILDS_STEP = "Two-build tests of the Dispatch server"
+TWO_BUILDS_SCRIPT = f"""\
+pattern=$(../../{TAGGED_TESTS} twobuild ./cmd/dispatch)
+{gotestsum_prefix('dispatch-two-builds')} -tags twobuild -count=1 -timeout 30m -run "$pattern" ./cmd/dispatch"""
+# The same suite in the same file's dispatch-two-builds-same job, with this tree's own build as
+# the previous build, on the runs that job's `if:` admits (its comment says why). Its gates and its
+# TAG_RUNS entry are the Go step's.
+TWO_BUILDS_SAME_JOB = "dispatch-two-builds-same"
+TWO_BUILDS_SAME_STEP = "Two-build tests of the Dispatch server against its own build"
+TWO_BUILDS_CONNECTIONS_STEP = "Read the connections the two-build stack's Postgres must allow"
 BUNDLES = [
     ("dispatch_two_builds_go", "packages/envoy-client/bin/dispatch.ts",
      "ci-job-dispatch-two-builds.yaml's dispatch-two-builds job: Two-build tests of the Dispatch server "

@@ -1,3 +1,11 @@
+# The push workflow's paths must equal this job's generated filter.
+PUSH_WORKFLOWS = {"docs": ".github/workflows/docs-pages.yaml"}
+
+# ci.yaml's docs job and docs-pages.yaml's build job both call docs-site.yaml, which holds the
+# steps. The gate stays on ci.yaml's docs job, whose if: the docs filter gates, and every step
+# citation names docs-site.yaml's build job.
+DOCS_JOB = "build"
+DOCS_SITE_SELF = reads((DOCS_SITE, "the docs build reads the definition of the steps it runs"))
 # The docs site's typecheck names its own project file rather than the directory's tsconfig.json.
 PROGRAMS = [
     ("docs", "docs/site/tsconfig.tools.json",

@@ -38,10 +38,10 @@ as it stands. It runs the job's steps in order the way the runner would:
 a step's `if:`, `env:` and `with:` are evaluated when it starts, over the outputs of the steps
 before it alone, a step whose `if:` is false is skipped and its outputs read as null, a `run:`
 step that carries an `id` runs in bash inside a run root built once per invocation (this script's
-own `.github/scripts`, the workflow under test as `.github/workflows/ci.yaml` and the file its
-changes job calls beside it, copied from beside the workflow under test, a producers file
-at `.github/wait-in-place-producers.yaml`, a detached-HEAD `.git` at `--checkout-sha`, and a
-stand-in `gh` first on `PATH`) with its `env:` and GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_REF_NAME,
+own `.github/scripts`, the workflow under test as `.github/workflows/ci.yaml` and every local
+workflow its jobs call, copied from that workflow's tree, a detached-HEAD `.git` at
+`--checkout-sha`, and a stand-in `gh` first on `PATH`) with its `env:` and GITHUB_EVENT_NAME,
+GITHUB_REF, GITHUB_REF_NAME,
 GITHUB_SHA, GITHUB_REPOSITORY, GITHUB_REPOSITORY_OWNER, RUNNER_TEMP and GITHUB_OUTPUT set, and its
 outputs are what it wrote there in either `name=value` or `name<<DELIM` form. Three steps it models
 instead of running: the `filter` step's outputs are the verdicts given and the list below; the
@@ -87,7 +87,7 @@ not model, is refused by name with exit 2, never read as false.
 
 Usage: ci_router_outputs.py <workflow> --filters <file> --event <name> [--ref <ref>] [--sha <sha>]
   [--checkout-sha <sha>] [--run-id <id>] [--run-attempt <n>] [--draft] [--base <sha>]
-  [--pull-base <sha>] [--group-base <sha>] [--producers <file>] [--pulls <file>] [--pull <file>]
+  [--pull-base <sha>] [--group-base <sha>] [--pulls <file>] [--pull <file>]
   [--pulls-fail] [--pull-fail] [--gh-log <file>] [--input <name>=<value>]... [--label <name>]...
   [--verdict <filter>=<value>]... [--verdicts <true|false>] [--step-outputs <id>=<file>]...
   [--fail-step <step> [--kept-outputs <names|none>]] [--no-outputs] [--changes-result <result>]
@@ -103,10 +103,8 @@ pull_request and pull_request_review, whose payload carries the pull request as 
 queue's branch, or refs/heads/main for any other event; --sha to forty 1s; --run-id, the run's
 `github.run_id`, to eleven 1s; --run-attempt, `github.run_attempt`, to 1; --draft sets
 `github.event.pull_request.draft` to true (default false); --checkout-sha sets the run root's
-detached `.git/HEAD` (default --sha). --producers names the file placed at
-`.github/wait-in-place-producers.yaml` in the run root (default the file in the tree of <workflow>,
-else this script's own repository's, else `{}`, as at f3f6e061, which has none). --pulls, --pull,
---pulls-fail, --pull-fail and --gh-log configure the stand-in `gh` (testdata/ci-scope/gh) first on
+detached `.git/HEAD` (default --sha). --pulls, --pull, --pulls-fail, --pull-fail and --gh-log configure
+the stand-in `gh` (testdata/ci-scope/gh) first on
 `PATH` for `run:` steps: --pulls answers the open-pulls list (default `[]`), --pull a direct read of
 `pulls/<n>`, --pulls-fail and --pull-fail fail that read as gh does on a refused one (the captured
 404), and --gh-log appends the arguments of each call, one call a line, to <file>; a CI_SCOPE_GH_*
@@ -184,7 +182,7 @@ def load_yaml(path):
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 from ci_ok_classes import Unreadable, classes, selection_sources  # noqa: E402
-from workflow_paths import RouterUnreadable, router  # noqa: E402
+from workflow_paths import LOCAL_WORKFLOWS, RouterUnreadable, router  # noqa: E402
 
 TOKEN = re.compile(r"""\s*(?:
     (?P<string>'(?:[^']|'')*')
@@ -556,15 +554,15 @@ def parse_github_output(text, where, allow_incomplete=False):
 
 class RunRoot:
     """Lazy per-invocation fixture root for `run:` steps of the changes job:
-    `.github/scripts`, the workflow at `.github/workflows/ci.yaml`, beside it the file its changes
-    job calls (`called`, under its own name, which the call names it by), the producers file at
-    `.github/wait-in-place-producers.yaml`, a detached-HEAD `.git`, `_temp` for RUNNER_TEMP, and
+    `.github/scripts`, the workflow at `.github/workflows/ci.yaml`, every local workflow its jobs
+    call at its repository-relative path, a detached-HEAD `.git`, `_temp` for RUNNER_TEMP, and
     `_bin/gh` stand-in on PATH. Built at most once per invocation."""
 
-    def __init__(self, workflow, producers, checkout_sha, gh_env, called=None):
+    def __init__(self, workflow, document, checkout_sha, gh_env):
         self.workflow = Path(workflow).resolve()
-        self.called = Path(called).resolve() if called else None
-        self.producers = Path(producers).resolve() if producers else None
+        self.called = sorted({job["uses"].removeprefix("./") for job in (document.get("jobs") or {}).values()
+                              if isinstance(job, dict) and isinstance(job.get("uses"), str)
+                              and job["uses"].startswith(LOCAL_WORKFLOWS)})
         self.checkout_sha = checkout_sha
         self.gh_env = gh_env
         self._stack = ExitStack()
@@ -580,21 +578,9 @@ class RunRoot:
         workflows_dir = github_dir / "workflows"
         workflows_dir.mkdir(parents=True)
         shutil.copyfile(self.workflow, workflows_dir / "ci.yaml")
-        if self.called is not None:
-            shutil.copyfile(self.called, workflows_dir / self.called.name)
+        for path in self.called:
+            shutil.copyfile(self.workflow.parent.parent.parent / path, root / path)
         os.symlink(SCRIPT_DIR, github_dir / "scripts")
-        producers_dst = github_dir / "wait-in-place-producers.yaml"
-        if self.producers is not None:
-            shutil.copyfile(self.producers, producers_dst)
-        else:
-            workflow_producers = self.workflow.parent.parent / "wait-in-place-producers.yaml"
-            repo_producers = SCRIPT_DIR.parent / "wait-in-place-producers.yaml"
-            if workflow_producers.is_file():
-                shutil.copyfile(workflow_producers, producers_dst)
-            elif repo_producers.is_file():
-                shutil.copyfile(repo_producers, producers_dst)
-            else:
-                producers_dst.write_text("{}\n", encoding="utf-8")
         git_dir = root / ".git"
         (git_dir / "objects").mkdir(parents=True)
         (git_dir / "refs").mkdir(parents=True)
@@ -1199,7 +1185,6 @@ def main():
     parser.add_argument("--base", default="3" * 40)
     parser.add_argument("--pull-base")
     parser.add_argument("--group-base")
-    parser.add_argument("--producers")
     parser.add_argument("--pulls")
     parser.add_argument("--pull")
     parser.add_argument("--pulls-fail", action="store_true")
@@ -1318,8 +1303,7 @@ def main():
         gh_env["CI_SCOPE_GH_PULL_FAIL"] = "1"
     if args.gh_log:
         gh_env["CI_SCOPE_GH_LOG"] = str(Path(args.gh_log).resolve())
-    run_root = RunRoot(args.workflow, args.producers, args.checkout_sha or args.sha, gh_env,
-                       called=changes.path if called else None)
+    run_root = RunRoot(args.workflow, document, args.checkout_sha or args.sha, gh_env)
     # A review's event carries the pull request it reviews, and its run checks out that pull
     # request's merge ref, as a pull request's own run does.
     pull_request = args.event in ("pull_request", "pull_request_review")

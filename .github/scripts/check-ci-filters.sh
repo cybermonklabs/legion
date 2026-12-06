@@ -550,23 +550,18 @@
 #      of the job the check names, so such a check never gets a result; a spec file this rule
 #      cannot parse as YAML is refused naming it, and the spec-check job holds the tree's other
 #      rules.
-#  28. a job of ci.yaml whose wait steps - each step of it, or of a job of the workflow it calls
-#      that runs under it, whose env: sets WAIT_IN_PLACE_PRODUCERS, space-separated job ids of
-#      ci.yaml - name other producers than .github/wait-in-place-producers.yaml's entry for it,
-#      naming the job, both lists and the file: a request of the job starts the producers the file
-#      names (`.github/scripts/ci-job-graph.jq#prerequisites`), so a wait step without its entry
-#      waits, on a request, for a producer nothing started, and an entry without its step
-#      starts a producer nothing waits for. Also a key or a producer of the file that is no job id
-#      of ci.yaml, an entry that is not a list of job ids, a key with an empty list, and a file
-#      that is missing, that the YAML parser refuses or that holds no mapping (an empty one is
-#      `{}`), since the scope step's selector reads it on every request
-#      (ci_workflow_rules.check_wait_producers).
+#  28. a job of ci.yaml whose native wait steps - each step of it, or of a job of the workflow
+#      it calls that runs under it, whose env: sets WAIT_IN_PLACE_PRODUCERS, space-separated
+#      job ids of ci.yaml - name a producer that is no job id of ci.yaml, naming the source
+#      workflow, job, step, producer and router owners. A request's closure derives these wait
+#      edges through `.github/scripts/ci-job-graph.jq#wait_producers`, so no separate producer
+#      list can drift from the steps (ci_workflow_rules.check_wait_producers).
 #  29. a job of ci.yaml that a dispatch could start where it should not
 #      (ci_workflow_rules.check_request_conditions): a job a request may name starts on a
 #      successful request of it and on no other dispatch, and every other job is skipped on every
 #      dispatch. Which jobs a request may name, and each request's closure, are read by running
 #      .github/scripts/ci-job-graph.jq, the program the scope step's selector runs, over ci.yaml
-#      and the producers file: every job but those its dispatch_reason refuses (changes, ci-ok,
+#      and every local workflow its jobs call: every job but those its dispatch_reason refuses (changes, ci-ok,
 #      cancel-started and pr-title by name, and each whose `if:` admits no workflow_dispatch) and
 #      those whose closure holds one. The `if:` of each of those, one CI_OK_EXEMPT names included,
 #      is split as the program splits a condition, at its top-level `||`, then `&&`, and each
@@ -603,7 +598,7 @@
 #      does not refuse and whose closure holds a job it refuses is not reached by the list, and
 #      must be one GitHub skips on every dispatch: one whose closure holds a job refused by name,
 #      or no job, is refused; it must reach a job refused by its `if:` through `needs:` alone,
-#      since the producers file is no `needs:` edge (one refused only through a producer is
+#      since a wait-in-place producer is no `needs:` edge (one refused only through a producer is
 #      refused, naming the job and the producer); and where its `if:` holds a status function but
 #      a bare success() (`!cancelled()`, `always()`, `failure()`, `cancelled()`), which turns off
 #      GitHub's implicit success() over its needs, it must hold a top-level `needs.<id>.result !=
@@ -833,8 +828,8 @@ export CI_FILTERS_MODE="${1:-check}"
 # that read no filter and no go command's closure (ci_workflow_rules.py: rules 10 to 14, 16, 25,
 # 27, 28 and 29 above, the workspace one given that data's WORKSPACES by main() rather than importing the data
 # itself, the merge-group one and the ci-results one reading .github/workflows itself, the
-# ci-results one .dispatch/spec too, the producers one and the request one the producers file
-# too, the request one running .github/scripts/ci-job-graph.jq with jq; ci_report_rule.py: rule 26, given
+# ci-results one .dispatch/spec too, the producers one and the request one the workflows ci.yaml's
+# jobs call too, each running .github/scripts/ci-job-graph.jq with jq; ci_report_rule.py: rule 26, given
 # the workflows of .github/workflows by main() as ci_workflow_rules read them) and the path
 # model (workflow_paths.py) sit beside this script in the repository it checks. The engine is
 # imported, not run as a script, so the data's `from ci_filter_coverage import ...` binds the

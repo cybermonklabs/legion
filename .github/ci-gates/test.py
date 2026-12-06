@@ -1,3 +1,22 @@
+# Kept reads the script harnesses here without adding this job to spread/factors or Go CPU.
+CPU_REPORT = {
+    "jobs": (("test / test", "test", None, False),),
+    "bindings": {},
+    "direct_harness_steps": (
+        (3, ".github/scripts/gh-read.test.sh",
+         "Test the wait for a spent API budget and the retry ladder (a stand-in GitHub)"),
+        (4, ".github/scripts/dispatch-browser-run-reads.test.sh", "Test the browser lane's run reads"),
+        (5, ".github/scripts/harness-pool.test.sh", "Test the harness pool"),
+    ),
+}
+
+# The test job's run of the live proofs' libraries, cited by its step id: the root package.json's
+# test:e2e-lib (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`), which every runner
+# uses, under bun_test_run.py, which keeps its JUnit report. It leaves out
+# scripts/e2e/lib/nats-image.test.ts and scripts/e2e/lib/worker-tar.test.ts: lint runs both on
+# every run (no filter gates lint), so the natsfloor build nats-image.test.ts starts is not a
+# read of this job.
+E2E_LIB_TESTS = "e2e-lib-tests"
 # What is left of the test job once the daemon's Go suite and the private-name port harness
 # have jobs of their own, and its builds, lints and typechecks are tooling-checks' (the
 # tooling-checks.py file beside this one): the script harnesses - each behind a gate of its own

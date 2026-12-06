@@ -272,6 +272,8 @@ no module (or no go.mod at all), with the reason on stderr. The script talks to 
 through the gh CLI and gh's own credentials, holds every response in memory, and writes no file
 but the artifacts gh downloads into its temporary directory, each removed once read.
 
+Job identities, semantic roles, report ranks and job-specific reader bindings live in CPU_REPORT
+prefixes of .github/ci-gates. This reader projects that metadata without executing gates.
 Standard library only. Its tests are in go_cpu_record.test.sh.
 """
 
@@ -297,6 +299,7 @@ from pathlib import Path
 # downloads, as its header says.
 sys.dont_write_bytecode = True
 from go_build_tags import go_skips_dir  # noqa: E402
+from ci_filter_sources import load_gate_files  # noqa: E402
 
 # go-cpu-runner.py, loaded by its path, since its hyphens keep it from an import. Its row reader,
 # its row classes and IN_TOTAL, the classes its job line adds up, are the ones used here, so a
@@ -315,26 +318,35 @@ JOBS_PAGE = 30
 MIN_RUNS = 5
 UNKNOWN = "UNKNOWN"
 
-# The jobs counted, in the order the tables print them, by the names the jobs API gives.
-COUNTED_JOBS = (
-    "envoy-go / envoy-go (leg 1)",
-    "envoy-go / envoy-go (leg 2)",
-    "envoy-go / envoy-go (leg 3)",
-    "envoy-go / envoy-go (leg 4)",
-    "envoy-go / envoy-go (leg 5)",
-    "envoy-go / envoy-go (alone)",
-    "envoy-go / envoy-go (race-impossible)",
-    "envoy-go / envoy-go (skip counter)",
-    "envoy-go / envoy-go (natslive)",
-    "envoy-go-checks / envoy-go-checks",
-)
-# The Go jobs, the five kinds that run a go command (D11), whose artifacts keep the CPU rows.
-GO_JOBS = COUNTED_JOBS[:9]
-IDLE_ROUNDTRIPS_STEP_PREFIX = "Time round trips to the idle service"
-ALONE_JOB, RACE_IMPOSSIBLE_JOB, SKIP_COUNTER_JOB, NATSLIVE_JOB = GO_JOBS[5:]
-SKIP_COUNTER_STEP = "Test the database skip counter"
-PG_STAT_INVOCATION = "race-impossible-internal-dispatch-api-pg-stat"
-PG_STAT_PACKAGE = "internal/dispatch/api"
+# Job-owned API identities and reader bindings are metadata projections, not gate execution.
+# Each prefix is read once, without Go discovery or the selection engine's dependencies.
+_CPU_REPORTS, = load_gate_files(
+    {}, metadata=("CPU_REPORT",), root=Path(__file__).resolve().parents[2])
+_CPU_JOBS = tuple(job for report in _CPU_REPORTS for job in report["jobs"])
+_CPU_COUNTED = sorted((job for job in _CPU_JOBS if job[2] is not None), key=lambda job: job[2])
+_CPU_ROLES = {role: name for name, role, _, _ in _CPU_JOBS}
+_CPU_BINDINGS = {key: value for report in _CPU_REPORTS for key, value in report["bindings"].items()}
+
+# Explicit report ranks preserve table order; Go membership is a fact of each record, not a slice.
+COUNTED_JOBS = tuple(name for name, _, _, _ in _CPU_COUNTED)
+GO_JOBS = tuple(name for name, _, _, go in _CPU_COUNTED if go)
+ALONE_JOB = _CPU_ROLES["alone"]
+RACE_IMPOSSIBLE_JOB = _CPU_ROLES["race-impossible"]
+SKIP_COUNTER_JOB = _CPU_ROLES["skip-counter"]
+NATSLIVE_JOB = _CPU_ROLES["natslive"]
+RACE_LEG_SIX = _CPU_ROLES["race-leg-six"]
+TEST_JOB = _CPU_ROLES["test"]
+IDLE_ROUNDTRIPS_STEP_PREFIX = _CPU_BINDINGS["IDLE_ROUNDTRIPS_STEP_PREFIX"]
+SKIP_COUNTER_STEP = _CPU_BINDINGS["SKIP_COUNTER_STEP"]
+PG_STAT_INVOCATION = _CPU_BINDINGS["PG_STAT_INVOCATION"]
+PG_STAT_PACKAGE = _CPU_BINDINGS["PG_STAT_PACKAGE"]
+SKIP_HARNESS = _CPU_BINDINGS["SKIP_HARNESS"]
+FORCED_HARNESS = _CPU_BINDINGS["FORCED_HARNESS"]
+CALLOUT_PROOF = _CPU_BINDINGS["CALLOUT_PROOF"]
+DIRECT_HARNESS_STEPS = {
+    script: step for _, script, step in sorted(
+        binding for report in _CPU_REPORTS for binding in report["direct_harness_steps"])
+}
 # The name of a Go job's artifact, by its job id.
 ARTIFACT = "go-test-events-{}"
 # What gh run download prints when the run has no artifact of the name asked for (gh 2.98.0).
@@ -2087,20 +2099,8 @@ SHELL_CASE = re.compile(r"(PASS|FAIL): (.+)")
 POOL_GROUP = re.compile(r"([^ :]+\.test\.sh)(?: [^:]*)?: exit (\d+),")
 DIRECT_GROUP = re.compile(r"Run (?:exec )?(?:bash )?([^\s]+\.test\.sh)(?:\s|$)")
 DIRECT_EXIT = re.compile(r"##\[error\]Process completed with exit code ([+-]?\d+)\.?")
-SKIP_HARNESS = f"{MODULE_DIR}/scripts/database-skips.test.sh"
-FORCED_HARNESS = f"{MODULE_DIR}/scripts/forced-order.test.sh"
-CALLOUT_PROOF = "scripts/callout-check.sh"
-RACE_LEG_SIX = "envoy-go-race / envoy-go-race (leg 6)"
-TEST_JOB = "test / test"
 POOL_WAIT_STEP = "Wait for the script harnesses and judge them"
 UPLOAD_EVENTS_STEP = "Upload the go test events"
-DIRECT_HARNESS_STEPS = {
-    SKIP_HARNESS: SKIP_COUNTER_STEP,
-    FORCED_HARNESS: "Test forced-order.sh's refusals",
-    ".github/scripts/gh-read.test.sh": "Test the wait for a spent API budget and the retry ladder (a stand-in GitHub)",
-    ".github/scripts/dispatch-browser-run-reads.test.sh": "Test the browser lane's run reads",
-    ".github/scripts/harness-pool.test.sh": "Test the harness pool",
-}
 
 
 def kept_git(root: Path, *args: str, failed_as: str = "") -> str:

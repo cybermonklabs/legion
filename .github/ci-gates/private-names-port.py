@@ -1,3 +1,16 @@
+# The private-name port harness, a job of its own since dispatch://INFRA-1413: it is the one
+# harness of this repository that builds a binary of this head, so the filter that selects it
+# has to name that build's whole closure (LEGION_BUILD). While the step was the test job's, that
+# closure was on the `test` filter and a change to any package of the daemon ran thirty-odd shell
+# harnesses and the Bun suites of scripts/ beside it; a gate on the step inside that job was no
+# cure either, since the job's own filter takes every step gate's reads, so the closure would
+# select the `test` job all the same.
+PRIVATE_NAMES_PORT_JOB = "private-names-port"
+PRIVATE_NAMES_PORT_STEP = "Test the private-name rules' port against the frozen script"
+PRIVATE_NAMES_PORT_BUILD = script_run(
+    f"{SCRIPTS}/check-private-names-port.test.sh",
+    '(cd "$repo_root/packages/daemon" && go build -o "$engine" ./cmd/legion) || {',
+    at(PRIVATE_NAMES_PORT_JOB, PRIVATE_NAMES_PORT_STEP), DAEMON, [LEGION_BUILD], mode="build")
 # The private-name port harness, in a job of its own: one step, which builds the `legion`
 # binary of this head and holds the rules of .github/private-names.toml, as that binary runs
 # them, to the frozen shell script's verdicts, case for case. The Run is that build, so this

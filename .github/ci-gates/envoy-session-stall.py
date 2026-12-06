@@ -1,3 +1,8 @@
+STALL = "envoy-session-stall"
+STALL_CLIENT = "Stall test of envoy-client's NATS connection options"
+CI_RESULTS_STEP = "A CI job's result through the real broker and a real Dispatch"
+CI_RESULTS_REFUSAL_STEP = "A CI job's refused result prints no workflow command"
+CI_REPORT_STEP = "The fixture CI job's results through ci-report, the real broker and a real Dispatch"
 # The envoy_session_stall filter's gate: what job envoy-session-stall reads.
 GATE = gate("envoy_session_stall", STALL, runs=[
     script_run("packages/envoy-client/test/envoy-stack.ts",

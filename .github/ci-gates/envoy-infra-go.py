@@ -1,3 +1,24 @@
+AUDITED_COMMANDS = {
+    "packages/envoy/infra/scripts/natslive.sh": {
+        "commands": {
+            "./core ./seed ./gcp": "for pkg in ./core ./seed ./gcp; do\n"
+                                   "  pattern=$(../../../.github/scripts/go-tagged-tests.sh natslive \"$pkg\")\n"
+                                   "  go test -count=1 -timeout 25m -tags natslive -run \"$pattern\" \"$pkg\"\n"
+                                   "done",
+        },
+    },
+}
+
+# One call per package, never one union -run over the three: a name an untagged test of one
+# package shares with a natslive test of another would then run a second time unremarked. The
+# step runs the three at once through scripts/natslive.sh, which takes them as its arguments, so
+# the pin below holds the step's packages as it held them when the step ran them itself; the
+# script's own text is pinned by its SHA-256 in audited_scripts.AUDITED_SCRIPTS, and both readers
+# of what this step runs take that entry's reading
+# (.github/ci-notes/ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests).
+INFRA_NATSLIVE_STEP = "Live tests of envoy-infra against nats-server (natslive)"
+INFRA_NATSLIVE_PACKAGES = ["./core", "./seed", "./gcp"]
+INFRA_NATSLIVE_SCRIPT = f"scripts/natslive.sh {' '.join(INFRA_NATSLIVE_PACKAGES)}"
 # The envoy-infra module's live tests against nats-server and Postgres, the merge-queue half
 # of the old envoy-infra-go job; envoy_infra_build (envoy-infra-build.py) is the half a pull request runs.
 GATE = gate("envoy_infra_go", "envoy-infra-go", exact=[

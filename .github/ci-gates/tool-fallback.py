@@ -1,3 +1,15 @@
+# The steps of the tool-fallback job the reads below cite. The job is one long drive of
+# .github/scripts/ci-tools-proof.sh, so each file it reads is read at a step with a name.
+TOOL_BASE_STEP = "Find main's commit under this merge group"
+TOOL_BLOB_STEP = "Check the package holds the blob of every mirrored row"
+TOOL_ROWS_STEP = "Print every row beside the two call sites that read its digest"
+TOOL_NOWHERE_STEP = "Check all nine installs with nowhere to go failed, and failed in their own time"
+TOOL_VERSIONS_STEP = "Check every tool is the version its row pins"
+TOOL_FINAL_STEP = "Print what every tool answers now"
+TOOL_STAGE_STEP = "Stage the correct bytes of every row a case serves, before the fault"
+TOOL_JJ_SEED_STEP = "Seed mise's install of jj with the staged binary, one byte changed"
+TOOL_BUN_BYTE_STEP = "Change the last byte of the installed Bun"
+TOOL_WATCH_STEP = "Start the machine watch over every faulted install"
 # The tool-fallback job: the live proof that every tool install reads the second source
 # .github/ci-tools.yaml names when the first one does not serve the bytes. It runs no go
 # command, so the gate is its reads alone: the base script that finds a merge group's base, the

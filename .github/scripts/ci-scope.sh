@@ -58,7 +58,7 @@
 # workflow_dispatch inputs), IS_MAIN (the ref step's is_main), GH_TOKEN and STEP_TIMEOUT_MINUTES
 # (for gh-read.sh's wait), and the runner's GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_SHA,
 # GITHUB_REPOSITORY, GITHUB_REPOSITORY_OWNER and GITHUB_OUTPUT. It reads .github/workflows/ci.yaml,
-# and .github/wait-in-place-producers.yaml under its working directory.
+# and every local workflow its jobs call under its working directory.
 #
 # Run from the checkout's root, as the step runs it: .github/scripts/ci-scope.sh
 # Its tests are in ci-scope.test.sh.
@@ -143,9 +143,15 @@ if ! jq -e --arg job "$JOB" '.jobs | has($job)' <<<"$workflow" > /dev/null; then
   refuse "job $JOB is no job of ci.yaml"
 fi
 
-producers=$(yq -o=json '.' .github/wait-in-place-producers.yaml)
-printf -v document '{"workflow": %s, "producers": %s}' "$workflow" "$producers"
-# graph <jq argument>... <program>: the program run over the workflow and producers file.
+mapfile -t called_files < <(jq -r '[.jobs[].uses // "" | select(startswith("./.github/workflows/"))
+  | ltrimstr("./")] | unique | .[]' <<<"$workflow")
+documents='{}'
+if [ "${#called_files[@]}" -gt 0 ]; then
+  documents=$(yq ea -o=json -I=0 '. as $doc ireduce ({}; .[$doc | filename] = $doc)' "${called_files[@]}")
+fi
+printf -v document '{"workflow": %s, "documents": %s}' "$workflow" "$documents"
+# graph <jq argument>... <program>: the program run over the workflow and every called workflow,
+# with ci-job-graph.jq's functions.
 graph() {
   jq -L "$script_dir" "${@:1:$#-1}" "include \"ci-job-graph\"; ${!#}" <<<"$document"
 }

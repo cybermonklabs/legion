@@ -4,8 +4,8 @@
     go_legs.py <module> <job> <leg> <legs> [<build flag>...]
 
 prints on its standard output, one line each and nothing else, what the leg's `go test` is to be
-given: the packages .github/go-legs.yaml lists for leg <leg> of job <job> under <module> (a
-directory of the repository, `packages/daemon`), each as `./<directory>/`, in the file's order,
+given: the packages this job's LEG_ENTRIES lists for leg <leg> under <module> (a directory of
+the repository, `packages/daemon`), each as `./<directory>/`, in the declaration's order,
 which is the order go test starts them in; or, for a leg that runs a group of one package's tests,
 that group's `-run=^(<name>|…)$` and then the package. <legs> is how many legs the job's matrix
 runs, `${{ strategy.job-total }}`; the build flags are the leg's own `go test`'s (`-race`), under
@@ -29,6 +29,10 @@ run a test twice, or nothing at all, is an error and the leg prints nothing; a l
 merely gone stale against the source — a package no place names, a test no group names, a group
 name the package no longer declares — is a warning, and the leg places that package or test
 itself, by the same rule in every leg.
+
+The existing .github/ci-gates files hold those job-owned declarations. .github/go-legs.yaml
+keeps genuinely shared module policy, such as the twice requirements. module_entry joins them
+through ci_filter_sources' AST-only projection, without importing ci_job_reads or running gates.
 
 `go list ./...` decides what a package is, as it decides what `go test ./...` would run: a
 directory whose every .go file a build constraint excludes is none, and one with only _test.go
@@ -54,6 +58,8 @@ import zlib
 from pathlib import Path
 
 import yaml
+
+from ci_filter_sources import load_gate_files
 
 ROOT = Path(__file__).resolve().parents[2]
 LEGS = ".github/go-legs.yaml"
@@ -93,14 +99,36 @@ class Place:
 
 
 def module_entry(module: str, path: Path) -> dict:
-    """The file's entry for `module`: each job to its legs ({leg number: [entry, ...]}, an entry
-    being a package or a `{package: group}` mapping), `elsewhere` to {package: the job that runs
-    it}, and `twice` to {package: why two jobs each run it}."""
+    """The module's shared policy and its job-owned placements from the existing gate files.
+
+    The AST-only projection runs no gate and imports no ci_job_reads. Each placement has one
+    home: duplicate job, outside-runner and unlisted keys are refused, not overwritten.
+    """
     document = yaml.safe_load(path.read_text()) or {}
     entry = document.get(module)
     if not isinstance(entry, dict):
         raise LookupError(f"{path} has no entry for {module}")
-    return entry
+    entry = dict(entry)
+    root = path.resolve().parents[1]
+    try:
+        fragments, = load_gate_files({}, metadata=("LEG_ENTRIES",), root=root)
+        for fragment in fragments:
+            for key, value in fragment.get(module, {}).items():
+                if key == ELSEWHERE:
+                    outside = entry.setdefault(ELSEWHERE, {})
+                    for package, runner in value.items():
+                        if package in outside:
+                            raise ValueError(f"duplicate {module}/{ELSEWHERE}/{package}")
+                        outside[package] = runner
+                elif key in entry:
+                    raise ValueError(f"duplicate {module}/{key}")
+                else:
+                    entry[key] = value
+    except ValueError as refused:
+        raise LookupError(f"{path}: {refused}") from refused
+    # Parent job ids sort before their specialised jobs, independent of gate filename order.
+    return {**{job: entry[job] for job in sorted(entry) if job not in NOT_JOBS},
+            **{key: entry[key] for key in NOT_JOBS if key in entry}}
 
 
 def item(listed) -> tuple:

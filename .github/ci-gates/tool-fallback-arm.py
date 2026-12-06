@@ -1,3 +1,10 @@
+# The step of the tool-fallback-arm job the reads below cite, beside the fault step that job
+# shares with the one above: the reading of the Bun this runner holds, which the rig makes
+# against the bun-linux-aarch64 row.
+TOOL_ARM_READ_STEP = "Read the Bun the release asset served"
+TOOL_ARM_WATCH_STEP = "Start the machine watch over both halves"
+# The step that reads every other -aarch64 row's healthy install against its row.
+TOOL_ARM_ROWS_STEP = "Read what the release assets served of the other arm64 rows"
 # A second gate on tool_fallback: the tool-fallback-arm job proves the same two halves of
 # the Bun install on an arm64 runner, where no other job of this repository drives the second
 # half, the install from npm, and then the two halves of every other arm64 row: crane,

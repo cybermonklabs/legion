@@ -1,3 +1,10 @@
+# ci.yaml's dispatch-browser, dispatch-browser-pr and dispatch-references jobs and
+# dispatch-browser-nightly.yaml's own job all call dispatch-browser.yaml, which holds the steps.
+# ci.yaml's dispatch-browser and dispatch-browser-pr each keep a gate, whose filter its if: tests
+# (dispatch-references' filter is EXCLUDED, so its steps are read under those two), and every step
+# citation names the job of dispatch-browser.yaml that holds the step.
+BROWSER_JOB = "dispatch-browser"
+BROWSER_VISUAL = "visual"
 # This suite has no tsc program of its own. It drives the SPA, which bundles the proof editor,
 # and loads Playwright helpers compiled by the dashboard's e2e program. Its rows also spawn the
 # dispatch command, whose bundle supplies the rest of the contracts modules it loads.

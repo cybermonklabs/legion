@@ -1,3 +1,23 @@
+TOOLING_JOB = "tooling-checks"
+FOLD_CHECK_STEP = "Check every changelog fragment renders"
+GUIDES_STEP = "Check the guides' semantic line breaks"
+# The guide-layout step's own reads, declared once, for its gate
+# (.github/ci-gates/tooling-checks.guide_layout.py). The tooling-checks job's filter takes them
+# too, as it takes every step gate's reads: a job's `if:` may test one changes output only
+# (ci_filter_coverage refuses a second), so the step's gate decides nothing until the job's own
+# filter selects the job for the same change.
+GUIDE_LAYOUT_READS = reads(
+    ("scripts/semantic-line-breaks.guides.test.ts", at(TOOLING_JOB, GUIDES_STEP)),
+) + bun_test_step(TOOLING_JOB, GUIDES_STEP) + reads(
+    ("scripts/semantic-line-breaks.ts", "`scripts/semantic-line-breaks.guides.test.ts#Bun.spawnSync` spawns it as `scripts/semantic-line-breaks.guides.test.ts#SCRIPT`"),
+    ("AGENTS.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
+    ("CONTRIBUTING.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
+    ("scripts/e2e/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
+    ("docs/kubernetes.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
+    ("docs/rollbacks/*.md", "`scripts/semantic-line-breaks.guides.test.ts#the rollback files keep the layout` runs the checker over each file `scripts/semantic-line-breaks.guides.test.ts#rollbackFiles` reads from `scripts/semantic-line-breaks.guides.test.ts#ROLLBACKS`"),
+    ("packages/envoy/AGENTS.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),
+    ("packages/envoy/cmd/dispatch/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),
+)
 PROGRAMS = [
     ("tooling_checks", "scripts/dispatch",
      "ci-job-test.yaml's tooling-checks job: Typecheck the Dispatch census script (bunx tsc --noEmit -p scripts/dispatch)"),

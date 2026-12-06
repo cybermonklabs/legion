@@ -1,3 +1,39 @@
+# The tests of this module the plugin-pack job runs: the plugin pack test and the tests
+# of agentmodels_omp_test.go (another that loads a plugin on the real Oh My Pi,
+# promptreferences_omp_test.go's prompt reference probe, reads no file of the repository and stays
+# in the race step). They run once per run of the router, in the plugin-pack job, and the race
+# step that runs their package skips them by name:
+#   * `packages/daemon/internal/daemon/promptreferences_omp_test.go#TestTheRealPluginsOnTheRealOhMyPi` and `packages/daemon/internal/daemon/promptreferences_omp_test.go#packedPlugin` packs
+#     packages/pi-envoy and packages/pi-legion with `bun pm pack`, and each pack runs that
+#     package's prepack, which reads bun.lock and builds the bundle from the installed workspace;
+#   * `packages/daemon/internal/daemon/agentmodels_omp_test.go#TestTheAgentModelCheckOnTheRealOhMyPi` and `packages/daemon/internal/daemon/agentmodels_omp_test.go#shippedPromptPlugin`
+#     probes the prompts this checkout ships, laid out as the release lays them out:
+#     packages/pi-legion/agents copied and each plugin's partition of skills/ staged with
+#     scripts/pi-plugin-prepack.sh itself;
+#   * `packages/daemon/internal/daemon/agentmodels_omp_test.go#TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName` probes a
+#     plugin it writes itself and reads no file of the repository. It is here because it is the
+#     other test of agentmodels_omp_test.go, and RULES is keyed on the source file rather than on
+#     the test: with both of that file's tests in this job, no test of that file runs outside this
+#     job, so what the plugin-pack gate declares below is the whole truth about the file.
+#     hold_plugin_pack_tests(), below, is what holds that, rather than a reader noticing: it
+#     refuses a test of that file this list does not name, and a name this list holds that the
+#     package no longer declares.
+# Their reads - the lockfile, the two plugin packages, what their prepack reads, and skills/ - are
+# inputs of this one job rather than of the daemon's whole Go suite, so a lockfile-only change, or
+# a change to one skill, runs these tests and no other daemon Go test (dispatch://INFRA-1413, A4).
+# Both step texts are built from this one list, and check-ci-filters.sh pins each step's whole
+# script, so the -skip and the -run cannot come to name different tests.
+PLUGIN_PACK_TESTS = ["TestTheRealPluginsOnTheRealOhMyPi", "TestTheAgentModelCheckOnTheRealOhMyPi",
+                     "TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName"]
+PLUGIN_PACK_PACKAGE = "internal/daemon"
+PLUGIN_PACK_JOB = "plugin-pack"
+PLUGIN_PACK_STEP = "Pack the plugin releases and run the prompt probes on the real Oh My Pi"
+PLUGIN_PACK_PATTERN = names_pattern(PLUGIN_PACK_TESTS)
+PLUGIN_PACK_SCRIPT = f"{gotestsum_prefix('plugin-pack')} -count=1 -timeout 15m -run {PLUGIN_PACK_PATTERN} ./{PLUGIN_PACK_PACKAGE}/"
+PLUGIN_PACK_SOURCE = f"{DAEMON}/{PLUGIN_PACK_PACKAGE}"
+# The one file of that package this job took whole, so the list above speaks for the file and not
+# only for the tests it happens to name.
+PLUGIN_PACK_WHOLE_FILE = f"{PLUGIN_PACK_SOURCE}/agentmodels_omp_test.go"
 # The plugin-pack job: the three tests of internal/daemon in PLUGIN_PACK_TESTS, which the
 # daemon-go race step skips by name - the one that packs the two plugin releases and loads
 # them, and the two prompt probes of agentmodels_omp_test.go, one of which stages the prompts

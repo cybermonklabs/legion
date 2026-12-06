@@ -1,3 +1,11 @@
+MEMORY_STEP = "Memory tests of the Dispatch server"
+MEMORY_SCRIPT = f"""\
+pattern=$(../../{TAGGED_TESTS} memory ./cmd/dispatch)
+{gotestsum_prefix('dispatch-memory', verbose=True)} -tags memory -count=1 -timeout 60m -v -run "$pattern" ./cmd/dispatch"""
+CISTORE_MEMORY_STEP = "Memory tests of the CI store"
+CISTORE_MEMORY_SCRIPT = f"""\
+pattern=$(../../{TAGGED_TESTS} memory ./internal/cistore)
+{gotestsum_prefix('dispatch-memory-cistore', verbose=True)} -tags memory -count=1 -timeout 40m -v -run "$pattern" ./internal/cistore"""
 # The dispatch_memory filter's gate: what job dispatch-memory reads.
 GATE = gate("dispatch_memory", "dispatch-memory", runs=[ceiling_run("dispatch-memory")], exact=[
     pinned_step("dispatch-memory", MEMORY_STEP, ENVOY, MEMORY_SCRIPT, [

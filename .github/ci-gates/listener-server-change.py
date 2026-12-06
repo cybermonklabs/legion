@@ -1,3 +1,7 @@
+SOAK_STEP = "Server-change soak of the listener"
+SOAK_SCRIPT = f"""\
+pattern=$(../../{TAGGED_TESTS} serverchange ./cmd/listener)
+{gotestsum_prefix('listener-server-change', verbose=True)} -tags serverchange -count=1 -timeout 15m -v -run "$pattern" ./cmd/listener"""
 # The listener_server_change filter's gate: what job listener-server-change reads.
 GATE = gate("listener_server_change", "listener-server-change", exact=[
     pinned_step("listener-server-change", SOAK_STEP, ENVOY, SOAK_SCRIPT, [

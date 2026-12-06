@@ -1,3 +1,5 @@
+# The daemon module's darwin vet step.
+DAEMON_DARWIN_VET = "Vet the Go daemon for darwin, its e2e-tagged live proofs included"
 # The typecheck filter's gate: what job typecheck reads.
 GATE = gate("typecheck", "typecheck", runs=[
     step_run("typecheck", "Vet the Go daemon, its e2e-tagged live proofs included", "go vet -tags e2e ./...", DAEMON, ["./..."],

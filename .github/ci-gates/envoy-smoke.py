@@ -1,3 +1,18 @@
+# This job's exact memberships in shared Go-test exceptions, keyed by package/functions.
+GO_TEST_STEPS = {
+    ('github.com/sjawhar/envoy/infra/host', None): frozenset({
+        ('.github/workflows/ci-job-envoy-smoke.yaml', "Live tests of envoy-infra's host:Listener"),
+    }),
+}
+SCHEMA_STEP = "The envoy-infra plugin's schema carries the version and the download URL it was built with"
+SCHEMA_SCRIPT = (
+    'url=$(GITHUB_REPOSITORY=cybermonklabs/legion ../../../.github/scripts/repo-paths.sh plugin_download_url)\n'
+    """go build -ldflags "-X main.version=1.2.3 -X 'github.com/sjawhar/envoy/infra/provider.downloadURL=$url'" -o "$RUNNER_TEMP/pr" ./cmd/pulumi-resource-envoy-infra\n"""
+    "# shellcheck disable=SC2016 # ${VERSION} is Pulumi's placeholder, not a shell expansion\n"
+    """pulumi package get-schema "$RUNNER_TEMP/pr" | jq -e '.version == "1.2.3" and .pluginDownloadURL == "https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v${VERSION}"'"""
+)
+SMOKE_IMAGE_STEP = "Build the listener image the smoke test runs against"
+BASE_IMAGES_STEP = "Read the smoke image's base images"
 # The listener image this job builds and smokes is built from the repository root, so every
 # file packages/envoy/docker/Dockerfile copies into that context is a file this job reads:
 # each one below names the COPY line that reads it. Only those the job's go commands do not

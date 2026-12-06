@@ -46,7 +46,7 @@
 # .github/scripts/dispatch-browser-shard-suite.sh lists in lane_files must be one the
 # dispatch_references filter matches, a job of any workflow that runs the results action must
 # run go test only as a line of the report rule's list, pr-title must need changes and skip on a
-# request, the producers file must name each job's wait-in-place producers, each job a request
+# request, each producer a job's native wait steps name must be a job of ci.yaml, each job a request
 # may name must hold only the conditions rule 29 lists, and each job that list does not reach must
 # be skipped on every dispatch, and the router harness's gate must read every workflow a job of
 # ci.yaml calls.
@@ -242,8 +242,7 @@ ask() {
 # does: that file's changes job holds the steps, the scope step among them, and the file hands on
 # each of that job's outputs as a workflow_call output of the same name (router_outputs). Every
 # output but ref_is_main and the scope step's two request outputs opens with its own flag, as
-# ci.yaml's do and rule 19 requires, and the producers file is `{}`, as rule 28 asks of a tree
-# whose jobs wait in place for none. Echoes the fixture root.
+# ci.yaml's do and rule 19 requires. Its jobs have no native wait steps. Echoes the fixture root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -257,7 +256,6 @@ fixture() {
     ci_ok_classes.py ci-ok-classes.jq ci-job-graph.jq; do
     ln -s "$script_dir/$linked" "$root/.github/scripts/$linked"
   done
-  echo '{}' > "$root/.github/wait-in-place-producers.yaml"
   printf 'PROGRAMS = []\nBUNDLES = []\nLISTED = []\n' > "$root/.github/scripts/ci_ts_programs.py"
   printf 'go 1.21\n\nuse ./mod\n' > "$root/go.work"
   printf 'module example.com/m\n\ngo 1.21\n' > "$root/mod/go.mod"
@@ -7039,16 +7037,30 @@ check "fails when no line of the job is on the list" "$(is "$status" 1)"
 check "naming the job and the list" \
   "$(has "$out" "::error file=.github/workflows/results.yaml::.github/workflows/results.yaml job go-checks runs ./.github/actions/dispatch-results, and no run: step of it runs a line of the list a job that runs it $list")"
 
-# references_lane <root>: a dispatch-browser.yaml whose shard job's browser step runs, from web,
-# a .github/scripts/dispatch-browser-shard-suite.sh whose `references)` arm names the two spec
-# files under web/e2e, and a dispatch_references filter naming both, kept by hand in its file of
-# .github/ci-gates (`EXCLUDED = excluded(...)`) and handed on by an output of the changes job.
+# references_lane <root>: a native references caller and a dispatch-browser.yaml whose shard
+# job's browser step runs, from web, a .github/scripts/dispatch-browser-shard-suite.sh whose
+# `references)` arm names the two spec files under web/e2e. The caller's positive filter names
+# both, kept by hand beside REFERENCES_LANES in .github/ci-gates/dispatch-references.py and read
+# through the changes job's filter_verdicts. Its negative image term is not the lane's filter.
 # The comment in the arm spells an assignment that names a third file, which is no entry.
 references_lane() {
   mkdir -p "$1/web/e2e"
   echo 'one' > "$1/web/e2e/one.e2e.ts"
   echo 'two' > "$1/web/e2e/two.e2e.ts"
+  replace "$1/.github/workflows/ci.yaml" '["ci-ok", "pr-title", "private-names"]' \
+    '["ci-ok", "pr-title", "private-names", "dispatch-references"]'
+  cat >> "$1/.github/workflows/ci.yaml" <<'YAML'
+  dispatch-references:
+    needs: changes
+    if: (fromJSON(needs.changes.outputs.scope || '{}').dispatch_references && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').dispatch_references) == 'true' && fromJSON(needs.changes.outputs.scope || '{}').image != 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    uses: ./.github/workflows/dispatch-browser.yaml
+    with:
+      lane: references
+YAML
   cat > "$1/.github/ci-gates/dispatch-references.py" <<'PY'
+REFERENCES_LANES = {
+    "dispatch_references": (".github/workflows/dispatch-browser.yaml", ".github/scripts/dispatch-browser-shard-suite.sh"),
+}
 EXCLUDED = excluded("dispatch_references", "a preview of the reference rows", ["web/e2e/one.e2e.ts", "web/e2e/two.e2e.ts"])
 PY
   cat > "$1/.github/scripts/dispatch-browser-shard-suite.sh" <<'SH'
@@ -7101,6 +7113,15 @@ check "naming the entry, the path from the step's directory, the filter and its 
   "$(contains "$out" "::error file=.github/scripts/dispatch-browser-shard-suite.sh::.github/scripts/dispatch-browser-shard-suite.sh runs e2e/three.e2e.ts in the references lane (lane_files, run from web by job shard step \"Browser-test the rows\" of .github/workflows/dispatch-browser.yaml), which the filter dispatch_references (.github/ci-gates/dispatch-references.py) does not match as web/e2e/three.e2e.ts")"
 check "and no other entry" "$(is "$(contains "$out" 'runs e2e/one.e2e.ts in the references lane')" false)"
 
+echo "case: a configured references lane whose script is absent"
+root=$(fixture references-lane-no-script)
+references_lane "$root"
+rm "$root/.github/scripts/dispatch-browser-shard-suite.sh"
+run_check "$root"
+check "fails without the script" "$(is "$status" 1)"
+check "naming the absent script and the workflow" \
+  "$(contains "$out" "::error file=.github/workflows/dispatch-browser.yaml::.github/scripts/dispatch-browser-shard-suite.sh, the script whose \`references)\` arm lists the spec files .github/workflows/dispatch-browser.yaml's references lane runs, is absent")"
+
 echo "case: a references arm the check cannot read fails rather than holding the filter to nothing"
 root=$(fixture references-lane-unread)
 references_lane "$root"
@@ -7109,6 +7130,32 @@ run_check "$root"
 check "fails without the arm" "$(is "$status" 1)"
 check "naming what it looked for" \
   "$(contains "$out" "::error file=.github/scripts/dispatch-browser-shard-suite.sh::.github/scripts/dispatch-browser-shard-suite.sh sets lane_files=\"...\" in no \`references)\` arm of its script")"
+
+echo "case: a references arm with no assignment"
+root=$(fixture references-lane-no-assignment)
+references_lane "$root"
+replace "$root/.github/scripts/dispatch-browser-shard-suite.sh" $'    lane_files="e2e/one.e2e.ts\n    e2e/two.e2e.ts"' '    other_files="e2e/one.e2e.ts"'
+run_check "$root"
+check "fails without lane_files" "$(is "$status" 1)"
+check "naming the unread assignment" \
+  "$(contains "$out" 'sets lane_files="..." in no `references)` arm of its script')"
+
+echo "case: two parsed references lists are refused"
+root=$(fixture references-lane-two-arms)
+references_lane "$root"
+replace "$root/.github/scripts/dispatch-browser-shard-suite.sh" 'esac' \
+  $'  references)\n    lane_files="e2e/one.e2e.ts"\n    ;;\nesac'
+run_check "$root"
+check "fails with two arms" "$(is "$status" 1)"
+check "naming both parsed lists" "$(contains "$out" 'sets lane_files in 2 `references)` arms')"
+
+echo "case: an empty references list is refused"
+root=$(fixture references-lane-empty)
+references_lane "$root"
+replace "$root/.github/scripts/dispatch-browser-shard-suite.sh" $'    lane_files="e2e/one.e2e.ts\n    e2e/two.e2e.ts"' '    lane_files=""'
+run_check "$root"
+check "fails with no spec file" "$(is "$status" 1)"
+check "naming the empty list" "$(contains "$out" 'sets lane_files to no spec file in its `references)` arm')"
 
 echo "case: a references arm no step of the workflow runs"
 # The entries are paths from the directory of the step that runs the script, so a workflow that
@@ -7122,14 +7169,63 @@ check "fails" "$(is "$status" 1)"
 check "naming the script no step runs" \
   "$(contains "$out" "::error file=.github/workflows/dispatch-browser.yaml::no step of .github/workflows/dispatch-browser.yaml runs .github/scripts/dispatch-browser-shard-suite.sh")"
 
+echo "case: references steps run from two directories"
+root=$(fixture references-lane-two-directories)
+references_lane "$root"
+cat >> "$root/.github/workflows/dispatch-browser.yaml" <<'YAML'
+      - name: Browser-test from another directory
+        run: '"$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-shard-suite.sh" "${{ inputs.lane }}"'
+        working-directory: .
+YAML
+run_check "$root"
+check "fails with two directories" "$(is "$status" 1)"
+check "naming both steps and directories" \
+  "$(contains "$out" '2 steps of .github/workflows/dispatch-browser.yaml run .github/scripts/dispatch-browser-shard-suite.sh from more than one directory (job shard step "Browser-test the rows" from web; job shard step "Browser-test from another directory" from .)')"
+
 echo "case: a references lane whose filter is gone"
 root=$(fixture references-lane-no-filter)
 references_lane "$root"
-rm "$root/.github/ci-gates/dispatch-references.py"
+# Keep REFERENCES_LANES and the positive caller: only the EXCLUDED declaration is missing.
+replace "$root/.github/ci-gates/dispatch-references.py" \
+  'EXCLUDED = excluded("dispatch_references", "a preview of the reference rows", ["web/e2e/one.e2e.ts", "web/e2e/two.e2e.ts"])' \
+  'GATE = gate("dispatch_references", "dispatch-references")'
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "naming the filter and where it is declared" \
   "$(contains "$out" "::error file=.github/ci-gates::no file of .github/ci-gates declares the filter dispatch_references")"
+check "and does not confuse it with missing metadata" "$(is "$(contains "$out" 'no REFERENCES_LANES binding')" false)"
+
+echo "case: removing metadata cannot disable an active references caller"
+root=$(fixture references-lane-no-binding)
+references_lane "$root"
+replace "$root/.github/ci-gates/dispatch-references.py" \
+  $'REFERENCES_LANES = {\n    "dispatch_references": (".github/workflows/dispatch-browser.yaml", ".github/scripts/dispatch-browser-shard-suite.sh"),\n}' ''
+run_check "$root"
+check "fails with no lane binding" "$(is "$status" 1)"
+check "naming the positive caller filter and its workflow" \
+  "$(contains "$out" 'job dispatch-references calls the references lane of .github/workflows/dispatch-browser.yaml, but no REFERENCES_LANES binding names its filter dispatch_references and that workflow')"
+check "and not its negative filter" "$(is "$(contains "$out" 'binding names its filter image')" false)"
+
+for lane in full pull-request; do
+  echo "case: a $lane caller creates no references binding obligation"
+  root=$(fixture "references-lane-$lane-no-binding")
+  references_lane "$root"
+  replace "$root/.github/ci-gates/dispatch-references.py" \
+    $'REFERENCES_LANES = {\n    "dispatch_references": (".github/workflows/dispatch-browser.yaml", ".github/scripts/dispatch-browser-shard-suite.sh"),\n}' ''
+  replace "$root/.github/workflows/ci.yaml" 'lane: references' "lane: $lane"
+  run_check "$root"
+  check "passes with no references caller" "$(is "$status" 0)"
+  check "and reports no references lane" "$(is "$(contains "$out" 'references lane:')" false)"
+done
+
+echo "case: an absent configured workflow produces no references lane report"
+root=$(fixture references-lane-no-workflow)
+references_lane "$root"
+rm "$root/.github/workflows/dispatch-browser.yaml"
+run_check "$root"
+# workflow_documents separately refuses the dangling caller; rule 24 has no lane to report.
+check "reports no references lane" "$(is "$(contains "$out" 'references lane:')" false)"
+check "and no missing binding" "$(is "$(contains "$out" 'no REFERENCES_LANES binding')" false)"
 
 # binaries_fill <root>: the shape rule 25 holds - dispatch-browser.yaml's binaries job, and the
 # browser-binaries job of ci-caches.yaml that fills the family it restores, each setting Go up from
@@ -8371,7 +8467,7 @@ check "says the reading was empty rather than passing over it" \
 # in the file once, pass every leg, and run in no job. The import refuses that entry, and with it
 # the changes job's filters. Each case hands the hold an entry and reads what it answered.
 legs_held() { ask legs_held "$1"; }
-real_legs=$(cd "$script_dir/../.." && python3 -c 'import json, yaml; print(json.dumps(yaml.safe_load(open(".github/go-legs.yaml"))["packages/daemon"]))')
+real_legs=$(cd "$script_dir/../.." && python3 -c 'import json, go_legs; from pathlib import Path; print(json.dumps(go_legs.module_entry("packages/daemon", Path(".github/go-legs.yaml"))))')
 echo "case: the repository's go-legs.yaml entry for the daemon is held"
 check "passes" "$(is "$(legs_held "$real_legs")" held)"
 
@@ -8399,7 +8495,7 @@ check "names the plain job it must be" "$(contains "$out" "its unlisted is 'daem
 # envoy-go-race packages, `twice` to the race packages whose skips the unit legs count and those
 # ENVOY_RACE_AND_PLAIN names, and `elsewhere` to the packages other jobs' steps are built to run.
 envoy_legs_held() { ask envoy_legs_held "$@"; } # envoy_legs_held <entry JSON> [<root the race trees are walked under>]
-real_envoy=$(cd "$script_dir/../.." && python3 -c 'import json, yaml; print(json.dumps(yaml.safe_load(open(".github/go-legs.yaml"))["packages/envoy"]))')
+real_envoy=$(cd "$script_dir/../.." && python3 -c 'import json, go_legs; from pathlib import Path; print(json.dumps(go_legs.module_entry("packages/envoy", Path(".github/go-legs.yaml"))))')
 echo "case: the repository's go-legs.yaml entry for envoy is held"
 check "passes" "$(is "$(envoy_legs_held "$real_envoy")" held)"
 
@@ -8546,12 +8642,11 @@ check "passes" "$(is "$status" 0)"
 check "  and names neither as a filter" \
   "$(is "$(contains "$out" "gated on filter \(requested_jobs\|refusal\)")" false)"
 
-# Rules 28 and 29 read ci.yaml, the workflows its jobs call and the producers file, and run the job
-# graph the scope step's selector runs (ci-job-graph.jq). Their cases run the two rules alone, as
-# the check's main() runs them, over a tree that holds copies of ci.yaml and of the file its
-# changes job calls, ci-job-ci-filters.yaml, with one change, links to the rest of
-# .github/workflows, a copy of the producers file and the job graph. ci.yaml is the repository's
-# own, so a job another pull request adds is read here too.
+# Rules 28 and 29 read ci.yaml and the workflows its jobs call, and run the job graph the scope
+# step's selector runs (ci-job-graph.jq). Their cases run the two rules alone, as the check's main()
+# runs them, over a tree that holds copies of ci.yaml and of the file its changes job calls,
+# ci-job-ci-filters.yaml, with one change, links to the rest of .github/workflows, and the job
+# graph. ci.yaml is the repository's own, so a job another pull request adds is read here too.
 # rules_root <name>: such a tree; echoes its root.
 repository=$(cd "$script_dir/../.." && pwd)
 rules_root() {
@@ -8564,7 +8659,6 @@ rules_root() {
     rm "$root/.github/workflows/$file"
     cp "$repository/.github/workflows/$file" "$root/.github/workflows/$file"
   done
-  cp "$repository/.github/wait-in-place-producers.yaml" "$root/.github/wait-in-place-producers.yaml"
   ln -s "$script_dir/ci-job-graph.jq" "$root/.github/scripts/ci-job-graph.jq"
   echo "$root"
 }
@@ -8579,7 +8673,7 @@ import ci_workflow_rules as rules
 problems = []
 documents = engine.workflow_documents(problems)
 rules.check_wait_producers(documents, problems)
-rules.check_request_conditions(documents[engine.WORKFLOW], problems)
+rules.check_request_conditions(documents, problems)
 for problem in problems:
     engine.print_annotation(problem)
 raise SystemExit(1 if problems else 0)
@@ -8637,8 +8731,7 @@ refused_by() {
 rule29_list="rule 29's list holds, at the top level of the \`if:\` of a job a request may name, exactly one start gate"
 
 echo "case: rule 29 passes ci.yaml, every conjunct of every job it holds on the closed list"
-# The fallbacks' shared tool_fallback test beside their dispatch term with their id among them, and
-# the producers file {} beside a ci.yaml whose jobs wait in place for none, which rule 28 passes.
+# The fallbacks' shared tool_fallback test beside their dispatch term with their id among them.
 root=$(rules_root ci)
 request_rules "$root"
 check "passes" "$(is "$status" 0)"
@@ -8792,79 +8885,120 @@ refused_by "$root" step-flag-shared \
 
 echo "case: rule 29 refuses producer-only, naming the job and its producer"
 # after-no-dispatch waits in place for no-dispatch, whose if: admits no workflow_dispatch, with no
-# needs: on it: the producers file refuses a request of it, and nothing skips it on a dispatch.
+# needs: on it: the native wait refuses a request of it, and nothing skips it on a dispatch.
 root=$(rules_root producer-only)
 with_jobs "$root" "$(sed -n '/^  no-dispatch:$/,/echo no-dispatch$/p' "$script_dir/testdata/ci-scope/fixture-jobs.yaml")"$'\n'"$(job_block after-no-dispatch changes "\${{ !cancelled() && $(id_term after-no-dispatch) }}" | sed 's|^      - run: echo after-no-dispatch$|      - env:\n          WAIT_IN_PLACE_PRODUCERS: no-dispatch\n        run: echo after-no-dispatch|')"
-echo '{"after-no-dispatch": ["no-dispatch"]}' > "$root/.github/wait-in-place-producers.yaml"
 refused_by "$root" producer-only \
-  "job after-no-dispatch is refused on a request only through .github/wait-in-place-producers.yaml: its closure holds no-dispatch"
-check "producer-only: and rule 28 passes its wait step and entry" "$(is "$(has "$out" "waits in place for")" false)"
+  "job after-no-dispatch is refused on a request only through a wait-in-place producer: its closure holds no-dispatch"
+check "producer-only: and rule 28 passes its native wait step" "$(is "$(has "$out" "no job id")" false)"
 
-# Rule 28: the producers file names, for each job, the producers its wait steps name. waits_for
-# <root> <producers> gives priority-conflicts' step, in ci.yaml's own text, the env that names them.
+# Rule 28 holds native producers to real job ids; no duplicate-file entry is needed or read.
+# waits_for <root> <producers> gives priority-conflicts' step the env that names them.
 waits_for() {
   replace "$1/.github/workflows/ci.yaml" $'          GH_TOKEN: ${{ github.token }}\n        run: .github/scripts/priority-conflicts.sh' \
     $'          GH_TOKEN: ${{ github.token }}\n          WAIT_IN_PLACE_PRODUCERS: '"$2"$'\n        run: .github/scripts/priority-conflicts.sh'
 }
-producers_file=.github/wait-in-place-producers.yaml
-echo "case: rule 28 passes {} beside a ci.yaml whose jobs wait in place for none"
+# with_wait <root> <called workflow basename> <job> <producers>: a native wait step in a called job.
+# Break the fixture's link before writing, leaving the repository's source workflow untouched.
+with_wait() {
+  local path="$1/.github/workflows/$2"
+  if [ -L "$path" ]; then
+    rm "$path"
+    cp "$repository/.github/workflows/$2" "$path"
+  fi
+  python3 - "$path" "$3" "$4" <<'PY'
+import sys
+
+path, job, producers = sys.argv[1:]
+body = open(path).read()
+start = f"  {job}:\n"
+if body.count(start) != 1:
+    sys.exit(f"with_wait: {path} holds {start!r} {body.count(start)} times, not once")
+at = body.index("    steps:\n", body.index(start)) + len("    steps:\n")
+body = body[:at] + f"      - env:\n          WAIT_IN_PLACE_PRODUCERS: {producers}\n        run: echo wait\n" + body[at:]
+open(path, "w").write(body)
+PY
+}
+# native_graph <root> <jq query>: the shared derivation over that root's complete documents.
+native_graph() {
+  (cd "$1" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$2" <<'PY'
+import json
+import sys
+import ci_filter_coverage as engine
+import ci_ok_classes
+
+problems = []
+documents = engine.workflow_documents(problems)
+assert not problems, problems
+answer = ci_ok_classes.run_jq(["-L", ".github/scripts", 'include "ci-job-graph"; ' + sys.argv[1]],
+                              {"workflow": documents[engine.WORKFLOW], "documents": documents})
+print(json.dumps(answer, sort_keys=True, separators=(",", ":")))
+PY
+  )
+}
+echo "case: rule 28 passes jobs with no native waits, with an empty derived aggregate"
 root=$(rules_root producers-none)
-echo '{}' > "$root/$producers_file"
 request_rules "$root"
 check "passes" "$(is "$status" 0)"
-echo "case: rule 28 passes a wait step and the entry that names its producers"
-root=$(rules_root producers-match)
-waits_for "$root" ci-images
-echo '{"priority-conflicts": ["ci-images"]}' > "$root/$producers_file"
+check "the aggregate invents no producers" "$(is "$(native_graph "$root" wait_producers)" '{}')"
+
+echo "case: rule 28 passes a native inline wait without any duplicate-file entry"
+root=$(rules_root producers-inline)
+waits_for "$root" "ci-images ci-images"
 request_rules "$root"
 check "passes" "$(is "$status" 0)"
-echo "case: rule 28 refuses a wait step naming ci-images with no entry"
-root=$(rules_root producers-no-entry)
-waits_for "$root" ci-images
-refused_by "$root" "no entry" \
-  "job priority-conflicts of .github/workflows/ci.yaml waits in place for ci-images (the WAIT_IN_PLACE_PRODUCERS of its wait steps), and $producers_file names no entry for it"
-echo "case: rule 28 reads the wait steps of the workflow a job calls"
+check "the shared derivation deduplicates its native producers" \
+  "$(is "$(native_graph "$root" wait_producers)" '{"priority-conflicts":["ci-images"]}')"
+
+echo "case: rule 28 reads waits from a non-changes called workflow"
 root=$(rules_root producers-called)
-rm "$root/.github/workflows/ci-job-tool-fallback.yaml"
-cp "$repository/.github/workflows/ci-job-tool-fallback.yaml" "$root/.github/workflows/ci-job-tool-fallback.yaml"
-replace "$root/.github/workflows/ci-job-tool-fallback.yaml" $'          CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}\n' \
-  $'          CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}\n          WAIT_IN_PLACE_PRODUCERS: ci-images\n'
-refused_by "$root" "called file" \
-  "job tool-fallback of .github/workflows/ci.yaml waits in place for ci-images (the WAIT_IN_PLACE_PRODUCERS of its wait steps), and $producers_file names no entry for it"
-echo "case: rule 28 refuses an entry with no wait step"
-root=$(rules_root producers-no-step)
-echo '{"tool-fallback": ["ci-images"]}' > "$root/$producers_file"
-refused_by "$root" "no wait step" \
-  "job tool-fallback of .github/workflows/ci.yaml waits in place for nothing (the WAIT_IN_PLACE_PRODUCERS of its wait steps), and $producers_file names ci-images for it"
-echo "case: rule 28 refuses a mismatched producer"
-root=$(rules_root producers-mismatch)
-waits_for "$root" ci-images
-echo '{"priority-conflicts": ["lint"]}' > "$root/$producers_file"
-refused_by "$root" mismatch \
-  "job priority-conflicts of .github/workflows/ci.yaml waits in place for ci-images (the WAIT_IN_PLACE_PRODUCERS of its wait steps), and $producers_file names lint for it"
-echo "case: rule 28 refuses a key and a producer that are no job id of ci.yaml"
-root=$(rules_root producers-unknown-key)
-echo '{"gone": ["ci-images"]}' > "$root/$producers_file"
-refused_by "$root" "unknown key" "$producers_file has an entry for gone, which is no job id of .github/workflows/ci.yaml"
+with_wait "$root" ci-job-tool-fallback.yaml tool-fallback "ci-images ci-images"
+request_rules "$root"
+check "passes" "$(is "$status" 0)"
+check "the called native wait contributes its producer" \
+  "$(is "$(native_graph "$root" wait_producers)" '{"tool-fallback":["ci-images"]}')"
+
+echo "case: rule 28 refuses an unknown native inline producer with its source"
 root=$(rules_root producers-unknown-producer)
 waits_for "$root" gone
-echo '{"priority-conflicts": ["gone"]}' > "$root/$producers_file"
-refused_by "$root" "unknown producer" \
-  "${producers_file}'s entry for priority-conflicts names gone, which is no job id of .github/workflows/ci.yaml"
-echo "case: rule 28 refuses a key with an empty list, and an entry that is no list"
-root=$(rules_root producers-empty-list)
-echo '{"tool-fallback": []}' > "$root/$producers_file"
-refused_by "$root" "empty list" "${producers_file}'s entry for tool-fallback is an empty list"
-root=$(rules_root producers-no-list)
-echo '{"tool-fallback": "ci-images"}' > "$root/$producers_file"
-refused_by "$root" "no list" "${producers_file}'s entry for tool-fallback is 'ci-images', and an entry is a list of producer job ids"
-echo "case: rule 28 refuses a missing producers file, and one it cannot read"
-root=$(rules_root producers-missing)
-rm "$root/$producers_file"
-refused_by "$root" missing "$producers_file is refused by rule 28: it is missing"
-root=$(rules_root producers-unreadable)
-echo '{' > "$root/$producers_file"
-refused_by "$root" unreadable "$producers_file is refused by rule 28: it cannot be read"
+refused_by "$root" "unknown inline producer" \
+  "job priority-conflicts of .github/workflows/ci.yaml" \
+  "names gone in WAIT_IN_PLACE_PRODUCERS, which is no job id of .github/workflows/ci.yaml" \
+  "router job(s) priority-conflicts wait for that producer"
+
+echo "case: rule 28 refuses an unknown native called producer with its source"
+root=$(rules_root producers-unknown-called)
+with_wait "$root" ci-job-tool-fallback.yaml tool-fallback gone
+refused_by "$root" "unknown called producer" \
+  "job tool-fallback of .github/workflows/ci-job-tool-fallback.yaml, step 1" \
+  "names gone in WAIT_IN_PLACE_PRODUCERS, which is no job id of .github/workflows/ci.yaml" \
+  "router job(s) tool-fallback wait for that producer"
+
+echo "case: shared called sub-jobs keep named waits separate and common waits reach every actual owner"
+root=$(rules_root producers-shared)
+with_wait "$root" ci-job-test.yaml test ci-images
+with_wait "$root" ci-job-test.yaml tooling-checks text-checks
+cat >> "$root/.github/workflows/ci-job-test.yaml" <<'YAML'
+  common:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - env:
+          WAIT_IN_PLACE_PRODUCERS: typecheck
+        run: echo wait
+YAML
+request_rules "$root"
+check "both rules pass native named and common waits" "$(is "$status" 0)"
+check "each caller owns only its named sub-job and the common sub-job" \
+  "$(is "$(native_graph "$root" wait_producers)" '{"test":["ci-images","typecheck"],"tooling-checks":["text-checks","typecheck"]}')"
+check "full closure includes native waits and needs-only closure does not" \
+  "$(is "$(native_graph "$root" '{full: prerequisites("test"), needs: needs_prerequisites("test")}')" '{"full":["ci-images","typecheck"],"needs":[]}')"
+with_wait "$root" ci-job-test.yaml test gone
+refused_by "$root" "unknown named sub-job producer" \
+  "job test of .github/workflows/ci-job-test.yaml, step 1" \
+  "names gone in WAIT_IN_PLACE_PRODUCERS, which is no job id of .github/workflows/ci.yaml" \
+  "router job(s) test wait for that producer"
+check "the unknown named wait is not attributed to tooling-checks" \
+  "$(is "$(has "$out" "router job(s) tooling-checks wait for that producer")" false)"
 
 # The router harness's --steps, --all-steps and --concurrency read the jobs of each workflow a job
 # of ci.yaml calls, so a change to one alone must start that harness's step: its gate reads them.

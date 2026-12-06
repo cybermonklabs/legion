@@ -7,8 +7,12 @@ GATE = harness("ci_scope_test", "Test the dispatch selector (a stand-in GitHub)"
     (f"{SCRIPTS}/ci-ok-classes.sh", "a negative copy of the selector reads the tested outputs through it, and the "
                                     "harness links it into each fixture root"),
     (f"{SCRIPTS}/ci-ok-classes.jq", "ci-ok-classes.sh runs it"),
-    (".github/wait-in-place-producers.yaml", "every case places it in its fixture root, and each closure the harness "
-                                             "walks reads it"),
+    (".github/workflows/ci-job-*.yaml", "each isolated root copies every workflow ci.yaml calls, and the selector "
+                                        "and the independent closure walk read their native wait steps"),
+    (".github/workflows/browser-image.yaml", "a called workflow each isolated root copies and reads for native waits"),
+    (".github/workflows/dispatch-browser.yaml", "a shared called workflow each isolated root copies and reads for native waits"),
+    (".github/workflows/docs-site.yaml", "a called workflow each isolated root copies and reads for native waits"),
+    (".github/workflows/worker-image.yaml", "a called workflow each isolated root copies and reads for native waits"),
     (f"{SCRIPTS}/testdata/ci-scope/**", "the stand-in gh put first on PATH, the pulls API answers it serves and the "
                                         "fixture jobs the cases add to a copy of ci.yaml"),
 ])

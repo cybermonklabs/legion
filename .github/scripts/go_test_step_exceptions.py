@@ -1,12 +1,18 @@
 """The (package, function) pairs two steps of ci.yaml's router may both run, each with the
 requirement that makes it run twice: the EXCEPTIONS go-test-step-expansion.py's duplicate verdict
 reads (match_exception there). Which duplicate runs are allowed is a decision of its own, apart
-from how that tool reads a step and runs `go test -list`, so it is declared here.
+from how that tool reads a step and runs `go test -list`, so it is declared here. The package,
+functions, requirement and precedence stay shared here; each job declares only its own exact
+workflow-path/step-name memberships in GO_TEST_STEPS in its existing gate file. The same
+AST-only gate reader joins those memberships without importing ci_job_reads or executing gates.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
+
+from ci_filter_sources import load_gate_files
 
 
 @dataclass(frozen=True)
@@ -30,19 +36,35 @@ class Exception_:
     requirement: str
 
 
-ENVOY_GO = ".github/workflows/ci-job-envoy-go.yaml"
-ENVOY_GO_RACE = ".github/workflows/ci-job-envoy-go-race.yaml"
-ENVOY_UNIT_STEP = "Unit test envoy Go package"
-ENVOY_RACE_STEP = ("Race-test delivery, the store, the bus, the listener, the registry store, the session cache, "
-                   "kvwatch, the NATS credentials, the NATS auth service, the sign-in code flow and the test NATS servers")
+def _step_memberships():
+    """Join only exact job memberships; requirements and precedence stay in EXCEPTIONS."""
+    members = {}
+    fragments, = load_gate_files({}, metadata=("GO_TEST_STEPS",), root=Path(__file__).resolve().parents[2])
+    for fragment in fragments:
+        for identity, steps in fragment.items():
+            held = members.setdefault(identity, set())
+            if held.intersection(steps):
+                raise ValueError(f"duplicate exception step membership for {identity}")
+            held.update(steps)
+    return members
+
+
+_STEP_MEMBERS = _step_memberships()
+
+
+def _participants(package, functions):
+    identity = (package, functions)
+    if identity not in _STEP_MEMBERS:
+        raise ValueError(f"no gate declares exception step memberships for {identity}")
+    return frozenset(_STEP_MEMBERS.pop(identity))
+
+
+def _exception(package, functions, requirement):
+    return Exception_(_participants(package, functions), package, functions, requirement)
 
 
 EXCEPTIONS = (
-    Exception_(
-        steps=frozenset({
-            (".github/workflows/ci-job-envoy-smoke.yaml", "Live tests of envoy-infra's host:Listener"),
-            (".github/workflows/ci-job-envoy-infra-go.yaml", "Unit test envoy-infra"),
-        }),
+    _exception(
         package="github.com/sjawhar/envoy/infra/host",
         functions=None,
         requirement=(
@@ -56,11 +78,7 @@ EXCEPTIONS = (
             "137289139653)."
         ),
     ),
-    Exception_(
-        steps=frozenset({
-            (".github/workflows/ci-job-envoy-go.yaml", "Test what the race build cannot run at all or at full size"),
-            (".github/workflows/ci-job-envoy-go-race-docs.yaml", "Race-test the document service"),
-        }),
+    _exception(
         package="github.com/sjawhar/envoy/internal/dispatch/docs",
         functions=(
             "TestRenderReuseARandomisedEditStorm",
@@ -72,13 +90,7 @@ EXCEPTIONS = (
             "full-size run and envoy-go-race-docs is the detector's run of the shrunk one."
         ),
     ),
-    Exception_(
-        steps=frozenset({
-            (".github/workflows/ci-job-envoy-go.yaml",
-             "Test the xid window rows, the API's issue-list bound and the auth service's storm, alone"),
-            (ENVOY_GO_RACE, ENVOY_RACE_STEP),
-            (ENVOY_GO, ENVOY_UNIT_STEP),
-        }),
+    _exception(
         package="github.com/sjawhar/envoy/internal/cipher/natscallout",
         functions=("TestACalloutStormAfterAServerRestartAdmitsEveryConnection",),
         requirement=(
@@ -91,11 +103,7 @@ EXCEPTIONS = (
             "next entry gives."
         ),
     ),
-    Exception_(
-        steps=frozenset({
-            (ENVOY_GO_RACE, ENVOY_RACE_STEP),
-            (ENVOY_GO, ENVOY_UNIT_STEP),
-        }),
+    _exception(
         package="github.com/sjawhar/envoy/internal/cipher/natscallout",
         functions=None,
         requirement=(
@@ -109,11 +117,7 @@ EXCEPTIONS = (
             "uncounted."
         ),
     ),
-    Exception_(
-        steps=frozenset({
-            (ENVOY_GO_RACE, ENVOY_RACE_STEP),
-            (ENVOY_GO, ENVOY_UNIT_STEP),
-        }),
+    _exception(
         package="github.com/sjawhar/envoy/internal/testnats",
         functions=None,
         requirement=(
@@ -126,11 +130,7 @@ EXCEPTIONS = (
             "envoy-go's step \"Unit test envoy Go package\" keeps the package's plain run."
         ),
     ),
-    Exception_(
-        steps=frozenset({
-            (".github/workflows/ci-job-dispatch-two-builds.yaml", "Two-build tests of the Dispatch server"),
-            (".github/workflows/ci-job-dispatch-two-builds.yaml", "Two-build tests of the Dispatch server against its own build"),
-        }),
+    _exception(
         package="github.com/sjawhar/envoy/cmd/dispatch",
         functions=None,
         requirement=(
@@ -142,12 +142,7 @@ EXCEPTIONS = (
             "dispatched run."
         ),
     ),
-    Exception_(
-        steps=frozenset({
-            (".github/workflows/ci-job-airlock-lean.yaml", "Compare the Go airlock with the model over the seed corpus"),
-            (".github/workflows/ci-job-airlock-lean.yaml", "Fuzz the Go airlock against the model"),
-            (ENVOY_GO, ENVOY_UNIT_STEP),
-        }),
+    _exception(
         package="github.com/sjawhar/envoy/internal/cipher/proxyrules",
         functions=("FuzzAirlock",),
         requirement=(
@@ -163,11 +158,7 @@ EXCEPTIONS = (
             "records, so the corpus runs only in airlock-lean."
         ),
     ),
-    Exception_(
-        steps=frozenset({
-            (".github/workflows/ci-job-airlock-lean.yaml", "Compare the Go airlock with the model over the seed corpus"),
-            (ENVOY_GO, ENVOY_UNIT_STEP),
-        }),
+    _exception(
         package="github.com/sjawhar/envoy/internal/cipher/proxyrules",
         functions=("TestModelAgreesOnHostShapes",),
         requirement=(
@@ -181,11 +172,7 @@ EXCEPTIONS = (
             "step runs FuzzAirlock alone and does not name it."
         ),
     ),
-    Exception_(
-        steps=frozenset({
-            (".github/workflows/ci-job-airlock-lean.yaml", "Compare the Go airlock with the model over the seed corpus"),
-            (ENVOY_GO, ENVOY_UNIT_STEP),
-        }),
+    _exception(
         package="github.com/sjawhar/envoy/internal/cipher/proxyrules",
         functions=("TestTheModelRefusesAHostlessEntry",),
         requirement=(
@@ -197,11 +184,7 @@ EXCEPTIONS = (
             "EXPECTED_SKIPS records, so the comparison runs only in airlock-lean."
         ),
     ),
-    Exception_(
-        steps=frozenset({
-            (ENVOY_GO, ENVOY_UNIT_STEP),
-            (".github/workflows/ci-job-envoy-go-build.yaml", "Test pmdoc's tables in a build without inlining"),
-        }),
+    _exception(
         package="github.com/sjawhar/envoy/internal/dispatch/pmdoc",
         functions=None,
         requirement=(
@@ -215,3 +198,6 @@ EXCEPTIONS = (
         ),
     ),
 )
+
+if _STEP_MEMBERS:
+    raise ValueError(f"gate step memberships name unknown exceptions: {list(_STEP_MEMBERS)}")

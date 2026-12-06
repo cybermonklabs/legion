@@ -1,3 +1,6 @@
+# The session message-wait suite's own job: the test job's one step that needs a database.
+SESSIONS_JOB = "sessions-script"
+SESSIONS_STEP = "Test the session message-wait script"
 # The session message-wait suite, in a job of its own: it is the one test of the whole test
 # job that needs a database (`scripts/sessions/__tests__/message-wait.test.ts#SERVER` refuses
 # without LEGION_TEST_PG_DSN, since a store it cannot measure is a measurement of nothing),

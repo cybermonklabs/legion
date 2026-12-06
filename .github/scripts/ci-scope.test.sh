@@ -8,18 +8,17 @@
 # refuses, with `requested_jobs=[]` and a `refusal` that names the cause, exiting 0 either way.
 #
 # Each case runs the script in a fixture root of its own, as the step runs it: the workflow under
-# test at .github/workflows/ci.yaml, the file its changes job calls for its steps and outputs
-# (the ci-job-ci-filters.yaml beside the workflow under test) beside it, a producers file at
-# .github/wait-in-place-producers.yaml, .github/scripts as a link to this directory (or to a
-# directory of links with one file a changed copy), a .git whose detached HEAD file holds the
+# test at .github/workflows/ci.yaml and every local workflow its jobs call beside it,
+# .github/scripts as a link to this directory (or to a directory of links with one file a
+# changed copy), a .git whose detached HEAD file holds the
 # checked-out commit, and the stand-in gh of
 # testdata/ci-scope first on PATH (its README says what it answers), with the scope step's `env:`
 # names and the runner's variables set and nothing else of this shell's environment. The harness
 # reads both record forms of $GITHUB_OUTPUT itself, as the runner does.
 #
 # What each request should give is the harness's own, never the selector's: the jobs a request may
-# not name are written below with their reasons, each closure is a walk of `needs:` and the
-# producers file read here with yq, and the outputs each job tests are read here off its `if:`.
+# not name are written below with their reasons, each closure is an independent walk of `needs:`
+# and native wait steps, and the outputs each job tests are read here off its `if:`.
 # Copies of the selector and of the job graph, each with one exact text changed (scripts_with), show
 # that the cases fail without what they guard.
 #
@@ -57,7 +56,6 @@ head=c5688d89eabe6b1b133a0c78401f01656784650c
 other=0951aead1a29e342d0fdade721ceaf64cdd9a35c
 ci=$repo/.github/workflows/ci.yaml
 WORKFLOW=$ci
-PRODUCERS=$repo/.github/wait-in-place-producers.yaml
 SCRIPTS=$script_dir
 # The scope step's command, as its `run:` runs it, and whether a failing case keeps quiet.
 RUN=.github/scripts/ci-scope.sh
@@ -101,14 +99,14 @@ PY
 }
 
 # scope [NAME=value]...: runs .github/scripts/ci-scope.sh once, as the scope step runs it, in a fresh
-# fixture root (WORKFLOW, the ci-job-ci-filters.yaml beside it, PRODUCERS and SCRIPTS name what goes
-# in it; an empty PRODUCERS puts no producers file there). Each NAME=value sets one variable of the
-# step's environment over the defaults below, a dispatch of a branch that no open pull request has
+# fixture root (WORKFLOW, every local workflow it calls beside it, and SCRIPTS name what goes
+# in it). Each NAME=value sets one variable of the step's environment over the defaults below,
+# a dispatch of a branch that no open pull request has
 # as its head; CHECKOUT=<sha> sets the checked-out commit (default GITHUB_SHA). Sets status, said
 # (stdout), err (stderr), outputs (records of $GITHUB_OUTPUT), calls (the stand-in gh's log) and
 # root.
 scope() {
-  local arg name checkout
+  local arg name checkout called
   local -A env=(
     [GITHUB_EVENT_NAME]=workflow_dispatch [GITHUB_REF]=refs/heads/feature/requests [GITHUB_SHA]=$head
     [GITHUB_REPOSITORY]=cybermonklabs/legion [GITHUB_REPOSITORY_OWNER]=cybermonklabs
@@ -130,8 +128,9 @@ scope() {
   root=$(mktemp -d "$work/root.XXXXXX")
   mkdir -p "$root/.github/workflows" "$root/.git/objects" "$root/.git/refs" "$root/_bin" "$root/_temp" "$root/_tmp"
   cp "$WORKFLOW" "$root/.github/workflows/ci.yaml"
-  cp "${WORKFLOW%/*}/ci-job-ci-filters.yaml" "$root/.github/workflows/ci-job-ci-filters.yaml"
-  [ -z "$PRODUCERS" ] || cp "$PRODUCERS" "$root/.github/wait-in-place-producers.yaml"
+  while IFS= read -r called; do
+    cp "${WORKFLOW%/*}/${called##*/}" "$root/$called"
+  done < <(yq -r '.jobs[].uses // "" | select(test("^\\./\\.github/workflows/")) | sub("^\\./"; "")' "$WORKFLOW" | sort -u)
   ln -s "$SCRIPTS" "$root/.github/scripts"
   ln -s "$fixtures/gh" "$root/_bin/gh"
   echo "${checkout:-${env[GITHUB_SHA]}}" > "$root/.git/HEAD"
@@ -365,46 +364,66 @@ done
 # dispatch-two-builds' dispatch_two_builds_go), written here.
 gates='dispatch_two_builds_go go_notices'
 declare -A edges_of=() tests_of=() flags_cache=() jobs_cache=()
-# edges_of_workflow <workflow> <producers>: each `needs:` edge of the workflow's jobs and each
-# producer the producers file names (none when <producers> is empty), "<job> <need>" a line, then
-# `end`.
+# edges_of_workflow <workflow>: each `needs:` and native wait edge as "<job> <need>", then `end`.
+# Read the called files independently of the selector, with the same caller ownership contract.
 edges_of_workflow() {
-  yq -o=json '.jobs' "$1" | jq -r 'to_entries[] | .key as $job
-    | (.value.needs // [] | if type == "string" then [.] else . end)[] | "\($job) \(.)"'
-  if [ -n "$2" ]; then
-    yq -o=json '.' "$2" | jq -r '(. // {}) | to_entries[] | .key as $job
-      | (.value | if type == "string" then [.] else . end)[] | "\($job) \(.)"'
-  fi
-  echo end
+  python3 - "$1" <<'PY'
+import sys
+from pathlib import Path
+import yaml
+
+workflow = Path(sys.argv[1])
+jobs = yaml.safe_load(workflow.read_text()).get("jobs") or {}
+callers = {}
+for name, job in jobs.items():
+    path = (job or {}).get("uses", "")
+    if path.startswith("./.github/workflows/"):
+        callers.setdefault(path, []).append(name)
+steps = {name: list((job or {}).get("steps") or []) for name, job in jobs.items()}
+for path, owners in callers.items():
+    called = yaml.safe_load((workflow.parent / Path(path).name).read_text())
+    for name, job in (called.get("jobs") or {}).items():
+        for owner in ([name] if len(owners) > 1 and name in owners else owners):
+            steps[owner] += (job or {}).get("steps") or []
+for name, job in jobs.items():
+    needs = (job or {}).get("needs") or []
+    for need in ([needs] if isinstance(needs, str) else needs):
+        print(name, need)
+    for step in steps[name]:
+        env = (step or {}).get("env") or {}
+        if "WAIT_IN_PLACE_PRODUCERS" in env:
+            for producer in str(env["WAIT_IN_PLACE_PRODUCERS"]).split():
+                print(name, producer)
+print("end")
+PY
 }
 # tests_of_workflow <workflow>: {each job: the outputs of changes its `if:` names, sorted} as JSON.
 tests_of_workflow() {
   yq -o=json '.jobs' "$1" | jq -c 'map_values([.if // "" | tostring
     | match("fromJSON\\(needs\\.changes\\.outputs\\.(?:scope|filter_verdicts) \\|\\| \u0027\\{\\}\u0027\\)\\.([A-Za-z0-9_-]+)"; "g").captures[0].string] | unique)'
 }
-# prepare <workflow> <producers>: fills the caches above outside any subshell, so inventory does not
-# re-parse the workflow on every job.
+# prepare <workflow>: fills the caches above outside any subshell, so inventory does not re-parse
+# the workflow on every job.
 prepare() {
-  local workflow=$1 producers=$2 key="$1|$2"
+  local workflow=$1
   if [ -z "${flags_cache[$workflow]:-}" ]; then
     flags_cache[$workflow]=$(flags_of "$workflow")
     jobs_cache[$workflow]=$(yq '.jobs | keys | .[]' "$workflow" | tr '\n' ' ')
     tests_of[$workflow]=$(tests_of_workflow "$workflow")
   fi
-  if [ -z "${edges_of[$key]:-}" ]; then
-    edges_of[$key]=$(edges_of_workflow "$workflow" "$producers")
+  if [ -z "${edges_of[$workflow]:-}" ]; then
+    edges_of[$workflow]=$(edges_of_workflow "$workflow")
   fi
 }
-# closure_of <workflow> <producers> <job>: the job, its `needs:` but changes and its producers in
-# the producers file (none when <producers> is empty), each followed again; sorted, a space after
-# each. A walk of its own, read with yq.
+# closure_of <workflow> <job>: the job, its `needs:` but changes and native wait producers, each
+# followed again; sorted, a space after each. A walk of its own.
 closure_of() {
-  local key="$1|$2" job from to
+  local key=$1 job from to
   if [ -z "${edges_of[$key]:-}" ]; then
-    edges_of[$key]=$(edges_of_workflow "$1" "$2")
+    edges_of[$key]=$(edges_of_workflow "$1")
   fi
-  local -A seen=(["$3"]=1)
-  local queue=("$3")
+  local -A seen=(["$2"]=1)
+  local queue=("$2")
   while [ "${#queue[@]}" -gt 0 ]; do
     job=${queue[0]}
     queue=("${queue[@]:1}")
@@ -432,12 +451,12 @@ tests() {
 words_in() { comm -12 <(tr ' ' '\n' <<<"$1" | sed '/^$/d' | sort -u) <(tr ' ' '\n' <<<"$2" | sed '/^$/d' | sort -u) | tr '\n' ' '; }
 words_out() { comm -23 <(tr ' ' '\n' <<<"$1" | sed '/^$/d' | sort -u) <(tr ' ' '\n' <<<"$2" | sed '/^$/d' | sort -u) | tr '\n' ' '; }
 
-# accepted_shape <workflow> <producers> <job> <closure>: true when the last run accepted a request
+# accepted_shape <workflow> <job> <closure>: true when the last run accepted a request
 # of <job>: exit 0; requested_jobs the closure given; matched_filters=all; no refusal, every_job or
 # two_builds_alone; as flags exactly those that the `if:` of a member of the closure tests, the step
 # gates, and each flag that no job's `if:` tests, each `true`; and the accepted notice.
 accepted_shape() {
-  local workflow=$1 job=$3 closure=$4 flags all_jobs requested want got fault=''
+  local workflow=$1 job=$2 closure=$3 flags all_jobs requested want got fault=''
   flags=${flags_cache[$workflow]:-$(flags_of "$workflow")}
   all_jobs=${jobs_cache[$workflow]:-$(yq '.jobs | keys | .[]' "$workflow" | tr '\n' ' ')}
   requested=$(out requested_jobs)
@@ -504,22 +523,22 @@ request() {
   scope JOB="$job" "$@"
 }
 
-# inventory <workflow> <producers> <refused job=reason>...: every job id of the workflow but
+# inventory <workflow> <refused job=reason>...: every job id of the workflow but
 # changes, ci-ok and cancel-started, requested one at a time on a branch with no open pull request.
 # A job whose closure (its own walk) holds a job of the refused list given is expected refused,
 # naming the first of them (the job itself, else the first of the others by name) and its reason;
 # every other is expected accepted, with its closure (accepted_shape), and each job flag it writes
 # names a job of requested_jobs.
 inventory() {
-  local workflow=$1 producers=$2 job closure member first reason
-  shift 2
+  local workflow=$1 job closure member first reason
+  shift
   local -A reasons=()
   for member in "$@"; do reasons[${member%%=*}]=${member#*=}; done
-  prepare "$workflow" "$producers"
-  WORKFLOW=$workflow PRODUCERS=$producers
+  prepare "$workflow"
+  WORKFLOW=$workflow
   for job in ${jobs_cache[$workflow]}; do
     case $job in changes | ci-ok | cancel-started) continue ;; esac
-    closure=$(closure_of "$workflow" "$producers" "$job")
+    closure=$(closure_of "$workflow" "$job")
     first=''
     if [ -n "${reasons[$job]:-}" ]; then
       first=$job
@@ -530,7 +549,7 @@ inventory() {
     fi
     request "$job"
     if [ -z "$first" ]; then
-      check "job=$job is accepted: closure $closure" "$(accepted_shape "$workflow" "$producers" "$job" "$closure")"
+      check "job=$job is accepted: closure $closure" "$(accepted_shape "$workflow" "$job" "$closure")"
       check "job=$job: each job flag it writes names a job of requested_jobs" "$(job_flags_named "$workflow")"
     elif [ "$first" = "$job" ]; then
       check "job=$job is refused with its own reason" \
@@ -540,7 +559,7 @@ inventory() {
         "$(is "$(refusal_shape)|$(holds "$(out refusal)" "job $job needs $first, which cannot be requested: ${reasons[$first]}")" "true|true")"
     fi
   done
-  WORKFLOW=$ci PRODUCERS=$repo/.github/wait-in-place-producers.yaml
+  WORKFLOW=$ci
 }
 no_dispatch_reason="its \`if:\` admits no workflow_dispatch"
 refused_on_ci=()
@@ -549,7 +568,7 @@ for job in private-names changelog-fragments dispatch-references dispatch-browse
 done
 
 echo "case: a request of each job of ci.yaml but the six starts it and its closure, and turns on no flag of another job"
-inventory "$ci" "$PRODUCERS" "${refused_on_ci[@]}"
+inventory "$ci" "${refused_on_ci[@]}"
 
 echo "case: on an accepted request the step gates are true, and start no job by themselves"
 request text-checks
@@ -561,6 +580,7 @@ check "and requested_jobs is [\"text-checks\"] alone" "$(is "$(out requested_job
 # in CI_OK_EXEMPT. Its changes host keeps only the unchanged shared aggregate interface.
 fixture_copy() {
   mkdir -p "$1/.github/workflows"
+  cp "${ci%/*}/"*.yaml "$1/.github/workflows/"
   python3 - "$ci" "$fixtures/fixture-jobs.yaml" "$1/.github/workflows/ci.yaml" <<'PY' || return 1
 import sys
 
@@ -576,18 +596,17 @@ if body.count(text) != 1:
     sys.exit(f"fixture_copy: ci.yaml holds {text!r} {body.count(text)} times, not once")
 open(out, "w").write(body.replace(text, new))
 PY
-  cp "${ci%/*}/ci-job-ci-filters.yaml" "$1/.github/workflows/ci-job-ci-filters.yaml"
   echo "$1/.github/workflows/ci.yaml"
 }
 fixture=$(fixture_copy "$work/fixture")
 
 echo "case: over the fixture copy, the fixture jobs are refused with their reasons and exempt-report is accepted"
-inventory "$fixture" "$PRODUCERS" "${refused_on_ci[@]}" "pr-only=$no_dispatch_reason" "no-dispatch=$no_dispatch_reason"
+inventory "$fixture" "${refused_on_ci[@]}" "pr-only=$no_dispatch_reason" "no-dispatch=$no_dispatch_reason"
 # exempt_report_accepted: a request of exempt-report over the fixture copy is accepted with the
 # closure exempt-report and dispatch-browser.
 exempt_report_accepted() {
   WORKFLOW=$fixture request exempt-report
-  accepted_shape "$fixture" "$PRODUCERS" exempt-report "dispatch-browser exempt-report "
+  accepted_shape "$fixture" exempt-report "dispatch-browser exempt-report "
 }
 check "a request of exempt-report, which CI_OK_EXEMPT names, is accepted with dispatch-browser" "$(exempt_report_accepted)"
 # text_checks_in_fixture: a request of text-checks over the fixture copy turns on no fixture job's
@@ -598,9 +617,10 @@ text_checks_in_fixture() {
 }
 check "a request of text-checks in the fixture copy turns exempt_report off" "$(text_checks_in_fixture)"
 
-echo "case: a request of either fallback starts ci-images with it, through needs: or through the producers file alone"
+echo "case: a request of either fallback starts ci-images through needs: or native wait steps alone"
 no_needs=$work/no-needs/.github/workflows/ci.yaml
 mkdir -p "${no_needs%/ci.yaml}"
+cp "${ci%/*}/"*.yaml "${no_needs%/*}/"
 python3 - "$ci" "$no_needs" <<'PY'
 import sys
 
@@ -612,19 +632,83 @@ for job in ("tool-fallback", "tool-fallback-arm"):
     body = body.replace(text, f"  {job}:\n    needs: changes\n")
 open(sys.argv[2], "w").write(body)
 PY
-cp "${ci%/*}/ci-job-ci-filters.yaml" "${no_needs%/*}/"
-printf '%s\n' 'tool-fallback: [ci-images]' 'tool-fallback-arm: [ci-images]' > "$work/fallback-producers.yaml"
-# fallback <job> <workflow> <producers>: true when a request of <job> over that workflow and
-# producers file is accepted with the closure <job> and ci-images alone.
+# wait_step <workflow file> <job> <producers>: a real native wait step first in that job.
+wait_step() {
+  python3 - "$@" <<'PY'
+import sys
+
+path, job, producers = sys.argv[1:]
+body = open(path).read()
+start = f"  {job}:\n"
+if body.count(start) != 1:
+    sys.exit(f"wait_step: {path} holds {start!r} {body.count(start)} times, not once")
+at = body.index("    steps:\n", body.index(start)) + len("    steps:\n")
+body = body[:at] + f"      - env:\n          WAIT_IN_PLACE_PRODUCERS: {producers}\n        run: echo wait\n" + body[at:]
+open(path, "w").write(body)
+PY
+}
+# fallback <job> <workflow>: true when the native request starts <job> and ci-images alone.
 fallback() {
-  WORKFLOW=$2 PRODUCERS=$3 request "$1"
-  accepted_shape "$2" "$3" "$1" "$(printf '%s\n' ci-images "$1" | sort | tr '\n' ' ')"
+  WORKFLOW=$2 request "$1"
+  accepted_shape "$2" "$1" "$(printf '%s\n' ci-images "$1" | sort | tr '\n' ' ')"
 }
 for job in tool-fallback tool-fallback-arm; do
-  check "job=$job on ci.yaml (needs: ci-images): $job and ci-images alone" "$(fallback "$job" "$ci" "$PRODUCERS")"
-  check "job=$job on a copy with no needs edge, the producers file naming ci-images: $job and ci-images alone" \
-    "$(fallback "$job" "$no_needs" "$work/fallback-producers.yaml")"
+  check "job=$job on ci.yaml (needs: ci-images): $job and ci-images alone" "$(fallback "$job" "$ci")"
+  wait_step "${no_needs%/*}/ci-job-$job.yaml" "$job" ci-images
+  check "job=$job on a copy with no needs edge, its called workflow waits for ci-images" \
+    "$(fallback "$job" "$no_needs")"
 done
+
+echo "case: a shared called file keeps named sub-jobs' waits separate and gives common waits to both callers"
+shared=$work/shared/.github/workflows/ci.yaml
+mkdir -p "${shared%/*}"
+cp "${ci%/*}/"*.yaml "${shared%/*}/"
+wait_step "${shared%/*}/ci-job-test.yaml" test ci-images
+wait_step "${shared%/*}/ci-job-test.yaml" tooling-checks tool-fallback-arm
+cat >> "${shared%/*}/ci-job-test.yaml" <<'YAML'
+  common:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - env:
+          WAIT_IN_PLACE_PRODUCERS: typecheck
+        run: echo wait
+YAML
+shared_request() {
+  WORKFLOW=$shared request "$1"
+  accepted_shape "$shared" "$1" "$2"
+}
+check "test owns only its named wait and the common wait" \
+  "$(shared_request test "ci-images test typecheck ")"
+check "tooling-checks owns its named wait, the producer's transitive needs, and the common wait" \
+  "$(shared_request tooling-checks "ci-images tool-fallback-arm tooling-checks typecheck ")"
+check "the independent walker preserves named attribution and the transitive closure" \
+  "$(is "$(closure_of "$shared" tooling-checks)" "ci-images tool-fallback-arm tooling-checks typecheck ")"
+
+echo "case: unknown native producers are still refused by the scope selector"
+unknown=$work/unknown/.github/workflows/ci.yaml
+mkdir -p "${unknown%/*}"
+cp "${ci%/*}/"*.yaml "${unknown%/*}/"
+wait_step "${unknown%/*}/ci-job-tool-fallback.yaml" tool-fallback gone
+WORKFLOW=$unknown refused "unknown native producer" "job tool-fallback needs gone, which cannot be requested: it is no job of ci.yaml" \
+  JOB=tool-fallback
+
+echo "case: one closure algorithm follows native wait and needs chains, while needs-only excludes waits"
+native_graph='{
+  workflow: {jobs: {
+    root: {needs: ["changes", "needed"], steps: [
+      {env: {WAIT_IN_PLACE_PRODUCERS: "producer producer"}},
+      {env: {WAIT_IN_PLACE_PRODUCERS: "producer"}}]},
+    needed: {needs: "leaf"}, leaf: {needs: "root"},
+    producer: {needs: "via-need", steps: [{env: {WAIT_IN_PLACE_PRODUCERS: "tail"}}]},
+    "via-need": {}, tail: {}, changes: {}}},
+  documents: {}, producers: {root: ["invented"]}}'
+graph_result=$(jq -cn -L "$script_dir" "include \"ci-job-graph\"; $native_graph
+  | {waits: wait_producers, full: prerequisites(\"root\"), needs: needs_prerequisites(\"root\")}")
+check "producer lists are sorted/unique, transitive closure excludes changes and self, and needs-only excludes waits" \
+  "$(is "$graph_result" '{"waits":{"root":["producer"],"producer":["tail"]},"full":["leaf","needed","producer","tail","via-need"],"needs":["leaf","needed"]}')"
+check "without a native wait, a supplied legacy entry cannot invent a producer" \
+  "$(is "$(jq -cn -L "$script_dir" "include \"ci-job-graph\"; $native_graph
+    | del(.workflow.jobs.root.steps) | prerequisites(\"root\")")" '["leaf","needed"]')"
 
 echo "case: an open pull request's head branch, all four values right, is accepted"
 # on_pr_accepted <pulls list> [NAME=value]...: a request of text-checks on #7154's branch, naming it
@@ -633,19 +717,19 @@ on_pr_accepted() {
   local pulls=$1
   shift
   request text-checks "${on_pr[@]}" CI_SCOPE_GH_PULLS="$pulls" "${four[@]}" "$@"
-  accepted_shape "$ci" "$PRODUCERS" text-checks "text-checks "
+  accepted_shape "$ci" text-checks "text-checks "
 }
 check "the list holds #7154" "$(on_pr_accepted "$fixtures/pulls-one.json")"
 check "the list holds #7154 and #7153, both of this branch" "$(on_pr_accepted "$fixtures/pulls-two.json")"
 request text-checks "${on_pr[@]}" CI_SCOPE_GH_PULLS="$fixtures/pulls-page-one.json" "${four[@]}"
 check "a named pull request that the list's first page does not hold is read directly and accepted" \
-  "$(accepted_shape "$ci" "$PRODUCERS" text-checks "text-checks ")"
+  "$(accepted_shape "$ci" text-checks "text-checks ")"
 check "and the direct read was made" "$(holds "$calls" "api repos/cybermonklabs/legion/pulls/7154")"
 check "fix+docs, all four right" "$(request text-checks "${fix_docs[@]}" "${four[@]}" &&
-  accepted_shape "$ci" "$PRODUCERS" text-checks "text-checks ")"
+  accepted_shape "$ci" text-checks "text-checks ")"
 check "a fork's pull request of the same branch name: a request naming none of the four is accepted" \
   "$(request text-checks "${on_pr[@]}" CI_SCOPE_GH_PULLS="$fixtures/pulls-fork.json" &&
-    accepted_shape "$ci" "$PRODUCERS" text-checks "text-checks ")"
+    accepted_shape "$ci" text-checks "text-checks ")"
 
 echo "case: a request accepts any check id, Dispatch's own forms among them, and keeps it whole in its notice"
 # check_id <id>: true when a request of text-checks naming check=<id> is accepted, its notice is one
@@ -656,7 +740,7 @@ check_id() {
   local line said_id
   line=$(notices)
   said_id=$(python3 -c 'import re, sys; print(re.sub("%(25|0D|0A)", lambda m: {"25": "%", "0D": "\r", "0A": "\n"}[m.group(1)], sys.argv[1].split(" check=", 1)[1]), end="")' "$line" 2>/dev/null || true)
-  if [ "$(accepted_shape "$ci" "$PRODUCERS" text-checks "text-checks ")" = true ] && [ "$said_id" = "$1" ] &&
+  if [ "$(accepted_shape "$ci" text-checks "text-checks ")" = true ] && [ "$said_id" = "$1" ] &&
     [ "$(wc -l <<<"$line")" = 1 ] && [ ! -e "$root/x" ]; then echo true; else echo false; fi
 }
 for id in c-test-at-head q:1 décision 'a b' "$(printf 'c%.0s' {1..300})"; do
@@ -732,14 +816,14 @@ refused "a failed read of the open list" "the read of the open pull requests who
 echo "case: when the commit's pull requests hold no open one whose head is the commit, the open list decides"
 request text-checks "${at_inside[@]}"
 check "a commit inside #7207's branch, not its head, none of the four values: accepted" \
-  "$(accepted_shape "$ci" "$PRODUCERS" text-checks "text-checks ")"
+  "$(accepted_shape "$ci" text-checks "text-checks ")"
 check "  after a read of the open list, on every page, as a GET" "$(holds "$calls" "$open_read")"
 request text-checks "${at_main[@]}"
 check "main's tip, whose pull requests name only the merged #7098, none of the four values, no open pull request at it: accepted" \
-  "$(accepted_shape "$ci" "$PRODUCERS" text-checks "text-checks ")"
+  "$(accepted_shape "$ci" text-checks "text-checks ")"
 check "  after a read of the open list" "$(holds "$calls" "$open_read")"
 check "a commit whose one pull request has it as its head but is closed, none of the four values: accepted" \
-  "$(request text-checks "${at_closed[@]}" && accepted_shape "$ci" "$PRODUCERS" text-checks "text-checks ")"
+  "$(request text-checks "${at_closed[@]}" && accepted_shape "$ci" text-checks "text-checks ")"
 refused "the head commit of the fork's open pull request #2653, which the commit's pull requests omit and the open list holds" \
   "$(at_commit "$fork_tip" "#2653" "$none_named")" JOB=text-checks "${at_fork[@]}"
 refused "a commit of main that the open pull request #7154 has as its head, the commit's pull requests naming only the merged #7098" \
@@ -772,11 +856,11 @@ check "  naming #7207 alone" "$(is "$(out refusal)" "$(at_commit "$pr_tip" "#720
 echo "case: the commit's reads are made only where they decide"
 request text-checks
 check "a request with none of the four values on a branch with no pull request, both commit reads answering []: accepted" \
-  "$(accepted_shape "$ci" "$PRODUCERS" text-checks "text-checks ")"
+  "$(accepted_shape "$ci" text-checks "text-checks ")"
 check "  its gh calls: the branch's list, the run's commit's pull requests and the open list, in that order" \
   "$(is "$calls" "$branch_read"$'\n'"$(commit_read "$head")"$'\n'"$open_read")"
 request text-checks "${on_pr[@]}" "${four[@]}"
-check "on #7154's head branch, all four values right: accepted" "$(accepted_shape "$ci" "$PRODUCERS" text-checks "text-checks ")"
+check "on #7154's head branch, all four values right: accepted" "$(accepted_shape "$ci" text-checks "text-checks ")"
 check "  its gh calls: the branch's list and the direct read of #7154, and no commit read" \
   "$(is "$calls" "api --paginate -X GET repos/cybermonklabs/legion/pulls -f state=open -f head=cybermonklabs:legion/INFRA-7684 -f per_page=100"$'\n'"api repos/cybermonklabs/legion/pulls/7154")"
 request text-checks "${on_pr[@]}" "${at_head[@]}"
@@ -787,7 +871,7 @@ echo "case: dispatch_reason refuses the two forms alone, read with GitHub's prec
 # reason_of <condition>: dispatch_reason of a job whose `if:` is <condition>, or null.
 reason_of() {
   jq -n -r -L "$script_dir" --arg condition "$1" \
-    'include "ci-job-graph"; {workflow: {jobs: {probe: {if: $condition}}}, producers: {}} | dispatch_reason("probe") // "null"'
+    'include "ci-job-graph"; {workflow: {jobs: {probe: {if: $condition}}}, documents: {}} | dispatch_reason("probe") // "null"'
 }
 while IFS='|' read -r label condition; do
   want=$label
@@ -812,15 +896,15 @@ null|${{ !cancelled() }}
 ROWS
 check "dispatch_reason reads private-names' whole condition in ci.yaml as no dispatch" \
   "$(is "$(jq -n -r -L "$script_dir" --argjson workflow "$(yq -o=json . "$ci")" \
-    'include "ci-job-graph"; {workflow: $workflow, producers: {}} | dispatch_reason("private-names")')" "$no_dispatch_reason")"
+    'include "ci-job-graph"; {workflow: $workflow, documents: {}} | dispatch_reason("private-names")')" "$no_dispatch_reason")"
 
-echo "case: a failure of the script fails the step, and is no refusal"
-printf '{\n' > "$work/broken-producers.yaml"
-PRODUCERS=$work/broken-producers.yaml request text-checks
-check "a request over a producers file that is no YAML: exit non-zero, no refusal and no output" \
-  "$(is "$([ "$status" -ne 0 ] && echo failed)|$outputs" "failed|{}")"
-PRODUCERS='' request text-checks
-check "a request with no producers file: exit non-zero, no refusal and no output" \
+echo "case: a called workflow that cannot be read fails the step, and is no refusal"
+broken=$work/broken/.github/workflows/ci.yaml
+mkdir -p "${broken%/*}"
+cp "${ci%/*}/"*.yaml "${broken%/*}/"
+printf '{\n' > "${broken%/*}/ci-job-tool-fallback.yaml"
+WORKFLOW=$broken request text-checks
+check "a request over a called workflow that is no YAML: exit non-zero, no refusal and no output" \
   "$(is "$([ "$status" -ne 0 ] && echo failed)|$outputs" "failed|{}")"
 
 # scripts_with <dir> <file> <text> <replacement> [<text> <replacement>]...: a directory of links to
@@ -866,9 +950,14 @@ done
 
 echo "case: each negative control fails the case it guards"
 QUIET=yes
-copy=$(scripts_with "$work/graph-no-producers" ci-job-graph.jq '_needs($member)[], _producers($member)[]' '_needs($member)[]')
-check "a ci-job-graph.jq that ignores the producers file starts tool-fallback without ci-images on the copy with no needs edge" \
-  "$(is "$(SCRIPTS=$copy fallback tool-fallback "$no_needs" "$work/fallback-producers.yaml")" false)"
+copy=$(scripts_with "$work/graph-no-producers" ci-job-graph.jq \
+  'wait_producers as $producers | _closure($job; $producers)' '_closure($job; {})')
+check "a ci-job-graph.jq that ignores native waits starts tool-fallback without ci-images on the copy with no needs edge" \
+  "$(is "$(SCRIPTS=$copy fallback tool-fallback "$no_needs")" false)"
+copy=$(scripts_with "$work/graph-all-owners" ci-job-graph.jq \
+  'then [$subjob] else $called.value end' 'then $called.value else $called.value end')
+check "a graph attributing every named sub-job to every caller fails the shared-called-file case" \
+  "$(is "$(SCRIPTS=$copy shared_request test "ci-images test typecheck ")" false)"
 copy=$(scripts_with "$work/graph-no-whole" ci-job-graph.jq $'($condition | _event_test)\n          or (conjuncts' '(conjuncts')
 check "a ci-job-graph.jq that reads no whole-condition event test accepts private-names" \
   "$(SCRIPTS=$copy request private-names && is "$(out refusal)" "")"
@@ -890,7 +979,7 @@ copy=$(scripts_with "$work/scope-no-gates" ci-scope.sh \
 check "a selector that leaves the step gates off fails the step-gate case" \
   "$(SCRIPTS=$copy request text-checks && is "$(out go_notices)|$(out dispatch_two_builds_go)" "|")"
 check "and the accepted-request case" \
-  "$(is "$(SCRIPTS=$copy request text-checks && accepted_shape "$ci" "$PRODUCERS" text-checks "text-checks ")" false)"
+  "$(is "$(SCRIPTS=$copy request text-checks && accepted_shape "$ci" text-checks "text-checks ")" false)"
 copy=$(scripts_with "$work/scope-one-page" ci-scope.sh '! pulls=$(gh_read gh api --paginate -X GET' '! pulls=$(gh_read gh api -X GET')
 SCRIPTS=$copy scope "${on_pr[@]}" CI_SCOPE_GH_PULLS="$fixtures/pulls-page-two.json" JOB=text-checks
 check "a selector that reads the list without --paginate fails the page-two case: the read is refused instead" \
@@ -918,8 +1007,8 @@ SCRIPTS=$copy request text-checks
 check "a selector whose commit read has no -X GET refuses a request of text-checks on a branch with no pull request" \
   "$(is "$(out refusal)" "the read of the open pull requests whose head is commit $head failed")"
 check "  and fails the accepted rows of the commit's reads" \
-  "$(is "$(SCRIPTS=$copy request text-checks "${at_inside[@]}" && accepted_shape "$ci" "$PRODUCERS" text-checks "text-checks ")|$(
-    SCRIPTS=$copy request text-checks "${at_main[@]}" && accepted_shape "$ci" "$PRODUCERS" text-checks "text-checks ")" "false|false")"
+  "$(is "$(SCRIPTS=$copy request text-checks "${at_inside[@]}" && accepted_shape "$ci" text-checks "text-checks ")|$(
+    SCRIPTS=$copy request text-checks "${at_main[@]}" && accepted_shape "$ci" text-checks "text-checks ")" "false|false")"
 copy=$(scripts_with "$work/scope-commit-one-page" ci-scope.sh \
   'gh api --paginate -X GET "repos/$GITHUB_REPOSITORY/commits/' 'gh api -X GET "repos/$GITHUB_REPOSITORY/commits/')
 SCRIPTS=$copy request text-checks "${at_page_two[@]}"

@@ -113,7 +113,7 @@
 #     `workflow_call` or whose `workflow_call` does not declare that input as such a string,
 #     and in any shape but `== ''`.
 #     One gate of one job is admitted as DATA rather than as a shape, the way
-#     NOT_A_BUILD_STEPS admits one run step: PINNED_IMAGE_GATES below lists a gate by
+#     NOT_A_BUILD_STEPS admits one run step: PINNED_IMAGE_GATES lists a gate by
 #     (workflow, job, the term's exact text) with the argument that makes it sound, and a
 #     term that matches an entry is passed over where every other term of that shape is
 #     refused. It is not a shape anyone can spell their way into: another workflow wanting
@@ -223,6 +223,7 @@ from pathlib import Path
 
 import yaml
 from ci_ok_classes import selection_read
+from ci_filter_sources import load_gate_files
 from workflow_paths import (
     DockerfileUnreadable,
     Filter,
@@ -477,10 +478,15 @@ class Unreadable(ValueError):
 # whose own text grows a build is refused rather than riding its entry. An entry matching no
 # step, or more than one, fails.
 #
-# Empty: this repository has no false positive today. Adding an entry is a reviewed edit here.
-NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
-    # (workflow file, job id, step id, the step's exact hitting commands, why it builds nothing)
-]
+# No owner declares a false positive today, so NOT_A_BUILD_STEPS is an empty aggregate.
+# Read every owner's declarations once, without running gates or relying on ci.yaml selection:
+# a workflow_call from release.yaml, or a fixture with no router, has the same build inputs.
+try:
+    NOT_A_BUILD_STEPS, PINNED_IMAGE_GATES, COMPUTED_BUILD_INPUTS, BUILD_PLUMBING_STEPS = load_gate_files(
+        {}, metadata=("NOT_A_BUILD_STEPS", "PINNED_IMAGE_GATES", "COMPUTED_BUILD_INPUTS", "BUILD_PLUMBING_STEPS"))
+except ValueError as exc:
+    print(f"::error::{exc}", file=sys.stderr)
+    raise SystemExit(1) from exc
 
 # THE ONE DATA HATCH FOR A GATE. Every gate this check reads as a shape answers one question:
 # which CHANGES reach the build. A gate that answers another question is refused, because a
@@ -502,38 +508,6 @@ NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
 # what the term reads, that the thing the trigger exists to guarantee is already true wherever
 # the term is false, and which other gate catches the case where it is not. An entry that
 # excuses no gate fails this check rather than rotting into an exemption nobody reviews again.
-PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
-    # (workflow file, job id, the gate term's exact text, the argument for it)
-    (
-        ".github/workflows/browser-image.yaml",
-        "build",
-        "steps.decide.outputs.publish == 'true'",
-        "that job's decide step reads the image at the digest .github/ci-images.yaml's row "
-        "pins and compares its legion.browser-image.source-sha256 label with the sha256 of "
-        "this build's whole recipe as this tree holds it — every file of the build context "
-        "directory .github/docker and .github/workflows/browser-image.yaml itself, hashed by "
-        ".github/scripts/ci_images.py's recipe_sha256 — and the term is false only where the "
-        "two are equal, that is, only where the package already serves, under the digest every "
-        "consumer pins, an image built from this very recipe. Every path ci.yaml's "
-        "`browser_image` filter selects that can change the image's bytes is therefore inside "
-        "what the term reads: the filter names .github/docker/**, which is the context "
-        "directory, and .github/workflows/browser-image.yaml, which holds the build step, its "
-        "`labels:`, `outputs:`, `platforms:`, `provenance:` and build-args and the pins of the "
-        "action and of the BuildKit image it runs in. Two more of its paths decide whether "
-        "this job runs and reach nothing the build receives: .github/workflows/ci.yaml, which "
-        "holds the job's `if:` and hands it one input, ci-ok-changes, which reaches the ci-ok "
-        "report, and .github/ci-gates/browser-image.py, the file the filter is kept in. What the "
-        "trigger exists to guarantee, that a change "
-        "to a build input produces the image the row pins, is therefore already true wherever "
-        "the build is skipped, and this gate cannot hide a changed input, because the hash of "
-        "every input is the thing it reads. The other half of the argument is rule 10 of "
-        ".github/scripts/check-ci-images.sh: it refuses a `built:` row whose published image "
-        "carries any other sha256 than the tree's recipe, so a head whose recipe moved while "
-        "its build was skipped — a read of the registry that answered wrongly, say — is "
-        "refused by that gate rather than merging quietly. Any failure of that read leaves "
-        "the term true and the build runs.",
-    ),
-]
 gate_excusals: list[str] = []
 gate_matches: dict[tuple[str, str, str, str], set[str]] = {}
 
@@ -545,33 +519,6 @@ gate_matches: dict[tuple[str, str, str, str], set[str]] = {}
 # DATA, by (workflow file, job id, the path, the argument for it), so a file joins the reading
 # of a build only where a reviewer wrote down which build computes what from it, and an entry
 # naming no build of a tree that holds its workflow fails rather than rotting.
-COMPUTED_BUILD_INPUTS: list[tuple[str, str, str, str]] = [
-    (
-        ".github/workflows/browser-image.yaml",
-        "build",
-        ".github/scripts/ci_images.py",
-        "that job's build step writes one label, "
-        "legion.browser-image.source-sha256=<the row step's `source` output>, and the row "
-        "step computes that output with this file's recipe_sha256, so this file's bytes "
-        "decide a label of the image the build pushes as surely as a `RUN` line does. They "
-        "decide the publish gate too: the decide step compares that same hash with the label "
-        "the package serves. A change here that no build followed would leave the published "
-        "image carrying a hash this file no longer computes, which rule 10 of "
-        ".github/scripts/check-ci-images.sh refuses, so the build this trigger starts is the "
-        "only way the row can move onto an image that gate admits.",
-    ),
-    (
-        ".github/workflows/worker-image.yaml",
-        "build",
-        "scripts/daemon-contract-order.sh",
-        "that job's contract_order step runs this file over the built commit's history and "
-        "hands what it prints to the build as LEGION_CONTRACT_ORDER, which the Dockerfile's go "
-        "stage links into `legion` as api.contractOrder, the order the daemon numbers its "
-        "contract entries in. So this file's bytes decide the binary the image ships as surely "
-        "as a COPY of it would, while the Docker build itself never reads it: .dockerignore "
-        "leaves out the .git it reads.",
-    ),
-]
 computed_matches: dict[tuple[str, str, str, str], bool] = {}
 
 
@@ -1727,7 +1674,7 @@ def scan_step(workflow, job_name, step: dict, gate_step: dict, origin: str, dept
         f"with docker/build-push-action so this check can read it, reword the command so it "
         f"does not read as a build (`--flag=value`), or {naming} and add "
         f"({str(workflow)!r}, {job_name!r}, its id, its commands, why it builds nothing) to "
-        f"NOT_A_BUILD_STEPS in this script in a reviewed PR"
+        f"NOT_A_BUILD_STEPS in this job's owner file under .github/ci-gates/ in a reviewed PR"
     )
 
 def scan_local_action(workflow, job_name, action: str, gate_step: dict, place: str, depth: int, checkouts: set[str], prefix: str) -> None:
@@ -1932,85 +1879,6 @@ BUILD_PLUMBING = {
 # tree, or none that the job's trigger would owe a pattern for. What may not: work of the
 # job's own, which is what makes the job do more than build — the filter gating it then owes
 # that work's files, and rule 6's other direction must leave that trigger alone.
-BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
-    # (workflow file, job id, step id, the step's exact commands, why it is the build's plumbing)
-    (
-        ".github/workflows/worker-image.yaml", "build", "image",
-        (
-            'image=$(.github/scripts/repo-paths.sh worker_image)',
-            'echo "IMAGE=$image" >> "$GITHUB_ENV"',
-        ),
-        "derives the repository this build pushes to and hands it to the build and push steps "
-        "through $GITHUB_ENV; .github/scripts/repo-paths.sh is the one file of the tree it "
-        "reads, and no pattern of the worker_image filter matches that script, so the step "
-        "justifies no breadth of the trigger",
-    ),
-    (
-        ".github/workflows/worker-image.yaml", "build", "meta",
-        (
-            'short="${BUILT_SHA::12}"',
-            'version_label="sha-$short"',
-            'if [ "$GITHUB_REF" = "refs/heads/main" ] && [ -n "$LEGION_VERSION" ]; then',
-            'version_label="$LEGION_VERSION"',
-            'fi',
-            '{',
-            'echo "built_sha=$BUILT_SHA"',
-            'echo "version_label=$version_label"',
-            'echo "tags=${IMAGE}:sha-${short}"',
-            '} >> "$GITHUB_OUTPUT"',
-        ),
-        "computes the image's tags and labels from the built commit and the caller's "
-        "legion_version input, and writes them to $GITHUB_OUTPUT for the push: it reads the "
-        "event context and no file at all",
-    ),
-    (
-        ".github/workflows/worker-image.yaml", "build", "record",
-        (
-            'test -n "$DIGEST"',
-            'REF="${IMAGE}@${DIGEST}"',
-            '{',
-            'echo "image=$IMAGE"',
-            'echo "digest=$DIGEST"',
-            'echo "ref=$REF"',
-            '} >> "$GITHUB_OUTPUT"',
-            '{',
-            'echo "### Worker image"',
-            'echo',
-            'echo "\\`$REF\\`"',
-            'echo',
-            'echo "Tag: \\`$TAG\\`"',
-            'echo',
-            'echo "Pin \\`runtime.kubernetes.image\\` to the digest reference above; the daemon refuses a tag."',
-            '} >> "$GITHUB_STEP_SUMMARY"',
-        ),
-        "publishes what the push produced — the digest the build step output, as this job's "
-        "outputs and as the run's summary: it reads earlier steps' outputs and no file at all",
-    ),
-    (
-        ".github/workflows/worker-image.yaml", "build", "contract_order",
-        (
-            "if grep -Eq '^const DaemonAPIVersion = [0-9]+$' packages/daemon/internal/api/version.go; then",
-            'echo "stamp=" >> "$GITHUB_OUTPUT"',
-            'exit 0',
-            'fi',
-            'git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main',
-            'stamp=$(bash scripts/daemon-contract-order.sh --stamp "$BUILT_SHA")',
-            'if [ -z "$stamp" ]; then',
-            'echo "::error::scripts/daemon-contract-order.sh printed no stamp for $BUILT_SHA, whose Dockerfile requires one"',
-            'exit 1',
-            'fi',
-            'echo "stamp=$stamp" >> "$GITHUB_OUTPUT"',
-        ),
-        "writes an empty stamp for a head from before the cutover to entry files, whose version.go "
-        "still declares `const DaemonAPIVersion = <n>` and whose Dockerfile takes no stamp; for any "
-        "other head it fetches the built commit's history and main's, with no blob, reads from "
-        "them the stamp of the built commit's contract entries, refuses an empty one, and writes "
-        "it to $GITHUB_OUTPUT for the build's LEGION_CONTRACT_ORDER argument. Beside "
-        "packages/daemon/internal/api/version.go, which the build's context holds, "
-        "scripts/daemon-contract-order.sh is the one file of the tree it reads, which "
-        "COMPUTED_BUILD_INPUTS holds the trigger to",
-    ),
-]
 
 PINNED_PLUMBING = {(w, j, i): texts for w, j, i, texts, _ in BUILD_PLUMBING_STEPS}
 

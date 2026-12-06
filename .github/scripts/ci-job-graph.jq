@@ -1,17 +1,23 @@
 # The jobs of .github/workflows/ci.yaml that a request of one job starts, whether a request may
 # name a job at all, and the flags a request writes, read off each job's own `needs:` and `if:`,
-# and the producers file. Selection facts come only from the caller formulas, including forwarded
-# step gates; this library is the closed reader shared by classes, rules and scope discovery.
+# and each job's native wait steps. Selection facts come only from the caller formulas, including
+# forwarded step gates; this library is the closed reader shared by classes, rules and scope
+# discovery.
 #
 # A library, included and never run alone:
 #   jq -L .github/scripts 'include "ci-job-graph"; prerequisites("tool-fallback")'
-# Its input is {"workflow": <ci.yaml>, "producers": <.github/wait-in-place-producers.yaml>},
-# each as `yq -o=json` prints it; with no "producers", no job has a producer.
+# Its input is {workflow: <ci.yaml>, documents: {<repository-relative called workflow path>:
+# <document>, ...}}, each document as `yq -o=json` prints it. Supply every local workflow ci.yaml's
+# jobs call.
 #
+#   wait_producers         {each router job with waits: its sorted, unique producer-job list},
+#                          read from WAIT_IN_PLACE_PRODUCERS in step env, including called jobs.
+#                          In a shared called file a sub-job named for a caller belongs only to
+#                          that caller; any other sub-job belongs to every caller.
 #   prerequisites($job)    the jobs a request of $job starts beside it, sorted: its `needs:` jobs
-#                          but changes, and the producers the producers file names for it, each of
-#                          those followed the same way until nothing is added. The request's
-#                          closure is $job and these.
+#                          but changes, and its native wait producers, each followed the same way
+#                          until nothing is added. The request's closure is $job and these.
+#   needs_prerequisites($job) the same closure over `needs:` alone, without wait edges.
 #   dispatch_reason($job)  why a request may not name $job, or null when it may: named_reason($job)
 #                          when it gives one. Any other job is ruled out when its `if:` admits no
 #                          workflow_dispatch, read in two forms alone, with GitHub's precedence
@@ -54,12 +60,45 @@ def _list: if . == null then [] elif type == "array" then . else [.] end;
 
 def _needs($job): .workflow.jobs[$job].needs | _list;
 
-def _producers($job): (.producers // {})[$job] | _list;
-
-def prerequisites($job):
+# The same source rows drive the aggregate and rule 28's source-attributed refusals.
+def _wait_steps:
   . as $graph
-  | def grow: (. + [.[] as $member | $graph | _needs($member)[], _producers($member)[] | select(. != "changes")]) | unique;
+  | (.workflow.jobs // {}) as $jobs
+  | (reduce ($jobs | to_entries[]) as $job ({};
+      ($job.value.uses // "") as $uses
+      | if $uses | startswith("./.github/workflows/") then
+          .[$uses | ltrimstr("./")] += [$job.key]
+        else . end)) as $callers
+  | (($jobs | to_entries[]
+      | {owners: [.key], path: ".github/workflows/ci.yaml", job: .key, steps: .value.steps}),
+     ($callers | to_entries[] as $called
+      | ($graph.documents[$called.key].jobs // {} | to_entries[])
+      | .key as $subjob
+      | {owners: (if ($called.value | length) > 1 and ($called.value | index($subjob)) != null
+                  then [$subjob] else $called.value end),
+         path: $called.key, job: $subjob, steps: .value.steps})) as $source
+  | ($source.steps // [] | to_entries[])
+  | select(.value.env | type == "object")
+  | select(.value.env | has("WAIT_IN_PLACE_PRODUCERS"))
+  | {owners: $source.owners, path: $source.path, job: $source.job, step: (.key + 1),
+     producers: ([.value.env.WAIT_IN_PLACE_PRODUCERS | tostring | splits("\\s+")
+                  | select(length > 0)] | unique)};
+
+def wait_producers:
+  reduce (_wait_steps | select(.producers | length > 0)) as $wait ({};
+    reduce $wait.owners[] as $owner (.;
+      .[$owner] = ((.[$owner] // []) + $wait.producers | unique)));
+
+def _closure($job; $producers):
+  . as $graph
+  | def grow: (. + [.[] as $member
+      | ($graph | _needs($member)[]), ($producers[$member] // [])[]
+      | select(. != "changes")]) | unique;
     [$job] | until(grow == .; grow) | . - [$job];
+
+def prerequisites($job): wait_producers as $producers | _closure($job; $producers);
+
+def needs_prerequisites($job): _closure($job; {});
 
 # _split_top($operator): the input split at each $operator outside parentheses and quoted strings,
 # each part stripped.

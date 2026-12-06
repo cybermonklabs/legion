@@ -5,9 +5,9 @@ and what ci-caches.yaml's browser-binaries fill must run, which workspaces
 ci_job_reads.py's WORKSPACES must name,
 that no other workflow of this repository runs on a merge group, what
 .github/workflows/ci-results.yaml, the workflow that reports CI results, with ci-results-push.yaml,
-which calls it, and the program checks of .dispatch/spec must hold, that the producers file
-(.github/wait-in-place-producers.yaml) names each job's wait-in-place producers, and which jobs a
-dispatch may start, read through .github/scripts/ci-job-graph.jq as the scope step's selector
+which calls it, and the program checks of .dispatch/spec must hold, that each producer a job's
+native wait steps name is a job of ci.yaml, and which jobs a dispatch may start, read through
+.github/scripts/ci-job-graph.jq as the scope step's selector
 reads them. None of them
 reads a filter, a gate or the closure of a go command, so none belongs in the filter-coverage
 engine beside them; check-ci-filters.sh's header numbers them 10, 12, 11, 13, 14, 16, 25, 27, 28
@@ -25,9 +25,7 @@ binaries-fill rule over ci-caches.yaml, the workflow each BINARIES_FILLS entry n
 table, since what this module imports is the engine's names, never the data's, and the
 merge-group rule over the workflow directory, which it reads itself, as the ci-results rule reads
 ci-results.yaml and ci-results-push.yaml there and the spec files of .dispatch/spec itself; the
-producers rule over ci.yaml, the workflows its jobs call and the producers file, which it reads
-itself, and the request rule over ci.yaml, the producers file and the changes job's outputs as
-ci.yaml reads them, in the file its changes job calls (ci_filter_coverage.read_router), through the
+producers and request rules over ci.yaml and the workflows its jobs call, through the
 job graph it runs jq on, read from the tree checked as the classes program rule 7 runs is. Rule 26,
 the report rule, is ci_report_rule.py's.
 
@@ -64,7 +62,6 @@ from ci_filter_coverage import (
     WORKFLOW,
     RepositoryInputError,
     around_reason,
-    called_job_owners,
     called_workflows,
     clean_dir,
     conditions,
@@ -74,13 +71,11 @@ from ci_filter_coverage import (
     load_repository_yaml,
     pin_difference,
     read_repository_text,
-    read_router,
     script_lines,
     squash,
     step_label,
     step_workdir,
     where_if,
-    workflow_callers,
 )
 from ci_report_rule import REPORT_FORMS_SHOWN, RESULTS_ACTION, report_lines, runs_results_action
 from workflow_paths import MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events
@@ -1555,97 +1550,32 @@ def check_ci_results_workflow(problems: list) -> None:
 
 
 # ------------------------------------------------- the producers each job waits for in place (rule 28)
-# A job that waits in place for a producer, rather than through `needs:`, names the producers in
-# the WAIT_IN_PLACE_PRODUCERS env of its wait step (space-separated job ids of ci.yaml), and the
-# producers file lists the same ids for it, which `.github/scripts/ci-job-graph.jq#prerequisites`
-# reads, so a request of the job starts its producers beside it. A wait step without its entry
-# would wait on a request for a producer the request never started; an entry without its step
-# would start a producer nothing waits for. dispatch://INFRA-7838 adds the first wait steps and
-# entries.
-PRODUCERS_FILE = ".github/wait-in-place-producers.yaml"
+# WAIT_IN_PLACE_PRODUCERS in a step's env names space-separated job ids of ci.yaml. The job graph
+# derives them, including called jobs, so a request starts every producer its closure waits for.
+# Rule 28 refuses an unknown producer at the native wait step that names it.
 WAIT_ENV = "WAIT_IN_PLACE_PRODUCERS"
 
 
-def read_producers() -> tuple:
-    """The producers file's entries, and None; or None and why the file cannot be read: it is
-    missing, the YAML parser refuses it, or it holds no mapping."""
-    path = REPO / PRODUCERS_FILE
-    if not path.is_file():
-        return None, "it is missing"
-    try:
-        entries = load_repository_yaml(path)
-    except RepositoryInputError as exc:
-        return None, f"it cannot be read: {exc.cause}"
-    if not isinstance(entries, dict):
-        return None, "it holds no mapping of job ids to lists of producer job ids (an empty file is `{}`)"
-    return entries, None
-
-
-def wait_producers(documents: dict) -> dict:
-    """{a job of ci.yaml: the producers the WAIT_ENV of a step of it names}, the steps of a job a
-    workflow it calls holds among them (called_job_owners says which of that file's jobs run under
-    it). A job with no such step is not in it."""
-    document = documents[WORKFLOW]
-    callers = workflow_callers(document)
-    named: dict = defaultdict(set)
-    for job_id, job in (document.get("jobs") or {}).items():
-        job = job if isinstance(job, dict) else {}
-        steps = list(job.get("steps") or [])
-        path = str(job.get("uses", "")).removeprefix("./")
-        for called_id, called in ((documents.get(path) or {}).get("jobs") or {}).items():
-            if job_id in called_job_owners(callers.get(path, [job_id]), called_id):
-                steps += (called or {}).get("steps") or []
-        for step in steps:
-            env = (step or {}).get("env") if isinstance(step, dict) else None
-            if isinstance(env, dict) and WAIT_ENV in env:
-                named[job_id] |= set(str(env[WAIT_ENV]).split())
-    return named
-
-
 def check_wait_producers(documents: dict, problems: list) -> None:
-    """Rule 28: for each job of ci.yaml, the producers the WAIT_ENV of its wait steps name equal
-    the producers file's entry for it; every key and every producer of the file is a job id of
-    ci.yaml, and no key has an empty list. A missing or unreadable file is refused: the selector
-    reads it on every request. Reads ci.yaml and the workflows its jobs call."""
-    entries, unread = read_producers()
-    if unread is not None:
-        problems.append(error(PRODUCERS_FILE, f"{PRODUCERS_FILE} is refused by rule 28: {unread}, and the scope "
-                                              f"step's selector reads it for every request's closure"))
+    """Rule 28: every native wait producer is a job of ci.yaml. Read the same jq derivation as
+    the scope selector, keeping the source workflow, job and step for an unknown producer."""
+    import ci_ok_classes
+
+    try:
+        waits = ci_ok_classes.run_jq(
+            ["-L", str(REPO / Path(JOB_GRAPH).parent), 'include "ci-job-graph"; [_wait_steps]'],
+            {"workflow": documents[WORKFLOW], "documents": documents})
+    except ci_ok_classes.Unreadable as refusal:
+        problems.append(error(JOB_GRAPH, f"rule 28 runs {JOB_GRAPH} over {WORKFLOW} and its called workflows, "
+                                         f"and jq cannot: {' '.join(str(refusal).split())}"))
         return
-    ids = set((documents[WORKFLOW].get("jobs") or {}))
-    file_entries: dict = {}
-    for key, value in entries.items():
-        if str(key) not in ids:
-            problems.append(error(PRODUCERS_FILE, f"{PRODUCERS_FILE} has an entry for {key}, which is no job id of "
-                                                  f"{WORKFLOW}"))
-            continue
-        if not (isinstance(value, list) and all(isinstance(p, str) for p in value)):
-            problems.append(error(PRODUCERS_FILE, f"{PRODUCERS_FILE}'s entry for {key} is {value!r}, and an entry "
-                                                  f"is a list of producer job ids of {WORKFLOW}"))
-            continue
-        if not value:
-            problems.append(error(PRODUCERS_FILE, f"{PRODUCERS_FILE}'s entry for {key} is an empty list: a job that "
-                                                  f"waits for no producer has no entry"))
-            continue
-        for producer in value:
+    ids = set(documents[WORKFLOW].get("jobs") or {})
+    for wait in waits:
+        for producer in wait["producers"]:
             if producer not in ids:
-                problems.append(error(PRODUCERS_FILE, f"{PRODUCERS_FILE}'s entry for {key} names {producer}, which is "
-                                                      f"no job id of {WORKFLOW}"))
-        file_entries[str(key)] = set(value)
-    named = wait_producers(documents)
-    for job_id in sorted(ids):
-        waits, listed = named.get(job_id, set()), file_entries.get(job_id)
-        if listed is None and str(job_id) in map(str, entries):
-            continue  # refused above
-        listed = listed or set()
-        if waits == listed:
-            continue
-        shown_waits = " ".join(sorted(waits)) or "nothing"
-        shown_listed = " ".join(sorted(listed)) or "no entry"
-        problems.append(error(PRODUCERS_FILE, f"job {job_id} of {WORKFLOW} waits in place for {shown_waits} (the "
-                                              f"{WAIT_ENV} of its wait steps), and {PRODUCERS_FILE} names "
-                                              f"{shown_listed} for it: the two must name the same producers, so that "
-                                              f"a request of {job_id} starts each producer it waits for and no other"))
+                problems.append(error(wait["path"], f"job {wait['job']} of {wait['path']}, step {wait['step']}, "
+                                      f"names {producer} in {WAIT_ENV}, which is no job id of {WORKFLOW}; "
+                                      f"router job(s) {', '.join(wait['owners'])} wait for that producer"))
 
 
 # ------------------------------------------------- which jobs a dispatch starts (rule 29)
@@ -1653,7 +1583,7 @@ def check_wait_producers(documents: dict, problems: list) -> None:
 # every other job is skipped on every dispatch (the architect's Decision 16 of dispatch://INFRA-7843).
 # Which jobs a request may name, each request's closure, the flags of the changes job and its step
 # gates are read by running .github/scripts/ci-job-graph.jq, the program the scope step's selector
-# runs, over ci.yaml and the producers file, so the rule and the selector read one program. Each
+# runs, over ci.yaml and its called workflows, so the rule and the selector read one program. Each
 # such job, one CI_OK_EXEMPT names included, is held to a closed list of top-level conjuncts of its
 # `if:`, split as that program splits a condition (its conjuncts function: `${{ }}` off, at the
 # top-level `||`, then at the top-level `&&`, each part's enclosing parentheses off), and compared
@@ -1663,10 +1593,11 @@ GRAPH_PROGRAM = """include "ci-job-graph";
 . as $graph
 | ($graph.workflow.jobs // {} | keys) as $ids
 | ($graph | flags) as $flags
+| ($graph | wait_producers) as $producers
 | {reasons: (reduce $ids[] as $id ({}; .[$id] = ($graph | dispatch_reason($id)))),
    by_name: [$ids[] | select(named_reason(.) != null)],
-   closures: (reduce $ids[] as $id ({}; .[$id] = ($graph | prerequisites($id)))),
-   needs_closures: (reduce $ids[] as $id ({}; .[$id] = ($graph | .producers = {} | prerequisites($id)))),
+   closures: (reduce $ids[] as $id ({}; .[$id] = ($graph | _closure($id; $producers)))),
+   needs_closures: (reduce $ids[] as $id ({}; .[$id] = ($graph | needs_prerequisites($id)))),
    conjuncts: (reduce $ids[] as $id ({}; .[$id] = ($graph | conjuncts($id)))),
    flags: $flags,
    gates: ($graph | step_gates($flags))}"""
@@ -1731,7 +1662,7 @@ def needs_of(job) -> list:
     return [needs] if isinstance(needs, str) else [str(n) for n in needs or []]
 
 
-def check_request_conditions(document: dict, problems: list) -> None:
+def check_request_conditions(documents: dict, problems: list) -> None:
     """Rule 29: each job a request may name starts on a successful request of it and on no other
     dispatch, and each job the list does not reach is skipped on every dispatch.
 
@@ -1751,18 +1682,18 @@ def check_request_conditions(document: dict, problems: list) -> None:
 
     A job that dispatch_reason does not refuse and whose closure holds a job it refuses is not
     reached by the list, and must be skipped on every dispatch: it must reach a job that
-    dispatch_reason refuses by its `if:` (not by name: named_reason) through `needs:` alone, since the
-    producers file is no `needs:` edge, and where its `if:` holds a status function but a bare
+    dispatch_reason refuses by its `if:` (not by name: named_reason) through `needs:` alone, since
+    a wait-in-place producer is no `needs:` edge, and where its `if:` holds a status function but a bare
     success(), which turns GitHub's implicit success() off, it must hold `needs.<id>.result !=
     'skipped'` for a job <id> of its `needs:` on that path. A closure holding a job refused by name
     or no job at all is refused too.
 
     A workflow whose `on:` holds neither workflow_dispatch nor workflow_call, through which a
     dispatched caller runs it, never runs on a dispatch, so it has no job this rule holds."""
+    document = documents[WORKFLOW]
     if not set(events(document)) & {"workflow_dispatch", WORKFLOW_CALL}:
         return
     jobs = document.get("jobs") if isinstance(document.get("jobs"), dict) else {}
-    producers, _ = read_producers()
     # Imported here, not at the top, as ci_filter_coverage's check_ci_ok imports it: only a run of
     # rule 29 or rule 7 needs the jq runner.
     import ci_ok_classes
@@ -1771,12 +1702,12 @@ def check_request_conditions(document: dict, problems: list) -> None:
     # checked, as the scope step reads it: each job's reason or null, the jobs refused by name,
     # each job's closure and its closure over `needs:` alone, each job's top-level conjuncts
     # (`{or, parts}`), the flags of the changes job and {each step gate: the jobs that read it}.
-    # The changes job's outputs are handed to it as `changes_outputs` beside ci.yaml, read as ci.yaml
-    # reads them (read_router), in the file ci.yaml's changes job calls for its steps; a refusal
-    # of that reading is rule 19's to report.
+    # ci.yaml is handed to it beside every workflow its jobs call (`documents`), whose native wait
+    # steps give each closure its wait-in-place producers; the flags come from the callers' own
+    # selection formulas.
     try:
         graph = ci_ok_classes.run_jq(["-L", str(REPO / Path(JOB_GRAPH).parent), GRAPH_PROGRAM],
-                                     {"workflow": document, "producers": producers or {}})
+                                     {"workflow": document, "documents": documents})
     except ci_ok_classes.Unreadable as refusal:
         problems.append(error(JOB_GRAPH, f"rule 29 runs {JOB_GRAPH} over {WORKFLOW}, and jq cannot: "
                                          f"{' '.join(str(refusal).split())}"))
@@ -1910,10 +1841,10 @@ def check_request_conditions(document: dict, problems: list) -> None:
             continue
         refused = set(refused_in(graph["needs_closures"].get(j, [])))
         if not refused:
-            problems.append(error(WORKFLOW, f"job {j} is refused on a request only through {PRODUCERS_FILE}: its "
+            problems.append(error(WORKFLOW, f"job {j} is refused on a request only through a wait-in-place producer: its "
                                             f"closure holds {', '.join(members)}, which {JOB_GRAPH}#dispatch_reason "
-                                            f"refuses ({reasons.get(members[0])}), as a producer, and the producers "
-                                            f"file is no `needs:` edge, so GitHub starts {j} on a dispatch its own "
+                                            f"refuses ({reasons.get(members[0])}), as a producer, and a wait "
+                                            f"is no `needs:` edge, so GitHub starts {j} on a dispatch its own "
                                             f"`if:` admits, though no request of it is accepted; rule 29 refuses it: "
                                             f"give it a `needs:` on {members[0]}, or an `if:` that admits no "
                                             f"workflow_dispatch"))

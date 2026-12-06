@@ -1,3 +1,6 @@
+CHECK_STEP = "Check every CI filter matches every file its job reads"
+TC_LINKS_STEP = "Check no command or self-starting test binary links testcontainers-go"
+ACTIONLINT_STEP = "Check every workflow file with actionlint"
 # This check itself: it lists every module's packages (vet mode: each package directory, its
 # dependencies' and the test files, without the files tests read), reads the target lists
 # the runs above expand, reads every workflow of .github/workflows, and is its own script,
@@ -48,9 +51,6 @@ GATE = gate("ci_filters", "ci-filters", runs=[
                                              "cache fill workflows, which ci_filter_coverage.main() runs"),
     (".github/scripts/ci-job-graph.jq", "`.github/scripts/ci_workflow_rules.py#JOB_GRAPH` names the program rule 29 "
                                         "runs over ci.yaml, the one the scope step's selector runs"),
-    (".github/wait-in-place-producers.yaml", "`.github/scripts/ci_workflow_rules.py#PRODUCERS_FILE` names the file "
-                                             "rule 28 holds to each job's wait steps and rule 29 reads each "
-                                             "closure through"),
     (".github/scripts/ci_report_rule.py", "check-ci-filters.sh's report rule, rule 26, which "
                                           "ci_filter_coverage.main() runs"),
     (".github/scripts/workflow_paths.py", "ci_filter_coverage.py reads filters through it, and "

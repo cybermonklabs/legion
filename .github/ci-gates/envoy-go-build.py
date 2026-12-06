@@ -1,3 +1,105 @@
+# This job's exact memberships in shared Go-test exceptions, keyed by package/functions.
+GO_TEST_STEPS = {
+    ('github.com/sjawhar/envoy/internal/dispatch/pmdoc', None): frozenset({
+        ('.github/workflows/ci-job-envoy-go-build.yaml', "Test pmdoc's tables in a build without inlining"),
+    }),
+}
+# The leg placements and outside runners owned by this job. go_legs.module_entry
+# joins these with the other owners and the module-wide policy in go-legs.yaml.
+LEG_ENTRIES = {
+    'packages/envoy': {
+        # Packages of the module no leg runs, each with the job that does.
+        'elsewhere': {
+            'internal/dispatch/architecture/notes': 'envoy-go-build',
+            'internal/runnerlog': 'envoy-go-build',
+            'internal/dispatch/specgraph': 'envoy-go-build',
+            'cmd/architecture-check': 'envoy-go-build',
+            'cmd/spec-check': 'envoy-go-build',
+            'cmd/ci-report': 'envoy-go-build',
+            'listenerwire': 'envoy-go-build',
+            'internal/wirecheck': 'envoy-go-build',
+        },
+    },
+}
+ENVOY_DARWIN_VET = "Vet envoy for darwin, its tagged tests included"
+# The steps whose go commands are not in the simple form, pinned whole: envoy-go-build's
+# pack step, envoy-smoke's schema step, and the tag steps below.
+PACK_STEP = "Pack envoy binaries"
+PACK_SCRIPT = """\
+for arch in $(jq -r '.envoy[]' ../../.github/go-release-targets.json); do
+  out="../../out/pr-artifacts/envoy-$arch"
+  mkdir -p "$out"
+  GOOS=linux GOARCH=$arch go build -buildvcs=false -o "$out/envoy-listener" ./cmd/listener
+  GOOS=linux GOARCH=$arch ../../scripts/go-third-party-notices.sh "$out/THIRD_PARTY_NOTICES" ./cmd/listener
+  tar czf "../../out/pr-artifacts/legion-envoy-$arch.tar.gz" -C "$out" envoy-listener THIRD_PARTY_NOTICES
+  tar tzvf "../../out/pr-artifacts/legion-envoy-$arch.tar.gz"
+done"""
+# The architecture-note and spec-file rules and the commands that run them, which envoy-go-build
+# tests in a step of their own: they need no database, so they run there on every push, and that
+# step is their one run. Both that step's package list and the unit step's exclusion of them are
+# built from this list, so go-test-step-expansion.py finds no pair the two steps both run and
+# neither step can come to name a package the other does not leave out.
+NOTE_AND_SPEC_PACKAGES = ["internal/dispatch/architecture/notes", "internal/runnerlog", "internal/dispatch/specgraph",
+                          "cmd/architecture-check", "cmd/spec-check", "cmd/ci-report"]
+NOTE_AND_SPEC_STEP = "Test the architecture-note and spec-file rules and their commands"
+NOTE_AND_SPEC_PKGS = [f"./{p}/" for p in NOTE_AND_SPEC_PACKAGES]
+NOTE_AND_SPEC_TEXT = "go test -count=1 " + " ".join(NOTE_AND_SPEC_PKGS)
+
+# listenerwire's tests and wirecheck's, the tool its clients test runs, which envoy-go-build runs
+# in a step of their own, their one run. clients_test.go type-checks the daemon's listener clients
+# (its //ci: lines), so run in envoy-go's unit step a change to one of those daemon packages would
+# start that whole job, its database and its 20-minute unit step, for one type check. They need no
+# database. As with the architecture-note and spec-file packages, that step's package list and the
+# unit step's exclusion are built from this one list.
+LISTENERWIRE_PACKAGES = ["listenerwire", "internal/wirecheck"]
+LISTENERWIRE_STEP = "Test the listener's wire package, its clients and wirecheck"
+LISTENERWIRE_PKGS = [f"./{p}/" for p in LISTENERWIRE_PACKAGES]
+LISTENERWIRE_TEXT = "go test -count=1 " + " ".join(LISTENERWIRE_PKGS)
+# ---------------------------------------------------------------- the web app's display fixture
+# The tests of internal/dispatch/pmdoc that touch the committed display-tree fixture the web
+# app's own unit tests draw. `packages/envoy/internal/dispatch/pmdoc/web_fixtures_test.go#TestWebDisplayFixture` is the one whose
+# subject it is. Its `--check` is a flag of its own (`packages/envoy/internal/dispatch/pmdoc/web_fixtures_test.go#checkWebFixture`): with it
+# the test compares the committed fixture with what this build makes and fails where they
+# differ, and without it it writes that fixture and asserts nothing. So the fixture step below is
+# the run with a requirement behind it, and the envoy-go unit step - which runs every package of
+# the module the race lane, internal/integration and the text checks leave it, pmdoc among them -
+# skips the test by name: a second run there would rewrite the committed file and pass whatever
+# that file held, so the pair would run twice per run of the router with nothing asked of the
+# second (dispatch://INFRA-1413). The other test,
+# `packages/envoy/internal/dispatch/pmdoc/web_fixtures_test.go#TestTheWebFixtureFindsItsFilesFromAnyDirectory`, stats that the same file
+# exists, and an existence check is a read by this table's own rule (the contracts gate declares
+# skills/dispatch-writing-specs/SKILL.md for an existsSync alone), so it runs in the fixture step
+# too and the unit step skips it, which leaves the fixture a read of the fixture step alone.
+# Both step texts are built from this one list, and check-ci-filters.sh pins each step's whole
+# script, so the -skip and the -run cannot come to name different tests.
+WEB_FIXTURE_TESTS = ["TestWebDisplayFixture", "TestTheWebFixtureFindsItsFilesFromAnyDirectory"]
+WEB_FIXTURE_PACKAGE = "internal/dispatch/pmdoc"
+WEB_FIXTURE_SOURCE = f"{ENVOY}/{WEB_FIXTURE_PACKAGE}"
+FIXTURE_STEP = "Check the web app's display-tree fixture is up to date"
+WEB_FIXTURE_PATTERN = names_pattern(WEB_FIXTURE_TESTS)
+# The fixture check's `-run` and its `-args --check` are not flags the simple form reduces, and
+# they move no closure: the whole pmdoc package compiles, whichever test the run selects.
+FIXTURE_SCRIPT = f"{gotestsum_prefix('web-display-fixture')} -count=1 -run {WEB_FIXTURE_PATTERN} ./{WEB_FIXTURE_PACKAGE}/ -args --check"
+# pmdoc's readers on tables in a build made without inlining (-gcflags=all=-l), envoy-go-build's
+# step of its own: goldmark builds pmdoc's readers through an interface, which Go's initialization
+# order does not look through, so a reader that copies a variable of pmdoc can be handed nil in
+# that build alone. The table tests read through the block reader, and the display fixture test
+# through the display reader. Its `-run` and `-gcflags` are not flags the simple form reduces, and
+# they move no closure: the whole pmdoc package compiles, whichever test the run selects.
+NO_INLINE_TABLE_STEP = "Test pmdoc's tables in a build without inlining"
+NO_INLINE_TABLE_SCRIPT = (f"{gotestsum_prefix('pmdoc-tables-no-inline')} -count=1 -gcflags=all=-l "
+                          f"-run '^(TestTable.*|TestReadForDisplayMatchesItsFixtures)$' ./{WEB_FIXTURE_PACKAGE}/")
+# The check that no migration a database may have run is edited without its replaces line: a
+# script that builds the command with `go build` and runs the binary, so pinned whole, and the Run
+# stands for the command it compiles. EDITED_MIGRATIONS_BASE, which the step runs first, picks the
+# base and starts no go command.
+EDITED_MIGRATIONS_STEP = "Check that no migration a database may have run is edited without its replaces line"
+EDITED_MIGRATIONS_SCRIPT = "\n".join([
+    f'base=$(../../{EDITED_MIGRATIONS_BASE})',
+    'echo "base=$base" >> "$GITHUB_OUTPUT"',
+    'go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations',
+    '"$RUNNER_TEMP/edited-migrations" --base "$base"',
+])
 PROGRAMS = [
     ("envoy_go_build", "packages/envoy/internal/dispatch/pmdoc/gen",
      "ci-job-envoy-go-build.yaml's envoy-go-build job: Typecheck pmdoc's generator scripts "

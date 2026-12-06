@@ -1,3 +1,4 @@
+BROWSER_PR_JOB = "dispatch-browser-pr"
 # The pull-request lane runs the same suite as dispatch-browser, so it takes the same union.
 LISTED = [
     ("dispatch_browser_pr", "packages/contracts/src", ("dispatch_ui", "dispatch_two_builds_go"),

@@ -6,8 +6,8 @@
 # ci_job_reads.py's hold to refuse (hold_daemon_legs), since a leg sees only its own job's legs;
 # check-ci-filters.test.sh holds that one.
 #
-# Each case builds a small repository: a copy of go_legs.py (which reads the repository it sits
-# in), a .github/go-legs.yaml, and a Go module `mod` with no requirement, so `go list ./...` runs
+# Each case builds a small repository: copies of go_legs.py and its AST-only gate loader, shared
+# module policy and job-owned gate placements, and a Go module `mod` with no requirement, so `go list ./...` runs
 # with no network and no module cache. The module holds packages a, b, b/c and testonly (only a
 # _test.go file, which go list counts as a package), and tagged, whose one file a build constraint
 # excludes, which go list does not.
@@ -33,15 +33,26 @@ export GOWORK=off GOFLAGS='' GOPROXY=off GOTOOLCHAIN=local
 # every fixture here, and the cases about that line change it in the text they pass.
 tree() {
   local root="$work/$1" text="$2"
-  mkdir -p "$root/.github/scripts" "$root/mod/a" "$root/mod/b/c" "$root/mod/testonly" "$root/mod/tagged"
-  cp "$script_dir/go_legs.py" "$root/.github/scripts/"
+  mkdir -p "$root/.github/scripts" "$root/.github/ci-gates" "$root/mod/a" "$root/mod/b/c" "$root/mod/testonly" "$root/mod/tagged"
+  cp "$script_dir/go_legs.py" "$script_dir/ci_filter_sources.py" "$root/.github/scripts/"
   printf 'module example.com/mod\n\ngo 1.21\n' > "$root/mod/go.mod"
   printf 'package a\n' > "$root/mod/a/a.go"
   printf 'package b\n' > "$root/mod/b/b.go"
   printf 'package c\n' > "$root/mod/b/c/c.go"
   printf 'package testonly\n\nimport "testing"\n\nfunc TestX(t *testing.T) {}\n' > "$root/mod/testonly/x_test.go"
   printf '//go:build never\n\npackage tagged\n' > "$root/mod/tagged/t.go"
-  printf '%s\n' "$text" > "$root/.github/go-legs.yaml"
+  python3 - "$root" "$text" <<'PY'
+import pathlib, pprint, sys, yaml
+root = pathlib.Path(sys.argv[1])
+document = yaml.safe_load(sys.argv[2])
+policy = {module: {"twice": entry["twice"]} if "twice" in entry else {} for module, entry in document.items()}
+placements = {module: {key: value for key, value in entry.items() if key != "twice"}
+              for module, entry in document.items()}
+(root / ".github/go-legs.yaml").write_text(yaml.safe_dump(policy, sort_keys=False))
+(root / ".github/ci-gates/job.py").write_text(
+    "LEG_ENTRIES = " + pprint.pformat(placements, sort_dicts=False) + "\n"
+    "raise RuntimeError('standalone legs must not execute the gate')\n")
+PY
   echo "$root"
 }
 
@@ -75,6 +86,25 @@ exit=0")"
 check "and says how many of the module's packages they are" "$(contains "$(err)" "leg 1 of job runs 2 of the 4 packages of mod")"
 check "leg 2 prints its own" "$(is "$(legs "$root" job 2)" "./b/c/
 exit=0")"
+
+echo "case: string and integer leg keys name the same legs"
+root=$(tree string-keys "${whole/    1:/    \"1\":}")
+check "a string key prints the same packages" "$(is "$(legs "$root" job 1)" "./b/
+./a/
+exit=0")"
+
+echo "case: duplicate owner fragments are refused instead of overwriting a job"
+root=$(tree duplicate-fragment "$whole")
+cp "$root/.github/ci-gates/job.py" "$root/.github/ci-gates/other.py"
+check "the listing is refused" "$(contains "$(legs "$root" job 1)" '^exit=2$')"
+check "naming the duplicate job" "$(contains "$(err)" 'duplicate mod/job')"
+
+echo "case: duplicate outside runners are refused instead of overwriting a package"
+root=$(tree duplicate-outside "$whole")
+printf "LEG_ENTRIES = {'mod': {'elsewhere': {'testonly': 'a-different-job'}}}\n" \
+  > "$root/.github/ci-gates/other.py"
+check "the listing is refused" "$(contains "$(legs "$root" job 1)" '^exit=2$')"
+check "naming the duplicate outside package" "$(contains "$(err)" 'duplicate mod/elsewhere/testonly')"
 
 echo "case: a package no place names (a new package, or one taken out of a leg) runs in one leg"
 # The last leg of the job `unlisted` names runs it, after the leg's own packages, and every leg
