@@ -30,13 +30,19 @@ func withoutBase(item Item) Item {
 }
 
 // fakeOp is the op the process tests put first on PATH: it writes its arguments, one a line, and
-// its standard input under OP_FAKE_RECORD, then fails as op 2.41.1 fails for an item the vault does
-// not hold when OP_FAKE_MISSING names one, and otherwise prints the file OP_FAKE_ANSWER names.
+// its standard input under OP_FAKE_RECORD, then fails as op 2.41.1 failed on the test vault for an
+// id the vault does not hold when OP_FAKE_MISSING names one (opMissingItem), fails writing
+// OP_FAKE_STDERR on its standard error when that is set, and otherwise prints the file
+// OP_FAKE_ANSWER names.
 const fakeOp = `#!/bin/sh
 printf '%s\n' "$@" > "$OP_FAKE_RECORD/args"
 cat > "$OP_FAKE_RECORD/stdin"
 if [ -n "$OP_FAKE_MISSING" ]; then
-  echo "[ERROR] 2026/11/23 09:30:00 \"$OP_FAKE_MISSING\" isn't an item in the \"cipher-example\" vault. Specify the item with its UUID, name, or domain." >&2
+  echo "[ERROR] 2026/11/23 09:30:00 unable to process element 1: \"$OP_FAKE_MISSING\" isn't an item in the \"cipher-example\" vault (including Archived items). Specify the item with its UUID, name, or domain." >&2
+  exit 1
+fi
+if [ -n "$OP_FAKE_STDERR" ]; then
+  printf '%s\n' "$OP_FAKE_STDERR" >&2
   exit 1
 fi
 cat "$OP_FAKE_ANSWER"
@@ -69,6 +75,7 @@ func putFakeOpOnPath(t *testing.T, answers ...string) string {
 	t.Setenv("OP_FAKE_RECORD", record)
 	t.Setenv("OP_FAKE_ANSWER", answer)
 	t.Setenv("OP_FAKE_MISSING", "")
+	t.Setenv("OP_FAKE_STDERR", "")
 	return record
 }
 
@@ -156,6 +163,34 @@ func TestOpGetOfAMissingItemIsNotFound(t *testing.T) {
 	_, err := NewOpClient(opVault, runProcess).Get(context.Background(), missing)
 	if !errors.Is(err, secretstore.ErrNotFound) {
 		t.Fatalf("Get(%s) = %v, want ErrNotFound", missing, err)
+	}
+}
+
+// TestOpReadsItsRefusalsByWhatOpWrites: op's standard error is the only place its refusals say
+// which they are, so the client is held to op's own words. The denial is what op 2.41.1 wrote
+// on the test vault for the read-only token's create; the two at the request limit are 1Password's
+// documented texts for the hourly and the daily limit (https://www.1password.dev/service-accounts/
+// rate-limits), which no run spends the account's shared requests to provoke.
+func TestOpReadsItsRefusalsByWhatOpWrites(t *testing.T) {
+	for _, row := range []struct {
+		name, stderr string
+		want         error
+	}{
+		{"the read-only token's create", "[ERROR] 2026/12/06 07:55:17 unable to process line 1: Permission: (101) You do not have permission to perform this action", ErrDenied},
+		{"the hourly limit", "Error: [ERROR] (429) Too Many Requests: You've reached the maximum number of this type of requests this service account is allowed to make. Please retry in 59 minutes or try other requests.", ErrRateLimited},
+		{"the daily limit", "Error: [ERROR] (429) Too Many Requests: You've reached the maximum number of this type of requests this 1Password account is allowed to make. Please retry in 23 hours and 59 minutes or try other requests.", ErrRateLimited},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			putFakeOpOnPath(t, os.DevNull)
+			t.Setenv("OP_FAKE_STDERR", row.stderr)
+			_, err := NewOpClient(opVault, runProcess).Create(context.Background(), Item{Title: "cipher-deel-api-key", Credential: "v"})
+			if !errors.Is(err, row.want) {
+				t.Fatalf("a create op refused with %q = %v; want %v", row.stderr, err, row.want)
+			}
+			if strings.Contains(err.Error(), "You") {
+				t.Errorf("the error %q quotes op's text, which can quote what a write sent", err)
+			}
+		})
 	}
 }
 

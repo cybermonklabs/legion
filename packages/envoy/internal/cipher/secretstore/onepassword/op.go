@@ -54,10 +54,16 @@ func (e *opError) Error() string { return e.command + ": " + e.err.Error() }
 
 func (e *opError) Unwrap() error { return e.err }
 
-// What op 2.41.1 writes on its standard error for an item the vault does not hold: `"<item>"
-// isn't an item in the "<vault>" vault.` And, provisional until the live run on the test vault
-// records op's own texts, the words of a refusal of the sign-in and of one at 1Password's request
-// limit, matched case-insensitively.
+// The words of op's standard error this client reads, matched case-insensitively. Measured with op
+// 2.41.1 on the test vault: an id the vault does not hold, in the bulk get the client sends,
+// answers `unable to process element 1: "<id>" isn't an item in the "<vault>" vault (including
+// Archived items). Specify the item with its UUID, name, or domain.`, and the read-only token's
+// create answers `unable to process line 1: Permission: (101) You do not have permission to
+// perform this action`. A refusal at 1Password's request limit is not provoked, since it would
+// spend the requests the account shares; 1Password documents it, for the hourly and the daily
+// limit alike, as `Error: [ERROR] (429) Too Many Requests: You've reached the maximum number of
+// this type of requests …` (https://www.1password.dev/service-accounts/rate-limits).
+// TestOpReadsItsRefusalsByWhatOpWrites holds the client to each.
 const opMissingItem = "isn't an item"
 
 var (
