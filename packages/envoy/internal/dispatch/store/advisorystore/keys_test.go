@@ -186,10 +186,14 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockPersonMarks(in["login"], mode)
 	case &TestHook:
 		return LockTestHook(conn)
+	case &StoretestTemplateBuild:
+		return LockStoretestTemplateBuild(in["class"])
+	case &StoretestTemplateHold:
+		return LockStoretestTemplateHold(in["class"], in["template"], mode)
 	case &DashboardAssets:
 		return LockDashboardAssets(mode)
-	case &DeployRepository:
-		return LockDeployRepository(in["repo"])
+	case &DeployProgram:
+		return LockDeployProgram(in["repo"], in["program"])
 	case &DeliverySessionGroups:
 		return LockDeliverySessionGroups()
 	case &ConditionalEditQueue:
@@ -398,7 +402,9 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	if !slices.Equal(got, []lockSnapshot{want.lock}) {
 		t.Errorf("locks: %+v, want %+v", got, want.lock)
 	}
-	if statement.Scope == Session && row.unlockSQL != "" {
+	// A shared session hold has no unlock (Take.Unlock): it ends with the connection, which the
+	// deferred close ends.
+	if statement.Scope == Session && statement.Mode != Shared && row.unlockSQL != "" {
 		freed, err := take.Unlock().Try(ctx, conn)
 		must(t, err)
 		if !freed {

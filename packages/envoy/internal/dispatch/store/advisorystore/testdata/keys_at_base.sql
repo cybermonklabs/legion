@@ -222,12 +222,6 @@ select pg_advisory_xact_lock(hashtext('dispatch-dashboard-assets')) \g /dev/null
 select 'dashboard-assets', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
 rollback;
 
--- internal/dispatch/delivery/deploys.go:69
-begin;
-select pg_advisory_xact_lock(hashtextextended('deploy:' || :'repo', 0)) \g /dev/null
-select 'deploy-repository', 'exclusive', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
-rollback;
-
 -- internal/dispatch/delivery/groups.go:147
 begin;
 select pg_advisory_xact_lock(hashtext('delivery-session-groups')) \g /dev/null
@@ -388,5 +382,33 @@ select pg_advisory_unlock_all() \g /dev/null
 select pg_try_advisory_lock(0x44524553544F5245) \g /dev/null
 \echo '# captured at e8ab7618 (internal/dispatch/docs/decision_step.go:242,282)'
 select 'decision-restore', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- 87ea56b8 internal/dispatch/delivery/deploys.go:78, the deploy lock of one program
+\set program renderer
+begin;
+select pg_advisory_xact_lock(hashtextextended('deploy:' || :'repo' || ':' || :'program', 0)) \g /dev/null
+\echo '# captured at 87ea56b8 (internal/dispatch/delivery/deploys.go:78)'
+select 'deploy-program', 'exclusive', 'transaction', 'repo=' || :'repo' || ';program=' || :'program', * from fixture_advisory_locks;
+rollback;
+
+-- e957641d internal/dispatch/store/storetest/server_template.go:50-51,262,368,513, under
+-- storetest's production scheme and a template name of its form
+\set build_class 'envoy dispatch storetest template build'
+\set hold_class 'envoy dispatch storetest template hold'
+\set template dispatch_shared_v1_0123456789abcdef_0123456789ab
+select pg_advisory_lock(hashtext(:'build_class'), 0) \g /dev/null
+\echo '# captured at e957641d (internal/dispatch/store/storetest/server_template.go:368)'
+select 'storetest-template-build', 'exclusive', 'session', 'class=' || :'build_class', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+select pg_advisory_lock_shared(hashtext(:'hold_class'), hashtext(:'template')) \g /dev/null
+\echo '# captured at e957641d (internal/dispatch/store/storetest/server_template.go:262)'
+select 'storetest-template-hold', 'shared', 'session', 'class=' || :'hold_class' || ';template=' || :'template', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+select pg_try_advisory_lock(hashtext(:'hold_class'), hashtext(:'template')) \g /dev/null
+\echo '# captured at e957641d (internal/dispatch/store/storetest/server_template.go:513)'
+select 'storetest-template-hold', 'tried', 'session', 'class=' || :'hold_class' || ';template=' || :'template', * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
 \endif

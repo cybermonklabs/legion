@@ -156,7 +156,7 @@ const (
 	testHookSQL              = `select pg_try_advisory_lock($1, $2)`
 	dashboardAssetsShared    = `select pg_advisory_xact_lock_shared(hashtext($1))`
 	dashboardAssetsExclusive = `select pg_advisory_xact_lock(hashtext($1))`
-	deployRepositorySQL      = `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1, 0))`
+	deployProgramSQL         = `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0))`
 	deliverySessionGroupsSQL = `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`
 	conditionalEditQueueSQL  = `select pg_advisory_xact_lock($1, hashtext($2))`
 	projectCopiesSQL         = `select pg_advisory_xact_lock($1, hashtext($2))`
@@ -193,6 +193,16 @@ const (
 		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
 	mergeWindowPostBudgetSQL = `select pg_advisory_xact_lock($1,hashtext($2))`
 	priorityMembersSQL       = `select public.priority_members_lock()`
+)
+
+// The two storetest template locks take their class as $1, so a scheme of storetest's own rows
+// never meets the production scheme's keys.
+const (
+	storetestTemplateBuildSQL    = `select pg_advisory_lock(hashtext($1), 0)`
+	storetestTemplateBuildUnlock = `select pg_advisory_unlock(hashtext($1), 0)`
+	storetestTemplateHoldShared  = `select pg_advisory_lock_shared(hashtext($1), hashtext($2))`
+	storetestTemplateHoldTry     = `select pg_try_advisory_lock(hashtext($1), hashtext($2))`
+	storetestTemplateHoldUnlock  = `select pg_advisory_unlock(hashtext($1), hashtext($2))`
 )
 
 const (
@@ -284,16 +294,32 @@ var (
 		Guards:     "A backend's entry in test-hook fanout: a holder is already listening. The hold ends only at connection close.",
 		Statements: []Statement{{Tried, Session, testHookSQL}},
 	}
+	StoretestTemplateBuild = Row{
+		Name: "storetest-template-build", Key: pair(hashInput(""), literal(0)), Modes: Exclusive, Scopes: Session, Extent: PerEntity,
+		Guards:        "The build of a storetest server template of one scheme: one test process at a time looks for the template again, creates its build, migrates it and renames it (storetest's serverTemplate), in the server's postgres database.",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "e957641d",
+		Statements:    []Statement{{Exclusive, Session, storetestTemplateBuildSQL}}, unlockSQL: storetestTemplateBuildUnlock,
+	}
+	StoretestTemplateHold = Row{
+		Name: "storetest-template-hold", Key: pair(hashInput(""), hashInput("")), Modes: Shared | Tried, Scopes: Session, Extent: PerEntity,
+		Guards:        "A storetest server template against its sweep: each test process that may clone the template holds its key shared until its template connection closes, and a sweep drops a template only where it takes the key at once, in the server's postgres database.",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "e957641d",
+		Statements:    []Statement{{Shared, Session, storetestTemplateHoldShared}, {Tried, Session, storetestTemplateHoldTry}}, unlockSQL: storetestTemplateHoldUnlock,
+	}
 	DashboardAssets = Row{
 		Name: "dashboard-assets", Key: single(hashName(DashboardAssetsName)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
 		Guards:     "Dashboard asset publication against pruning unlinked assets.",
 		Why:        "Builds share assets; a prune must not delete an asset between any publish's existence check and its link.",
 		Statements: []Statement{{Exclusive, Transaction, dashboardAssetsExclusive}, {Shared, Transaction, dashboardAssetsShared}},
 	}
-	DeployRepository = Row{
-		Name: "deploy-repository", Key: single(extendedHash("deploy:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards: "Deploy writes and the generation assigned within a repository.", ChanceMeeting: chance64,
-		Statements: []Statement{{Exclusive, Transaction, deployRepositorySQL}},
+	DeployProgram = Row{
+		Name: "deploy-program", Key: single(extendedHash("deploy:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "Deploy writes of one program of a repository and the generation each records; two programs of one repository record their deploys side by side.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "87ea56b8",
+		Statements:    []Statement{{Exclusive, Transaction, deployProgramSQL}},
 	}
 	DeliverySessionGroups = Row{
 		Name: "delivery-session-groups", Key: single(hashName("delivery-session-groups")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
@@ -431,8 +457,9 @@ var (
 var Rows = []*Row{
 	&OwnerIssue, &OwnerArtifact, &OwnerProject, &OwnerLockGate, &SessionOwner, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies,
-	&DeploymentIssueDependencies, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &DashboardAssets,
-	&DeployRepository, &DeliverySessionGroups, &ConditionalEditQueue, &ProjectCopies, &DecisionStep, &DecisionRestore,
+	&DeploymentIssueDependencies, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
+	&StoretestTemplateHold, &DashboardAssets, &DeployProgram, &DeliverySessionGroups, &ConditionalEditQueue,
+	&ProjectCopies, &DecisionStep, &DecisionRestore,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &RepoRename, &Migration, &DeliveryChangeLog,
 	&LegionObservations, &SearchItems, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,

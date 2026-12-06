@@ -134,12 +134,24 @@ func LockTestHook(conn *pgx.Conn) Take {
 	return take(&TestHook, Tried, Session, "", TestHookNamespace, int32(conn.PgConn().PID()))
 }
 
+// LockStoretestTemplateBuild takes the build lock of class, a storetest template scheme's, on a
+// connection to the server's postgres database.
+func LockStoretestTemplateBuild(class string) Take {
+	return take(&StoretestTemplateBuild, Exclusive, Session, class, class)
+}
+
+// LockStoretestTemplateHold takes the hold key of template under class, shared (a test process's
+// hold) or tried (a sweep's), on a connection to the server's postgres database.
+func LockStoretestTemplateHold(class, template string, mode Mode) Take {
+	return take(&StoretestTemplateHold, mode, Session, class+":"+template, class, template)
+}
+
 func LockDashboardAssets(mode Mode) Take {
 	return take(&DashboardAssets, mode, Transaction, "", DashboardAssetsName)
 }
 
-func LockDeployRepository(repo string) Take {
-	return take(&DeployRepository, Exclusive, Transaction, repo, repo)
+func LockDeployProgram(repo, program string) Take {
+	return take(&DeployProgram, Exclusive, Transaction, repo+":"+program, repo, program)
 }
 
 func LockDeliverySessionGroups() Take {
@@ -154,6 +166,14 @@ func DrainDeliveryChanges(ctx context.Context, q RowQuerier, limit int64) (int64
 	var moved int64
 	err := q.QueryRow(ctx, deliveryChangesDrainSQL, limit).Scan(&moved)
 	return moved, err
+}
+
+// DeliveryChangeLogCall is a call of delivery_change_log, which takes the change log's lock in SQL,
+// untimed, as DrainDeliveryChanges' call does, and logs one delivery change. Each argument is an SQL
+// expression for the function's parameter of that name. A statement that logs a change as a write
+// of its row would embeds it.
+func DeliveryChangeLogCall(kind, runKind, repo, ref, before, after string) string {
+	return "delivery_change_log(" + strings.Join([]string{kind, runKind, repo, ref, before, after}, ", ") + ")"
 }
 
 func LockLegionObservations() Take {
@@ -287,8 +307,11 @@ type Unlock struct {
 	args []any
 }
 
+// Unlock answers the unlock of a session take. A shared session take has none: a row's unlock
+// statement frees an exclusive hold, which a shared hold is not, so a shared hold ends at the close
+// of its connection.
 func (t Take) Unlock() Unlock {
-	if t.statement.Scope != Session || t.row.unlockSQL == "" {
+	if t.statement.Scope != Session || t.statement.Mode == Shared || t.row.unlockSQL == "" {
 		panic("advisorystore: no session unlock for " + t.row.Name)
 	}
 	return Unlock{row: t.row, key: t.key, args: t.args}
