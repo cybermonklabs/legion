@@ -724,8 +724,7 @@ func (s *server) artifactCommentsV2ETag(who model.Actor, artifactID string, basi
 // listArtifactCommentsV2 answers GET /api/v2/artifacts/{id}/comments: one page of the comment list
 // GET /api/v1/artifacts/{id}/comments answers (answerCommentList), under a validator of its own and
 // kept under the /api/v2 route's own key, each the caller's own as that list's are. The validator
-// reads the scopes of the page's comments alone (readCommentPageBasis), so it costs what the page
-// holds, whatever the document holds.
+// reads the scopes of the page's comments alone (readCommentPageBasis).
 func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {

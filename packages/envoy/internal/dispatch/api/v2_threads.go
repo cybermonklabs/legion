@@ -649,10 +649,9 @@ func (s *server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string
 // validator of its own and kept under the /api/v2 route's own key (commentListV2Route), so a v1
 // read and a v2 read of one issue's comments each answer their own version's body. The validator's
 // own statement says whether the issue is there (readCommentPageBasis), as an issue's event log
-// reads it (listIssueEventsV2), and reads the scopes of the page's comments alone, so it costs what
-// the page holds, whatever the issue holds; only the page it answers is hydrated. Each comment names
-// its document for the caller, so the validator and the kept answer are the caller's own
-// (answerCommentList).
+// reads it (listIssueEventsV2), and reads the scopes of the page's comments alone; only the page
+// it answers is hydrated. Each comment names its document for the caller, so the validator and the
+// kept answer are the caller's own (answerCommentList).
 func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {

@@ -77,8 +77,7 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 // reader was given is no other reader's, so it is never answered 304 nor written the bytes kept
 // for another reader. The rest of the answer - each reply's block, the mentions and the delivery
 // attempts - is still read as everyReader, as every reader was answered it before. A page of
-// threads reads the scopes of its own threads' comments alone (readCommentThreadPageBasis), so
-// its validator costs what the page holds, whatever the issue holds.
+// threads reads the scopes of its own threads' comments alone (readCommentThreadPageBasis).
 //
 // name is the owner as the request spells it: the key the kept answer is filed under beside its
 // ETag, and the subject the display tree read is logged against.
@@ -221,9 +220,9 @@ func commentPageWith(ownerIs string) string {
 // issueCommentListBasisQuery and artifactCommentListBasisQuery are readCommentListBasis'
 // statements for an issue's whole list and a document's, each with the scope evidence of every
 // comment of the owner, all of which the list answers. The other three are those of a page, each
-// with the evidence of the comments the page answers alone, inside the same one statement, so a
-// page's validator costs what the page holds, whatever its owner holds; each comment's evidence
-// walks its whole chain of replies (refs.ScopeEvidence), so a chain above the page still moves it:
+// with the evidence of the comments the page answers alone, inside the same one statement; each
+// comment's evidence walks its whole chain of replies (refs.ScopeEvidence), so a chain above the
+// page still moves it:
 //
 //   - issueCommentPageBasisQuery and artifactCommentPageBasisQuery, readCommentPageBasis' for a
 //     /api/v2 page, bound as the owner, the artifact filter, the limit and the offset: the comments

@@ -613,7 +613,7 @@ func askListOrder(sort querySort) string {
 // there is one whose row and node are both open (askOpenOf), so the index picks the candidates by
 // the row's state, and whose issue is open too, as the Inbox and GET /api/v1/asks/open read it;
 // acrossProjects says which list it is. Every other list filters on the node's state alone, which
-// no index of asks holds, as the same lists of /api/v1 do (asks.go, listIssueAsksQuery*).
+// no index of asks holds, as the same lists of /api/v1 do.
 func askStateCondition(state string, acrossProjects bool) string {
 	switch state {
 	case "open":

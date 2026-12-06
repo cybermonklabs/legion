@@ -9,6 +9,9 @@ import (
 	"net/url"
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -398,12 +401,31 @@ func seedScopeDependencies(t *testing.T, handler http.Handler, database *store.S
 	comment("tR", "bob", map[string]any{"body": "A reply to the root.", "reply_to": texts.id("tC")})
 	comment("tI", "alice", map[string]any{"body": "A chain's root."})
 	comment("tI1", "alice", map[string]any{"body": "The chain's middle.", "reply_to": texts.id("tI")})
+	// The chain's end replies to the chain's middle, a reply, as no writer stores it (writers flatten
+	// reply_to to the root), so it is written by SQL. It is alice's, and the store's own writer
+	// writes its node, made by her at the row's created_at, before the row that names it, as a
+	// comment's request writes it (commentStored), so that a probe reserves it from bob as it
+	// reserves tI1 (scopePageBounds). Its comment.created is a copy of tI1's, whose actor is alice
+	// too.
 	chainEnd := chosenID("c4a1e0d1", 1)
-	seedExec(t, database, "the end of a chain of replies", `
-		insert into comments (id, issue_key, author, body, reply_to)
-		values ($1::uuid, $2, '{"kind":"user","id":"bob"}'::jsonb, 'The chain''s end.', $3::uuid)
-	`, chainEnd, f.issue, texts.id("tI1"))
-	seedScopedEventCopy(t, database, f.issue, "comment.created", texts.id("tR"), chainEnd, "body", "The chain's end.")
+	if err := pgx.BeginFunc(context.Background(), database.Pool, func(tx pgx.Tx) error {
+		var at time.Time
+		if err := tx.QueryRow(context.Background(), `select now()`).Scan(&at); err != nil {
+			return err
+		}
+		node, tuples := graphstore.CommentFacts(nil, chainEnd, privateNodeAuthor(), at, graphstore.NoEvent, "", "", project, nil)
+		if err := graphstore.Write(context.Background(), tx, []graphstore.Node{node}, tuples); err != nil {
+			return err
+		}
+		_, err := tx.Exec(context.Background(), `
+			insert into comments (id, issue_key, author, body, reply_to, node_kind, node_address)
+			values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'The chain''s end.', $3::uuid, $4, $1)
+		`, chainEnd, f.issue, texts.id("tI1"), graphstore.KindComment)
+		return err
+	}); err != nil {
+		t.Fatalf("seed the end of a chain of replies: %v", err)
+	}
+	seedScopedEventCopy(t, database, f.issue, "comment.created", texts.id("tI1"), chainEnd, "body", "The chain's end.")
 	texts.add("tI2", "comment", chainEnd)
 	// The issue's newest root comment, after the chain's end: the newest thread, whose position is
 	// the cursor of the first page of one thread, and a comment after a page that ends at the
@@ -510,6 +532,7 @@ var scopePageBounds = []scopePageBound{
 		},
 		probes: []scopePageProbe{
 			{what: "a comment the page answers", node: "tI1", moves: true},
+			{what: "the last comment the page answers", node: "tI2", moves: true},
 			{what: "the root of the page's chain of replies, before the page", node: "tI", moves: true},
 			{what: "a comment before the page and in no chain of it", node: "tO"},
 			{what: "a comment after the page", node: "tN"},
