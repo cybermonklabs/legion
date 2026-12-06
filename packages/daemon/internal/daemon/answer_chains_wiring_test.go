@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -96,19 +98,18 @@ func writeChainWiringFile(t *testing.T, dir, name, body string) string {
 	return file
 }
 
-// printedChains is an independent read by the pinned Oh My Pi, under the launch's whole list,
-// parsed in the key order Oh My Pi printed. It fails the test where that read holds no chain under
-// one of keys, each a key the fixture must exercise.
-func (r *chainWiring) printedChains(t *testing.T, overlays []string, keys ...string) answer.FallbackChains {
+// printed is the value the pinned Oh My Pi prints for `config get <key> --json` under the launch's
+// whole list, in a run of its own, apart from the wiring's read.
+func (r *chainWiring) printed(t *testing.T, overlays []string, key string) json.RawMessage {
 	t.Helper()
 	home := t.TempDir()
 	testbin.OMPHome(t, r.omp, home)
-	cmd := exec.CommandContext(testwait.Context(t), r.omp, "config", "get", "retry.fallbackChains", "--json")
+	cmd := exec.CommandContext(testwait.Context(t), r.omp, "config", "get", key, "--json")
 	cmd.Dir = "/"
 	cmd.Env = append(append([]string{}, r.environ...), "HOME="+home, "PI_CONFIG_FILES="+strings.Join(overlays, ":"))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("Oh My Pi config get under PI_CONFIG_FILES=%q: %v\n%s", strings.Join(overlays, ":"), err, out)
+		t.Fatalf("Oh My Pi config get %s under PI_CONFIG_FILES=%q: %v\n%s", key, strings.Join(overlays, ":"), err, out)
 	}
 	var printed struct {
 		Value json.RawMessage `json:"value"`
@@ -116,21 +117,160 @@ func (r *chainWiring) printedChains(t *testing.T, overlays []string, keys ...str
 	if err := json.Unmarshal(out, &printed); err != nil {
 		t.Fatalf("Oh My Pi printed %q: %v", out, err)
 	}
-	chains, err := answer.ParseFallbackChains(printed.Value)
-	if err != nil {
-		t.Fatalf("Oh My Pi printed chains %s: %v", printed.Value, err)
+	return printed.Value
+}
+
+// chainSnapshot keeps the two raw objects of an independent pinned settings read.
+type chainSnapshot struct {
+	chains, roles json.RawMessage
+}
+
+// listed reads both settings from one independent `config list --json` invocation. RawMessage
+// keeps every role value and both objects' key order without a Go map round trip.
+func (r *chainWiring) listed(t *testing.T, overlays []string) chainSnapshot {
+	t.Helper()
+	home := t.TempDir()
+	testbin.OMPHome(t, r.omp, home)
+	cmd := exec.CommandContext(testwait.Context(t), r.omp, "config", "list", "--json")
+	cmd.Dir = "/"
+	cmd.Env = append(append([]string{}, r.environ...), "HOME="+home, "PI_CONFIG_FILES="+strings.Join(overlays, ":"))
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("Oh My Pi config list under PI_CONFIG_FILES=%q: %v\n%s%s", strings.Join(overlays, ":"), err, stdout.String(), stderr.String())
 	}
-	// The keyed copy only checks the fixture; the chains a test compares keep Oh My Pi's order.
-	var keyed map[string][]string
-	if err := json.Unmarshal(printed.Value, &keyed); err != nil {
-		t.Fatalf("Oh My Pi printed chains %s: %v", printed.Value, err)
+	type entry struct {
+		Value json.RawMessage `json:"value"`
+	}
+	var printed struct {
+		Chains entry `json:"retry.fallbackChains"`
+		Roles  entry `json:"modelRoles"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &printed); err != nil {
+		t.Fatalf("Oh My Pi printed no JSON listing: %v", err)
+	}
+	return chainSnapshot{chains: printed.Chains.Value, roles: printed.Roles.Value}
+}
+
+// chainJSONTokens compares values without losing member order or changing raw role types.
+func chainJSONTokens(t *testing.T, raw json.RawMessage) []json.Token {
+	t.Helper()
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var tokens []json.Token
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			return tokens
+		}
+		if err != nil {
+			t.Fatalf("invalid JSON %s: %v", raw, err)
+		}
+		tokens = append(tokens, token)
+	}
+}
+
+func requireChainJSON(t *testing.T, setting string, got, want json.RawMessage) {
+	t.Helper()
+	if !reflect.DeepEqual(chainJSONTokens(t, got), chainJSONTokens(t, want)) {
+		t.Fatalf("%s = %s, want the complete raw object in its key order: %s", setting, got, want)
+	}
+}
+
+// printedChains parses both complete raw objects from an independent pinned list and checks them
+// against independent get reads. Every requested key must have a nonempty configured chain.
+func (r *chainWiring) printedChains(t *testing.T, overlays []string, keys ...string) answer.FallbackChains {
+	t.Helper()
+	printed := r.listed(t, overlays)
+	requireChainJSON(t, "retry.fallbackChains from list and get", printed.chains, r.printed(t, overlays, "retry.fallbackChains"))
+	requireChainJSON(t, "modelRoles from list and get", printed.roles, r.printed(t, overlays, "modelRoles"))
+	chains, err := answer.ParseFallbackChains(printed.chains, printed.roles)
+	if err != nil {
+		t.Fatalf("Oh My Pi printed chains %s and raw roles %s: %v", printed.chains, printed.roles, err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(printed.chains))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		t.Fatalf("Oh My Pi printed no chains object: %s", printed.chains)
+	}
+	var nonempty []string
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var selectors []string
+		if err := decoder.Decode(&selectors); err != nil {
+			t.Fatal(err)
+		}
+		if len(selectors) != 0 {
+			nonempty = append(nonempty, key.(string))
+		}
 	}
 	for _, key := range keys {
-		if len(keyed[key]) == 0 {
-			t.Fatalf("Oh My Pi's chains %s have no %s chain; the fixture must exercise that key", printed.Value, key)
+		if !slices.Contains(nonempty, key) {
+			t.Fatalf("Oh My Pi's configured chains %s have no nonempty %s chain", printed.chains, key)
 		}
 	}
 	return chains
+}
+
+const chainModelRolesMarker = "LEGION_TEST_MODEL_ROLES="
+
+// The literal settings import is the one probe.mjs uses. The callback observes the host's native
+// settings after session initialization; it changes no settings, tools, providers or prompts.
+const chainModelRolesProbe = `import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+export default function observeNativeModelRoles(api: ExtensionAPI): void {
+  api.on("session_start", async () => {
+    const { settings } = await import("@oh-my-pi/pi-coding-agent/config/settings");
+    process.stderr.write("LEGION_TEST_MODEL_ROLES=" + JSON.stringify(settings.getModelRoles()) + "\n");
+  });
+}
+`
+
+func observedChainModelRoles(t *testing.T, stderr string) json.RawMessage {
+	t.Helper()
+	var marked []string
+	for _, line := range strings.Split(stderr, "\n") {
+		if value, ok := strings.CutPrefix(line, chainModelRolesMarker); ok {
+			marked = append(marked, value)
+		}
+	}
+	if len(marked) != 1 {
+		t.Fatalf("native settings observer printed %d role records, want exactly one:\n%s", len(marked), stderr)
+	}
+	raw := json.RawMessage(marked[0])
+	if value := bytes.TrimSpace(raw); !json.Valid(raw) || len(value) == 0 || value[0] != '{' {
+		t.Fatalf("native settings observer printed no complete JSON object: %s", raw)
+	}
+	return raw
+}
+
+// nativeModelRoles observes the asking agent's normalized roles in an independent pinned host.
+// Like verifySessionStorage, RPC with EOF and --no-session initializes without a prompt or a
+// restored session. The fresh profile and explicit environment contain no live session store.
+func (r *chainWiring) nativeModelRoles(t *testing.T, overlays []string, routes, probe string, start procgroup.Starter) json.RawMessage {
+	t.Helper()
+	models, err := os.ReadFile(routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	testbin.OMPHome(t, r.omp, home)
+	testbin.WriteOMPProfile(t, home, string(models), "{}\n")
+	cmd := exec.CommandContext(testwait.Context(t), r.omp, "--mode", "rpc", "--no-session", "--no-tools", "--no-skills", "--no-rules",
+		"--no-context-files", "--no-extensions", "--no-lsp", "--extension", probe)
+	cmd.Dir = "/"
+	cmd.Env = append(testbin.OMPEnviron(home), "PI_CONFIG_FILES="+strings.Join(overlays, ":"), "LANG=C.UTF-8")
+	if tmp, ok := envValue(r.environ, "TMPDIR"); ok {
+		cmd.Env = append(cmd.Env, "TMPDIR="+tmp)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	procgroup.Configure(cmd)
+	if err := procgroup.Run(cmd, start); err != nil {
+		t.Fatalf("native agent settings observer: %v\n%s%s", err, stdout.String(), stderr.String())
+	}
+	return observedChainModelRoles(t, stderr.String())
 }
 
 func captureChainRequest(seen chan<- answer.Request) func(context.Context, answer.Request) (answer.Reply, error) {
@@ -197,7 +337,7 @@ func TestAStoppedAgentsAnswerCarriesTheChainsOhMyPiReadsFromItsWholeOverlayList(
 			receiveAnswerQuestion(t, loop, r.c, "whole-list")
 			got := testwait.Receive(t, "the stopped agent's engine request", seen)
 			if got.Agent.Role != r.c.Role || got.Agent.Issue != r.c.Issue || !reflect.DeepEqual(got.FallbackChains, want) {
-				t.Fatalf("engine request for %+v carries chains %v, want role %s, issue %s and Oh My Pi's %v", got.Agent, got.FallbackChains, r.c.Role, r.c.Issue, want)
+				t.Fatalf("engine request for %+v carries fallback context %#v, want role %s, issue %s and Oh My Pi's complete raw context %#v", got.Agent, got.FallbackChains, r.c.Role, r.c.Issue, want)
 			}
 		})
 	}
@@ -237,13 +377,13 @@ func TestTheAskingAgentsChainReadUsesTheAnswersStarterExactlyOnce(t *testing.T) 
 	receiveAnswerQuestion(t, loop, r.c, "starter")
 	got := testwait.Receive(t, "the engine request after its chain read", seen)
 	if !reflect.DeepEqual(got.FallbackChains, want) {
-		t.Fatalf("engine request carries %v, want Oh My Pi's %v", got.FallbackChains, want)
+		t.Fatalf("engine request carries fallback context %#v, want Oh My Pi's complete raw context %#v", got.FallbackChains, want)
 	}
 	if len(started) != 1 {
 		t.Fatalf("the question started %d commands through the answer's starter, want exactly one chain read", len(started))
 	}
 	cmd := <-started
-	if want := []string{"/bin/sh", "-c", "exec " + r.cfg.OmpInvocation + " config get retry.fallbackChains --json"}; !reflect.DeepEqual(cmd.Args, want) {
+	if want := []string{"/bin/sh", "-c", "exec " + r.cfg.OmpInvocation + " config list --json"}; !reflect.DeepEqual(cmd.Args, want) {
 		t.Fatalf("starter ran %q, want %q", cmd.Args, want)
 	}
 	if files, _ := envValue(cmd.Env, "PI_CONFIG_FILES"); files != own {
@@ -262,10 +402,11 @@ func TestEachQuestionReadsTheAskingRolesChainsAgain(t *testing.T) {
 	seen := make(chan answer.Request, 1)
 	loop := r.loop(t, captureChainRequest(seen))
 	for i, selector := range []string{"anthropic/claude-sonnet-5-5", "openai/gpt-5.2"} {
-		writeChainWiringFile(t, r.dir, "tester.yml", "retry:\n  fallbackChains:\n    default: ["+selector+"]\n")
+		roles := fmt.Sprintf(`{"default":%q,"plan":[%q],"smol":null}`, selector, selector)
+		writeChainWiringFile(t, r.dir, "tester.yml", "retry:\n  fallbackChains:\n    default: ["+selector+"]\nmodelRoles: "+roles+"\n")
 		receiveAnswerQuestion(t, loop, r.c, fmt.Sprintf("question-%d", i))
-		if got := testwait.Receive(t, "the engine request with the current chain", seen); !reflect.DeepEqual(got.FallbackChains, r.printedChains(t, []string{own})) {
-			t.Fatalf("question %d carries stale chains %v, want the current overlay's %s", i, got.FallbackChains, selector)
+		if got := testwait.Receive(t, "the engine request with the current fallback context", seen); !reflect.DeepEqual(got.FallbackChains, r.printedChains(t, []string{own})) {
+			t.Fatalf("question %d carries stale fallback context %#v, want the current overlay's model %s and raw roles %s", i, got.FallbackChains, selector, roles)
 		}
 	}
 }
@@ -280,33 +421,81 @@ func TestEachQuestionReadsTheAskingRolesChainsAgain(t *testing.T) {
 // (answer's TestFallbackChainKeyOrderDecidesTiedModelSelection). The plain key sorts after the
 // spaced one, so a daemon that sorts the keys, or otherwise loses Oh My Pi's order, answers
 // "plain key before spaced key" on the wrong model.
+//
+// The vision case assigns vision an array, with default, an unrelated plan role and a null smol
+// role beside it. The complete raw record must reach the request; only the answering Oh My Pi may
+// normalize the array or omit the null role. The inherited-default case configures a chain under
+// default alone, with default on model A and plan on the restored session's model B. A refusal
+// from B must reach the chain's model C, and model A's endpoint must get no request at all, a
+// catalog read included. Both cases fail if Go keeps only the assignments of chain keys. Every
+// case compares the engine request with the complete raw objects from independent pinned list
+// and get reads, in their key order.
+//
+// Both provider stand-ins answer their provider's model catalog, GET /v1/models, with an empty
+// list, as answer's stand-in does (standIn.serve). The Anthropic stand-in also answers its token
+// count. Each stand-in refuses every other request but its model call. Model A's endpoint answers
+// nothing: its provider is a models.yml provider of its own, unused-default, which names no
+// `discovery:`, and the pinned Oh My Pi reads a catalog only for its built-in providers and for a
+// configured provider that names one (#collectBuiltInModelManagerOptions and the `discovery`
+// check of the configured providers in config/model-registry.ts at the pin).
 func TestARefusedAnswerUsesTheNextModelOfTheAskingRolesChainAndPostsItsReply(t *testing.T) {
 	t.Parallel()
 	const plain = `"openai/gpt-5.2": ["anthropic/claude-haiku-5-5"]`
 	const spaced = `" openai/gpt-5.2": ["anthropic/claude-sonnet-5-5"]`
 	const answered = " answered the stopped tester."
-	for _, tc := range []struct{ name, chains, model string }{
-		{name: "an ordinary chain", chains: `{"openai/gpt-5.2": ["anthropic/claude-sonnet-5-5"]}`, model: "claude-sonnet-5-5"},
-		{name: "plain key before spaced key", chains: "{" + plain + ", " + spaced + "}", model: "claude-haiku-5-5"},
-		{name: "spaced key before plain key", chains: "{" + spaced + ", " + plain + "}", model: "claude-sonnet-5-5"},
+	const judge = "anthropic/claude-haiku-5-5, anthropic/claude-sonnet-5-5, openai/gpt-5.2"
+	const visionNativeRoles = `{"default":"anthropic/claude-sonnet-5-5","vision":"openai/gpt-5.2,anthropic/claude-sonnet-5-5","plan":"anthropic/claude-haiku-5-5","judge":"` + judge + `"}`
+	for _, tc := range []struct {
+		name, chains, roles, model string
+		nativeRoles, inherited     bool
+	}{
+		{name: "an ordinary chain", chains: `{"openai/gpt-5.2": ["anthropic/claude-sonnet-5-5"]}`, roles: `{}`, model: "claude-sonnet-5-5"},
+		{name: "plain key before spaced key", chains: "{" + plain + ", " + spaced + "}", roles: `{}`, model: "claude-haiku-5-5"},
+		{name: "spaced key before plain key", chains: "{" + spaced + ", " + plain + "}", roles: `{}`, model: "claude-sonnet-5-5"},
+		{
+			name: "a vision role's chain", chains: `{"vision": ["anthropic/claude-haiku-5-5"]}`,
+			roles: `{"default":"anthropic/claude-sonnet-5-5","vision":["openai/gpt-5.2","anthropic/claude-sonnet-5-5"],"plan":"anthropic/claude-haiku-5-5","smol":null,"judge":"` + judge + `"}`,
+			model: "claude-haiku-5-5", nativeRoles: true,
+		},
+		{
+			name: "an inherited default chain", chains: `{"default":["anthropic/claude-haiku-5-5"]}`,
+			roles: `{"default":"unused-default/model-a","plan":"openai/gpt-5.2"}`,
+			model: "claude-haiku-5-5", inherited: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newChainWiring(t)
-			var firstCalls, secondCalls atomic.Int32
+			var firstCalls, secondCalls, defaultCalls atomic.Int32
 			first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method == http.MethodGet && req.URL.Path == "/v1/models" {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"data":[]}`)
+					return
+				}
 				if req.Method != http.MethodPost || req.URL.Path != "/v1/responses" {
 					t.Errorf("unexpected first endpoint request %s %s", req.Method, req.URL.Path)
 					http.Error(w, "unexpected request", http.StatusBadRequest)
 					return
 				}
 				firstCalls.Add(1)
+				var body struct {
+					Model string `json:"model"`
+				}
+				if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Model != "gpt-5.2" {
+					t.Errorf("restored session model request = %+v, %v, want model B gpt-5.2", body, err)
+				}
 				w.Header().Set("Content-Type", "text/event-stream")
 				_, _ = io.WriteString(w, "event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1,\"status\":\"in_progress\",\"model\":\"gpt-5.2\",\"output\":[]}}\n\n"+
 					"event: response.failed\ndata: {\"type\":\"response.failed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1,\"status\":\"failed\",\"model\":\"gpt-5.2\",\"output\":[],\"error\":{\"code\":\"invalid_request_error\",\"message\":\"The first model refuses this request.\"},\"usage\":{\"input_tokens\":1,\"output_tokens\":0,\"total_tokens\":1,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens_details\":{\"reasoning_tokens\":0}}}}\n\n")
 			}))
 			t.Cleanup(first.Close)
 			second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method == http.MethodGet && req.URL.Path == "/v1/models" {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"data":[]}`)
+					return
+				}
 				if strings.HasSuffix(req.URL.Path, "/count_tokens") {
 					w.Header().Set("Content-Type", "application/json")
 					_, _ = io.WriteString(w, `{"input_tokens":1}`)
@@ -336,11 +525,25 @@ func TestARefusedAnswerUsesTheNextModelOfTheAskingRolesChainAndPostsItsReply(t *
 			}))
 			t.Cleanup(second.Close)
 			key := writeChainWiringFile(t, r.dir, "model.key", "stand-in-key\n")
+			var unusedRoutes string
+			var unusedEndpoint config.AnswerEndpoint
+			if tc.inherited {
+				// A has its own endpoint, so a request for the configured default model cannot hide
+				// among B's refused request or C's reply. Every request counts, a catalog read too.
+				unused := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					defaultCalls.Add(1)
+					t.Errorf("model A's endpoint got %s %s; the inherited default chain must send it no request", req.Method, req.URL.Path)
+					http.Error(w, "model A's endpoint must get no request", http.StatusBadRequest)
+				}))
+				t.Cleanup(unused.Close)
+				unusedRoutes = "  unused-default:\n    api: anthropic-messages\n    apiKey: stand-in-key\n    baseUrl: " + unused.URL + "\n    models:\n      - {id: model-a, name: Unused default A, reasoning: false, maxTokens: 4000}\n"
+				unusedEndpoint = config.AnswerEndpoint{BaseURL: unused.URL, Credential: config.AnswerCredential{File: key}}
+			}
 			routes := writeChainWiringFile(t, r.dir, "models.yml", "providers:\n"+
 				"  openai:\n    api: openai-responses\n    apiKey: stand-in-key\n    baseUrl: "+first.URL+"/v1\n    models:\n      - {id: gpt-5.2, name: First, reasoning: false, maxTokens: 4000}\n"+
 				"  anthropic:\n    api: anthropic-messages\n    apiKey: stand-in-key\n    baseUrl: "+second.URL+"\n    models:\n"+
 				"      - {id: claude-sonnet-5-5, name: Second, reasoning: false, maxTokens: 4000}\n"+
-				"      - {id: claude-haiku-5-5, name: Other second, reasoning: false, maxTokens: 4000}\n")
+				"      - {id: claude-haiku-5-5, name: Other second, reasoning: false, maxTokens: 4000}\n"+unusedRoutes)
 			r.cfg.Answers = &config.Answers{
 				RoutesFile: routes,
 				Providers: map[config.AnswerProvider]config.AnswerEndpoint{
@@ -354,15 +557,27 @@ func TestARefusedAnswerUsesTheNextModelOfTheAskingRolesChainAndPostsItsReply(t *
 				},
 				Bounds: config.AnswerBounds{Answer: 2 * time.Minute, ModelCalls: 2, OutputTokens: 4000, GHCall: time.Second, GHCalls: 1, GHOutputChars: 1000},
 			}
-			// The chains are JSON, which YAML reads as a flow mapping in the same key order.
-			own := writeChainWiringFile(t, r.dir, "tester.yml", "retry:\n  fallbackChains: "+tc.chains+"\n")
-			r.cfg.RoleConfigFiles[r.c.Role] = []string{own}
-			want, err := answer.ParseFallbackChains([]byte(tc.chains))
-			if err != nil {
-				t.Fatal(err)
+			if tc.inherited {
+				r.cfg.Answers.Providers["unused-default"] = unusedEndpoint
+				r.cfg.Answers.Prices["unused-default/model-a"] = config.AnswerPrice{Input: 1, Output: 5, CacheWrite: 1.25, CacheRead: 0.1}
 			}
-			if printed := r.printedChains(t, []string{own}); !reflect.DeepEqual(printed, want) {
-				t.Fatalf("Oh My Pi read the overlay's chains %s as %v; the case needs each of its keys, in its order", tc.chains, printed)
+			// The chains and the roles are JSON, which YAML reads as flow mappings in the same key
+			// order.
+			overlay := "retry:\n  fallbackChains: " + tc.chains + "\nmodelRoles: " + tc.roles + "\n"
+			own := writeChainWiringFile(t, r.dir, "tester.yml", overlay)
+			r.cfg.RoleConfigFiles[r.c.Role] = []string{own}
+			printed := r.listed(t, []string{own})
+			requireChainJSON(t, "the configured chains", printed.chains, json.RawMessage(tc.chains))
+			requireChainJSON(t, "the complete raw roles", printed.roles, json.RawMessage(tc.roles))
+			want := r.printedChains(t, []string{own})
+			if tc.nativeRoles || tc.inherited {
+				unassigned, err := answer.ParseFallbackChains(printed.chains, []byte("{}"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if reflect.DeepEqual(unassigned, want) {
+					t.Fatalf("the chains %s make the same context without the raw roles %s; the case must need them", tc.chains, tc.roles)
+				}
 			}
 			// A files-store conversation of the stopped agent, in this test's own directory, on the
 			// first model with a concrete thinking level so no classifier makes another model call.
@@ -377,7 +592,36 @@ func TestARefusedAnswerUsesTheNextModelOfTheAskingRolesChainAndPostsItsReply(t *
 			if err != nil {
 				t.Fatal(err)
 			}
-			engine, err := answer.New(answer.Config{OMP: host, Dir: r.dir, Answers: *r.cfg.Answers, Environ: r.environ, Start: r.w.answers.start, Log: r.w.log})
+			var agentNativeRoles json.RawMessage
+			var answerStderr testlog.Buffer
+			startAnswer := r.w.answers.start
+			if tc.nativeRoles {
+				probe := writeChainWiringFile(t, r.dir, "observe-model-roles.ts", chainModelRolesProbe)
+				agentNativeRoles = r.nativeModelRoles(t, []string{own}, routes, probe, startAnswer)
+				requireChainJSON(t, "agent native model roles", agentNativeRoles, json.RawMessage(visionNativeRoles))
+				if firstCalls.Load() != 0 || secondCalls.Load() != 0 {
+					t.Fatalf("the no-session observer made model calls: first %d, second %d; want none", firstCalls.Load(), secondCalls.Load())
+				}
+				baseStart := startAnswer
+				startAnswer = func(cmd *exec.Cmd) (func(), error) {
+					mode := slices.Index(cmd.Args, "--mode")
+					rpc := mode >= 0 && mode+1 < len(cmd.Args) && cmd.Args[mode+1] == "rpc"
+					var configured bool
+					for _, arg := range cmd.Args {
+						if strings.HasPrefix(arg, "--config=") && strings.HasSuffix(arg, ".yml") {
+							configured = true
+							break
+						}
+					}
+					if rpc && configured {
+						// Engine.launch forwards these arguments through "$@" unchanged.
+						cmd.Args = append(cmd.Args, "--extension", probe)
+						cmd.Stderr = io.MultiWriter(cmd.Stderr, &answerStderr)
+					}
+					return baseStart(cmd)
+				}
+			}
+			engine, err := answer.New(answer.Config{OMP: host, Dir: r.dir, Answers: *r.cfg.Answers, Environ: r.environ, Start: startAnswer, Log: r.w.log})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -394,7 +638,11 @@ func TestARefusedAnswerUsesTheNextModelOfTheAskingRolesChainAndPostsItsReply(t *
 				_, _ = io.WriteString(w, `{"id":"second-model-reply"}`)
 			}))
 			t.Cleanup(client.Close)
-			loop := r.loop(t, engine.Answer, func(cfg *answerloop.Config) {
+			requests := make(chan answer.Request, 1)
+			loop := r.loop(t, func(ctx context.Context, req answer.Request) (answer.Reply, error) {
+				requests <- req
+				return engine.Answer(ctx, req)
+			}, func(cfg *answerloop.Config) {
 				cfg.Dispatch = dispatch.New(client.URL, dispatch.BearerTransport("test", nil))
 			})
 			receiveAnswerQuestion(t, loop, r.c, "refused-first-model")
@@ -421,6 +669,25 @@ func TestARefusedAnswerUsesTheNextModelOfTheAskingRolesChainAndPostsItsReply(t *
 			}
 			if firstCalls.Load() != 1 || secondCalls.Load() != 1 {
 				t.Fatalf("model calls: first %d, fallback %d; want one refusal and one reply from %s", firstCalls.Load(), secondCalls.Load(), tc.model)
+			}
+			if defaultCalls.Load() != 0 {
+				t.Fatalf("model A's endpoint got %d requests, want none while restored model B falls back to C", defaultCalls.Load())
+			}
+			// Read after the answer's outcome, so a request without an assignment fails on that
+			// outcome first.
+			if got := testwait.Receive(t, "the request the engine took", requests); !reflect.DeepEqual(got.FallbackChains, want) {
+				t.Fatalf("engine request carries fallback context %#v, want Oh My Pi's configured chains %s and complete raw roles %s in their order: %#v", got.FallbackChains, printed.chains, printed.roles, want)
+			}
+			if tc.nativeRoles {
+				// RPC readiness precedes extension initialization, so observe the complete marker
+				// rather than treating Ready as proof that session_start has run.
+				testwait.Eventually(t, "the answering host's native model-role observation", func() bool {
+					_, value, found := strings.Cut(answerStderr.String(), chainModelRolesMarker)
+					return found && strings.Contains(value, "\n")
+				})
+				answerNativeRoles := observedChainModelRoles(t, answerStderr.String())
+				requireChainJSON(t, "answer and agent native model roles", answerNativeRoles, agentNativeRoles)
+				requireChainJSON(t, "answer native model-role values", answerNativeRoles, json.RawMessage(visionNativeRoles))
 			}
 		})
 	}

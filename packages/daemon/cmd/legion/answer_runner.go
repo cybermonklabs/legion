@@ -21,7 +21,7 @@ func newAnswerRunnerCommand(stderr io.Writer) *cobra.Command {
 		Hidden: true,
 	}
 	socket := cmd.Flags().String("socket", "", "absolute path of the shared Unix socket")
-	memoryWatch := cmd.Flags().Bool("memory-watch", true, "watch the runner's memory (set false only for A27's second negative control)")
+	memoryWatch := cmd.Flags().Bool("memory-watch", true, "watch the runner's memory (set false only for the memory-watch negative control)")
 	cmd.Args = func(cmd *cobra.Command, args []string) error {
 		if err := noArguments(cmd, args); err != nil {
 			return err

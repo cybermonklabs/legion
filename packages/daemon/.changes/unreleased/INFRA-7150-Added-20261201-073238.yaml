@@ -1,7 +1,10 @@
 kind: Added
 body: |-
   Set `answers` to let the daemon answer for stopped Oh My Pi agents on their own sessions.
-  Each question resolves the asking agent's model fallback chains from its launch overlays with the pinned Oh My Pi. Provider refusals use that chain in Oh My Pi's key order: where two keys match the refused model equally, the first key's chain applies. Unreadable overlays are reported at boot and at the question.
+  Each question reads the asking agent's configured fallback chains and complete raw merged model roles from its launch overlays in one pinned Oh My Pi `config list --json` run, keeping both key orders and every role value, including arrays and nulls.
+  The engine writes the raw roles, except its own judge assignment; the answering Oh My Pi normalizes them and gives the default chain to each assigned role without its own chain.
+  Provider refusals use those chains: where two keys match the refused model equally, the first key's chain applies, and a role-keyed chain such as `vision` applies through the agent's assignment.
+  Unreadable overlays are reported at boot and at the question.
   `answers.runner_socket` runs answering Oh My Pi processes in a sidecar. A daemon in a Kubernetes pod needs a runner to offer answers.
   A daemon on a host without a runner uses a 2 GiB systemd user scope if its probe confirms the limit. Otherwise answers share its memory.
   Boot logs the same answer lines as `legion config check`: the configured tools, where Oh My Pi runs, and its release or the reason it cannot run.

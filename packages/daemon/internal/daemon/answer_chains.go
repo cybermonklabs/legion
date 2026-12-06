@@ -56,10 +56,11 @@ func answerChainsHome(engineDir string) string {
 }
 
 // answerWithChains reads the asking agent's whole overlay list afresh for each question, through
-// the answer's starter, and hands the engine the chains Oh My Pi printed for it, parsed by
-// answer.ParseFallbackChains in Oh My Pi's key order: where two keys match the failing model
-// equally, Oh My Pi follows the first one's chain, so the answer moves to the model the asking
-// agent itself would move to.
+// the answer's starter, in one Oh My Pi run (answerchains.Read). It hands ParseFallbackChains both
+// configured objects in their key order: retry.fallbackChains and the complete raw merged
+// modelRoles. Go neither normalizes roles nor expands chains. The answering Oh My Pi normalizes
+// the roles and gives each assigned role without its own chain the default chain. Keeping both
+// orders also preserves which chain wins when two keys match the refused model equally.
 func (w *workflowRuntime) answerWithChains(cfg config.Config, st *store.Store, dir string, environ []string, runAnswer func(context.Context, answer.Request) (answer.Reply, error)) func(context.Context, answer.Request) (answer.Reply, error) {
 	getenv := func(name string) string {
 		value, _ := envValue(environ, name)
@@ -85,8 +86,8 @@ func (w *workflowRuntime) answerWithChains(cfg config.Config, st *store.Store, d
 		} else if issue == nil {
 			w.log.Warn("answer chains: the asking agent has no issue record, so its question carries no fallback chains",
 				"role", req.Agent.Role, "issue", req.Agent.Issue)
-		} else if value := resolver.Chains(ctx, issue.Tree, req.Agent.Issue, req.Agent.Role); value != nil {
-			chains, err := answer.ParseFallbackChains(value)
+		} else if settings := resolver.Chains(ctx, issue.Tree, req.Agent.Issue, req.Agent.Role); settings.FallbackChains != nil {
+			chains, err := answer.ParseFallbackChains(settings.FallbackChains, settings.ModelRoles)
 			if err != nil {
 				w.log.Warn("answer chains: the asking role's fallback chains could not be decoded, so its question carries none",
 					"role", req.Agent.Role, "issue", req.Agent.Issue, "error", err)

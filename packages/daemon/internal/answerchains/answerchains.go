@@ -1,9 +1,11 @@
 // Package answerchains reads the model fallback chains of an agent that asks a question while it
-// is stopped: Oh My Pi's own `retry.fallbackChains`, as the pinned Oh My Pi reads it under the
-// whole PI_CONFIG_FILES value the daemon's launch gives that agent (Overlays), so the answer to the
-// question can fall back along the chains the agent itself runs with. Resolver is the read for one
-// question, and UnreadableRoles is the boot's report of each overlay the daemon's own process
-// cannot read, for whose role every such question will carry no chain.
+// is stopped: Oh My Pi's own `retry.fallbackChains`, with the agent's `modelRoles`, through which
+// Oh My Pi resolves a chain key that names a model role (such as `vision`), as the pinned Oh My Pi
+// reads both in one run under the whole PI_CONFIG_FILES value the daemon's launch gives that agent
+// (Overlays), so the answer to the question can fall back along the chains the agent itself runs
+// with. Resolver is the read for one question, and UnreadableRoles is the boot's report of each
+// overlay the daemon's own process cannot read, for whose role every such question will carry no
+// chain.
 //
 // The read runs through the starter the answer engine runs Oh My Pi with (on Kubernetes, the
 // answer runner), with the daemon's PATH, TMPDIR and LANG alone and a HOME of the engine's own
@@ -18,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -34,13 +37,30 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// key is the Oh My Pi setting the read answers.
-const key = "retry.fallbackChains"
+// chainsKey and rolesKey are the Oh My Pi settings the read answers, by their exact ids: the
+// fallback chains, and the model-role assignments through which Oh My Pi resolves a chain key that
+// names a role.
+const (
+	chainsKey = "retry.fallbackChains"
+	rolesKey  = "modelRoles"
+)
 
-// readArgs is the Oh My Pi command line the read runs after the launch fragment. `config get`
-// starts no model: it reads the settings the overlays compose and prints the one asked for as
-// `{"key":…,"value":…,"type":…,"description":…}`.
-const readArgs = "config get " + key + " --json"
+// readArgs is the Oh My Pi command line the read runs after the launch fragment. `config list`
+// starts no model: it composes the settings of the overlays once and prints every setting it
+// registers as one JSON object, each setting's id to `{"value":…,"type":…,"description":…}`, so
+// one run answers both keys from one composition. `config get` prints one key alone, and a list
+// given `--scope` reads no overlay.
+const readArgs = "config list --json"
+
+// Settings holds the configured retry.fallbackChains and the complete raw merged modelRoles from
+// one settings snapshot. Both JSON objects keep Oh My Pi's key order without a Go map round trip:
+// chains are compacted, while roles retain their raw bytes. No role value is normalized or
+// filtered, and no chain is expanded: the answering Oh My Pi does both. The zero value carries no
+// context: it is the answer to a read that failed or never ran.
+type Settings struct {
+	FallbackChains json.RawMessage
+	ModelRoles     json.RawMessage
+}
 
 // readTimeout bounds one read, as the engine's host check bounds its one `--version` run
 // (answer.ReadHostOMP).
@@ -71,11 +91,12 @@ func Overlays(operator, own []string, variants []runtime.Variant) []string {
 
 // Read is the read of the chains a Resolver runs: the Oh My Pi a pane's launch runs, found as
 // answer.ReadHostOMP finds it (omplaunch.ResolveInvocation over invocation, the configured
-// omp_invocation, and getenv, the daemon's environment), runs `config get retry.fallbackChains
-// --json` through start, under a bound of its own, with PATH, TMPDIR and LANG from getenv, HOME set
-// to home, PI_CONFIG_FILES set to overlays, nothing else, and the root directory as its working
-// directory (readDir). It answers the printed `value` as Oh My Pi wrote it, compacted, never
-// through a Go map, so its members keep Oh My Pi's own order.
+// omp_invocation, and getenv, the daemon's environment), runs `config list --json` (readArgs)
+// through start, under a bound of its own, with PATH, TMPDIR and LANG from getenv, HOME set to
+// home, PI_CONFIG_FILES set to overlays, nothing else, and the root directory as its working
+// directory (readDir). It answers the two settings of what that one run printed
+// (printedSettings): the chains as Oh My Pi wrote them, compacted, never through a Go map, so
+// their members keep Oh My Pi's own order, and the model roles of the same composition.
 //
 // home is a directory of the engine's own, never getenv's HOME: Oh My Pi reads the default
 // profile's settings under its HOME (`.omp/agent/config.yml`), and the daemon user's are not the
@@ -90,11 +111,11 @@ func Overlays(operator, own []string, variants []runtime.Variant) []string {
 // It refuses, with the reason: a home that is not absolute; a start that is nil; an invocation that
 // resolves to no Oh My Pi; a home it cannot make; a run that never reached an exit of its own (its
 // bound or ctx ended it, or it did not start); a non-zero exit, with Oh My Pi's last `error:` line;
-// and output that is not the expected JSON object, or a `value` that is no JSON object.
-func Read(invocation string, getenv func(string) string, home string, start procgroup.Starter) func(ctx context.Context, overlays []string) (json.RawMessage, error) {
+// and output that is not the listing printedSettings reads.
+func Read(invocation string, getenv func(string) string, home string, start procgroup.Starter) func(ctx context.Context, overlays []string) (Settings, error) {
 	if !filepath.IsAbs(home) {
 		refused := fmt.Errorf("answerchains: the read's home %q is no absolute directory", home)
-		return func(context.Context, []string) (json.RawMessage, error) { return nil, refused }
+		return func(context.Context, []string) (Settings, error) { return Settings{}, refused }
 	}
 	fragment, resolveErr := omplaunch.ResolveInvocation(invocation, getenv)
 	environ := []string{"HOME=" + home}
@@ -103,15 +124,15 @@ func Read(invocation string, getenv func(string) string, home string, start proc
 			environ = append(environ, name+"="+value)
 		}
 	}
-	return func(ctx context.Context, overlays []string) (json.RawMessage, error) {
+	return func(ctx context.Context, overlays []string) (Settings, error) {
 		switch {
 		case start == nil:
-			return nil, errors.New("answerchains: the read names no start")
+			return Settings{}, errors.New("answerchains: the read names no start")
 		case resolveErr != nil:
-			return nil, fmt.Errorf("answerchains: the daemon's host has no Oh My Pi to read fallback chains with: %w", resolveErr)
+			return Settings{}, fmt.Errorf("answerchains: the daemon's host has no Oh My Pi to read fallback chains with: %w", resolveErr)
 		}
 		if err := os.MkdirAll(home, 0o700); err != nil {
-			return nil, fmt.Errorf("answerchains: make the read's home: %w", err)
+			return Settings{}, fmt.Errorf("answerchains: make the read's home: %w", err)
 		}
 		list := strings.Join(overlays, ":")
 		ctx, cancel := context.WithTimeout(ctx, readTimeout)
@@ -124,15 +145,15 @@ func Read(invocation string, getenv func(string) string, home string, start proc
 		killed := procgroup.Configure(cmd)
 		ran := procgroup.Run(cmd, start)
 		if killed() {
-			return nil, fmt.Errorf("answerchains: %s under PI_CONFIG_FILES %s ended before it answered: %w", readArgs, list, ctx.Err())
+			return Settings{}, fmt.Errorf("answerchains: %s under PI_CONFIG_FILES %s ended before it answered: %w", readArgs, list, ctx.Err())
 		}
 		if err := procgroup.Err(ran); err != nil {
-			return nil, fmt.Errorf("answerchains: %s under PI_CONFIG_FILES %s: %w", readArgs, list, procgroup.Said(err, stderr.String()))
+			return Settings{}, fmt.Errorf("answerchains: %s under PI_CONFIG_FILES %s: %w", readArgs, list, procgroup.Said(err, stderr.String()))
 		}
 		if ended := procgroup.Ended(ran); ended.Exited != nil {
-			return nil, fmt.Errorf("answerchains: Oh My Pi refuses PI_CONFIG_FILES %s: %s", list, errorLine(stderr.String()+"\n"+stdout.String(), ended))
+			return Settings{}, fmt.Errorf("answerchains: Oh My Pi refuses PI_CONFIG_FILES %s: %s", list, errorLine(stderr.String()+"\n"+stdout.String(), ended))
 		}
-		return printedValue(stdout.Bytes())
+		return printedSettings(stdout.Bytes())
 	}
 }
 
@@ -157,59 +178,112 @@ func errorLine(output string, ended procgroup.Ending) string {
 	return ended.String() + ": " + last
 }
 
-// printedValue is the `value` of what `config get --json` printed, compacted, where the output is
-// the one JSON object Oh My Pi prints for the key the read asked for and its value is a JSON object.
-func printedValue(output []byte) (json.RawMessage, error) {
-	var printed struct {
-		Key   string          `json:"key"`
-		Value json.RawMessage `json:"value"`
-	}
-	if err := json.Unmarshal(output, &printed); err != nil {
-		return nil, fmt.Errorf("answerchains: %s printed no JSON object: %w", readArgs, err)
-	}
-	if printed.Key != key {
-		return nil, fmt.Errorf("answerchains: %s printed the key %q", readArgs, printed.Key)
-	}
-	var value bytes.Buffer
-	if err := json.Compact(&value, printed.Value); err != nil || value.Len() == 0 || value.Bytes()[0] != '{' {
-		return nil, fmt.Errorf("answerchains: %s printed a value that is no JSON object: %.80s", readArgs, printed.Value)
-	}
-	return value.Bytes(), nil
+// entry is the part of one setting's entry in the listing the read keeps: its value.
+type entry struct {
+	Value json.RawMessage `json:"value"`
 }
 
-// Resolver reads the fallback chains of the agent that asks a question: Operator, the operator's
-// overlays (Overlays); RoleFiles, each role's own (role_config_files); Arms, the reader a launch's
-// arms come from (internal/daemon's launchVariants), nil for a daemon that reads none, whose
-// launches run in no experiment; Read, the read of one list (Read's answer); and Log, which takes
-// the line of each question that carries no chain for a reason other than the agent having none.
-// Read and Log may not be nil.
+// discardedJSON drops a value already validated by json.Decoder without copying its bytes.
+type discardedJSON struct{}
+
+func (discardedJSON) UnmarshalJSON([]byte) error { return nil }
+
+// printedSettings is the two settings of what `config list --json` printed, where the output is
+// the one JSON object Oh My Pi prints, each setting's id to its entry. The entries of chainsKey and
+// rolesKey, matched by their exact ids, must each be there once, with a value that is a JSON
+// object. The chains are compacted, and the roles retain their raw bytes, with every member,
+// value and key order unchanged. Each other entry is validated by the decoder and discarded
+// without a separate value copy, and no refusal quotes the listing, whose other settings carry
+// their whole values.
+func printedSettings(output []byte) (Settings, error) {
+	decoder := json.NewDecoder(bytes.NewReader(output))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return Settings{}, fmt.Errorf("answerchains: %s printed no JSON object", readArgs)
+	}
+	var chains, roles *entry
+	var dropped discardedJSON
+	for decoder.More() {
+		id, err := decoder.Token()
+		if err != nil {
+			return Settings{}, fmt.Errorf("answerchains: %s printed no JSON object: %w", readArgs, err)
+		}
+		var kept **entry
+		switch id {
+		case chainsKey:
+			kept = &chains
+		case rolesKey:
+			kept = &roles
+		default:
+			if err := decoder.Decode(&dropped); err != nil {
+				return Settings{}, fmt.Errorf("answerchains: %s printed no JSON object: %w", readArgs, err)
+			}
+			continue
+		}
+		if *kept != nil {
+			return Settings{}, fmt.Errorf("answerchains: %s printed %s twice", readArgs, id)
+		}
+		*kept = &entry{}
+		if err := decoder.Decode(*kept); err != nil {
+			return Settings{}, fmt.Errorf("answerchains: %s printed an entry of %s that is no JSON object: %w", readArgs, id, err)
+		}
+	}
+	if _, err := decoder.Token(); err != nil { // The object's closing brace.
+		return Settings{}, fmt.Errorf("answerchains: %s printed no JSON object: %w", readArgs, err)
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return Settings{}, fmt.Errorf("answerchains: %s printed more than one JSON object", readArgs)
+	}
+	switch {
+	case chains == nil:
+		return Settings{}, fmt.Errorf("answerchains: %s printed no %s", readArgs, chainsKey)
+	case roles == nil:
+		return Settings{}, fmt.Errorf("answerchains: %s printed no %s", readArgs, rolesKey)
+	}
+	var chainValue bytes.Buffer
+	if err := json.Compact(&chainValue, chains.Value); err != nil || chainValue.Len() == 0 || chainValue.Bytes()[0] != '{' {
+		return Settings{}, fmt.Errorf("answerchains: %s printed a %s value that is no JSON object: %.80s", readArgs, chainsKey, chains.Value)
+	}
+	if raw := bytes.TrimSpace(roles.Value); len(raw) == 0 || raw[0] != '{' {
+		return Settings{}, fmt.Errorf("answerchains: %s printed a %s value that is no JSON object: %.80s", readArgs, rolesKey, roles.Value)
+	}
+	return Settings{FallbackChains: chainValue.Bytes(), ModelRoles: roles.Value}, nil
+}
+
+// Resolver reads the fallback chains of the agent that asks a question, with its model roles:
+// Operator, the operator's overlays (Overlays); RoleFiles, each role's own (role_config_files);
+// Arms, the reader a launch's arms come from (internal/daemon's launchVariants), nil for a daemon
+// that reads none, whose launches run in no experiment; Read, the read of one list (Read's
+// answer); and Log, which takes the line of each question that carries no chain for a reason other
+// than the agent having none. Read and Log may not be nil.
 type Resolver struct {
 	Operator  []string
 	RoleFiles map[claim.Role][]string
 	Arms      func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)
-	Read      func(ctx context.Context, overlays []string) (json.RawMessage, error)
+	Read      func(ctx context.Context, overlays []string) (Settings, error)
 	Log       *slog.Logger
 }
 
-// Chains is the fallback chains of role's agent on issue in tree, as Oh My Pi reads them under the
-// list the launch gives that agent (Overlays, over the arms Arms answers), or nil for none: a
-// value of `{}`, which is no chain, and every failure, each logged at Warn on one line that names
-// the role and the reason — the first overlay of the list this process cannot read
+// Chains is the fallback chains of role's agent on issue in tree, with its complete raw model
+// roles, as Oh My Pi reads both in one run under the list the launch gives that agent (Overlays,
+// over the arms Arms answers). A successful read keeps both objects even where the chains are `{}`:
+// the answer gets no configured chain then, but its roles, nulls included, still reach the
+// answering Oh My Pi. Every failure answers the zero Settings, each logged at Warn on one line that
+// names the role and the reason — the first overlay of the list this process cannot read
 // (podsafety.CheckOverlay, as the boot gate checks it), with its error, before any read; a read
 // that refused, with the list and the error; an arms read that failed, with its error.
 //
-// An arms read that fails answers nil, never the chain of the role's own files alone: a launch
+// An arms read that fails answers none, never the chain of the role's own files alone: a launch
 // whose arms read fails starts no agent (internal/daemon's specs refuse the spawn, "the experiment
 // variants of …"), so no launch of this claim ever ran on the role's files without its arms, and a
 // chain read without them may name a configuration the asking agent never had.
-func (r Resolver) Chains(ctx context.Context, tree, issue string, role claim.Role) json.RawMessage {
+func (r Resolver) Chains(ctx context.Context, tree, issue string, role claim.Role) Settings {
 	var arms experiment.Arms
 	if r.Arms != nil {
 		var err error
 		if arms, err = r.Arms(ctx, tree, issue, role); err != nil {
 			r.Log.Warn("answer chains: the asking role's experiment arms could not be read, so its question carries no fallback chains",
 				"role", role, "issue", issue, "error", err)
-			return nil
+			return Settings{}
 		}
 	}
 	overlays := Overlays(r.Operator, r.RoleFiles[role], arms.Variants)
@@ -217,20 +291,16 @@ func (r Resolver) Chains(ctx context.Context, tree, issue string, role claim.Rol
 		if err := podsafety.CheckOverlay(file); err != nil {
 			r.Log.Warn("answer chains: the daemon cannot read an overlay of the asking role, so its question carries no fallback chains",
 				"role", role, "issue", issue, "file", file, "error", err)
-			return nil
+			return Settings{}
 		}
 	}
-	value, err := r.Read(ctx, overlays)
+	settings, err := r.Read(ctx, overlays)
 	if err != nil {
 		r.Log.Warn("answer chains: Oh My Pi did not read the asking role's fallback chains, so its question carries none",
 			"role", role, "issue", issue, "overlays", strings.Join(overlays, ":"), "error", err)
-		return nil
+		return Settings{}
 	}
-	var compact bytes.Buffer
-	if len(value) == 0 || (json.Compact(&compact, value) == nil && compact.String() == "{}") {
-		return nil
-	}
-	return value
+	return settings
 }
 
 // Unreadable is one overlay a role may start on that the daemon's process cannot read: File, with

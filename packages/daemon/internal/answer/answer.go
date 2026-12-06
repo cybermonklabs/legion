@@ -274,10 +274,11 @@ type Request struct {
 	// not expand chains or normalize roles in Go. Each chain keeps its selector order.
 	// The engine's judge assignment replaces the request's, and judge's chain stays empty.
 	// The answer starts on the session's recorded model. The daemon's wiring fills these objects
-	// from the agent's settings; nothing in this tree fills them yet. The zero value carries
-	// neither. A project chain whose key the overlay does not name can still apply when Oh My Pi
-	// resumes into the agent's working copy; with no applicable chain, a refused call ends the
-	// answer (ProviderError).
+	// at each question from one read by the pinned Oh My Pi under the asking agent's whole
+	// PI_CONFIG_FILES (internal/daemon's answerWithChains). The zero value carries neither. A
+	// project chain whose key the overlay does not name can still apply when Oh My Pi resumes into
+	// the agent's working copy; with no applicable chain, a refused call ends the answer
+	// (ProviderError).
 	FallbackChains FallbackChains
 	// GH runs the gh tool's calls.
 	GH GH

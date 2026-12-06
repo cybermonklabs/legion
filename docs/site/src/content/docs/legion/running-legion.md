@@ -1134,10 +1134,14 @@ What each part is for:
   If the probe fails, it starts Oh My Pi directly and reports that each answer shares the daemon's memory.
 
   An answer takes the asking agent's model fallback chains.
-  The daemon reads `retry.fallbackChains` at each question with the answering Oh My Pi, started the way the answer is (in the runner, or in the memory scope), under that agent's whole `PI_CONFIG_FILES`: the operator's overlays, the role's `role_config_files`, then the `config_files` of its memory group and of each experiment arm its unit was drawn into, in that order.
-  A refused model call then moves to the next model of the chain, as the agent's own run does.
+  At each question the daemon reads the configured `retry.fallbackChains` and complete raw merged `modelRoles` together, in one `omp config list --json` run of the answering Oh My Pi, started the way the answer is (in the runner, or in the memory scope), under that agent's whole `PI_CONFIG_FILES`: the operator's overlays, the role's `role_config_files`, then the `config_files` of its memory group and of each experiment arm its unit was drawn into, in that order.
+  The request keeps both objects in their key order, with every role and raw value, including arrays and nulls; Go neither normalizes the roles nor expands chains.
+  The engine writes the complete raw roles to the answer's settings, except for its own `judge` assignment.
+  The answering Oh My Pi's `Settings.getModelRoles()` normalizes them, and its `getRetryFallbackChains()` gives the `default` chain to every assigned role without its own chain.
+  A refused model call then moves to the next model of the chain, as the agent's own run does; where two keys match the refused model equally, the first key's chain applies.
+  A chain keyed by a model role, such as `vision`, applies through that role's assignment, while roles that no chain key names still inherit the default chain.
   A file the daemon's process cannot read, or a list Oh My Pi refuses, gives that answer no chain; the daemon logs the file and the role, and boot logs each role whose overlays it cannot read.
-  On Kubernetes, mount those overlay files in the daemon's container and in the answer runner at the paths where the issue pods mount them.
+  On Kubernetes, mount those overlay files from one volume in both the daemon's container and the answer runner, at the paths where the issue pods mount them.
 
   `bounds` controls time, tokens, calls, concurrency and daily spend.
   `web_search` configures the optional search tool.
