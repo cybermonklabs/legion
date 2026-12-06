@@ -1145,6 +1145,15 @@ func main() {
 		slog.Error("dispatch: give every project an owner", "error", err)
 		os.Exit(1)
 	}
+	// The decisions of a credential request made through Dispatch on any process, which the shared
+	// listener hub below hears (api.CredentialsDecidedChannel) and the API's credential_requests
+	// views take, so the deciding person's views on this process read the broker again at once.
+	// Only a process with a broker reads it.
+	var credentialDecisions *api.CredentialDecisions
+	if boot.AgentSecretsURL != "" {
+		credentialDecisions = api.NewCredentialDecisions()
+		built.CredentialDecisions = credentialDecisions
+	}
 	// The app context is built only now, so the rule the fix answered reaches the server
 	// (api.DepsInput through appContextOptions). Nothing above reads it.
 	built.ParentStatusRule = parentStatusRule
@@ -1221,15 +1230,17 @@ func main() {
 
 	// This process's one shared LISTEN connection. Its name is what makes this process a member:
 	// the other envoy-dispatch processes read it in pg_stat_activity (docs/room_sync.go), and only
-	// one connection per process can answer for that, so the woken loops' wakes and the document
-	// rooms' room sync are registered on the one hub. The delivery hub and the event stream relay
-	// still hold listener connections of their own (store.Pool.Listener).
+	// one connection per process can answer for that, so the woken loops' wakes, the document
+	// rooms' room sync and the credential decisions the API's credential_requests views take are
+	// registered on the one hub. The delivery hub and the event stream relay still hold listener
+	// connections of their own (store.Pool.Listener).
 	//
 	// A wake is registered only for a loop that will read it: with no embedder embedqueue.Run
 	// returns at once, without NATS or the GitHub App no delivery intake starts to route by the
 	// delivery settings, without NATS no Legion state intake starts to read a project's daemon on
-	// a write of its Legion setting, and without the GitHub App this process keeps no copy of the
-	// GitHub reads' record (below), so none of those channels is LISTENed on.
+	// a write of its Legion setting, without the GitHub App this process keeps no copy of the
+	// GitHub reads' record (below), and without a broker no credential_requests view reads the
+	// broker again for a decision, so none of those channels is LISTENed on.
 	listenerHub := &pglisten.Hub{
 		Owner: "dispatch",
 		Dial: func(ctx context.Context) (*pgx.Conn, error) {
@@ -1281,6 +1292,14 @@ func main() {
 	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
+	// Each credential decision another process (or this one) announces reads the deciding
+	// person's credential_requests views' list again here, and a LISTEN on a new connection reads
+	// every such view's list again, since a decision announced while the hub had none reached
+	// nobody. Both only note what they heard (api.CredentialDecisions), never blocking Run.
+	if credentialDecisions != nil {
+		listenerHub.Handle(api.CredentialsDecidedChannel, credentialDecisions.Note)
+		listenerHub.OnConnected(credentialDecisions.Connected)
+	}
 
 	// embedqueue.Run no-ops when its own Deps.Embedder is nil, so this always starts: the server's
 	// embedding queue keeps coverage itself, so a later deploy that gives meaning search a place

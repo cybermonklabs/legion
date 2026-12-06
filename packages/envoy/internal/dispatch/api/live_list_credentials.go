@@ -1,0 +1,490 @@
+package api
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+// The credential_requests list view (INFRA-7334): the reader's own credential requests, as GET
+// /api/v1/credential-requests answers them to that reader. No Dispatch event moves the list: the
+// secrets broker holds it, and a decision on the broker's own page reaches Dispatch only through
+// its next read of the list. So a process keeps one broker reader for each login that holds a
+// view there (credentialBrokerReader), which serves every view of that login: it reads the
+// broker's list as the login's first view starts, again credentialBrokerPeriod after each read
+// began, and again at once after the login decides or dismisses a request through Dispatch. That
+// last comes from the deciding process at once (credentialBrokerReaders.decided), and to every
+// other process as a notification on CredentialsDecidedChannel, which each process hears through
+// its shared listener hub (cmd/dispatch registers CredentialDecisions on it) and its broker
+// readers take while any of them runs. A read whose rows or whose answer moved marks every view of
+// its login (listHub.mark), and a view's read takes the rows its login's reader holds, so the
+// reader counts its broker reads itself (listHub.countRead). The kind has no floor: how often the
+// broker is read is the reader's rule.
+
+const (
+	// credentialRequestsBound is how many rows a credential_requests view holds whole: INFRA-7695's
+	// largest page. The view's total counts every row the broker listed.
+	credentialRequestsBound = 200
+	// credentialBrokerPeriod is how long a broker reader waits from the start of one read of the
+	// broker's list to its next, when no decision asks for one sooner.
+	credentialBrokerPeriod = 15 * time.Second
+	// credentialsDecidedNotifyBound bounds the notification a decision sends, which runs past the
+	// request's own end, since the decision went through whether or not its page still waits.
+	credentialsDecidedNotifyBound = 5 * time.Second
+)
+
+// CredentialsDecidedChannel is the channel a decision through Dispatch names the deciding person's
+// canonical login on (credentialBrokerReaders.decided), which every process LISTENs on through its
+// shared listener hub, so the process that holds that login's broker reader reads the list again
+// at once.
+const CredentialsDecidedChannel = "dispatch_credentials_decided"
+
+// CredentialDecisions is what a process heard on CredentialsDecidedChannel, kept for its broker
+// readers: cmd/dispatch's shared listener hub hands it each notification's login (Note) and each
+// LISTEN on a new connection (Connected), on the hub's own goroutine, which must not block, and the
+// broker readers take what it holds (take) as it wakes them. A login heard twice before a take is
+// held once, so nothing heard is dropped and neither side waits on the other. A nil one, as a
+// process with no broker and every test that wires no hub has, holds nothing, and a decision then
+// reaches only the process that made it.
+type CredentialDecisions struct {
+	// wake holds at most one pending signal: something was noted since the last take.
+	wake chan struct{}
+
+	mu     sync.Mutex
+	logins map[string]struct{}
+	// again is set by a LISTEN on a new connection: a notification sent while the hub had none
+	// reached nobody, so every broker reader reads again.
+	again bool
+}
+
+// NewCredentialDecisions is an empty CredentialDecisions.
+func NewCredentialDecisions() *CredentialDecisions {
+	return &CredentialDecisions{wake: make(chan struct{}, 1), logins: map[string]struct{}{}}
+}
+
+// Note holds login, a notification's payload on CredentialsDecidedChannel, until the broker
+// readers take it. It never blocks.
+func (d *CredentialDecisions) Note(login string) {
+	d.mu.Lock()
+	d.logins[login] = struct{}{}
+	d.mu.Unlock()
+	signal(d.wake)
+}
+
+// Connected notes a LISTEN on a new connection, after which every broker reader reads again. It
+// never blocks.
+func (d *CredentialDecisions) Connected() {
+	d.mu.Lock()
+	d.again = true
+	d.mu.Unlock()
+	signal(d.wake)
+}
+
+// take answers every login noted since the last take, and whether a LISTEN came meanwhile, and
+// forgets them.
+func (d *CredentialDecisions) take() (logins []string, again bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for login := range d.logins {
+		logins = append(logins, login)
+	}
+	clear(d.logins)
+	again, d.again = d.again, false
+	return logins, again
+}
+
+// What a credential_requests view's body says of the broker (credentialRequestsLiveBody.Broker).
+const (
+	credentialBrokerAnswered    = "answered"
+	credentialBrokerUnavailable = "unavailable"
+	credentialBrokerNone        = "none"
+)
+
+// credentialRequestsKind is the credential_requests list view kind, whose source is s's broker
+// readers (s.brokerReaders, which register makes first).
+func (s *server) credentialRequestsKind() listKind {
+	return listKind{
+		classes: listLiveKinds[credentialRequestsLiveView],
+		parse:   parseCredentialRequestsView,
+		read:    s.brokerReaders.read,
+		start:   s.brokerReaders.start,
+	}
+}
+
+// parseCredentialRequestsView admits a credential_requests view of a credential that acts as its
+// person, as GET /api/v1/credential-requests admits one (actingPerson), and refuses any other with
+// that route's own code, OAUTH_SCOPE_REQUIRED, by the name /api/v1 gives it, as startAgentView
+// refuses an agent view. Every view of the kind is one per reader, so its scope is empty.
+func parseCredentialRequestsView(actor model.Actor, _ LiveView) (string, *LiveError) {
+	if !actor.Credential.Holds(model.ScopePerson) {
+		refusal := liveRefusal("", apicode.OAuthScopeRequired.V1Name(), "this socket's credential does not hold the "+
+			model.ScopePerson+" scope, which a credential_requests view requires")
+		return "", &refusal
+	}
+	return "", nil
+}
+
+// credentialLogin is the login a credential_requests view of actor lists the requests of: the
+// person actor acts for (actingPersonOf), in the canonical form resolveApproverMe sends the broker.
+// It is "" for a credential that does not act as a person, which the kind refuses (parse).
+func credentialLogin(actor model.Actor) string {
+	person, err := actingPersonOf(actor)
+	if err != nil {
+		return ""
+	}
+	return model.CanonicalLogin(person.ID)
+}
+
+// credentialBrokerReaders is one process's broker readers, one for each login that holds a
+// credential_requests view on the process, and their intake of the decisions made through
+// Dispatch on any process (Deps.CredentialDecisions), which runs while any reader does.
+type credentialBrokerReaders struct {
+	server *server
+	// work counts each reader's loop and the intake, which waitBackground waits out.
+	work backgroundWork
+	// observe, when set, is told of each read and each decision heard; tests set it before any
+	// view starts.
+	observe func(credentialReaderNote)
+
+	mu      sync.Mutex
+	readers map[string]*credentialBrokerReader
+	// moved is closed, and replaced, as each read ends: a view's read waits on it while its login's
+	// reader has not yet read.
+	moved chan struct{}
+	// stopIntake ends the intake of the decisions heard; nil while it does not run.
+	stopIntake context.CancelFunc
+	// connection counts the listener hub's LISTENs the intake has taken, each on a new connection.
+	connection int
+}
+
+// credentialBrokerReader reads one login's list from the broker for every view of that login on
+// the process. login, reader, ctx, cancel and kick are set as it is made; the rest is under the
+// readers' lock.
+type credentialBrokerReader struct {
+	login string
+	// reader is the reader its views are read for (listReader), which its reads are counted under
+	// and its marks name.
+	reader string
+	// ctx ends once the login's last view on the process has (cancel), and with it the loop and a
+	// read under way.
+	ctx    context.Context
+	cancel context.CancelFunc
+	// kick holds at most one pending word to read again now: the period's timer, or a decision.
+	kick chan struct{}
+
+	views int
+	// echoes counts the decisions this process made for login whose own notification it has not
+	// heard back yet, each of which read already (decided), so hearing one reads nothing more.
+	echoes int
+	// readOnce is set once a read has ended. rows are every row the last read that found an answer
+	// listed, in the view's order, and encoded their JSON, which the next read's rows are compared
+	// with; broker is what the last read found: answered or unavailable.
+	readOnce bool
+	rows     []wire.PendingEntry
+	encoded  []byte
+	broker   string
+}
+
+// credentialReaderNote is one thing the broker readers did, for a test's observe: "read", one read
+// of the broker's list for login ended (failed when it found no answer) and marked what it moved;
+// "heard", the notification of a decision of login came (kicked when it made a read).
+type credentialReaderNote struct {
+	what           string
+	login          string
+	failed, kicked bool
+}
+
+func newCredentialBrokerReaders(s *server) *credentialBrokerReaders {
+	return &credentialBrokerReaders{server: s, readers: map[string]*credentialBrokerReader{}, moved: make(chan struct{})}
+}
+
+// read is a credential_requests view's read: the rows its login's broker reader holds, the first
+// credentialRequestsBound of them, with the count of every row and what the broker answered. A
+// view whose login's reader has not read yet waits for that read, which the view's start begins. A
+// Dispatch with no broker answers no rows, as GET /api/v1/credential-requests answers null, and
+// reads nothing.
+func (b *credentialBrokerReaders) read(ctx context.Context, view *listView) (listViewAnswer, error) {
+	if b.server.deps.AgentSecrets == nil {
+		return listViewAnswer{body: credentialRequestsLiveBody{Broker: credentialBrokerNone}}, nil
+	}
+	login := credentialLogin(view.actor)
+	for {
+		b.mu.Lock()
+		reader, moved := b.readers[login], b.moved
+		if reader != nil && reader.readOnce {
+			body := reader.bodyLocked()
+			b.mu.Unlock()
+			return listViewAnswer{body: body}, nil
+		}
+		b.mu.Unlock()
+		select {
+		case <-moved:
+		case <-ctx.Done():
+			return listViewAnswer{}, ctx.Err()
+		}
+	}
+}
+
+// bodyLocked is a view's body of the reader's rows, with the readers' lock held. Each read keeps a
+// new slice of rows, so the body shares the one it holds.
+func (r *credentialBrokerReader) bodyLocked() credentialRequestsLiveBody {
+	pending := r.rows[:min(len(r.rows), credentialRequestsBound)]
+	if pending == nil {
+		pending = []wire.PendingEntry{}
+	}
+	return credentialRequestsLiveBody{Pending: pending, Total: len(r.rows), Broker: r.broker}
+}
+
+// start counts view on its login's broker reader, making and starting that reader for the login's
+// first view on the process, and the intake of the decisions heard with the first reader, and
+// answers what stops it: the login's last view stops its reader, and the last reader the intake. A
+// Dispatch with no broker starts nothing.
+func (b *credentialBrokerReaders) start(view *listView) func() {
+	if b.server.deps.AgentSecrets == nil {
+		return nil
+	}
+	login := credentialLogin(view.actor)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	reader := b.readers[login]
+	if reader == nil {
+		if len(b.readers) == 0 {
+			b.takeDecisionsLocked()
+		}
+		ctx, cancel := context.WithCancel(b.server.lifetime)
+		reader = &credentialBrokerReader{login: login, reader: view.reader, ctx: ctx, cancel: cancel, kick: make(chan struct{}, 1)}
+		b.readers[login] = reader
+		b.work.goDetached(func() { b.run(reader) })
+	}
+	reader.views++
+	return func() { b.leave(reader) }
+}
+
+// leave counts one view of reader's login less, and stops the reader with the login's last view,
+// and the intake with the last reader.
+func (b *credentialBrokerReaders) leave(reader *credentialBrokerReader) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	reader.views--
+	if reader.views > 0 {
+		return
+	}
+	reader.cancel()
+	delete(b.readers, reader.login)
+	if len(b.readers) == 0 && b.stopIntake != nil {
+		b.stopIntake()
+		b.stopIntake = nil
+	}
+}
+
+// run is reader's loop, until its context ends: it reads the broker's list at once, then again
+// once credentialBrokerPeriod has passed on the hub's clock since that read began, or a decision
+// asks, whichever comes first. A word that comes during a read reads once more after it, since the
+// read may have begun before the decision the word carries.
+func (b *credentialBrokerReaders) run(reader *credentialBrokerReader) {
+	clock := b.server.listHub.clock
+	var timer hubTimer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	for {
+		began := clock.Now()
+		b.readBroker(reader)
+		if timer != nil {
+			timer.Stop()
+		}
+		if reader.ctx.Err() != nil {
+			return
+		}
+		timer = clock.At(began.Add(credentialBrokerPeriod), func() { signal(reader.kick) })
+		select {
+		case <-reader.ctx.Done():
+			return
+		case <-reader.kick:
+		}
+	}
+}
+
+// readBroker reads reader's login's list from the broker once, counts the read, and keeps its rows
+// in the view's order. A read that finds no answer (the broker's refusal, relayed as a
+// *cipher.Error, no answer within cipher.CallTimeout, an answer that is no list) keeps the rows of
+// the read before and says the broker is unavailable. A read whose rows or whose answer moved marks
+// every view of the login; the first marks none, since each view's first read waits for it.
+func (b *credentialBrokerReaders) readBroker(reader *credentialBrokerReader) {
+	raw, err := b.server.deps.AgentSecrets.Pending(reader.ctx, reader.login)
+	if reader.ctx.Err() != nil {
+		return
+	}
+	hub := b.server.listHub
+	hub.countRead(credentialRequestsLiveView, listSourceBroker, reader.reader)
+	var rows []wire.PendingEntry
+	var encoded []byte
+	if err == nil {
+		var answer wire.PendingResponse
+		if err = json.Unmarshal(raw, &answer); err == nil {
+			rows = answer.Pending
+			sortCredentialRequests(rows)
+			encoded, err = json.Marshal(rows)
+		}
+	}
+	b.mu.Lock()
+	first := !reader.readOnce
+	before := reader.broker
+	moved := false
+	if err == nil {
+		moved = before != credentialBrokerAnswered || !bytes.Equal(encoded, reader.encoded)
+		reader.rows, reader.encoded, reader.broker = rows, encoded, credentialBrokerAnswered
+	} else {
+		moved = before != credentialBrokerUnavailable
+		reader.broker = credentialBrokerUnavailable
+	}
+	reader.readOnce = true
+	close(b.moved)
+	b.moved = make(chan struct{})
+	b.mu.Unlock()
+	if err != nil && before != credentialBrokerUnavailable {
+		slog.Warn("dispatch: a credential_requests view's read of the secrets broker failed; its views keep their rows and say the broker is unavailable", "error", err)
+	}
+	if moved && !first {
+		hub.mark(credentialRequestsLiveView, func(view *listView) bool { return view.reader == reader.reader })
+	}
+	b.note(credentialReaderNote{what: "read", login: reader.login, failed: err != nil})
+}
+
+// sortCredentialRequests sorts rows in a credential_requests view's order, by the keys the web app
+// sorts a merged delta by (ORDERS.pending): pending rows, a row with no state among them, before
+// expired ones, each newest first, then by record id.
+func sortCredentialRequests(rows []wire.PendingEntry) {
+	expired := func(row wire.PendingEntry) int {
+		if row.State == "expired" {
+			return 1
+		}
+		return 0
+	}
+	slices.SortFunc(rows, func(a, b wire.PendingEntry) int {
+		return cmp.Or(
+			cmp.Compare(expired(a), expired(b)),
+			b.RequestedAt.Compare(a.RequestedAt),
+			strings.Compare(a.RecordID, b.RecordID),
+		)
+	})
+}
+
+// takeDecisionsLocked starts the intake of the decisions this process hears
+// (Deps.CredentialDecisions), with the readers' lock held, for the first reader; a process that
+// hears none has no intake. What was heard while no reader ran is dropped first: every reader that
+// starts now reads the broker as it starts.
+func (b *credentialBrokerReaders) takeDecisionsLocked() {
+	decisions := b.server.deps.CredentialDecisions
+	if decisions == nil {
+		return
+	}
+	decisions.take()
+	ctx, stop := context.WithCancel(b.server.lifetime)
+	b.stopIntake = stop
+	b.work.goDetached(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-decisions.wake:
+			}
+			logins, again := decisions.take()
+			if again {
+				b.connected()
+			}
+			for _, login := range logins {
+				b.heard(login)
+			}
+		}
+	})
+}
+
+// connected takes a LISTEN of the listener hub on a new connection: no notification of the
+// connection before is coming any more, so no reader waits for its own echo, and each reads again,
+// since a decision announced while the hub had no connection reached nobody.
+func (b *credentialBrokerReaders) connected() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.connection++
+	for _, reader := range b.readers {
+		reader.echoes = 0
+		signal(reader.kick)
+	}
+}
+
+// heard reads login's list again at once, for a decision that went through Dispatch on any process
+// (CredentialsDecidedChannel), unless it is the notification of a decision this process made, which
+// read already (decided).
+func (b *credentialBrokerReaders) heard(login string) {
+	b.mu.Lock()
+	reader := b.readers[login]
+	kicked := false
+	switch {
+	case reader == nil:
+	case reader.echoes > 0:
+		reader.echoes--
+	default:
+		signal(reader.kick)
+		kicked = true
+	}
+	b.mu.Unlock()
+	b.note(credentialReaderNote{what: "heard", login: login, kicked: kicked})
+}
+
+// decided reads login's list again at once on this process, once a decision or a dismissal login
+// made through Dispatch has had the broker's answer, and tells every other process to read it again
+// too: a notification on CredentialsDecidedChannel, heard by the process that holds login's broker
+// reader. A process that hears the channel hears its own notification too, which reads nothing
+// more (heard). A server a test builds directly has no readers, and a nil one does nothing.
+func (b *credentialBrokerReaders) decided(ctx context.Context, login string) {
+	if b == nil {
+		return
+	}
+	database := b.server.deps.Store
+	hears := database != nil && b.server.deps.CredentialDecisions != nil
+	b.mu.Lock()
+	reader, connection := b.readers[login], b.connection
+	if reader != nil {
+		signal(reader.kick)
+		if hears {
+			reader.echoes++
+		}
+	}
+	b.mu.Unlock()
+	if database == nil {
+		return
+	}
+	notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credentialsDecidedNotifyBound)
+	defer cancel()
+	if _, err := database.Pool.Exec(notifyCtx, `select pg_notify($1, $2)`, CredentialsDecidedChannel, login); err != nil {
+		slog.Warn("dispatch: could not tell the other processes of a credential decision; their credential_requests views read it at their next period", "error", err)
+		b.mu.Lock()
+		// The echo it counted never comes; a LISTEN since has forgotten every echo already.
+		if hears && reader != nil && b.connection == connection && reader.echoes > 0 {
+			reader.echoes--
+		}
+		b.mu.Unlock()
+	}
+}
+
+// wait returns once every reader's loop and the intake have, after the lifetime ended.
+func (b *credentialBrokerReaders) wait() { b.work.wait() }
+
+func (b *credentialBrokerReaders) note(n credentialReaderNote) {
+	if b.observe != nil {
+		b.observe(n)
+	}
+}

@@ -16,7 +16,11 @@
 //
 // These decisions write no Dispatch event - the broker records the decision itself - so the agent
 // that made one for its person is recorded on Dispatch's own access-log line instead
-// (noteActingAgent), which is the only record of the decision Dispatch keeps.
+// (noteActingAgent), which is the only record of the decision Dispatch keeps. Nor does an event
+// tell the person's open credential_requests views of it: once the broker has answered a decision
+// or a dismissal, the handler tells the broker readers (credentialBrokerReaders.decided), which
+// read the person's list again at once, on this process and on every other one
+// (live_list_credentials.go).
 package api
 
 import (
@@ -234,6 +238,7 @@ func (s *server) approveCredentialRecord(w http.ResponseWriter, r *http.Request)
 	}
 	body, err := client.Approve(r.Context(), r.PathValue("id"), decision, brokerApproverAtBrowser(r))
 	relayBrokerResponse(w, r, body, err)
+	s.brokerReaders.decided(r.Context(), decision.Approver)
 }
 
 func (s *server) denyCredentialRecord(w http.ResponseWriter, r *http.Request) {
@@ -252,6 +257,7 @@ func (s *server) denyCredentialRecord(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := client.Deny(r.Context(), r.PathValue("id"), decision, brokerApproverAtBrowser(r))
 	relayBrokerResponse(w, r, body, err)
+	s.brokerReaders.decided(r.Context(), decision.Approver)
 }
 
 func (s *server) lookupMachineCredential(w http.ResponseWriter, r *http.Request) {
@@ -290,8 +296,10 @@ func (s *server) dismissCredentialRecord(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	body, err := client.Dismiss(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID))
+	login := model.CanonicalLogin(actor.ID)
+	body, err := client.Dismiss(r.Context(), r.PathValue("id"), login)
 	relayBrokerResponse(w, r, body, err)
+	s.brokerReaders.decided(r.Context(), login)
 }
 
 // --- GET /api/v1/credential-grants, POST .../{id}/revoke ---

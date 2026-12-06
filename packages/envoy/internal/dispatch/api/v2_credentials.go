@@ -502,11 +502,13 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
+	login := model.CanonicalLogin(actor.ID)
 	if _, dismissal := v2BodyArm(r).(credentialRequestDismissV2Input); dismissal {
-		dismissCredentialRequestV2(w, r, client, model.CanonicalLogin(actor.ID))
+		dismissCredentialRequestV2(w, r, client, login)
+		s.brokerReaders.decided(r.Context(), login)
 		return
 	}
-	input, id, login := v2Body[credentialRequestStateV2Input](r), r.PathValue("id"), model.CanonicalLogin(actor.ID)
+	input, id := v2Body[credentialRequestStateV2Input](r), r.PathValue("id")
 	browser := brokerApproverAtBrowser(r)
 	// standing is a service's login the code read already denied, which a deny sent again leaves
 	// as it stands once the broker admits its caller.
@@ -530,6 +532,10 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
+	// Once the broker has answered the decision, whatever it answered, the person's open
+	// credential_requests views read their list again (credentialBrokerReaders.decided), as
+	// POST /api/v1/credential-requests/{id}/approve and .../deny have them do.
+	defer s.brokerReaders.decided(r.Context(), login)
 	decide := client.Deny
 	if input.State == "approved" {
 		decide = client.Approve

@@ -193,6 +193,10 @@ type AppContextOptions struct {
 	// client; empty URL means the feature is off. See api.DepsInput.
 	AgentSecretsURL       string
 	AgentSecretsTokenFile string
+	// CredentialDecisions is what this process hears on api.CredentialsDecidedChannel, which
+	// cmd/dispatch registers on its shared listener hub where a broker is configured; nil hears
+	// none. See api.DepsInput.
+	CredentialDecisions *api.CredentialDecisions
 	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE. See api.Deps.LegionStatusScope.
 	LegionStatusScope bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
@@ -315,6 +319,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentPublisher:         opts.AgentPublisher,
 		AgentSecretsURL:        opts.AgentSecretsURL,
 		AgentSecretsTokenFile:  opts.AgentSecretsTokenFile,
+		CredentialDecisions:    opts.CredentialDecisions,
 		LegionStatusScope:      opts.LegionStatusScope,
 		SearchHedgeAfter:       opts.SearchHedgeAfter,
 		Files:                  opts.Files,

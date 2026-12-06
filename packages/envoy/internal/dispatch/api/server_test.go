@@ -192,6 +192,10 @@ type testServerOptions struct {
 	// is; empty is the deployment with no broker, whose credential routes answer FEATURE_OFF. The
 	// route tour points it at its own fake broker (newTourSecretsBroker).
 	agentSecretsURL string
+	// credentialDecisions is what the server hears on CredentialsDecidedChannel
+	// (Deps.CredentialDecisions), which a test registers on a listener hub of its own on the
+	// server's database, as cmd/dispatch registers it on the process's shared one; nil hears none.
+	credentialDecisions *CredentialDecisions
 	// identity resolves a cookie caller; nil is headerIdentity, which names the person the
 	// X-Dispatch-User header names.
 	identity identity.Identity
@@ -568,6 +572,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		BrokerTokens:           brokerTokens,
 		AgentSecretsURL:        options.agentSecretsURL,
 		AgentSecretsTokenFile:  agentSecretsTokenFile,
+		CredentialDecisions:    options.credentialDecisions,
 		AgentStream:            options.agentStream,
 		AgentPublisher:         agentPublisher,
 		Embedder:               options.embedder,

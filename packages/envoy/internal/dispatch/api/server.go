@@ -173,6 +173,13 @@ type Deps struct {
 	// is unconfigured) means the feature is off: the pending list answers null, and every other
 	// handler that needs it answers 404 FEATURE_OFF.
 	AgentSecrets *cipher.Client
+	// CredentialDecisions is what this process hears on CredentialsDecidedChannel, through the
+	// listener hub cmd/dispatch registers it on, so a decision made through Dispatch on another
+	// process reads the deciding person's credential_requests views' list again at once here too
+	// (live_list_credentials.go). Nil, as a process with no broker and every test that wires no
+	// hub has, hears none: a decision then reaches only the process that made it at once, and every
+	// other one at its broker readers' next period.
+	CredentialDecisions *CredentialDecisions
 	// LegionStatusScope turns on the refusal of three writes of a Legion issue (cmd/dispatch:
 	// DISPATCH_LEGION_STATUS_SCOPE): a write of its status, the removal of its legion label, and
 	// a move that leaves it under no labelled issue. With it on, Dispatch refuses each of them to
@@ -419,6 +426,9 @@ type DepsInput struct {
 	// projected Kubernetes ServiceAccount token, which the client presents on every broker call.
 	AgentSecretsURL       string
 	AgentSecretsTokenFile string
+	// CredentialDecisions is what this process hears on CredentialsDecidedChannel; nil hears none.
+	// See Deps.CredentialDecisions.
+	CredentialDecisions *CredentialDecisions
 	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE. See Deps.LegionStatusScope.
 	LegionStatusScope bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
@@ -552,6 +562,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentStream:            input.AgentStream,
 		AgentPublisher:         input.AgentPublisher,
 		AgentSecrets:           agentSecretsClient,
+		CredentialDecisions:    input.CredentialDecisions,
 		LegionStatusScope:      input.LegionStatusScope,
 		SearchHedgeAfter:       input.SearchHedgeAfter,
 		Files:                  input.Files,
@@ -782,6 +793,11 @@ type server struct {
 	// listHub keeps the open list views current (INFRA-7334, live_list_hub.go); every server
 	// register mounts has one, and only a server a test builds directly (directServer) has none.
 	listHub *listHub
+	// brokerReaders reads each credential_requests view's list from the secrets broker, one reader
+	// for each login that holds a view on this process (live_list_credentials.go); every server
+	// register mounts has them, and a server a test builds directly has none, which tells no
+	// decision to any reader (credentialBrokerReaders.decided).
+	brokerReaders *credentialBrokerReaders
 	// listSettings is this process's list view settings, which the list settings test hook sets
 	// and resets (PUT and DELETE /api/v1/live/_test/list-settings); its zero is each default.
 	listSettings listSettings
@@ -1064,6 +1080,7 @@ func (s *server) waitBackground() {
 	}
 	s.deliveryHub.wait()
 	s.listHub.wait()
+	s.brokerReaders.wait()
 	s.eventRelay.wait()
 	s.mentions.wait()
 	if s.testHooks != nil {
@@ -1261,8 +1278,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
-	// The list views a live socket serves beside the delivery views, by kind (live_list_hub.go).
-	s.listHub = newListHub(s, lifetime, hubClockOf{s.clock()}, map[string]listKind{})
+	// The list views a live socket serves beside the delivery views, by kind (live_list_hub.go),
+	// and the broker readers the credential_requests kind reads its rows from.
+	s.brokerReaders = newCredentialBrokerReaders(s)
+	s.listHub = newListHub(s, lifetime, hubClockOf{s.clock()}, map[string]listKind{
+		credentialRequestsLiveView: s.credentialRequestsKind(),
+	})
 	s.listMarks = registerListMarkCounters(deps.Metrics)
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
