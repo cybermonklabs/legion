@@ -41,6 +41,11 @@ var scopedReaders = []scopedReader{{login: "alice", actor: privateNodeAuthor()},
 // and id, and only then judges the member, which must be present (null where there is no document,
 // never left out). A read at the seed's cut is judged against ScopeOf at that cut.
 //
+// Before it reads, its first subtest walks the answer schema of each read in the committed OpenAPI
+// documents and holds each stored text with a display tree there to a case of the inventory, to a
+// holder in the same answer that has one, or to a reason the page reads no question map for it
+// (requireScopedTreeCoverage).
+//
 // Then the answers a server keeps and the validators it gives (the comment lists, the event feeds,
 // the issue references and the reference names) are read by both readers in both orders, plain and
 // gzipped, and with the other reader's validator; the visibility of the reserved documents is
@@ -51,6 +56,9 @@ func TestEachTextReadNamesItsDocument(t *testing.T) {
 	t.Parallel()
 	reads := scopedReadInventory()
 	requireScopedReadCoverage(t, reads)
+	t.Run("each display tree of a read's answer schema has a case, a holder or a reason", func(t *testing.T) {
+		requireScopedTreeCoverage(t, reads)
+	})
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
 	f := seedScopedReads(t, rig.handler, rig.database)
 	requireScopedReadKinds(t, f, reads)

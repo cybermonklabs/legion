@@ -3,7 +3,9 @@ package api
 // This file holds the one inventory of the reads that give a page a comment, an ask or a message
 // text, the seed both of its tests read, and the coverage step both run first:
 // TestEachTextReadNamesItsDocument (text_read_documents_test.go) and
-// TestEachTextReadKeepsItsStatementsAndRoundTrips (text_read_costs_test.go).
+// TestEachTextReadKeepsItsStatementsAndRoundTrips (text_read_costs_test.go). The first also runs
+// the coverage step over the committed OpenAPI documents (requireScopedTreeCoverage), which holds
+// every display tree of an inventory read's answer schema to a case, a holder or a reason.
 //
 // The field placement contract the two tests hold the server to:
 //
@@ -57,6 +59,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/answertreetest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -142,6 +145,15 @@ type scopedTextAt struct {
 	field string
 }
 
+// place is the path of the object a scopedTextAt judges: a /me/replies row's newest reply
+// (`reply`) for scopedReadThreadReply, and the object at path for every other kind.
+func (at scopedTextAt) place() string {
+	if at.kind == scopedReadThreadReply {
+		return at.path + ".reply"
+	}
+	return at.path
+}
+
 // scopedRead is one member of the inventory: one mounted route and one form of its request.
 type scopedRead struct {
 	// route is the mounted pattern, as the route table holds it; every read is a GET.
@@ -200,7 +212,7 @@ var (
 	scopedCommentThreadV2 = []scopedTextAt{{path: "", kind: "comment"}, {path: "replies[]", kind: "comment"},
 		{path: "reply_block", id: scopedReadHolder}, {path: "replies[].reply_block", id: scopedReadHolder}}
 	scopedCommentPage = []scopedTextAt{{path: "threads[].comment", kind: "comment"}, {path: "threads[].replies[]", kind: "comment"},
-		{path: "threads[].replies[].reply_block", id: scopedReadHolder}}
+		{path: "threads[].comment.reply_block", id: scopedReadHolder}, {path: "threads[].replies[].reply_block", id: scopedReadHolder}}
 	scopedAskRows = []scopedTextAt{{path: "[]", kind: "ask"}, {path: "[].thread.replies[]", kind: "comment"},
 		{path: "[].thread.replies[].reply_block", id: scopedReadHolder}}
 	scopedAskPage = []scopedTextAt{{path: "threads[]", kind: "ask"}, {path: "threads[].thread.replies[]", kind: "comment"},
@@ -212,16 +224,17 @@ var (
 	scopedAskItems = []scopedTextAt{{path: "items[]", kind: "ask"}, {path: "items[].thread.replies[]", kind: "comment"},
 		{path: "items[].thread.replies[].reply_block", id: scopedReadHolder}}
 	scopedMessageRows = []scopedTextAt{{path: "[].message", kind: "message"}, {path: "[].replies[]", kind: "message"},
-		{path: "[].replies[].reply_block", id: scopedReadHolder}}
+		{path: "[].message.reply_block", id: scopedReadHolder}, {path: "[].replies[].reply_block", id: scopedReadHolder}}
 	scopedMessagePage = []scopedTextAt{{path: "threads[].message", kind: "message"}, {path: "threads[].replies[]", kind: "message"},
-		{path: "threads[].replies[].reply_block", id: scopedReadHolder}}
+		{path: "threads[].message.reply_block", id: scopedReadHolder}, {path: "threads[].replies[].reply_block", id: scopedReadHolder}}
 	scopedMessageThread = []scopedTextAt{{path: "message", kind: "message"}, {path: "replies[]", kind: "message"},
-		{path: "replies[].reply_block", id: scopedReadHolder}}
+		{path: "message.reply_block", id: scopedReadHolder}, {path: "replies[].reply_block", id: scopedReadHolder}}
 	scopedMessageThreadV2 = []scopedTextAt{{path: "", kind: "message"}, {path: "replies[]", kind: "message"},
-		{path: "replies[].reply_block", id: scopedReadHolder}}
+		{path: "reply_block", id: scopedReadHolder}, {path: "replies[].reply_block", id: scopedReadHolder}}
 	scopedMessageItems = []scopedTextAt{{path: "items[]", kind: "message"}, {path: "items[].replies[]", kind: "message"},
-		{path: "items[].replies[].reply_block", id: scopedReadHolder}}
-	scopedRecipients = []scopedTextAt{{path: "recipients[].message", kind: "message"}, {path: "recipients[].replies[]", kind: "message"}}
+		{path: "items[].reply_block", id: scopedReadHolder}, {path: "items[].replies[].reply_block", id: scopedReadHolder}}
+	scopedRecipients = []scopedTextAt{{path: "recipients[].message", kind: "message"}, {path: "recipients[].replies[]", kind: "message"},
+		{path: "recipients[].message.reply_block", id: scopedReadHolder}, {path: "recipients[].replies[].reply_block", id: scopedReadHolder}}
 	// The holder of a reply's block, and the ask a comment.created event quotes, alone: a read
 	// whose expected texts sit only there proves the answer carries them there.
 	scopedReplyBlocks   = []scopedTextAt{{path: "comment.reply_block", id: scopedReadHolder}, {path: "replies[].reply_block", id: scopedReadHolder}}
@@ -236,9 +249,10 @@ var (
 	// and the page draws the edge's excerpt with the parent as its source: the parent carries the
 	// text's question_document, and the block's own node keeps its own kind's meaning.
 	// An edge's node is the citing text itself, or a block of it whose parent names the text: the
-	// layout is the index's, so a read is judged at whichever of the two holds the text.
-	scopedGraphNodes   = []scopedTextAt{{path: "node"}, {path: "edges[].node"}, {path: "edges[].node.parent"}}
-	scopedGraphNodesV2 = []scopedTextAt{{path: "node"}, {path: "items[].node"}, {path: "items[].node.parent"}}
+	// layout is the index's, so a read is judged at whichever of the two holds the text. The read
+	// node's parent is the holder of its pin where the node is a block (scopedTextParts).
+	scopedGraphNodes   = []scopedTextAt{{path: "node"}, {path: "node.parent"}, {path: "edges[].node"}, {path: "edges[].node.parent"}}
+	scopedGraphNodesV2 = []scopedTextAt{{path: "node"}, {path: "node.parent"}, {path: "items[].node"}, {path: "items[].node.parent"}}
 )
 
 // scopedEveryKind is the comment, ask and message kinds, for a read whose rows name their own kind.
@@ -550,7 +564,9 @@ func scopedReadInventory() []scopedRead {
 		// The issue's decisions: the open questions of its spec, its entries and its decisions. An
 		// open question is an ask with no thread: the v1 read's rows carry none (specOpenQuestions
 		// sets no issueAskRow.Thread) and the v2 read completes its rows without one
-		// (openIssueAsksV2), so the read holds no reply. An entry stands for the node that holds it
+		// (openIssueAsksV2), so the read holds no reply; the rows' shapes still declare a thread
+		// (IssueAskRow, AskV2), so the cases of its replies stand where the answer's schema holds
+		// them (requireScopedTreeCoverage) and find none. An entry stands for the node that holds it
 		// (scopedReadNode): an ask's entry, open, answered or declined, holds the ask's texts and
 		// names their document, and a decision's entry is a block of the document it stands in
 		// (decisionEntry), no text of this inventory's. A row of the v1 read's `decisions` and of the
@@ -559,11 +575,14 @@ func scopedReadInventory() []scopedRead {
 		// read holds bq2 in its items alone; the v1 read's decisions are the same rows.
 		{route: "/api/v1/issues/{key}/decisions", kinds: ask, target: issue("/decisions"),
 			texts: []scopedTextAt{{path: "open_questions[]", kind: "ask"}, {path: "entries[]", id: scopedReadNode},
-				{path: "decisions[]", id: scopedReadHolder}},
+				{path: "decisions[]", id: scopedReadHolder}, {path: "open_questions[].thread.replies[]", kind: "comment"},
+				{path: "open_questions[].thread.replies[].reply_block", id: scopedReadHolder}},
 			expect: scopedNames("bq1", "bq2", "bn1", "aS", "aD2", "aD3")},
 		{route: "/api/v2/issues/{key}/decisions", form: "open questions", kinds: ask,
 			target: issueV2("/decisions?include=open_questions"),
-			texts:  []scopedTextAt{{path: "open_questions[]", kind: "ask"}, {path: "items[]", id: scopedReadHolder}},
+			texts: []scopedTextAt{{path: "open_questions[]", kind: "ask"}, {path: "items[]", id: scopedReadHolder},
+				{path: "open_questions[].thread.replies[]", kind: "comment"},
+				{path: "open_questions[].thread.replies[].reply_block", id: scopedReadHolder}},
 			expect: scopedNames("bq1", "bq2")},
 
 		// An agent session's conversations and a broadcast.
@@ -683,13 +702,17 @@ func scopedReadInventory() []scopedRead {
 			},
 			texts: scopedQuotedAsksV2, expect: scopedNames("aRv", "aPub", "aS"), kept: true},
 
-		// The issue read's open asks.
+		// The issue read's open asks. The /api/v2 read's asks (AskV2) declare a thread, which
+		// openIssueAsksV2 leaves out, so the cases of its replies stand where the answer's schema
+		// holds them (requireScopedTreeCoverage) and find none.
 		{route: "/api/v1/issues/{key}", kinds: ask, target: issue(""),
 			texts: []scopedTextAt{{path: "open_asks[]", kind: "ask"}}, expect: openAsks},
 		{route: "/api/v1/issues/{key}", form: "at a cut", kinds: ask, target: atCut(issue("")),
 			texts: []scopedTextAt{{path: "open_asks[]", kind: "ask"}}, expect: scopedNames("aS", "aD2", "aD3"), asOf: true},
 		{route: "/api/v2/issues/{key}", form: "open asks", kinds: ask, target: issueV2("?include=open_asks"),
-			texts: []scopedTextAt{{path: "open_asks[]", kind: "ask"}}, expect: openAsks},
+			texts: []scopedTextAt{{path: "open_asks[]", kind: "ask"}, {path: "open_asks[].thread.replies[]", kind: "comment"},
+				{path: "open_asks[].thread.replies[].reply_block", id: scopedReadHolder}},
+			expect: openAsks},
 	}
 }
 
@@ -881,6 +904,136 @@ func requireScopedReadCoverage(t *testing.T, reads []scopedRead) {
 			}
 			break
 		}
+	}
+}
+
+// scopedTextParts are the objects of the second class of requireScopedTreeCoverage: each is a part
+// of a text that names no document of its own, since the page reads it against the document its
+// holder in the same answer names. The holder need not hold the part: GET /api/v1/asks/{id} holds
+// an ask's answers and earlier questions beside the ask.
+var scopedTextParts = slices.Concat(
+	// An ask's answer, options and resolution, and the answers and earlier questions (with their
+	// options) of its thread, held by the ask: the page draws each with the ask's source, which
+	// names the ask's question_document (AskCompletionCard.tsx, AnswersPage.tsx).
+	scopedAskParts("[]", true),
+	scopedAskParts("threads[]", true),
+	scopedAskParts("", true),
+	scopedAskParts("items[]", true),
+	scopedAskParts("open_questions[]", true),
+	scopedAskParts("open_asks[]", true),
+	scopedAskParts("ask", false),
+	[]answertreetest.Part{
+		{Schema: "AskAnswerWithTrees", Path: "answers[]", Holders: []string{"ask"}},
+		{Schema: "AskEditPreviousWithTrees", Path: "edits[].previous", Holders: []string{"ask"}},
+		{Schema: "AskOptionWithTrees", Path: "edits[].previous.options[]", Holders: []string{"ask"}},
+		// A /me/answers row stands for its ask (ask_id) and holds the ask's answer; a search hit
+		// stands for its text and, for an ask, holds the ask's answer.
+		{Schema: "AskAnswerWithTrees", Path: "rows[].answer", Holders: []string{"rows[]"}},
+		{Schema: "AskAnswerWithTrees", Path: "results[].ask.answer", Holders: []string{"results[]"}},
+		{Schema: "AskAnswerWithTrees", Path: "items[].ask.answer", Holders: []string{"items[]"}},
+		// An edge's excerpt and the read node's pin take their holder as excerptSource
+		// (packages/dispatch/web/src/features/refs/text-references.ts) and BlockPreview
+		// (packages/dispatch/web/src/features/refs/RefPreview.tsx) read it: the node's parent where
+		// the node is a block, and the node itself otherwise. Where that holder is a comment, an ask
+		// or a message, the page reads its question_document, so the node and its parent are both held
+		// to the first class; where it is a document, the part is that document's own text, which
+		// names itself (excerptSource's holder.id, BlockPreview's documentSourceOf), the third class's
+		// reason.
+		{Schema: "GraphExcerptWithTrees", Path: "edges[].excerpt", Holders: []string{"edges[].node", "edges[].node.parent"}},
+		{Schema: "GraphExcerptWithTrees", Path: "items[].excerpt", Holders: []string{"items[].node", "items[].node.parent"}},
+		{Schema: "BlockPinRead", Path: "node.pin", Holders: []string{"node", "node.parent"}},
+		// A references row's name, where its node is a comment, an ask or a message, is the head of
+		// that text, read against the node's question_document (nameSource in
+		// packages/dispatch/web/src/features/artifacts/ArtifactsTab.tsx); any other node's name is a
+		// document's name, an issue's title or a component's, drawn with no text source.
+		{Schema: "ReferenceLink", Path: "links[]", Holders: []string{"links[].node"}},
+		{Schema: "ReferenceLink", Path: "linked_from[]", Holders: []string{"linked_from[].node"}},
+		{Schema: "ReferenceRowV2", Path: "items[]", Holders: []string{"items[].node"}},
+	},
+)
+
+// scopedAskParts are the parts of the ask at path, held by it: its answer, options and resolution,
+// and where thread, the answers and earlier questions of its thread.
+func scopedAskParts(path string, thread bool) []answertreetest.Part {
+	parts := []answertreetest.Part{
+		{Schema: "AskAnswerWithTrees", Path: "answer"}, {Schema: "AskOptionWithTrees", Path: "options[]"},
+		{Schema: "AskResolutionWithTrees", Path: "resolution"},
+	}
+	if thread {
+		parts = append(parts, answertreetest.Part{Schema: "AskAnswerWithTrees", Path: "thread.answers[]"},
+			answertreetest.Part{Schema: "AskEditPreviousWithTrees", Path: "thread.edits[].previous"},
+			answertreetest.Part{Schema: "AskOptionWithTrees", Path: "thread.edits[].previous.options[]"})
+	}
+	for index := range parts {
+		parts[index].Path = strings.TrimPrefix(path+"."+parts[index].Path, ".")
+		parts[index].Holders = []string{path}
+	}
+	return parts
+}
+
+// scopedOwnTexts are the texts of the third class of requireScopedTreeCoverage, by schema and tree
+// member: each is the text of no comment, ask or message, or one the page draws with no text
+// source, so that it reads no question map; each with its reason.
+var scopedOwnTexts = map[string]string{
+	"ArtifactV2.markdown_tree": "a document's own text, which names itself as its document (documentSourceOf)",
+	"ArtifactApprovalWithTrees.reason_tree": "a reviewer's reason on a document's approval, which the page reads " +
+		"against that document itself (ApprovalSteps.tsx and ApprovalChip.tsx: documentSourceOf)",
+	"BroadcastRead.body_tree": "a broadcast's own body, which is no record: BroadcastPage.tsx draws it with no text " +
+		"source (the reading surface broadcast-sent-body)",
+	"IssueDetails.components_reason_tree": "the reason an issue's components attachment gives, the issue's own text, " +
+		"which IssueComponentsLine.tsx draws with no text source (issue-components-reason)",
+	"IssueReadV2.components_reason_tree": "the same reason as IssueDetails.components_reason_tree, in the /api/v2 issue read",
+}
+
+// requireScopedTreeCoverage is the coverage step over the generated contracts, the committed
+// OpenAPI documents. For each route of the inventory it walks the schema of the 200 answer
+// (answertreetest) and finds each object that holds a stored text with a display tree: a member
+// whose name ends in `_tree` or `_trees`, or an event's `trees`. Each such object is in exactly one
+// of three classes. (1) It carries question_document, or ask_question_document for the ask a
+// reply's event quotes, and a read of the route has a case (scopedTextAt) at its path for each of
+// the two it carries; the reads of a route share one answer schema, and each form's cases name
+// the places it selects, so their cases together cover it. (2) It is a part of a text whose holder
+// in the same answer names the document (scopedTextParts), and each holder carries
+// question_document and is in the first class. (3) It is the text of no comment, ask or message,
+// or one the page draws with no text source (scopedOwnTexts). An object in no class or in two, a
+// part whose holder fails, and an entry of either list that matches no object fail the step, so a
+// merge of main that adds such a text to a read of the inventory fails it.
+func requireScopedTreeCoverage(t *testing.T, reads []scopedRead) {
+	t.Helper()
+	documents := map[apiVersion]*answertreetest.Document{}
+	for _, version := range openAPIVersions {
+		document, err := answertreetest.Read(committedOpenAPIOf(t, version))
+		if err != nil {
+			t.Fatalf("read the committed /api/v%d document: %v", version, err)
+		}
+		documents[version] = document
+	}
+	cased := map[string]bool{}
+	answers := map[string][]answertreetest.Object{}
+	for _, read := range reads {
+		for _, at := range read.texts {
+			cased[read.key()+" "+at.place()+" "+cmp.Or(at.field, scopedReadField)] = true
+		}
+		if _, walked := answers[read.key()]; walked {
+			continue
+		}
+		version := apiV1
+		if strings.HasPrefix(read.route, "/api/v2/") {
+			version = apiV2
+		}
+		objects, err := documents[version].Answer(http.MethodGet, read.route, strconv.Itoa(http.StatusOK))
+		if err != nil {
+			t.Errorf("walk the answer of %s: %v", read.key(), err)
+		}
+		answers[read.key()] = objects
+	}
+	classes := answertreetest.Classes{
+		Cased: func(route, path, member string) bool { return cased[route+" "+path+" "+member] },
+		Parts: scopedTextParts,
+		Own:   scopedOwnTexts,
+	}
+	for _, finding := range classes.Check(answers) {
+		t.Error(finding)
 	}
 }
 
@@ -1351,7 +1504,7 @@ func scopedTextsOf(answer any, read scopedRead) []scopedText {
 			}
 			if at.kind == scopedReadThreadReply {
 				if kind, id, reply := scopedThreadReply(object); kind != "" && id != "" {
-					found = append(found, scopedText{kind: kind, id: id, object: reply, at: at.path + ".reply", field: scopedReadField})
+					found = append(found, scopedText{kind: kind, id: id, object: reply, at: at.place(), field: scopedReadField})
 				}
 				continue
 			}
