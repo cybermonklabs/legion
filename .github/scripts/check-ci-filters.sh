@@ -234,7 +234,7 @@
 #      would answer for an older key and skip the build that fills this one, leaving it empty.
 #  12. a job of ci.yaml whose `if:` lacks `(github.event_name != 'merge_group' ||
 #      github.run_attempt == '1')`, or, for a job whose `if:` admits merge_group alone (the
-#      one cancel job, `cancel-started`), `github.run_attempt == '1'`: a group is
+#      one cancel job, `cancel-started`, and `worker-image`), `github.run_attempt == '1'`: a group is
 #      tested once, and `gh run rerun --failed` leaves out a `changes` that succeeded and hands
 #      the attempt that job's outputs again, so a job gated on `needs.changes.outputs.<x>`
 #      alone runs in full on a re-run attempt of a merge-group run and posts a ci-ok on a head
