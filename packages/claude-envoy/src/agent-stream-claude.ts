@@ -16,7 +16,6 @@ import {
   isTypableCommandName,
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts"
-import { readInboundCard } from "@legion/envoy-client/inbound-card"
 import {
   type AgentStreamEvent,
   type AgentStreamSettingsState,
@@ -40,6 +39,7 @@ import {
   isPictureAttachmentRow,
 } from "./claude-rows"
 import { isPrivateAttachment, isSupplementalAttachment } from "./claude-transcript-events"
+import { envoyCardEvent } from "./envoy-card-event"
 
 /** The provider every model of Claude Code's is named under, so a frame carries the same
  *  `provider/id` reference an Oh My Pi session's does (`anthropic/claude-sonnet-5`). */
@@ -291,21 +291,13 @@ function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean, paneCard
         ? text.slice(frame.length)
         : text
       : undefined
-  const card = raw?.startsWith("envoy:\n") ? readInboundCard(raw) : undefined
-  const from = card?.from
-  const words = card?.words?.text
-  const body = card?.dispatch
-    ? raw
-    : words === undefined
-      ? undefined
-      : [
-          words,
-          ...(card?.note === undefined ? [] : [`note: ${card.note}`]),
-          ...(card?.bodyNote === undefined ? [] : [`body_note: ${card.bodyNote}`]),
-        ].join("\n\n")
+  const projected = raw === undefined ? undefined : envoyCardEvent(raw)
   return {
-    origin: from ? `Envoy message from ${from}` : "Envoy message",
-    content: paneCard === undefined ? eventText(blocks, body) : (body ?? paneCard),
+    origin: projected?.origin ?? "Envoy message",
+    content:
+      paneCard === undefined
+        ? eventText(blocks, projected?.content)
+        : (projected?.content ?? paneCard),
   }
 }
 

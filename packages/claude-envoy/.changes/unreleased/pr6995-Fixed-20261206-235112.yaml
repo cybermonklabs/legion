@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    The Dispatch live view of a Codex session now shows each entry that enters the conversation,
+    in rollout order, under its sender: Envoy messages under their sender instead of as the
+    viewer's own words, Dispatch messages that a hook delivers during a turn, hook context,
+    Codex instructions, environment and AGENTS.md context, hook prompts, interrupted turns,
+    agent messages, compaction summaries, configuration updates, and built-in tool calls such as
+    web search. Local paths in that context show as `[local path]`. The system prompt and
+    picture bytes stay out. A plugin restart replays the same rows from the rollout.
+time: 2026-12-06T23:51:12.000000000Z
+custom:
+    Issue: pr6995

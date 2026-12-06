@@ -339,7 +339,13 @@ describe("the Codex live view", () => {
       name: "exec_command",
     })
     stream.event({ at: 14, callId: "c1", kind: "tool-result", output: "README.md" })
-    stream.delivered("mid-turn words", "message-2")
+    stream.event({
+      at: 15,
+      dispatchMessageId: "message-2",
+      id: "hook-message",
+      kind: "user",
+      text: "mid-turn words",
+    })
     control("watch")
     await Bun.sleep(10)
     control("replay", "_INBOX.1")

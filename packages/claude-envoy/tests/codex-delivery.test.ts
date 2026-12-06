@@ -5,7 +5,6 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { type CodexDelivery, createCodexDelivery } from "../src/codex/codex-delivery"
 import * as codexInbox from "../src/codex/codex-inbox"
 import {
-  type CodexInboxItem,
   codexInboxDirectory,
   discardWaiting,
   HOOK_CONTEXT_MAX_BYTES,
@@ -113,7 +112,6 @@ describe("the Codex inbox", () => {
 describe("createCodexDelivery", () => {
   function harness(directory: string, failQueue = false, pollMs = 10) {
     const queued: string[] = []
-    const taken: CodexInboxItem[] = []
     const delivery = createCodexDelivery({
       inboxDirectory: () => directory,
       sessionId: () => "session/1",
@@ -122,10 +120,9 @@ describe("createCodexDelivery", () => {
         if (failQueue) throw new Error("codex queue exited 1")
         queued.push(text)
       },
-      taken: (item) => taken.push(item),
       warn: () => undefined,
     })
-    return { delivery, queued, taken }
+    return { delivery, queued }
   }
 
   // Every spy on the inbox module ends with its test, one that timed out included: a `finally`
@@ -175,7 +172,7 @@ describe("createCodexDelivery", () => {
 
   test("during a turn the line waits until the hook takes it, and is never queued as well", async () => {
     const directory = inbox()
-    const { delivery, queued, taken } = harness(directory)
+    const { delivery, queued } = harness(directory)
     delivery.turnStarted()
     let done = false
     const written = delivery.deliver({ content: "mid-turn", dispatchMessageId: "m1" }).then(() => {
@@ -183,11 +180,11 @@ describe("createCodexDelivery", () => {
     })
     await untilWaiting(directory)
     expect(done).toBe(false)
-    expect((await takeInbox(directory, "hook")).map(({ item }) => item.content)).toEqual([
-      "mid-turn",
+    expect((await takeInbox(directory, "hook")).map(({ item }) => item)).toEqual([
+      { content: "mid-turn", dispatchMessageId: "m1" },
     ])
     await written
-    expect(taken).toEqual([{ content: "mid-turn", dispatchMessageId: "m1" }])
+    expect(done).toBe(true)
     await delivery.turnEnded()
     expect(queued).toEqual([])
     delivery.stop()
@@ -195,7 +192,7 @@ describe("createCodexDelivery", () => {
 
   test("a line no tool call took goes to codex queue when the turn ends", async () => {
     const directory = inbox()
-    const { delivery, queued, taken } = harness(directory)
+    const { delivery, queued } = harness(directory)
     delivery.turnStarted()
     const written = delivery.deliver({ content: "late" })
     await untilWaiting(directory)
@@ -203,7 +200,6 @@ describe("createCodexDelivery", () => {
     await delivery.turnEnded()
     await written
     expect(queued).toEqual(["late"])
-    expect(taken).toEqual([])
     delivery.stop()
   })
 
@@ -476,7 +472,7 @@ describe("createCodexDelivery", () => {
 
   test("a write whose line cannot be written rejects with that failure, and leaves no waiter", async () => {
     const directory = inbox()
-    const { delivery, taken } = harness(directory)
+    const { delivery } = harness(directory)
     delivery.turnStarted()
     const blocker = join(directory, "waiting")
     await Bun.write(blocker, "not a directory")
@@ -498,7 +494,7 @@ describe("createCodexDelivery", () => {
     const [line] = await realTakeInbox(directory, "hook")
     if (line === undefined) throw new Error("the hook found no line to take")
     await written
-    expect(taken).toEqual([{ content: "kept" }])
+    expect(line.item).toEqual({ content: "kept" })
     expect(new Set(looked)).toEqual(new Set([line.name]))
     await delivery.stop()
   })

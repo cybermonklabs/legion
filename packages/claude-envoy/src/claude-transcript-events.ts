@@ -259,7 +259,8 @@ function pathReach(value: string): "none" | "whole" | "anywhere" {
   return names > 1 ? "anywhere" : names === 1 ? "whole" : "none"
 }
 
-function redactFields(text: string, values: readonly unknown[]): string {
+/** Hide only the local paths the host identified, preserving root-only and partial-name text. */
+export function redactFields(text: string, values: readonly unknown[]): string {
   // Longest first: a working directory can also start an extra directory, and replacing the
   // shorter one first would leave the rest of the extra directory (`[local path]/private-extra`)
   // on the wire.

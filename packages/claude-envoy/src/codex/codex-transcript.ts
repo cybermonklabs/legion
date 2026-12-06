@@ -1,6 +1,10 @@
+import { createHash } from "node:crypto"
 import { type FSWatcher, watch } from "node:fs"
 import { open } from "node:fs/promises"
 import { join } from "node:path"
+import { PICTURE_PLACEHOLDER } from "@legion/contracts"
+import { envoyCardEvent } from "../envoy-card-event"
+import { INBOX_CONTEXT_HEADER } from "./codex-inbox"
 import { threadIdShape } from "./codex-thread-id"
 
 /**
@@ -8,25 +12,42 @@ import { threadIdShape } from "./codex-thread-id"
  *
  * Codex appends each session to one JSON-lines file as it runs (`<Codex home>/sessions/<date>/
  * rollout-<time>-<session id>.jsonl`; every hook is handed its path as `transcript_path`). Each
- * line is `{timestamp, type, payload}`. This reads the few kinds the Codex plugin needs - a turn's
- * start and end, the model and effort a turn ran with, what the person typed, what the model
- * wrote, and each tool call and its output - and ignores every other kind, so a Codex release
- * that adds one changes nothing here. Measured on Codex CLI 0.154.0.
+ * line is `{timestamp, ordinal?, type, payload}`. Model-facing response items, inter-agent
+ * messages and compaction summaries become conversation rows, including runtime instructions
+ * and hook deliveries. Only the completed UserMessage supplies a person's turn. Turn boundaries
+ * and settings update session state; bookkeeping and the system prompt never become rows.
+ * Unknown response kinds are ignored. Measured on Codex CLI 0.154.0.
  */
 export type CodexTranscriptEvent =
   | { readonly kind: "turn-started"; readonly turnId: string; readonly at: number }
   | { readonly kind: "turn-ended"; readonly turnId: string | undefined; readonly at: number }
+  | { readonly kind: "paths"; readonly values: readonly unknown[] }
   | {
       readonly kind: "settings"
       readonly model: string
       readonly effort: string | null
       readonly at: number
     }
-  | { readonly kind: "user"; readonly id: string; readonly text: string; readonly at: number }
+  | {
+      readonly kind: "user"
+      readonly id: string
+      readonly text: string
+      readonly at: number
+      readonly dispatchMessageId?: string
+    }
+  | {
+      readonly kind: "event"
+      readonly id: string
+      readonly origin: string
+      readonly content?: string
+      readonly card?: true
+      readonly at: number
+    }
   | { readonly kind: "assistant"; readonly id: string; readonly text: string; readonly at: number }
   | { readonly kind: "reasoning"; readonly id: string; readonly text: string; readonly at: number }
   | {
       readonly kind: "tool-call"
+      readonly id?: string
       readonly callId: string
       readonly name: string
       readonly arguments: string
@@ -76,6 +97,114 @@ function lineTime(line: Json, fallback: number): number {
   return Number.isFinite(parsed) ? parsed : fallback
 }
 
+/** Codex's content annotations are positional, one kind per content item. */
+function contentKinds(payload: Json): string[] | undefined {
+  const kinds = record(payload["internal_chat_message_metadata_passthrough"])?.[
+    "content_item_kinds"
+  ]
+  return Array.isArray(kinds)
+    ? kinds.filter((kind): kind is string => typeof kind === "string")
+    : undefined
+}
+
+function contextOrigin(kind: string | undefined): string {
+  switch (kind) {
+    case "environments.environment_context":
+      return "Codex environment"
+    case "agents_md.instructions":
+      return "Codex AGENTS.md instructions"
+    case "shell.user_command":
+      return "Codex shell command"
+    case "generic.turn_aborted":
+      return "Codex turn interrupted"
+    case "multi_agent.subagent_notification":
+    case "multi_agent.inter_agent_message":
+    case "multi_agent.inter_agent_completion_message":
+      return "Codex agent message"
+    case "compaction.summary":
+      return "Codex compaction"
+    default:
+      return "Codex context"
+  }
+}
+
+/** The legacy text matchers in Codex core/src/context/contextual_user_message.rs (0.154.0).
+ *  Unmatched text is left to item_completed/UserMessage, not guessed to be context. */
+function legacyContextOrigin(words: string): string | undefined {
+  const trimmed = words.trim()
+  const lower = trimmed.toLowerCase()
+  const marked: readonly [string, string, string][] = [
+    ["# agents.md instructions", "</instructions>", "Codex AGENTS.md instructions"],
+    ["<environment_context>", "</environment_context>", "Codex environment"],
+    ["<user_shell_command>", "</user_shell_command>", "Codex shell command"],
+    ["<turn_aborted>", "</turn_aborted>", "Codex turn interrupted"],
+    ["<subagent_notification>", "</subagent_notification>", "Codex agent message"],
+    ["<recommended_plugins>", "</recommended_plugins>", "Codex context"],
+    ["<skill>", "</skill>", "Codex context"],
+  ]
+  for (const [start, end, origin] of marked) {
+    if (lower.startsWith(start) && lower.endsWith(end)) return origin
+  }
+  if (/^<hook_prompt\s+hook_run_id="[^"]*[^\s"][^"]*">[\s\S]*<\/hook_prompt>$/.test(trimmed)) {
+    return "Codex hook prompt"
+  }
+  const external = /^<external_([^>]+)>/.exec(trimmed)
+  if (external !== null && trimmed.endsWith(`</external_${external[1]}>`)) return "Codex context"
+  if (
+    /^<codex_internal_context source="[a-z][a-z0-9_]*">[\s\S]*<\/codex_internal_context>$/.test(
+      trimmed,
+    ) ||
+    (trimmed.startsWith("<goal_context>") && trimmed.endsWith("</goal_context>")) ||
+    trimmed.startsWith(
+      "Warning: The maximum number of unified exec processes you can keep open is",
+    ) ||
+    (trimmed.startsWith("Warning: apply_patch was requested via ") &&
+      trimmed.endsWith("Use the apply_patch tool instead of exec_command.")) ||
+    trimmed.startsWith("Warning: Your account was flagged for potentially high-risk cyber activity")
+  ) {
+    return "Codex context"
+  }
+  return undefined
+}
+
+function agentOrigin(author: unknown): string {
+  return typeof author === "string" && author !== ""
+    ? `Codex agent message from ${author}`
+    : "Codex agent message"
+}
+
+/** A wrapper's blank-line item boundaries, never arbitrary occurrences inside its words. */
+function inboxEvents(words: string, id: string, at: number): CodexTranscriptEvent[] | undefined {
+  const header = `${INBOX_CONTEXT_HEADER}\n\n`
+  if (!words.startsWith(header)) return undefined
+  return words
+    .slice(header.length)
+    .split(/\n\n(?=A person wrote to you from Dispatch \(message |envoy:\n[ \t])/)
+    .map((item, index): CodexTranscriptEvent => {
+      const itemId = `${id}:${index}`
+      const dispatch = /^A person wrote to you from Dispatch \(message ([^\n)]+)\):\n/.exec(item)
+      const dispatchMessageId = dispatch?.[1]
+      if (dispatch !== null && dispatchMessageId !== undefined) {
+        return {
+          at,
+          dispatchMessageId,
+          id: itemId,
+          kind: "user",
+          text: item.slice(dispatch[0].length),
+        }
+      }
+      const card = envoyCardEvent(item)
+      return {
+        at,
+        content: card?.content ?? item,
+        id: itemId,
+        kind: "event",
+        origin: card?.origin ?? "Codex hook",
+        ...(card === undefined ? {} : { card: true }),
+      }
+    })
+}
+
 export function transcriptEvents(raw: string, now: number = Date.now()): CodexTranscriptEvent[] {
   let parsed: unknown
   try {
@@ -87,8 +216,20 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
   const payload = record(line?.["payload"])
   if (line === undefined || payload === undefined) return []
   const at = lineTime(line, now)
+  // No process-local counter or clock enters an identity, including on old, unnumbered rollouts.
+  let entryId = text(payload["id"])
+  const id = (): string =>
+    (entryId ??=
+      typeof line["ordinal"] === "number"
+        ? `codex-line-${line["ordinal"]}`
+        : `codex-${text(line["timestamp"]) ?? "undated"}-${createHash("sha256").update(raw).digest("hex").slice(0, 16)}`)
+  const event = (origin: string, content?: string): CodexTranscriptEvent[] => [
+    { at, id: id(), kind: "event", origin, ...(content === undefined ? {} : { content }) },
+  ]
   const kind = text(payload["type"])
   switch (line["type"]) {
+    case "session_meta":
+      return [{ kind: "paths", values: [payload["cwd"]] }]
     case "event_msg": {
       if (kind === "task_started") {
         const turnId = text(payload["turn_id"])
@@ -97,35 +238,108 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
       if (kind === "task_complete" || kind === "turn_aborted") {
         return [{ at, kind: "turn-ended", turnId: text(payload["turn_id"]) }]
       }
-      // What the person sent, as Codex's own record of the user turn: the model-facing user
-      // messages beside it also carry the environment and instruction blocks Codex adds.
       if (kind === "item_completed") {
         const item = record(payload["item"])
-        const id = text(item?.["id"])
-        if (item?.["type"] === "UserMessage" && id !== undefined) {
-          return [{ at, id, kind: "user", text: contentText(item["content"]) }]
-        }
+        if (item?.["type"] !== "UserMessage") return []
+        const itemId = text(item["id"]) ?? id()
+        const words = contentText(item["content"])
+        const card = envoyCardEvent(words)
+        return card === undefined
+          ? [{ at, id: itemId, kind: "user", text: words }]
+          : [
+              {
+                at,
+                content: card.content ?? words,
+                id: itemId,
+                kind: "event",
+                card: true,
+                origin: card.origin,
+              },
+            ]
       }
       return []
     }
     case "turn_context": {
+      const paths: CodexTranscriptEvent = {
+        kind: "paths",
+        values: [
+          payload["cwd"],
+          ...(Array.isArray(payload["workspace_roots"]) ? payload["workspace_roots"] : []),
+        ],
+      }
       const model = text(payload["model"])
-      if (model === undefined) return []
+      if (model === undefined) return [paths]
       const settings = record(record(payload["collaboration_mode"])?.["settings"])
       const effort = text(settings?.["reasoning_effort"]) ?? text(payload["effort"]) ?? null
-      return [{ at, effort, kind: "settings", model }]
+      return [paths, { at, effort, kind: "settings", model }]
     }
+    case "inter_agent_communication":
+      return event(agentOrigin(payload["author"]), text(payload["content"]))
+    case "compacted":
+      return event("Codex compaction", text(payload["message"]))
     case "response_item": {
-      if (kind === "message" && payload["role"] === "assistant") {
-        const id = text(payload["id"]) ?? `assistant-${at}`
-        return [{ at, id, kind: "assistant", text: contentText(payload["content"]) }]
+      if (kind === "message") {
+        const words = contentText(payload["content"])
+        const kinds = contentKinds(payload)
+        if (payload["role"] === "developer") {
+          // These fragments contain the model's base/personality prompt, not public context.
+          if (
+            kinds?.some(
+              (kind) =>
+                kind === "model.base_instructions" ||
+                kind === "model_switch.instructions" ||
+                kind === "personality.spec_instructions",
+            ) ||
+            words.trimStart().startsWith("<model_switch>") ||
+            words.trimStart().startsWith("<personality_spec>")
+          ) {
+            return event("Codex instructions changed")
+          }
+          const inbox = inboxEvents(words, id(), at)
+          if (inbox !== undefined) return inbox
+          return event(
+            kinds?.includes("hooks.additional_context") ? "Codex hook" : "Codex instructions",
+            words,
+          )
+        }
+        if (payload["role"] === "user") {
+          if (kinds?.includes("user.text")) return []
+          const origin =
+            kinds === undefined || kinds.length === 0
+              ? legacyContextOrigin(words)
+              : contextOrigin(kinds[0])
+          return origin === undefined ? [] : event(origin, words)
+        }
+        if (payload["role"] === "assistant") {
+          if (
+            kinds?.some(
+              (kind) =>
+                kind === "multi_agent.inter_agent_message" ||
+                kind === "multi_agent.inter_agent_completion_message",
+            )
+          ) {
+            return event(agentOrigin(payload["author"]), words)
+          }
+          return [{ at, id: id(), kind: "assistant", text: words }]
+        }
+        return []
+      }
+      if (kind === "agent_message") {
+        return event(agentOrigin(payload["author"]), contentText(payload["content"]))
+      }
+      if (kind === "compaction" || kind === "compaction_summary" || kind === "context_compaction") {
+        return event("Codex compaction")
+      }
+      if (kind === "configuration_update") {
+        const effort = text(record(payload["reasoning"])?.["effort"])
+        return event(
+          "Codex configuration update",
+          effort === undefined ? undefined : `Reasoning effort: ${effort}`,
+        )
       }
       if (kind === "reasoning") {
         const summary = contentText(payload["summary"])
-        if (summary === "") return []
-        return [
-          { at, id: text(payload["id"]) ?? `reasoning-${at}`, kind: "reasoning", text: summary },
-        ]
+        return summary === "" ? [] : [{ at, id: id(), kind: "reasoning", text: summary }]
       }
       if (kind === "function_call" || kind === "custom_tool_call") {
         const callId = text(payload["call_id"])
@@ -136,15 +350,51 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
             arguments: typeof args === "string" ? args : JSON.stringify(args ?? {}),
             at,
             callId,
+            id: id(),
             kind: "tool-call",
             name: text(payload["name"]) ?? "tool",
           },
         ]
       }
-      if (kind === "function_call_output" || kind === "custom_tool_call_output") {
+      if (
+        kind === "local_shell_call" ||
+        kind === "tool_search_call" ||
+        kind === "web_search_call" ||
+        kind === "image_generation_call"
+      ) {
+        const args =
+          kind === "tool_search_call"
+            ? { execution: payload["execution"], arguments: payload["arguments"] }
+            : kind === "image_generation_call"
+              ? { revised_prompt: payload["revised_prompt"], result: PICTURE_PLACEHOLDER }
+              : payload["action"]
+        return [
+          {
+            arguments: JSON.stringify(args ?? {}),
+            at,
+            callId: text(payload["call_id"]) ?? id(),
+            id: id(),
+            kind: "tool-call",
+            name: kind.slice(0, -"_call".length),
+          },
+        ]
+      }
+      if (
+        kind === "function_call_output" ||
+        kind === "custom_tool_call_output" ||
+        kind === "tool_search_output"
+      ) {
         const callId = text(payload["call_id"])
         if (callId === undefined) return []
-        return [{ at, callId, kind: "tool-result", output: outputText(payload["output"]) }]
+        const output =
+          kind === "tool_search_output"
+            ? JSON.stringify({
+                status: payload["status"],
+                execution: payload["execution"],
+                tools: payload["tools"],
+              })
+            : outputText(payload["output"])
+        return [{ at, callId, kind: "tool-result", output }]
       }
       return []
     }

@@ -1041,7 +1041,6 @@ function startCodexThreadRuntime(
         )
       },
       sessionId: runningSession,
-      taken: (item) => stream?.delivered(item.content, item.dispatchMessageId),
       warn,
     })
     delivery = codexDelivery

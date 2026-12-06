@@ -5,26 +5,21 @@ import {
 } from "@legion/contracts"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { ChannelConnection } from "../channel-topics"
+import { redactFields } from "../claude-transcript-events"
 import { controlSubscription } from "../control-subscription"
 import type { CodexTranscriptEvent } from "./codex-transcript"
 
 /**
  * The Agents page's live view of a Codex session.
  *
- * The conversation comes from the session's transcript (`./codex-transcript`): what the person
- * typed, what the model wrote and its reasoning summaries, and each tool call with its output,
- * become messages on the publisher both other hosts use (`@legion/pi-shared/agent-stream`), which
- * turns them into the frames the page draws and publishes them only while a viewer watches. A
- * line the plugin's hook put into a running turn reaches the transcript as an instruction to the
- * model rather than a message of the conversation, so it is recorded here as the message it is
- * (`delivered`). The viewer's control subject is answered as the Claude Code and Oh My Pi
- * sessions answer it (`../agent-stream-runner`, `packages/pi-envoy`).
+ * Every conversation row comes from the session's rollout (`./codex-transcript`), including
+ * runtime context, hook deliveries, Envoy cards and other agents' words. Both a live read and a
+ * restart use the rollout's identities and order. The shared publisher turns these rows into the
+ * version-1 frames the page already draws, only while a viewer watches. The viewer's control
+ * subject is answered as the Claude Code and Oh My Pi sessions answer it.
  */
 export interface CodexAgentStream {
   event(event: CodexTranscriptEvent): void
-  /** Records a line the hook took into a running turn, as a message of the conversation, tagged
-   *  with the Dispatch message it is where it is a person's own. */
-  delivered(text: string, dispatchMessageId?: string): void
   /** Expects the user message a person's message is about to become through `codex queue`, so
    *  its row is tagged with the Dispatch message it is and the page shows it once. */
   expect(text: string, dispatchMessageId: string): void
@@ -72,14 +67,16 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     warn,
     answer: answerControl,
   })
+  let order = 0
   const publisher = new AgentStreamPublisher({
     now,
+    nextOrder: () => ++order,
     publish: (subject, payload) => control.publish(subject, payload),
   })
   let model: string | undefined
-  /** The last timestamp handed to a message: each gets one strictly past it, since the publisher
-   *  keys an assistant message by its timestamp. */
+  /** Preserve rollout order even when two rows share a timestamp or a timestamp moves back. */
   let allocated = 0
+  let paths: readonly unknown[] = []
   const expected: { key: string; dispatchMessageId: string }[] = []
   const toolNames = new Map<string, string>()
 
@@ -134,28 +131,52 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     event(event) {
       if (control.stopped) return
       switch (event.kind) {
+        case "paths":
+          paths = event.values
+          return
+        case "event":
+          record({
+            id: event.id,
+            origin: event.origin,
+            role: "event",
+            timestamp: at(event.at),
+            ...(event.content === undefined
+              ? {}
+              : {
+                  content: event.card ? event.content : redactFields(event.content, paths),
+                }),
+          })
+          return
         case "settings":
           if (event.model !== model) {
             model = event.model
             publishSettings()
           }
           return
-        case "user":
+        case "user": {
+          if (event.dispatchMessageId !== undefined) {
+            const index = expected.findIndex(
+              (entry) => entry.dispatchMessageId === event.dispatchMessageId,
+            )
+            if (index >= 0) expected.splice(index, 1)
+          }
           record(
             {
               content: [{ text: event.text, type: "text" }],
               role: "user",
-              tag: event.id,
+              streamId: event.id,
               timestamp: at(event.at),
             },
-            tagFor(event.text),
+            event.dispatchMessageId ?? tagFor(event.text),
           )
           return
+        }
         case "assistant":
           record({
             content: [{ text: event.text, type: "text" }],
             ...(model === undefined ? {} : { model, provider: CODEX_PROVIDER }),
             role: "assistant",
+            streamId: event.id,
             timestamp: at(event.at),
           })
           return
@@ -163,6 +184,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
           record({
             content: [{ thinking: event.text, type: "thinking" }],
             role: "assistant",
+            streamId: event.id,
             timestamp: at(event.at),
           })
           return
@@ -177,6 +199,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
           record({
             content: [{ arguments: args, id: event.callId, name: event.name, type: "toolCall" }],
             role: "assistant",
+            streamId: event.id ?? event.callId,
             timestamp: at(event.at),
           })
           return
@@ -194,19 +217,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
           return
       }
     },
-    delivered(text, dispatchMessageId) {
-      if (control.stopped) return
-      // A person's message the hook took never becomes a user row of the transcript, so the
-      // tag kept for that row is dropped rather than left for a later message with the same words.
-      if (dispatchMessageId !== undefined) {
-        const index = expected.findIndex((entry) => entry.dispatchMessageId === dispatchMessageId)
-        if (index >= 0) expected.splice(index, 1)
-      }
-      record(
-        { content: [{ text, type: "text" }], role: "user", timestamp: at(now()) },
-        dispatchMessageId,
-      )
-    },
     expect(text, dispatchMessageId) {
       expected.push({ dispatchMessageId, key: comparableLines(text).join("\n") })
       while (expected.length > EXPECTED_MAX) expected.shift()
@@ -217,6 +227,9 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       publisher.reset()
       expected.length = 0
       toolNames.clear()
+      allocated = 0
+      paths = []
+      order = 0
       publishSettings()
       // The old id's control subject goes at once, and the new id's is taken once the connection
       // may take it (`CodexAgentStreamOptions.admitted`): a later `/new` before then takes its own.

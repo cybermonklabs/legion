@@ -24,23 +24,33 @@ function eventsOf(path: string): CodexTranscriptEvent[] {
 }
 
 describe("transcriptEvents", () => {
-  test("reads a real Codex transcript into turns, settings, messages and one tool call", () => {
+  test("reads a real Codex transcript into turns, paths, settings, context, messages and one tool call", () => {
     const events = eventsOf(FIXTURE)
     expect(events.map((event) => event.kind)).toEqual([
+      "paths",
       "turn-started",
+      "event",
+      "event",
+      "paths",
       "settings",
+      "event",
       "user",
+      "event",
       "assistant",
       "turn-ended",
       "turn-started",
+      "paths",
       "settings",
       "user",
       "tool-call",
+      "event",
       "tool-result",
       "assistant",
       "turn-ended",
     ])
-    const [, settings, user, assistant] = events
+    const settings = events.find((event) => event.kind === "settings")
+    const user = events.find((event) => event.kind === "user")
+    const assistant = events.find((event) => event.kind === "assistant")
     expect(settings).toMatchObject({ effort: null, kind: "settings", model: "standin-model" })
     expect(user).toMatchObject({ kind: "user", text: "2" })
     expect(assistant).toMatchObject({ id: "msg_18", kind: "assistant", text: "ECHO: 2" })
@@ -49,6 +59,7 @@ describe("transcriptEvents", () => {
       arguments: '{"cmd":"echo step"}',
       at: Date.parse("2026-11-13T23:59:18.668Z"),
       callId: "call_20",
+      id: "fc_20",
       kind: "tool-call",
       name: "exec_command",
     })

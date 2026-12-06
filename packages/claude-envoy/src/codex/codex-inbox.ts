@@ -183,12 +183,16 @@ export async function takeInbox(
   return taken
 }
 
+/** The header of the PostToolUse context persisted in Codex's rollout. */
+export const INBOX_CONTEXT_HEADER =
+  "Messages delivered to this session while it worked (Envoy, through the Envoy plugin):"
+
 /** The text a `PostToolUse` hook hands Codex for messages it took: each message whole, in order,
  *  under one line saying where they came from. A person's own message says it is theirs, since
  *  Codex frames hook text as an instruction rather than as something a person typed. */
 export function inboxContext(items: readonly CodexInboxItem[]): string {
   return [
-    "Messages delivered to this session while it worked (Envoy, through the Envoy plugin):",
+    INBOX_CONTEXT_HEADER,
     ...items.map((item) =>
       item.dispatchMessageId === undefined
         ? item.content

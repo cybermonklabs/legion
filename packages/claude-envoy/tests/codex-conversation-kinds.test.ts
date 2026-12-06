@@ -1,0 +1,580 @@
+import { beforeAll, describe, expect, test } from "bun:test"
+import { readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import {
+  AGENT_STREAM_SOURCE_HEADING_SUFFIX,
+  type AgentStreamFrame,
+  type AgentStreamReplay,
+  agentStreamControlSubject,
+  agentStreamFramesSubject,
+  PICTURE_PLACEHOLDER,
+} from "@legion/contracts"
+import { until } from "@legion/test-fixtures/wait"
+import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
+import { transcriptEvents } from "../src/codex/codex-transcript"
+import { FakeNats } from "./channel-session-harness"
+
+const SESSION = "codex-conversation-kinds"
+const FIXTURES = join(import.meta.dir, "fixtures", "codex")
+const FRAMES = join(FIXTURES, "conversation-kinds.frames.json")
+const lines = readFileSync(join(FIXTURES, "rollout-kinds.jsonl"), "utf8").trimEnd().split("\n")
+const rollout = lines.map((raw) => JSON.parse(raw))
+
+type RowFrame = Extract<AgentStreamFrame, { kind: "message" | "tool-result" }>
+interface ExpectedRow {
+  readonly id?: string
+  readonly origin?: string
+  readonly role?: "user" | "assistant"
+  readonly text?: string
+  readonly dispatch?: string
+  readonly tool?: string
+  readonly call?: string
+  readonly output?: string
+  readonly reasoning?: string
+}
+
+// This is the expected conversation, not a list of transcriptEvents or a copy of its switch.
+// Each key names the source entry in the committed rollout. Missing entries must publish no row.
+const expected: Record<string, readonly ExpectedRow[]> = {
+  "msg_01a1d759-e45d-7e00-b915-a27f84684ee4": [{ origin: "Codex instructions" }],
+  "msg_01a1d759-e45d-7e00-b915-a2868e26c863": [{ origin: "Codex environment" }],
+  "msg_01a1d759-e4cc-7ae2-a401-0be28b98a243": [{ origin: "Codex hook" }],
+  "01a1d759-e543-7e92-aa9f-558cabe49b7b": [{ role: "user", text: "2" }],
+  "msg_01a1d759-e548-7ce2-a13e-af962b7523f8": [{ origin: "Codex hook" }],
+  "response_item:msg_18": [{ role: "assistant", text: "ECHO: 2" }],
+  "idle-envoy": [
+    {
+      origin: "Envoy message from peer-session",
+      text: "Idle Envoy words\n\nnote: sender note\n\nbody_note: body note",
+    },
+  ],
+  apps: [{ origin: "Codex instructions", text: "Apps can read [local path] and [local path]." }],
+  plugins: [{ origin: "Codex instructions" }],
+  "plugins-usage": [{ origin: "Codex instructions" }],
+  environments: [{ origin: "Codex instructions" }],
+  "skills-catalog": [{ origin: "Codex instructions" }],
+  "orchestrator-skills": [{ origin: "Codex instructions" }],
+  "model-switch": [{ origin: "Codex instructions changed", text: "" }],
+  personality: [{ origin: "Codex instructions changed", text: "" }],
+  "base-instructions": [{ origin: "Codex instructions changed", text: "" }],
+  "multi-mode": [{ origin: "Codex instructions" }],
+  "multi-role": [{ origin: "Codex instructions" }],
+  "multi-hint": [{ origin: "Codex instructions" }],
+  "budget-window": [{ origin: "Codex instructions" }],
+  "budget-guidance": [{ origin: "Codex instructions" }],
+  "budget-remaining": [{ origin: "Codex instructions" }],
+  "budget-reminder": [{ origin: "Codex instructions" }],
+  "auto-fallback": [{ origin: "Codex instructions" }],
+  "current-time": [{ origin: "Codex instructions" }],
+  "rollout-budget": [{ origin: "Codex instructions" }],
+  "response_item:realtime-start": [{ origin: "Codex instructions" }],
+  "realtime-custom": [{ origin: "Codex instructions" }],
+  "realtime-end": [{ origin: "Codex instructions" }],
+  "guardian-policy": [{ origin: "Codex instructions" }],
+  "guardian-node-policy": [{ origin: "Codex instructions" }],
+  "guardian-action": [{ origin: "Codex instructions" }],
+  "guardian-evidence": [
+    { origin: "Codex instructions", text: "Review evidence from [local path]." },
+  ],
+  "guardian-followup": [{ origin: "Codex instructions" }],
+  "approved-prefix": [{ origin: "Codex instructions" }],
+  "network-rule": [{ origin: "Codex instructions" }],
+  resize: [{ origin: "Codex instructions" }],
+  verification: [{ origin: "Codex instructions" }],
+  persistent: [{ origin: "Codex instructions" }],
+  managed: [{ origin: "Codex instructions" }],
+  generic: [{ origin: "Codex instructions" }],
+  "external-developer": [{ origin: "Codex instructions" }],
+  "deferred-tools": [{ origin: "Codex instructions" }],
+  "agents-md": [
+    {
+      origin: "Codex AGENTS.md instructions",
+      text: "# AGENTS.md instructions for [local path]\n\n<INSTRUCTIONS>\nFollow the project guide.\n</INSTRUCTIONS>",
+    },
+  ],
+  "response_item:hook-prompt": [
+    {
+      origin: "Codex hook prompt",
+      text: '<hook_prompt hook_run_id="hook-run-1">Retry with tests in [local path].</hook_prompt>',
+    },
+  ],
+  "shell-command": [
+    {
+      origin: "Codex shell command",
+      text: "<user_shell_command>\n<command>\npwd\n</command>\n<result>\nExit code: 0\nDuration: 0.0001 seconds\nOutput:\n[local path]\n</result>\n</user_shell_command>",
+    },
+  ],
+  interrupted: [{ origin: "Codex turn interrupted" }],
+  subagent: [{ origin: "Codex agent message" }],
+  skill: [
+    {
+      origin: "Codex context",
+      text: "<skill>\n<name>testing</name>\n<path>[local path]/skills/testing/SKILL.md</path>\nRun focused tests.\n</skill>",
+    },
+  ],
+  "external-user": [{ origin: "Codex context" }],
+  "internal-context": [{ origin: "Codex context" }],
+  recommendations: [{ origin: "Codex context" }],
+  "apply-warning": [{ origin: "Codex context" }],
+  "model-warning": [{ origin: "Codex context" }],
+  "exec-warning": [{ origin: "Codex context" }],
+  "image-unsupported": [{ origin: "Codex context" }],
+  "audio-unsupported": [{ origin: "Codex context" }],
+  "realtime-delegation": [{ origin: "Codex context" }],
+  "node-evidence": [{ origin: "Codex context", text: "Node REPL evidence from [local path]." }],
+  "summary-fragment": [
+    { origin: "Codex compaction", text: "Compaction summary fragment for [local path]." },
+  ],
+  "unknown-context": [{ origin: "Codex context" }],
+  "inter-agent-fragment": [
+    {
+      origin: "Codex agent message",
+      text: "Message Type: MESSAGE\nTask name: parent\nSender: explorer\nPayload:\nFound [local path].",
+    },
+  ],
+  "inter-agent-completion": [{ origin: "Codex agent message" }],
+  communication: [
+    { origin: "Codex agent message from explorer", text: "Inter-agent words about [local path]." },
+  ],
+  "agent-message": [
+    { origin: "Codex agent message from tester", text: "Agent message about [local path]." },
+  ],
+  "idle-dispatch": [{ role: "user", text: "Idle Dispatch words", dispatch: "dispatch-idle" }],
+  fc_20: [{ role: "assistant", tool: "exec_command", call: "call_20" }],
+  "inbox-wrapper": [
+    {
+      id: "inbox-wrapper:0",
+      role: "user",
+      dispatch: "dispatch-hook",
+      text: "Mid-turn Dispatch words\nA person wrote to you from Dispatch (message quoted):\nNot an item boundary\nenvoy: is a word here\n\nThe sentence envoy: is not a card.",
+    },
+    {
+      id: "inbox-wrapper:1",
+      origin: "Envoy message from dispatch",
+      text: "envoy:\n  from: dispatch\n  dispatch:\n    type: issue.updated\n    payload:\n      issue_key: EXAMPLE-1\n      body: Mid-turn card about /work/new-project",
+    },
+  ],
+  "fco_01a1d759-f34a-7ab1-94de-505b207ec1e4": [
+    {
+      tool: "exec_command",
+      call: "call_20",
+      output:
+        "Chunk ID: 26f548\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 2\nOutput:\nstep\n",
+    },
+  ],
+  custom: [{ role: "assistant", tool: "apply_patch", call: "custom-call" }],
+  "custom-output": [{ tool: "apply_patch", call: "custom-call", output: "No files changed." }],
+  "local-shell": [{ role: "assistant", tool: "local_shell", call: "shell-call" }],
+  "shell-output": [{ tool: "local_shell", call: "shell-call", output: "shell" }],
+  "tool-search": [{ role: "assistant", tool: "tool_search", call: "search-call" }],
+  "tool-search-output": [
+    {
+      tool: "tool_search",
+      call: "search-call",
+      output:
+        '{"status":"completed","execution":"client","tools":[{"type":"function","name":"project_lookup","description":"Look up a project.","parameters":{"type":"object","properties":{}}}]}',
+    },
+  ],
+  "web-search": [{ role: "assistant", tool: "web_search", call: "web-search" }],
+  "image-generation": [{ role: "assistant", tool: "image_generation", call: "image-generation" }],
+  "reasoning-summary": [{ role: "assistant", reasoning: "Check the result before replying." }],
+  compacted: [
+    {
+      id: "codex-line-95",
+      origin: "Codex compaction",
+      text: "Compacted the work in [local path] and [local path].",
+    },
+  ],
+  compaction: [{ origin: "Codex compaction", text: "" }],
+  "compaction-alias": [{ origin: "Codex compaction", text: "" }],
+  "context-compaction": [{ origin: "Codex compaction", text: "" }],
+  configuration_update: [{ origin: "Codex configuration update", text: "Reasoning effort: high" }],
+  final: [{ role: "assistant", text: "Finished the three turns." }],
+}
+
+const cases = rollout.map((line, index) => {
+  const payload = line.payload
+  const id = payload.item?.id ?? payload.id ?? payload.type ?? line.type
+  const key = `${line.type}:${id}`
+  const kinds = payload.internal_chat_message_metadata_passthrough?.content_item_kinds
+  const label = `${index + 1}: ${line.type}/${payload.type ?? ""}/${payload.role ?? payload.item?.type ?? ""}${kinds ? ` (${kinds.join(", ")})` : ""}`
+  return { label, index, id, rows: expected[key] ?? expected[id] ?? [] }
+})
+
+function rowFrames(frames: readonly AgentStreamFrame[]): RowFrame[] {
+  return frames.filter(
+    (frame): frame is RowFrame => frame.kind === "message" || frame.kind === "tool-result",
+  )
+}
+
+async function viewer(now = 1_794_614_360_000) {
+  const nats = new FakeNats()
+  const stream = startCodexAgentStream({ connection: nats, sessionId: SESSION, now: () => now })
+  const frames = (): AgentStreamFrame[] =>
+    nats.published
+      .filter((entry) => entry.subject === agentStreamFramesSubject(SESSION))
+      .map((entry) => JSON.parse(new TextDecoder().decode(entry.data)))
+  const watch = async (): Promise<void> => {
+    nats.emit(agentStreamControlSubject(SESSION), JSON.stringify({ v: 1, type: "watch" }))
+    await until("viewer watches the Codex session", () =>
+      frames().some((frame) => frame.kind === "settings"),
+    )
+  }
+  return { nats, stream, frames, watch }
+}
+
+let live: AgentStreamFrame[]
+let perLine: RowFrame[][]
+let restarted: AgentStreamReplay
+beforeAll(async () => {
+  const host = await viewer()
+  const restart = await viewer(1_800_000_000_000)
+  try {
+    await host.watch()
+    perLine = []
+    for (const [index, raw] of lines.entries()) {
+      // The router does this before delivering a Send, idle or while the hook takes it.
+      if (cases[index]?.id === "idle-dispatch")
+        host.stream.expect("Idle Dispatch words", "dispatch-idle")
+      if (cases[index]?.id === "inbox-wrapper")
+        host.stream.expect("Mid-turn Dispatch words", "dispatch-hook")
+      const before = host.frames().length
+      for (const event of transcriptEvents(raw)) {
+        host.stream.event(event)
+        restart.stream.event(event)
+      }
+      perLine.push(rowFrames(host.frames().slice(before)))
+    }
+    live = host.frames()
+    await restart.watch()
+    restart.nats.emit(
+      agentStreamControlSubject(SESSION),
+      JSON.stringify({ v: 1, type: "replay" }),
+      "_INBOX.kinds",
+    )
+    await until("Codex replay reply", () =>
+      restart.nats.published.some((entry) => entry.subject === "_INBOX.kinds"),
+    )
+    const reply = restart.nats.published.find((entry) => entry.subject === "_INBOX.kinds")
+    if (reply === undefined) throw new Error("the replay had no reply")
+    restarted = JSON.parse(new TextDecoder().decode(reply.data))
+    if (process.env["UPDATE_CODEX_FRAMES"] === "1")
+      writeFileSync(FRAMES, `${JSON.stringify(live, null, 2)}\n`)
+  } finally {
+    host.stream.stop()
+    restart.stream.stop()
+    await host.nats.close()
+    await restart.nats.close()
+  }
+})
+
+describe("the Codex conversation while a viewer watches", () => {
+  test.each(cases)("shows only the conversation rows for $label", ({ index, rows, id }) => {
+    const frames = perLine[index] ?? []
+    expect(frames).toHaveLength(rows.length)
+    for (const [rowIndex, row] of rows.entries()) {
+      const frame = frames[rowIndex]
+      if (row.output !== undefined) {
+        expect(frame).toMatchObject({
+          kind: "tool-result",
+          result: { toolName: row.tool, toolCallId: row.call, output: row.output },
+        })
+        continue
+      }
+      expect(frame?.kind).toBe("message")
+      if (frame?.kind !== "message") throw new Error("no conversation message")
+      const message = frame.message
+      expect(message.role).toBe(row.role ?? "user")
+      expect(message.dispatchMessageId).toBe(row.dispatch)
+      if (id !== "configuration_update")
+        expect(message.id).toBe(`${row.origin ? "e:" : ""}${row.id ?? id}`)
+      if (row.origin !== undefined)
+        expect(message.parts[0]).toEqual({
+          type: "text",
+          text: `${row.origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+        })
+      if (row.text !== undefined) {
+        const parts = row.origin === undefined ? message.parts : message.parts.slice(1)
+        expect(parts).toEqual(row.text === "" ? [] : [{ type: "text", text: row.text }])
+      }
+      if (row.origin !== undefined && row.text === undefined) {
+        const words = rollout[index].payload.content
+          .map((part: { text?: string }) => part.text ?? "")
+          .filter(Boolean)
+          .join("\n")
+          .replaceAll("/work/proj", "[local path]")
+          .replaceAll("/work/extra", "[local path]")
+        expect(message.parts.slice(1)).toEqual([{ type: "text", text: words }])
+      }
+      if (row.tool !== undefined)
+        expect(message.parts).toEqual([
+          expect.objectContaining({ type: "tool-call", toolName: row.tool, toolCallId: row.call }),
+        ])
+      if (row.reasoning !== undefined)
+        expect(message.parts).toEqual([{ type: "reasoning", text: row.reasoning }])
+    }
+  })
+
+  test("publishes every row once in rollout order with stable ids", () => {
+    const frames = rowFrames(live)
+    expect(frames).toEqual(perLine.flat())
+    const messages = frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
+    expect(new Set(messages.map((message) => message.id)).size).toBe(messages.length)
+    expect(messages.map((message) => message.order)).toEqual(
+      messages
+        .map((message) => message.order)
+        .toSorted((left, right) => (left ?? 0) - (right ?? 0)),
+    )
+    expect(messages.find((message) => message.id === "image-generation")?.parts).toEqual([
+      expect.objectContaining({
+        argsText: JSON.stringify(
+          { revised_prompt: "A tiny blue square", result: PICTURE_PLACEHOLDER },
+          null,
+          2,
+        ),
+      }),
+    ])
+  })
+
+  test("keeps system prompts, private reasoning, picture bytes and local event paths out of every frame", () => {
+    for (const frames of [live, restarted.frames]) {
+      const wire = JSON.stringify(frames)
+      for (const hidden of [
+        "You are a coding agent",
+        "SYSTEM_PROMPT_PRIVATE",
+        "RAW_REASONING_PRIVATE",
+        "ENCRYPTED_PRIVATE",
+        "PICTURE_BYTES_FAKE",
+        "data:image",
+        "/work/proj",
+        "/work/extra",
+        "/work/new-extra",
+        "RETAINED_PRIVATE",
+        "SCORE_PRIVATE",
+      ])
+        expect(wire).not.toContain(hidden)
+      expect(wire).toContain("[local path]")
+      // Like Claude Code, ordinary tools and Envoy cards keep their own words unchanged.
+      expect(wire).toContain("/work/new-project")
+    }
+  })
+})
+
+test("reloading the plugin replays the same messages, ids and order; only the idle Send loses its expect-only tag", () => {
+  const rows = rowFrames(live)
+  const replay = rowFrames(restarted.frames)
+  expect(replay).toHaveLength(rows.length)
+  const idle = rows.find(
+    (frame) => frame.kind === "message" && frame.message.id === "idle-dispatch",
+  )
+  const idleReplay = replay.find(
+    (frame) => frame.kind === "message" && frame.message.id === "idle-dispatch",
+  )
+  expect(idle).toMatchObject({ message: { dispatchMessageId: "dispatch-idle" } })
+  expect(
+    idleReplay?.kind === "message" ? idleReplay.message.dispatchMessageId : "missing",
+  ).toBeUndefined()
+  const messages = (frames: readonly RowFrame[]): unknown[] =>
+    frames.map((frame) => {
+      if (frame.kind !== "message") return frame.result
+      const { dispatchMessageId, ...message } = frame.message
+      return message.id === "idle-dispatch" ? message : { ...message, dispatchMessageId }
+    })
+  expect(messages(replay)).toEqual(messages(rows))
+  expect(
+    replay.find((frame) => frame.kind === "message" && frame.message.id === "inbox-wrapper:0"),
+  ).toMatchObject({ message: { dispatchMessageId: "dispatch-hook" } })
+})
+
+test("publishes the committed browser frames without writing a fixture during a normal run", () => {
+  expect(live).toEqual(JSON.parse(readFileSync(FRAMES, "utf8")))
+})
+
+const legacyContexts = [
+  [
+    "# AGENTS.md instructions for /repo\n<INSTRUCTIONS>guide</INSTRUCTIONS>",
+    "Codex AGENTS.md instructions",
+  ],
+  [" <ENVIRONMENT_CONTEXT>cwd</ENVIRONMENT_CONTEXT> ", "Codex environment"],
+  ['<hook_prompt hook_run_id="hook-1">Retry</hook_prompt>', "Codex hook prompt"],
+  ["<user_shell_command>pwd</user_shell_command>", "Codex shell command"],
+  ["<turn_aborted>interrupted</turn_aborted>", "Codex turn interrupted"],
+  ["<subagent_notification>done</subagent_notification>", "Codex agent message"],
+  ["<external_client>context</external_client>", "Codex context"],
+  ["<skill>instructions</skill>", "Codex context"],
+  ['<codex_internal_context source="goal">goal</codex_internal_context>', "Codex context"],
+  ["<goal_context>goal</goal_context>", "Codex context"],
+  ["<recommended_plugins>plugin</recommended_plugins>", "Codex context"],
+  [
+    "Warning: The maximum number of unified exec processes you can keep open is 64.",
+    "Codex context",
+  ],
+  [
+    "Warning: apply_patch was requested via exec_command. Use the apply_patch tool instead of exec_command.",
+    "Codex context",
+  ],
+  ["Warning: Your account was flagged for potentially high-risk cyber activity.", "Codex context"],
+] as const
+
+test.each(legacyContexts)(
+  "shows old unannotated context %s with its sender %s",
+  async (words, origin) => {
+    const host = await viewer()
+    try {
+      await host.watch()
+      for (const event of transcriptEvents(
+        JSON.stringify({
+          timestamp: "2026-11-14T00:00:00Z",
+          type: "response_item",
+          payload: {
+            type: "message",
+            id: "legacy",
+            role: "user",
+            content: [{ type: "input_text", text: words }],
+          },
+        }),
+      ))
+        host.stream.event(event)
+      const frames = rowFrames(host.frames())
+      expect(frames).toHaveLength(1)
+      expect(frames[0]).toMatchObject({
+        message: {
+          id: "e:legacy",
+          role: "user",
+          parts: [
+            { type: "text", text: `${origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+            { type: "text", text: words },
+          ],
+        },
+      })
+    } finally {
+      host.stream.stop()
+      await host.nats.close()
+    }
+  },
+)
+
+test("drops a hook Send's expected tag rather than tagging a later identical terminal message", async () => {
+  const host = await viewer()
+  try {
+    await host.watch()
+    host.stream.expect("repeat", "hook-send")
+    const wrapper =
+      "Messages delivered to this session while it worked (Envoy, through the Envoy plugin):\n\nA person wrote to you from Dispatch (message hook-send):\nrepeat"
+    const input = [
+      {
+        type: "response_item",
+        payload: {
+          type: "message",
+          id: "wrapper",
+          role: "developer",
+          content: [{ type: "input_text", text: wrapper }],
+        },
+      },
+      {
+        type: "event_msg",
+        payload: {
+          type: "item_completed",
+          item: {
+            type: "UserMessage",
+            id: "terminal-repeat",
+            content: [{ type: "text", text: "repeat" }],
+          },
+        },
+      },
+    ]
+    for (const line of input)
+      for (const event of transcriptEvents(
+        JSON.stringify({ timestamp: "2026-11-14T00:00:00Z", ...line }),
+      ))
+        host.stream.event(event)
+    const messages = rowFrames(host.frames()).flatMap((frame) =>
+      frame.kind === "message" ? [frame.message] : [],
+    )
+    expect(messages.map((message) => message.dispatchMessageId)).toEqual(["hook-send", undefined])
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+test("replaces the known local paths when a newer turn changes them, without changing cards or terminal words", async () => {
+  const host = await viewer()
+  try {
+    await host.watch()
+    const input = [
+      { type: "session_meta", payload: { cwd: "/home/first" } },
+      {
+        type: "response_item",
+        payload: {
+          type: "message",
+          id: "first",
+          role: "developer",
+          content: [{ type: "input_text", text: "From /home/first" }],
+        },
+      },
+      {
+        type: "turn_context",
+        payload: { cwd: "/home/second", workspace_roots: ["/home/second", "/home/second-extra"] },
+      },
+      {
+        type: "response_item",
+        payload: {
+          type: "message",
+          id: "second",
+          role: "developer",
+          content: [{ type: "input_text", text: "/home/first /home/second /home/second-extra" }],
+        },
+      },
+      {
+        type: "event_msg",
+        payload: {
+          type: "item_completed",
+          item: {
+            type: "UserMessage",
+            id: "card",
+            content: [{ type: "text", text: "envoy:\n  message: From /home/second" }],
+          },
+        },
+      },
+      {
+        type: "event_msg",
+        payload: {
+          type: "item_completed",
+          item: {
+            type: "UserMessage",
+            id: "person",
+            content: [{ type: "text", text: "From /home/second" }],
+          },
+        },
+      },
+    ]
+    for (const line of input) {
+      for (const event of transcriptEvents(
+        JSON.stringify({ timestamp: "2026-11-14T00:00:00Z", ...line }),
+      ))
+        host.stream.event(event)
+    }
+    const messages = rowFrames(host.frames()).flatMap((frame) =>
+      frame.kind === "message" ? [frame.message] : [],
+    )
+    expect(messages.map((message) => message.parts)).toEqual([
+      [
+        { type: "text", text: `Codex instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        { type: "text", text: "From [local path]" },
+      ],
+      [
+        { type: "text", text: `Codex instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        { type: "text", text: "/home/first [local path] [local path]" },
+      ],
+      [
+        { type: "text", text: `Envoy message${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        { type: "text", text: "From /home/second" },
+      ],
+      [{ type: "text", text: "From /home/second" }],
+    ])
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
