@@ -459,6 +459,7 @@ if ! classes=$("$script_dir/ci-ok-classes.sh" "$workflow"); then
 fi
 selected_by=$(jq -c .selected_by <<<"$classes")
 pull_request_only=$(jq -c .pull_request_only <<<"$classes")
+merge_group_only=$(jq -c .merge_group_only <<<"$classes")
 always_run=$(jq -c .always_run <<<"$classes")
 
 # A job's result is its caller's result over every job the route lists under its name, taken by
@@ -504,7 +505,8 @@ if [ "$jobs_read" = success ]; then
 fi
 status=0
 verdict=$(NEEDS=$needs EVENT=$EVENT SELECTED_BY=$selected_by ALWAYS_RUN=$always_run \
-  PULL_REQUEST_ONLY=$pull_request_only RUNNER_SHUTDOWN_JOBS=$lost_runner_jobs "$script_dir/ci-ok.sh" 2>&1) || status=$?
+  PULL_REQUEST_ONLY=$pull_request_only MERGE_GROUP_ONLY=$merge_group_only RUNNER_SHUTDOWN_JOBS=$lost_runner_jobs \
+  "$script_dir/ci-ok.sh" 2>&1) || status=$?
 echo "$verdict"
 if [ "$status" -eq 0 ]; then
   conclusion=success
