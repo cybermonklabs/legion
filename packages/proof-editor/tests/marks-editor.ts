@@ -84,10 +84,28 @@ export async function withMarksEditor(
             cancelable: true,
             ...KEYS[chord],
           }) as unknown as KeyboardEvent;
-          // What ProseMirror's own keydown listener does with the event: offer it to every
-          // plugin's handleKeyDown in order. happy-dom does not deliver a synthetic keydown to
-          // that listener, so the harness makes the call itself.
-          view.someProp("handleKeyDown", (handleKeyDown) => handleKeyDown(view, event));
+          // What ProseMirror's own keydown listener does with the event (prosemirror-view's
+          // `dispatchEvent`): it offers the event to each plugin's handleDOMEvents.keydown, and
+          // only when none of them takes it, by returning true or preventing its default, does
+          // its keydown handler offer it to every plugin's handleKeyDown in order. The editor's
+          // tableKeyboardPlugin takes Backspace there first: on a row selection it deletes the
+          // selected rows. happy-dom does not deliver a synthetic keydown to that listener, so the
+          // harness makes the calls itself. The task checkboxes' and the link card's keydown
+          // handlers ask whether the event is a `KeyboardEvent`, a global a browser has and Bun
+          // does not, so for the press that global is the window's.
+          const previous = Object.getOwnPropertyDescriptor(globalThis, "KeyboardEvent");
+          Object.assign(globalThis, { KeyboardEvent: window.KeyboardEvent });
+          try {
+            const taken = view.someProp("handleDOMEvents", (handlers) =>
+              handlers.keydown ? handlers.keydown(view, event) || event.defaultPrevented : false
+            );
+            if (!taken) {
+              view.someProp("handleKeyDown", (handleKeyDown) => handleKeyDown(view, event));
+            }
+          } finally {
+            if (previous === undefined) Reflect.deleteProperty(globalThis, "KeyboardEvent");
+            else Object.defineProperty(globalThis, "KeyboardEvent", previous);
+          }
         },
         view,
         ydoc,

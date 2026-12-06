@@ -680,11 +680,14 @@ const LOADS: {
 ];
 
 /** What a first edit leaves: the cells it gave new text, keyed by their text before, whether it
- *  repaired the table (an edit inside it does, filling each missing slot with an empty cell), and
- *  the text before or after the table where the edit landed there. */
+ *  repaired the table (an edit inside it does, filling each missing slot with an empty cell), the
+ *  grid it left where it deleted rows, and the text before or after the table where the edit
+ *  landed there. */
 interface Outcome {
   edited?: Record<string, string>;
   repaired: boolean;
+  /** The table's grid after an edit that deleted rows, as `UnrepairedTable.grid` holds one. */
+  grid?: (string | null)[][];
   before?: string;
   after?: string;
 }
@@ -695,7 +698,7 @@ function readingAfter(
   after: string | undefined,
   outcome: Outcome
 ): TableReading {
-  const cells = table.grid.map((row) =>
+  const cells = (outcome.grid ?? table.grid).map((row) =>
     row.flatMap((cell) => {
       if (cell === null) return outcome.repaired ? [""] : [];
       return [outcome.edited?.[cell] ?? cell];
@@ -780,7 +783,8 @@ function draggedFirstEdit(table: UnrepairedTable, from: string, to: string): Fir
  *  cell at offset 0, the table's whole first row: Shift+ArrowDown selects that row as one more
  *  cell, which Backspace empties or deletes with the table and a typed character replaces,
  *  dropping a column, and ArrowDown puts the caret at the start of `h1`; unpatched, a drag's
- *  rectangle takes the row the same way. */
+ *  rectangle, or a Shift+arrow's that reaches a real cell past a missing slot, takes the row the
+ *  same way. */
 const FIRST_EDITS: FirstEdit[] = [
   ...keyedFirstEdits(HEADER_ONLY, "h1"),
   ...keyedFirstEdits(HEADER_ONLY, "h2"),
@@ -816,8 +820,14 @@ const FIRST_EDITS: FirstEdit[] = [
     },
     edit: backspace,
     from: "x",
-    keys: "Shift+ArrowDown then Shift+ArrowRight select x, a and b, real cells alone, as a drag over the same rectangle does, and Backspace empties them",
-    leaves: { edited: { a: "", b: "", x: "" }, repaired: true },
+    keys: "Shift+ArrowDown then Shift+ArrowRight select x, a and b, real cells alone, as a drag over the same rectangle does, and Backspace deletes their two rows, leaving the header row and one empty body row",
+    leaves: {
+      grid: [
+        ["h1", "h2"],
+        [null, null],
+      ],
+      repaired: true,
+    },
     selects: `cells "x", "a", "b"`,
     table: SHORT_ROW,
   },

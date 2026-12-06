@@ -149,8 +149,8 @@ function caretPastAMissingSlot(dir: Direction): Command {
  * selection, or a text selection whose head stands at its cell's edge along `axis` in the
  * direction `dir`, that the arrow would extend to a missing slot. `shiftArrow` takes the
  * `MISSING_SLOT` next to the head cell for the new head cell, and the cell selection it builds
- * then holds the table's whole first row as one cell, which Backspace or a typed character
- * replaces. A selection it extends to a real cell holds only real cells, since the patched
+ * then holds the table's whole first row as one cell, which a typed character replaces. A
+ * selection it extends to a real cell holds only real cells, since the patched
  * `TableMap.cellsInRect` names no missing slot (the module's header says so). Here a cell
  * selection stays as it is, ending at its last cell, and the text selection becomes the
  * selection of its cell, the one `shiftArrow` extends from.
