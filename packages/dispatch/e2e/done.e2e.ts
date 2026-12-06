@@ -630,7 +630,16 @@ async function changeAndKeepPlace(
   ).toHaveAttribute("aria-pressed", "false");
   // The same from a fresh read of the marks: the page read them before the change, so only a
   // read after it shows where the server keeps the mark - on the answer, or on the ask.
+  // Agree holds itself and draws no mark until the marks are read, so the check waits for the
+  // page's own read of them first: before it, the control would pass whatever the server holds.
+  const marksRead = page.waitForResponse(
+    (response) =>
+      response.request().method() === "GET" &&
+      new URL(response.url()).pathname === "/api/v1/me/agreements"
+  );
   await page.reload();
+  expect((await marksRead).ok(), `${what}: the marks are read after the reload`).toBe(true);
+  await expect(agreeOf(row(page, askId))).not.toHaveAttribute("aria-disabled", "true");
   await expect(
     agreeOf(row(page, askId)),
     `${what}: after Agree and then Change answer the row draws no mark, read afresh`
