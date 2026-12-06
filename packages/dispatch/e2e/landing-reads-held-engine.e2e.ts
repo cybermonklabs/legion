@@ -21,7 +21,7 @@
  * (`page.<page>.cited`), so those names need no read at all. A body also cites what no landing
  * part carries: a block of a document (`…#b-…`) and an ask. Their names are read from the body's
  * own text before the engine draws it (`earlyNameReads` in
- * `web/src/features/refs/useRenderedMarkdown.tsx`), so the comment thread's reply cites a task
+ * `web/src/features/refs/early-name-reads.tsx`), so the comment thread's reply cites a task
  * block of a plan, and the message thread's reply and the hub's comment cite an ask of another
  * issue. With those early reads taken out, each of those names is read only once the engine has
  * drawn the body, after the page's other reads have answered, and the page draws a third wave.
