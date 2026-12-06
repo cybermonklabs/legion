@@ -130,11 +130,15 @@ func RunSeeds(w window.Window, opts Options) (Report, error) {
 	if err != nil {
 		return Report{}, fmt.Errorf("sim: %w", err)
 	}
+	slowdown, err := slowdownOf(opts)
+	if err != nil {
+		return Report{}, err
+	}
 	registry := opts.registry()
 	report := Report{
 		Seeds:              seeds,
 		Scenario:           scenario,
-		Slowdown:           slowdownOf(opts),
+		Slowdown:           slowdown,
 		Assumptions:        AssumptionsOf(w, opts.Lengths != nil),
 		QueueSettings:      queueSettingsUsed(w),
 		ClassifiedRemovals: ClassifiedRemovals(w),

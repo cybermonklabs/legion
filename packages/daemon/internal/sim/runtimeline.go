@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -20,22 +21,28 @@ import (
 const slowdownStep = 42
 
 // slowed is how long a work segment of recorded length takes where it starts with n issues in
-// flight in the run and m in the record: its recorded time times the slowdown factor f to the
-// power (n − m) / 42, so f is the slowdown for 42 more issues in flight and a segment at the
-// recorded number keeps its time (R3).
+// flight in the run and m in the record: its recorded time times the slowdown factor f, a finite
+// number above 0 (slowdownOf), to the power (n − m) / 42, so f is the slowdown for 42 more
+// issues in flight and a segment at the recorded number keeps its time (R3).
 func slowed(recorded time.Duration, f float64, n, m int) time.Duration {
-	if f == 1 || f <= 0 || n == m || recorded <= 0 {
+	if f == 1 || n == m || recorded <= 0 {
 		return recorded
 	}
 	return time.Duration(math.Round(float64(recorded) * math.Pow(f, float64(n-m)/slowdownStep)))
 }
 
-// slowdownOf is the slowdown factor a run takes, 1 for a caller that names none.
-func slowdownOf(opts Options) float64 {
-	if opts.Slowdown <= 0 {
-		return 1
+// slowdownOf is the slowdown factor a run takes: the one the caller named, and 1 for a caller
+// that names none, the zero value. A factor that is not a finite number above 0 is refused, by
+// its value: it is no slowdown for 42 more issues in flight.
+func slowdownOf(opts Options) (float64, error) {
+	switch f := opts.Slowdown; {
+	case f == 0:
+		return 1, nil
+	case f > 0 && !math.IsInf(f, 1):
+		return f, nil
 	}
-	return opts.Slowdown
+	return 0, fmt.Errorf("sim: the slowdown factor %s is no factor: it is a finite number above 0, or none for 1",
+		strconv.FormatFloat(opts.Slowdown, 'g', -1, 64))
 }
 
 // flightAt is how many issues the record shows in flight from a moment on.

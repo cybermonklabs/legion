@@ -699,7 +699,8 @@ type ExpectRun struct {
 	Merge     string `json:"merge"`
 	Priority  string `json:"priority"`
 	// Scenario is the work of an issue the record never started ("", "none", "drawn" or
-	// "drawn-done"), and Slowdown the factor f of R3, 0 standing for 1.
+	// "drawn-done"), and Slowdown the factor f of R3, 0 standing for 1; a run refuses a
+	// factor that is not a finite number above 0, which `legion-sim expect` reports.
 	Scenario string             `json:"scenario,omitempty"`
 	Slowdown float64            `json:"slowdown,omitempty"`
 	Measures map[string]float64 `json:"measures"`

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,6 +45,10 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 			named, err := seedsNamed(seeds, seed)
 			if err != nil {
 				return usageError{err}
+			}
+			if !(slowdown > 0) || math.IsInf(slowdown, 1) {
+				return usageError{fmt.Errorf("--slowdown %s is no factor: it is a finite number above 0, the slowdown for 42 more issues in flight",
+					strconv.FormatFloat(slowdown, 'g', -1, 64))}
 			}
 			scenario, err := sim.ScenarioNamed(scenario)
 			if err != nil {
@@ -91,7 +96,7 @@ func newRunCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 	cmd.Flags().StringVar(&scenario, "scenario", string(sim.ScenarioNone),
 		"the work of an issue the record never started: none, drawn or drawn-done")
 	cmd.Flags().Float64Var(&slowdown, "slowdown", 1,
-		"the slowdown factor f: a segment with 42 more issues in flight than the record takes f times its time")
+		"the slowdown factor f, a finite number above 0: a segment with 42 more issues in flight than the record takes f times its time")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "write the run's output as JSON")
 	return cmd
 }

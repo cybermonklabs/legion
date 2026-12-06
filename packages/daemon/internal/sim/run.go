@@ -33,7 +33,8 @@ type Options struct {
 	Scenario Scenario
 	// Slowdown is the factor f of R3: a work segment that starts with n issues in flight in
 	// the run and m in the record takes its recorded time times f to the power (n − m) / 42.
-	// A value of zero or less is 1, under which every segment keeps its recorded time.
+	// The zero value names none, which is 1, under which every segment keeps its recorded
+	// time; a run refuses a factor that is not a finite number above 0 (slowdownOf).
 	Slowdown float64
 	// Conflicts is the model a conflict question git cannot answer is decided by: the model
 	// R5's forecast fits on the other windows. A run that is given none fits the model on the
@@ -127,8 +128,8 @@ func Run(w window.Window, opts Options) (Result, error) {
 }
 
 // prepare is the run of the window w under the rules opts names, read and ready to run, or the
-// refusal of a name no rule of its kind has, or of whatever a rule's own reading of its
-// parameters refuses.
+// refusal of a name no rule of its kind has, of whatever a rule's own reading of its parameters
+// refuses, or of a slowdown factor that is no factor.
 func prepare(w window.Window, opts Options) (*run, error) {
 	registry := opts.registry()
 	scenario, err := ScenarioNamed(string(opts.Scenario))
@@ -136,6 +137,9 @@ func prepare(w window.Window, opts Options) (*run, error) {
 		return nil, fmt.Errorf("sim: %w", err)
 	}
 	opts.Scenario = scenario
+	if opts.Slowdown, err = slowdownOf(opts); err != nil {
+		return nil, err
+	}
 	admission, err := Pick[AdmissionRule](registry, Admission, opts.Admission)
 	if err != nil {
 		return nil, fmt.Errorf("sim: %w", err)
@@ -512,7 +516,8 @@ type run struct {
 	watchers int
 }
 
-// newRun reads w into the state a run runs over, under the rules and the options given.
+// newRun reads w into the state a run runs over, under the rules and the options given, whose
+// slowdown factor prepare has read (slowdownOf).
 func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority PriorityRule, opts Options) *run {
 	r := &run{
 		w:   w,
@@ -531,7 +536,7 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 		children: map[string][]childLink{},
 		blocking: map[string][]blockLink{},
 		scenario: opts.Scenario,
-		slowdown: slowdownOf(opts),
+		slowdown: opts.Slowdown,
 		bases:    baseIndexes{repos: w.Repositories},
 		// No pass has read the holders yet.
 		holdersMoved: true,
