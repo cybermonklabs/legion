@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,6 +11,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/blocktexttest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,11 +43,10 @@ type blockHistoryStatement struct {
 	answer    func(t *testing.T, database *store.Store, statement explaintest.Statement) string
 }
 
-// TestEachBlockHistoryStatementReadsThroughItsKeys is refs' test of the same name for the two
-// statements of this package that read document_block_history: blockIndexAtTheCutStatement, as
-// versionAtTheCut sends it, bound under a cut (asof.Bind), and the lateral by which a search picks
-// the covered block of a hit's window that matched (searchPageAndTailReading), in the keyword
-// statement and the meaning statement a search of every kind and every project runs. Each is
+// TestEachBlockHistoryStatementReadsThroughItsKeys is refs' test of the same name for this
+// package's history reads: blocks at a cut (blockIndexAtTheCutStatement, bound by asof.Bind),
+// the covered block of a keyword or meaning hit (searchPageAndTailReading), and the latest text
+// of a reading under a decision entry (decisionEntriesRead). Each is
 // planned under each plan a prepared statement is held to and the planner's own settings, over
 // refstest's seeded history, before the contract migrations, where its plan reads
 // document_block_texts through its primary key, and after them (refstest.ApplyContract), where it
@@ -52,8 +55,8 @@ type blockHistoryStatement struct {
 // Each statement but the keyword one also runs over rows of that history and answers the same in
 // both phases: the blocks of a seeded document at the cut, and the covered block of a meaning
 // hit, a window of that document whose second block alone holds the word asked for, so the block
-// picked is the one its text decides. A keyword hit carries no window, so the keyword statement's
-// lateral reads no row, and its plan alone is held.
+// picked is the one its text decides; and the latest text of a seeded reading. A keyword hit
+// carries no window, so the keyword statement's lateral reads no row, and its plan alone is held.
 //
 // The control is refs' own, a read of the history by its text.
 func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
@@ -83,12 +86,16 @@ func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
 		t.Fatalf("bind blockIndexAtTheCutStatement under a cut: %v", err)
 	}
 	search := searchParameters{text: blockHistoryWord, limit: searchDefaultLimit}
+	seedBlockHistoryReading(t, database, document)
 	statements := []blockHistoryStatement{
 		{"blockIndexAtTheCutStatement", explaintest.Statement{SQL: atTheCut, Args: []any{document.ID}}, blocksAtTheSeededCut},
 		{"searchQuery's covered block", explaintest.Statement{SQL: searchQuery, Args: searchQueryArguments(search)}, nil},
 		{"searchQueryMeaning's covered block", explaintest.Statement{
 			SQL: searchQueryMeaning, Args: searchMeaningQueryArguments(search, queryVector(), blockHistoryPlanModel),
 		}, coveredBlockOfTheSeededHit},
+		{"decisionEntriesRead", explaintest.Statement{
+			SQL: decisionEntriesRead(), Args: []any{"BHP-1", refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), entryFactKinds},
+		}, readingOfTheSeededEntry},
 	}
 	keys := explaintest.NewIndexKeys(database.Pool)
 	control := explaintest.Statement{SQL: `select count(*) from document_block_history where text like '%écrit%'`}
@@ -97,6 +104,7 @@ func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
 		{"before the contract migrations", refstest.BlockTextsTable},
 		{"after the contract migrations", refstest.BlockSpansTable},
 	} {
+		t.Log(phase.name)
 		if phase.table == refstest.BlockSpansTable {
 			refstest.ApplyContract(t, database.Pool)
 		}
@@ -195,4 +203,93 @@ func coveredBlockOfTheSeededHit(t *testing.T, database *store.Store, statement e
 			blockHistoryWord, covered, blockHistoryCovered[1])
 	}
 	return covered[0]
+}
+
+// seedBlockHistoryReading places one seeded item as a reading of an issue's ask, so the entries
+// statement reaches its history subquery rather than comparing two empty answers.
+func seedBlockHistoryReading(t *testing.T, database *store.Store, document refstest.SeededDocument) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin placing a reading of the seeded history: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		insert into issues (key, project_key, number, title, status, created_by, rank)
+		values ('BHP-1', 'BHP', 1, 'Read the seeded history', 'todo', '{"kind":"user","id":"alice"}', 'U')
+	`); err != nil {
+		t.Fatalf("seed the reading's issue: %v", err)
+	}
+	var ask string
+	var at time.Time
+	if err := tx.QueryRow(ctx, `
+		insert into asks (issue_key, author, question)
+		values ('BHP-1', '{"kind":"user","id":"alice"}', 'Which item?')
+		returning id::text, created_at
+	`).Scan(&ask, &at); err != nil {
+		t.Fatalf("seed the reading's ask: %v", err)
+	}
+	block := refstest.SeededItem(3)
+	reading := document.RefKey + "#" + block
+	who := model.Actor{Kind: "user", ID: "alice"}
+	if err := graphstore.Write(ctx, tx, []graphstore.Node{
+		{Kind: graphstore.KindAsk, ID: ask, Supertag: graphstore.KindAsk, Visibility: graphstore.VisibilityProject,
+			State: graphstore.StateLive, Project: "BHP", MadeAt: at, MadeBy: who, SourceEvent: graphstore.NoEvent},
+		{Kind: refs.BlockNodeKind, ID: reading, Supertag: refs.ReadingSupertag, Visibility: graphstore.VisibilityProject,
+			State: graphstore.StateLive, Project: "BHP", MadeAt: at, MadeBy: who, SourceEvent: graphstore.NoEvent},
+	}, []graphstore.Tuple{
+		{FromKind: refs.BlockNodeKind, FromID: reading, Kind: graphstore.TuplePartOf,
+			ToKind: graphstore.KindAsk, ToID: ask, At: at, Who: who, SourceEvent: graphstore.NoEvent, Asserted: true},
+	}); err != nil {
+		t.Fatalf("state the seeded reading's node and parent: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt,
+		                            changed_version, changed_at, node_kind, node_address)
+		values ($1::uuid, $2, $3, 'reading', 'sha', 'excerpt', $4, $5, $6, $3)
+	`, document.ID, block, reading, refstest.SeededVersions, at, refs.BlockNodeKind); err != nil {
+		t.Fatalf("seed the reading's indexed block: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the seeded reading: %v", err)
+	}
+}
+
+// readingOfTheSeededEntry runs the entries statement and requires the one reading's latest text.
+func readingOfTheSeededEntry(t *testing.T, database *store.Store, statement explaintest.Statement) string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), statement.SQL, statement.Args...)
+	if err != nil {
+		t.Fatalf("read the seeded entry's reading: %v", err)
+	}
+	defer rows.Close()
+	var readings []struct {
+		BlockID string  `json:"block_id"`
+		Text    *string `json:"text"`
+	}
+	entries := 0
+	for rows.Next() {
+		entries++
+		values, err := rows.Values()
+		if err != nil {
+			t.Fatalf("read the seeded entry: %v", err)
+		}
+		body, err := json.Marshal(values[len(values)-1])
+		if err != nil {
+			t.Fatalf("write the seeded entry's readings: %v", err)
+		}
+		if err := json.Unmarshal(body, &readings); err != nil {
+			t.Fatalf("decode the seeded entry's readings: %v", err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the seeded entry's reading: %v", err)
+	}
+	want := "Item 3 of history-001, as version 6 écrit it."
+	if entries != 1 || len(readings) != 1 || readings[0].BlockID != refstest.SeededItem(3) ||
+		readings[0].Text == nil || *readings[0].Text != want {
+		t.Fatalf("%d seeded entries answer the readings %+v, want one reading of item 3 with text %q", entries, readings, want)
+	}
+	return *readings[0].Text
 }

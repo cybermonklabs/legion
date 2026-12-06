@@ -214,7 +214,7 @@ func decisionEntriesRead() string {
 		        where f.asserted),
 		       (select coalesce(json_agg(json_build_object(
 		                 'id', r.id, 'artifact_id', rd.artifact_id, 'block_id', rd.block_id,
-		                 'text', (select x.text from document_block_texts x
+		                 'text', (select x.text from document_block_history x
 		                          where x.artifact_id = rd.artifact_id and x.block_id = rd.block_id
 		                          order by x.version desc limit 1),
 		                 'author_kind', author.to_kind, 'author_id', author.to_id) order by r.id), '[]'::json)

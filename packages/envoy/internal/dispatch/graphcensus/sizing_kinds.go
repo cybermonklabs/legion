@@ -168,17 +168,17 @@ func storeKinds() []StoreKind {
 			where f.published and f.settled_at > ` + sizingWindow + ` and ` + reachesANode("f.destination") + `)`,
 	}, {
 		Name: "block", MovedBy: movedHere, Nodes: 1, Tuples: 5,
-		Driver: "document_block_texts of the versions written in the window, a block's first row: its node, its visibility," +
+		Driver: "document_block_history of the versions written in the window, a block's first row: its node, its visibility," +
 			" state and project, its in_document and its part_of",
 		count: `(select count(*) from sized_texts where written and earlier is null)`,
 	}, {
 		Name: "block_restored", MovedBy: movedHere, Tuples: 4,
-		Driver: "document_block_texts of the versions written in the window, a text after a row that deleted the block:" +
+		Driver: "document_block_history of the versions written in the window, a text after a row that deleted the block:" +
 			" its state and its in_document, and at most the retraction and the assertion of a parent the restore moved",
 		count: `(select count(*) from sized_texts where written and not earlier)`,
 	}, {
 		Name: "block_gone", MovedBy: movedHere, Tuples: 1,
-		Driver: "document_block_texts of the versions written in the window, a row that deleted the block: its state gone",
+		Driver: "document_block_history of the versions written in the window, a row that deleted the block: its state gone",
 		count:  `(select count(*) from sized_texts where not written)`,
 	}, {
 		Name: movedParents, MovedBy: movedHere, Tuples: 2,
@@ -191,7 +191,7 @@ func storeKinds() []StoreKind {
 		count:  `(select count(*) from block_refs where created_at > ` + sizingWindow + `)`,
 	}, {
 		Name: "block_text", MovedBy: movedWithBlocks, Tuples: 2,
-		Driver: "document_block_texts of the versions written in the window, each row with a text: a text value and a rank value",
+		Driver: "document_block_history of the versions written in the window, each row with a text: a text value and a rank value",
 		count:  `(select count(*) from sized_texts where written)`,
 	}, {
 		Name: "message_delivery", MovedBy: movedWithInbox, Tuples: 1,
@@ -430,13 +430,12 @@ func storeKinds() []StoreKind {
 		count: `(select count(*) from events where type = 'block.invalid' and created_at > ` + sizingWindow + `)`,
 	}, {
 		Name: "ask_removal", MovedBy: movedWithAsks, Tuples: 2,
-		Driver: "document_block_texts of the versions written in the window, a row that deleted the block of an" +
+		Driver: "document_block_history of the versions written in the window, a row that deleted the block of an" +
 			" answered ask, which only a person's own write takes out: the ask node's removed_by to that person, and" +
 			" at most the retraction that ends it once an ask block of that ask stands in the document again, which" +
 			" no table projects",
-		count: `(select count(*) from artifact_versions v
-			join document_block_texts t on t.artifact_id = v.artifact_id and t.version = v.number
-			where v.created_at > ` + sizingWindow + ` and t.text is null
+		count: `(select count(*) from sized_texts t
+			where not t.written
 			  and exists (select 1 from asks k where k.block_artifact_id = t.artifact_id and k.block_id = t.block_id
 			              and k.state = 'answered'))`,
 	}, {
@@ -561,7 +560,7 @@ func sizingWritesWith(history string) string {
 		where c.created_at > ` + sizingWindow + `
 	),
 	sized_texts as (
-		select t.present as written, earlier.held as earlier
+		select t.artifact_id, t.block_id, t.present as written, earlier.held as earlier
 		from artifact_versions v
 		join ` + history + ` t on t.artifact_id = v.artifact_id and t.version = v.number
 		left join lateral (
