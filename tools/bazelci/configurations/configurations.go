@@ -15,7 +15,7 @@ import (
 // File is .github/ci/configurations.json. The bazel-shards package doc describes its fields.
 type File struct {
 	About          string            `json:"about,omitempty"`
-	HeldBackSuites map[string]string `json:"held_back_suites,omitempty"`
+	HeldBackSuites map[string]string `json:"-"` // Derived from the pattern sets when Read loads the file.
 	Configurations []Configuration   `json:"configurations"`
 }
 
@@ -36,6 +36,7 @@ type Configuration struct {
 // PatternSet is one set of target patterns, read left to right. A leading - subtracts.
 type PatternSet struct {
 	From     string   `json:"from"`
+	HeldBack string   `json:"held_back,omitempty"`
 	Patterns []string `json:"patterns"`
 }
 
@@ -55,8 +56,15 @@ func Read(path string) (*File, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	var file File
-	if err := decoder.Decode(&file); err != nil {
+	input := struct {
+		*File
+		OldHeldBackSuites json.RawMessage `json:"held_back_suites"`
+	}{File: &file}
+	if err := decoder.Decode(&input); err != nil {
 		return nil, fmt.Errorf("%s: %v", path, err)
+	}
+	if input.OldHeldBackSuites != nil {
+		return nil, fmt.Errorf("%s: held_back_suites moved to each pattern set's held_back field", path)
 	}
 	if err := file.validate(); err != nil {
 		return nil, fmt.Errorf("%s: %v", path, err)
@@ -67,6 +75,22 @@ func Read(path string) (*File, error) {
 func (f *File) validate() error {
 	if len(f.Configurations) == 0 {
 		return fmt.Errorf("it holds no configuration")
+	}
+	f.HeldBackSuites = nil
+	for _, c := range f.Configurations {
+		for _, set := range c.PatternSets {
+			if set.HeldBack == "" {
+				continue
+			}
+			job, _, _ := strings.Cut(set.From, "/")
+			if lane, ok := f.HeldBackSuites[job]; ok && lane != set.HeldBack {
+				return fmt.Errorf("held-back source job %q names both lanes %q and %q", job, lane, set.HeldBack)
+			}
+			if f.HeldBackSuites == nil {
+				f.HeldBackSuites = map[string]string{}
+			}
+			f.HeldBackSuites[job] = set.HeldBack
+		}
 	}
 	for suite, lane := range f.HeldBackSuites {
 		if !configurationName.MatchString(suite) {
@@ -82,6 +106,12 @@ func (f *File) validate() error {
 	for _, c := range f.Configurations {
 		if err := c.validate(); err != nil {
 			return fmt.Errorf("configuration %q %v", c.Name, err)
+		}
+		for _, set := range c.PatternSets {
+			job, _, _ := strings.Cut(set.From, "/")
+			if lane := f.HeldBackSuites[job]; lane != "" && set.HeldBack == "" {
+				return fmt.Errorf("configuration %q has the pattern set of %s with no held_back field, but source job %q names lane %q", c.Name, set.From, job, lane)
+			}
 		}
 		if names[c.Name] {
 			return fmt.Errorf("two configurations are named %q", c.Name)

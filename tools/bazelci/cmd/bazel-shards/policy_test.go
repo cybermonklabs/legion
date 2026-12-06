@@ -48,7 +48,7 @@ func TestPlanRunPolicy(t *testing.T) {
 	wantFull, wantPR := map[[2]string]bool{}, map[[2]string]bool{}
 	for job, lane := range slowSuites {
 		c := configurations.Configuration{Name: "suite-" + job, Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=600"},
-			PatternSets: []configurations.PatternSet{{From: job + "/unit", Patterns: []string{"//" + job + ":slow"}}}}
+			PatternSets: []configurations.PatternSet{{From: job + "/unit", HeldBack: lane, Patterns: []string{"//" + job + ":slow"}}}}
 		if lane == "dispatch_browser" {
 			c.Job, c.BrowserJob, c.Architecture = "browser", "alone", "x86-64"
 		}
@@ -62,7 +62,7 @@ func TestPlanRunPolicy(t *testing.T) {
 	mixed := configurations.Configuration{Name: "mixed", Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=900"},
 		PatternSets: []configurations.PatternSet{
 			{From: "fast/unit", Patterns: []string{"//fast:unit"}},
-			{From: "envoy-go/unit", Patterns: []string{"//envoy-go:other", "//fast:unit"}},
+			{From: "envoy-go/unit", HeldBack: "envoy_go", Patterns: []string{"//envoy-go:other", "//fast:unit"}},
 		}}
 	file.Configurations = append(file.Configurations, mixed)
 	answers[mixed.Expression()] = []target{{Label: "//fast:unit"}, {Label: "//envoy-go:other"}, {Label: "//fast:unit"}}
@@ -211,7 +211,7 @@ func TestPlanKeepsTheFastEmbedderOnAPullRequest(t *testing.T) {
 	root, _ := gitRepo(t, "base", "head")
 	embedder := configurations.Configuration{Name: "browser-embedder", Architecture: "x86-64", Job: "browser", BrowserJob: "embedder", Command: "test", Flags: []string{"--test_env=LANG=C.UTF-8"},
 		PatternSets: []configurations.PatternSet{
-			{From: "dispatch-browser/embedder", Patterns: []string{"//.github/ci/jobs:dispatch-browser_steps", "//packages/dispatch:e2e_embedder"}},
+			{From: "dispatch-browser/embedder", HeldBack: "dispatch_browser", Patterns: []string{"//.github/ci/jobs:dispatch-browser_steps", "//packages/dispatch:e2e_embedder"}},
 			{From: "dispatch-browser-pr/embedder", Patterns: []string{"//.github/ci/jobs:dispatch-browser-pr_steps", "//packages/dispatch:e2e_embedder"}},
 		}}
 	fast := embedder
@@ -221,7 +221,7 @@ func TestPlanKeepsTheFastEmbedderOnAPullRequest(t *testing.T) {
 		fast.Expression():     {{Label: "//.github/ci/jobs:dispatch-browser-pr_steps"}, {Label: "//packages/dispatch:e2e_embedder"}},
 	}
 	configs := filepath.Join(root, "configurations.json")
-	writeJSON(t, configs, configurations.File{HeldBackSuites: slowSuites, Configurations: []configurations.Configuration{embedder}})
+	writeJSON(t, configs, configurations.File{Configurations: []configurations.Configuration{embedder}})
 	event := filepath.Join(t.TempDir(), "event.json")
 	writeJSON(t, event, map[string]any{"pull_request": map[string]any{"labels": []any{}}})
 	for _, tc := range []struct {

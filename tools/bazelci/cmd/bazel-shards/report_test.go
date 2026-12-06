@@ -64,12 +64,11 @@ func TestPlantedSkip(t *testing.T) {
 // skipsConfigurations is the configuration file of the two reports' configurations, each held
 // back on a pull request by its suite's lane, as .github/ci/configurations.json holds them.
 const skipsConfigurations = `{
-  "held_back_suites": {"envoy-go": "envoy_go", "envoy-go-race-api": "envoy_go_race_api"},
   "configurations": [
     {"name": "arm64-envoy", "architecture": "arm64", "job": "shard", "command": "test", "flags": [],
-     "pattern_sets": [{"from": "envoy-go/legs", "patterns": ["//packages/envoy/..."]}]},
+     "pattern_sets": [{"from": "envoy-go/legs", "held_back": "envoy_go", "patterns": ["//packages/envoy/..."]}]},
     {"name": "arm64-race-4200", "architecture": "arm64", "job": "shard", "command": "test", "flags": ["--config=race"],
-     "pattern_sets": [{"from": "envoy-go-race-api/legs", "patterns": ["//packages/envoy/internal/dispatch/api:api_test"]}]}
+     "pattern_sets": [{"from": "envoy-go-race-api/legs", "held_back": "envoy_go_race_api", "patterns": ["//packages/envoy/internal/dispatch/api:api_test"]}]}
   ]
 }
 `

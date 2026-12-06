@@ -66,8 +66,8 @@
 //
 // # The configuration file
 //
-// One JSON object, {"about": "<text>", "held_back_suites": {"<source job>": "<lane suffix>"},
-// "configurations": [<configuration>, ...]}, each configuration:
+// One JSON object, {"about": "<text>", "configurations": [<configuration>, ...]},
+// each configuration:
 //
 //	{
 //	  "name": "arm64-race-1800",   lower-case letters, digits and dashes, unique
@@ -79,7 +79,8 @@
 //	  "flags": [...],              the flags after --config=ci, which the job puts first
 //	  "tag": "memory",             optional: a Go build tag whose tests alone run (tagged-tests below)
 //	  "run_under": "<path>",       optional: a wrapper each test runs under, from the checkout's root
-//	  "pattern_sets": [{"from": "<job>/<unit>", "patterns": ["//a/...", "-//a/b:all"]}, ...]
+//	  "pattern_sets": [{"from": "<job>/<unit>", "held_back": "<lane suffix>",
+//	                    "patterns": ["//a/...", "-//a/b:all"]}, ...]
 //	}
 //
 // Each pattern set holds the target patterns of one of the units of the workflows the
@@ -90,6 +91,11 @@
 // the job sets that names a service, a tool or the runner (the same string on every runner of one
 // architecture), and a tag's --test_filter is not written but computed (a --test_filter beside a
 // tag is refused).
+// A held-back source job's pattern sets each name their lane label suffix in the optional
+// held_back field. Every pattern set of that source job (the part before / in from) must name
+// the same lane; a different lane or a missing held_back is refused. A source-job name holds
+// lower-case letters, digits and dashes; a lane starts with a lower-case letter and holds
+// lower-case letters, digits and underscores.
 //
 // # The shard plan
 //

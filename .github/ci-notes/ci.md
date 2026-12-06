@@ -106,7 +106,7 @@ Merge groups, `workflow_dispatch` runs (including the full scratch cache drills)
 No matrix has more entries than before: six x86-64 shards, four arm64 shards, four browser entries and one lint entry.
 `dispatch-browser-pr` is no held-back suite, so an ordinary pull request's browser matrix holds the `embedder` entry.
 
-The issue-check request integration belongs at `bazel-shards`' `runPolicy.lanes`, before `plan` filters pattern sets by `held_back_suites`.
+The issue-check request integration belongs at `bazel-shards`' `runPolicy.lanes`, before `plan` filters pattern sets by `held_back`.
 This checkout has no head-pinned request consumer or request inputs in `ci.yaml`; it does not invent an unpinned suite input.
 The separate request-route change must retain its existing validation of the requested pull request and head, translate only the accepted suite to this map, and keep base/previous-build flags and group commands unchanged.
 Removing lane labels or restricting a manual branch run to one requested job is outside this router's current contract.
