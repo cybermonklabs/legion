@@ -1,9 +1,9 @@
 # A test in a daemon package that states the rule runs beside the others
 
-Fourteen packages of `packages/daemon` hold to [the rule above](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other) in every build, the live drivers behind `//go:build e2e` of `internal/daemon` included:
-`internal/daemon`, `internal/workflow`, `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion`, `internal/ghroute`, `internal/api`, `internal/leakguard`, `internal/launcher`, `internal/ompsessions`, `internal/testbuild`, `internal/testpg/testdb` and `internal/testtypes`.
+Thirteen packages of `packages/daemon` hold to [the rule above](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other) in every build, the live drivers behind `//go:build e2e` of `internal/daemon` included:
+`internal/daemon`, `internal/workflow`, `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion`, `internal/ghroute`, `internal/api`, `internal/leakguard`, `internal/launcher`, `internal/ompsessions`, `internal/testbuild` and `internal/testtypes`.
 The `TestMain` of the first seven sets how many run at once (`daemonTestParallelism`, `workflowTestParallelism` and `storeTestParallelism` 4, `sandboxTestParallelism`, `workspaceTestParallelism`, `cmdTestParallelism` and `ghrouteTestParallelism` 8);
-`internal/api`, `internal/leakguard`, `internal/launcher`, `internal/ompsessions` (which has no `TestMain`), `internal/testbuild`, `internal/testpg/testdb` and `internal/testtypes` keep go test's default `-parallel`, `GOMAXPROCS`: 4 on CI's runner.
+`internal/api`, `internal/leakguard`, `internal/launcher`, `internal/ompsessions` (which has no `TestMain`), `internal/testbuild` and `internal/testtypes` keep go test's default `-parallel`, `GOMAXPROCS`: 4 on CI's runner.
 Each test of `internal/daemon` already has a database of its own (a clone of the package's template, `testDSN` and `isolatedOutboxPool`), its own ports and state directory, and a NATS server of the package's pool (`internal/testnats`);
 each test of `internal/workflow` drives its engine over a clone of its own (`migratedPool`) or renders text from values of its own, each of `internal/store` opens a database of its own, each of `internal/runtime/sandbox` drives a rig of its own (`newRig`), and each of `internal/api` serves its routes over a clone of its own (`testStore`, which `newHarness` takes).
 In `internal/api`'s `recovery_refusals_test.go`, `claims_owed_test.go`, `look_id_hidden_test.go` and `freshsession_test.go`, a subtest that takes a clone of its own calls `t.Parallel()` before it takes it, so those cases run beside each other too;
@@ -33,8 +33,8 @@ it is a helper process that exits the test binary (`TestIdleRigRoleProcess`);
 or it holds a wall-clock bound that the parallel tests' load could make it miss, which the comment names (`podStopBound`'s one second in `TestAPodStartsItsRolesOneLoadAtATime`, the rig's two-second boot timeout in `TestSuspendOfAPodWhoseLauncherNeverConnectedReturnsAtOnce`, or the owed route's one second in `TestClaimOwedTimingOnAChainOf1024Issues`).
 A new test with neither the call nor the comment runs alone for no reason.
 
-So each of the fourteen packages fails such a test by name: its `TestEveryTestCallsParallelOrSaysWhyNot` runs the one check of "[A test in a package whose tests run beside each other](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other)" above.
+So each of the thirteen packages fails such a test by name: its `TestEveryTestCallsParallelOrSaysWhyNot` runs the one check of "[A test in a package whose tests run beside each other](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other)" above.
 Ten of them hold that test in the file that declares `TestMain` (`main_test.go`, and `workspace_test.go` in `internal/workspace`);
-`internal/ompsessions`, which has no `TestMain`, holds it in `main_test.go`, `internal/testbuild` and `internal/testpg/testdb` in `parallel_test.go`, and `internal/testtypes` in `testtypes_test.go`.
+`internal/ompsessions`, which has no `TestMain`, holds it in `main_test.go`, `internal/testbuild` in `parallel_test.go`, and `internal/testtypes` in `testtypes_test.go`.
 #5660 brought five of them under the rule with a check of the daemon module's own (`packages/daemon/internal/testparallel`), which read only the default build, and #5848 and #5913 added `internal/workspace` and `internal/ghroute` to them;
 it is folded into `packages/envoy/testparallel`, whose own tests plant a package with a test of each shape.

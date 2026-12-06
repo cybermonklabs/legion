@@ -19,7 +19,6 @@ const heldBackend = "pid=17 type=client backend user=legion state=active wait=Lo
 // backend that blocks the last forced drop must not erase the diagnostic that says which backend
 // did so.
 func TestDropNamesTheHolderWhenTheLastDropAttemptEndsWithItsContext(t *testing.T) {
-	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	admin := &heldDropAdmin{blockSecondAttempt: make(chan struct{})}
@@ -48,7 +47,6 @@ func TestDropNamesTheHolderWhenTheLastDropAttemptEndsWithItsContext(t *testing.T
 // first refusal and its second attempt. It must fail by name at its bound, naming the holder,
 // rather than wait for go test's alarm.
 func TestDropFailsByNameWhenStuckBeforeItsSecondAttempt(t *testing.T) {
-	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	// The fake cancels inside the first Exec, before it returns the refusal, so the context is

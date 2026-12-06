@@ -1,6 +1,6 @@
 package daemon
 
-//ci:builds packages/envoy ./cmd/dispatch ./cmd/listener testbuild.Main starts the shared command builds before tests run (its startPlans entry for this package); startScratchDispatchOn and startIdleRigListener use their binaries (`packages/daemon/internal/testbuild/testbuild.go#goBuild`)
+//ci:builds packages/envoy ./cmd/dispatch ./cmd/listener startScratchDispatchOn and startIdleRigListener start the dispatch and listener commands testbuild.EnvoyBinary builds on first use, and testbuild.DispatchDatabase migrates its template with that dispatch, each a go build of the command in packages/envoy (`packages/daemon/internal/testbuild/testbuild.go#buildEnvoy`)
 
 import (
 	"bytes"
@@ -602,8 +602,8 @@ type scratchDispatch struct {
 }
 
 // startScratchDispatchOn gives the server a database of its own on the test DSN's Postgres, a
-// clone of the Dispatch template testbuild keeps as the plain URL a child process reads
-// (testbuild.DispatchDatabase), and starts the cmd/dispatch this process built.
+// clone of the Dispatch template testbuild keeps on that server, as the plain URL a child process
+// reads (testbuild.DispatchDatabase), and starts the cmd/dispatch this process built.
 func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
 	t.Helper()
 	binary := testbuild.EnvoyBinary(t, "./cmd/dispatch")
@@ -633,7 +633,8 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 		t.Fatalf("create scratch Dispatch home: %v", err)
 	}
 	// Registered after the clone, so it runs before the clone's drop: the server lets go of its
-	// database before testdb drops it, and the test's own stop and start in between keep both.
+	// database before DispatchDatabase's cleanup drops it, and the test's own stop and start in
+	// between keep both.
 	t.Cleanup(d.stop)
 	d.start()
 	return d
