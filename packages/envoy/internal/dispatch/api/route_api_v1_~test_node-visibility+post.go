@@ -33,12 +33,12 @@ type nodeVisibilityInput struct {
 
 // setNodeVisibility is POST /api/v1/_test/node-visibility: no route of Dispatch changes a node's
 // visibility, since every writer writes project, and a check that times such a change on the
-// server's own access log needs a route that makes it. It reads the node's row and writes the node
-// again through graphstore.Write with that row's every column but the visibility, which the write
-// moves and states as the node's visibility attribute, with no event; its author stays the row's,
-// since no write moves a node's made_by. The file holds the handler beside its declaration and
-// names nothing an earlier build of this package lacks, so a check that times the same write on an
-// earlier build's server lays this one file over that build.
+// server's own access log needs a route that makes it. It locks and reads the node's row before
+// copying it, then writes it again through graphstore.Write with every column but the visibility,
+// which the write moves and states as the node's visibility attribute, with no event. A concurrent
+// writer's committed state and attributes stay, as does the row's author. The file holds the
+// handler beside its declaration and names nothing an earlier build of this package lacks, so a
+// check that times the same write on an earlier build's server lays this one file over that build.
 func (s *server) setNodeVisibility(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -63,7 +63,7 @@ func (s *server) setNodeVisibility(w http.ResponseWriter, r *http.Request) {
 	var attributes, madeBy []byte
 	var project *string
 	switch err := tx.QueryRow(ctx, `
-		select supertag, state, attributes, made_at, made_by, project_key, parties from graph_nodes where kind = $1 and id = $2
+		select supertag, state, attributes, made_at, made_by, project_key, parties from graph_nodes where kind = $1 and id = $2 for no key update
 	`, input.Kind, input.ID).Scan(&node.Supertag, &node.State, &attributes, &node.MadeAt, &madeBy, &project, &node.Parties); {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeError(w, r, apicode.NotFound, "the store holds no node "+input.Kind+"/"+input.ID)
