@@ -18,7 +18,9 @@ import (
 // writer's calls spend from no Budget.
 const ListRequests = 1
 
-// GetRequests is the requests one Get of n items spends.
+// GetRequests is the requests one Get of n items spends. GetAll of one item and of
+// five items each cost one account request with a fresh SDK client on the test vault
+// (SDK v0.4.1, measured with op 2.41.1); the cost did not grow with that batch size.
 func GetRequests(n int) int { return 1 }
 
 // Spending is what a store spends its Budget for, which says whether the budget may hold it.
