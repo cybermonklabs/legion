@@ -8,4 +8,4 @@ body: |-
   the run.
 time: 2026-12-06T21:29:42Z
 custom:
-    Issue: no-hand-started-ci
+    Issue: pr7619
