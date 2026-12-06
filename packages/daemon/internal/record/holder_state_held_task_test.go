@@ -12,11 +12,12 @@ import (
 // (Issue.FirstOpenStep): task a held or stopped at its tester's step, which holds the issue from
 // testing, beside task b's retro, is a holder whose b's retro takes work, so it reads by its claims
 // (idle with none in a turn, working with one in a turn), not stopped; an issue of one task held at
-// its tester's step is stopped, as before, and so is a held issue whose one other step is the
-// architect's at accepting, which takes no worker's work.
+// its tester's step is stopped, its one step held, and so is a held issue whose one other step is
+// the architect's at accepting, which takes no worker's work.
 //
 // The fault it catches is the holder judged on the issue's phase alone (its control: HolderStateOf
-// at 7dbe43ec, case Issue.Phase == held, under which the holder of b's retro reads stopped).
+// reading every holder that stands in held with no claim at work as stopped, whatever step of it
+// takes work, under which the holder of b's retro reads stopped).
 func TestAHeldHolderWhoseStepTakesWorkIsNotStopped(t *testing.T) {
 	admitted := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 	turn := admitted.Add(time.Hour)

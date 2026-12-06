@@ -806,11 +806,12 @@ func TestAnOwnerTheReleaseBeforeLeftFailedIsStartedAgainAtTheUpgrade(t *testing.
 // (ownerStepRuns, record.Issue.TaskWorksAt): task a's acceptance, held or stopped beside task b's
 // implementer's step, runs no more, though LEGION-208 stands unheld in implementing, b's, so its
 // owner-step is stale; a's acceptance running beside b's step runs. A run with no plan rows is
-// judged as before: its acceptance runs while the issue stands unheld at accepting, and not once it
-// is held from there.
+// judged on the issue itself: its acceptance runs while the issue stands unheld at accepting, and
+// not once it is held from there.
 //
 // The fault it catches is the read judging an owner-step on the issue's own hold (its control:
-// ownerStepRuns at 7dbe43ec, stored.Hold != nil, under which a's held and stopped acceptances run).
+// ownerStepRuns reading the issue's own hold, stored.Hold != nil, in place of the standing of the
+// task whose acceptance the step names, under which a's held and stopped acceptances run).
 func TestAnOwnerStepOfATaskHeldOrStoppedBesideAnotherTasksStepIsStale(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

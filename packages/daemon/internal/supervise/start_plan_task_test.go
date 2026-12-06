@@ -40,12 +40,12 @@ func placeOf(at phase.Phase) string {
 // judges it under its lock by that task (startHolds), as the outbox's own read of the row did
 // (record.Issue.HoldsStart): a spawn for task a, held or stopped at its merge or its retro beside
 // task b's, starts nothing and answers ErrStartLeft, though b stands the issue in that phase; a
-// spawn for b starts the process, and so does one that names no task, judged on the phase the
-// issue stands in, as before. The judge is asked once, of the start's own plan task.
+// spawn for b starts the process, and so does one that names no plan task, which the judge answers
+// on the phase the issue stands in. The judge is asked once, of the start's own plan task.
 //
-// The fault it catches is startHolds judging a start by its phase and run alone (its control: the
-// Delivery startHolds builds at 7dbe43ec, with no plan task, under which the judge is asked of no
-// task and every spawn for task a starts the process).
+// The fault it catches is startHolds judging a start by its phase and run alone (its control:
+// startHolds asking the judge of a Delivery of the start's phase and run with no plan task, under
+// which the judge is asked of no task and every spawn for task a starts the process).
 func TestAStartOfAHeldOrStoppedTasksWorkIsJudgedByItsPlanTask(t *testing.T) {
 	for _, stood := range []string{"held", "stopped"} {
 		for _, at := range []phase.Phase{phase.Merging, phase.Retro} {
@@ -96,10 +96,10 @@ func TestAStartOfAHeldOrStoppedTasksWorkIsJudgedByItsPlanTask(t *testing.T) {
 // would drop it too (pendingWorkHolds, pendingDrop). The controls are the same doors for task b,
 // whose work holds.
 //
-// The faults it catches are startHolds judging a start with no plan task (its control: the code at
-// 7dbe43ec, under which every door for task a starts the process) and the claim keeping the start
-// without its plan task (its control: StartWork.kept clearing PlanTask, under which the parked
-// start for a launches at its turn).
+// The faults it catches are startHolds judging a start with no plan task (its control: startHolds
+// asking the judge of the start's phase and run alone, under which every door for task a starts the
+// process) and the claim keeping the start without its plan task (its control: StartWork.kept
+// clearing PlanTask, under which the parked start for a launches at its turn).
 func TestEachDoorOfAStartJudgesTheStartsPlanTask(t *testing.T) {
 	for _, tc := range []struct {
 		task   string

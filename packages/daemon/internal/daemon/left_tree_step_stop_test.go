@@ -203,8 +203,9 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 // step b's retro is, resume it.
 //
 // The fault it catches is the fence reading the stopped steps of an issue its stopped task holds
-// alone (its control: the fence at 7dbe43ec, record.HeldFor and workflow.StoppedStepRole on the
-// issue, under which the merger is resumed).
+// alone (its control: the fence reading a stopped step's role only where the issue itself stands
+// held for a stopped task, record.HeldFor and workflow.StoppedStepRole on the issue, under which
+// the merger is resumed).
 func TestAStartOfAStoppedStepsRoleFinishesThoughAnotherTaskKeepsTheIssueUnheld(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

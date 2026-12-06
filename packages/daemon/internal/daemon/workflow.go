@@ -1800,18 +1800,18 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // the retro after the close of run g that was running at the close is open (record.RunRetro, its
 // Entry set), on the claim of that retro's agent (RunRetro.Agent), read in the same read as the
 // issue and only where that comparison answers false. The close keeps that retro's turn and sends
-// it no task of its own (workflow's retroAtClose, P4 of dispatch://INFRA-5602), so this task is the
-// retro's whole work: one the claim holds and no turn has taken yet, its claim booting after a
-// resume, queued behind a turn of the agent's own or in a send's backoff, and one a provider error
-// took back from the turn that had it, which goes again on the ladder. Dropped, it would leave the
-// retro to end at its bound with no rating; held, its turn's completion is the retro's report
-// (api's servedRetroRun, on the record's entry). A retro task of run g on any other claim is not
-// that retro's and stays dropped. No other task's retro task reaches that claim: the close opens a
-// retro after it only for the one task of the run that merges (workflow's retroScope), and only a
-// task that merges has a retro (record.Line), so every task of the retro phase of run g is that
-// task's, or one an earlier release queued for the issue's one task. A retro the close started
-// instead (Entry 0) is sent its own task of no phase, and the retro phase's task stays dropped, so
-// the agent is not handed the retro twice.
+// it no task of its own (workflow's retroAtClose), so this task is the retro's whole work: one the
+// claim holds and no turn has taken yet, its claim booting after a resume, queued behind a turn of
+// the agent's own or in a send's backoff, and one a provider error took back from the turn that
+// had it, which goes again on the ladder. Dropped, it would leave the retro to end at its bound
+// with no rating; held, its turn's completion is the retro's report (api's servedRetroRun, on the
+// record's entry). A retro task of run g on any other claim is not that retro's and stays dropped.
+// No other task's retro task reaches that claim: the close opens a retro after it only for the one
+// task of the run that merges (workflow's retroScope), and only a task that merges has a retro
+// (record.Line), so every task of the retro phase of run g is that task's, or one an earlier
+// release queued for the issue's one task. A retro the close started instead (Entry 0) is sent its
+// own task of no phase, and the retro phase's task stays dropped, so the agent is not handed the
+// retro twice.
 func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	var holds bool
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

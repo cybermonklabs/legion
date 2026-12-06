@@ -155,10 +155,6 @@ func TestAStartRowWhoseClaimTheMachineFindsLeftEndsOnceWithoutARetry(t *testing.
 	}
 }
 
-// phaseLeftLine is the line the outbox writes when its own read finds a start is not the work of
-// the place its issue stands at (record.Issue.HoldsStart).
-const phaseLeftLine = "outbox start serves a phase the issue has left; finished without acting"
-
 // A start row names the plan task whose step it starts (record.SuperviseRequest.PlanTask), and the
 // outbox's own read and the machine's judge both judge it by that task's own standing
 // (record.Issue.HoldsStart; supervise.StartWork.PlanTask, which the daemon's phaseHolds answers):
@@ -169,10 +165,11 @@ const phaseLeftLine = "outbox start serves a phase the issue has left; finished 
 // supervise.ErrStartLeft: the row ends once with the outbox's line and no process starts.
 //
 // The faults it catches are a read that judges a named start on the issue's standing (its control:
-// record.PhaseHolds at 7dbe43ec, under which the start of stopped a's merge spawns the merger) and a
-// start whose plan task the machine is not handed (its control: the outbox's StartWork at
-// 7dbe43ec, with no PlanTask, under which the judge is asked of b's start with no task, answers on
-// the issue's standing and the merger spawns).
+// record.PhaseHolds refusing a named task only where it finds that task's own running step held,
+// and else answering on the issue's standing, under which the start of stopped a's merge, which
+// runs no step, spawns the merger) and a start whose plan task the machine is not handed (its
+// control: the outbox building the machine's StartWork with no PlanTask, under which the judge is
+// asked of b's start with no task, answers on the issue's standing and the merger spawns).
 func TestAStartRowOfAHeldOrStoppedTasksMergeIsJudgedByItsPlanTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

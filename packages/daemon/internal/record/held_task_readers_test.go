@@ -25,7 +25,8 @@ import (
 //     works the issue as a whole (Issue.IssueWorkerAt) is that of its first step there no hold
 //     holds, not a's held step of another role.
 //
-// b's own work goes on in each, and a plan of one task goes as it did.
+// b's own work goes on in each; and a plan of one task held at its step, whose one step the issue's
+// hold holds, is owed no news, and its step and the issue are worked by that step's role.
 //
 // The fault it catches is each reader judging an agent by the issue's standing or by the first step
 // at a phase: untold reading the issue's hold for every agent, under which b's agent beside a's
@@ -73,7 +74,7 @@ func TestTheRecordsReadersOfAHeldOrStoppedTaskJudgeTheAgentsOwnStep(t *testing.T
 			{"a held at its implementer's step beside b at its retro: b's agent is owed the news", heldFromImplementing, owedTo(heldFromImplementing, "q")},
 			{"a held at its retro beside b at its retro: b's agent alone is owed the news", atRetro, owedTo(atRetro, "q")},
 			{"b's own: a stopped at its retro beside b at its retro: b's agent is owed the news", stoppedAtRetro, owedTo(stoppedAtRetro, "q")},
-			{"a plan of one task held at its implementer's step: nobody is owed the news, as before", oneHeld,
+			{"a plan of one task held at its implementer's step: nobody is owed the news", oneHeld,
 				TreeNews{Untold: map[string]UntoldReason{newsRoot: UntoldHeld}}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

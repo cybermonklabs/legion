@@ -69,10 +69,10 @@ func ownersAcceptance(w Walk, issue record.Issue) (standing, bool) {
 // its task, and whether there is one: the acceptance of the task that stands at it by the one rule
 // of a task's work at a phase (acceptingScope, record.Issue.TaskWorksAt), judged on that task's
 // copy (ownersAcceptance), whatever another task keeps the issue standing in; and where no task
-// works at accepting, the acceptance the issue's own standing names (standingScopeWith), as before
-// tasks: a run with no plan rows, and a task an earlier release left at no place while its issue
-// stood there. stored is the plan of issue's run, which the caller read. It is the one reading of
-// that acceptance: the owner-step owed (owedOwnersStep), the forget of whom it reached
+// works at accepting, the acceptance the issue's own standing names (standingScopeWith): that of a
+// run with no plan rows, and of a task an earlier release left at no place while its issue stood
+// there. stored is the plan of issue's run, which the caller read. It is the one reading of that
+// acceptance: the owner-step owed (owedOwnersStep), the forget of whom it reached
 // (forgetOwnerTold), the restart of a failed owner (restartFailedOwner) and the boot's repair
 // (ownersAcceptanceRepair) read it, so a task at its acceptance beside another task's working step
 // is told, forgotten, restarted and repaired as the acceptance of a plan of one task is.

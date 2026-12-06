@@ -117,9 +117,11 @@ func seedPlanTasks(t *testing.T, pool *store.Pool, records record.Store, issue r
 // task on another claim is no work of the closed issue, whatever its plan task.
 //
 // The faults it catches are the daemon's read judging a named task on the issue's standing (its
-// control: record.PhaseHolds at 7dbe43ec, under which a's task holds beside b's merge) and the
-// retro after the close kept for every claim (its control: phaseHolds at 7dbe43ec, which reads no
-// claim, under which the other claim's retro task holds).
+// control: record.PhaseHolds refusing a named task only where it finds that task's own running step
+// held, and else answering on the issue's standing, under which a's task, which runs no step, holds
+// beside b's merge) and the retro after the close kept for every claim (its control: phaseHolds
+// keeping the retro phase's task of that open retro whatever claim it is on, RunRetro.Agent unread,
+// under which the other claim's retro task holds).
 func TestPhaseHoldsJudgesAStoppedTasksMergeAndKeepsAClosedRunsRetroForItsAgentAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

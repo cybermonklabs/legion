@@ -51,12 +51,15 @@ import (
 //     record.Issue.WorkerOf over record.PullRequest.Task), held or not, never another task's step
 //     before it in task id order, and of a run with no plan rows the role of its phase.
 //
-// b's own work goes on in each, and a plan of one task, or a run with no plan rows, goes as it did.
+// b's own work goes on in each; and in a plan of one task, or a run with no plan rows, the one task
+// stands where the issue does, so each reader's decision on that task is its decision on the issue
+// (the rows that name those cases).
 //
 // The fault it catches is each of those readers judging a held or stopped task on the issue's
-// standing or on the role's first step (its controls: each site at 7dbe43ec, under which the rows
-// that name a's hold or stop beside b's step at another phase, of another role or on the claim b's
-// work holds, fail).
+// standing or on the role's first step (its controls: each site reading the issue's own hold or
+// phase, or the first step of the role in task id order, in place of the task its decision is
+// about, under which the rows that name a's hold or stop beside b's step at another phase, of
+// another role or on the claim b's work holds, fail).
 func TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -146,7 +149,7 @@ func TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout(t *testin
 				standing(phase.Implementing, nil, step("a", claim.RoleImplementer, 1, false), retro("b", false)), bothRun, givenB, rowsOfB, startOfA, false},
 			{"a at its implementer's step beside b at its retro, the claim given b's retro's entry, no start queued at either step's phase: the implementer is stranded",
 				standing(phase.Implementing, nil, step("a", claim.RoleImplementer, 1, false), retro("b", false)), bothRun, givenB, rowsOfB, nil, true},
-			{"a plan of one task held at its tester's step: its failed tester is stranded, as before",
+			{"a plan of one task held at its tester's step: its failed tester is stranded",
 				standing(phase.Held, &record.Hold{From: phase.Testing}, step("a", claim.RoleTester, 2, true)), nil, tester, nil, nil, true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -200,7 +203,7 @@ func TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout(t *testin
 				standing(phase.Implementing, nil, implements("b", false)), "a", nil},
 			{"b's own: a held at its acceptance beside b at its implementer's step: b's pull request wakes b's implementer",
 				standing(phase.Implementing, nil, accepts("a", true), implements("b", false)), "b", []claim.Role{claim.RoleImplementer}},
-			{"a plan of one task at its acceptance wakes its owner, as before", standing(phase.Accepting, nil, accepts("a", false)), "",
+			{"a plan of one task at its acceptance wakes its owner", standing(phase.Accepting, nil, accepts("a", false)), "",
 				[]claim.Role{claim.RoleArchitect}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -236,9 +239,9 @@ func TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout(t *testin
 				[]planTask{accepting("a", stepPlace(2)), accepting("b", stepPlace(1))}, "", "a", phase.Implementing, nil, ownerElsewhere},
 			{"b's own: b at its acceptance beside a held at its implementer's step: b's owner starts again",
 				[]planTask{accepting("a", stepPlace(1)), accepting("b", stepPlace(2))}, "", "a", phase.Accepting, nil, ownerRestarted},
-			{"a plan of one task at its acceptance: its owner starts again, as before",
+			{"a plan of one task at its acceptance: its owner starts again",
 				[]planTask{accepting("a", stepPlace(2))}, "", "", phase.Accepting, nil, ownerRestarted},
-			{"a plan of one task stopped at its acceptance: nothing starts its owner, as before",
+			{"a plan of one task stopped at its acceptance: nothing starts its owner",
 				[]planTask{accepting("a", stepPlace(2))}, "a", "", phase.Held, &record.Hold{From: phase.Accepting, Reason: record.HoldTaskStopped}, ownerStopped},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -278,7 +281,7 @@ func TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout(t *testin
 			at    phase.Phase
 		}{
 			{"a at its acceptance beside b at its implementer's step", []planTask{accepting("a", stepPlace(2)), accepting("b", stepPlace(1))}, phase.Implementing},
-			{"a plan of one task at its acceptance, as before", []planTask{accepting("a", stepPlace(2))}, phase.Accepting},
+			{"a plan of one task at its acceptance", []planTask{accepting("a", stepPlace(2))}, phase.Accepting},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -370,7 +373,7 @@ func TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout(t *testin
 				ofB(failedClaim(key, claim.RoleImplementer)), record.TaskStopped, record.TaskHeld},
 			{"the operator's restart of the claim of b's retro beside a held at its retro leaves a held", atRetro, atRetro, "", "a", phase.Retro, nil,
 				intake.RestartPhase{Issue: key, Role: claim.RoleImplementer, Task: "b"}, record.TaskHeld, record.TaskRunning},
-			{"a plan of one task: a failure that names no task holds it, as before", atRetro, record.TaskPlace{}, "", "", phase.Retro, nil,
+			{"a plan of one task: a failure that names no task holds it", atRetro, record.TaskPlace{}, "", "", phase.Retro, nil,
 				failedClaim(key, claim.RoleImplementer), record.TaskHeld, ""},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -418,7 +421,7 @@ func TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout(t *testin
 				record.TaskRunning, record.TaskRunning, atRetro},
 			{"a stopped at its merge beside b at its merge starts again at its first step", atMerge, true, "a", "", phase.Merging, nil,
 				record.TaskRunning, record.TaskRunning, stepPlace(1)},
-			{"a plan of one task held at its retro is released, as before", atRetro, false, "", "a", phase.Held, &record.Hold{From: phase.Retro},
+			{"a plan of one task held at its retro is released", atRetro, false, "", "a", phase.Held, &record.Hold{From: phase.Retro},
 				record.TaskRunning, "", atRetro},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -466,7 +469,7 @@ func TestEachReaderOfAHeldOrStoppedTaskJudgesTheTaskItsDecisionIsAbout(t *testin
 			{"the merger's ask on a's pull request, a stopped at its merge beside b at its merge", true, "a", "", phase.Merging, nil, "a", 42, "head", true},
 			{"the merger's ask on a's pull request, a held at its merge beside b at its merge, is due", true, "", "a", phase.Merging, nil, "a", 42, "head", false},
 			{"b's own: the merger's ask on b's pull request beside a stopped at its merge is due", true, "a", "", phase.Merging, nil, "b", 45, "head-b", false},
-			{"a plan of one task stopped at its merge: its ask is due, as before", false, "a", "", phase.Held,
+			{"a plan of one task stopped at its merge: its ask is due", false, "a", "", phase.Held,
 				&record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped}, "a", 42, "head", false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

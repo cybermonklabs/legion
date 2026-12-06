@@ -16,9 +16,9 @@ import (
 // of one task; a task that says merges though another needs it, and the task that needs it; two
 // tasks that no task needs; a task of the top level and a part of it that says merges.
 //
-// The fault it catches is the walk reading the one task that no task needs, as before several
-// merges (its control: walksOf reading record.StoredPlan.MergingTask, under which the last three
-// rows fail and the first passes).
+// The fault it catches is the walk giving a retro and a merge to one task alone, the one task that
+// no task needs (its control: walksOf reading record.StoredPlan.MergingTask, under which the last
+// three rows fail and the first passes).
 func TestEachTaskThatMergesWalksToItsRetroAndItsMerge(t *testing.T) {
 	t.Parallel()
 	steps := []string{"implementer", "reviewer"}

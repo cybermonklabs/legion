@@ -23,7 +23,7 @@ import (
 // 3, and b's, which started since, on entry 5. The repair's start of a's step at entry 3 resumes
 // the tester's released claim and records its start; a start of b's step at entry 3, below b's own
 // row, finishes unrun, which says the fence still reads the entry of the start's own task; and a
-// start at entry 3 that names no plan task is fenced as before on the role's latest row
+// start at entry 3 that names no plan task is fenced on the role's latest row
 // (record.RowNamingNoTask), b's on entry 5, and finishes unrun.
 //
 // The fault it catches is the fence on the role's row now (its control: rowOfStart in

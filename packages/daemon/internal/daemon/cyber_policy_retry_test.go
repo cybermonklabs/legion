@@ -236,11 +236,12 @@ func TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt(t *t
 // (record.Issue.TaskWorksAt): with task a running at its implementer's step, which stands
 // LEGION-208 in implementing, and task b running at its merge, the start of b's merge tells the
 // failure of the merger's claim held for a cyber-policy refusal, though the issue stands in another
-// phase. A start of merging that names no task is judged on the issue's phase as before, and tells
-// nothing. Neither launches the held agent again.
+// phase. A start of merging that names no plan task is judged on the issue's own phase,
+// implementing, which it does not name, and tells nothing. Neither launches the held agent again.
 //
 // The fault it catches is heldStartRefused reading a named start on the issue's phase (its control:
-// heldStartRefused at 7dbe43ec, under which b's start tells nothing).
+// heldStartRefused telling only a start of the phase the issue stands in that a step of its role
+// runs at, whatever plan task the start names, under which b's start tells nothing).
 func TestAStartOfItsOwnTasksStepTellsAHeldClaimsFailureWhereverTheIssueStands(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

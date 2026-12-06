@@ -136,8 +136,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, c supervise.Cl
 				// request is read (below, while the record still owes the merger's completion):
 				// each other task that merges needs it, since pos.merges is false for such a task
 				// and its line read here holds no merge. An issue whose plan holds one task is
-				// keyed and judged where it stands itself, as before tasks, wherever its task
-				// stands.
+				// keyed and judged where the issue itself stands, wherever its task stands.
 				if len(stored.Tasks) > 1 {
 					standing := *issue
 					standing.Phase, standing.Hold = record.StandingOfTask(*issue, stored, task, record.Line(stored.Steps[task.Task], pos.merges))

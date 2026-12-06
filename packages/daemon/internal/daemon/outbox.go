@@ -3520,6 +3520,10 @@ func (r *outbox) stoppedStepsRoleStart(ctx context.Context, issue record.Issue, 
 	return slices.Contains(stopped, payload.Role), err
 }
 
+// phaseLeftLine is the line the outbox writes when its own read finds a start is not the work of
+// the place its issue stands at (record.Issue.HoldsStart), and finishes the start without acting.
+const phaseLeftLine = "outbox start serves a phase the issue has left; finished without acting"
+
 func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
 	if r.supervisor == nil {
 		return errors.New("supervise executor has no claim supervisor")
@@ -3612,7 +3616,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// phase. The supervisor asks the same rule again under the machine's lock, with the run and
 		// the plan task as well (supervise.StartWork, the machine's own judge below).
 		if payload.Phase != "" && !issue.HoldsStart(payload) {
-			r.log.Info("outbox start serves a phase the issue has left; finished without acting", "row", row.ID, "issue", issue.Key,
+			r.log.Info(phaseLeftLine, "row", row.ID, "issue", issue.Key,
 				"phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
 			return nil
 		}

@@ -72,12 +72,13 @@ func putEntryRepairPlan(t *testing.T, pool *pgxpool.Pool, key string, tasks []en
 // reviewer's step, which holds the member from reviewing, beside task b's retro, b's implementer is
 // sent the entry its retro's row names, at retro on b's copy, and the held reviewer nothing; with a
 // held or stopped at its retro beside b's, a's retro row standing above b's at a later entry, b's
-// implementer is sent b's row's entry, not a's; and the reviewer of a plan of one task is sent its
-// row's entry, as before.
+// implementer is sent b's row's entry, not a's; and the reviewer of a plan of one task is sent the
+// entry of its one step's row.
 //
 // The faults it catches are a candidate gated on the issue's own phase (its control: phaseWorkersOf
-// at 7dbe43ec, record.AtWork of the held member, under which b's implementer is sent nothing) and
-// the entry of the role's row now (its control: owedOf at 7dbe43ec, under which b's implementer is
+// gating every open step on record.AtWork of the held member itself, under which b's implementer is
+// sent nothing) and the entry of the role's row now (its control: owedOf weighing and sending the
+// entry of the role's latest phases row, whatever task it names, under which b's implementer is
 // sent a's entry on b's copy).
 func TestTheEntryRepairSendsEachStepTheEntryOfItsOwnRow(t *testing.T) {
 	retro := record.TaskPlace{Kind: record.PlaceRetro}
