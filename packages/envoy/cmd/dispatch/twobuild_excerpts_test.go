@@ -1372,8 +1372,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 
 	// State 10: a document behind its latest version, built on each database through its own edit
 	// route and then rewound in one SQL transaction: block_refs deleted, the refs_forms_owed row
-	// that delete queues deleted with it, the refs_decisions_forms_owed row that second delete
-	// relays deleted after it, the mention row set back to v1's cut and stamp, and
+	// that delete queues deleted with it, the Decisions and store forms queue rows that second
+	// delete relays deleted after it, the mention row set back to v1's cut and stamp, and
 	// reference_excerpt_freshness set to 1 wherever that table exists.
 	tBehind := newTarget("behind")
 	behindRef := "dispatch://" + tBehind
@@ -1400,6 +1400,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		hasForms := hasTable(t, side.database, "refs_forms_owed")
 		// kept for one release: decisions-ref-repair
 		hasDecisionsForms := hasTable(t, side.database, "refs_decisions_forms_owed")
+		// kept for one release: store-forms-ref-repair
+		hasStoreForms := hasTable(t, side.database, "refs_store_forms_owed")
 		hasFreshness := hasTable(t, side.database, "reference_excerpt_freshness")
 		if err := pgx.BeginFunc(ctx, side.database.Pool, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `delete from block_refs where artifact_id = $1::uuid`, docID); err != nil {
@@ -1410,15 +1412,21 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 					return err
 				}
 			}
-			// The delete from refs_forms_owed relays its row into refs_decisions_forms_owed
-			// (migration 20261126040100) at the end of its statement, and that queue's drain
-			// (docs.drainFormsDocument) re-indexes the document at its latest version, which writes
-			// back the block_refs this rewind deleted: the side whose drain ran first would answer
-			// the mention from its block. So the relayed row goes too, in a statement of its own
-			// after the one that relayed it.
+			// The delete from refs_forms_owed relays its row into the Decisions and store forms
+			// queues (migrations 20261126040100 and 20261206140100) at the end of its statement.
+			// Either queue's drain (docs.drainFormsDocument) re-indexes the document at its latest
+			// version, which writes back the block_refs this rewind deleted: the side whose drain
+			// ran first would answer the mention from its block. So the relayed rows go too, in
+			// separate statements after the one that relayed them.
 			// kept for one release: decisions-ref-repair
 			if hasDecisionsForms {
 				if _, err := tx.Exec(ctx, `delete from refs_decisions_forms_owed where kind = 'artifact' and id = $1::uuid`, docID); err != nil {
+					return err
+				}
+			}
+			// kept for one release: store-forms-ref-repair
+			if hasStoreForms {
+				if _, err := tx.Exec(ctx, `delete from refs_store_forms_owed where kind = 'artifact' and id = $1::uuid`, docID); err != nil {
 					return err
 				}
 			}
@@ -1464,6 +1472,13 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 			var relayedCount int
 			if err := side.database.Pool.QueryRow(ctx, `select count(*) from refs_decisions_forms_owed where kind = 'artifact' and id = $1::uuid`, docID).Scan(&relayedCount); err != nil || relayedCount != 0 {
 				t.Fatalf("%s: behind.md refs_decisions_forms_owed count = %d (%v), want 0", side.name, relayedCount, err)
+			}
+		}
+		// kept for one release: store-forms-ref-repair
+		if hasStoreForms {
+			var relayedCount int
+			if err := side.database.Pool.QueryRow(ctx, `select count(*) from refs_store_forms_owed where kind = 'artifact' and id = $1::uuid`, docID).Scan(&relayedCount); err != nil || relayedCount != 0 {
+				t.Fatalf("%s: behind.md refs_store_forms_owed count = %d (%v), want 0", side.name, relayedCount, err)
 			}
 		}
 	}
