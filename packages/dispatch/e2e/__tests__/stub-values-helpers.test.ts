@@ -1,9 +1,9 @@
-/** Unit tests for the pure helpers of `e2e/stub/answers/values.ts` (`values-helpers.ts` and
- *  `compareJsonValue` in `compare.ts`). */
+/** Unit tests for the pure helpers of `e2e/stub/answers/values.ts` (`values-helpers.ts`, and
+ *  `compareJsonValue` and `summariseRun` in `compare.ts`). */
 import { describe, expect, test } from "bun:test";
 
 import { entryChunkFromIndexHtml } from "../stub/answers/builders/shell";
-import { compareJsonValue } from "../stub/answers/compare";
+import { compareJsonValue, summariseRun } from "../stub/answers/compare";
 import { inventoryById } from "../stub/answers/inventory";
 import { proofCommentCiting, proofInventory } from "../stub/answers/inventory/proof";
 import { readbackInventory } from "../stub/answers/inventory/readback";
@@ -158,7 +158,21 @@ describe("values-helpers (plan D5, D6, D7)", () => {
     expect(fillTemplate("/api/v1/issues/{key}/comments", { key: "CORE-2" })).toBe(
       "/api/v1/issues/CORE-2/comments"
     );
+    expect(fillTemplate("/api/v1/issues/{key}/comments", { key: "a/b %" })).toBe(
+      "/api/v1/issues/a%2Fb%20%25/comments"
+    );
     expect(() => fillTemplate("/api/v1/issues/{key}", {})).toThrow(/Missing path parameter/);
+  });
+
+  test("summariseRun fails a run that compared no entry of a non-empty inventory", () => {
+    expect(summariseRun([], ["a", "b"])).toEqual({
+      ok: false,
+      lines: [
+        "NOT RUN a: an inventory entry this run did not compare",
+        "NOT RUN b: an inventory entry this run did not compare",
+        "ran 0 of 2 inventory entries",
+      ],
+    });
   });
 
   test("compareJsonValue compares live frames and doc ProseMirror JSON with minted fields", () => {

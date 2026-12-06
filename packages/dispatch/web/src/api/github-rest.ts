@@ -1,6 +1,5 @@
-/** Response shapes the dashboard reads from Dispatch's GitHub REST proxy (`/api/github/rest/**`).
- *  Moved here from `GitHubLink.tsx` and `Unfurl.tsx` so both UI components and the stubbed
- *  browser-test builders share one type definition. */
+/** Response shapes the dashboard reads from Dispatch's GitHub REST proxy (`/api/github/rest/**`),
+ *  shared by UI components and stubbed browser-test builders. */
 
 export interface GitHubReference {
   head?: { sha?: string };

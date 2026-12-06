@@ -177,7 +177,7 @@ export const issueSummaryNotFound = defineBuilder(
   }
 );
 
-export const issueCoverage = defineBuilder(
+export const issueCoverage = defineTextBuilder(
   {
     name: "issueCoverage",
     route: "/api/v1/issues/{key}/coverage",
@@ -220,7 +220,7 @@ export const issueSteps = defineBuilder(
   { issue: "CORE-1", tasks: [] }
 );
 
-export const issueDecisions = defineBuilder(
+export const issueDecisions = defineTextBuilder(
   {
     name: "issueDecisions",
     route: "/api/v1/issues/{key}/decisions",
@@ -254,7 +254,7 @@ export const issueHandoffs = defineBuilder(
   []
 );
 
-export const issueMessages = defineBuilder(
+export const issueMessages = defineTextBuilder(
   {
     name: "issueMessages",
     route: "/api/v1/issues/{key}/messages",

@@ -41,7 +41,12 @@ import { priorities, projects } from "../builders/projects";
 import type { AnswerBody } from "../contract";
 import { defineGetEntry } from "../get-entry";
 import { layoutStressState } from "../states/layout-stress";
-import { type StubTreeName, textWithTree } from "../trees";
+import {
+  type DeepReadonly,
+  type NonEmptyDisplayTree,
+  type StubTreeName,
+  textWithTree,
+} from "../trees";
 import type { AnswerComparison, IdMap, InventoryEntry, JsonCompareKind } from "../types";
 
 export const FIXED = layoutStressState.fixed;
@@ -261,7 +266,9 @@ export const layoutStressMeAgentsState = defineGetEntry(layoutStressState, {
   path: "/api/v1/me/agents/state",
 });
 
-type ReplyRow = NonNullable<AnswerBody<"/api/v1/me/replies", "GET", 200>["rows"]>[number];
+type ReplyRow = NonNullable<AnswerBody<"/api/v1/me/replies", "GET", 200>["rows"]>[number] & {
+  readonly subject_tree: NonEmptyDisplayTree;
+};
 
 /** The replying session of the stress layer's mention, and the issue it is on. */
 const MENTIONED = 6;
@@ -427,57 +434,72 @@ type InboxRow = Extract<AnswerBody<"/api/v1/inbox", "GET", 200>, readonly unknow
 type Thread = InboxRow["thread"];
 
 /** An Inbox thread with no reply, followed by `followers` since the ask's creation. */
-const thread = (followers: Thread["followers"], extra: Partial<Thread> = {}): Thread => ({
-  replies: [],
-  edits: [],
-  answers: [],
-  followers,
-  claimant: null,
-  route: null,
-  route_status: null,
-  route_holder: null,
-  route_status_reason: null,
-  ...extra,
-});
+const thread = <const Extra extends DeepReadonly<Partial<Thread>>>(
+  followers: Thread["followers"],
+  extra: Extra
+) => {
+  const defaults = {
+    replies: [],
+    edits: [],
+    answers: [],
+    followers,
+    claimant: null,
+    route: null,
+    route_status: null,
+    route_holder: null,
+    route_status_reason: null,
+  };
+  return Object.assign(defaults, extra) as Omit<typeof defaults, keyof Extra> & Extra;
+};
 
 /** An open question waiting on the reader, as the Inbox lists it. */
-const question = (
-  row: Partial<InboxRow> & Pick<InboxRow, "id" | "author" | "created_at">
-): InboxRow => ({
-  issue_key: null,
-  artifact_id: null,
-  block_id: null,
-  kind: "question",
-  question: "",
-  multiple: false,
-  urgency: "med",
-  anchor: null,
-  state: "open",
-  opened_event_id: 0,
-  referenced_by_count: 0,
-  revision: 1,
-  edited_at: null,
-  asked_of: null,
-  asked_of_by: null,
-  asked_of_at: null,
-  waiting_on: "human",
-  waiting_on_person: "alice",
-  options: [],
-  answer: null,
-  priority: null,
-  resolved_priority: null,
-  priority_from: null,
-  last_reply: null,
-  snoozed_until: null,
-  thread: thread([
-    { session_id: row.author.kind === "session" ? row.author.id : "", since: row.created_at },
-  ]),
-  ...row,
-});
+const question = <
+  const Row extends DeepReadonly<
+    Partial<InboxRow> &
+      Pick<InboxRow, "id" | "author" | "created_at"> & {
+        readonly question: string;
+        readonly question_tree: NonEmptyDisplayTree;
+      }
+  >,
+>(
+  row: Row
+) => {
+  const defaults = {
+    issue_key: null,
+    artifact_id: null,
+    block_id: null,
+    kind: "question" as const,
+    multiple: false,
+    urgency: "med",
+    anchor: null,
+    state: "open" as const,
+    opened_event_id: 0,
+    referenced_by_count: 0,
+    revision: 1,
+    edited_at: null,
+    asked_of: null,
+    asked_of_by: null,
+    asked_of_at: null,
+    waiting_on: "human" as const,
+    waiting_on_person: "alice",
+    options: [],
+    answer: null,
+    priority: null,
+    resolved_priority: null,
+    priority_from: null,
+    last_reply: null,
+    snoozed_until: null,
+    thread: thread(
+      [{ session_id: row.author.kind === "session" ? row.author.id : "", since: row.created_at }],
+      {}
+    ),
+  };
+  return Object.assign(defaults, row) as Omit<typeof defaults, keyof Row> & Row;
+};
 
 /** The open asks of Inbox stress ask `ask` (from 1): its session's question on its issue, the
  *  long options of every third, and the claimant's reply under the first two. */
-function stressAsk(ask: number, ids: IdMap, event: number, created: string): InboxRow {
+function stressAsk(ask: number, ids: IdMap, event: number, created: string) {
   const key = `CORE-${6221 + ask}`;
   const author = sessionAuthor(stress(ask));
   const reply = ask <= 2 ? STRESS_REPLIES[ask - 1] : undefined;
@@ -562,7 +584,7 @@ export const signIn = () => ({
 });
 
 /** The workflow issue's spec decision, which waits on the reader. */
-export const decisionAsk = (ids: IdMap): InboxRow =>
+export const decisionAsk = (ids: IdMap) =>
   question({
     id: ids.askCore1,
     issue_key: "CORE-1",
@@ -584,7 +606,7 @@ export const decisionAsk = (ids: IdMap): InboxRow =>
   });
 
 /** The approval request over the approval issue's spec and its Verification document. */
-const approvalAsk = (ids: IdMap): InboxRow => {
+const approvalAsk = (ids: IdMap) => {
   const document = (artifactId: string, name: string) => ({
     artifact_id: artifactId,
     name,
@@ -626,7 +648,7 @@ const approvalAsk = (ids: IdMap): InboxRow => {
 
 /** The workspace's open asks: the runbook document's, the token rotation's, the snoozed one and
  *  the Planner's blocking one. */
-const workspaceAsks = (ids: IdMap): InboxRow[] => {
+const workspaceAsks = (ids: IdMap) => {
   const tester = sessionAuthor(workspaceSession(sessionIds.tester));
   return [
     question({

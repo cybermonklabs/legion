@@ -11,7 +11,7 @@ export const projects = defineBuilder(
   []
 );
 
-export const priorities = defineBuilder(
+export const priorities = defineTextBuilder(
   {
     name: "priorities",
     route: "/api/v1/priorities",

@@ -2,7 +2,7 @@
 import { defineBuilder, defineTextBuilder } from "../answer";
 import { textWithTree } from "../trees";
 
-export const issueComments = defineBuilder(
+export const issueComments = defineTextBuilder(
   {
     name: "issueComments",
     route: "/api/v1/issues/{key}/comments",

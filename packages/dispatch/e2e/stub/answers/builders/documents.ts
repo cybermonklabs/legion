@@ -4,7 +4,7 @@
 import { defineBuilder, defineTextBuilder } from "../answer";
 
 /** `GET /api/v1/projects/{key}/artifacts`: a project's documents, none by default. */
-export const projectArtifacts = defineBuilder(
+export const projectArtifacts = defineTextBuilder(
   {
     name: "projectArtifacts",
     route: "/api/v1/projects/{key}/artifacts",
@@ -15,7 +15,7 @@ export const projectArtifacts = defineBuilder(
 );
 
 /** `GET /api/v1/issues/{key}/artifacts`: an issue's documents, none by default. */
-export const issueArtifacts = defineBuilder(
+export const issueArtifacts = defineTextBuilder(
   {
     name: "issueArtifacts",
     route: "/api/v1/issues/{key}/artifacts",
@@ -27,7 +27,7 @@ export const issueArtifacts = defineBuilder(
 
 /** `GET /api/v1/projects/{key}/artifacts/{slug}`: by default a project document at its first
  *  version. */
-export const projectArtifact = defineBuilder(
+export const projectArtifact = defineTextBuilder(
   {
     name: "projectArtifact",
     route: "/api/v1/projects/{key}/artifacts/{slug}",
@@ -80,7 +80,7 @@ export const projectArtifactSummary = defineBuilder(
 );
 
 /** `GET /api/v1/artifacts/{id}/asks`: a document's asks, none by default. */
-export const artifactAsks = defineBuilder(
+export const artifactAsks = defineTextBuilder(
   {
     name: "artifactAsks",
     route: "/api/v1/artifacts/{id}/asks",
@@ -91,7 +91,7 @@ export const artifactAsks = defineBuilder(
 );
 
 /** `GET /api/v1/artifacts/{id}/comments`: a document's comments, none by default. */
-export const artifactComments = defineBuilder(
+export const artifactComments = defineTextBuilder(
   {
     name: "artifactComments",
     route: "/api/v1/artifacts/{id}/comments",

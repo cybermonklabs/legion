@@ -393,7 +393,7 @@ for (const leaving of ["beforeunload", "pagehide"]) {
   });
 }
 
-// It is no stubbed row: the editor draws from the Yjs socket, which no recording answers.
+// It is no stubbed row: the editor draws from the real collaborative Yjs socket on the real stack.
 test("the document editor renders headings and ordered lists with real typography", async ({
   browser,
 }) => {

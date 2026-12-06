@@ -1641,26 +1641,23 @@ null leg, as the embedder job does: reading one passes it over, and reading thre
 is red, so a run whose only red job is this one does not read "every leg of this workflow
 concluded success".
 
-No run of this job is measured yet, so, as the embedder job's were, its budgets are derived from
-measured steps on the same `ubuntu-24.04` runner. The value step takes the multiprocess job's
-browser step's budget: that step starts one harness stack and runs against it, measured at 202 s,
-so 202 x 1.15 = 232 s -> 4 min. This step starts the same one stack and then makes eight states,
-sends 21 inventory entries and runs seven table proofs and three row checks, each with a fresh
-setup of 113 ms at the median and 2.17 s at most, which the planner's reading of the nightly
-re-record job's request log at the base gives (run 47257469235), about 51 s for the largest row
-check there. The two dashboard download attempts take 2 min each, as in every job that serves the
-dashboard, the connections read its 2 min floor, the image pull 120 s and the steps without a
-budget 136 s, the embedder job's measured maximum for them, placement included. So the job is
-4 + 2 + 2 + 2 min plus 136 s and 120 s = 14 min 16 s, rounded up to 15 minutes. The first runs
-replace these estimates with measured maximums plus 15 per cent, rounded up, as this file's head
-requires; where the measured run passes ten minutes the states and fresh setups run over up to
-four stacks (`startStacks(4)`), which `packages/dispatch/e2e/stub/answers/values.ts` does not do
-yet.
+Run `47640192994`, job `146061967678`, at commit `e0acc08c` checked all 850 inventory entries
+across all 37 families, the writes-table proofs and the row checks on one harness stack in 92 s
+(`11:31:42Z`–`11:33:14Z`).
+By this file's budget rule, 92 s x 1.15 = 105.8 s -> 2 min, so the value step's budget is 2 minutes.
+The two dashboard download attempts take 2 min each, as in every job that serves the dashboard,
+the connections read its 2 min floor, the image pull 120 s and the steps without a budget 136 s,
+the embedder job's measured maximum for them, placement included.
+So the job is 2 + 2 + 2 + 2 min plus 136 s and 120 s = 12 min 16 s, rounded up to 13 minutes.
+If future measured runs pass ten minutes, the states and fresh setups can run over up to four
+stacks (`startStacks(4)`), which `packages/dispatch/e2e/stub/answers/values.ts` does not do yet.
 
 ## Why the stub-values job builds contracts
 
-The harness modules `values.ts` loads after `startStacks(1)` read `@legion/contracts` from its
-built `dist/`, as the embedder and shard jobs do (`bun run build:dispatch` in `packages/contracts`).
+`@legion/contracts` resolves `./src/*.ts` under the `"bun"` export condition and `./dist/*.js`
+under `"default"`.
+Building contracts (`bun run build:dispatch` in `packages/contracts`) matches the embedder and
+shard jobs, so any default/Node-condition import reads fresh `dist/`.
 
 ## Why the stub-values job's server build carries the lane in its name
 

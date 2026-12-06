@@ -6,9 +6,9 @@
  *  refuses, a sidebar taller than the viewport, the gutter a route with no margin takes. None of
  *  it is a claim about what the server computes, so each runs against typed answers from the
  *  builders in `e2e/stub/answers/` rather than against a harness
- *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). Three of them take no `scene`:
- *  their page reaches the API only for the refusal of `whoami` that the server's fault point
- *  makes, or never, because the entry chunk never loads.
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). Four of the eleven rows take no
+ *  `scene`: their page reaches the API only for the refusal of `whoami` that the server's fault
+ *  point makes, or needs no scene because its asset failures are independent of the seeded state.
  *
  *  What stayed in `shell.e2e.ts`, and why, is written there.
  */

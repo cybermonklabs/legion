@@ -1,6 +1,4 @@
-/** Aggregator of every state declared under `e2e/stub/answers/states/` (plan D5).
- *
- *  Starts empty; later workers register each family's states here as families move off recordings. */
+/** Aggregator of every state declared under `e2e/stub/answers/states/` (plan D5). */
 import { agentNameLongState, agentNameState } from "./states/agent-name";
 import {
   blockReferencesCommentState,

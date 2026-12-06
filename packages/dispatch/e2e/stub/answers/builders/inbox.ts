@@ -1,7 +1,7 @@
 /** Builders for Inbox and thread-reply answers. */
-import { defineBuilder } from "../answer";
+import { defineBuilder, defineTextBuilder } from "../answer";
 
-export const inbox = defineBuilder(
+export const inbox = defineTextBuilder(
   {
     name: "inbox",
     route: "/api/v1/inbox",
@@ -11,7 +11,7 @@ export const inbox = defineBuilder(
   []
 );
 
-export const meReplies = defineBuilder(
+export const meReplies = defineTextBuilder(
   {
     name: "meReplies",
     route: "/api/v1/me/replies",

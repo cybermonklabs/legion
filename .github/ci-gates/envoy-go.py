@@ -89,12 +89,12 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
     # saying more would credit this job with tests other jobs run, and the closure of ./... would
     # put their test files and the files only those tests read on this job's filter, so a change to
     # one of them would start a job that does not run the test it touches.
-    # Its --skip takes WEB_FIXTURE_TESTS out of this step: without `--check`
-    # TestWebDisplayFixture writes the committed web display fixture rather than checking it,
-    # so a second run here asks nothing and can only pass, and
-    # TestTheWebFixtureFindsItsFilesFromAnyDirectory stats that same file, a read this job
-    # need not carry; the fixture step of envoy-go-build runs both, with the check that
-    # makes the first a requirement. It also takes the backend count's tests of cmd/cipher
+    # Its --skip takes all three WEB_FIXTURE_TESTS out of this step. Without `--check`,
+    # TestStubDisplayTrees and TestWebDisplayFixture write their committed fixtures rather than
+    # checking their old content, so second runs here would regenerate rather than compare them.
+    # TestTheWebFixtureFindsItsFilesFromAnyDirectory stats the web fixture, a read this job
+    # need not carry. The fixture step of envoy-go-build runs all three, with `--check` making
+    # the two tree comparisons requirements. It also takes the backend count's tests of cmd/cipher
     # and internal/cipher/api out (BACKEND_COUNT_TESTS), which envoy-go-skips' backend count runs
     # in the same build and environment, and the rows whose bound is on time (UNIT_ALONE_TESTS),
     # which envoy-go-alone runs. The tests stay compiled into this step's binary, which is what a

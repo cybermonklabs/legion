@@ -48,11 +48,6 @@ import {
 
 // --- The issue's asks ----------------------------------------------------------------------
 
-type IssueAsk = Extract<
-  AnswerBody<"/api/v1/issues/{key}/asks", "GET", 200>,
-  readonly unknown[]
->[number];
-
 /** The thread of an ask on the stress issue: the claimant and the route nobody holds. */
 const askThreadOf = (extra: Record<string, unknown> = {}) => ({
   replies: [],
@@ -147,7 +142,7 @@ const asksAnswer = (ids: IdMap, thread: boolean) =>
       ...signInAsk(ids),
       last_reply: null,
       ...(thread ? { thread: askThreadOf() } : {}),
-    } as IssueAsk,
+    },
     {
       ...tableAsk(ids),
       last_reply: null,
@@ -159,7 +154,7 @@ const asksAnswer = (ids: IdMap, thread: boolean) =>
             }),
           }
         : {}),
-    } as IssueAsk,
+    },
   ]);
 
 const askComparisons = (thread: boolean): [AnswerComparison, ...AnswerComparison[]] => [
@@ -686,21 +681,9 @@ const prioritiesAnswer = () => {
       // The corpus's first priority leads, and its others follow the aged one, so each corpus
       // priority's text is named by its place in the answer (the first by 1).
       const corpusAt = index === 0 ? 1 : index;
-      const described =
-        priority === undefined || priority.description === ""
-          ? {}
-          : {
-              ...textWithTree(
-                "description",
-                `issue-header-layout-priority-${corpusAt}` as StubTreeName
-              ),
-              description_tree_exact: true,
-            };
-      return {
+      const row = {
         id: priorityId(priority?.title ?? ""),
         title: priority?.title ?? "",
-        description: "",
-        ...described,
         owner: priority?.owner ?? "",
         rank,
         state: "live" as const,
@@ -714,6 +697,16 @@ const prioritiesAnswer = () => {
           newest_event_at: at(newest),
         },
       };
+      return priority === undefined || priority.description === ""
+        ? { ...row, description: "" as const }
+        : {
+            ...row,
+            ...textWithTree(
+              "description",
+              `issue-header-layout-priority-${corpusAt}` as StubTreeName
+            ),
+            description_tree_exact: true,
+          };
     }),
     // The issue page draws neither list; the counts are the server's.
     work_under_no_priority: { count: 6, by_project: { CORE: 3, OPS: 3 }, issues: [] },

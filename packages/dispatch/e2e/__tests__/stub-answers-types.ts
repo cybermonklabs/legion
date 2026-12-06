@@ -1,10 +1,12 @@
-// Compile-time checks for `e2e/stub/answers/` (plan section 5, rows T1-T6).
+// Compile-time checks for `e2e/stub/answers/` (plan section 5, rows T1-T8).
 //
-// Compiled by `bun run typecheck` (`tsconfig.json` includes `e2e/**/*.ts`) and ignored by Bun's
+// Compiled by `bun run typecheck` (`e2e/tsconfig.json`, which `tsconfig.json` references) and ignored by Bun's
 // test runner (no `.test.ts` or `.spec.ts` suffix). Each row holds one `// @ts-expect-error`
 // directive, so typecheck fails if any check stops rejecting its invalid input.
 
 import { defineBuilder } from "../stub/answers/answer";
+import { issueCoverage } from "../stub/answers/builders/issues";
+import { textWithTree } from "../stub/answers/trees";
 import type {
   DocInventoryEntry,
   FixtureRowAnswers,
@@ -98,3 +100,24 @@ acceptFixtureAnswers({ entries: [{ hold: httpEntry }, { sequence: [liveEntry, li
 acceptFixtureAnswers({ entries: [{ hold: liveEntry }] });
 // @ts-expect-error a document socket entry cannot be held
 acceptFixtureAnswers({ entries: [{ hold: docEntry }] });
+
+// T7-T8: a converted builder checks text-tree pairs inside nested arrays, not only at the root.
+const requirement = {
+  block_id: "requirement-1",
+  ref: "dispatch://CORE-1/spec#b-requirement-1",
+  checks: 0,
+  plan_tasks: 0,
+  gaps: [],
+};
+// @ts-expect-error a non-empty requirement text needs its text_tree
+issueCoverage({ requirements: [{ ...requirement, text: "Needs a display tree" }] });
+const emptyWithTree = {
+  ...requirement,
+  ...textWithTree("text", "readback-comment-body"),
+  text: "" as const,
+};
+// @ts-expect-error an empty requirement text must not carry a text_tree
+issueCoverage({ requirements: [emptyWithTree] });
+issueCoverage({
+  requirements: [{ ...requirement, ...textWithTree("text", "readback-comment-body") }],
+});

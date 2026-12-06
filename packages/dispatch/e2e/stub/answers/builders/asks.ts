@@ -49,7 +49,7 @@ export const askThread = defineTextBuilder(
 );
 
 /** `GET /api/v1/issues/{key}/asks`: an issue's asks, none by default. */
-export const issueAsks = defineBuilder(
+export const issueAsks = defineTextBuilder(
   {
     name: "issueAsks",
     route: "/api/v1/issues/{key}/asks",

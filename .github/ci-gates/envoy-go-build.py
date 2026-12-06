@@ -103,13 +103,13 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
                                     f"{at('envoy-go-build', PMDOC_DIFF_STEP)} and {at('envoy-go-build', PMDOC_TYPECHECK_STEP)}: "
                                     "gen/engine.ts imports the @legion/proof-editor headless entry point, "
                                     "and gen/gen.ts imports @legion/proof-editor/reading"),
-    # The web app's display-tree fixture, whose content the fixture step's --check compares the
-    # trees it builds with, and whose existence the other test of WEB_FIXTURE_TESTS,
-    # `packages/envoy/internal/dispatch/pmdoc/web_fixtures_test.go#TestTheWebFixtureFindsItsFilesFromAnyDirectory`, stats in
-    # that same step. Declared on this step and not as a //ci:reads line in
-    # web_fixtures_test.go: a line in that file would put the fixture into every job that
-    # compiles pmdoc's tests, envoy-go's unit step among them, which skips both tests and so
-    # touches the file in no way. The fixture is this job's read alone.
+    # The display fixtures: TestStubDisplayTrees and TestWebDisplayFixture compare their committed
+    # trees with the trees they build under --check, and
+    # `packages/envoy/internal/dispatch/pmdoc/web_fixtures_test.go#TestTheWebFixtureFindsItsFilesFromAnyDirectory`
+    # stats the web fixture in the same step. All three are in WEB_FIXTURE_TESTS.
+    # Declared on this step and not as //ci:reads lines in the test files: those lines would put
+    # the fixtures into every job that compiles pmdoc's tests, envoy-go's unit step among them,
+    # which skips all three tests and touches neither fixture. These are this job's reads alone.
     ("packages/dispatch/web/src/features/refs/__fixtures__/display-trees.json",
      f"{at('envoy-go-build', FIXTURE_STEP)}: `packages/envoy/internal/dispatch/pmdoc/web_fixtures_test.go#webFixturePath` "
      "joins it under pmdocSourceDir, and --check reads its content to compare"),

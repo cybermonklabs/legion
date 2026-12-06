@@ -338,7 +338,7 @@ export const inboxViewAgentsState = defineGetEntry(inboxViewState, {
   path: "/api/v1/me/agents/state",
 });
 
-/** The session, with the six questions and the approval request it asked open. */
+/** The session, with the five questions and the approval request it asked open. */
 export const inboxViewAgents = defineGetEntry(inboxViewState, {
   id: "inbox-view-agents",
   answer: (ids) =>

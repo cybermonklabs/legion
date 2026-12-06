@@ -4,7 +4,7 @@ import { defineBuilder, defineBytesBuilder, defineTextBuilder } from "../answer"
 import { emptyTextField } from "../trees";
 
 /** `GET /api/v1/artifacts/{id}`: by default an issue's empty spec at its first version. */
-export const artifact = defineBuilder(
+export const artifact = defineTextBuilder(
   {
     name: "artifact",
     route: "/api/v1/artifacts/{id}",
@@ -38,7 +38,7 @@ export const artifact = defineBuilder(
 );
 
 /** An agent's artifact, addressed by the session and slug rather than its artifact id. */
-export const agentArtifact = defineBuilder(
+export const agentArtifact = defineTextBuilder(
   {
     name: "agentArtifact",
     route: "/api/v1/agents/{session_id}/artifacts/{slug}",

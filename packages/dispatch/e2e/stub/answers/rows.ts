@@ -1,6 +1,4 @@
-/** Aggregator of every stubbed row's entry list under `e2e/stub/answers/rows/` (plan D4).
- *
- *  Starts empty; later workers add each family's rows here as specs move onto builders. */
+/** Aggregator of every stubbed row's entry list under `e2e/stub/answers/rows/` (plan D4). */
 import { agentNameRows } from "./rows/agent-name";
 import { blockReferencesRows } from "./rows/block-references";
 import { emphasisBesideATildeRows } from "./rows/emphasis-beside-a-tilde";

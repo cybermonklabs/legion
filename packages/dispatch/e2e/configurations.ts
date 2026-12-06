@@ -223,8 +223,8 @@ export const stubProjectNames: readonly string[] = ["stub", "stub-phone"];
 // `testIgnore`, since that overrides the top-level setting. A moved row lives in such a file
 // rather than carrying an annotation, because a real-stack spec takes its `test` from
 // e2e/test.ts, which resets the database before every row and signs the default context in: a
-// stubbed row left among them would
-// pay that fixture for nothing (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+// stubbed row left among them would pay that fixture for nothing
+// (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
 export const stubSpecs = /\.stub\.e2e\.ts$/;
 
 // Specs of two Dispatch processes behind the round-robin proxy (e2e/round-robin-proxy.ts), each

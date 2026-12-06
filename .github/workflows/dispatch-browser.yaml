@@ -641,12 +641,12 @@ jobs:
           path: packages/dispatch/e2e/test-results
 
   # why: .github/ci-notes/dispatch-browser.md#the-stub-values-job-the-lanes-it-runs-on-and-its-budgets
-  # 4 + 2 + 2 + 2 min plus 136 s and 120 s = 14 min 16 s -> 15 min.
+  # 2 + 2 + 2 + 2 min plus 136 s and 120 s = 12 min 16 s -> 13 min.
   stub-values:
     needs: dashboard
     if: inputs.lane == 'pull-request' || inputs.lane == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 13
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -714,11 +714,10 @@ jobs:
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
       - name: Check stubbed builder answers against the real Dispatch server
-        # No run of this step is measured yet: it takes the multiprocess job's browser step's
-        # 4 minutes (202 s x 1.15 = 232 s -> 4 min), the measured step that starts one stack and
-        # runs against it. .github/ci-notes/dispatch-browser.md#the-stub-values-job-the-lanes-it-runs-on-and-its-budgets
-        # says what the first runs replace it with.
-        timeout-minutes: 4
+        # Run 47640192994, job 146061967678, measured 92 s on one harness stack:
+        # 92 s x 1.15 = 106 s -> 2 min.
+        # why: .github/ci-notes/dispatch-browser.md#the-stub-values-job-the-lanes-it-runs-on-and-its-budgets
+        timeout-minutes: 2
         run: |
           export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
           export DISPATCH_E2E_PG_CONNECTIONS=${{ steps.connections.outputs.connections }}

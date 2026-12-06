@@ -1,6 +1,6 @@
 /** Aggregator of every inventory entry declared under `e2e/stub/answers/inventory/` (plan D4).
  *
- *  Ids are unique across the whole inventory; later workers add each family's entries here. */
+ *  Ids are unique across the whole inventory. */
 import { agentNameInventory } from "./inventory/agent-name";
 import { blockReferencesInventory } from "./inventory/block-references";
 import { emphasisBesideATildeInventory } from "./inventory/emphasis-beside-a-tilde";

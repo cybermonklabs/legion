@@ -2022,21 +2022,20 @@ RACE_API_SCRIPT = legs_script(ENVOY, RACE_API.job,
                               f"--var BROKER_TEST_DATABASE_URL --race --timeout {RACE_API.timeout}")
 
 
-# ---------------------------------------------------------------- the web app's display fixture
-# The tests of internal/dispatch/pmdoc that touch the committed display-tree fixture the web
-# app's own unit tests draw. `packages/envoy/internal/dispatch/pmdoc/web_fixtures_test.go#TestWebDisplayFixture` is the one whose
-# subject it is. Its `--check` is a flag of its own (`packages/envoy/internal/dispatch/pmdoc/web_fixtures_test.go#checkWebFixture`): with it
-# the test compares the committed fixture with what this build makes and fails where they
-# differ, and without it it writes that fixture and asserts nothing. So the fixture step below is
-# the run with a requirement behind it, and the envoy-go unit step - which runs every package of
-# the module the race lane, internal/integration and the text checks leave it, pmdoc among them -
-# skips the test by name: a second run there would rewrite the committed file and pass whatever
-# that file held, so the pair would run twice per run of the router with nothing asked of the
-# second (dispatch://INFRA-1413). The other test,
-# `packages/envoy/internal/dispatch/pmdoc/web_fixtures_test.go#TestTheWebFixtureFindsItsFilesFromAnyDirectory`, stats that the same file
-# exists, and an existence check is a read by this table's own rule (the contracts gate declares
-# skills/dispatch-writing-specs/SKILL.md for an existsSync alone), so it runs in the fixture step
-# too and the unit step skips it, which leaves the fixture a read of the fixture step alone.
+# --------------------------------------------------------------- the display fixture tests
+# Three internal/dispatch/pmdoc tests read the committed display-tree fixtures:
+# `packages/envoy/internal/dispatch/pmdoc/stub_trees_test.go#TestStubDisplayTrees` checks the stubbed
+# browser builders' trees, and
+# `packages/envoy/internal/dispatch/pmdoc/web_fixtures_test.go#TestWebDisplayFixture` checks the web
+# app's fixture. With `--check`, each compares its committed fixture with what this build makes
+# and fails where they differ; without it, each writes its fixture without comparing its old content.
+# `packages/envoy/internal/dispatch/pmdoc/web_fixtures_test.go#TestTheWebFixtureFindsItsFilesFromAnyDirectory`
+# stats that the web fixture exists. An existence check is a read by this table's own rule (the
+# contracts gate declares skills/dispatch-writing-specs/SKILL.md for an existsSync alone).
+# All three run in the fixture step, with `--check` making the two tree comparisons requirements.
+# The envoy-go unit step, which runs the packages left by the race lane, internal/integration and
+# the text checks, skips all three: another run would rewrite the fixtures and check existence
+# again, with no second comparison requirement (dispatch://INFRA-1413).
 # Both step texts are built from this one list, and check-ci-filters.sh pins each step's whole
 # script, so the -skip and the -run cannot come to name different tests.
 WEB_FIXTURE_TESTS = ["TestStubDisplayTrees", "TestWebDisplayFixture", "TestTheWebFixtureFindsItsFilesFromAnyDirectory"]

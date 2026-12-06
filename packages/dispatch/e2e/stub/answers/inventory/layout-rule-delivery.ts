@@ -73,7 +73,8 @@ function quantile(sorted: readonly number[], p: number): number {
   return lowValue + ((sorted[low + 1] ?? 0) - lowValue) * (rank - low);
 }
 
-/** Python's `round(x, places)`, which the Pipeline's cells apply. */
+/** The Pipeline fixture's samples at decimal precision via JS `toFixed`, not Python's half-to-even
+ *  rule. Go uses `strconv.FormatFloat`; scaling through `Math.round` can change the float first. */
 const roundTo = (x: number, places: number): number => Number(x.toFixed(places));
 
 /** A conclusion as the Pipeline counts it; anything else (skipped, still running) is not. */

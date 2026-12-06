@@ -12,7 +12,7 @@ import { issueDetail, issueSubscribers } from "../builders/issues";
 import type { AnswerBody } from "../contract";
 import { defineGetEntry } from "../get-entry";
 import { layoutStressState } from "../states/layout-stress";
-import { type StubTreeName, textWithTree } from "../trees";
+import { type NonEmptyDisplayTree, type StubTreeName, textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
 import { issueRow } from "./layout-rule-issue-lists";
 import {
@@ -108,7 +108,7 @@ const details = (
 type Comment = Extract<
   AnswerBody<"/api/v1/issues/{key}/comments", "GET", 200>,
   readonly unknown[]
->[number];
+>[number] & { readonly body_tree: NonEmptyDisplayTree };
 
 /** One comment of an issue's Conversation, by default the reader's with no mention. */
 const comment = (
@@ -133,8 +133,8 @@ const comment = (
     mentions: [],
     deliveries: [],
     reply_block: null,
-    ...textWithTree("body", body),
     ...rest,
+    ...textWithTree("body", body),
   };
 };
 

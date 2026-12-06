@@ -6,8 +6,8 @@
 
 /** What the openers need of the seed: the project both project pages read, the issue whose
  *  Artifacts tab is read, the priority whose own page is read, and the query `/delivery` is
- *  opened on, where the caller has one. A scene recorded before the priority was seeded names
- *  none, and `openPriorityPage` throws `the seed named no priority to open` for that scene. */
+ *  opened on, where the caller has one. A scene that names no priority causes `openPriorityPage`
+ *  to throw `the seed named no priority to open`. */
 export interface SurfaceScene {
   readonly project: string;
   readonly issue: string;

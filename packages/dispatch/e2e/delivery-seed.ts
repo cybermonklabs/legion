@@ -24,20 +24,19 @@ import {
   type TimelineRun,
 } from "./delivery-fixture";
 import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
 
-/** A text as a SQL literal; the fixture's texts hold no quote. */
-const q = (value: string): string => `'${value}'`;
 const textArray = (values: readonly string[]): string =>
-  values.length === 0 ? "ARRAY[]::text[]" : `ARRAY[${values.map(q).join(", ")}]`;
-const ACTOR = q(JSON.stringify(SEED_ACTOR));
+  values.length === 0 ? "ARRAY[]::text[]" : `ARRAY[${values.map(sqlLiteral).join(", ")}]`;
+const ACTOR = sqlLiteral(JSON.stringify(SEED_ACTOR));
 
 const S = DELIVERY_SETTINGS;
 const SETTINGS = `INSERT INTO delivery_settings (
      singleton, deploy_repo, deploy_workflow_path, production_job_names,
      pr_checks_workflow_path, population_authors, excluded_repos, updated_by
    ) VALUES (
-     true, ${q(S.deploy_repo)}, ${q(S.deploy_workflow_path)}, ${textArray(S.production_job_names)},
-     ${q(S.pr_checks_workflow_path)}, ${textArray(S.population_authors)}, ${textArray(S.excluded_repos)}, ${ACTOR}
+     true, ${sqlLiteral(S.deploy_repo)}, ${sqlLiteral(S.deploy_workflow_path)}, ${textArray(S.production_job_names)},
+     ${sqlLiteral(S.pr_checks_workflow_path)}, ${textArray(S.population_authors)}, ${textArray(S.excluded_repos)}, ${ACTOR}
    )`;
 
 /** The head of an insert of population pull requests, which `pullRow` rows follow. */
@@ -48,19 +47,19 @@ const PULLS_INSERT = `INSERT INTO delivery_pull_requests (
 
 /** A population pull request as one VALUES row, first written by no session. */
 const pullRow = (pull: DeliveryPull): string =>
-  `       (${q(PULL_REPO)}, ${pull.number}, ${q(pull.title)}, ${q(pullUrl(pull.number))}, ${q(PULL_AUTHOR)},
-        ${q(pull.created_at)}, ${q(pull.merged_at)}, ${pull.additions}, ${pull.deletions}, ${pull.rework}, ${pull.issue_key === null ? "null" : q(pull.issue_key)}, ARRAY[]::text[], false)`;
+  `       (${sqlLiteral(PULL_REPO)}, ${pull.number}, ${sqlLiteral(pull.title)}, ${sqlLiteral(pullUrl(pull.number))}, ${sqlLiteral(PULL_AUTHOR)},
+        ${sqlLiteral(pull.created_at)}, ${sqlLiteral(pull.merged_at)}, ${pull.additions}, ${pull.deletions}, ${pull.rework}, ${pull.issue_key === null ? "null" : sqlLiteral(pull.issue_key)}, ARRAY[]::text[], false)`;
 
-const orNull = (value: string | null): string => (value === null ? "null" : q(value));
+const orNull = (value: string | null): string => (value === null ? "null" : sqlLiteral(value));
 
 /** A timeline deploy run as one VALUES row: a push on main. */
 const timelineRunRow = (run: TimelineRun): string =>
-  `       (${q(PULL_REPO)}, ${run.id}, 'deploy', ${q(seededRunSha("timeline", run.id))}, ${q(run.head_commit_at)},
-        ${q(run.started_at)}, ${q(run.started_at)}, ${q(run.completed_at)}, ${q(run.conclusion)}, ${q(runUrl(run.id))}, 'main', 'push')`;
+  `       (${sqlLiteral(PULL_REPO)}, ${run.id}, 'deploy', ${sqlLiteral(seededRunSha("timeline", run.id))}, ${sqlLiteral(run.head_commit_at)},
+        ${sqlLiteral(run.started_at)}, ${sqlLiteral(run.started_at)}, ${sqlLiteral(run.completed_at)}, ${sqlLiteral(run.conclusion)}, ${sqlLiteral(runUrl(run.id))}, 'main', 'push')`;
 
 /** A timeline run's job as one VALUES row. */
 const timelineJobRow = (run: TimelineRun, job: TimelineJob): string =>
-  `       (${q(PULL_REPO)}, ${run.id}, ${q(job.name)}, ${orNull(job.started_at)}, ${orNull(job.completed_at)}, ${q(job.conclusion)})`;
+  `       (${sqlLiteral(PULL_REPO)}, ${run.id}, ${sqlLiteral(job.name)}, ${orNull(job.started_at)}, ${orNull(job.completed_at)}, ${sqlLiteral(job.conclusion)})`;
 
 /** The slice 1 timeline's fixture, in 2024-06-01 (`TIMELINE_PULLS`, `TIMELINE_RUNS`): two
  *  population pull requests (#1 shipped by deploy run 500 and attributed to ACME-1, a P0 issue; #2
@@ -73,7 +72,7 @@ export async function seedDeliveryFixture(): Promise<void> {
     // one; alice is the person every row of this fixture is read as.
     `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`,
     `INSERT INTO issues (key, project_key, number, title, status, priority, created_by, rank)
-     VALUES (${q(I.key)}, ${q(I.project)}, ${I.number}, ${q(I.title)}, ${q(I.status)}, ${I.priority}, ${ACTOR}, ${q(I.rank)})`,
+     VALUES (${sqlLiteral(I.key)}, ${sqlLiteral(I.project)}, ${I.number}, ${sqlLiteral(I.title)}, ${sqlLiteral(I.status)}, ${I.priority}, ${ACTOR}, ${sqlLiteral(I.rank)})`,
     `${PULLS_INSERT}${TIMELINE_PULLS.map(pullRow).join(",\n")}`,
     `INSERT INTO delivery_runs (
        repo, run_id, kind, head_sha, head_commit_at, started_at, created_at, completed_at, conclusion, url, head_branch, event
@@ -201,10 +200,10 @@ function pipelineRun(run: PipelineRun): { run: string; jobs: string[] } {
   const prNumber = run.kind === "pr_checks" ? "7" : "null";
   const started = Date.parse(run.jobStart);
   return {
-    run: `(${q(PULL_REPO)}, ${run.id}, '${run.kind}', ${prNumber}, '${seededRunSha("pipeline", run.id)}', '${run.started}', '${run.started}', '${run.started}', '${run.completed}', '${run.conclusion}', '${runUrl(run.id)}', ${orNull(run.branch)}, '${run.event}')`,
+    run: `(${sqlLiteral(PULL_REPO)}, ${run.id}, '${run.kind}', ${prNumber}, '${seededRunSha("pipeline", run.id)}', '${run.started}', '${run.started}', '${run.started}', '${run.completed}', '${run.conclusion}', '${runUrl(run.id)}', ${orNull(run.branch)}, '${run.event}')`,
     jobs: run.jobs.map(
       (job) =>
-        `(${q(PULL_REPO)}, ${run.id}, '${job.name}', '${run.jobStart}', '${new Date(started + job.minutes * 60_000).toISOString()}', ${orNull(job.conclusion)})`
+        `(${sqlLiteral(PULL_REPO)}, ${run.id}, '${job.name}', '${run.jobStart}', '${new Date(started + job.minutes * 60_000).toISOString()}', ${orNull(job.conclusion)})`
     ),
   };
 }
@@ -216,8 +215,8 @@ const N = PIPELINE_JOB_NAMES;
 export async function seedPipelineRows(): Promise<void> {
   const runs = PIPELINE_RUNS.map(pipelineRun);
   await sql(
-    `UPDATE delivery_settings SET staging_e2e_job_name = ${q(N.staging_e2e_job_name)},
-       staging_apply_job_name = ${q(N.staging_apply_job_name)}, pr_checks_rollup_job_name = ${q(N.pr_checks_rollup_job_name)}
+    `UPDATE delivery_settings SET staging_e2e_job_name = ${sqlLiteral(N.staging_e2e_job_name)},
+       staging_apply_job_name = ${sqlLiteral(N.staging_apply_job_name)}, pr_checks_rollup_job_name = ${sqlLiteral(N.pr_checks_rollup_job_name)}
      WHERE singleton`,
     `${PULLS_INSERT}${PIPELINE_PULLS.map(pullRow).join(",\n")}`,
     `INSERT INTO delivery_runs (

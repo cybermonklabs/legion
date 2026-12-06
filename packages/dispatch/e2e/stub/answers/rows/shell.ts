@@ -9,7 +9,7 @@ import type { RowSpec } from "../types";
 
 const FILE = "shell.stub.e2e.ts";
 
-/** What the Inbox, the page every row but two opens on, reads. */
+/** The shell's Inbox reads, shared by eight of the eleven row entry lists. */
 const INBOX_PAGE = [
   "smoke-whoami",
   "smoke-credential-requests",

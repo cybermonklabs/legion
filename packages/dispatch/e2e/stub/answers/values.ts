@@ -134,7 +134,7 @@ async function loadHarness(): Promise<StateHarness> {
 /** Clears both server fault points (which survive database resets) and truncates/resets the DB. */
 async function resetForState(harness: StateHarness): Promise<void> {
   const { api, seed } = harness;
-  for (const point of FAULT_POINTS) await writeFaultPoint(api, "DELETE", point);
+  await Promise.all(FAULT_POINTS.map((point) => writeFaultPoint(api, "DELETE", point)));
   await seed.resetDatabase();
 }
 
@@ -234,11 +234,7 @@ async function collectServerParents(
   declaredKeys: readonly string[]
 ): Promise<Map<string, string | null>> {
   const parents = new Map<string, string | null>();
-  const authHeaders: Record<string, string> = {
-    Authorization: `Bearer ${api.e2eAgentToken}`,
-    "Dispatch-Trees": "1",
-    Origin: api.dashboardOrigin,
-  };
+  const authHeaders = await principalHeaders(api, { kind: "agent" });
   const listRes = await fetch(new URL("/api/v1/issues", api.baseUrl), { headers: authHeaders });
   if (!listRes.ok) {
     throw new Error(
@@ -656,9 +652,8 @@ async function proveWrite(
       });
       const parsedAfter = parseBody(afterRes.raw.server.body);
       const afterBody = parsedAfter.kind === "json" ? parsedAfter.value : undefined;
-      const foundId = resolveJsonPointer(afterBody, "/comment/id").found
-        ? resolveJsonPointer(afterBody, "/comment/id")
-        : resolveJsonPointer(afterBody, "/id");
+      const commentId = resolveJsonPointer(afterBody, "/comment/id");
+      const foundId = commentId.found ? commentId : resolveJsonPointer(afterBody, "/id");
       if (
         afterRes.raw.server.status < 200 ||
         afterRes.raw.server.status >= 300 ||
@@ -804,12 +799,27 @@ async function checkState(
   return ok;
 }
 
-async function main(): Promise<void> {
-  if (inventory.length === 0) {
-    const summary = summariseRun([], []);
-    for (const line of summary.lines) console.log(line);
-    process.exit(1);
+/** Kept outside `main` so fatal errors and signals report the inventory entries attempted. */
+const ranIds: string[] = [];
+
+/** Prints the run's summary, whose last line is `ran <k> of <n> inventory entries` (plan D5), and
+ *  answers whether the run compared exactly the inventory's ids. */
+function printSummary(): boolean {
+  const summary = summariseRun(
+    ranIds,
+    inventory.map((entry) => entry.id)
+  );
+  for (const line of summary.lines) {
+    console.log(line);
   }
+  return summary.ok;
+}
+
+/** Runs the three phases on one harness stack and answers whether any unit failed. */
+async function main(): Promise<boolean> {
+  // An inventory of 0 entries proves nothing: the summary prints UNKNOWN and fails, and no stack
+  // starts.
+  if (inventory.length === 0) return true;
 
   // Group inventory entries by state id, preserving `states.ts` order.
   const entriesByState = new Map<string, InventoryEntry[]>();
@@ -827,14 +837,22 @@ async function main(): Promise<void> {
   for (const signal of ["SIGINT", "SIGHUP", "SIGQUIT"] as const) {
     if (armsStopListener(signal)) {
       process.on(signal, () => {
-        void stopStacks(false).finally(() => process.exit(1));
+        void stopStacks(false)
+          .catch((error) => {
+            console.log(
+              `FAIL value test: ${error instanceof Error ? error.message : String(error)}`
+            );
+          })
+          .finally(() => {
+            printSummary();
+            process.exit(1);
+          });
       });
     }
   }
 
   const [stack] = await startStacks(1);
   let failed = false;
-  const ranIds: string[] = [];
 
   try {
     Object.assign(process.env, stack.env);
@@ -867,22 +885,17 @@ async function main(): Promise<void> {
   } finally {
     await stopStacks(false);
   }
-
-  const summary = summariseRun(
-    ranIds,
-    inventory.map((entry) => entry.id)
-  );
-  for (const line of summary.lines) {
-    console.log(line);
-  }
-  if (failed || !summary.ok) {
-    process.exit(1);
-  }
+  return failed;
 }
 
+let runFailed: boolean;
 try {
-  await main();
+  runFailed = await main();
 } catch (error) {
   console.log(`FAIL value test: ${error instanceof Error ? error.message : String(error)}`);
+  runFailed = true;
+}
+const comparedInventory = printSummary();
+if (runFailed || !comparedInventory) {
   process.exit(1);
 }
