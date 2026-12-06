@@ -76,7 +76,7 @@
 # job that did not succeed fails ci-ok, and the group this run tests cannot merge.
 #
 # The read takes 30 jobs to a page and follows every page (`--paginate`). A run of ci.yaml can have
-# more than 100 jobs: run 46179591750, a pull request labelled full-ci, had 122. Read on 2026-11-28,
+# more than 100 jobs: run 46179591750, a pull-request run of every job, had 122. Read on 2026-11-28,
 # this route at 100 to a page answered HTTP 502 after 11 s on both tries, and at 30 to a page each
 # of its five pages answered in 0.9 to 4.9 s (dispatch-browser-run-reads.sh's head gives the same
 # run's attempt route at each size).

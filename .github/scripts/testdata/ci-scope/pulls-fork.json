@@ -1,0 +1,16 @@
+[
+  {
+    "base": {
+      "ref": "main"
+    },
+    "head": {
+      "ref": "legion/INFRA-7684",
+      "repo": {
+        "full_name": "someone/legion"
+      },
+      "sha": "c5688d89eabe6b1b133a0c78401f01656784650c"
+    },
+    "number": 7154,
+    "state": "open"
+  }
+]

@@ -15,8 +15,8 @@ name: CI job envoy-infra-go
 # runs. envoy-infra-build checks the module's format, vets it as linux and as darwin compile it
 # and runs its unit tests under the race detector, which a pull request runs. envoy-infra-go runs
 # the live tests against nats-server and Postgres, a slow suite: its `envoy_infra_go` output is
-# held back on a pull request without the label lane:envoy_infra_go, so it runs in
-# the merge queue (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
+# held back on every pull-request push, so it runs in the merge queue or on a `workflow_dispatch`
+# request naming `envoy-infra-go` (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -80,7 +80,7 @@ jobs:
       # runner's architecture, the Go version and the hash of the files that choose the module
       # versions, so a run whose module files main has already filled restores an entry built from
       # the same versions. That fill builds the natslive binaries of the three packages below.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -96,7 +96,7 @@ jobs:
             packages/envoy/internal/testnats/nats.go HubImage
             packages/envoy/internal/testpg/testpg.go Image
       - name: Live tests of envoy-infra against nats-server (natslive)
-        # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
+        # why: ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
         run: scripts/natslive.sh ./core ./seed ./gcp
         working-directory: packages/envoy/infra
       # Keep each Go run's test2json events, including on failure.
@@ -141,7 +141,7 @@ jobs:
         uses: ./.github/actions/install-gotestsum
       # go-envoy-infra, the entry envoy-infra-go restores, under the same key: ci-caches.yaml's
       # envoy-infra job fills it with both vets and this job's race unit step.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

@@ -1197,7 +1197,7 @@ A run that reports nothing is no proof on its own: the check runs at a garbage c
 `GOGC=10` beside the detector makes a single test likelier to fire it, not certain, so repeat the run before you read a quiet one as a clean one: with this fix reversed, `TestALiveWritesAskBlockKeepsItsWriterWhenAnotherProcessSettlesIt` under `GOGC=10 GODEBUG=checkfinalizers=1` fired in 2 of 3 runs for the implementer and in 1 of 6 for the reviewer, and at the fixed head it was quiet in 9 of 9.
 CI runs it in `envoy-go-race-docs` (`.github/workflows/ci-job-envoy-go-race-docs.yaml`), on the same line as the race detector, so one run of the package's tests serves both detectors, and on the package's lines of `envoy-go`'s two plain steps for what the race build leaves out or shrinks: "Test what the race build cannot run at all or at full size" (`envoy-go-race-impossible`) for the memory bounds, the render storms, the upload past the decode cap and the settlement past ygo's default queue, and "Test the xid window rows, the API's issue-list bound and the auth service's storm, alone" (`envoy-go-alone`) for the xid window rows.
 The `envoy_go_race_docs` and `envoy_go` filters, which the changes job computes when it runs (`.github/ci-notes/ci.md`, "The changes job computes its filters when it runs"), select them.
-Both are slow suites: the merge queue runs each when the queue's own generator selects it against the queue's base, which is where their result normally comes from, and a pull request runs one only under that suite's `lane:` label, for a need the pull request names (`.github/ci-notes/ci.md`, "Which lane a job runs in: the pull request or the merge queue").
+Both are slow suites: the merge queue runs each when the queue's own generator selects it against the queue's base, which is where their result normally comes from, and a pull request runs one only on a `workflow_dispatch` request that names the job at the head, for a check that names it (`.github/ci-notes/ci.md`, "Which lane a job runs in: the pull request or the merge queue").
 
 The race run streams the test binary's own output (`go test -json`) and so carries a second check Go's detector does not make:
 the package's `TestMain` prints `docs: <built> services built, <alive> still alive after <duration>` once the tests have run, and the line after it names each test that built a service still alive at the end of the run.
@@ -1939,20 +1939,29 @@ time of each job's browser step instead:
 gh run view "$run" --repo cybermonklabs/legion --json jobs --jq '.jobs[] | select(.name | startswith("dispatch-browser / ")) | .name as $job | .steps[] | select(.name | startswith("Browser-test")) | [$job, .name, .startedAt, .completedAt] | @tsv'
 ```
 
-To measure a new spec before it merges, run the full lane on its pull request and read that
-run's report with the same commands. Add the label `lane:dispatch_browser` to the pull request.
-The label takes effect at the next push, or when you close and reopen the pull request, and
-each later push runs the full lane again, so take the label off once the run passes
-(`.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request`). Then set
-`run` to the passed ci.yaml run of the pull request's head, and run the commands above from the
-`attempt=` line on:
+To measure a new spec before it merges, request `dispatch-browser` at the pull request's head
+and read that request's own run with the same commands
+(`.github/ci-notes/ci.md#requesting-a-held-back-slow-suite-on-a-pull-request`). First check
+whether a pass already stands at that head; if not, request the job on the pull request's head
+branch, wait for that `workflow_dispatch` run to pass, and run the commands above from the
+`attempt=` line on (no `lane:` label turns on a slow suite, and a request runs once at the named
+head):
 
 ```bash
 pr=<number>
-gh pr edit "$pr" --repo cybermonklabs/legion --add-label lane:dispatch_browser
-# after the next push, once the CI run of the new head has passed:
+branch="$(gh pr view "$pr" --repo cybermonklabs/legion --json headRefName --jq .headRefName)"
 head="$(gh pr view "$pr" --repo cybermonklabs/legion --json headRefOid --jq .headRefOid)"
-run="$(gh run list --repo cybermonklabs/legion --workflow ci.yaml --event pull_request --commit "$head" --status success --limit 1 --json databaseId --jq '.[].databaseId')"
+passes="$(gh api "repos/cybermonklabs/legion/commits/$head/check-runs?check_name=dispatch-browser%20%2F%20merge" \
+  --jq '[.check_runs[] | select(.conclusion == "success")] | length')"
+if [ "$passes" -eq 0 ]; then
+  gh workflow run ci.yaml --repo cybermonklabs/legion --ref "$branch" \
+    -f job=dispatch-browser -f pull-request="$pr" -f head-sha="$head" \
+    -f issue="<KEY>" -f check="<check id>"
+fi
+# once that workflow_dispatch run passes at $head:
+run="$(gh run list --repo cybermonklabs/legion --workflow ci.yaml --event workflow_dispatch \
+  --commit "$head" --status success --limit 10 --json databaseId,displayTitle \
+  --jq '.[] | select(.displayTitle | contains("job=dispatch-browser ")) | .databaseId' | head -n 1)"
 ```
 
 One run's times move with its runners (`.github/ci-notes/dispatch-browser.md` measures the spread

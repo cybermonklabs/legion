@@ -1,0 +1,12 @@
+[
+  {
+    "base": { "ref": "main" },
+    "head": {
+      "ref": "legion/INFRA-7403",
+      "repo": { "full_name": "cybermonklabs/legion" },
+      "sha": "95c39d8c94f042239242e84a6c019cdc4496ebf2"
+    },
+    "number": 7098,
+    "state": "closed"
+  }
+]

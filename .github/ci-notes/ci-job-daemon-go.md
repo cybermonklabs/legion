@@ -16,9 +16,10 @@ The daemon steps call the [install-tmux action](../actions/install-tmux/action.y
 Each step has a five-minute limit so a stalled mirror does not hold the job until its own timeout.
 Race leg 4 still runs its separately bounded PostgreSQL setup.
 
-To measure this setup on a non-draft pull request whose changed paths select the daemon lane,
-add [`lane:daemon_go_tests`](ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request) before
-pushing the head to test. Read the start and finish of `Install tmux` in the daemon legs that run it.
+To measure this setup, dispatch `daemon-go` on a branch whose head is the head of no open pull
+request (`gh workflow run ci.yaml --ref <branch> -f job=daemon-go`,
+[ci.md](ci.md#what-a-dispatched-run-selects-one-job-off-main-and-the-mode-table)). Read the start
+and finish of `Install tmux` in the daemon legs that run it.
 
 ## Why the race step is a job of its own
 
