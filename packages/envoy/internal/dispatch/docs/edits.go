@@ -2071,16 +2071,19 @@ func intoBlock(op model.EditOp) (blockID string, inside bool, err error) {
 // insertInto is an insert whose into names the block its markdown closes (pmdoc.InsertInto): the
 // markdown is read as content of that block's type, not as a document of its own, so one insert
 // into a decision's or an answered ask's block writes a reading of it, which stands nowhere at a
-// document's level. The checks every insert gets run on what it leaves: a block id the markdown
-// repeats and a document that reads back otherwise here, and a reading in an ask that holds no
-// answer on the write path (refuseReadingsWithoutAnswers).
+// document's level. A `[^label]` in it refers to a definition the document or the batch holds, as
+// any insert's does (pmdoc.ParseFragmentIntoReferring, INFRA-4345 R5). The checks every insert
+// gets run on what it leaves: a block id the markdown repeats and a document that reads back
+// otherwise, here or, for a reference to a definition a later operation writes, at the batch's
+// end (batchTree.refuseMisreadWrite), and a reading in an ask that holds no answer on the write
+// path (refuseReadingsWithoutAnswers).
 func insertInto(tree *batchTree, op model.EditOp, blockID string, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
 	valid, err := tree.validated("InsertInto")
 	if err != nil {
 		return nil, invalidSchemaOp("markdown", err)
 	}
 	out, with, err := valid.InsertInto(blockID, func(parent string) (*pmdoc.Node, error) {
-		fragment, err := uploadedInput(pmdoc.ParseFragmentInto(op.Markdown, parent, budget, tree.node))
+		fragment, err := uploadedInput(pmdoc.ParseFragmentIntoReferring(op.Markdown, parent, tree.footnoteLabels(op.Markdown), budget, tree.node))
 		return fragment, invalidMarkdownOp("markdown", err)
 	})
 	if errors.Is(err, pmdoc.ErrHoldsNoBlocks) {
@@ -2093,8 +2096,8 @@ func insertInto(tree *batchTree, op model.EditOp, blockID string, budget *pmdoc.
 		return nil, &ErrInvalidOp{Field: "markdown", Reason: err.Error()}
 	}
 	// What is stored is the document's rendering, as for every insert.
-	if err := pmdoc.RefuseMisreadWrite(tree.node, out); err != nil {
-		return nil, invalidSchemaOp("markdown", err)
+	if err := tree.refuseMisreadWrite("markdown", out, with); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

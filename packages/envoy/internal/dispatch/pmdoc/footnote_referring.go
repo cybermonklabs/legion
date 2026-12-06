@@ -79,30 +79,49 @@ func referredLabels(markdown string, labels []string) []string {
 
 // ParseFragmentReferring is ParseFragmentHolding of markdown written into live in which a reference
 // to one of labels, the footnote labels the document or its batch defines outside markdown, is read
-// as a reference. The definitions written after markdown for them are dropped from the tree it
-// answers. Where they do not come back as definitions of their own at its end - markdown that
-// leaves a fence or a container open takes them in - the markdown is parsed alone, as
-// ParseFragmentHolding parses it.
+// as a reference (parseReferring).
 func ParseFragmentReferring(markdown string, opensDocument bool, labels []string, budget *WriteBudget, live *Node) (*Node, error) {
+	return parseReferring(markdown, labels, func(markdown string) (*Node, error) {
+		return ParseFragmentHolding(markdown, opensDocument, budget, live)
+	})
+}
+
+// ParseFragmentIntoReferring is ParseFragmentInto of markdown written inside a block of type parent
+// of live in which a reference to one of labels is read as a reference (parseReferring), as
+// ParseFragmentReferring reads one written between blocks: an insert into a block is an insert,
+// whose `[^label]` refers to the document's definition as any insert's does (INFRA-4345 R5).
+func ParseFragmentIntoReferring(markdown, parent string, labels []string, budget *WriteBudget, live *Node) (*Node, error) {
+	return parseReferring(markdown, labels, func(markdown string) (*Node, error) {
+		return ParseFragmentInto(markdown, parent, budget, live)
+	})
+}
+
+// parseReferring is markdown as parse reads it with a definition written after it for each of
+// labels, the footnote labels the document or its batch defines outside markdown, that markdown
+// refers to, so each such reference is read as one. The definitions written after markdown are
+// dropped from the tree it answers. Where they do not come back as definitions of their own at
+// its end - markdown that leaves a fence or a container open takes them in - the markdown is
+// parsed alone.
+func parseReferring(markdown string, labels []string, parse func(markdown string) (*Node, error)) (*Node, error) {
 	referred := referredLabels(markdown, labels)
 	if len(referred) == 0 {
-		return ParseFragmentHolding(markdown, opensDocument, budget, live)
+		return parse(markdown)
 	}
 	var full strings.Builder
 	full.WriteString(markdown)
 	for _, label := range referred {
 		full.WriteString("\n\n[^" + escapeFootnoteLabel(label) + "]: " + referringDefinition)
 	}
-	doc, err := ParseFragmentHolding(full.String(), opensDocument, budget, live)
+	doc, err := parse(full.String())
 	if err != nil {
-		return ParseFragmentHolding(markdown, opensDocument, budget, live)
+		return parse(markdown)
 	}
 	kept := slices.DeleteFunc(slices.Clone(doc.Children), func(node *Node) bool {
 		label, _ := node.Attrs["label"].(string)
 		return node.Type == "footnote_definition" && slices.Contains(referred, label) && TextContent(node) == referringDefinition
 	})
 	if len(doc.Children)-len(kept) != len(referred) || len(kept) == 0 {
-		return ParseFragmentHolding(markdown, opensDocument, budget, live)
+		return parse(markdown)
 	}
 	doc.Children = kept
 	return doc, nil

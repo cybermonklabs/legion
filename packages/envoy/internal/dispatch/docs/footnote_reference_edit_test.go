@@ -13,9 +13,10 @@ import (
 // defines that label: a replace whose with ends in `[^1]` in the batch that inserts `[^1]: ...` at
 // the end, an insert of a paragraph referring to a definition the same batch inserts, a replace
 // whose with writes such a paragraph and another block, an insert of a paragraph referring to a
-// definition the document holds, and a replace that does the same. A reference no definition
-// names keeps the text main stores, so no text main stores is refused, and a `[^1]:` line inside
-// a code block the batch inserts is code, which defines nothing (INFRA-4345 R5, from
+// definition the document holds, a replace that does the same, and an insert into a decision
+// referring to a definition the document holds or the same batch inserts. A reference no
+// definition names keeps the text main stores, so no text main stores is refused, and a `[^1]:`
+// line inside a code block the batch inserts is code, which defines nothing (INFRA-4345 R5, from
 // dispatch://INFRA-1134's two cases on GTM-8's proposal, where each read back `\[^1]`).
 func TestAFootnoteReferenceAnEditWritesIsAFootnote(t *testing.T) {
 	t.Parallel()
@@ -73,6 +74,25 @@ func TestAFootnoteReferenceAnEditWritesIsAFootnote(t *testing.T) {
 			markdown: "It happens.[^1]\n\nAnd again.\n\n[^1]: Each range is a note.\n",
 			ops:      []model.EditOp{{Op: "replace", Find: "And again.", With: "And again.[^1]"}},
 			want:     "It happens.[^1]\n\nAnd again.[^1]\n\n[^1]: Each range is a note.\n",
+		},
+		{
+			// An insert into a block reads its markdown as that block's content, which refers to
+			// the document's definitions as any insert's markdown does.
+			name:      "an insert into a block referring to the document's definition",
+			markdown:  ":::decision{#d1}\nWe ship.\n:::\n\nIt happens.[^1]\n\n[^1]: Each range is a note.\n",
+			ops:       []model.EditOp{{Op: "insert", Into: "block:d1", Markdown: "On Friday.[^1]"}},
+			want:      ":::decision{#d1 replaced=\"false\"}\nWe ship.\n\nOn Friday.[^1]\n:::\n\nIt happens.[^1]\n\n[^1]: Each range is a note.\n",
+			referring: "On Friday.",
+		},
+		{
+			name:     "an insert into a block and the insert of its definition, in one batch",
+			markdown: ":::decision{#d1}\nWe ship.\n:::\n",
+			ops: []model.EditOp{
+				{Op: "insert", Into: "block:d1", Markdown: "On Friday.[^1]"},
+				{Op: "insert", After: "end", Markdown: "[^1]: Each range is a note."},
+			},
+			want:      ":::decision{#d1 replaced=\"false\"}\nWe ship.\n\nOn Friday.[^1]\n:::\n\n[^1]: Each range is a note.\n",
+			referring: "On Friday.",
 		},
 		{
 			name:     "a reference no definition names keeps main's text",
