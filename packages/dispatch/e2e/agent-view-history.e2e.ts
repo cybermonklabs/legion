@@ -11,11 +11,14 @@ import {
 
 import { type FakeSession, getSentMessages, setLiveSessions } from "./agents";
 import {
+  disconnectLiveSockets,
   publishAgentStreamFrame,
   publishAgentStreamHistory,
   rebuildThroughResubscribe,
+  rotateLiveSockets,
   setAgentStreamResponder,
 } from "./api";
+import { connect, isLiveSocketUrl } from "./live-socket-watch";
 import { frontLiveView } from "./live-views";
 import { expandedState } from "./settled";
 import { expect, type Locator, test } from "./test";
@@ -763,3 +766,80 @@ test("a top history page proves adjacency before the reconnect gap @phone", asyn
     await context.close();
   }
 });
+
+/** The two rebuilds that go through the live socket itself, beside the drop hook's: the server
+ *  closes every open live socket with 4001, as the socket's bounded age does, or cuts it, as a
+ *  restart does. The page then opens a new socket, and the session's new replay rebuilds the view. */
+const socketRebuilds = [
+  { close: 4001, cut: rotateLiveSockets, name: "a rotation of the live socket" },
+  { close: 1012, cut: disconnectLiveSockets, name: "a reconnect after the live socket is cut" },
+] as const;
+
+for (const rebuild of socketRebuilds) {
+  test(`${rebuild.name} keeps every turn the view showed, in order, with no line between them @phone`, async ({
+    browser,
+  }, testInfo) => {
+    const id = crypto.randomUUID();
+    const conversation = {
+      id: "socket chain",
+      kind: "conversation",
+      seq: 1,
+      v: AGENT_STREAM_PROTOCOL,
+    } satisfies AgentStreamConversationFrame;
+    const text = (index: number) => `Turn ${index} of the session.`;
+    const range = (from: number, to: number) =>
+      Array.from({ length: to - from }, (_, offset) => from + offset);
+    const turnsOf = (from: number, to: number) =>
+      range(from, to).map((index) => turn(index, text(index)));
+    const idsOf = (from: number, to: number) => range(from, to).map((index) => `turn-${index}`);
+    await setLiveSessions([{ ...session, session_id: id }]);
+    // The first replay holds the whole transcript, turns 0-4, so it names no earlier cursor.
+    await publishAgentStreamFrame(
+      id,
+      { conversation, frames: turnsOf(0, 5), session_id: id, v: AGENT_STREAM_PROTOCOL },
+      "replay"
+    );
+
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      if (testInfo.project.name === "iphone") await page.setViewportSize(phone);
+      const closes: (number | undefined)[] = [];
+      await page.routeWebSocket(isLiveSocketUrl, (route) =>
+        connect(route, (code) => closes.push(code))
+      );
+      await page.goto(`/agents/${id}/live`);
+      const thread = frontLiveView(page).getByTestId("agent-thread");
+      const rows = thread.locator("[data-message-id]");
+      const drawnIds = () =>
+        rows.evaluateAll((elements) =>
+          elements.map((element) => element.getAttribute("data-message-id"))
+        );
+      await expect.poll(drawnIds).toEqual(idsOf(0, 5));
+      await publishAgentStreamFrame(id, turn(5, text(5)));
+      await publishAgentStreamFrame(id, turn(6, text(6)));
+      await expect.poll(drawnIds).toEqual(idsOf(0, 7));
+
+      // While the socket is down the session writes turn 7, and its replay now keeps only its
+      // newest five turns: it starts at turn 3 and names a cursor before it.
+      await publishAgentStreamFrame(
+        id,
+        {
+          conversation,
+          earlier: "before turn 3",
+          frames: turnsOf(3, 8),
+          session_id: id,
+          v: AGENT_STREAM_PROTOCOL,
+        },
+        "replay"
+      );
+      await rebuild.cut();
+      await expect.poll(() => closes).toEqual([rebuild.close]);
+      await expect(thread.getByText(text(7), { exact: true })).toBeVisible();
+      await expect.poll(drawnIds).toEqual(idsOf(0, 8));
+      await expect(thread.getByTestId("agent-history-gap")).toHaveCount(0);
+    } finally {
+      await context.close();
+    }
+  });
+}
