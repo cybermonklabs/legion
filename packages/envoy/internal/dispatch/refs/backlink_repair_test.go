@@ -442,7 +442,7 @@ func backlinkServerURL(t *testing.T, database string) *url.URL {
 	t.Helper()
 	server, err := url.Parse(os.Getenv(storetest.DatabaseURLEnv))
 	if err != nil || server.Scheme == "" {
-		t.Fatalf("read %s as a URL: %v", storetest.DatabaseURLEnv, err)
+		t.Fatalf("read %s as a URL: it does not parse or names no scheme", storetest.DatabaseURLEnv)
 	}
 	server.Path = "/" + database
 	return server
@@ -453,7 +453,7 @@ func backlinkServerURL(t *testing.T, database string) *url.URL {
 func dumpBacklinkDatabase(t *testing.T, at *url.URL) string {
 	t.Helper()
 	dump := filepath.Join(t.TempDir(), "dispatch.dump")
-	if out, err := storetest.PostgresCommand(at, "pg_dump", "--format=custom", "--file="+dump).CombinedOutput(); err != nil {
+	if out, err := storetest.PostgresCommand(t, at.String(), "pg_dump", "--format=custom", "--file="+dump).CombinedOutput(); err != nil {
 		t.Fatalf("pg_dump: %v\n%s", err, out)
 	}
 	return dump

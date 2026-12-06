@@ -137,12 +137,12 @@ func cloneDatabase(t *testing.T, database *store.Store) *store.Store {
 		t.Fatal("the URL of the copy does not parse")
 	}
 	dump := filepath.Join(t.TempDir(), "head.dump")
-	if out, err := storetest.PostgresCommand(source, "pg_dump", "--format=custom", "--file="+dump).CombinedOutput(); err != nil {
+	if out, err := storetest.PostgresCommand(t, source.String(), "pg_dump", "--format=custom", "--file="+dump).CombinedOutput(); err != nil {
 		t.Fatalf("pg_dump: %v\n%s", err, out)
 	}
 	// --no-comments skips COMMENT ON EXTENSION statements (such as pgvector's), which fail for a
 	// non-superuser test login that does not own the pre-installed extension.
-	if out, err := storetest.PostgresCommand(copied, "pg_restore", "--no-owner", "--no-privileges", "--no-comments", dump).CombinedOutput(); err != nil {
+	if out, err := storetest.PostgresCommand(t, copied.String(), "pg_restore", "--no-owner", "--no-privileges", "--no-comments", dump).CombinedOutput(); err != nil {
 		t.Fatalf("pg_restore: %v\n%s", err, out)
 	}
 	clone, err := store.Open(ctx, target)

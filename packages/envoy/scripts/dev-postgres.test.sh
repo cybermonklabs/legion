@@ -146,7 +146,7 @@ readonly trailer_command="grep -c -x -- '-- PostgreSQL database cluster dump com
 readonly wait_ready="docker exec dispatch-pg pg_isready -h 127.0.0.1 -U postgres"
 # The mark of every issue's backlink count in each restored database: the first psql writes a
 # \connect to each database and restore-dispatch-dump.sh's call after it, and the second runs them.
-readonly mark_each_database="docker exec dispatch-pg psql -U postgres -Atc 'select format('\''\\connect %I'\'', datname) || chr(10) || '\''do \$\$ begin if to_regprocedure('\'''\''public.backlink_mark_every_issue(text)'\'''\'') is not null then perform public.backlink_mark_every_issue('\'''\''restore'\'''\''); end if; end \$\$;'\'' from pg_database where not datistemplate order by 1' | docker exec -i dispatch-pg psql -U postgres -q --set=ON_ERROR_STOP=1"
+readonly mark_each_database="(set -o pipefail && docker exec dispatch-pg psql -U postgres -Atc 'select format('\''\\connect %I'\'', datname) || chr(10) || '\''do \$\$ begin if to_regprocedure('\'''\''public.backlink_mark_every_issue(text)'\'''\'') is not null then perform public.backlink_mark_every_issue('\'''\''restore'\'''\''); end if; end \$\$;'\'' from pg_database where not datistemplate order by 1' | docker exec -i dispatch-pg psql -U postgres -q --set=ON_ERROR_STOP=1)"
 # The dump-and-restore sequence the refusal prints, every line in this order. The listing and the
 # count of tables and rows run twice, against the old container before the dump and the new one
 # after the restore; the dump's last comment is checked before the old container stops; and every
@@ -247,6 +247,7 @@ printed_dump="$(printed "docker exec dispatch-pg pg_dumpall ")"
 printed_trailer="$(printed "grep -c -x -- ")"
 printed_run="$(printed "docker run ")"
 printed_restore="$(printed "docker exec -i dispatch-pg psql ")"
+printed_mark="$(printed "(set -o pipefail && docker exec dispatch-pg psql -U postgres -Atc ")"
 rm -f "$dump"
 replayed_list="$(replay "$printed_list" </dev/null)"
 replayed_dump="$(replay "$printed_dump" </dev/null)"
@@ -270,6 +271,46 @@ if [ -z "$printed_list" ] || [ -z "$printed_dump" ] || [ -z "$printed_trailer" ]
 else
   printf 'PASS: the printed listing, dump, dump check, run and restore lines paste as they read: the query is one word, the dump lands at its quoted path, the check reads it, the restore reads it back\n'
 fi
+
+# Replay the actual printed mark command with pipefail initially off, as in a fresh caller's
+# shell. Each side records that it ran; the consumer succeeds on empty input when the producer
+# fails. These cases need no PostgreSQL binaries, so the producer-failure regression never skips.
+mkdir -p "${temporary_dir}/bin-mark"
+cat >"${temporary_dir}/bin-mark/docker" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1 $2" = "exec -i" ]; then
+  printf 'ran\n' >"${MARK_RIG:?}.consumer"
+  cat >"${MARK_RIG}.input"
+  exit "${MARK_CONSUMER_STATUS:?}"
+fi
+printf 'ran\n' >"${MARK_RIG:?}.producer"
+if [ "${MARK_PRODUCER_STATUS:?}" -ne 0 ]; then
+  printf 'psql: deliberate mark producer failure\n' >&2
+  exit "$MARK_PRODUCER_STATUS"
+fi
+printf 'mark statement\n'
+EOF
+chmod +x "${temporary_dir}/bin-mark/docker"
+replay_mark_status() {
+  local name="$1" producer="$2" consumer="$3" expected="$4"
+  local rig="${temporary_dir}/mark-$name" mark_status=0 want_input=""
+  env PATH="${temporary_dir}/bin-mark:${PATH}" MARK_RIG="$rig" \
+    MARK_PRODUCER_STATUS="$producer" MARK_CONSUMER_STATUS="$consumer" \
+    bash +o pipefail -c "$printed_mark" >"${rig}.out" 2>"${rig}.err" || mark_status=$?
+  if [ "$producer" -eq 0 ]; then want_input="mark statement"; fi
+  if [ -z "$printed_mark" ] || [ "$mark_status" -ne "$expected" ] \
+    || [ ! -s "${rig}.producer" ] || [ ! -s "${rig}.consumer" ] \
+    || [ "$(cat "${rig}.input" 2>/dev/null)" != "$want_input" ]; then
+    printf 'FAIL: the printed mark pipeline: %s (exit %s, want %s)\n' "$name" "$mark_status" "$expected"
+    printf '  command: %s\n  stderr: %s\n' "$printed_mark" "$(cat "${rig}.err")"
+    failures=$((failures + 1))
+  else
+    printf 'PASS: the printed mark pipeline: %s\n' "$name"
+  fi
+}
+replay_mark_status "producer failure is not masked by a successful empty consumer" 41 0 41
+replay_mark_status "consumer failure fails the command" 0 42 42
+replay_mark_status "success passes the producer output to the consumer" 0 0 0
 
 # A stopped stale container: the sequence starts it first, since pg_dumpall needs a running
 # server, then waits for it to accept connections before the listing and the dump, since a server
@@ -494,7 +535,7 @@ EOF
           fi
           ;;
         "grep -c -x -- "*) printf '%s\n' "$output" >>"${rig}.trailer" ;;
-        "docker exec dispatch-pg psql -U postgres -Atc 'select format("*) printf 'exit %s: %s\n' "$line_status" "$output" >>"${rig}.marked" ;;
+        "(set -o pipefail && docker exec dispatch-pg psql -U postgres -Atc 'select format("*) printf 'exit %s: %s\n' "$line_status" "$output" >>"${rig}.marked" ;;
         "docker exec -i dispatch-pg psql -h 127.0.0.1 -U postgres -q -f - < "*) restored=true ;;
       esac
     done < <(sed -n 's/^dev-postgres:   //p' "$err")

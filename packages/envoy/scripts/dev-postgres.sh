@@ -120,8 +120,10 @@ count_dispatch=(docker exec "$container" psql -U postgres -d dispatch -Atc "sele
 # match, every issue of each restored database is marked for counting again, with the call
 # restore-dispatch-dump.sh makes after its restore (backlink_mark_every_issue): the first psql
 # writes, for each database the listing names, a \connect to it and that call, and the second runs
-# them, stopping at the first that fails. In a database whose migrations have not made the
-# function the call does nothing. It comes after the count, which its mark would move by a row.
+# them, stopping at the first that fails. The pipeline has pipefail in its own subshell, so a
+# failed listing cannot pass as a successful empty input to the second psql. In a database whose
+# migrations have not made the function the call does nothing. It comes after the count, which
+# its mark would move by a row.
 mark_every_issue="do \$\$ begin if to_regprocedure('public.backlink_mark_every_issue(text)') is not null then perform public.backlink_mark_every_issue('restore'); end if; end \$\$"
 sql_quote="'"
 mark_each_database=(docker exec "$container" psql -U postgres -Atc "select format('\\connect %I', datname) || chr(10) || '${mark_every_issue//$sql_quote/$sql_quote$sql_quote};' from pg_database where not datistemplate order by 1")
@@ -148,7 +150,7 @@ steps+=(
   "This counts the tables in the new container's dispatch database and the rows they hold, the dispatch database alone. It must print the same two numbers as the old container did; if either differs (a dump that failed or stopped partway, or a write to the old container's dispatch database after its count), stop here and keep the old container and the dump:"
   "  $(quote "${count_dispatch[@]}")"
   "Then mark every issue's backlink count in each restored database for counting again: the restore wrote every table's rows before it made the triggers, so no row it wrote left the mark Dispatch counts each issue's backlinks again by. In a database Dispatch's migrations have not reached it does nothing:"
-  "  $(quote "${mark_each_database[@]}") | $(quote "${run_marks[@]}")"
+  "  (set -o pipefail && $(quote "${mark_each_database[@]}") | $(quote "${run_marks[@]}"))"
   "These print 1 and 18xxxx once the new container serves the restored data:"
   "  $(quote docker exec "$container" psql -U postgres -Atc "select 1 from pg_available_extensions where name = 'vector'")"
   "  $(quote docker exec "$container" psql -U postgres -Atc 'show server_version_num')"
