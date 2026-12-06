@@ -17,27 +17,39 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The stops of the deploy of the stored fields of priority_members and of the lock's order. The
-// runner commits each migration in its own transaction, in version order, and the release before
-// serves the whole time (cmd/dispatch/README.md, "Database migrations"), so the schema after each
-// migration's commit is one that writes run on until the next migration commits. No such stop may
-// let two transactions of one session deadlock on priority_members_lock and the session's title
-// row.
+// The stops of the deploys of the stored fields of priority_members, of the lock's order and of the
+// stored order. The runner commits each migration in its own transaction, in version order, and the
+// release before serves the whole time (cmd/dispatch/README.md, "Database migrations"), so the
+// schema after each migration's commit is one that writes run on until the next migration commits.
+// No such stop may let two transactions of one session deadlock on priority_members_lock and the
+// session's title row.
 
-// firstPriorityMembersDeployMigration and lastPriorityMembersDeployMigration are the first and the
-// last migration of that deploy: the twins on priority_tuples (20261206010000) and on
-// issue_components (20261206010001), then the stored fields, their triggers with the title's lock,
-// the fields fill's progress row and the in-flight index (20261206010100 to 20261206010103). The
-// deploy before it applies issue_resolved's migrations (20261205103100 to 20261205103102), whose
-// triggers take the lock exclusive at every stop.
-const (
-	firstPriorityMembersDeployMigration = 20261206010000
-	lastPriorityMembersDeployMigration  = 20261206010103
-)
+// priorityMembersDeploy is the first and the last migration of one deploy.
+type priorityMembersDeploy struct{ first, last int }
 
-// priorityMembersDeployStops are the versions a database stands at during the deploy: the version
-// before its first migration (versionBefore) and each of its migrations, in version order, as the
-// store package's migration files number them.
+// priorityMembersDeploys are the first and the last migration of each deploy of priority_members'
+// stored values. The first is the twins on priority_tuples (20261206010000) and on issue_components
+// (20261206010001), then the stored fields, their triggers with the title's lock, the fields fill's
+// progress row and the in-flight index (20261206010100 to 20261206010103). The deploy before it
+// applies issue_resolved's migrations (20261205103100 to 20261205103102), whose triggers take the
+// lock exclusive at every stop. The second is the stored order: its columns with the recompute that
+// writes them, the rank trigger, which takes the lock shared, the order fill's progress row and the
+// index a page of one priority's issues reads (20261206095642 to 20261206095645). The embeddings'
+// index builds between the two (20261206023335 to 20261206023337) take no lock of priority_members
+// and fire no trigger, so they are no stops of either; each stop past them stands on them, as a
+// deploy of the second does.
+var priorityMembersDeploys = []priorityMembersDeploy{
+	{first: 20261206010000, last: 20261206010103},
+	{first: 20261206095642, last: 20261206095645},
+}
+
+// firstPriorityMembersDeployMigration is the first migration of the first deploy, the version before
+// which every stop's database starts (openDeployStop).
+var firstPriorityMembersDeployMigration = priorityMembersDeploys[0].first
+
+// priorityMembersDeployStops are the versions a database stands at during the deploys: the version
+// before the first deploy's first migration (versionBefore) and each migration of either deploy, in
+// version order, as the store package's migration files number them.
 func priorityMembersDeployStops(t *testing.T) []int {
 	t.Helper()
 	entries, err := os.ReadDir("../store/migrations")
@@ -51,8 +63,10 @@ func priorityMembersDeployStops(t *testing.T) []int {
 		if err != nil {
 			t.Fatalf("%s: %v", entry.Name(), err)
 		}
-		if number >= firstPriorityMembersDeployMigration && number <= lastPriorityMembersDeployMigration &&
-			!slices.Contains(stops, number) {
+		inADeploy := slices.ContainsFunc(priorityMembersDeploys, func(deploy priorityMembersDeploy) bool {
+			return number >= deploy.first && number <= deploy.last
+		})
+		if inADeploy && !slices.Contains(stops, number) {
 			stops = append(stops, number)
 		}
 	}
@@ -153,11 +167,12 @@ type deployStopForm struct {
 }
 
 // TestTwoTransactionsOfOneSessionCommitAtOnceAtEveryStopOfTheDeploy migrates a database through
-// each stop of the deploy in turn, from the version before its first migration to its last
-// (priorityMembersDeployStops), the stop after the concurrent build of issues_in_flight included,
-// and at each stop runs five forms of two transactions of one session, each committed at once
-// behind one barrier with neither commit allowed to fail (no 40P01, no lock timeout). A deferred
-// trigger the stop does not have yet queued no event, so its firing is skipped there.
+// each stop of the deploys in turn, from the version before the first deploy's first migration to
+// the second's last (priorityMembersDeployStops: eleven stops, the stops after the concurrent builds
+// of issues_in_flight and of priority_members_order included), and at each stop runs five forms of
+// two transactions of one session, 55 cases in all, each committed at once behind one barrier with
+// neither commit allowed to fail (no 40P01, no lock timeout). A deferred trigger the stop does not
+// have yet queued no event, so its firing is skipped there.
 //
 //   - a_child_made_under_a_member_beside_a_comment: one transaction makes an issue under a member
 //     and appends its issue.created event, as POST /api/v1/issues does, beside a comment of the
@@ -181,8 +196,9 @@ type deployStopForm struct {
 // From 20261206010101 on, events_session_title takes the lock before the title row and every
 // trigger that takes the lock exclusive has its twin, so each first transaction holds the lock
 // exclusive and the other waits for it holding nothing; before it, no trigger takes the lock shared
-// and the title takes no lock. The forms run one after another at a stop: they share its database,
-// whose one lock they are about.
+// and the title takes no lock. The rank trigger of 20261206095643 takes the lock shared, as the
+// fields trigger does, and needs no twin. The forms run one after another at a stop: they share its
+// database, whose one lock they are about.
 //
 // Negative control: the title's replacement moved out of 20261206010101, and the twins on
 // priority_tuples and on issue_components out of 20261206010000 and 20261206010001, into a

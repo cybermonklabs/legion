@@ -33,8 +33,10 @@ import (
 // version's twelve (listingTextsV1, listingTextsV2), the four shapes walked, as read from
 // priority_members (the stored texts, which the server sends once that fill is done, and only for
 // a request that names an `advances` key), and as read from priority_members and issue_resolved
-// (the resolved texts, which it sends in their place once the fill of issue_resolved is done too).
-var listingStatements = slices.Concat(listingTextsV1.statements(), listingTextsV2.statements())
+// (the resolved texts, which it sends in their place once the fill of issue_resolved is done too);
+// and the four of a page of one priority's issues (priorityPageTexts), which /api/v1 sends in place
+// of its paged text for such a page once the fills of priority_members' fields and order are done.
+var listingStatements = slices.Concat(listingTextsV1.statements(), listingTextsV2.statements(), priorityPageTexts.statements())
 
 // statements are texts' twelve texts, the four shapes of each source.
 func (texts listingTexts) statements() []string {
@@ -43,6 +45,21 @@ func (texts listingTexts) statements() []string {
 		all = append(all, shapes.unpaged, shapes.pinned, shapes.paged, shapes.pinnedPaged)
 	}
 	return all
+}
+
+// statements are sources' four texts, the two starts of each source.
+func (sources priorityPageSources) statements() []string {
+	var all []string
+	for _, shapes := range []priorityPageShapes{sources.stored, sources.resolved} {
+		all = append(all, shapes.atOffset, shapes.after)
+	}
+	return all
+}
+
+// isPriorityPageText answers whether statement is one of the texts of a page of one priority's
+// issues (priorityPageTexts), which scanPriorityPage reads.
+func isPriorityPageText(statement string) bool {
+	return slices.Contains(priorityPageTexts.statements(), statement)
 }
 
 // listingRequest makes one GET of target as alice on a context trace counts, holds it to 200 OK,

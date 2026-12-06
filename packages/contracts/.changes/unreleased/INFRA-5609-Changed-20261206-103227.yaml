@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The Dispatch API document and its generated types describe the cursor of a page of one
+  priority's issues: `GET /api/v1/issues` takes `after`, and `IssueSummaryPage` carries
+  `next_after`, which a page of one priority's issues and nothing else answers when more rows
+  follow it, once the server sends that page's own statement (after the fills of
+  `priority_members` are done). Until then such a page carries no `next_after`, so a client pages
+  it by `total`, `limit` and `offset`. A page read by `after` answers `offset` 0: its issues are
+  the rows after the cursor's row, not those at `[offset, offset+limit)`. The field is an
+  addition, so a client that reads none of it reads the page as before.
+time: 2026-12-06T10:32:27Z
+custom:
+    Issue: INFRA-5609
