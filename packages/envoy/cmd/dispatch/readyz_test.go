@@ -149,7 +149,7 @@ func TestReadyzNamesAMiddleMigrationBelowTheHighest(t *testing.T) {
 }
 
 func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
-	for _, pass := range []string{"document-search-fill", "dashboard-assets"} {
+	for _, pass := range []string{"document-search-fill", "issue-sessions-fill", "dashboard-assets"} {
 		t.Run(pass, func(t *testing.T) {
 			db := storetest.Open(t)
 			env := stepEnvironment(t, db)
@@ -567,7 +567,7 @@ func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
 
-	tables := []string{"release_pass_receipts", "document_search_backfill", "session_titles_backfill", "dashboard_build_assets", "parent_status_fix"}
+	tables := []string{"release_pass_receipts", "document_search_backfill", "session_titles_backfill", "issue_sessions_fill", "dashboard_build_assets", "parent_status_fix"}
 	readScans := func() map[string]int64 {
 		return postgresTableStats(t, db, `seq_scan + coalesce(idx_scan, 0)`, tables)
 	}

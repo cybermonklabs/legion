@@ -79,10 +79,10 @@ const fillDocumentSearchBatchQuery = `
 `
 
 // FillDocumentSearch fills 20261101182447's document_search for the documents stored before
-// 20261101182454's trigger went live, and answers how many rows it wrote. The boot runs it
-// after the migrations and before the server serves (cmd/dispatch/main.go): search's document
-// arm reads document_search alone, so a process serving with the table unfilled answers a
-// search with documents missing.
+// 20261101182454's trigger went live, and answers how many rows it wrote. The release pass in
+// cmd/dispatch/release_passes.go runs it after migrations, in migrate or step-off boot. Step-on
+// startup waits for its completion without running it. Search's document arm reads
+// document_search alone, so serving with the table unfilled answers a search with documents missing.
 //
 // A pass already finished costs one row: the progress row 20261101182501 creates says so, and
 // this reads nothing else. Otherwise it loops, each iteration one short transaction that takes

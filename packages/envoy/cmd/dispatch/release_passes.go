@@ -45,6 +45,7 @@ type releasePassEnv struct {
 const (
 	documentSearchReleasePass = iota
 	sessionTitlesReleasePass
+	issueSessionsReleasePass
 	decisionsReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
@@ -89,6 +90,25 @@ var releasePasses = [...]releasePass{
 			filled, err := env.Database.FillSessionTitles(ctx)
 			if err == nil && filled > 0 {
 				slog.Info("dispatch: filled session_titles for the events stored before this release", "rows", filled)
+			}
+			return err
+		},
+	},
+	// issue_sessions (migration 20261204124950) holds each (issue, session) pair named by a
+	// session event with its earliest created_at, 20261204124951's triggers keep it in step from
+	// the deploy on, and this fills it for the events stored before that, in committed batches
+	// (20261204124952's comment). Its two readers are the Legion facts consumer (legionfacts.Run)
+	// and the Legion board's PhaseWorkOf, so it must finish before either starts. A step-off boot
+	// runs this pass before it starts the consumer or listens. A step-on boot waits on
+	// gate.prerequisites in main before constructing the application or starting the consumer:
+	// readiness.Check requires issue_sessions_fill to be empty, even with no dashboard index.
+	// The release before reads events and never issue_sessions, so it serves while this runs.
+	issueSessionsReleasePass: {
+		Name: readiness.PassIssueSessionsFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			filled, err := env.Database.FillIssueSessions(ctx)
+			if err == nil && filled > 0 {
+				slog.Info("dispatch: filled issue_sessions", "rows", filled)
 			}
 			return err
 		},

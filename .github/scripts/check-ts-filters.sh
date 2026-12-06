@@ -14,7 +14,10 @@
 # from. The pairs are hand-kept and few; the file list is derived, which is the point: an import
 # that reaches a new package fails this check on the pull request that writes it, with nobody
 # remembering to widen a list. --listFilesOnly lists the program and stops without checking a
-# type, so this is no second typecheck: the job's own step is what compiles it.
+# type, so this is no second typecheck: the job's own step is what compiles it. A composite
+# program lists its own root files and what it reaches through a package, never the sources of a
+# program it references, so each program of a solution that a job builds with `tsc -b` is a pair
+# of its own.
 #
 # This check lists with tsc, the compiler every typecheck job runs, where the changes job's
 # generation lists with tsgo, so it also cross-checks the generation's listing: a listed block the
@@ -27,7 +30,12 @@
 # contracts, envoy_client (packages/envoy-client and packages/cipher-client),
 # envoy_go_build (packages/envoy/internal/dispatch/pmdoc/gen), pi_shared,
 # pi_envoy, pi_legion_build (packages/pi-legion, in the pi-legion-build job), claude_envoy,
-# dispatch_ui (packages/dispatch and packages/proof-editor), docs (docs/site, in the
+# dispatch_ui (the dashboard's four programs, packages/dispatch/web/tsconfig.app.json,
+# packages/dispatch/web/tsconfig.test.json, packages/dispatch/web/tsconfig.scripts.json and
+# packages/dispatch/e2e/tsconfig.json, which the dispatch-ui-harness job builds with `tsc -b`
+# over their solution, and the proof editor's packages/proof-editor; the
+# scripts program also lists scripts/third-party-notices.ts at the repository's root, which is
+# held to the filter as every listed file inside the repository is), docs (docs/site, in the
 # docs-site.yaml job ci.yaml's docs job calls), conflicts_script (scripts/conflicts) and
 # tooling_checks (scripts/dispatch, scripts/github-apps, scripts/sessions, scripts/approval-eval
 # and scripts/e2e/lib, in the tooling-checks job).

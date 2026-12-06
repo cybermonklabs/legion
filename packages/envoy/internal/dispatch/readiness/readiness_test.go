@@ -38,6 +38,9 @@ func TestReadinessNamesEachIncompletePrerequisite(t *testing.T) {
 		{name: "document search incomplete", change: `update document_search_backfill set done = false`, missing: "pass document-search-fill"},
 		{name: "session titles row present", change: `insert into session_titles_backfill default values`, missing: "pass session-titles-fill"},
 		{name: "session titles table absent", change: `drop table session_titles_backfill`, missing: "pass session-titles-fill"},
+		{name: "issue sessions row present", change: `insert into issue_sessions_fill default values`, missing: "pass issue-sessions-fill"},
+		{name: "issue sessions table absent", change: `drop table issue_sessions_fill`, missing: "pass issue-sessions-fill"},
+		{name: "issue sessions incomplete with no dashboard index", change: `insert into issue_sessions_fill default values`, missing: "pass issue-sessions-fill", configure: func(build *readiness.Build) { build.DashboardBuild = "" }},
 		{name: "decisions receipt absent", change: noDecisions, missing: "pass decisions-phase-1"},
 		{name: "decisions receipt for another build", change: `update release_pass_receipts set build = 'another-release'`, missing: "pass decisions-phase-1"},
 		{name: "old writer added an ask after the receipt", change: unmarkedAsk},
@@ -80,11 +83,11 @@ func TestReadinessNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := make([]string, 0, len(versions)+6)
+	want := make([]string, 0, len(versions)+7)
 	for _, migration := range versions {
 		want = append(want, "migration "+strings.TrimSuffix(migration.Name, ".up.sql"))
 	}
-	want = append(want, "pass document-search-fill", "pass session-titles-fill", "pass decisions-phase-1", "pass parent-status-fix", "pass project-owners", "assets")
+	want = append(want, "pass document-search-fill", "pass session-titles-fill", "pass issue-sessions-fill", "pass decisions-phase-1", "pass parent-status-fix", "pass project-owners", "assets")
 	requireMissing(t, database, readiness.Build{ReleaseBuild: "release", DashboardBuild: "dashboard", ParentStatusRule: true}, want...)
 }
 
@@ -129,6 +132,7 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 	exec(t, database, `
 		update document_search_backfill set done = true;
 		delete from session_titles_backfill;
+		delete from issue_sessions_fill;
 		insert into parent_status_fix (unlinked, moved) values (0, 0);
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'owner');
 		insert into dashboard_builds (build, entry) values ('dashboard', 'assets/main.js');

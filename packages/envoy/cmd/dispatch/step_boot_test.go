@@ -67,7 +67,7 @@ func TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass(t *testing.T
 
 var releaseWriteTables = []string{
 	"schema_migrations", "release_pass_receipts", "document_search_backfill", "session_titles_backfill",
-	"parent_status_fix", "dashboard_builds", "dashboard_assets", "dashboard_build_assets",
+	"issue_sessions_fill", "parent_status_fix", "dashboard_builds", "dashboard_assets", "dashboard_build_assets",
 }
 
 // installDDLWitness counts attempted DDL, even if the statement or transaction rolls back:
@@ -273,6 +273,7 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 			for _, line := range []string{
 				`msg="dispatch: filled document_search for the documents stored before this release"`,
 				`msg="dispatch: filled session_titles for the events stored before this release"`,
+				`msg="dispatch: filled issue_sessions"`,
 				`msg="dispatch: published dashboard assets"`,
 			} {
 				if at := strings.Index(output, line); at < 0 || at >= listening {

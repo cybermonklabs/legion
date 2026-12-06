@@ -38,7 +38,8 @@ import (
 // (spec_check_results), github_rate_limits, whose scope names no repository, or the head
 // repository and the cited issues of a pull request's texts (pull_request_texts.head_repo and
 // .cited_issues). A row of spec_check_results is the record of one CI run, with its repository
-// as the run's results token named it, which the row's in-toto statement holds too: nothing
+// as the run's results token named it, or as Dispatch's read of a CI-results run read it from
+// GitHub, which the row's in-toto statement holds too: nothing
 // updates or deletes such a row, and no read selects or compares by its repository column. The
 // record of Dispatch's own read of a CI-results run (spec_check_run_reads) is written, since its
 // repository is its key (its line, below). No statement of the server writes a pull_request_texts

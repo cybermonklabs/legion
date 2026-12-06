@@ -204,6 +204,8 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_BOOT_REPAIR_RETRY":            {"not-a-duration", nil},
 	"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY":    {"11s", nil},
 	"DISPATCH_TEST_HTTP_DRAIN":                   {"543s", nil},
+	"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT":       {"2345ms", nil},
+	"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT":  {"5678ms", nil},
 	"DISPATCH_TEST_RATE_READING_BEFORE_RESET":    {"61s", nil},
 	"DISPATCH_TEST_OIDC_DISCOVERY_RETRY":         {"2s", nil},
 	"DISPATCH_CLOSE_PULL_REQUESTS":               {"invalid-secret", nil},

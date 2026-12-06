@@ -227,6 +227,7 @@ func TestMigrateExitsNonZeroWhenTheOutsideAnchorCountCannotBeRead(t *testing.T) 
 var undoneReleasePass = map[string]struct{ change, table, verb, missing string }{
 	readiness.PassDocumentSearchFill: {`update document_search_backfill set done = false`, "document_search_backfill", "update", "pass document-search-fill"},
 	readiness.PassSessionTitlesFill:  {`insert into session_titles_backfill default values`, "session_titles_backfill", "delete", "pass session-titles-fill"},
+	readiness.PassIssueSessionsFill:  {`insert into issue_sessions_fill default values`, "issue_sessions_fill", "delete", "pass issue-sessions-fill"},
 	readiness.PassDecisionsPhase1:    {`delete from release_pass_receipts`, "release_pass_receipts", "insert", "pass decisions-phase-1"},
 	readiness.PassParentStatusFix:    {`delete from parent_status_fix`, "parent_status_fix", "insert", "pass parent-status-fix"},
 	readiness.PassProjectOwners:      {migrateOwnerless, "projects", "update", "pass project-owners"},
@@ -370,10 +371,14 @@ func seedReleaseFill(t *testing.T, db *store.Store, documents int) {
 		select 'REL-1', n, 'comment.created', jsonb_build_object('kind','session','id','ses_' || n,
 			'origin', jsonb_build_object('session_title','Title ' || n)), '{}', false, '2026-10-01 UTC'
 		from generate_series(1, 2) n`)
-	// The events' deferred trigger writes titles at commit. Clear them only after it has run.
+	// The events' deferred triggers write titles and issue/session pairs at commit. Clear them
+	// only after those triggers have run so both release fills owe their rows.
 	migrateSQL(t, db, `delete from session_titles;
 		delete from session_titles_backfill;
 		insert into session_titles_backfill default values;
+		delete from issue_sessions;
+		delete from issue_sessions_fill;
+		insert into issue_sessions_fill default values;
 		update document_search_backfill set artifact_id = '00000000-0000-0000-0000-000000000000', done = false;`)
 }
 
@@ -407,6 +412,8 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 				`select count(*) = 1 from parent_status_fix`:                    true,
 				`select count(*) = 2 from document_search`:                      seeded,
 				`select count(*) = 2 from session_titles`:                       seeded,
+				`select count(*) = 2 from issue_sessions`:                       seeded,
+				`select not exists(select 1 from issue_sessions_fill)`:          true,
 				`select not exists(select 1 from projects where owner is null)`: true,
 			} {
 				if got := migrateRead[bool](t, db, sql); got != want {
@@ -491,6 +498,7 @@ func TestAMigrateKilledAfterACommittedFillBatchEndsAsOneUninterruptedRun(t *test
 		`select md5(string_agg(d::text, ',' order by artifact_id)) from document_search d`,
 		`select md5(string_agg(d::text, ',' order by artifact_id)) from document_search_backfill d`,
 		`select md5(string_agg(s::text, ',' order by session_id)) from session_titles s`,
+		`select md5(string_agg(s::text, ',' order by issue_key, session_id)) from issue_sessions s`,
 		`select md5(string_agg(version::text, ',' order by version)) from schema_migrations`,
 		`select md5(string_agg(pass || build, ',' order by pass, build)) from release_pass_receipts`,
 		`select md5(string_agg(build || path, ',' order by build, path)) from dashboard_build_assets`,
