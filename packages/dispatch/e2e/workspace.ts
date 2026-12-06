@@ -10,6 +10,7 @@ import {
   createIssue,
   createProject,
   createProjectDocument,
+  getBroadcast,
   getInbox,
   getIssue,
   patchIssue,
@@ -20,6 +21,7 @@ import {
 } from "./api";
 import {
   awaitDecisionBlock,
+  awaitFact,
   awaitSeededInbox,
   type SeededInboxRow,
 } from "./local-instance-support";
@@ -213,6 +215,24 @@ export async function seedWorkspace({
     (recipient) => recipient.session_id === sessionIds.planner
   );
   if (plannerCopy === undefined) throw new Error("seedWorkspace: the planner received no copy");
+  // The broadcast answers before it delivers: each copy's send runs after the answer
+  // (`broadcasts.go#sendBroadcast`), and a reply to a copy whose send is still pending marks it
+  // sent with no envelope, which the send can then no longer record. So the Planner replies once
+  // every copy's send has settled, and each copy keeps the envelope its send returned, on every
+  // run alike.
+  await awaitFact({
+    boundMs,
+    fact: "seedWorkspace: every copy of the broadcast has settled its send",
+    holds: (pending) => pending.length === 0,
+    // A tenth of a second between reads, as the seed's other waits read.
+    intervalMs: 100,
+    read: async () =>
+      ((await getBroadcast(broadcast.id, alice)).recipients ?? [])
+        .filter((recipient) => recipient.message.deliveries?.[0]?.state === "pending")
+        .map((recipient) => recipient.session_id),
+    show: (pending) => `copies still pending for ${pending.join(", ")}`,
+    signal,
+  });
   await replyToMessageDelivery(
     plannerCopy.message.id,
     { attempt: 1, body: BROADCAST_REPLY },
