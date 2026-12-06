@@ -494,7 +494,7 @@ func writeWindowReview(ctx context.Context, tx pgx.Tx, r PullRequestReview, writ
 // REST name a GitHub App's account `name[bot]`, and GraphQL's Bot.login names the same account
 // `name`, so the intake's review and the reconcile's read of it would otherwise be two rows, and a
 // bot's later opinion would stand beside its earlier one. GraphQL already answers a person named
-// `name` and the App `name[bot]` alike, so this joins no two reviewers the search kept apart.
+// `name` and the App `name[bot]` alike, so this joins no two reviewers the list kept apart.
 func windowReviewer(login string) string {
 	return strings.TrimSuffix(login, "[bot]")
 }

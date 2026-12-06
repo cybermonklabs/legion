@@ -2,15 +2,18 @@ package delivery
 
 // The merge window's reconcile: every WindowReconcileInterval it reads from GitHub the facts the
 // intake records from events (window_facts.go), so a lost event is repaired at the next pass. A
-// pass reads each repository's merge queue, its branch rules, a search of its approved open pull
-// requests and a direct read of each retained pull request the search left out. Every read of a
-// pull request's reviews asks GitHub for the reviews of accounts that can write to the repository
-// alone (writersOnly), the one source of an approval that counts. For approved pull requests it
-// reads failed checks from the listener's CI record, not GitHub's check rollup. An open pull
-// request with no head row gets one through Attributor.RefreshPullRequestHead, and so do an open
-// pull request whose head row holds another head, head branch or base than the read answered, a
-// pull request the read answered closed or merged over an open head row (headRow), and an open
-// pull request an issue link changed (readLinkedHeads).
+// pass reads each repository's merge queue, its branch rules and GitHub's list of open pull
+// requests, records each that holds an approval at any commit, and reads directly each retained
+// pull request the list did not record. The list is GitHub's own record of open pull requests and
+// their reviews: its search index can trail an approval, omitting a pull request whose
+// reviewDecision reads APPROVED. Every read of a pull request's reviews asks GitHub for the reviews
+// of accounts that can write to the repository alone (writersOnly), the one source of an approval
+// that counts. For approved pull requests it reads failed checks from the listener's CI record,
+// not GitHub's check rollup. An open pull request with no head row gets one through
+// Attributor.RefreshPullRequestHead, and so do an open pull request whose head row holds another
+// head, head branch or base than the read answered, a pull request the read answered closed or
+// merged over an open head row (headRow), and an open pull request an issue link changed
+// (readLinkedHeads).
 //
 // A failed pass leaves read_at at the time of the last complete read. When the queue read fails,
 // the last observed membership stays unread. A read that cannot be used for one pull request
@@ -61,6 +64,9 @@ const WindowReconcileInterval = 5 * time.Minute
 // of twice its duration (githubapp.GraphQLWait). The CI reconcile sends no GraphQL query, which
 // leaves 40 for delivery's search and other reads.
 const WindowGraphQLTimePerMinute = 20 * time.Second
+
+// windowOpenPage is the most open pull requests GitHub answers on one page of its list.
+const windowOpenPage = 100
 
 // windowRulePages is the most pages of a branch's rules a pass reads: GitHub answers 100 rules a
 // page, and a branch with more than a thousand is no answer the window can use.
@@ -168,6 +174,8 @@ func (repo windowRepo) spelledAs(nameWithOwner string) (windowRepo, error) {
 // windowPassCost is what a pass spent, and what it could not read, for its log line.
 type windowPassCost struct {
 	queries, points, checksUnread, queueEntriesUnread int
+	// openPages counts answered pages of GitHub's list of open pull requests.
+	openPages int
 	// headsWritten is the head rows read for a pull request that had none, headsRepaired the open
 	// rows read again because the window's read of the pull request disagreed with them or found
 	// it closed or merged, and linkedHeadsRead the rows read for an issue link (readLinkedHeads).
@@ -297,7 +305,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 //     another refresh while reads it was owed are still due.
 //
 // A pull request whose reviews are unread waits for the complete pass, which reads it, by the
-// search or directly (readRetained), whether or not it still holds an approval or a queue place: a
+// list or directly (readRetained), whether or not it still holds an approval or a queue place: a
 // read that failed or was refused, or one past windowReviewPages, is not read again on every wake.
 // A link's read that GitHub refused waits windowLinkRetryAfter before a refresh asks for it again,
 // and the complete pass reads it whatever its wait.
@@ -433,7 +441,7 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 		}
 	}
 	r.logger.Info("dispatch: merge window reconcile pass", "repositories", len(r.repos), "failed", len(errs),
-		"queries", cost.queries, "points", cost.points, "github_time", cost.github, "wait", cost.wait,
+		"queries", cost.queries, "points", cost.points, "open_pages", cost.openPages, "github_time", cost.github, "wait", cost.wait,
 		"checks_unread", cost.checksUnread, "queue_entries_unread", cost.queueEntriesUnread,
 		"heads_written", cost.headsWritten, "heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead,
 		"wall", r.now().Sub(start), "requests", cost.requests.Counts())
@@ -468,7 +476,7 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	if err := r.readLinkedHeads(ctx, repo, cost, true); err != nil {
 		return err
 	}
-	seen, err := r.readApproved(ctx, repo, cost)
+	seen, err := r.readOpen(ctx, repo, cost)
 	if err != nil {
 		return err
 	}
@@ -701,7 +709,7 @@ const windowReviewArgs = `first:20,writersOnly:true`
 // windowReviewNodes is what every read of a pull request's opinionated reviews asks of each one.
 const windowReviewNodes = `pageInfo{hasNextPage endCursor} nodes{databaseId state submittedAt author{login} commit{oid}}`
 
-// windowPullSelection is what the search and the direct read ask of each pull request.
+// windowPullSelection is what the list and the direct read ask of each pull request.
 // GraphQL provides the stack membership, so no per-pull-request REST read is needed.
 const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft stack{number baseRefName} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
 
@@ -762,11 +770,19 @@ type windowGitHubPull struct {
 	StackUnread bool          `json:"-"`
 }
 
-type windowSearchRead struct {
-	Search *struct {
-		PageInfo windowPage         `json:"pageInfo"`
-		Nodes    []windowGitHubPull `json:"nodes"`
-	} `json:"search"`
+// approved is whether p holds an opinionated approval at any commit.
+func (p windowGitHubPull) approved() bool {
+	return slices.ContainsFunc(p.Reviews.Nodes, func(v windowReview) bool { return v.opinion() && v.State == "APPROVED" })
+}
+
+type windowOpenRead struct {
+	Repository *struct {
+		NameWithOwner string `json:"nameWithOwner"`
+		PullRequests  *struct {
+			PageInfo windowPage         `json:"pageInfo"`
+			Nodes    []windowGitHubPull `json:"nodes"`
+		} `json:"pullRequests"`
+	} `json:"repository"`
 }
 
 // windowDirectRead is a direct read's answer: the repository's name as GitHub spells it, and each
@@ -804,45 +820,58 @@ func (d *windowDirectRepository) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-// readApproved reads every page of the search of the repository's approved open pull requests,
-// records each, and answers the numbers it returned. No query asks for statusCheckRollup.
-func (r *WindowReconcile) readApproved(ctx context.Context, repo windowRepo, cost *windowPassCost) (map[int]bool, error) {
+// readOpen reads every page of GitHub's list of the repository's open pull requests, records each
+// that holds an approval at any commit, and answers the numbers it recorded. A pull request with
+// further reviews is read to their end by readPull. No query asks for statusCheckRollup.
+func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *windowPassCost) (map[int]bool, error) {
+	query := `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:` + strconv.Itoa(windowOpenPage) + `,after:$cursor){pageInfo{hasNextPage endCursor} nodes{` + windowPullSelection + `}}}rateLimit{cost}}`
 	seen := map[int]bool{}
 	var cursor *string
 	for {
-		var data windowSearchRead
-		started, err := r.query(ctx, repo, `query($query:String!,$cursor:String){search(type:ISSUE,query:$query,first:20,after:$cursor){pageInfo{hasNextPage endCursor} nodes{... on PullRequest{`+windowPullSelection+`}}}rateLimit{cost}}`,
-			map[string]any{"query": "repo:" + repo.full + " is:pr is:open review:approved", "cursor": cursor}, &data, cost)
+		var data windowOpenRead
+		started, err := r.query(ctx, repo, query,
+			map[string]any{"owner": repo.owner, "name": repo.name, "cursor": cursor}, &data, cost)
 		if err != nil {
 			return nil, err
 		}
-		if data.Search == nil {
-			return nil, errors.New("the approval search returned no data")
+		cost.openPages++
+		if data.Repository == nil || data.Repository.PullRequests == nil {
+			return nil, errors.New("the open pull request list answered no repository")
 		}
-		for _, pull := range data.Search.Nodes {
+		answered, err := repo.spelledAs(data.Repository.NameWithOwner)
+		if err != nil {
+			return nil, err
+		}
+		pulls := data.Repository.PullRequests
+		for _, pull := range pulls.Nodes {
 			if pull.Number <= 0 {
-				return nil, errors.New("the approval search returned a node that is no pull request")
+				return nil, errors.New("the open pull request list returned a node that is no pull request")
 			}
-			seen[pull.Number] = true
-			if _, err := r.readPull(ctx, repo, pull, started, cost); err != nil {
+			if !pull.approved() && !pull.Reviews.PageInfo.HasNextPage {
+				continue
+			}
+			if _, err := r.readPull(ctx, answered, pull, started, cost); err != nil {
 				return nil, err
 			}
+			seen[pull.Number] = true
 		}
-		if !data.Search.PageInfo.HasNextPage {
+		if !pulls.PageInfo.HasNextPage {
 			return seen, nil
 		}
-		if cursor, err = nextWindowCursor(cursor, data.Search.PageInfo); err != nil {
+		if cursor, err = nextWindowCursor(cursor, pulls.PageInfo); err != nil {
 			return nil, err
 		}
 	}
 }
 
-// readRetained reads directly (readDirect) each pull request the search did not return and that is
+// readRetained reads directly (readDirect) each pull request the list did not record and that is
 // not closed, of those Dispatch holds with an APPROVED review, one a writers-only read answered or
 // one an event recorded that no such read has answered yet, as queued, or with its reviews unread.
-// The search index can trail an approval, so only a direct read changes such a row. And only a read
-// that answers clears a pull request's reviews from unread, no event does, so one whose approval
-// went after a failed read is read here too, else the mark would outlive the approval.
+// The list records only open pull requests that hold an approval, or whose further reviews
+// readPull reads: a retained one whose approval is gone, queued without one, whose reviews are
+// unread, or no longer open is read directly. Only a read that answers clears a pull request's
+// reviews from unread, no event does, so one whose approval went after a failed read is read here
+// too, else the mark would outlive the approval.
 func (r *WindowReconcile) readRetained(ctx context.Context, repo windowRepo, seen map[int]bool, cost *windowPassCost) error {
 	rows, err := r.pool.Query(ctx, `
 		select number from pull_request_reviews where repo = $1 and state = 'APPROVED'
@@ -985,8 +1014,7 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 	if err := r.headRow(ctx, repo, p, open, wrote, cost); err != nil || !open {
 		return wrote, err
 	}
-	approved := slices.ContainsFunc(p.Reviews.Nodes, func(v windowReview) bool { return v.opinion() && v.State == "APPROVED" })
-	if wrote && approved {
+	if wrote && p.approved() {
 		return true, r.readChecks(ctx, repo, p.Number, p.Head, cost)
 	}
 	return wrote, nil
@@ -1126,7 +1154,7 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 //     answer about the row.
 //
 // A rate limit ends the pass; any other failure is logged. The next pass tries an open pull
-// request again, since the search or the direct read returns it again. A pull request this read
+// request again, since the list or the direct read returns it again. A pull request this read
 // answered closed or merged is not read again: its reviews went with this read. So a read that
 // leaves its open row as it is (refused, a 404, a server error) or writes it open stays as it is
 // until an event, and the window holds this read's own answer instead (closed_head, writePull),
@@ -1473,10 +1501,11 @@ func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 			return len(e.Path) > i && e.Path[i] == "stack"
 		}
 		switch data := dest.(type) {
-		case *windowSearchRead:
-			if len(e.Path) >= 4 && e.Path[0] == "search" && e.Path[1] == "nodes" && stackField(3) && data.Search != nil {
-				if i, ok := e.Path[2].(float64); ok && i >= 0 && int(i) < len(data.Search.Nodes) {
-					pull = &data.Search.Nodes[int(i)]
+		case *windowOpenRead:
+			if len(e.Path) >= 5 && e.Path[0] == "repository" && e.Path[1] == "pullRequests" && e.Path[2] == "nodes" &&
+				stackField(4) && data.Repository != nil && data.Repository.PullRequests != nil {
+				if i, ok := e.Path[3].(float64); ok && i >= 0 && int(i) < len(data.Repository.PullRequests.Nodes) {
+					pull = &data.Repository.PullRequests.Nodes[int(i)]
 				}
 			}
 		case *windowDirectRead:

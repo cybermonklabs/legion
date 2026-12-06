@@ -15,8 +15,8 @@ import (
 	"time"
 )
 
-// windowHeavyTook is how long each query of windowHeavyPass takes: 11.1 s per 9 queries, as
-// GitHub answered the search pages of cybermonklabs/legion.
+// windowHeavyTook is how long each query of windowHeavyPass takes: 11.1 s per 9 queries, from
+// GitHub's earlier search-page measurement of cybermonklabs/legion, standing in for list pages.
 const windowHeavyTook = 11100 * time.Millisecond / 9
 
 // At the window's share of 20 s a minute (WindowGraphQLTimePerMinute), each query of a pass is
@@ -48,7 +48,7 @@ func TestAHeavyCompletePassStaysWithinItsBound(t *testing.T) {
 
 // windowHeavyPass runs a heavy complete pass on a fake clock, with the reconcile paced to share,
 // and answers each wait and the pass's time on that clock: each query takes windowHeavyTook, over
-// 9 search pages of one repository and 8 of the other, 36 pages of direct reads of 720 retained
+// 9 list pages of one repository and 8 of the other, 36 pages of direct reads of 720 retained
 // approvals, and the two queue reads, 55 queries in all. It fails the test unless the pass made
 // the 55 queries.
 func windowHeavyPass(t *testing.T, share time.Duration) ([]time.Duration, time.Duration) {
@@ -85,14 +85,14 @@ func windowHeavyPass(t *testing.T, share time.Duration) ([]time.Duration, time.D
 		switch {
 		case strings.Contains(body.Query, "mergeQueue"):
 			data["repository"] = map[string]any{"nameWithOwner": name, "defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": "base"}}, "mergeQueue": nil}
-		case strings.Contains(body.Query, "search("):
-			key := fmt.Sprint(body.Variables["query"])
-			pages[key]++
+		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
+			pages[name]++
 			last := 9
-			if strings.Contains(key, "acme/other") {
+			if name == "acme/other" {
 				last = 8
 			}
-			data["search"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": pages[key] < last, "endCursor": fmt.Sprint(pages[key])}, "nodes": []any{}}
+			data["repository"] = map[string]any{"nameWithOwner": name,
+				"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": pages[name] < last, "endCursor": fmt.Sprint(pages[name])}, "nodes": []any{}}}
 		default:
 			repository := map[string]any{"nameWithOwner": name}
 			for i, n := range windowAliasNumbers(body.Variables) {

@@ -51,9 +51,9 @@ func (c *windowTestCI) set(state cistore.State, present bool, err error) {
 }
 
 // windowTestGitHub is a fake of the reads the window reconcile makes of GitHub: the merge queue,
-// the approval search, which answers pulls, and the direct read, which answers direct by number
+// open pull request list, which answers pulls, and the direct read, which answers direct by number
 // and null with a NOT_FOUND error for a number it lacks, as GitHub answers a pull request it
-// refuses, or refuses as a whole while directRefused. The queue and direct reads answer the
+// refuses, or refuses as a whole while directRefused. The queue, list and direct reads answer the
 // repository's nameWithOwner as spelling, the setting's spelling where it is empty. A REST read of
 // a pull request, which only the repair of a missing head row makes, answers rest by number and
 // 404 for a number it lacks. It fails the test on a query that asks for a check rollup, and on a
@@ -66,15 +66,15 @@ type windowTestGitHub struct {
 	mu            sync.Mutex
 	requests      atomic.Int64
 	rulesETag     string
-	restRetry     bool // answer 502 once per pull request, then serve its payload
-	pulls         []map[string]any
+	restRetry     bool             // answer 502 once per pull request, then serve its payload
+	pulls         []map[string]any // The repository's open pull requests, in list order.
 	direct        map[int]map[string]any
 	rest          map[int]map[string]any
 	readers       map[string]bool
 	nextReviews   map[int][]any
 	spelling      string
-	failSearchOf  string // a repository whose search GitHub refuses as a whole
-	stackRefused  bool   // the search refuses its first node's stack fields
+	failListOf    string // A repository whose open pull request list GitHub refuses as a whole.
+	stackRefused  bool   // The list refuses its first node's stack fields.
 	directRefused bool   // GitHub refuses every direct read as a whole
 	beforeQueue   func()
 	beforeDirect  func() // called before the fake answers a direct read, outside its lock
@@ -129,7 +129,7 @@ func windowTestPull(number int, base string) map[string]any {
 }
 
 // newWindowTestReconcile is a reconcile of repos (acme/widgets when none is named) against a
-// fake GitHub whose search answers #7, approved at its head, whose head row is seeded as the
+// fake GitHub whose list answers #7, approved at its head, whose head row is seeded as the
 // pull request's events would have written it. It paces nothing.
 func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*WindowReconcile, *windowTestGitHub) {
 	t.Helper()
@@ -193,25 +193,29 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			number, _ := body.Variables["number"].(float64)
 			data["repository"] = map[string]any{"pullRequest": map[string]any{"latestOpinionatedReviews": map[string]any{
 				"pageInfo": map[string]any{"hasNextPage": false}, "nodes": windowWritersOnly(body.Query, state.nextReviews[int(number)], state.readers)}}}
-		case strings.Contains(body.Query, "search("):
+		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 			if !strings.Contains(body.Query, "stack{") {
-				t.Error("the search does not ask for the pull request's stack")
+				t.Error("the list does not ask for the pull request's stack")
 			}
-			if strings.Contains(fmt.Sprint(body.Variables["query"]), "repo:"+state.failSearchOf+" ") {
+			if fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"]) == state.failListOf {
 				mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": "Something went wrong while executing your query."}}})
 				return
 			}
-			nodes := make([]any, len(state.pulls))
-			for i, pull := range state.pulls {
+			cursor, _ := body.Variables["cursor"].(string)
+			start, _ := strconv.Atoi(cursor)
+			end := min(start+100, len(state.pulls))
+			nodes := make([]any, end-start)
+			for i, pull := range state.pulls[start:end] {
 				nodes[i] = windowWritersPull(body.Query, pull, state.readers)
 			}
 			if state.stackRefused && len(nodes) > 0 {
 				refused := maps.Clone(nodes[0].(map[string]any))
 				refused["stack"] = nil
 				nodes[0] = refused
-				errs = append(errs, map[string]any{"type": "FORBIDDEN", "message": "Resource not accessible by integration", "path": []any{"search", "nodes", 0, "stack"}})
+				errs = append(errs, map[string]any{"type": "FORBIDDEN", "message": "Resource not accessible by integration", "path": []any{"repository", "pullRequests", "nodes", 0, "stack"}})
 			}
-			data["search"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}
+			data["repository"] = map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
+				"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": end < len(state.pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
 		case state.directRefused:
 			state.directReads++
 			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": "Something went wrong while executing your query."}}})
@@ -350,7 +354,7 @@ func factsRow(t *testing.T, r *WindowReconcile, n int) string {
 	return row
 }
 
-// An approval whose review event never arrived is found by the next pass: the search answers #7
+// An approval whose review event never arrived is found by the next pass: the list answers #7
 // approved at its head, the pass records the review, and the write notifies the window's channel.
 // The pass also records the repository's required checks, the code-scanning tool among them.
 func TestWindowReconcileRecordsALostApproval(t *testing.T) {
@@ -449,7 +453,7 @@ func windowAliasNumbers(variables map[string]any) []int {
 	}
 }
 
-// A stacked pull request whose events never said so: #9's base is #8's branch, and the search
+// A stacked pull request whose events never said so: #9's base is #8's branch, and the list
 // answers #9's stack, 3 of trunk main, in the GraphQL fields themselves. The pass records it at
 // #9's head and base, and ReadWindow answers #9 and, through its chain, #8. No pass reads a pull
 // request over REST, though the head rows of #7, #8 and #9 are unread: no link asked for their
@@ -514,14 +518,14 @@ func TestAFailedReconcileMarksNothingUnread(t *testing.T) {
 	}
 	widgets, other := readAt("acme/widgets"), readAt("acme/other")
 	fake.mu.Lock()
-	fake.failSearchOf = "acme/widgets"
+	fake.failListOf = "acme/widgets"
 	fake.mu.Unlock()
 	err := r.Pass(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "acme/widgets") || strings.Contains(err.Error(), "acme/other") {
-		t.Fatalf("the pass whose search of acme/widgets failed = %v, want an error naming acme/widgets alone", err)
+		t.Fatalf("the pass whose list of acme/widgets failed = %v, want an error naming acme/widgets alone", err)
 	}
 	if got, want := factsRow(t, r, 7), "head=head-7 queued=false failed=[] checks=head-7 unread=[]"; got != want {
-		t.Fatalf("#7's facts after a failed search = %s, want %s as the first pass left them", got, want)
+		t.Fatalf("#7's facts after a failed list = %s, want %s as the first pass left them", got, want)
 	}
 	if got := readAt("acme/widgets"); !got.Equal(widgets) {
 		t.Fatalf("acme/widgets' read_at = %v after a failed read, want %v", got, widgets)
@@ -592,7 +596,7 @@ func TestAClosedPullRequestLeavesTheRetainedSet(t *testing.T) {
 // Each writer of pull_request_reviews keys a reviewer by one spelling, GraphQL's: GitHub's webhooks
 // and REST name an App's account `name[bot]`, and GraphQL's Bot.login names it `name`. A row for
 // each writer, each with a bot and a person: the intake's review envelope, and the reconcile's
-// search. The rows are read from the table, since an approval the intake recorded counts for
+// list. The rows are read from the table, since an approval the intake recorded counts for
 // nothing until a writers-only read answers it, and ReadWindow answers none such.
 func TestBothWritersKeyAReviewerByOneSpelling(t *testing.T) {
 	t.Parallel()
@@ -745,10 +749,14 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 			t.Fatalf("pass %d: got %d log entries, want %d: %s", i+1, len(lines), i+1, lines)
 		}
 		var logged struct {
-			Requests []githubapp.RequestCount `json:"requests"`
+			Requests  []githubapp.RequestCount `json:"requests"`
+			OpenPages int                      `json:"open_pages"`
 		}
 		if err := json.Unmarshal([]byte(lines[i]), &logged); err != nil {
 			t.Fatal(err)
+		}
+		if logged.OpenPages != 1 {
+			t.Errorf("pass %d logged %d open pull request pages, want 1", i+1, logged.OpenPages)
 		}
 		var total int64
 		for _, entry := range logged.Requests {
@@ -912,9 +920,10 @@ func windowCapture(t *testing.T, kind string) (map[string]any, json.RawMessage) 
 }
 
 // The reconcile reads GitHub's own answers as TestWindowReconcileLive captured them from
-// cybermonklabs/legion (testdata/window_*.json): its merge queue, the first page of its approval
-// search, served as the last, a direct read of a merged pull request, and its branch rules. Each
-// searched pull request is recorded at its head with each of its opinionated reviews, each queue
+// cybermonklabs/legion (testdata/window_*.json): its merge queue, a captured search page served as
+// the last page of the open pull request list, a direct read of a merged pull request, and its
+// branch rules. Each listed pull request with an approval at any commit is recorded at its head
+// with each of its opinionated reviews; one with none gets no facts row unless queued. Each queue
 // entry is queued and its head a merge group, the rules give ci-ok, pr-title and the CodeQL tool,
 // and the merged pull request leaves the retained set.
 func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
@@ -927,17 +936,7 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	var page struct {
 		Data struct {
 			Search struct {
-				PageInfo map[string]any `json:"pageInfo"`
-				Nodes    []struct {
-					Number  int    `json:"number"`
-					Head    string `json:"headRefOid"`
-					Reviews struct {
-						PageInfo windowPage `json:"pageInfo"`
-						Nodes    []struct {
-							State string `json:"state"`
-						} `json:"nodes"`
-					} `json:"latestOpinionatedReviews"`
-				} `json:"nodes"`
+				Nodes []windowGitHubPull `json:"nodes"`
 			} `json:"search"`
 			RateLimit any `json:"rateLimit"`
 		} `json:"data"`
@@ -945,11 +944,11 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	if err := json.Unmarshal(searched, &page); err != nil {
 		t.Fatal(err)
 	}
-	var lastPage map[string]any
-	if err := json.Unmarshal(searched, &lastPage); err != nil {
-		t.Fatal(err)
-	}
-	lastPage["data"].(map[string]any)["search"].(map[string]any)["pageInfo"].(map[string]any)["hasNextPage"] = false
+	lastPage := map[string]any{"data": map[string]any{
+		"repository": map[string]any{"nameWithOwner": "cybermonklabs/legion",
+			"pullRequests": map[string]any{"pageInfo": windowPage{}, "nodes": page.Data.Search.Nodes}},
+		"rateLimit": page.Data.RateLimit,
+	}}
 	var queued struct {
 		Data struct {
 			Repository struct {
@@ -971,6 +970,10 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	if err := json.Unmarshal(queue, &queued); err != nil {
 		t.Fatal(err)
 	}
+	queuedNumbers := map[int]bool{}
+	for _, entry := range queued.Data.Repository.Queue.Entries.Nodes {
+		queuedNumbers[entry.Pull.Number] = true
+	}
 	merged := int(directVariables["n0"].(float64))
 	var directAnswer struct {
 		Data struct {
@@ -981,7 +984,7 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		t.Fatalf("decode the captured direct read: %v", err)
 	}
 	if len(page.Data.Search.Nodes) == 0 || len(queued.Data.Repository.Queue.Entries.Nodes) == 0 {
-		t.Fatalf("the captures hold %d searched and %d queued pull requests, want some of each", len(page.Data.Search.Nodes), len(queued.Data.Repository.Queue.Entries.Nodes))
+		t.Fatalf("the captures hold %d listed and %d queued pull requests, want some of each", len(page.Data.Search.Nodes), len(queued.Data.Repository.Queue.Entries.Nodes))
 	}
 	fake := newFakeGitHub(t)
 	fake.handle("POST /graphql", func(w http.ResponseWriter, req *http.Request) {
@@ -995,11 +998,11 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		switch {
 		case strings.Contains(body.Query, "mergeQueue"):
 			_, _ = w.Write(queue)
-		case strings.Contains(body.Query, "search("):
+		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 			mustEncode(t, w, lastPage)
 		case strings.Contains(body.Query, "pullRequest(number:$n0)"):
 			// The captured merged pull request where the batch asks for it; a queued pull request
-			// beyond the captured search page, which no capture answers, null as a refusal.
+			// beyond the captured list page, which no capture answers, null as a refusal.
 			repository := map[string]any{}
 			var errs []any
 			for i, n := range windowAliasNumbers(body.Variables) {
@@ -1044,15 +1047,28 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		if pull.Reviews.PageInfo.HasNextPage {
 			t.Fatalf("the captured #%d has a second page of reviews, which this test does not serve", pull.Number)
 		}
-		var head string
+		opinions := 0
+		for _, review := range pull.Reviews.Nodes {
+			if review.opinion() {
+				opinions++
+			}
+		}
+		var head *string
 		var reviews int
 		if err := pool.QueryRow(ctx, `
-			select f.head_sha, (select count(*) from pull_request_reviews r where r.repo = f.repo and r.number = f.number)
-			from pull_request_window_facts f where f.repo = 'cybermonklabs/legion' and f.number = $1`, pull.Number).Scan(&head, &reviews); err != nil {
-			t.Fatalf("the facts of the searched #%d: %v", pull.Number, err)
+			select (select head_sha from pull_request_window_facts where repo = 'cybermonklabs/legion' and number = $1),
+				(select count(*) from pull_request_reviews where repo = 'cybermonklabs/legion' and number = $1)`,
+			pull.Number).Scan(&head, &reviews); err != nil {
+			t.Fatalf("the facts of the listed #%d: %v", pull.Number, err)
 		}
-		if head != pull.Head || reviews != len(pull.Reviews.Nodes) {
-			t.Fatalf("the searched #%d is recorded at %s with %d reviews, want %s with %d", pull.Number, head, reviews, pull.Head, len(pull.Reviews.Nodes))
+		if !pull.approved() {
+			if (head != nil && !queuedNumbers[pull.Number]) || reviews != 0 {
+				t.Fatalf("the unapproved listed #%d: head %v, %d reviews, queued %t; want no facts unless queued and no reviews", pull.Number, head, reviews, queuedNumbers[pull.Number])
+			}
+			continue
+		}
+		if head == nil || *head != pull.Head || reviews != opinions {
+			t.Fatalf("the approved listed #%d is recorded at %v with %d reviews, want %s with %d", pull.Number, head, reviews, pull.Head, opinions)
 		}
 	}
 	for _, entry := range queued.Data.Repository.Queue.Entries.Nodes {

@@ -49,11 +49,14 @@ A queue move does not establish queue membership.
 A queue move, a submitted approval or a review read interrupted by a newer event wakes `WindowReconcile` on `dispatch_merge_window_refresh`.
 The refresh reads repositories with a queue move due and pull requests with reviews that need confirmation.
 The same loop attempts a complete read every five minutes to recover missed events.
+Each complete read lists GitHub's open pull requests, 100 a page, with their writers-only reviews instead of using the approval search index.
+It records each pull request with an approval at any commit and reads retained approvals, queued pull requests and unread reviews directly when the list did not record them.
+The pass logs the number of list pages as `open_pages`.
 A sibling's refresh does not satisfy a due complete read under the shared `merge-window-reconcile` lease.
 A failed queue read marks queue membership unread.
 A failed direct or paginated writers-only read marks the affected reviews unread until the next complete read reads those pull requests again, approved or not.
 A failed or absent read of the CI record marks the head's checks unread.
-A failed search or rules read does not advance the repository's last complete read time.
+A failed list or rules read does not advance the repository's last complete read time.
 A complete read revalidates an unchanged, complete short first page of the default branch's rules with a conditional read, and reuses the decoded rules only for the same repository, branch and App installation.
 Each complete read and each refresh counts every HTTP request it sends to GitHub, by endpoint, repository, installation and answer, through an observer on the read's context (`githubapp.WithRequestObserver`), and logs the counts as `requests`.
 Retries, attribution reads, installation lookups and token mints count too.
