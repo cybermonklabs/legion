@@ -133,8 +133,8 @@ type outboxDispatch struct {
 	messages     []string
 	getErr       error
 	statusErr    error
-	// statusApplied makes a SetStatusAt take the status on the issue the fake's reads answer with,
-	// whatever statusErr then answers: the write Dispatch committed and whose answer was lost.
+	// statusApplied makes a SetStatusAt take the status and advance LastSeq on the issue the
+	// fake's reads answer with, whatever statusErr then answers: the committed write, its answer lost.
 	statusApplied  bool
 	messageReadErr error
 	postErr        error
@@ -176,6 +176,7 @@ func (d *outboxDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, status
 	d.statuses = append(d.statuses, status)
 	if d.statusApplied {
 		d.issue.Status = status
+		d.issue.LastSeq++
 	}
 	return dispatch.Issue{}, d.statusErr
 }
