@@ -1,0 +1,5 @@
+kind: Fixed
+body: The object pass now finds a document's create event through an artifact-id index instead of reading every event of the document's issue.
+time: 2026-12-06T19:47:05Z
+custom:
+    Issue: INFRA-7740
