@@ -1,3 +1,4 @@
+/** @stack real asserts in the live editor before the past version */
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createIssue, createProject, editArtifact, getArtifact, getIssueArtifactText } from "./api";
 import { documentEditor, openSpec, pickVersion } from "./editor";
