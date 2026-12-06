@@ -652,13 +652,13 @@ const smallCoverageCorpusKey = "the small coverage corpus (openSmallCoverageCorp
 // of the server, makes the load's commit read as unflushed again until the WAL writer flushes
 // that later commit. The checkpoint Postgres forces before it copies a database does not prevent
 // it, since a commit after the copy raises the group's LSN past what that checkpoint flushed. CI's
-// test server runs synchronous_commit=off, and other tests, of this package and of others, commit
-// on it at the same time. Freezing needs no hint bit: it reads the load's commit from the commit
-// log itself (heap_prepare_freeze_tuple and heap_pre_freeze_checks in heapam.c), and a frozen
-// row's inserting transaction reads as FrozenTransactionId, which every later vacuum counts as
-// committed and as old enough that no transaction can still see it running, so a clone's vacuum
-// marks every page of the loaded table all-visible. Every Postgres name here is from PostgreSQL
-// 18's source (src/backend/access/heap/ and src/backend/access/transam/clog.c).
+// test servers and a pod's (legion-testpg) run synchronous_commit=off, and other tests, of this
+// package and of others, commit on them at the same time. Freezing needs no hint bit: it reads the
+// load's commit from the commit log itself (heap_prepare_freeze_tuple and heap_pre_freeze_checks
+// in heapam.c), and a frozen row's inserting transaction reads as FrozenTransactionId, which every
+// later vacuum counts as committed and as old enough that no transaction can still see it running,
+// so a clone's vacuum marks every page of the loaded table all-visible. Every Postgres name here is
+// from PostgreSQL 18's source (src/backend/access/heap/ and src/backend/access/transam/clog.c).
 //
 // So each clone starts with every row of embeddings frozen, but not necessarily with every page
 // all-visible in its visibility map: the template's freeze marks only the pages on which it could
