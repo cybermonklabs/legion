@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The merge window no longer judges a head without a pull request whose approval no writers-only
+  read has returned yet. When a reviewer approved a pull request again, the review event
+  overwrote the approval the last writers-only read had returned, and until the refresh read it
+  again, about two seconds, the window left the pull request out: a head it shared with another
+  pull request was judged by that one alone and could post a success, and a lower-ranked
+  conflicting pull request could pass it. Such a pull request now has its reviews unread
+  (`delivery.ReadWindow`) and gets a verdict of its own (`mergewindow.Evaluate`), Not judged
+  until the read returns the approval, so neither verdict is a success.
+time: 2026-12-06T02:34:49Z
+custom:
+  Issue: INFRA-7889
