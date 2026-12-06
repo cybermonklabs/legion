@@ -526,8 +526,6 @@ const deadlineCleanup = deadlineCancelTimeout + watchCloseTimeout + LockTimeout 
 // (retryBudgetRefusal), so the package's tests tell that refusal from an attempt's failure.
 var errNegativeRetryBudget = errors.New("a Locking's RetryBudget is zero, for LockTimeoutRetryBudget, or positive")
 
-// retryBudgetRefusal is the refusal of what name under l, errNegativeRetryBudget, where l's
-// RetryBudget is negative, and nil otherwise.
 func (l Locking) retryBudgetRefusal(what, name string) error {
 	if l.RetryBudget < 0 {
 		return fmt.Errorf("%s %s: %w; its RetryBudget is %v", what, name, errNegativeRetryBudget, l.RetryBudget)
@@ -681,7 +679,7 @@ func (l Locking) RetryVersionTableLockTimeouts(ctx context.Context, table string
 // (the first lock's, l's IndexBuildTimeout for a non-transactional migration's build or drop, or
 // else l's Timeout, Pin's, which a migration that sets its own lock_timeout replaces for its own
 // waits), or Pin's (l's timeoutSetting) for a version table step that Postgres cancelled with a
-// bare SQLSTATE 55P03; and, on every attempt but the last, the pause before the next. Where a
+// bare SQLSTATE 55P03; and, on each WARN before a pause, that pause. Where a
 // pause wakes past the end of the budget, the WARN that ends the step comes after that pause and
 // names the attempt before it.
 func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, timedOut func(error) bool, attempt func(context.Context) error) error {
@@ -729,9 +727,7 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 
 // triesAgain is the rule for a step's next attempt once its run has spent spent of budget: it
 // runs, after pause, only while spent plus pause fits within budget, so a next attempt due exactly
-// at the budget still runs. retryLockTimeouts asks it after each timed-out attempt, with the next
-// pause, and again once that pause has run, with its time charged and no pause; AttemptsWithin
-// counts by it too.
+// at the budget still runs; AttemptsWithin counts by it too.
 func triesAgain(spent, pause, budget time.Duration) bool { return spent+pause <= budget }
 
 // nextPause is the pause after pause between a step's timed-out attempts: twice it, at most
