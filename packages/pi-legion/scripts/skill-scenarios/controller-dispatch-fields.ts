@@ -75,7 +75,7 @@ const BODY = exclusions(
 );
 
 const EDIT_OPERATIONS = exclusions([
-  under("ops.[]", "after before block find markdown op type with"),
+  under("ops.[]", "after before block find into markdown op type with"),
   "operation input; judged from the edit's authoritative readback",
 ]);
 const DOCUMENT_PRECONDITION = exclusions([
