@@ -1,4 +1,10 @@
-import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  type QueryKey,
+  type UseQueryResult,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefCallback,
@@ -52,6 +58,7 @@ import { focusOnDocument } from "../shell/roving";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import {
   DetailsErrorLine,
+  type DetailsErrorLineProps,
   retryRead,
   useRetryHandOff,
   useSaidFailure,
@@ -173,6 +180,30 @@ function useIssueTitles(keys: readonly string[], reading: boolean) {
   return { queryKey: read.queryKey, titles };
 }
 
+/** The line of a row's names read of titles (`useIssueTitles`) while it stands failed
+ *  (`standsFailed`), with the row's titles' Retry (`retry`, `useTitlesRetry`), and nothing
+ *  otherwise. The row draws its issues by their keys meanwhile, and says so rather than drawing
+ *  keys alone as though they had none: Blocked by's, Blocks', Merges after's and Merges before's
+ *  alike. The row calls it in its own render rather than drawing a component handed `titles`:
+ *  TanStack Query re-renders the row only on a change to the fields of the result the row read,
+ *  and React's development build reads every field of an object prop that changed as it diffs a
+ *  component's props, which would re-render the row on each change of the read - its fetch
+ *  starting too - where the row reads `isFetching` and `error` only while the read stands failed. */
+function titlesReadFailure(
+  titles: UseQueryResult<ReferenceTargetsAnswer>,
+  retry: Pick<DetailsErrorLineProps, "onRetry" | "retryRef">
+): ReactNode {
+  return standsFailed(titles) ? (
+    <DetailsErrorLine
+      error={titles.error}
+      failure={titles.errorUpdateCount}
+      message={TITLES_READ_FAILED}
+      {...retry}
+      retrying={titles.isFetching}
+    />
+  ) : null;
+}
+
 /**
  * One list of issues this one names, in its row of Details: the issues it waits on to start
  * (`blocked_by`) or merges after (`merge_after`), with the control that edits the list
@@ -231,17 +262,7 @@ function IssueLinksRow({
         titleOf={(key) => issueTitleIn(titles.data, key)}
         write={write}
       />
-      {/* The issues are drawn by their keys where their titles could not be read, and the row
-          says so rather than drawing keys alone as though they had none. */}
-      {standsFailed(titles) ? (
-        <DetailsErrorLine
-          error={titles.error}
-          failure={titles.errorUpdateCount}
-          message={TITLES_READ_FAILED}
-          {...titlesRetry}
-          retrying={titles.isFetching}
-        />
-      ) : null}
+      {titlesReadFailure(titles, titlesRetry)}
     </Row>
   );
 }
@@ -267,15 +288,7 @@ function MergesBeforeRow({ issue, reading }: { issue: IssueDetails; reading: boo
   return (
     <Row glyph={ARROW_UP_TO_BAR} label={PROPERTY_LABELS.merge_before} valueRef={value}>
       <IssueList issues={later.map((key) => ({ key, title: issueTitleIn(titles.data, key) }))} />
-      {standsFailed(titles) ? (
-        <DetailsErrorLine
-          error={titles.error}
-          failure={titles.errorUpdateCount}
-          message={TITLES_READ_FAILED}
-          {...titlesRetry}
-          retrying={titles.isFetching}
-        />
-      ) : null}
+      {titlesReadFailure(titles, titlesRetry)}
     </Row>
   );
 }
@@ -819,15 +832,7 @@ export function IssueMarginPanel({
           ) : (
             <>
               <IssueList issues={blocks} />
-              {standsFailed(waitingTitles) ? (
-                <DetailsErrorLine
-                  error={waitingTitles.error}
-                  failure={waitingTitles.errorUpdateCount}
-                  message={TITLES_READ_FAILED}
-                  {...waitingRetry}
-                  retrying={waitingTitles.isFetching}
-                />
-              ) : null}
+              {titlesReadFailure(waitingTitles, waitingRetry)}
             </>
           )}
         </Row>
