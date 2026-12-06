@@ -79,10 +79,15 @@ const (
 	// grants nothing: it decides no request, releases no secret value and writes no row, so a
 	// caller holding it alone can read the broker's history and change none of it.
 	readsGrantLog
-	// countsDeveloperBoxTokens lets Dispatch count one project's live developer-box tokens before
-	// it completes a switch to private. The count names no token, person or session and changes
-	// nothing. Dispatch's server alone holds this power.
-	countsDeveloperBoxTokens
+	// countsOutsideTokens lets Dispatch count one project's live tokens outside its own
+	// identities before it completes a switch to private. The count names no token, person or
+	// session and changes nothing. Dispatch's server alone holds this power.
+	countsOutsideTokens
+	// fencesClosingProjects lets Dispatch have the broker fence a project's closing state before
+	// it completes a switch to private: from then on the broker refuses a token that lists the
+	// project to every identity outside it on an answer read before the fence. The fence names no
+	// token, person or session, and only refuses. Dispatch's server alone holds this power.
+	fencesClosingProjects
 )
 
 // Account is a caller of the accountAuth routes: the name BROKER_API_ACCOUNTS gives its
@@ -100,10 +105,10 @@ func (a Account) may(p power) bool { return p != noPower && a.powers&p == p }
 
 // accountPowers is the broker's whole table of caller names: every name BROKER_API_ACCOUNTS may
 // give a ServiceAccount, and what that name may do. dispatch is Dispatch's server, which relays a
-// person's decisions, reads tokens back and counts a project's developer-box tokens before a
-// switch to private; listener is the Envoy listener, which reads a token back and relays no
-// decision; access-review is the identity a quarterly access review calls as, which reads the
-// grant log and nothing else. The review is a third name rather than another of
+// person's decisions, reads tokens back, and counts a project's outside tokens and fences its
+// closing state before a switch to private; listener is the Envoy listener, which reads a token
+// back and relays no decision; access-review is the identity a quarterly access review calls as,
+// which reads the grant log and nothing else. The review is a third name rather than another of
 // Dispatch's powers because Dispatch's server already holds approval authority over every
 // person's secrets: giving the whole audit trail to that same name would widen what one stolen
 // token reads, while the review identity decides nothing and so is safe to hand to whoever runs
@@ -111,7 +116,7 @@ func (a Account) may(p power) bool { return p != noPower && a.powers&p == p }
 // label: a name this table does not know refuses the broker's boot.
 var accountPowers = map[string]power{
 	"access-review": readsGrantLog,
-	"dispatch":      readsTokensBack | relaysDecisions | countsDeveloperBoxTokens,
+	"dispatch":      readsTokensBack | relaysDecisions | countsOutsideTokens | fencesClosingProjects,
 	"listener":      readsTokensBack,
 }
 
@@ -648,13 +653,26 @@ func routes() []apiRoute {
 		// Dispatch's load, not a security bound. The edge-listener entries are read whether or not
 		// the broker runs the NATS auth service.
 		{http.MethodGet, "/v1/project-repositories", edgeListenerAuth((*server).projectRepositories)},
-		// Count live developer-box tokens that list ?project=<KEY>, including tokens narrowed
-		// to reading. Dispatch reads the count before it completes a switch to private. The
-		// answer gives the project, live_tokens and last_expires_at (RFC 3339 UTC, or null when
-		// the count is zero). It names no token, person or session and changes nothing.
-		// The query must name one project key (400 PROJECT_INPUT). If the store cannot answer,
-		// the route returns 503 DATABASE_UNAVAILABLE, not a count. Only Dispatch may call it.
-		{http.MethodGet, "/v1/admin/machine-tokens", accountAuth(countsDeveloperBoxTokens, (*server).countMachineTokens)},
+		// Count the live tokens that list ?project=<KEY> outside the project's own identities,
+		// including tokens narrowed to reading: every token whose stored own_project is not the
+		// project, whatever kind of trade minted it (store.Store.LiveOutsideTokens). Dispatch reads
+		// the count before it completes a switch to private. The answer gives the project,
+		// live_tokens, last_expires_at (RFC 3339 UTC, or null when the count is zero), counted
+		// ("outside", what live_tokens counts) and daemon_listed (whether an account entry fixes
+		// the session legion-daemon:<KEY>). It names no token, person or session and changes
+		// nothing. The query must name one project key (400 PROJECT_INPUT). If the store cannot
+		// answer, the route returns 503 DATABASE_UNAVAILABLE, not a count. Only Dispatch may call it.
+		{http.MethodGet, "/v1/admin/machine-tokens", accountAuth(countsOutsideTokens, (*server).countOutsideTokens)},
+		// Fence one closing state of a project, body {project, closing_since}: the broker takes
+		// the project's exclusive count lock, so it waits for every mint that holds the shared
+		// one, writes the fence and answers {project, closing_since, fenced_at, daemon_listed} once
+		// it has committed; from then on every mint of an identity outside the project refuses a
+		// token that lists it on an answer asked before fenced_at. A second call for the same pair
+		// answers the row it finds. A body that names no project key or no closing_since is 400
+		// CLOSING_FENCE_INPUT; a broker that reads no project's state (BROKER_PROJECT_ACCESS_URL
+		// unset) answers 409 PROJECT_STATE_UNREAD and writes no fence; a store that cannot answer
+		// is 503 DATABASE_UNAVAILABLE. Only Dispatch may call it.
+		{http.MethodPost, "/v1/admin/closing-fences", accountAuth(fencesClosingProjects, (*server).fenceClosingProject)},
 		// List the calling credential's operator's own logins, their machines' logins and the token
 		// logins of the accounts BROKER_POD_OPERATORS maps to them, as Dispatch's machine-logins
 		// page lists them, without the service logins that page also lists. This route, the machine

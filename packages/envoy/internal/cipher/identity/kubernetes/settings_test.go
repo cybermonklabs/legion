@@ -259,14 +259,18 @@ func TestLoadRefusesAnAccountTwoExchangeSettingsList(t *testing.T) {
 	}
 }
 
-// TestMentionsSaysWhatEachEntryGivesTheAccount pins what config's BROKER_POD_OPERATORS check
-// reads of this provider: an account entry's person, or none for an entry naming neither a person
-// nor a project, a job entry's list under BROKER_EXCHANGE_JOB_ACCOUNTS, and a read entry's
-// service, and nothing for an account of another kind.
+// TestMentionsSaysWhatEachEntryGivesTheAccount pins what config's BROKER_POD_OPERATORS and
+// BROKER_POD_REGISTRARS checks read of this provider: an account entry's person, or none for an
+// entry naming neither a person nor a project, and the project whose Legion daemon an entry that
+// fixes legion-daemon:<its project> makes the account, and no project for an entry that fixes
+// another project's daemon session; a job entry's list under BROKER_EXCHANGE_JOB_ACCOUNTS, and a
+// read entry's service, and nothing for an account of another kind.
 func TestMentionsSaysWhatEachEntryGivesTheAccount(t *testing.T) {
 	const person, personless, reader = "system:serviceaccount:example-ns:example-worker", "system:serviceaccount:example-ns:example-probe", "system:serviceaccount:example-ns:example-reader"
+	const daemon, otherDaemonSession = "system:serviceaccount:legion-system:legion-example-daemon", "system:serviceaccount:legion-system:legion-misnamed-daemon"
 	e := withExchange()
-	e["BROKER_EXCHANGE_ACCOUNTS"] = person + "=EXAMPLE=ada@example.com " + personless + "=="
+	e["BROKER_EXCHANGE_ACCOUNTS"] = person + "=EXAMPLE=ada@example.com " + personless + "== " +
+		daemon + "=EXAMPLE=ada@example.com=legion-daemon:EXAMPLE " + otherDaemonSession + "=EXAMPLE=ada@example.com=legion-daemon:OTHER"
 	e["BROKER_EXCHANGE_READ_ACCOUNTS"] = reader + "=example-reader=example-reader-session"
 	e["BROKER_EXCHANGE_JOB_ACCOUNTS"] = jobAccount + "=public,PRIVA"
 	c, err := kubernetes.LoadConfig(getenv(e))
@@ -279,6 +283,8 @@ func TestMentionsSaysWhatEachEntryGivesTheAccount(t *testing.T) {
 	}{
 		{person, identity.Mention{Variable: "BROKER_EXCHANGE_ACCOUNTS", Person: "ada@example.com"}},
 		{personless, identity.Mention{Variable: "BROKER_EXCHANGE_ACCOUNTS"}},
+		{daemon, identity.Mention{Variable: "BROKER_EXCHANGE_ACCOUNTS", Person: "ada@example.com", Daemon: "EXAMPLE"}},
+		{otherDaemonSession, identity.Mention{Variable: "BROKER_EXCHANGE_ACCOUNTS", Person: "ada@example.com"}},
 		{reader, identity.Mention{Variable: "BROKER_EXCHANGE_READ_ACCOUNTS", Service: "example-reader", ReadOnly: true}},
 		{jobAccount, identity.Mention{Variable: "BROKER_EXCHANGE_JOB_ACCOUNTS", Job: jobList(t, "public,PRIVA")}},
 	} {

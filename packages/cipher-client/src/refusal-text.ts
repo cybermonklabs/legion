@@ -350,7 +350,17 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   // the `person` scope for restricted members sends, kept so that this client prints that reason.
   "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell how long the token may live; try again\\.",
   "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again\\.",
+  // A token that lists a closing or private project, for an identity outside it: the broker's
+  // sentence now (`projectClosed`), and the one a broker before that release sends to a developer
+  // box, kept so that this client prints that reason. Beside them, the broker's fence of the
+  // project's closing state (`projectFenced`), and a trade refused because Dispatch could not be
+  // asked the project's state, with no answer or before the broker's first read of it since it
+  // started (`stateUnread`).
+  `The token names the project ${PROJECT_SLOT}, which is private or turning private, and only the project's own identities get a token that lists it: its daemon, the accounts of its private placement and, for its results alone, its results workflow\\.`,
   `The token names the project ${PROJECT_SLOT}, which is private or turning private, and a developer box gets no token of such a project: work on it in a session of the project's own namespace\\.`,
+  `The token names the project ${PROJECT_SLOT}, whose closing state this broker fenced after the answer this trade rests on was read, and only the project's own identities get a token that lists it from then on: trade again once Dispatch answers the project public\\.`,
+  `Dispatch could not be asked whether the project ${PROJECT_SLOT} is closing or private; try again\\.`,
+  `Dispatch could not be asked whether the project ${PROJECT_SLOT} is closing or private, and this broker has read no answer of it since it started; try again\\.`,
   `The session name '${SESSION_SLOT}' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last [0-9]{1,4} days\\. Ask under a name of your own\\.`,
   `No registration says this pod may write under the session name '${SESSION_SLOT}'\\. A pod writes under a session name its deployment registered for it\\.`,
   `Refused: this pod's registration for session '${SESSION_SLOT}' is bound to another key; a role trades only for its own session\\.`,

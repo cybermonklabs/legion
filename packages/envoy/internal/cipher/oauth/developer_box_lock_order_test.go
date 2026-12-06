@@ -11,20 +11,21 @@ import (
 )
 
 // TestADeveloperBoxStoreChecksItsAnswersAgeOnlyOnceItHoldsTheLock checks the order that the
-// count's 0 rests on: a developer-box store takes the shared lock of each project it lists first,
-// and checks its answers' age only then. Here a count holds the project's exclusive lock when the
-// store reaches its lock, so the store waits there. While it waits, the project closes and the
-// store's answer ages past projectaccess.CacheTTL. Once the count ends, the store finds its answer
-// too old, rolls back, reads Dispatch again and is refused invalid_target, and nothing is stored.
-// A store that checked the age before it took the lock would pass that check on its young answer,
-// wait at the lock, and commit its token after the count that answered 0.
+// count's 0 rests on: a store of a token that lists a project, a developer box's here, takes the
+// shared lock of each project it lists first, and checks its answers' age only then. Here a count
+// holds the project's exclusive lock when the store reaches its lock, so the store waits there.
+// While it waits, the project closes and the store's answer ages past projectaccess.CacheTTL. Once
+// the count ends, the store finds its answer too old, rolls back, reads Dispatch again and is
+// refused invalid_target, and nothing is stored. A store that checked the age before it took the
+// lock would pass that check on its young answer, wait at the lock, and commit its token after the
+// count that answered 0.
 func TestADeveloperBoxStoreChecksItsAnswersAgeOnlyOnceItHoldsTheLock(t *testing.T) {
 	t.Parallel()
 	f, key, machine, closed := newDeveloperBoxFenceFixture(t)
 	ctx := testwait.Context(t)
 	before := f.tokenRows(t)
 
-	// The count in progress: the exclusive lock store.Store.LiveDeveloperBoxTokens takes.
+	// The count in progress: the exclusive lock store.Store.LiveOutsideTokens takes.
 	count, err := f.pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +56,7 @@ func TestADeveloperBoxStoreChecksItsAnswersAgeOnlyOnceItHoldsTheLock(t *testing.
 	if after := f.tokenRows(t); after != before {
 		t.Fatalf("token rows after the refused trade = %d, want %d", after, before)
 	}
-	if got, err := (&store.Store{Pool: f.pool}).LiveDeveloperBoxTokens(ctx, project); err != nil || got.Live != 0 {
+	if got, err := (&store.Store{Pool: f.pool}).LiveOutsideTokens(ctx, project); err != nil || got.Live != 0 {
 		t.Fatalf("count after the refused trade = %d, %v; want 0 with no error", got.Live, err)
 	}
 }

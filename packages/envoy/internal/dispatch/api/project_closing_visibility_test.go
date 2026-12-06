@@ -33,7 +33,7 @@ func TestTheSwitchFloorCountsFromTheClosingStatesVisibility(t *testing.T) {
 	}
 	broker := &httptest.Server{Listener: listener, Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		counts.Add(1)
-		WriteJSON(w, http.StatusOK, map[string]any{"project": key, "live_tokens": 0, "last_expires_at": nil})
+		WriteJSON(w, http.StatusOK, map[string]any{"project": key, "live_tokens": 0, "last_expires_at": nil, "counted": "outside", "daemon_listed": false})
 	})}}
 	broker.Start()
 	t.Cleanup(broker.Close)

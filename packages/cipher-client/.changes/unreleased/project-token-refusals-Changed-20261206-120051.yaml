@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The client displays the broker's project-closing, closing-fence and unread-state refusals.
+  Only valid project keys can fill their project slots; tokens and other untrusted text stay
+  withheld. Refusals from older broker releases remain readable.
+time: 2026-12-06T12:00:51Z
+custom:
+    Issue: project-token-refusals

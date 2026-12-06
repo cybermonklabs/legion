@@ -70,7 +70,7 @@ func TestSwitchRefusedWhileDevboxTokenLive(t *testing.T) {
 		if count > 0 {
 			last = &expiry
 		}
-		WriteJSON(w, http.StatusOK, map[string]any{"project": project, "live_tokens": count, "last_expires_at": last})
+		WriteJSON(w, http.StatusOK, map[string]any{"project": project, "live_tokens": count, "last_expires_at": last, "counted": "outside", "daemon_listed": false})
 	})}}
 	broker.Start()
 	t.Cleanup(broker.Close)

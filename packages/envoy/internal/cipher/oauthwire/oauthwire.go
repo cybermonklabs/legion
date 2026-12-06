@@ -474,12 +474,26 @@ const ClaimCI = "ci"
 // decide function writes it as true when exchange.Claims.DeveloperBox is true: a machine login's
 // trade, a Dispatch sign-in's trade, or a person's sign-in on a machine. The mark does not depend
 // on project scope or read narrowing. Every agent on the box can read such a token. The claim is
-// absent from every other token, including an operator entry's named token. The exchange checks
-// Dispatch's closed_to_developer_boxes answer for projects the token lists
-// (oauth.Provider.projectAccess). The broker counts live marked tokens that list a project for
-// Dispatch's switch to private (store.Store.LiveDeveloperBoxTokens).
+// absent from every other token, including an operator entry's named token. This release's broker
+// reads none of it: its gate holds every identity that is not a project's own to one rule
+// (oauth.Provider.projectAccess), and its count reads ClaimOwnProject
+// (store.Store.LiveOutsideTokens). The exchange still writes it because a broker of the release
+// before, serving the same database while a roll runs, counts the live marked tokens that list a
+// project for Dispatch's switch to private, so it counts the developer-box tokens this one mints.
 // Introspection answers nothing of it.
 const ClaimDeveloperBox = "developer_box"
+
+// ClaimOwnProject is the stored session claim that names the one project a token's identity is
+// its own for: the project's Legion daemon, an account of its private placement whose entry gives
+// its tokens that project alone (BROKER_PRIVATE_PLACEMENT_NAMESPACES), and a result entry's run
+// and each results token minted from its grant. The exchange's decide and the minted grant's token
+// (oauth.Provider.MintGrantToken) write it, both through the one rule (oauth's ownProject), and
+// it is absent from every other token. The broker's count of the tokens Dispatch's switch to
+// private waits for counts each live token that lists a project and whose claim is not that
+// project (store.Store.LiveOutsideTokens), so a row minted before the claim existed counts as
+// outside until it expires or is revoked. Introspection answers nothing of it, since
+// Introspection names its fields one by one, so it reaches no resource server.
+const ClaimOwnProject = "own_project"
 
 // CIRunOf is the run a stored row carries under ClaimCI, read back through the one declaration it
 // was written with (CIRun), and nil for a row that carries none. The store hands a row's claims

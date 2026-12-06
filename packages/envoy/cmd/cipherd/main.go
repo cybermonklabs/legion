@@ -591,9 +591,11 @@ func main() {
 	// subject token and the listed identities read above. The grant is composed either way: a
 	// broker told about no issuer accepts no subject token at all, which boot.Open said once at
 	// boot rather than leaving an operator to read it out of a refusal. The launcher credential
-	// and the sign-in are minted and recorded only for a type whose provider names one.
+	// and the sign-in are minted and recorded only for a type whose provider names one. Each
+	// project's private placement (BROKER_PRIVATE_PLACEMENT_NAMESPACES) decides which accounts are
+	// that project's own identities beside its daemon and its results workflow.
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
-		PersonSignIns: enroll.PersonSignIns(endUnrecordedSignIns(projectAccess))}
+		PersonSignIns: enroll.PersonSignIns(endUnrecordedSignIns(projectAccess)), PrivatePlacements: cfg.PrivatePlacementNamespaces}
 	// The hold of refused people (internal/cipher/hold) asks Dispatch through the exchange's own
 	// client, so the two share one cache of person answers and one call per person, and answers
 	// from what that client keeps in person_standing (projectClient.Keep, above) for when Dispatch

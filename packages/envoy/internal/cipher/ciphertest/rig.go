@@ -29,6 +29,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -203,9 +204,13 @@ type Rig struct {
 	// enroll.Service. So a change SetPodOperator makes reaches all three.
 	podOperators map[string]string
 	// deps and providerOptions are what NewRig wired its broker with, which
-	// ReplicaWithoutDispatchSignIn wires a second broker on the same database with.
+	// ReplicaWithoutDispatchSignIn and Replica wire a second broker on the same database with.
 	deps            api.Deps
 	providerOptions []ProviderOption
+	// dispatch is the Dispatch WithDispatchAccess named, on which Replica builds a client of its
+	// own, and holdRequiresDeadline the gate's deadline rule; dispatch is nil without that option.
+	dispatch             *rigDispatch
+	holdRequiresDeadline bool
 }
 
 // Option changes how NewRig wires its broker.
@@ -221,6 +226,11 @@ type rigConfig struct {
 	// projectAccessNow is the clock WithDispatchAccess gives the client and the gate; nil is the
 	// wall clock.
 	projectAccessNow func() time.Time
+	// dispatch is the Dispatch WithDispatchAccess names, which Replica builds a client of its own
+	// on; nil without it.
+	dispatch *rigDispatch
+	// projectDaemons are the projects WithProjectDaemon gives a daemon of their own, in order.
+	projectDaemons []string
 	// projects is WithProjectAccess: the token exchange's own check of projects and member kinds,
 	// for a test that gives it a reader of its own.
 	projects projectaccess.Access
@@ -294,6 +304,10 @@ type providerConfig struct {
 	// google is WithGoogleIssuer's issuer; nil configures no Google issuer, as a broker with
 	// BROKER_GOOGLE_OIDC_AUDIENCE unset has none.
 	google *oidctest.Issuer
+	// privatePlacements is BROKER_PRIVATE_PLACEMENT_NAMESPACES as the token exchange reads it
+	// (oauth.ExchangeConfig.PrivatePlacements): PrivatePlacementNamespaces for a Rig given a
+	// project's daemon (WithProjectDaemon), and none otherwise.
+	privatePlacements exchange.PrivatePlacements
 }
 
 // WithGoogleIssuer gives the provider's token exchange google as its Google issuer, as a broker
@@ -345,7 +359,17 @@ func WithDispatchAccess(baseURL string, account ciphertoken.Account, now func() 
 			c.projectAccess.UseClock(now)
 		}
 		c.projectAccessNow = now
+		c.dispatch = &rigDispatch{baseURL: baseURL, account: account, now: now}
 	}
+}
+
+// rigDispatch is the Dispatch a Rig's broker asks (WithDispatchAccess): its base URL, the account
+// token the broker presents there and the clock its client is timed by, which Replica builds a
+// second client on.
+type rigDispatch struct {
+	baseURL string
+	account ciphertoken.Account
+	now     func() time.Time
 }
 
 // WithProjectAccess gives the broker's token exchange access as its check of what Dispatch says
@@ -465,6 +489,15 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	if config.profiles != "" {
 		loader.Profiles = policytest.Profiles(t, config.profiles)
 	}
+	// A Rig given a project's daemon registers each service BROKER_SERVICES binds as an owner a
+	// secret may name, as main's serviceNames does, so a test holds a secret of legion-daemon's and
+	// asks it from a pod of each service.
+	if len(config.projectDaemons) > 0 {
+		loader.Services = []string{"legion-daemon"}
+		for _, project := range config.projectDaemons {
+			loader.Services = append(loader.Services, ProjectDaemonService(project))
+		}
+	}
 	cur := policytest.Metered(t, loader, registry)
 
 	mux := http.NewServeMux()
@@ -506,6 +539,26 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	for _, pod := range []string{WorkerAccount, ExchangeRolesAccount, ExchangeAccount} {
 		podRegistrars[api.PodRegistrar{Registrar: DaemonAccount, Pod: pod}] = struct{}{}
 	}
+	// Each project's daemon WithProjectDaemon gives, as its deployment's rows give it: its own
+	// login and service, the enroller pair to legion-daemon, its private placement's two accounts
+	// bound to its service and paired with it as their registrar, ExchangeRolesAccount paired with
+	// it too, and its exchange entries (projectDaemonEntries).
+	var serviceEnrollers map[string][]string
+	var exchangeEntries []string
+	for _, project := range config.projectDaemons {
+		service, daemon := ProjectDaemonService(project), ProjectDaemonAccount(project)
+		serviceLogins[daemon] = service
+		if serviceEnrollers == nil {
+			serviceEnrollers = map[string][]string{}
+		}
+		serviceEnrollers[service] = []string{"legion-daemon"}
+		for _, pod := range []string{PrivatePodAccount(project), PrivateSessionsAccount(project), ExchangeRolesAccount} {
+			podRegistrars[api.PodRegistrar{Registrar: daemon, Pod: pod}] = struct{}{}
+		}
+		servicesByAccount[PrivatePodAccount(project)] = service
+		servicesByAccount[PrivateSessionsAccount(project)] = service
+		exchangeEntries = append(exchangeEntries, projectDaemonEntries(project, operator)...)
+	}
 	// Projects is set below only when the rig holds a Dispatch client: config.projectAccess is a
 	// *projectaccess.Client, and a nil one put in the interface field is a non-nil Access that
 	// panics at its first read, so a rig with no client would ask Dispatch on every enrollment.
@@ -513,10 +566,10 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// The rig's identity registry is built once here: it reads every launcher credential's subject
 	// and spells every pod principal enrollment and requests act on, and the OAuth provider's
 	// exchange trades through the same one, as cmd/cipherd gives all three the one registry.
-	identities := newIdentities(t, issuer, nil)
+	identities := newIdentities(t, issuer, nil, exchangeEntries...)
 	enr := &enroll.Service{
 		Store: st, Lease: config.lease, Pod: identities.Pods().PodVerifier([]string{podAudience}),
-		ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount, PodOperators: podOperators,
+		ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount, ServiceEnrollers: serviceEnrollers, PodOperators: podOperators,
 		Subjects: identities, Policy: identities.Policy(),
 	}
 	enr.Chain = enroll.NewChainVerifier(st, srv.URL, time.Minute)
@@ -537,6 +590,12 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		Store: st, Policy: cur, Secrets: secretStore, PendingTTL: 12 * time.Hour,
 		Audience: srv.URL, EdgeAudience: edgeURL, Skew: time.Minute, Replay: enr.Replay, Minters: config.minters,
 		PodOperators: podOperators, Subjects: identities,
+	}
+	// A Rig given a project's daemon decides which service each pod asks as by BROKER_SERVICES and
+	// BROKER_SERVICE_ENROLLERS, as main's request machine does (requests.Machine.ServicesByAccount),
+	// so a pod a daemon enrols asks as the service its account is bound to.
+	if len(config.projectDaemons) > 0 {
+		reqMachine.ServicesByAccount, reqMachine.ServiceEnrollers = servicesByAccount, serviceEnrollers
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
 	// The request machine reads a credential's project from the same entries the exchange mints
@@ -568,6 +627,13 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	providerOptions = append(providerOptions, func(c *providerConfig) {
 		c.accessLifetime, c.dispatchSignIn = config.accessLifetime, !config.dispatchSignInOff
 	})
+	if len(config.projectDaemons) > 0 {
+		placements, err := exchange.ParsePrivatePlacements(PrivatePlacementNamespaces)
+		if err != nil {
+			t.Fatalf("ciphertest: %s: %v", PrivatePlacementNamespaces, err)
+		}
+		providerOptions = append(providerOptions, func(c *providerConfig) { c.privatePlacements = placements })
+	}
 	provider := NewOAuthProvider(t, st, issuer, providerOptions...)
 	mach := &machine.Service{
 		Store: st, Enroll: enr, Policy: cur,
@@ -613,6 +679,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		podIssuer: issuer, podKey: podKey,
 		serviceLogins: serviceLogins, podOperators: podOperators,
 		deps: deps, providerOptions: providerOptions,
+		dispatch: config.dispatch, holdRequiresDeadline: config.holdRequiresDeadline,
 	}
 	rig.UIToken = rig.MintAccountToken(t, APIAccount, time.Hour)
 	rig.ListenerToken = rig.MintAccountToken(t, ListenerAccount, time.Hour)
@@ -637,22 +704,25 @@ const MachineLoginURL = "https://dispatch.example/credentials/machine"
 // newIdentities is the identity registry a rig's broker trades on, built as cmd/cipherd builds it
 // from its identity settings: its one stand-in issuer is both the cluster, whose tokens a pod
 // enrolls and a listed caller authenticates with at podAudience, and GitHub; it lists the four
-// accounts and the one workflow the Rig's constants name. With google nil it lists no machine, so
-// there is no box a person could have signed in on and no domain to hold one to. A google issuer
-// adds the google provider WithGoogleIssuer describes: google as BROKER_GOOGLE_OIDC_ISSUER, its
-// machine and person audiences, and the one fleet BROKER_SIGNIN_DEVICE_AUDIENCE needs, with still
-// no sign-in domain.
-func newIdentities(t *testing.T, issuer, google *oidctest.Issuer) *identity.Registry {
+// accounts and the one workflow the Rig's constants name, and each BROKER_EXCHANGE_ACCOUNTS entry
+// of more beside them (a project daemon's, projectDaemonEntries). With google nil it lists no
+// machine, so there is no box a person could have signed in on and no domain to hold one to. A
+// google issuer adds the google provider WithGoogleIssuer describes: google as
+// BROKER_GOOGLE_OIDC_ISSUER, its machine and person audiences, and the one fleet
+// BROKER_SIGNIN_DEVICE_AUDIENCE needs, with still no sign-in domain.
+func newIdentities(t *testing.T, issuer, google *oidctest.Issuer, more ...string) *identity.Registry {
 	t.Helper()
 	env := map[string]string{
 		"BROKER_K8S_OIDC_ISSUER": issuer.URL(), "BROKER_K8S_OIDC_AUDIENCE": podAudience,
 		"BROKER_EXCHANGE_K8S_AUDIENCE":    ExchangeAudience,
 		"BROKER_EXCHANGE_GITHUB_ISSUER":   issuer.URL(),
 		"BROKER_EXCHANGE_GITHUB_AUDIENCE": githubAudience,
-		"BROKER_EXCHANGE_ACCOUNTS": ExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + ExchangeSession +
-			" " + ExchangeRolesAccount + "=" + ExchangeProject + "=" + ExchangePerson +
-			" " + DaemonExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + DaemonExchangeSession +
-			" " + OtherProjectAccount + "=" + OtherProject + "=" + ExchangePerson + "=" + OtherProjectSession,
+		"BROKER_EXCHANGE_ACCOUNTS": strings.Join(append([]string{
+			ExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + ExchangeSession,
+			ExchangeRolesAccount + "=" + ExchangeProject + "=" + ExchangePerson,
+			DaemonExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + DaemonExchangeSession,
+			OtherProjectAccount + "=" + OtherProject + "=" + ExchangePerson + "=" + OtherProjectSession,
+		}, more...), " "),
 		"BROKER_EXCHANGE_WORKFLOWS": ExchangeRepository + "=" + ExchangeWorkflow + "=" + ExchangeRef + "=" + ExchangeProject + "=" + ExchangePerson,
 	}
 	if google != nil {
@@ -771,9 +841,10 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		identities = newIdentities(t, issuer, config.google)
 	}
 	exchangeConfig := oauth.ExchangeConfig{
-		Registry: identities,
-		Projects: config.projectAccess,
-		Hold:     config.hold,
+		Registry:          identities,
+		Projects:          config.projectAccess,
+		Hold:              config.hold,
+		PrivatePlacements: config.privatePlacements,
 	}
 	if config.google != nil {
 		exchangeConfig.MachineCredentials = (&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}).MachineCredentials()

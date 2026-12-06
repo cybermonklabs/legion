@@ -7,8 +7,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// developerBoxLockKey is the shared SQL expression for the advisory lock that orders a project's
-// developer-box token stores against its count.
+// developerBoxLockKey is the shared SQL expression for the advisory lock that orders every mint
+// of a token that lists a project against the project's count (store.Store.LiveOutsideTokens) and
+// its closing fence (store.Store.FenceClosing). Its key string stays developer-box/<project>, the
+// one a broker of the release before took for its developer-box stores, so the two serialise
+// against one count and one fence while a roll runs.
 func developerBoxLockKey(projectSQL string) string {
 	return `hashtextextended('developer-box/' || ` + projectSQL + `, 0)`
 }
@@ -34,7 +37,8 @@ func (s *Store) LockDeveloperBoxProjects(ctx context.Context, projects []string)
 	return nil
 }
 
-// LockDeveloperBoxCount takes the project's exclusive lock in the caller's transaction.
+// LockDeveloperBoxCount takes the project's exclusive lock in the caller's transaction: the count
+// and the fence take it, so each waits for every mint that holds the shared lock.
 func LockDeveloperBoxCount(ctx context.Context, tx pgx.Tx, project string) error {
 	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(`+developerBoxLockKey("$1")+`)`, project)
 	return err

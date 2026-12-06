@@ -1,12 +1,12 @@
 // account_powers_test.go drives the REAL compiled broker with three accounts in
 // BROKER_API_ACCOUNTS — one calling as dispatch, one as listener, one as access-review — over
 // HTTP, on a real Postgres, against a local OpenID issuer standing in for the cluster's. Being
-// listed is not being allowed: the caller's name says which of the broker's sixteen named-caller
-// routes that account reaches. The listener is refused the thirteen relay routes, the developer-box
-// count and the grant log. The access-review caller reads the grant log and is refused the other
-// fifteen. The dispatch caller reaches all fifteen of its own, including introspection and the
-// count, and is refused the grant log. Nothing here is a unit test — the binary is the one
-// cmd/cipherd builds and every request crosses a socket.
+// listed is not being allowed: the caller's name says which of the broker's seventeen named-caller
+// routes that account reaches. The listener is refused the thirteen relay routes, the outside-token
+// count, the closing fence and the grant log. The access-review caller reads the grant log and is
+// refused the other sixteen. The dispatch caller reaches all sixteen of its own, including
+// introspection, the count and the fence, and is refused the grant log. Nothing here is a unit
+// test — the binary is the one cmd/cipherd builds and every request crosses a socket.
 package main
 
 import (
@@ -60,12 +60,12 @@ const (
 // accountAuth authenticates from each of them. The listener caller, listed for introspection
 // alone, is refused each of the thirteen relay routes — approve, deny, dismiss, both
 // revoke-by-approver, the RFC 7009 token revocation, both person sign-in routes, the replaced
-// account's revoke and the count of what a person holds among them — as well as the developer-box
-// count and the grant log, with 403 ACCOUNT_LACKS_POWER naming itself and the route. It still reads
-// a token back. The access-review caller reads the grant log and is refused the other fifteen
-// the same way. The dispatch caller reaches all fifteen of its own, including introspection and
-// the developer-box count, and is refused the grant log: the broker's audit trail is not another
-// of the powers the name that decides already holds.
+// account's revoke and the count of what a person holds among them — as well as the outside-token
+// count, the closing fence and the grant log, with 403 ACCOUNT_LACKS_POWER naming itself and the
+// route. It still reads a token back. The access-review caller reads the grant log and is refused
+// the other sixteen the same way. The dispatch caller reaches all sixteen of its own, including
+// introspection, the outside-token count and the closing fence, and is refused the grant log: the
+// broker's audit trail is not another of the powers the name that decides already holds.
 func TestAListedAccountReachesOnlyItsOwnRoutes(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -131,8 +131,13 @@ func TestAListedAccountReachesOnlyItsOwnRoutes(t *testing.T) {
 		// refuses 400 before it writes anything.
 		{method: http.MethodPost, pattern: "/v1/person-subjects/revoke", path: "/v1/person-subjects/revoke",
 			contentType: "application/json", body: `{"person":"` + powersApprover + `","issuer":"https://accounts.google.com","subject":"1","holder_subject":"1"}`, caller: dispatchCaller},
-		// Dispatch reads the count of live developer-box tokens that list PRIV.
+		// Dispatch reads the count of live outside tokens that list PRIV.
 		{method: http.MethodGet, pattern: "/v1/admin/machine-tokens", path: "/v1/admin/machine-tokens?project=PRIV", caller: dispatchCaller},
+		// Dispatch asks for the fence of PRIV's closing state; this broker reads no project's
+		// state, so the fence it reaches answers 409 PROJECT_STATE_UNREAD, which is no refusal of
+		// the caller.
+		{method: http.MethodPost, pattern: "/v1/admin/closing-fences", path: "/v1/admin/closing-fences",
+			contentType: "application/json", body: `{"project":"PRIV","closing_since":"2026-12-01T00:00:00Z"}`, caller: dispatchCaller},
 		// The review's own route, called for a period that closed long ago, so the answer the
 		// review gets here is a page of the grant log rather than a refusal of its period.
 		{method: http.MethodGet, pattern: grantLogRoute, path: grantLogQuery, caller: reviewCaller},

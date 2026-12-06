@@ -46,6 +46,34 @@ The docs site's "Operating the broker" page
 everything the broker depends on, and its generated configuration reference lists every variable
 with its default.
 
+`BROKER_PRIVATE_PLACEMENT_NAMESPACES` names every project's private placement with
+whitespace-separated namespace patterns, for example `legion-{key} legion-{key}-sessions`.
+Each pattern must contain `{key}` once; the broker replaces it with the project key in lower
+case. Startup refuses duplicate patterns and patterns that cannot produce a valid Kubernetes
+namespace for every project key. Unset, no namespace is a private placement.
+A token listing a closing or private project is issued only to that project's own identities:
+its daemon, Kubernetes accounts in its private placement whose entries name that project alone,
+and its results workflow, for results alone. Each daemon has its own account and fixes
+`legion-daemon:<KEY>` in `BROKER_EXCHANGE_ACCOUNTS`. A `BROKER_POD_REGISTRARS` pair into a private
+placement is refused at startup unless the registrar is that project's daemon account.
+
+With `BROKER_PROJECT_ACCESS_URL` set, the token exchange reads every listed project's state,
+including the projects listed by a public-scope job token. An empty list needs no state read.
+During a Dispatch outage, the broker uses the last answer its own process read, however old.
+A process that has read no answer of a listed project refuses `temporarily_unavailable`;
+an answer an earlier process kept in Postgres does not suffice. The approver's member-kind
+check still serves a kept full-member answer for at most one hour.
+
+Only Dispatch may read `GET /v1/admin/machine-tokens?project=<KEY>` or write
+`POST /v1/admin/closing-fences` with `project` and the RFC 3339 `closing_since`.
+The count includes every live outside token listing that project, including narrowed tokens
+and public-scope job tokens; it excludes tokens carrying that project's `own_project`.
+Its answer includes `counted: "outside"` and `daemon_listed`. A fence waits for in-flight
+mints holding the project's shared lock, then refuses outside mints based on an answer read
+before the fence. Repeating the same project's `closing_since` returns the same fence.
+The fence answer also includes `daemon_listed`. With `BROKER_PROJECT_ACCESS_URL` unset,
+the fence route returns `409 PROJECT_STATE_UNREAD` and writes nothing.
+
 `BROKER_NATS_SERVICES` accepts `private-projects/-/*=<account>` for infrastructure that reads
 the `envoy_private_projects` KV bucket.
 The middle `-` means no machine id; the scope must be `*`, because a bucket watch reads all

@@ -189,33 +189,90 @@ func (c *Client) Pending(ctx context.Context, approver string) (json.RawMessage,
 	return c.do(ctx, http.MethodGet, "/v1/pending?"+query.Encode(), nil)
 }
 
-// DeveloperBoxTokens is the number of live developer-box tokens that list the requested project.
-// LastExpiresAt is the latest expiry the broker reported, or nil if it reported none.
-type DeveloperBoxTokens struct {
+// OutsideTokens is the broker's count of the live tokens that list the requested project outside
+// its own identities. LastExpiresAt is the latest expiry the broker reported, or nil if it
+// reported none, and DaemonListed is whether the broker's listed identities hold the project's
+// Legion daemon (an account entry that fixes the session legion-daemon:<project>).
+type OutsideTokens struct {
 	Live          int
 	LastExpiresAt *time.Time
+	DaemonListed  bool
 }
 
-// DeveloperBoxTokens asks the broker how many live developer-box tokens list project.
-// A missing or invalid count, or a count for a different project, is an error.
-func (c *Client) DeveloperBoxTokens(ctx context.Context, project string) (DeveloperBoxTokens, error) {
+// countedOutside is what the broker's count answers under counted when live_tokens counts the
+// tokens outside the project's own identities.
+const countedOutside = "outside"
+
+// OutsideTokens asks the broker how many live tokens list project outside the project's own
+// identities (GET /v1/admin/machine-tokens?project=). A missing or invalid count, a count for a
+// different project, and an answer whose counted is not "outside" are each an error: a broker
+// before the outside count answers its developer-box count with no counted, and Dispatch never
+// takes that for an outside count.
+func (c *Client) OutsideTokens(ctx context.Context, project string) (OutsideTokens, error) {
 	query := url.Values{"project": {project}}
 	raw, err := c.do(ctx, http.MethodGet, "/v1/admin/machine-tokens?"+query.Encode(), nil)
 	if err != nil {
-		return DeveloperBoxTokens{}, err
+		return OutsideTokens{}, err
 	}
 	var answer struct {
 		Project       string     `json:"project"`
 		Live          *int       `json:"live_tokens"`
 		LastExpiresAt *time.Time `json:"last_expires_at"`
+		Counted       string     `json:"counted"`
+		DaemonListed  bool       `json:"daemon_listed"`
 	}
 	if err := json.Unmarshal(raw, &answer); err != nil {
-		return DeveloperBoxTokens{}, fmt.Errorf("agent-secrets: decode the developer-box token count of %s: %w", project, err)
+		return OutsideTokens{}, fmt.Errorf("agent-secrets: decode the outside token count of %s: %w", project, err)
+	}
+	if answer.Counted != countedOutside {
+		return OutsideTokens{}, fmt.Errorf("agent-secrets: the broker's token count of %s counts %q, not the tokens outside the project's own identities: a broker before the outside count answered it", project, answer.Counted)
 	}
 	if answer.Project != project || answer.Live == nil || *answer.Live < 0 {
-		return DeveloperBoxTokens{}, fmt.Errorf("agent-secrets: the broker did not return a valid developer-box token count for %s", project)
+		return OutsideTokens{}, fmt.Errorf("agent-secrets: the broker did not return a valid outside token count for %s", project)
 	}
-	return DeveloperBoxTokens{Live: *answer.Live, LastExpiresAt: answer.LastExpiresAt}, nil
+	return OutsideTokens{Live: *answer.Live, LastExpiresAt: answer.LastExpiresAt, DaemonListed: answer.DaemonListed}, nil
+}
+
+// ClosingFence is the broker's fence of one closing state of a project: the closing state's
+// start, when the broker wrote the fence on its database's clock, and whether the broker's listed
+// identities hold the project's Legion daemon.
+type ClosingFence struct {
+	ClosingSince time.Time
+	FencedAt     time.Time
+	DaemonListed bool
+}
+
+// FenceClosing asks the broker to fence project's closing state closingSince
+// (POST /v1/admin/closing-fences): once it answers, the broker has waited for every mint that held
+// the project's shared count lock and refuses every later mint of an identity outside the project
+// that rests on an answer read before the fence. A second call for the same pair answers the fence
+// the broker found. A refusal is an *Error: 409 PROJECT_STATE_UNREAD from a broker that reads no
+// project's state (BROKER_PROJECT_ACCESS_URL unset), which writes no fence. An answer for another
+// project or another closing state, or with no fenced_at, is an error.
+func (c *Client) FenceClosing(ctx context.Context, project string, closingSince time.Time) (ClosingFence, error) {
+	body, err := json.Marshal(map[string]any{"project": project, "closing_since": closingSince.UTC()})
+	if err != nil {
+		return ClosingFence{}, fmt.Errorf("agent-secrets: encode the closing fence of %s: %w", project, err)
+	}
+	raw, err := c.do(ctx, http.MethodPost, "/v1/admin/closing-fences", body)
+	if err != nil {
+		return ClosingFence{}, err
+	}
+	var answer struct {
+		Project      string     `json:"project"`
+		ClosingSince *time.Time `json:"closing_since"`
+		FencedAt     *time.Time `json:"fenced_at"`
+		DaemonListed bool       `json:"daemon_listed"`
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		return ClosingFence{}, fmt.Errorf("agent-secrets: decode the closing fence of %s: %w", project, err)
+	}
+	// The broker's database keeps a time to the microsecond, so the closing state it answers is the
+	// one asked to that precision.
+	if answer.Project != project || answer.ClosingSince == nil || !answer.ClosingSince.Equal(closingSince.Truncate(time.Microsecond)) || answer.FencedAt == nil {
+		return ClosingFence{}, fmt.Errorf("agent-secrets: the broker did not return the closing fence of %s at %s", project, closingSince.UTC().Format(time.RFC3339Nano))
+	}
+	return ClosingFence{ClosingSince: *answer.ClosingSince, FencedAt: *answer.FencedAt, DaemonListed: answer.DaemonListed}, nil
 }
 
 // Decision is every approve, deny, dismiss and revoke body Dispatch sends: Approver is the

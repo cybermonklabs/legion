@@ -752,8 +752,11 @@ type Config struct {
 	// naming the setting and the entry: an entry without exactly one "=", an account of any other
 	// form (a google: one included), a namespace's default account, which every pod there whose
 	// spec names no account runs as, and a pair given twice; the list set without
-	// BROKER_K8S_OIDC_ISSUER, whose tokens both accounts present; and a registrar that
-	// BROKER_POD_OPERATORS maps to a person (mappedAccountRefusal). A registrar
+	// BROKER_K8S_OIDC_ISSUER, whose tokens both accounts present; a registrar that
+	// BROKER_POD_OPERATORS maps to a person (mappedAccountRefusal); and a pair whose pod account
+	// is in a project's private placement (BROKER_PRIVATE_PLACEMENT_NAMESPACES) and whose
+	// registrar is not that project's daemon account, the one whose BROKER_EXCHANGE_ACCOUNTS entry
+	// names the project and fixes legion-daemon:<KEY> (privatePlacementRegistrarRefusal). A registrar
 	// BROKER_SERVICE_LOGINS does not list is not refused, since the list may be derived from another source than the
 	// logins and a refusal would turn that into an outage: it registers nothing, and the boot
 	// logs a WARN line naming it. Unset, the broker starts and the route admits no registration,
@@ -869,6 +872,23 @@ type Config struct {
 	// token exchange, enrollment and exchange entry is decided as with the setting unset. Unset
 	// or blank, no project is private.
 	PrivateProjects exchange.PrivateProjects
+	// BROKER_PRIVATE_PLACEMENT_NAMESPACES: the namespaces of every project's private placement,
+	// whitespace-separated namespace patterns, each holding {key} once, which stands for a
+	// project's key in lower case, such as legion-{key} legion-{key}-sessions, which makes
+	// legion-acme and legion-acme-sessions the private placement of the project ACME. A Kubernetes
+	// account in such a namespace of a project, whose BROKER_EXCHANGE_ACCOUNTS or
+	// BROKER_EXCHANGE_JOB_ACCOUNTS entry gives its tokens that project and no other, is one of the
+	// project's own identities, as its daemon is: the token exchange mints it a token that lists
+	// the project whatever state the project is in, the token records it (own_project), and the
+	// count Dispatch reads before a switch to private counts no such token. A BROKER_POD_REGISTRARS
+	// pair whose pod account is in a project's private placement is refused unless its registrar
+	// is that project's daemon account, the one whose BROKER_EXCHANGE_ACCOUNTS entry names the
+	// project and fixes legion-daemon:<KEY>, so a daemon registers pods of its own project's
+	// private accounts alone. A pattern with no {key} or with two, one that makes no namespace
+	// name of some project key, and a pattern named twice refuse the start, naming the pattern.
+	// Unset or blank, no namespace is a private placement, and a project's daemon and its results
+	// workflow are its only own identities. A broker before this setting ignores it.
+	PrivatePlacementNamespaces exchange.PrivatePlacements
 	// BROKER_ENVOY_URL: an Envoy listener the broker notifies, best effort, when a session's
 	// pending request expires undecided. Unset, the broker sends nothing. Needs
 	// BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the credential it calls the listener with.
@@ -1341,6 +1361,52 @@ func parsePodRegistrars(setting, value string) (api.PodRegistrars, error) {
 		registrars[api.PodRegistrar{Registrar: registrar, Pod: pod}] = struct{}{}
 	}
 	return registrars, nil
+}
+
+// privatePlacementRegistrarRefusal refuses a BROKER_POD_REGISTRARS pair (cfg.PodRegistrars) whose
+// pod account is in a project's private placement (cfg.PrivatePlacementNamespaces) unless its
+// registrar is that project's daemon account: the account the pod provider's settings make the
+// project's Legion daemon (identity.Mention.Daemon), the one whose BROKER_EXCHANGE_ACCOUNTS entry
+// names the project and fixes legion-daemon:<KEY>. The broker knows a project's daemon by that row
+// alone, the account the daemon logs in with, and reads no service name; that setting gives an
+// account once, so no account is two projects' daemon, and a daemon registers pods of its own
+// project's private accounts alone. A pair whose pod account is in no private placement is as
+// before. It examines the pairs in sorted order, so one configuration always gets the same
+// refusal first, and names the entry, the project and what to change.
+func privatePlacementRegistrarRefusal(cfg *Config) error {
+	const setting = "BROKER_POD_REGISTRARS"
+	pairs := slices.SortedFunc(maps.Keys(cfg.PodRegistrars), func(a, b api.PodRegistrar) int {
+		if c := strings.Compare(a.Registrar, b.Registrar); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Pod, b.Pod)
+	})
+	for _, pair := range pairs {
+		namespace, _, _ := strings.Cut(strings.TrimPrefix(pair.Pod, oauthwire.AccountSubjectPrefix), ":")
+		projects := cfg.PrivatePlacementNamespaces.Projects(namespace)
+		if len(projects) == 0 {
+			continue
+		}
+		text := pair.Registrar + "=" + pair.Pod
+		registrar, err := boot.ParseAccount(setting, text, pair.Registrar)
+		if err != nil {
+			return err
+		}
+		var daemonOf string
+		for _, mention := range cfg.Identity.Mentions(registrar) {
+			if mention.Daemon != "" {
+				daemonOf = mention.Daemon
+			}
+		}
+		for _, project := range projects {
+			if daemonOf == project {
+				continue
+			}
+			return fmt.Errorf("%s entry %q pairs %s with the pod account %s, which is in the private placement of %s (BROKER_PRIVATE_PLACEMENT_NAMESPACES), and %s is not %s's daemon account, the one whose BROKER_EXCHANGE_ACCOUNTS entry names %s and fixes %s%s; a daemon registers pods of its own project's private accounts alone, so pair the pod account with %s's daemon account or take the entry out",
+				setting, text, pair.Registrar, pair.Pod, project, pair.Registrar, project, project, oauthwire.LegionDaemonSessionPrefix, project, project)
+		}
+	}
+	return nil
 }
 
 // parseSessionAccountPairs reads setting's whitespace-separated <account>=<account> entries, the
@@ -2892,6 +2958,14 @@ func Load(getenv func(string) string) (Config, error) {
 		if err := cfg.Identity.PodsServed("BROKER_POD_REGISTRARS"); err != nil {
 			return Config{}, err
 		}
+	}
+	// A project's private placement, read before the registrars' check against it: a pair whose
+	// pod account is in it is held to that project's daemon account.
+	if cfg.PrivatePlacementNamespaces, err = exchange.ParsePrivatePlacements(getenv("BROKER_PRIVATE_PLACEMENT_NAMESPACES")); err != nil {
+		return Config{}, fmt.Errorf("BROKER_PRIVATE_PLACEMENT_NAMESPACES: %w", err)
+	}
+	if err := privatePlacementRegistrarRefusal(&cfg); err != nil {
+		return Config{}, err
 	}
 	// BROKER_POD_OPERATORS is read after every setting mappedAccountRefusal checks it against, so
 	// a refusal added there reads a setting this function has already read.

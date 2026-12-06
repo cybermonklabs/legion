@@ -14,10 +14,10 @@ import (
 )
 
 // TestTheCountWaitsForADeveloperBoxTokenWhoseCommitIsLate checks that the broker's count of a
-// project's developer-box tokens waits for a store that passed its age check and whose COMMIT is
-// held (a deferred trigger blocks it), and then counts its token; and that a store held before it
-// takes its lock, whose answer ages past projectaccess.CacheTTL meanwhile, stores nothing after a
-// count that ran in between.
+// project's live outside tokens, a developer box's among them, waits for a store that passed its
+// age check and whose COMMIT is held (a deferred trigger blocks it), and then counts its token;
+// and that a store held before it takes its lock, whose answer ages past projectaccess.CacheTTL
+// meanwhile, stores nothing after a count that ran in between.
 func TestTheCountWaitsForADeveloperBoxTokenWhoseCommitIsLate(t *testing.T) {
 	t.Parallel()
 	f, key, machine, closed := newDeveloperBoxFenceFixture(t)
@@ -79,7 +79,7 @@ func TestTheCountWaitsForADeveloperBoxTokenWhoseCommitIsLate(t *testing.T) {
 		}
 		count := make(chan countAnswer, 1)
 		go func() {
-			got, err := broker.LiveDeveloperBoxTokens(ctx, project)
+			got, err := broker.LiveOutsideTokens(ctx, project)
 			count <- countAnswer{got.Live, err}
 		}()
 		testwait.Until(t, "the count to wait on the committing store", func() (bool, bool) {
@@ -113,7 +113,7 @@ func TestTheCountWaitsForADeveloperBoxTokenWhoseCommitIsLate(t *testing.T) {
 	t.Run("store after the count", func(t *testing.T) {
 		ctx := testwait.Context(t)
 		before := f.tokenRows(t)
-		baseline, err := broker.LiveDeveloperBoxTokens(ctx, project)
+		baseline, err := broker.LiveOutsideTokens(ctx, project)
 		if err != nil {
 			t.Fatalf("count before the trade: %v", err)
 		}
@@ -129,7 +129,7 @@ func TestTheCountWaitsForADeveloperBoxTokenWhoseCommitIsLate(t *testing.T) {
 		waitForBlocked(t, f.pool, holder.Conn().PgConn().PID(), "insert into oauth_access_tokens%")
 		closed.Store(true)
 
-		got, err := broker.LiveDeveloperBoxTokens(ctx, project)
+		got, err := broker.LiveOutsideTokens(ctx, project)
 		if err != nil || got.Live != baseline.Live {
 			t.Fatalf("count while the trade cannot insert = %d, %v; want %d with no error", got.Live, err, baseline.Live)
 		}
@@ -140,11 +140,11 @@ func TestTheCountWaitsForADeveloperBoxTokenWhoseCommitIsLate(t *testing.T) {
 		if answer.err != nil {
 			t.Fatalf("post the aged trade: %v", answer.err)
 		}
-		refusedSaying(t, answer.status, answer.body, http.StatusBadRequest, "invalid_target", "The token names the project "+project+",")
+		refusedSaying(t, answer.status, answer.body, http.StatusBadRequest, "invalid_target", project)
 		if after := f.tokenRows(t); after != before {
 			t.Fatalf("token rows after the refused trade = %d, want %d", after, before)
 		}
-		if after, err := broker.LiveDeveloperBoxTokens(ctx, project); err != nil || after.Live != got.Live {
+		if after, err := broker.LiveOutsideTokens(ctx, project); err != nil || after.Live != got.Live {
 			t.Fatalf("count after the refused trade = %d, %v; want %d with no error", after.Live, err, got.Live)
 		}
 	})

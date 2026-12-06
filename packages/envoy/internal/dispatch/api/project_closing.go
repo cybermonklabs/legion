@@ -118,7 +118,7 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 			key, earliest.UTC().Format(time.RFC3339Nano))
 	}
 
-	count, err := s.deps.AgentSecrets.DeveloperBoxTokens(ctx, key)
+	count, err := s.deps.AgentSecrets.OutsideTokens(ctx, key)
 	if err != nil {
 		slog.Warn("dispatch: the secrets broker did not answer the developer-box token count", "project", key, "error", err)
 		refusal := errorf(apicode.DeveloperBoxTokensUnavailable,
@@ -159,7 +159,7 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 }
 
 // countUnansweredWait is the Retry-After, in whole seconds, of the switch's 503 for a count the
-// broker did not answer (err, from cipher.Client.DeveloperBoxTokens): the wait the broker's own 503
+// broker did not answer (err, from cipher.Client.OutsideTokens): the wait the broker's own 503
 // named (cipher.Error.RetryAfter, as serverwait.Read reads it at now), rounded up to whole seconds,
 // as the broker answers while it cannot read the key set of the issuer of Dispatch's own account
 // token (ISSUER_UNAVAILABLE), so the owner's next switch comes no sooner than the broker asked; 0,

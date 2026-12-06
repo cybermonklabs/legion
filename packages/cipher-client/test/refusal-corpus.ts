@@ -2,8 +2,8 @@
 //
 // The broker's refusals as its own OAuth library writes them on the wire: the library's fixed
 // sentence, then the hint, or the broker's `<CODE>: ` ahead of its message. The Go broker's
-// refusal-corpus test writes this file from the broker's library and checks each hint stands in
-// its source, so a row built from it says what the broker sends.
+// refusal-corpus test writes this file from the broker's library, so a row built from it says what
+// the broker sends.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

@@ -238,14 +238,21 @@ type Site struct {
 
 // Mention is one place a provider's own settings name an account or a service: the variable and
 // the entry's text, the person it acts for ("" for none), the service it names, an account
-// listed to read alone (ReadOnly) among them, and the job list a job entry gives it. A setting a
-// provider does not own is checked against what the provider's settings say through these.
+// listed to read alone (ReadOnly) among them, the job list a job entry gives it, and the project
+// whose Legion daemon the entry makes the account. A setting a provider does not own is checked
+// against what the provider's settings say through these.
 type Mention struct {
 	Variable, Entry, Person, Service string
 	ReadOnly                         bool
 	// Job is the job list a job entry gives the account in place of a person; the zero
 	// JobProjects for every other entry.
 	Job exchange.JobProjects
+	// Daemon is the project whose Legion daemon's own entry this is, the one that names the
+	// project and fixes the session oauthwire.LegionDaemonSessionPrefix + that project, and ""
+	// for every other entry: the account's tokens get exchange.Claims.LegionStatus, and it is the
+	// one account that registers pods of the project's private placement (config's
+	// BROKER_POD_REGISTRARS check).
+	Daemon string
 }
 
 // ErrAccountForm is what every refusal of an account written in no provider's form wraps: the

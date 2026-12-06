@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The broker holds every token that lists a closing or private project to that project's own
+  identities: its daemon, accounts in its private placement, and results-only workflows.
+  During a Dispatch outage it uses the last state its own process read, and refuses a listed
+  project before that process has read it. Closing fences serialize with in-flight mints and
+  refuse outside trades based on an earlier state answer. The count includes every live
+  outside token and evaluates expiry after its lock wait. Private-placement namespace patterns
+  and registrar ownership are checked at startup.
+time: 2026-12-06T12:00:51Z
+custom:
+    Issue: project-token-gates

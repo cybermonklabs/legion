@@ -450,9 +450,10 @@ type orKeptKey struct{}
 // cannot be read, and a kept answer older than the hour (keptStale). A read Dispatch answers is
 // that answer, kept as every answer is. The request machine's person rule reads under it
 // (requests.Machine.maySee), so while Dispatch does not answer a row is shown and decided by who
-// last could, for up to the hour; nothing else does, so the token exchange, an enrollment and a
-// release still fail while Dispatch does not answer whether a person may see a project. It is a
-// context marker, as Fresh is, so an Access that hands the context on keeps the rule.
+// last could, for up to the hour; nothing else does: an enrollment and a release still fail while
+// Dispatch does not answer whether a person may see a project, and the token exchange reads under
+// OrLastRead, this process's own last answer and never a kept one. It is a context marker, as
+// Fresh is, so an Access that hands the context on keeps the rule.
 func OrKept(ctx context.Context) context.Context {
 	return context.WithValue(ctx, orKeptKey{}, true)
 }
