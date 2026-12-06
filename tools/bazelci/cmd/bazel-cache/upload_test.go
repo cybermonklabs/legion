@@ -412,7 +412,7 @@ func TestUploadRejectsMismatchedArtifactPair(t *testing.T) {
 	s := stage(t, artifacts, "executed", 251, 1)
 	writeInvocationID(t, s, "00000000-0000-4000-8000-000000000000")
 	h.gh.addJob(251, s.job, t0.Add(10*time.Minute))
-	h.upload(251, 1, "workflow_run").requireRefused(t, source{s.job.cacheName(), s.invocation})
+	h.upload(251, 1, "workflow_run").requireRefused(t, source{s.job.cacheName(), "invocation " + s.invocation + " "})
 	pass := digestOf(t, artifacts, "executed", "//:pass_test")
 	h.absent(bucket.Shared.AC(pass))
 	if len(rowsOf(t, h, bucket.Shared, pass)) != 1 {

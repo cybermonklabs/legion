@@ -11,11 +11,3 @@ The tests read the graph from `../bazel/query/deps.streamed_jsonproto`, build ev
 | `runs-pull_request.json` | `gh api --paginate 'repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?event=pull_request&created=2026-12-04T14:00:00Z..2026-12-04T14:03:00Z&per_page=100' > runs-pull_request.json` | Five pull-request runs, three of them cancelled; GitHub gives no `pull_requests` for two. |
 
 The commands ran on 2026-12-05 from this directory, read-only, with the pod's `gh` (an App installation token of cybermonklabs).
-
-The tests place captured streams under invocation directories to exercise the native-file layout.
-The paired-artifact tests use their recorded manifest provenance without changing it.
-The variant logs supply different action-input keys and identical keys under different profile names.
-
-The measured-duration controls use compact logs from `../bazel/cold`, `../bazel/disk-hit`, `../bazel/remote-hit` and `../bazel-9.3.3/cold`.
-The full CLI control uses these captured logs and BEP through native invocation directories, a local git repository and a synthetic two-group shard plan.
-Exact dependency, core, visibility, cancellation and repeated-PR figures use synthetic scheduler actions, not measured production schedules.

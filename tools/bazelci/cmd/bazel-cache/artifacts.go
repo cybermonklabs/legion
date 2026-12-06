@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -118,9 +117,7 @@ type extraction struct {
 	// counted says whether a written member's bytes count against maxBytes; nil counts each one.
 	counted func(name string) bool
 	// maxBytes bounds the counted bytes; maxFiles bounds the distinct files and directories the
-	// written members need, the extraction's root among them. checkArchive holds both as given, 0
-	// included; extract takes 0 as no bound, and also bounds the archive's members by maxFiles
-	// before their directory index is read.
+	// written members need, the extraction's root among them. Zero means no room.
 	maxBytes uint64
 	maxFiles int
 }
@@ -142,25 +139,6 @@ func isLocal(err error) bool {
 		errors.Is(err, syscall.ENOMEM) ||
 		errors.Is(err, syscall.EACCES) ||
 		errors.Is(err, syscall.EPERM)
-}
-
-// extract writes the regular files of the zip archive src under dst, each with mode 0644, so no
-// file of an artifact is executable, and answers the members it refused. It refuses a member whose
-// name leaves dst, a symlink, a member longer than its header says, and an archive whose headers
-// pass the extraction's bounds: an artifact is data that a run's own code made. A directory member
-// makes nothing, since each file's directories are made as it is written, so the archive makes no
-// file or directory before its bounds hold. Callers use isLocal to distinguish environment
-// failures from content refusals.
-func extract(src, dst string, x extraction) ([]string, error) {
-	members := x.maxFiles
-	if x.maxBytes == 0 {
-		x.maxBytes = math.MaxUint64
-	}
-	if x.maxFiles == 0 {
-		x.maxFiles = math.MaxInt
-	}
-	plan, err := extractArchive(src, dst, members, x)
-	return plan.refusals, err
 }
 
 // extractArchive opens the archive src with openArchive's member bound maxMembers, checks it
@@ -208,9 +186,9 @@ type boundError struct{ why string }
 
 func (e *boundError) Error() string { return e.why }
 
-// checkArchive checks the name and mode of each member of r, as extract says, and answers the
-// plan of what its extraction x writes. It refuses the archive with a *boundError at the first
-// member whose file passes a bound of x, so neither sum can wrap.
+// checkArchive checks each member's local path and regular-file mode, and answers the plan of
+// what extraction x writes. It refuses the archive with a *boundError at the first member whose
+// file passes a bound of x, so neither sum can wrap.
 func checkArchive(r *zip.Reader, x extraction) (archivePlan, error) {
 	var p archivePlan
 	created := make(archivePaths)
@@ -253,7 +231,6 @@ func checkArchive(r *zip.Reader, x extraction) (archivePlan, error) {
 	return p, nil
 }
 
-// write writes the plan's files under dst.
 func (p archivePlan) write(dst string) error {
 	for _, m := range p.members {
 		// checkArchive's check again, on the path the file is written at: CodeQL's zip-slip query
@@ -371,17 +348,14 @@ func payloadSkip(name string, size uint64) (skip bool, refusal string) {
 
 // payloadExtraction is the extraction of a job's cache archive within room, what the run's bounds
 // leave: it writes the members payloadSkip keeps, and counts the bytes of entries and blobs alone.
-// It records in children each invocation directory the archive names a file in, true where it
-// writes one of that directory's files: only such a directory is made on the disk, so only such a
-// name is a path the upload may remove.
-func payloadExtraction(room archiveUsage, children map[string]bool) extraction {
+// It records in named each invocation directory the skip hook sees.
+func payloadExtraction(room archiveUsage, named map[string]bool) extraction {
 	return extraction{
 		skip: func(name string, size uint64) (bool, string) {
-			skip, refusal := payloadSkip(name, size)
 			if invocation, _, ok := invocationMember(name); ok {
-				children[invocation] = children[invocation] || !skip
+				named[invocation] = true
 			}
-			return skip, refusal
+			return payloadSkip(name, size)
 		},
 		counted:  payloadMember,
 		maxBytes: room.bytes,

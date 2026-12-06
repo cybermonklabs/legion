@@ -277,6 +277,71 @@ func TestUploadRefusesARunsCacheArtifactsOverTheBoundFromTheHeaders(t *testing.T
 	h.object(bucket.Shared.Marker(822, 1))
 }
 
+// Invalid content must release its header claims before the next archive is checked.
+func TestUploadDoesNotChargeAnInvalidCacheArchive(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 825, event: "merge_group", branch: "gh-readonly-queue/main/pr-39-" + strings.Repeat("d", 40), attempts: oneAttempt("success")})
+	bad := newJob(t, "shard-a", 1)
+	badInvocation := bad.add(t, uploads, "flip-fail", 825)
+	good, executed, browser := twoInvocationJob(t, 825)
+	goodArchive := zipDir(t, good.cache)
+	r, err := zip.NewReader(bytes.NewReader(goodArchive), int64(len(goodArchive)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var goodBytes uint64
+	for _, f := range r.File {
+		if payloadMember(f.Name) {
+			goodBytes += f.UncompressedSize64
+		}
+	}
+	if goodBytes == 0 || goodBytes > maxRunBlobBytes {
+		t.Fatalf("the valid fixture claims %d payload bytes, want a nonzero amount within the run's bound", goodBytes)
+	}
+	// Each forged blob holds eleven bytes. Their headers pass preflight but leave the valid
+	// archive one byte short of room if the failed extraction stays charged.
+	claims := map[string]uint64{}
+	for left, i := uint64(maxRunBlobBytes)-goodBytes+1, 0; left > 0; i++ {
+		size := min(left, uint64(maxBlobBytes))
+		claims[fmt.Sprintf("%s/bazel-new/cas/ab/ab%062x", badInvocation.invocation, i)] = size
+		left -= size
+	}
+	h.gh.addArtifact(825, bad.resultsName(), t0.Add(10*time.Minute), bad.results)
+	h.gh.addArchive(825, bad.cacheName(), t0.Add(10*time.Minute), zipWith(t, t.TempDir(), claims))
+	h.gh.addArtifact(825, good.resultsName(), t0.Add(11*time.Minute), good.results)
+	h.gh.addArchive(825, good.cacheName(), t0.Add(11*time.Minute), goodArchive)
+	result := h.upload(825, 1, "workflow_run")
+	result.requireRefused(t, source{bad.cacheName(), ""})
+	result.require(t, 0, "unexpected EOF")
+	if downloads := h.gh.Downloads(); len(downloads) != 4 || !slices.Equal(downloads[2:], []string{bad.cacheName(), good.cacheName()}) {
+		t.Errorf("the upload downloaded %v, want the invalid cache archive before its valid neighbor", downloads)
+	}
+	flaky := digestOf(t, uploads, "flip-fail", "//:flaky_test")
+	browserFailure := digestOf(t, uploads, "browser-retry", "//:browser_retry_test")
+	h.requireFailure(bucket.Shared.AC(flaky))
+	h.requireFailure(bucket.Shared.AC(browserFailure))
+	h.requireFailuresFirst(bucket.Shared.AC(flaky), bucket.Shared.AC(browserFailure))
+	for _, label := range []string{"//:pass_test", "//:reports_test", "@@ext+//:ext_test"} {
+		d := digestOf(t, artifacts, "executed", label)
+		h.requirePass(bucket.Shared.AC(d), cacheEntry(t, executed.cache, "ac", d))
+		if rows := rowsOf(t, h, bucket.Shared, d); len(rows) != 1 {
+			t.Errorf("the valid neighbor wrote %d index rows for %s, want one", len(rows), label)
+		}
+	}
+	xml := xmlDigestOf(t, uploads, "browser-retry", "//:browser_retry_test")
+	h.requirePass(bucket.Shared.AC(xml), cacheEntry(t, browser.cache, "ac", xml))
+	for _, d := range []string{flaky, browserFailure} {
+		if rows := rowsOf(t, h, bucket.Shared, d); len(rows) != 1 || rows[0].Status != statusFailure {
+			t.Errorf("the failure's index rows for %s are %+v, want one failure row", d, rows)
+		}
+	}
+	h.object(bucket.Shared.Marker(825, 1))
+	writes := h.fake.Writes()
+	if last := writes[len(writes)-1]; last.Name != bucket.Shared.Marker(825, 1) || last.Kind != bucket.KindMarker {
+		t.Errorf("the last write is %+v, want the completion marker", last)
+	}
+}
+
 // A blob whose header claims more than the 2 GiB one blob may hold is skipped and named, and
 // counts nothing against the run's 20 GiB, since it is never written: here one of 21 GiB leaves
 // the run's other entries and blobs to be written.
@@ -316,7 +381,7 @@ func TestUploadRefusesAnInvocationIDOverItsBound(t *testing.T) {
 	}
 	h.gh.addJob(824, s.job, t0.Add(10*time.Minute))
 	r := h.upload(824, 1, "workflow_run")
-	r.requireRefused(t, source{s.job.cacheName(), s.invocation})
+	r.requireRefused(t, source{s.job.cacheName(), "invocation " + s.invocation + " "})
 	if strings.Contains(r.out, padding[:64]) {
 		t.Errorf("the upload printed the text of an invocation-id.txt over its bound")
 	}
@@ -428,13 +493,13 @@ func TestExtractMakesNoDirectoryBeforeItsBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	dst := filepath.Join(t.TempDir(), "out")
-	if _, err := extract(src, dst, extraction{maxFiles: 6}); err == nil || isLocal(err) {
+	if _, err := extractArchive(src, dst, 6, extraction{maxBytes: maxResultsBytes, maxFiles: 6}); err == nil || isLocal(err) {
 		t.Errorf("seven created paths under a bound of six extracted with %v, want a content refusal", err)
 	}
 	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the refused extraction made %s (%v)", dst, err)
 	}
-	if _, err := extract(src, dst, extraction{maxFiles: 7}); err != nil {
+	if _, err := extractArchive(src, dst, 7, extraction{maxBytes: maxResultsBytes, maxFiles: 7}); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"testlogs/one.txt", "testlogs/two.txt", "testlogs/deep/er/three.txt"} {

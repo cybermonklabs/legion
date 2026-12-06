@@ -1324,31 +1324,37 @@ func (l *Log) KeyError() error {
 	return nil
 }
 
+// InputRecord is one canonical input's kind, path and encoded value.
+type InputRecord struct {
+	Kind        InputKind
+	Path, Value string
+}
+
 // KeyRecords holds the canonical key's records in encoded order. Env values are SHA-256
 // digests, not raw environment values. Input records hold kind, path and value.
 type KeyRecords struct {
 	Args          []string
-	Env, Platform [][2]string
-	Inputs        [][3]string
+	Env, Platform []Property
+	Inputs        []InputRecord
 }
 
 // Records builds the sorted records shared by key encoding and diagnostics. It hashes environment
 // values before returning them. Args retains the spawn's order and shares its slice.
 func (p KeyParts) Records() (KeyRecords, error) {
 	r := KeyRecords{
-		Args: p.Args, Env: make([][2]string, 0, len(p.Env)),
-		Platform: make([][2]string, 0, len(p.Platform)), Inputs: make([][3]string, 0, len(p.Inputs)),
+		Args: p.Args, Env: make([]Property, 0, len(p.Env)),
+		Platform: make([]Property, 0, len(p.Platform)), Inputs: make([]InputRecord, 0, len(p.Inputs)),
 	}
 	for _, e := range p.Env {
 		sum := sha256.Sum256([]byte(e.Value))
-		r.Env = append(r.Env, [2]string{e.Name, hex.EncodeToString(sum[:])})
+		r.Env = append(r.Env, Property{Name: e.Name, Value: hex.EncodeToString(sum[:])})
 	}
 	for _, prop := range p.Platform {
-		r.Platform = append(r.Platform, [2]string{prop.Name, prop.Value})
+		r.Platform = append(r.Platform, prop)
 	}
-	for _, section := range [][][2]string{r.Env, r.Platform} {
-		slices.SortFunc(section, func(a, b [2]string) int {
-			return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1]))
+	for _, section := range [][]Property{r.Env, r.Platform} {
+		slices.SortFunc(section, func(a, b Property) int {
+			return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Value, b.Value))
 		})
 	}
 	for _, in := range p.Inputs {
@@ -1362,10 +1368,10 @@ func (p KeyParts) Records() (KeyRecords, error) {
 		default:
 			return KeyRecords{}, fmt.Errorf("input %q: the kind %q is none the input key names", in.Path, in.Kind)
 		}
-		r.Inputs = append(r.Inputs, [3]string{string(in.Kind), in.Path, value})
+		r.Inputs = append(r.Inputs, InputRecord{Kind: in.Kind, Path: in.Path, Value: value})
 	}
-	slices.SortFunc(r.Inputs, func(a, b [3]string) int {
-		return cmp.Or(cmp.Compare(a[1], b[1]), cmp.Compare(a[0], b[0]), cmp.Compare(a[2], b[2]))
+	slices.SortFunc(r.Inputs, func(a, b InputRecord) int {
+		return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Value, b.Value))
 	})
 	return r, nil
 }
@@ -1389,18 +1395,18 @@ func InputKeyBytes(p KeyParts) ([]byte, error) {
 	for _, arg := range r.Args {
 		putString(arg)
 	}
-	for _, section := range [][][2]string{r.Env, r.Platform} {
+	for _, section := range [][]Property{r.Env, r.Platform} {
 		putCount(len(section))
 		for _, prop := range section {
-			putString(prop[0])
-			putString(prop[1])
+			putString(prop.Name)
+			putString(prop.Value)
 		}
 	}
 	putCount(len(r.Inputs))
 	for _, in := range r.Inputs {
-		for _, value := range in {
-			putString(value)
-		}
+		putString(string(in.Kind))
+		putString(in.Path)
+		putString(in.Value)
 	}
 	return b, nil
 }

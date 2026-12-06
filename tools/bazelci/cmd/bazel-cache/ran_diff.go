@@ -169,20 +169,20 @@ func ranParts(s *ranSpawnKey, logs map[string]*execlog.Log) (map[string]string, 
 	}
 	for _, section := range []struct {
 		name    string
-		records [][2]string
+		records []execlog.Property
 	}{{"environment", records.Env}, {"platform", records.Platform}} {
-		byName := map[string][][2]string{}
+		byName := map[string][]execlog.Property{}
 		for _, r := range section.records {
-			key := section.name + "[" + ranJSON(r[0]) + "]"
+			key := section.name + "[" + ranJSON(r.Name) + "]"
 			byName[key] = append(byName[key], r)
 		}
 		for key, rs := range byName {
 			parts[key] = ranJSON(rs)
 		}
 	}
-	byPath := map[string][][3]string{}
+	byPath := map[string][]execlog.InputRecord{}
 	for _, r := range records.Inputs {
-		key := "input[" + ranJSON(r[1]) + "]"
+		key := "input[" + ranJSON(r.Path) + "]"
 		byPath[key] = append(byPath[key], r)
 	}
 	for key, rs := range byPath {
@@ -223,7 +223,7 @@ func diffRanParts(out io.Writer, a, b *ranSpawnKey, logs map[string]*execlog.Log
 	return nil
 }
 
-// ranJSON quotes diagnostic values, not input keys. All callers pass strings or slices of them.
+// ranJSON quotes diagnostic values, not input keys.
 func ranJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)

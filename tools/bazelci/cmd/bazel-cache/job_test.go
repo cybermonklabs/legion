@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -155,7 +157,7 @@ func TestUploadKeepsANeighborsFailureBesideABadCacheDirectory(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, true, func(j jobArtifacts, _, browser staged) []source {
-			return []source{{j.resultsName(), browser.invocation}}
+			return []source{{j.resultsName(), "invocation " + browser.invocation + ", "}}
 		}},
 		{"browser directory absent from a failed attempt", "failure", func(t *testing.T, j jobArtifacts, _, browser staged) {
 			if err := os.RemoveAll(browser.cache); err != nil {
@@ -167,19 +169,19 @@ func TestUploadKeepsANeighborsFailureBesideABadCacheDirectory(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, false, func(j jobArtifacts, executed, _ staged) []source {
-			return []source{{j.resultsName(), executed.invocation}}
+			return []source{{j.resultsName(), "invocation " + executed.invocation + ", "}}
 		}},
 		{"browser directory names the executed invocation", "success", func(t *testing.T, j jobArtifacts, _, browser staged) {
 			writeInvocationID(t, browser, executedUUID)
 		}, true, func(j jobArtifacts, _, browser staged) []source {
-			return []source{{j.cacheName(), browser.invocation}}
+			return []source{{j.cacheName(), "invocation " + browser.invocation + " "}}
 		}},
 		{"browser directory under another name", "success", func(t *testing.T, j jobArtifacts, _, browser staged) {
 			if err := os.Rename(browser.cache, filepath.Join(j.cache, "ghost-0000")); err != nil {
 				t.Fatal(err)
 			}
 		}, true, func(j jobArtifacts, _, browser staged) []source {
-			return []source{{j.cacheName(), "ghost-0000"}, {j.resultsName(), browser.invocation}}
+			return []source{{j.cacheName(), "invocation ghost-0000, "}, {j.resultsName(), "invocation " + browser.invocation + ", "}}
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -225,7 +227,7 @@ func TestUploadPairsNoCacheDirectoryAcrossInvocations(t *testing.T) {
 	writeInvocationID(t, browser, executedUUID)
 	h.gh.addJob(903, j, t0.Add(10*time.Minute))
 	h.upload(903, 1, "workflow_run").requireRefused(t,
-		source{j.cacheName(), executed.invocation}, source{j.cacheName(), browser.invocation})
+		source{j.cacheName(), "invocation " + executed.invocation + " "}, source{j.cacheName(), "invocation " + browser.invocation + " "})
 	h.requireNoWriteOf(bucket.KindPass, bucket.KindBlob)
 	failed := digestOf(t, uploads, "browser-retry", "//:browser_retry_test")
 	h.requireFailure(bucket.Shared.AC(failed))
@@ -246,17 +248,17 @@ func TestUploadHoldsEachInvocationToItsDirectoryAndJob(t *testing.T) {
 	xml := xmlDigestOf(t, uploads, "browser-retry", "//:browser_retry_test")
 	pass := digestOf(t, artifacts, "executed", "//:pass_test")
 	for _, c := range []struct {
-		name  string
-		spoil func(t *testing.T, j jobArtifacts, executed staged)
+		name, member string
+		spoil        func(t *testing.T, j jobArtifacts, executed staged)
 	}{
-		{"another directory", func(t *testing.T, j jobArtifacts, executed staged) {
+		{"another directory", "other-0000", func(t *testing.T, j jobArtifacts, executed staged) {
 			for _, root := range []string{j.results, j.cache} {
 				if err := os.Rename(filepath.Join(root, executed.invocation), filepath.Join(root, "other-0000")); err != nil {
 					t.Fatal(err)
 				}
 			}
 		}},
-		{"another job", func(t *testing.T, j jobArtifacts, executed staged) {
+		{"another job", fixture(t, artifacts, "executed").Manifest.Origin.Invocation, func(t *testing.T, j jobArtifacts, executed staged) {
 			setOrigin(t, executed.results, map[string]any{"job": "shard-x64-1"})
 		}},
 	} {
@@ -266,11 +268,7 @@ func TestUploadHoldsEachInvocationToItsDirectoryAndJob(t *testing.T) {
 			j, executed, browser := twoInvocationJob(t, 904)
 			c.spoil(t, j, executed)
 			h.gh.addJob(904, j, t0.Add(10*time.Minute))
-			member := executed.invocation
-			if c.name == "another directory" {
-				member = "other-0000"
-			}
-			h.upload(904, 1, "workflow_run").requireRefused(t, source{j.resultsName(), member})
+			h.upload(904, 1, "workflow_run").requireRefused(t, source{j.resultsName(), "invocation " + c.member + " "})
 			h.requireFailuresFirst(bucket.Shared.AC(failed))
 			h.requirePass(bucket.Shared.AC(xml), cacheEntry(t, browser.cache, "ac", xml))
 			h.absent(bucket.Shared.AC(pass))
@@ -291,7 +289,7 @@ func TestUploadKeepsANeighborsFailureBesideMalformedResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.gh.addJob(911, j, t0.Add(10*time.Minute))
-	h.upload(911, 1, "workflow_run").requireRefused(t, source{j.resultsName(), executed.invocation})
+	h.upload(911, 1, "workflow_run").requireRefused(t, source{j.resultsName(), "invocation " + executed.invocation + " "})
 	failed := digestOf(t, uploads, "browser-retry", "//:browser_retry_test")
 	h.requireFailure(bucket.Shared.AC(failed))
 	h.requireFailuresFirst(bucket.Shared.AC(failed))
@@ -359,8 +357,8 @@ func TestUploadReadsNoInvocationAtTheResultsRoot(t *testing.T) {
 		h.gh.addArtifact(907, s.job.resultsName(), t0.Add(10*time.Minute), s.results)
 		h.gh.addArtifact(907, s.job.cacheName(), t0.Add(10*time.Minute), s.cache)
 		h.upload(907, 1, "workflow_run").requireRefused(t,
-			source{s.job.resultsName(), "bep.json"}, source{s.job.resultsName(), "execution-log.binpb.zst"},
-			source{s.job.resultsName(), "manifest.json"}, source{s.job.resultsName(), "testlogs"})
+			source{s.job.resultsName(), "holds bep.json at its root"}, source{s.job.resultsName(), "holds execution-log.binpb.zst at its root"},
+			source{s.job.resultsName(), "holds manifest.json at its root"}, source{s.job.resultsName(), "invocation testlogs "})
 		h.requireNoWriteOf(bucket.KindFailure, bucket.KindPass, bucket.KindBlob, bucket.KindRow)
 		h.object(bucket.Shared.Marker(907, 1))
 		if slices.Contains(h.gh.Downloads(), s.job.cacheName()) {
@@ -375,7 +373,7 @@ func TestUploadReadsNoInvocationAtTheResultsRoot(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.gh.addJob(908, s.job, t0.Add(10*time.Minute))
-		h.upload(908, 1, "workflow_run").requireRefused(t, source{s.job.resultsName(), "stray.txt"})
+		h.upload(908, 1, "workflow_run").requireRefused(t, source{s.job.resultsName(), "holds stray.txt at its root"})
 		h.requireFailure(bucket.Shared.AC(digestOf(t, uploads, "flip-fail", "//:flaky_test")))
 	})
 }
@@ -478,7 +476,7 @@ func TestUploadKeepsValidPayloadsBesideSkippedMembers(t *testing.T) {
 			var refused []source
 			for _, name := range tc.invocations {
 				claims[name+"/junk"] = 11
-				refused = append(refused, source{j.cacheName(), plain(name)})
+				refused = append(refused, source{j.cacheName(), "invocation " + plain(name) + ", "})
 			}
 			h.gh.addArchive(912, j.cacheName(), t0.Add(10*time.Minute), zipWith(t, j.cache, claims))
 			h.upload(912, 1, "workflow_run").requireRefused(t, refused...)
@@ -500,5 +498,67 @@ func TestUploadKeepsValidPayloadsBesideSkippedMembers(t *testing.T) {
 				t.Errorf("the last write is %+v, want the completion marker", last)
 			}
 		})
+	}
+}
+
+// Refused directories must leave the extracted payload, not just lose their pass entries.
+func TestTakeInvocationsRemovesRefusedDirectories(t *testing.T) {
+	art, executed, browser := twoInvocationJob(t, 913)
+	browserUUID := bazelUUID(t, uploads, "browser-retry")
+	writeInvocationID(t, executed, browserUUID)
+	const ghost = "ghost-0000"
+	copyDir(t, executed.cache, filepath.Join(art.cache, ghost))
+	src := filepath.Join(t.TempDir(), "cache.zip")
+	if err := os.WriteFile(src, zipDir(t, art.cache), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	named := map[string]bool{}
+	dst := filepath.Join(t.TempDir(), "payload")
+	plan, err := extractArchive(src, dst, maxRunPayloadFiles, payloadExtraction(archiveUsage{bytes: maxRunBlobBytes, files: maxRunPayloadFiles}, named))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{executed.invocation, browser.invocation, ghost} {
+		if st, err := os.Stat(filepath.Join(dst, name)); err != nil || !st.IsDir() {
+			t.Fatalf("the extraction did not create invocation directory %s: %v", name, err)
+		}
+	}
+	cache := github.Member{Artifact: github.Artifact{Name: art.cacheName()}}
+	bad := &invocationFacts{name: executed.invocation, facts: analyze(fixture(t, artifacts, "executed"))}
+	good := &invocationFacts{name: browser.invocation, facts: analyze(fixture(t, uploads, "browser-retry"))}
+	j := &job{
+		pair:        pair{results: github.Member{Artifact: github.Artifact{Name: art.resultsName()}}, cache: &cache},
+		invocations: []*invocationFacts{bad, good},
+		named:       map[string]bool{executed.invocation: true, browser.invocation: true},
+		dir:         dst,
+	}
+	u := &uploader{att: &github.Run{Conclusion: "success"}}
+	if err := u.takeInvocations(j, named, plan.members); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{executed.invocation, ghost} {
+		if _, err := os.Lstat(filepath.Join(dst, name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the refused invocation directory %s remains on disk: %v", name, err)
+		}
+	}
+	if bad.payload.dir != "" {
+		t.Errorf("the mismatched invocation's payload was taken: %s", bad.payload.dir)
+	}
+	if want := filepath.Join(dst, browser.invocation); good.payload.dir != want {
+		t.Errorf("the valid neighbor's payload is %q, want %q", good.payload.dir, want)
+	}
+	if data, err := os.ReadFile(filepath.Join(good.payload.dir, "invocation-id.txt")); err != nil || string(data) != browserUUID+"\n" {
+		t.Errorf("the valid neighbor's invocation-id.txt holds %q (%v), want its UUID", data, err)
+	}
+	xml := xmlDigestOf(t, uploads, "browser-retry", "//:browser_retry_test")
+	file, err := good.payload.path("ac", xml)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(file); err != nil || string(data) != string(cacheEntry(t, browser.cache, "ac", xml)) {
+		t.Errorf("the valid neighbor's pass entry changed or disappeared: %v", err)
+	}
+	if len(u.problems) != 2 {
+		t.Errorf("the upload recorded %d refused sources, want the mismatched and absent invocations", len(u.problems))
 	}
 }

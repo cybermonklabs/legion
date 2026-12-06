@@ -47,13 +47,13 @@ func TestRanDiffNamesTheDifferingValue(t *testing.T) {
 	}{
 		{"argument", "argument[", []string{`"--mode=a"`, `"--mode=b"`}},
 		{"environment", `environment["CAPTURE_VARIANT"]`, []string{fmt.Sprintf("%x", sha256.Sum256([]byte("a"))), fmt.Sprintf("%x", sha256.Sum256([]byte("b")))}},
-		{"platform", `platform["capture-variant"]`, []string{`["capture-variant","a"]`, `["capture-variant","b"]`}},
-		{"source-content", "inputs_test.sh", []string{`["file",`}},
-		{"symlink-target", "/_main/dangling", []string{`["symlink",`, `"target-a"`, `"target-b"`}},
-		{"runfiles-mapping", "/_main/mapped.txt", []string{`["runfiles_symlink",`, `"link_a.txt"`, `"link_b.txt"`}},
-		{"data-file", "/_main/datadir/two.txt", []string{`["file",`, "old=null"}},
-		{"empty-directory", "/_main/emptydir", []string{`["directory",`, "old=null"}},
-		{"empty-file", "/_main/empty.txt", []string{`["file",`, execlog.EmptySHA256, "old=null"}},
+		{"platform", `platform["capture-variant"]`, []string{`"a"`, `"b"`}},
+		{"source-content", "inputs_test.sh", []string{`"file"`}},
+		{"symlink-target", "/_main/dangling", []string{`"symlink"`, `"target-a"`, `"target-b"`}},
+		{"runfiles-mapping", "/_main/mapped.txt", []string{`"runfiles_symlink"`, `"link_a.txt"`, `"link_b.txt"`}},
+		{"data-file", "/_main/datadir/two.txt", []string{`"file"`, "old=null"}},
+		{"empty-directory", "/_main/emptydir", []string{`"directory"`, "old=null"}},
+		{"empty-file", "/_main/empty.txt", []string{`"file"`, execlog.EmptySHA256, "old=null"}},
 	} {
 		t.Run(row.variant, func(t *testing.T) {
 			current := ranVariant(t, row.variant)

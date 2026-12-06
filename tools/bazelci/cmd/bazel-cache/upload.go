@@ -519,7 +519,7 @@ func (u *uploader) readResults(ctx context.Context, j *job) error {
 	if err := u.gh.Download(ctx, p.results.Artifact, archive); err != nil {
 		return err
 	}
-	_, err := extract(archive, dir, extraction{maxBytes: maxResultsBytes, maxFiles: maxResultsFiles})
+	_, err := extractArchive(archive, dir, maxResultsFiles, extraction{maxBytes: maxResultsBytes, maxFiles: maxResultsFiles})
 	if rerr := os.Remove(archive); rerr != nil {
 		return errors.Join(err, rerr)
 	}
@@ -662,7 +662,7 @@ func (u *uploader) readPayloads(ctx context.Context, jobs []*job) error {
 			cached = append(cached, j)
 			listed += j.pair.cache.SizeInBytes
 		default:
-			if !u.payloadMissing(j, j.invocations...) {
+			if !u.recordMissing(j, j.invocations...) {
 				u.problem("the results artifact %s has no cache artifact %s, and attempt %d ended %s: no pass of it is uploaded", j.pair.results.Name, github.CachePrefix+j.pair.results.Suffix, u.o.attempt, u.att.Conclusion)
 			}
 		}
@@ -679,13 +679,12 @@ func (u *uploader) readPayloads(ctx context.Context, jobs []*job) error {
 			return err
 		}
 		dir := filepath.Join(u.work, c.Name)
-		children := map[string]bool{}
+		named := map[string]bool{}
 		room := archiveUsage{bytes: maxRunBlobBytes - total.bytes, files: maxRunPayloadFiles - total.files}
-		plan, err := extractArchive(archive, dir, maxRunPayloadFiles, payloadExtraction(room, children))
+		plan, err := extractArchive(archive, dir, maxRunPayloadFiles, payloadExtraction(room, named))
 		if rerr := os.Remove(archive); rerr != nil {
 			return errors.Join(err, rerr)
 		}
-		total.add(plan.usage)
 		var over *boundError
 		switch {
 		case isLocal(err):
@@ -709,21 +708,22 @@ func (u *uploader) readPayloads(ctx context.Context, jobs []*job) error {
 			}
 			continue
 		}
+		total.add(plan.usage)
 		j.dir = dir
 		for _, why := range plan.refusals {
 			u.logf("%s in %s", why, c.Name)
 		}
-		if err := u.takeInvocations(j, children); err != nil {
+		if err := u.takeInvocations(j, named, plan.members); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// payloadMissing records each invocation of job j in invs, which has no cache payload, as missing
+// recordMissing records each invocation of job j in invs, which has no cache payload, as missing
 // where the attempt failed, was cancelled or timed out, and says whether it did: after any other
 // end the caller names the lack as a refused source.
-func (u *uploader) payloadMissing(j *job, invs ...*invocationFacts) bool {
+func (u *uploader) recordMissing(j *job, invs ...*invocationFacts) bool {
 	if c := u.att.Conclusion; c != "failure" && c != "cancelled" && c != "timed_out" {
 		return false
 	}
@@ -733,20 +733,25 @@ func (u *uploader) payloadMissing(j *job, invs ...*invocationFacts) bool {
 	return true
 }
 
-// takeInvocations pairs the invocation directories of a job's extracted cache artifact, children
-// (payloadExtraction), with the invocations of its results that validated, by name. It takes each
-// one whose invocation-id.txt is its partner's Bazel UUID, and removes from the disk each other
-// one the extraction made: one whose invocation-id.txt is not, one whose results partner was
-// refused, and one the results do not hold, which it names whether or not the extraction made it.
+// takeInvocations pairs the invocation directories of a job's extracted cache artifact with the
+// invocations of its results that validated, by name. It takes each one whose invocation-id.txt
+// is its partner's Bazel UUID, and removes each other directory the extraction wrote. It names
+// invocations absent from the results even where their members were all skipped.
 // An invocation of the results with no directory in the cache artifact has no payload, as one of
 // a job with no cache artifact.
-func (u *uploader) takeInvocations(j *job, children map[string]bool) error {
+func (u *uploader) takeInvocations(j *job, named map[string]bool, members []archiveMember) error {
+	written := map[string]bool{}
+	for _, member := range members {
+		if name, _, ok := invocationMember(filepath.ToSlash(member.rel)); ok {
+			written[name] = true
+		}
+	}
 	c := j.pair.cache
 	byName := map[string]*invocationFacts{}
 	for _, inv := range j.invocations {
 		byName[inv.name] = inv
 	}
-	for _, name := range slices.Sorted(maps.Keys(children)) {
+	for _, name := range slices.Sorted(maps.Keys(named)) {
 		child := filepath.Join(j.dir, name)
 		inv := byName[name]
 		switch {
@@ -762,9 +767,7 @@ func (u *uploader) takeInvocations(j *job, children map[string]bool) error {
 		case !j.named[name]:
 			u.problem("the cache artifact %s (%d) holds the invocation %s, and its results artifact %s holds none: no entry of it is uploaded", c.Name, c.ID, name, j.pair.results.Name)
 		}
-		// A name the archive gives only skipped members is no directory of the disk, and may be
-		// no name the runner's filesystem takes at all.
-		if !children[name] {
+		if !written[name] {
 			continue
 		}
 		if err := os.RemoveAll(child); err != nil {
@@ -772,7 +775,7 @@ func (u *uploader) takeInvocations(j *job, children map[string]bool) error {
 		}
 	}
 	for _, inv := range j.invocations {
-		if _, ok := children[inv.name]; !ok && !u.payloadMissing(j, inv) {
+		if !named[inv.name] && !u.recordMissing(j, inv) {
 			u.problem("the results artifact %s holds the invocation %s, and its cache artifact %s holds none, and attempt %d ended %s: no pass of that invocation is uploaded", j.pair.results.Name, inv.name, c.Name, u.o.attempt, u.att.Conclusion)
 		}
 	}

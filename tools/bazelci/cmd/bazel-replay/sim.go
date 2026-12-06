@@ -810,7 +810,6 @@ func (s *sim) pick(e *event) {
 	}
 }
 
-// enterGroup initializes the group's cursors and taken units at the transition, before any pick.
 func (j *jobRun) enterGroup(group int) {
 	j.group, j.next = group, 0
 	g := &j.groups[group]

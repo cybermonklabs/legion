@@ -84,7 +84,7 @@ func TestShardPlanAcceptsRegistryMetadataAndRejectsUnknownFields(t *testing.T) {
 	for _, mode := range []string{"head", "merged-range"} {
 		t.Run(mode, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "plan.json")
-			body := `{"head":"registry-head","ci_base_sha":"base","registry_mode":"MODE","query_seconds":0,"shard":[],"browser":[],"lint":[]}`
+			body := `{"head":"registry-head","ci_base_sha":"base","registry_mode":"MODE","dispatch_admission":{"schema_version":1,"future_metadata":{"accepted":true}},"query_seconds":0,"shard":[],"browser":[],"lint":[]}`
 			body = strings.ReplaceAll(body, "MODE", mode)
 			if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 				t.Fatal(err)
