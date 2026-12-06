@@ -37,16 +37,6 @@ const (
 	schemaVersionMerges     = "Intro paragraph.\n\n:::plan_task{#b merges=\"true\" steps=\"implementer reviewer\"}\nDo the change.\n:::\n"
 )
 
-// addSchemaVersionColumn adds the schema_version column, with no constraint, where the database
-// lacks it. Where the migrations have run the column is there, so the statement changes nothing.
-func addSchemaVersionColumn(t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(),
-		`alter table artifact_versions add column if not exists schema_version integer`); err != nil {
-		t.Fatalf("add the schema_version column the database lacks: %v", err)
-	}
-}
-
 // requireRecordedSchemaVersion holds version number of artifactID, which the writer row names
 // wrote, to recording want: the schema version that reads the version's text (want > 0), read by
 // SQL, or no record for a file version (want 0). A document's want is also what this build's

@@ -44,10 +44,11 @@ var updateStoredFormats = flag.Bool("update-stored-formats", false,
 var storedFormatsDir = filepath.Join("testdata", "stored-formats")
 
 // storedFormatFixtures are the fixtures, one for each stored format, oldest first: f01 is markdown
-// stored as sent, before pmdoc, and f16 the previous release's format.
+// stored as sent, before pmdoc, and f17 the format of the previous release, legion-envoy-v35.126.0.
 var storedFormatFixtures = []string{
 	"f01", "f02", "f03", "f04", "f05", "f06", "f07", "f08",
 	"f09", "f10", "f11", "f12", "f13", "f14", "f15", "f16",
+	"f17",
 }
 
 const (
@@ -179,6 +180,16 @@ func storeCapturedRow(t *testing.T, database *store.Store, artifactID string, nu
 		artifactID, number, string(captured))
 	if err != nil || written.RowsAffected() != 1 {
 		t.Fatalf("store the captured row as version %d of %s: %v (%d rows)", number, artifactID, err, written.RowsAffected())
+	}
+}
+
+// addSchemaVersionColumn adds the schema_version column, with no constraint, where the database
+// lacks it. Where the migrations have run the column is there, so the statement changes nothing.
+func addSchemaVersionColumn(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(),
+		`alter table artifact_versions add column if not exists schema_version integer`); err != nil {
+		t.Fatalf("add the schema_version column the database lacks: %v", err)
 	}
 }
 
@@ -508,7 +519,7 @@ func storedFormatDifference(recorded, answered []byte) string {
 }
 
 // TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase writes the document of each fixture f01
-// to f16 into a database of its own (writeStoredFormat), its three versions each the row a release
+// to f17 into a database of its own (writeStoredFormat), its three versions each the row a release
 // of that format captured, and keeps its decisions at their stored text (keepEachDecision). It
 // reads them through the raw download, the version JSON without and with its blocks and its tree,
 // the text at a cut between two versions, the changes, the decisions read, the spec-form read and
@@ -518,14 +529,15 @@ func storedFormatDifference(recorded, answered []byte) string {
 // format is admitted and reads back as at the base. No captured row records a schema version, as
 // no row before the record does, so each is admitted by its parse, as at the base.
 //
-// Beside them, the previous release's document (f16) with its version 1 respelled in its lists, as
-// a build of another renderer version could store it, stamped with that renderer version, and
-// declaring the schema version after this build's (pmdoc.SchemaVersion()+1) over text this build
-// reads, which the declaration alone refuses: its blocks and the changes from it answer 409
-// DOC_NEWER_CONTENT, the decisions read does not carry the keep its lists' decision holds at that
-// version, which reads as the decision's text but for the declaration, and the raw download and
-// the version JSON without blocks give its stored bytes. The base parses it as the known content
-// it holds, answers its blocks and changes 200 and carries the keep, so there this row fails.
+// Beside them, the previous release's document (f17, the format of legion-envoy-v35.126.0) with
+// its version 1 respelled in its lists, as a build of another renderer version could store it,
+// stamped with that renderer version, and declaring the schema version after this build's
+// (pmdoc.SchemaVersion()+1) over text this build reads, which the declaration alone refuses: its
+// blocks and the changes from it answer 409 DOC_NEWER_CONTENT, the decisions read does not carry
+// the keep its lists' decision holds at that version, which reads as the decision's text but for
+// the declaration, and the raw download and the version JSON without blocks give its stored bytes.
+// The base parses it as the known content it holds, answers its blocks and changes 200 and carries
+// the keep, so there this row fails.
 func TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase(t *testing.T) {
 	t.Parallel()
 	for _, fixture := range storedFormatFixtures {

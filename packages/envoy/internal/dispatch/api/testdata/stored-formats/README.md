@@ -9,9 +9,9 @@ The fourth, the one row of the other `artifact_id`, is version 1 of the issue's 
 The document is synthetic, built by the script from the release's own tree, and no row holds production text.
 No row records a schema version: each is a row from before the record.
 
-The 16 captures ran one after another in one Kubernetes Job, in a blobless clone of this repository at `/scratch/legion` with its tags, the script at its path there, on Postgres 18.7 with vector 0.8.7, each on an empty database made for it and dropped after it.
+`f01` to `f16` were captured one after another in one Kubernetes Job, and `f17` in a Job of its own the same way: in a blobless clone of this repository at `/scratch/legion` with its tags, the script at its path there, on Postgres 18.7 with vector 0.8.7, each on an empty database made for it and dropped after it.
 The script read each release's own `go.mod` with `GOTOOLCHAIN=auto` from a Go 1.24 bootstrap, so each server was built with the Go its release names.
-The previous release of `f16` is the newest `legion-envoy-v*` tag in the history of `git merge-base 5273c550e7a7d3c1280d9857ee3099dc906ab573 origin/main`, as `packages/envoy/scripts/build-dispatch-build.sh --previous-release` resolves it.
+The previous release of `f17` is the newest `legion-envoy-v*` tag in the history of `08971c64c94f37d10c6c4053c0f9ea267b6a97be`, the merge base of this tree and `origin/main`, as `packages/envoy/scripts/build-dispatch-build.sh --previous-release` resolves it.
 Each line gives the fixture, the tag, the tag's commit, the (manifest, renderer) pair and the command that captured it:
 
 - `f01`: `legion-envoy-v0.41.0`, commit `4ae6136e40965319a0e1cc3a985295a8f8b04b0e`, no pmdoc (markdown stored as sent), no renderer: `CAPTURE_DATABASE_URL='postgres://postgres@127.0.0.1:5432/capture_f01?sslmode=disable' /scratch/legion/packages/envoy/scripts/capture-stored-formats.sh legion-envoy-v0.41.0 /scratch/out/stored-formats/f01`
@@ -45,6 +45,8 @@ Each line gives the fixture, the tag, the tag's commit, the (manifest, renderer)
 - `f15`: `legion-envoy-v35.78.0`, commit `4a5720f4d293a1cd9b5a2a7e1c90e1bf5af2739f`, manifest 12, renderer 4: `CAPTURE_DATABASE_URL='postgres://postgres@127.0.0.1:5432/capture_f15?sslmode=disable' /scratch/legion/packages/envoy/scripts/capture-stored-formats.sh legion-envoy-v35.78.0 /scratch/out/stored-formats/f15`
 
 - `f16`: `legion-envoy-v35.100.0`, commit `172e85fc300ce9563a51744d92473190d55d302c`, manifest 13, renderer 4: `CAPTURE_DATABASE_URL='postgres://postgres@127.0.0.1:5432/capture_f16?sslmode=disable' /scratch/legion/packages/envoy/scripts/capture-stored-formats.sh legion-envoy-v35.100.0 /scratch/out/stored-formats/f16`
+
+- `f17`: `legion-envoy-v35.126.0`, commit `08971c64c94f37d10c6c4053c0f9ea267b6a97be`, manifest 14, renderer 4: `CAPTURE_DATABASE_URL='postgres://postgres@127.0.0.1:5432/capture_f17?sslmode=disable' /scratch/legion/packages/envoy/scripts/capture-stored-formats.sh legion-envoy-v35.126.0 /scratch/out/stored-formats/f17`
 
 ## The recorded answers
 
