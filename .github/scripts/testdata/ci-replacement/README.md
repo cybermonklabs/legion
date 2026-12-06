@@ -118,13 +118,18 @@ Biome check requires; formatting changes no value.
 
 ## Real writer-to-selector proofs vs synthetic selector component inputs
 
-`ci-replacement-writer-cases.sh`, sourced by `ci-replacement.test.sh`, executes the real
-producer/capture/writer-to-selector sequence across loss before base, loss before publication,
-publication without upload acknowledgement, committed capture, the recorded `changes-base` zip
-(`tests/ci/ci-ok-replace/base-capture-changes-base-47647512949.zip`), and successful `changes-outputs`,
-handing each produced `merge-group-work.json` unchanged into `ci-replacement.sh` with the real
-`ci-ok-replace.sh classify` and exercising every explicit-none identity boundary against a real
-committed-only-identity negative copy of `ci-replacement.sh`.
+No record of a lost `changes` is a file here either. `ci-replacement.test.sh` runs
+`.github/scripts/ci-replacement-record.test-helper.sh --capture-rows=<dir>`, which runs INFRA-7845's
+`.github/scripts/ci-ok-replace-capture-cases.sh` unchanged, with its own checks, and keeps the record
+that each producer row's real writer wrote: `changes` lost while its base step ran (`none`), while
+the capture upload ran (`none`), after the capture (`changes-base`, twice: before and after the
+first other base reader), and recorded run 47647512949's published `changes-base`. Publication
+without acknowledgement reuses that file's after-capture producer, with F-a's one cancelled step
+named as the capture step (a stated mutation of the jobs alone). The helper's header names each
+row's selector inputs and stated pairings. `ci-replacement-writer-cases.sh` hands each record
+unchanged to `ci-replacement.sh` with the real `ci-ok-replace.sh classify`, beside a successful
+router's `changes-outputs` record from the same helper, and holds every explicit-none identity
+boundary against a copy of `ci-replacement.sh` that checks identity on the committed path alone.
 
 `ci-replacement-component-cases.sh`, also sourced by `ci-replacement.test.sh`, separately constructs
 synthetic JSON inputs to test provenance/type/state refusals and isolated selector component paths

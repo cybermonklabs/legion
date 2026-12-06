@@ -816,20 +816,6 @@ check "the record holds the listed base, read from changes-base" \
 wk_verdict success
 check "one dispatch, of the work changes" "$(is "$(wk_posts) $(contains "$(wk_post 1)" '-f inputs\[job\]=changes ')" '1 true')"
 
-# wk_base_unknown <cause>: the case's two reads, the second after an upload that succeeded, of a
-# run before whose changes-base proves nothing: each exits 0 and gives every judged job the line
-# no-replacement with that cause, and neither writes a record or dispatches.
-wk_base_unknown() {
-  wk_answer 1 200 $wk_r1
-  for read in 1 2; do
-    wk_verdict "$([ "$read" = 1 ] || echo success)"
-    check "read $read: exits 0, no-replacement naming the cause for every judged job, and no dispatch" \
-      "$(is "$wk_status|$(wk_lines no-replacement)|$(wk_line changes)|$(wk_posts)" "0|$(wk_owed_all)|no-replacement	$1|0")"
-    wk_tick
-  done
-  check "no record was written" "$(is "$(ls "$wk_root/state")" replace)"
-}
-
 wk_case "record: a failed read of the run's artifacts gives the work changes no replacement"
 # GitHub answers the run's list of artifacts 502 at every attempt (a stated mutation).
 wk_changes_lost
@@ -837,13 +823,10 @@ touch "$wk_root/gh/artifacts/$wk_run_id.refused"
 wk_base_unknown "the read of run $wk_run_id's artifacts failed, so whether changes committed its base is unknown"
 
 wk_case "record: a listed changes-base whose download fails at every attempt gives the work changes no replacement"
-# The run before lists its changes-base, made inside changes, as expired, and GitHub serves its zip
-# at no attempt (stated mutations). A listed changes-base counts whether or not it expired, so its
-# download is tried, and fails.
+# The run before lists its unexpired changes-base, made inside changes, but GitHub serves its
+# zip at no attempt (a stated mutation), so the download is tried and fails.
 wk_changes_lost
 wk_base_artifact 900201 2026-12-01T22:04:08Z "$wk_committed_base"
-jq -c 'map(if .id == 900201 then .expired = true else . end)' "$wk_root/gh/artifacts/$wk_run_id.json" > "$wk_root/gh/artifacts.next"
-mv "$wk_root/gh/artifacts.next" "$wk_root/gh/artifacts/$wk_run_id.json"
 rm "$wk_root/gh/zips/900201.zip"
 wk_base_unknown "the download of run $wk_run_id's changes-base artifact failed, so the base changes committed is unknown"
 check "its zip was asked for" "$(is "$(($(grep -c 'artifacts/900201/zip' "$wk_root/gh/calls" || true) > 0))" 1)"
@@ -1419,13 +1402,70 @@ wk_tick
 wk_verdict success
 check "and no further dispatch on a later read" "$(is "$(wk_posts) $(wk_states)" '2 no-replacement')"
 
-# The cases of dispatch-browser's shards and dashboard, of a producer and its consumers, and of
-# matrix instances, lost legs and the image builds, on the same helpers.
+# The cases of dispatch-browser's shards and dashboard, of a producer and its consumers, of matrix
+# instances, lost legs and image builds, and of base capture and unknown listed bases, on the same helpers.
 # shellcheck source=.github/scripts/ci-ok-replace-browser-cases.sh
 source "$wk_dir/ci-ok-replace-browser-cases.sh"
 # shellcheck source=.github/scripts/ci-ok-replace-consumer-cases.sh
 source "$wk_dir/ci-ok-replace-consumer-cases.sh"
 # shellcheck source=.github/scripts/ci-ok-replace-matrix-cases.sh
 source "$wk_dir/ci-ok-replace-matrix-cases.sh"
+# shellcheck source=.github/scripts/ci-ok-replace-capture-cases.sh
+source "$wk_dir/ci-ok-replace-capture-cases.sh"
+
+# Negative controls of the capture cases' two listed-invalid rows, on the same stated mutations
+# (artifact 900401, its valid zip served). Each copy of the real writer changes one text of
+# _replace_work_artifact: the old reader drops both of INFRA-7845's guards, so a missing URL reads
+# as absence (`none`) and an expired artifact's served zip is read (`changes-base`); the other
+# discards expired entries before it picks one, so an expired listed base reads as absence. Each
+# then records and dispatches, where the rows above make no record and no dispatch.
+wk_invalid_control() {
+  local name=$1 mutation=$2 source=$3 copy=$wk_root/invalid-control-$1 real_dir=$wk_dir
+  shift 3
+  mkdir -p "$copy"
+  for entry in "$wk_dir"/*; do ln -s "$entry" "$copy/${entry##*/}"; done
+  rm "$copy/ci-ok-replace-work.sh"
+  python3 - "$wk_dir/ci-ok-replace-work.sh" "$copy/ci-ok-replace-work.sh" "$@" <<'PY'
+import sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text()
+for old, new in zip(sys.argv[3::2], sys.argv[4::2]):
+    assert text.count(old) == 1, old
+    text = text.replace(old, new)
+Path(sys.argv[2]).write_text(text)
+PY
+  wk_case "record: negative control ($name): the writer copy records $source and dispatches"
+  wk_changes_lost
+  wk_base_artifact 900401 2026-12-01T22:04:08Z "$wk_changes_base"
+  jq -c "$mutation" "$wk_root/gh/artifacts/$wk_run_id.json" > "$wk_root/gh/artifacts.next"
+  mv "$wk_root/gh/artifacts.next" "$wk_root/gh/artifacts/$wk_run_id.json"
+  wk_answer 1 200 $wk_r1
+  wk_dir=$copy
+  wk_verdict
+  check "negative control ($name): the copy writes a record whose base_source is $source" \
+    "$(is "$wk_status|$(jq -r .base_source "$wk_root/state/merge-group-work/merge-group-work.json" 2> /dev/null)" "0|$source")"
+  wk_verdict success
+  check "negative control ($name): and the copy dispatches the work changes" \
+    "$(is "$(wk_posts) $(contains "$(wk_post 1)" '-f inputs\[job\]=changes ')" '1 true')"
+  wk_dir=$real_dir
+}
+wk_guards='  if [ "$name" = changes-base ] && [ "$artifact" != null ]; then
+    if [ "$(jq -r '"'"'.expired == true'"'"' <<<"$artifact")" = true ]; then
+      echo "::warning::the changes-base artifact of run $run is expired" >&2
+      return 3
+    fi
+    if [ -z "$url" ]; then
+      echo "::warning::the changes-base artifact of run $run has no archive_download_url" >&2
+      return 3
+    fi
+  fi
+'
+wk_invalid_control old-reader-no-url 'map(if .id == 900401 then del(.archive_download_url) else . end)' none \
+  "$wk_guards" ''
+wk_invalid_control old-reader-expired 'map(if .id == 900401 then .expired = true else . end)' changes-base \
+  "$wk_guards" ''
+wk_invalid_control discard-expired 'map(if .id == 900401 then .expired = true else . end)' none \
+  'if $name == "changes-base" then max_by(.created_at | rw_epoch)' \
+  'if $name == "changes-base" then [.[] | select(.expired | not)] | max_by(.created_at | rw_epoch)'
 
 summary "ci-ok-replace.sh's verdict and wait modes replace the work of each job lost from outside its run"

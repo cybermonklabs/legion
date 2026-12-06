@@ -778,12 +778,14 @@ for entry in "$script_dir"/*; do ln -s "$entry" "$old_reader/${entry##*/}"; done
 rm "$old_reader/runner-shutdown.sh" "$old_reader/gh-read.sh"
 python3 - "$script_dir/runner-shutdown.sh" "$old_reader/runner-shutdown.sh" \
   "$script_dir/gh-read.sh" "$old_reader/gh-read.sh" <<'PY'
+import re
 import sys
 
 text = open(sys.argv[1]).read()
-program_call = 'gh_read bash -c "$_runner_shutdown_log_read" runner-shutdown-log "$GITHUB_REPOSITORY" "$id" "$part"'
+# INFRA-7845's reader: one constant `bash -c` program with positional arguments.
+program_call = re.compile(r"""gh_read bash -c 'status=0\n.*?' runner-shutdown-log-read "\$GITHUB_REPOSITORY" "\$id" "\$part\"""", re.S)
 function_call = 'gh_read _runner_shutdown_log_read_fn "$id" "$part"'
-if text.count(program_call) != 1:
+if len(program_call.findall(text)) != 1:
     sys.exit("runner-shutdown.sh does not read the log through the program once")
 function = '''
 _runner_shutdown_log_read_fn() {
@@ -798,7 +800,7 @@ _runner_shutdown_log_read_fn() {
   return "$status"
 }
 '''
-open(sys.argv[2], "w").write(text.replace(program_call, function_call) + function)
+open(sys.argv[2], "w").write(program_call.sub(lambda _: function_call, text) + function)
 reader = open(sys.argv[3]).read()
 guard = """    if declare -F -- "$1" > /dev/null; then
       left=''
@@ -860,14 +862,8 @@ fq_served() {
 echo "case: class: CL8 form 2 of the probe's capture F-q"
 # F-q as corrected, job 145804728034 of run 47561861623: the runner the probe ended on a hosted
 # runner, its step 3 `cancelled`, the step after it `skipped`, the cancel's own line its one
-# annotation, and its log's shutdown line, which runner-shutdown.sh reads as form 2.
-fq_served
-expect probe CL8 outside
-
-echo "case: class: a lost runner whose log the cold cache must read is CL8 through the real reader"
-# F-q as corrected (fq_served), classed by the real `classify` with a RUNNER_SHUTDOWN_CACHE of the
-# case's own that starts empty, as the verdict job's cache does on a run with no wait. Form 2 needs
-# the log, so runner-shutdown.sh reads it through gh-read.sh's gh_read, once, into that cache.
+# annotation, and its log's shutdown line. The shared cache starts empty, so the real classifier
+# and reader must read the log through gh-read.sh's gh_read.
 fq_served
 cold=$work/cold-cache
 rm -rf "$cold"

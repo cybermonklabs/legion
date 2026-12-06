@@ -1,166 +1,128 @@
 #!/usr/bin/env bash
-# Sourced by ci-replacement.test.sh, using its scope/out/refusal_shape/all_true/holds/is/check helpers.
-# REAL PRODUCER / CAPTURE / WRITER-TO-SELECTOR PROOFS (Decision 14 & Verification v31).
-# Every positive manifest below is produced by the real checked-out base step, capture step and
-# WK5 verdict writer (ci-ok-replace.sh verdict / ci-ok-replace-work.sh) and handed byte-for-byte
-# unchanged into the real selector (ci-replacement.sh) with the real classifier (SCRIPTS=$script_dir).
+# Sourced by ci-replacement.test.sh, using its scope/out/refusal_shape/all_true/holds/held/is/check
+# helpers and the capture rows ($capture_rows) it produced through ci-replacement-record.test-helper.sh.
+# REAL PRODUCER / CAPTURE / WRITER-TO-SELECTOR PROOFS (Decision 14, Verification v31).
+# Each positive record below is the one INFRA-7845's producer rows (ci-ok-replace-capture-cases.sh)
+# made: the checked-out base step and capture input, then the real verdict's writer
+# (ci-ok-replace.sh / ci-ok-replace-work.sh). Each is handed to the real selector
+# (ci-replacement.sh) byte for byte, with the real classifier (SCRIPTS=$script_dir).
 
-writer_history=$work/writer-history
-writer_git() {
-  git -c protocol.file.allow=always -c user.name='CI writer test' -c user.email=ci-test@example.com \
-    -C "$writer_history" "$@"
+# The rows' fixture repository: main M, the group ahead A (the event base) and this group's head G.
+{
+  read -r capture_head
+  read -r capture_ref
+  read -r capture_event
+} < "$capture_rows/before-reader/identity"
+capture_git() {
+  env -u GIT_DIR -u GIT_WORK_TREE GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    GIT_AUTHOR_NAME='CI test' GIT_AUTHOR_EMAIL=ci-test@example.com GIT_COMMITTER_NAME='CI test' \
+    GIT_COMMITTER_EMAIL=ci-test@example.com git -C "$capture_rows/origin.git" "$@"
 }
-mkdir -p "$writer_history"
-writer_git init -q -b main
-printf 'common base\n' > "$writer_history/probe.txt"
-writer_git add probe.txt
-writer_git commit -qm 'common base B'
-writer_B=$(writer_git rev-parse HEAD)
-printf 'main snapshot M\n' > "$writer_history/main-only.txt"
-writer_git add main-only.txt
-writer_git commit -qm 'main snapshot M'
-writer_M=$(writer_git rev-parse HEAD)
-writer_git checkout -q -b group "$writer_B"
-printf 'event base H1 edit\n' > "$writer_history/probe.txt"
-writer_git add probe.txt
-writer_git commit -qm 'event base H1'
-writer_H1=$(writer_git rev-parse HEAD)
-# H2 restores probe.txt so B..H2 has an empty diff; explicit-none recovery must still run full
-# required merge-group work rather than a smaller diff-selected subset.
-printf 'common base\n' > "$writer_history/probe.txt"
-writer_git add probe.txt
-writer_git commit -qm 'group head H2'
-writer_H2=$(writer_git rev-parse HEAD)
-writer_git checkout -q --detach "$writer_H2"
-writer_ref="refs/heads/gh-readonly-queue/main/pr-writer-$writer_H2"
+capture_main=$(capture_git rev-parse main)
+# A later commit of main beside the group (a stated addition to the fixture repository), so the
+# canonical base the selector resolves (M), the event base (A) and the fetched main snapshot differ.
+capture_later=$(capture_git commit-tree -p "$capture_main" -m 'main advances beside the group' \
+  "$(capture_git rev-parse "$capture_main^{tree}")")
+check 'the capture rows name distinct main, event base and head commits' \
+  "$(is "$(printf '%s\n' "$capture_main" "$capture_event" "$capture_head" "$capture_later" | sort -u | wc -l)" 4)"
 
-# writer_produce <case> <extra args...>: produce an unchanged real writer record under
-# $work/writer/<case>/zip-15805860071/merge-group-work.json beside its artifacts.json.
-writer_produce() {
-  local name=$1 dir=$work/writer/$1
+# capture_scope <row> [scope args...]: the real selector and classifier over the row's unchanged
+# record, its jobs, its run object at the row's head and branch, and its GitHub files.
+capture_scope() {
+  local dir=$capture_rows/$1 head ref
   shift
-  mkdir -p "$dir/zip-15805860071"
-  "$script_dir/ci-replacement-record.test-helper.sh" \
-    "$dir/zip-15805860071/merge-group-work.json" "$writer_B" "$writer_H1" "$writer_H2" \
-    --ref="$writer_ref" "$@"
-  cp "$fixtures/artifacts-one.json" "$dir/artifacts.json"
+  {
+    read -r head
+    read -r ref
+  } < "$dir/identity"
+  SCRIPTS=${WRITER_SCRIPTS:-$script_dir} scope JOB=changes GITHUB_REPOSITORY=o/r GITHUB_SHA="$head" \
+    GITHUB_REF="$ref" HISTORY="$capture_rows/origin.git" \
+    CI_RUNS_GH_REPLACED_RUN="$dir/run.json" CI_RUNS_GH_REPLACED_JOBS="$dir/jobs.json" \
+    CI_RUNS_GH_WORK_RECORD="$dir/artifacts.json" CI_RUNS_GH_FALLBACK="$dir/gh-stand-in" WK_GH="$dir/gh" "$@"
 }
+capture_record() { echo "$capture_rows/$1/zip-15805860071/merge-group-work.json"; }
+no_choice() { is "$([ -e "$scope_root/_temp/ci-replacement-choice.json" ] && echo exists || true)" ''; }
 
-# writer_scope <case> [extra scope args...]: run the real selector + real classifier over the
-# unchanged real writer record of <case>.
-writer_scope() {
-  local name=$1 dir=$work/writer/$1 rec=$work/writer/$1/zip-15805860071/merge-group-work.json
-  shift
-  SCRIPTS=${WRITER_SCRIPTS:-$script_dir} scope \
-    JOB=changes GITHUB_REPOSITORY=o/r GITHUB_SHA="$writer_H2" GITHUB_REF="$writer_ref" \
-    HISTORY="$writer_history" \
-    CI_RUNS_GH_REPLACED_RUN="$rec.run.json" CI_RUNS_GH_REPLACED_JOBS="$rec.jobs.json" \
-    CI_RUNS_GH_WORK_RECORD="$dir/artifacts.json" \
-    CI_RUNS_GH_FALLBACK="$rec.fixture/gh" WK_GH="$rec.fixture" "$@"
-}
-
-echo 'case: writer-to-selector: loss before base produces unchanged none manifest and freezes canonical full work'
-writer_git update-ref refs/heads/main "$writer_M"
-writer_produce before-base --loss=before-base --history="$writer_history"
-before_base_rec=$work/writer/before-base/zip-15805860071/merge-group-work.json
-check 'before-base real writer produced base_source=none, base_sha=null, event_base_sha=H1' \
-  "$(is "$(jq -c '[.base_source, .base_sha, .event_base_sha, .head_sha, .changes.result]' "$before_base_rec")" \
-    "[\"none\",null,\"$writer_H1\",\"$writer_H2\",\"failure\"]")"
-writer_scope before-base
-check 'before-base unchanged manifest accepted into explicit-none full work with frozen B and main snapshot M' \
-  "$(all_true "$(is "$status" 0)" "$(is "$(out refusal)" '')" \
-    "$(is "$(out merge_group_base)|$(out merge_group_event_base)|$(out replacement_base)|$(out replacement_main)" \
-      "$writer_B|$writer_H1|$writer_B|$writer_M")" \
-    "$(is "$(out matched_filters)|$(out every_job)|$(out requested_jobs)" 'all|true|')" \
-    "$(holds "$said" "base_sha=$writer_B main_sha=$writer_M")")"
-check 'before-base choice file written separately while input manifest stays null' \
-  "$(all_true "$(is "$(jq -c '[.base_sha, .base_source]' "$before_base_rec")" '[null,"none"]')" \
-    "$(is "$(jq -r '[.base_sha,.main_sha,.head_sha] | join(" ")' "$scope_root/_temp/ci-replacement-choice.json")" \
-      "$writer_B $writer_M $writer_H2")")"
-before_base_checkout=$scope_root
-cp "$scope_root/output" "$work/writer-before-base.output"
-# Advance main to H1 after choice freeze; every downstream consumer must still receive frozen B,
-# priority-conflicts must retain H1 and B, and the probe must stay disabled.
-writer_git update-ref refs/heads/main "$writer_H1"
+for row in base-running capture-running; do
+  echo "case: writer-to-selector: changes lost at $row; the unchanged none record recovers full work"
+  check "$row: the real writer wrote base_source none, a null base_sha, the event base and the head" \
+    "$(is "$(jq -c '[.base_source, .base_sha, .event_base_sha, .head_sha, .changes.result]' "$(capture_record "$row")")" \
+      "[\"none\",null,\"$capture_event\",\"$capture_head\",\"cancelled\"]")"
+  capture_git update-ref refs/heads/main "$capture_later"
+  capture_scope "$row"
+  check "$row: accepted into explicit-none full work, the canonical base and main snapshot recorded" \
+    "$(all_true "$(is "$status" 0)" "$(is "$(out refusal)" '')" \
+      "$(is "$(out merge_group_base)|$(out merge_group_event_base)|$(out replacement_base)|$(out replacement_main)" \
+        "$capture_main|$capture_event|$capture_main|$capture_later")" \
+      "$(is "$(out matched_filters)|$(out every_job)|$(out requested_jobs)" 'all|true|')" \
+      "$(holds "$said" "base_sha=$capture_main main_sha=$capture_later")")"
+  check "$row: the choice file holds the new choice while the record stays null" \
+    "$(all_true "$(is "$(jq -c '[.base_sha, .base_source]' "$(capture_record "$row")")" '[null,"none"]')" \
+      "$(is "$(jq -r '[.base_sha, .main_sha, .head_sha] | join(" ")' "$scope_root/_temp/ci-replacement-choice.json")" \
+        "$capture_main $capture_later $capture_head")")"
+done
+# Main then advances onto the group ahead: every consumer keeps the frozen base, priority-conflicts
+# keeps the event base beside it, and the probe stays off (the shared evaluator, no second one).
+cp "$scope_root/output" "$work/capture-none.output"
+capture_git update-ref refs/heads/main "$capture_event"
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 "$script_dir/ci-replacement-component.test.py" \
-  "$ci" "$work/writer-before-base.output" "$writer_B" "$writer_H1" "$writer_M" "$writer_H2" "$before_base_checkout"
+  "$ci" "$work/capture-none.output" "$capture_main" "$capture_event" "$capture_later" "$capture_head" "$scope_root"
 
-echo 'case: writer-to-selector: loss before publication produces unchanged none manifest and recovers full work'
-writer_git update-ref refs/heads/main "$writer_M"
-writer_produce before-publication --loss=before-publication --history="$writer_history"
-before_pub_rec=$work/writer/before-publication/zip-15805860071/merge-group-work.json
-check 'before-publication real writer produced base_source=none, base_sha=null despite local file' \
-  "$(is "$(jq -c '[.base_source, .base_sha, .event_base_sha]' "$before_pub_rec")" "[\"none\",null,\"$writer_H1\"]")"
-writer_scope before-publication
-check 'before-publication unchanged manifest accepted into explicit-none full work' \
+# The committed rows, read with main on the group ahead: a recalculation would give A, not M.
+for row in before-reader after-reader published-unack; do
+  echo "case: writer-to-selector: changes lost at $row; the unchanged changes-base record is reused"
+  check "$row: the real writer wrote base_source changes-base and the base the real base step printed" \
+    "$(is "$(jq -c '[.base_source, .base_sha, .event_base_sha, .head_sha]' "$(capture_record "$row")")" \
+      "[\"changes-base\",\"$capture_main\",\"$capture_event\",\"$capture_head\"]")"
+  capture_scope "$row"
+  check "$row: accepted over the committed base with main moved, and no new choice" \
+    "$(all_true "$(is "$status" 0)" "$(is "$(out refusal)" '')" \
+      "$(is "$(out merge_group_base)|$(out merge_group_event_base)|$(out replacement_base)|$(out every_job)|$(out matched_filters)" \
+        "$capture_main|$capture_event|||")" "$(no_choice)")"
+done
+
+echo 'case: writer-to-selector: recorded run 47647512949: the published changes-base reaches the selector unchanged'
+recorded_base=$(sed -n 's/.*edited-migrations base: \([0-9a-f]\{40\}\),.*/\1/p' \
+  "$jobs_fixtures/base-capture-job-146075747212.base-step.log")
+recorded_event=$(sed -n 3p "$capture_rows/recorded/identity")
+check 'recorded: the real writer read the base the recorded base step printed' \
+  "$(is "$(jq -c '[.base_source, .base_sha, .event_base_sha]' "$(capture_record recorded)")" \
+    "[\"changes-base\",\"$recorded_base\",\"$recorded_event\"]")"
+SCRIPTS=$script_dir scope JOB=changes GITHUB_REPOSITORY=o/r \
+  CI_RUNS_GH_REPLACED_RUN="$capture_rows/recorded/run.json" CI_RUNS_GH_REPLACED_JOBS="$capture_rows/recorded/jobs.json" \
+  CI_RUNS_GH_WORK_RECORD="$capture_rows/recorded/artifacts.json" \
+  CI_RUNS_GH_FALLBACK="$capture_rows/recorded/gh-stand-in" WK_GH="$capture_rows/recorded/gh"
+check 'recorded: accepted over the published base, with no new choice' \
   "$(all_true "$(is "$status" 0)" "$(is "$(out refusal)" '')" \
-    "$(is "$(out merge_group_base)|$(out merge_group_event_base)|$(out replacement_base)|$(out replacement_main)" \
-      "$writer_B|$writer_H1|$writer_B|$writer_M")" \
-    "$(is "$(out matched_filters)|$(out every_job)" 'all|true')")"
+    "$(is "$(out merge_group_base)|$(out merge_group_event_base)|$(out replacement_base)|$(out every_job)" "$recorded_base|$recorded_event||")" \
+    "$(no_choice)")"
 
-echo 'case: writer-to-selector: publication without acknowledgement commits base and never recalculates'
-writer_git update-ref refs/heads/main "$writer_M"
-writer_produce published-unack --loss=published-unack --history="$writer_history"
-pub_unack_rec=$work/writer/published-unack/zip-15805860071/merge-group-work.json
-check 'published-unack real writer committed calculated B with base_source=changes-base' \
-  "$(is "$(jq -c '[.base_source, .base_sha, .event_base_sha]' "$pub_unack_rec")" "[\"changes-base\",\"$writer_B\",\"$writer_H1\"]")"
-# Move main to H1 before the selector runs: committed base B must be reused unchanged.
-writer_git update-ref refs/heads/main "$writer_H1"
-writer_scope published-unack
-check 'published-unack unchanged manifest reuses committed B without invoking new-choice resolution' \
-  "$(all_true "$(is "$status" 0)" "$(is "$(out refusal)" '')" \
-    "$(is "$(out merge_group_base)|$(out merge_group_event_base)|$(out replacement_base)|$(out replacement_main)|$(out every_job)|$(out matched_filters)" \
-      "$writer_B|$writer_H1||||")" \
-    "$(is "$([ -e "$scope_root/_temp/ci-replacement-choice.json" ] && echo exists || true)" '')")"
-
-echo 'case: writer-to-selector: loss after capture reuses committed base B after main advances'
-writer_git update-ref refs/heads/main "$writer_M"
-writer_produce captured --loss=captured --history="$writer_history"
-captured_rec=$work/writer/captured/zip-15805860071/merge-group-work.json
-check 'captured real writer committed calculated B with base_source=changes-base' \
-  "$(is "$(jq -c '[.base_source, .base_sha, .event_base_sha]' "$captured_rec")" "[\"changes-base\",\"$writer_B\",\"$writer_H1\"]")"
-writer_git update-ref refs/heads/main "$writer_H1"
-writer_scope captured
-check 'captured unchanged manifest reuses committed B and writes no choice file' \
-  "$(all_true "$(is "$status" 0)" "$(is "$(out refusal)" '')" \
-    "$(is "$(out merge_group_base)|$(out merge_group_event_base)|$(out replacement_base)|$(out every_job)" "$writer_B|$writer_H1||")" \
-    "$(is "$([ -e "$scope_root/_temp/ci-replacement-choice.json" ] && echo exists || true)" '')")"
-
-echo 'case: writer-to-selector: recorded published changes-base capture flows unchanged through writer and selector'
-writer_produce recorded-capture --loss=recorded-capture
-recorded_rec=$work/writer/recorded-capture/zip-15805860071/merge-group-work.json
-recorded_sha=bb52199cff82465100dfe1bc49bd1651fd220774
-check 'recorded-capture real writer read published zip sha with base_source=changes-base' \
-  "$(is "$(jq -c '[.base_source, .base_sha, .event_base_sha]' "$recorded_rec")" "[\"changes-base\",\"$recorded_sha\",\"$writer_H1\"]")"
-writer_scope recorded-capture
-check 'recorded-capture unchanged manifest accepted over published base without choice file' \
-  "$(all_true "$(is "$status" 0)" "$(is "$(out refusal)" '')" \
-    "$(is "$(out merge_group_base)|$(out merge_group_event_base)|$(out replacement_base)|$(out every_job)" "$recorded_sha|$writer_H1||")" \
-    "$(is "$([ -e "$scope_root/_temp/ci-replacement-choice.json" ] && echo exists || true)" '')")"
-
-echo 'case: writer-to-selector: successful router produces changes-outputs and runs exact lost work with real classifier'
-writer_produce successful-outputs test=true go_notices=false 'matched_filters=["test"]'
-succ_rec=$work/writer/successful-outputs/zip-15805860071/merge-group-work.json
-check 'successful-outputs real writer produced base_source=changes-outputs with distinct B and H1' \
-  "$(is "$(jq -c '[.base_source, .base_sha, .event_base_sha, .changes.result]' "$succ_rec")" \
-    "[\"changes-outputs\",\"$writer_B\",\"$writer_H1\",\"success\"]")"
-writer_scope successful-outputs JOB=test
-check 'successful-outputs unchanged manifest + real classifier accepts lost test with exact recorded flags and distinct bases' \
+echo 'case: writer-to-selector: a successful router writes changes-outputs and replaces exactly its lost work'
+success_dir=$work/capture-success
+"$script_dir/ci-replacement-record.test-helper.sh" "$success_dir/zip-15805860071/merge-group-work.json" \
+  "$capture_main" "$capture_event" "$capture_head" --ref="$capture_ref" --selector-input="$success_dir" \
+  test=true go_notices=false 'matched_filters=["test"]'
+cp "$fixtures/artifacts-one.json" "$success_dir/artifacts.json"
+check 'successful: the real writer wrote changes-outputs with the distinct selection and event bases' \
+  "$(is "$(jq -c '[.base_source, .base_sha, .event_base_sha, .changes.result]' "$success_dir/zip-15805860071/merge-group-work.json")" \
+    "[\"changes-outputs\",\"$capture_main\",\"$capture_event\",\"success\"]")"
+mkdir -p "$capture_rows/successful"
+cp -R "$success_dir/." "$capture_rows/successful/"
+capture_scope successful JOB=test
+check 'successful: lost test is accepted with exactly its recorded flags and the distinct bases' \
   "$(all_true "$(is "$status" 0)" "$(is "$(out refusal)" '')" \
     "$(is "$(out requested_jobs)|$(out test)|$(out go_notices)|$(out matched_filters)" '["test"]|true||["test"]')" \
-    "$(is "$(out merge_group_base)|$(out merge_group_event_base)" "$writer_B|$writer_H1")")"
-writer_scope successful-outputs JOB=lint
-check 'successful-outputs unchanged manifest + real classifier refuses successful lint' \
-  "$(all_true "$(refusal_shape)" "$(holds "$(out refusal)" 'no work')")"
-writer_scope successful-outputs JOB=changes
-check 'successful-outputs unchanged manifest + real classifier refuses job=changes on successful router' \
+    "$(is "$(out merge_group_base)|$(out merge_group_event_base)" "$capture_main|$capture_event")")"
+capture_scope successful JOB=lint
+check 'successful: lint, which succeeded, is refused' "$(all_true "$(refusal_shape)" "$(holds "$(out refusal)" 'no work')")"
+capture_scope successful JOB=changes
+check 'successful: job=changes on a successful router is refused' \
   "$(all_true "$(refusal_shape)" "$(holds "$(out refusal)" 'no work')")"
 
-echo 'case: writer-to-selector: real explicit-none identity refusals and committed-only negative selector copy'
-writer_git update-ref refs/heads/main "$writer_M"
-# Negative control: a real mutated copy of ci-replacement.sh that checks identity (actors, queue
-# ref, replaced run branch/SHA, checkout HEAD, manifest head_sha) only on the committed path,
-# bypassing those guards when base_source == none.
+echo 'case: writer-to-selector: explicit-none identity refusals, and a selector copy that checks them only on the committed path'
+capture_git update-ref refs/heads/main "$capture_later"
+# Negative control: a copy of ci-replacement.sh that checks the actors, queue ref, replaced run's
+# branch and head, checkout and record head only when base_source is not none.
 neg_selector=$work/scripts-committed-only-identity
 mkdir -p "$neg_selector"
 for entry in "$script_dir"/*; do ln -s "$entry" "$neg_selector/${entry##*/}"; done
@@ -170,9 +132,7 @@ from pathlib import Path
 import sys
 
 src = Path(sys.argv[1]).read_text()
-# Remove early actor/ref/run-branch/run-head/checkout/record-head checks and re-apply them ONLY
-# when base_source != "none".
-early_guards = [
+guards = [
     '[ "$GITHUB_TRIGGERING_ACTOR" = "$bot" ] ||\n  refuse "this run\'s triggering actor is $GITHUB_TRIGGERING_ACTOR, and only $bot runs a replacement"',
     '[ "$GITHUB_ACTOR" = "$bot" ] || refuse "this run\'s actor is $GITHUB_ACTOR, and only $bot dispatches a replacement"',
     '[[ $GITHUB_REF == refs/heads/gh-readonly-queue/* ]] ||\n  refuse "the ref $GITHUB_REF is no refs/heads/gh-readonly-queue/ branch, where the merge queue runs a replacement"',
@@ -181,21 +141,17 @@ early_guards = [
     'checkout=$(git rev-parse HEAD)\n[ "$checkout" = "$GITHUB_SHA" ] || refuse "the checked-out commit $checkout is not this run\'s commit $GITHUB_SHA"',
     'jq -e --arg head "$GITHUB_SHA" \'.head_sha | type == "string" and . == $head\' <<<"$record" > /dev/null ||\n  refuse "the record\'s head_sha $record_head is not this run\'s commit $GITHUB_SHA as a JSON string"',
 ]
-for guard in early_guards:
+for guard in guards:
     assert src.count(guard) == 1, f"missing guard: {guard}"
-    src = src.replace(guard, '# moved to committed-only in negative control')
+    src = src.replace(guard, "# moved under the committed path by this negative control")
 anchor = 'source=$(jq -r \'.base_source // ""\' <<<"$record")'
 assert src.count(anchor) == 1
-committed_only = anchor + '\nif [ "$source" != none ]; then\n' + '\n'.join(early_guards) + '\nfi'
-src = src.replace(anchor, committed_only)
+src = src.replace(anchor, anchor + '\nif [ "$source" != none ]; then\n' + "\n".join(guards) + "\nfi")
 Path(sys.argv[2]).write_text(src)
 PY
 chmod +x "$neg_selector/ci-replacement.sh"
-
-writer_identity_refused() {
-  all_true "$(refusal_shape)" \
-    "$(is "$([ -e "$scope_root/_temp/ci-replacement-choice.json" ] && echo exists || true)" '')"
-}
+identity_refused() { all_true "$(refusal_shape)" "$(no_choice)"; }
+none_dir=$capture_rows/base-running
 for boundary in actor triggering-actor queue-ref original-branch original-sha manifest-head checkout; do
   extra=()
   case $boundary in
@@ -203,32 +159,33 @@ for boundary in actor triggering-actor queue-ref original-branch original-sha ma
     triggering-actor) extra+=(GITHUB_TRIGGERING_ACTOR=not-the-bot) ;;
     queue-ref) extra+=(GITHUB_REF=refs/heads/feature) ;;
     original-branch)
-      jq '.head_branch = "gh-readonly-queue/main/other"' "$before_base_rec.run.json" > "$work/writer-wrong-run.json"
-      extra+=(CI_RUNS_GH_REPLACED_RUN="$work/writer-wrong-run.json")
+      jq '.head_branch = "gh-readonly-queue/main/other"' "$none_dir/run.json" > "$work/capture-wrong-run.json"
+      extra+=(CI_RUNS_GH_REPLACED_RUN="$work/capture-wrong-run.json")
       ;;
     original-sha)
-      jq --arg sha "$writer_B" '.head_sha = $sha' "$before_base_rec.run.json" > "$work/writer-wrong-run.json"
-      extra+=(CI_RUNS_GH_REPLACED_RUN="$work/writer-wrong-run.json")
+      jq --arg sha "$capture_main" '.head_sha = $sha' "$none_dir/run.json" > "$work/capture-wrong-run.json"
+      extra+=(CI_RUNS_GH_REPLACED_RUN="$work/capture-wrong-run.json")
       ;;
     manifest-head)
-      mkdir -p "$work/writer-wrong-head/zip-15805860071"
-      cp "$fixtures/artifacts-one.json" "$work/writer-wrong-head/artifacts.json"
-      jq --arg head "$writer_B" '.head_sha = $head' "$before_base_rec" \
-        > "$work/writer-wrong-head/zip-15805860071/merge-group-work.json"
-      extra+=(CI_RUNS_GH_WORK_RECORD="$work/writer-wrong-head/artifacts.json")
+      # A negative input made from the row's record, never a positive one.
+      mkdir -p "$work/capture-wrong-head/zip-15805860071"
+      cp "$fixtures/artifacts-one.json" "$work/capture-wrong-head/artifacts.json"
+      jq --arg head "$capture_main" '.head_sha = $head' "$(capture_record base-running)" \
+        > "$work/capture-wrong-head/zip-15805860071/merge-group-work.json"
+      extra+=(CI_RUNS_GH_WORK_RECORD="$work/capture-wrong-head/artifacts.json")
       ;;
-    checkout) extra+=(CHECKOUT="$writer_B") ;;
+    checkout) extra+=(CHECKOUT="$capture_main") ;;
   esac
-  writer_scope before-base "${extra[@]}"
-  real_held=$(writer_identity_refused)
-  check "real writer none $boundary: refuses before choice or work" "$real_held"
-  QUIET=1 WRITER_SCRIPTS=$neg_selector writer_scope before-base "${extra[@]}"
-  neg_held=$(writer_identity_refused)
+  capture_scope base-running "${extra[@]}"
+  real_held=$(identity_refused)
+  check "none $boundary: refused before any choice or work" "$real_held"
+  QUIET=1 WRITER_SCRIPTS=$neg_selector capture_scope base-running "${extra[@]}"
+  neg_held=$(identity_refused)
   QUIET=''
-  check "real writer none $boundary: negative selector copy checking identity only on committed path fails refusal" \
+  check "none $boundary: the committed-path-only copy accepts it, so the case fails on that copy" \
     "$(held "$real_held" "$neg_held")"
 done
-
-writer_scope before-base JOB=test
-check 'real writer none refuses unrelated lost job (JOB=test)' \
-  "$(all_true "$(writer_identity_refused)" "$(holds "$(out refusal)" 'no work')")"
+# test / test was lost too (F-c, CL8), but a record whose changes did not succeed replaces changes alone.
+capture_scope base-running JOB=test
+check 'none: job=test is refused, since only job=changes replaces a lost router' \
+  "$(all_true "$(identity_refused)" "$(holds "$(out refusal)" 'so only job=changes replaces')")"

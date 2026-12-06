@@ -471,6 +471,10 @@ replace() {
 # router <root>: the fixture's ci-job-ci-filters.yaml, the file its ci.yaml's changes job calls,
 # which holds that job's steps and outputs.
 router() { printf '%s/.github/workflows/ci-job-ci-filters.yaml' "$1"; }
+# router_reading <root>: the changes job of the root's ci.yaml as workflow_paths.router reads it,
+# the JSON its command line prints (the file that holds the job, its outputs and its API names), as
+# the router's other harnesses read it; it fails where the router cannot read the job.
+router_reading() { PYTHONDONTWRITEBYTECODE=1 python3 "$script_dir/workflow_paths.py" "$1/.github/workflows/ci.yaml"; }
 
 # router_outputs <root>: the fixture's router file with its on: block, the file's last, written
 # again from its changes job: the inputs `job` and `ci-ok-changes`, and each output of the job
@@ -8824,6 +8828,11 @@ rules_root() {
   ln -s "$script_dir/ci-job-graph.jq" "$root/.github/scripts/ci-job-graph.jq"
   echo "$root"
 }
+# The producers file of a tree of rules_root, a copy of the repository's.
+producers_file=.github/wait-in-place-producers.yaml
+# producers_entry <root> <line>: the root's producers file with the entry <line> after the
+# repository's.
+producers_entry() { printf '%s\n' "$2" >> "$1/$producers_file"; }
 # request_rules <root>: rules 28 and 29 over the tree at <root>, as main() runs them; `out` holds
 # their annotations, `status` 1 when either refused anything.
 request_rules() {
@@ -8866,27 +8875,36 @@ for text, new in zip(pairs[::2], pairs[1::2]):
 open(path, "w").write(body)
 PY
 }
-# with_output <root> <name>: the output <name> in the flag shape of rule 19 (flag_output) first
-# among the outputs of the changes job of the root's ci-job-ci-filters.yaml, and handed on by that
-# file as the workflow_call output <name>, `${{ jobs.changes.outputs.<name> }}`, first among its
-# outputs, as the file hands on each output of the job.
-with_output() {
-  python3 - "$1/.github/workflows/ci-job-ci-filters.yaml" "$2" "$(flag_output "$2")" <<'PY'
+# router_output <root> <name> <line>: <line>, the output <name> as a case writes it, first among the
+# outputs of the changes job in the file that holds it (router_reading's path: the repository's
+# ci-job-ci-filters.yaml, its workflow_call block before its jobs), and handed on by that file as
+# the workflow_call output <name>, `${{ jobs.changes.outputs.<name> }}`, first among its outputs, as
+# the file hands on each output of the job. The job's outputs line may carry the YAML anchor its
+# record step's env: reads (`outputs: &changes_outputs`).
+router_output() {
+  local reading
+  reading=$(router_reading "$1") || return 1
+  python3 - "$(jq -r .path <<<"$reading")" "$2" "$3" <<'PY'
+import re
 import sys
 
 path, name, line = sys.argv[1:4]
 body = open(path).read()
 jobs = body.index("\njobs:\n")
 called, job = body.find("\n    outputs:\n"), body.find("\n  changes:\n", jobs)
-if not -1 < called < jobs or job == -1 or body.find("\n    outputs:\n", job) == -1:
-    sys.exit(f"with_output: {path} holds no workflow_call outputs before its jobs, or no changes job with outputs")
-at = body.index("\n    outputs:\n", job) + len("\n    outputs:\n")
+outputs = re.compile(r"\n    outputs:(?: &[A-Za-z0-9_-]+)?\n").search(body, job) if job != -1 else None
+if not -1 < called < jobs or outputs is None:
+    sys.exit(f"router_output: {path} holds no workflow_call outputs before its jobs, or no changes job with outputs")
+at = outputs.end()
 body = body[:at] + line + "\n" + body[at:]
 at = called + len("\n    outputs:\n")
 body = body[:at] + f"      {name}:\n        value: ${{{{ jobs.changes.outputs.{name} }}}}\n" + body[at:]
 open(path, "w").write(body)
 PY
 }
+# with_output <root> <name>: the output <name> in the flag shape of rule 19 (flag_output), added
+# by router_output.
+with_output() { router_output "$1" "$2" "$(flag_output "$2")"; }
 # job_block <id> <needs> <if>: a job of a ci.yaml copy, written as the fixture jobs are.
 job_block() {
   printf '  %s:\n    needs: %s\n    if: %s\n    runs-on: ubuntu-24.04-arm\n    timeout-minutes: 5\n    steps:\n      - run: echo %s\n' \
@@ -9100,10 +9118,12 @@ refused_by "$root" step-flag-shared \
 
 echo "case: rule 29 refuses producer-only, naming the job and its producer"
 # after-no-dispatch waits in place for no-dispatch, whose if: admits no workflow_dispatch, with no
-# needs: on it: the producers file refuses a request of it, and nothing skips it on a dispatch.
+# needs: on it: the producers file refuses a request of it, and nothing skips it on a dispatch. Its
+# entry follows the repository's, so rule 28 reads the fallbacks' entries beside it, as it reads
+# them beside their wait steps in the copy of ci.yaml.
 root=$(rules_root producer-only)
 with_jobs "$root" "$(sed -n '/^  no-dispatch:$/,/echo no-dispatch$/p' "$script_dir/testdata/ci-scope/fixture-jobs.yaml")"$'\n'"$(job_block after-no-dispatch changes "\${{ !cancelled() && $(id_term after-no-dispatch) }}" | sed 's|^      - run: echo after-no-dispatch$|      - env:\n          WAIT_IN_PLACE_PRODUCERS: no-dispatch\n        run: echo after-no-dispatch|')"
-echo '{"after-no-dispatch": ["no-dispatch"]}' > "$root/.github/wait-in-place-producers.yaml"
+producers_entry "$root" 'after-no-dispatch: [no-dispatch]'
 refused_by "$root" producer-only \
   "job after-no-dispatch is refused on a request only through .github/wait-in-place-producers.yaml: its closure holds no-dispatch"
 check "producer-only: and rule 28 passes its wait step and entry" "$(is "$(has "$out" "waits in place for")" false)"
@@ -9111,7 +9131,8 @@ check "producer-only: and rule 28 passes its wait step and entry" "$(is "$(has "
 # The skip term (plan of INFRA-7844, D3 "What a skip starts"): `!needs.changes.outputs.same_head_run`
 # on lint and priority-conflicts, which run on every non-draft run, keeps a skip run from starting
 # them. skip_term_on <root> <job>...: the root's ci.yaml with that term opening the `if:` of each
-# job that lacks it, and the changes job's output same_head_run (its one value) where it has none.
+# job that lacks it, and the changes job's output same_head_run (its one value), added by
+# router_output to the file that holds the job, where router_reading finds none.
 skip_term_on() {
   python3 - "$1/.github/workflows/ci.yaml" "${@:2}" <<'PY'
 import re
@@ -9126,10 +9147,12 @@ for job in jobs:
     at = next(i for i in range(start + 1, end) if lines[i].startswith("    if: "))
     if term not in lines[at]:
         lines[at] = lines[at].replace("${{ ", "${{ " + term + " && ", 1)
-if not any(re.match(r"\s{6}same_head_run:", line) for line in lines):
-    lines.insert(lines.index("    outputs:") + 1, "      same_head_run: ${{ steps.scope.outputs.same_head_run }}")
 open(path, "w").write("\n".join(lines))
 PY
+  local reading
+  reading=$(router_reading "$1") || return 1
+  jq -e '.outputs | has("same_head_run")' <<<"$reading" > /dev/null ||
+    router_output "$1" same_head_run "      same_head_run: \${{ steps.scope.outputs.same_head_run }}"
 }
 # conjunct_on <root> <job> <conjunct>: the root's ci.yaml with <conjunct> added to the `if:` of <job>.
 conjunct_on() {
@@ -9160,8 +9183,8 @@ echo "case: rule 29 refuses the skip term on a job that does not need changes"
 # skip-no-changes needs ci-images alone, so needs.changes reads nothing there. Negative control: a
 # rule that accepts the term on any job, which passes it.
 root=$(rules_root skip-no-changes)
-with_jobs "$root" "$(job_block skip-no-changes ci-images "\${{ needs.changes.outputs.skip_no_changes == 'true' && !needs.changes.outputs.same_head_run && $rerun }}")" \
-  "$outputs_text" "$outputs_text$(flag_output skip_no_changes)"$'\n'
+with_jobs "$root" "$(job_block skip-no-changes ci-images "\${{ needs.changes.outputs.skip_no_changes == 'true' && !needs.changes.outputs.same_head_run && $rerun }}")"
+with_output "$root" skip_no_changes
 skip_term_on "$root"
 refused_by "$root" skip-no-changes "job skip-no-changes's \`if:\`" "\`!needs.changes.outputs.same_head_run\`" \
   "does not need changes"
@@ -9216,8 +9239,8 @@ echo "case: rule 29 refuses the request term on a job that does not need changes
 # req-no-changes needs ci-images alone, so the requested_jobs its term reads is empty on every run
 # and no request of it starts it. Negative control: a rule that accepts the term on any job.
 root=$(rules_root request-term-no-changes)
-with_jobs "$root" "$(job_block req-no-changes ci-images "\${{ needs.changes.outputs.req_no_changes == 'true' && $(request_term req-no-changes) && $rerun }}")" \
-  "$outputs_text" "$outputs_text$(flag_output req_no_changes)"$'\n'
+with_jobs "$root" "$(job_block req-no-changes ci-images "\${{ needs.changes.outputs.req_no_changes == 'true' && $(request_term req-no-changes) && $rerun }}")"
+with_output "$root" req_no_changes
 refused_by "$root" request-term-no-changes \
   "job req-no-changes's \`if:\` holds the request term with its own id, and req-no-changes does not need changes"
 
@@ -9237,7 +9260,6 @@ refused_by "$root" request-term-unquoted \
 # the rule alone, as the check's main() runs it, over a tree of rules_root; the producers file and
 # the fallbacks' wait steps are the repository's own, so a job another pull request adds is read
 # here too.
-producers_file=.github/wait-in-place-producers.yaml
 # producers_rule <root>: rule 28 over the tree at <root>, as main() runs it; `out` holds its
 # annotations, `status` 1 when it refused anything.
 producers_rule() {
@@ -9273,9 +9295,6 @@ waits_for() {
   replace "$1/.github/workflows/ci.yaml" $'          MERGE_GROUP_SELECTION_BASE: ${{ needs.changes.outputs.merge_group_base }}\n        run: .github/scripts/priority-conflicts.sh' \
     $'          MERGE_GROUP_SELECTION_BASE: ${{ needs.changes.outputs.merge_group_base }}\n          WAIT_IN_PLACE_PRODUCERS: '"$2"$'\n        run: .github/scripts/priority-conflicts.sh'
 }
-# producers_entry <root> <line>: the root's producers file with the entry <line> after the
-# repository's.
-producers_entry() { printf '%s\n' "$2" >> "$1/$producers_file"; }
 # own_copy <root> <workflow>: the root's link to <workflow> replaced by a copy a case can change.
 own_copy() {
   rm "$1/.github/workflows/$2"
@@ -9546,10 +9565,14 @@ check "names the step and what it reads" \
 # "Rule 19, rules 2 and 3, and the classes"): the scope step's value alone, held by rule 19 to it,
 # and read by rules 2 and 3 as no filter's verdict.
 # group_base_output <root> [<value>]: the fixture's changes job with the output merge_group_base,
-# its value the scope step's (or <value>), in place of any merge_group_base output it holds.
+# its value the scope step's (or <value>), in place of any merge_group_base output it holds, in the
+# file that holds the job (router_reading's path), handed on by router_outputs as same_head_output
+# hands on same_head_run.
 group_base_value="\${{ steps.scope.outputs.merge_group_base }}"
 group_base_output() {
-  python3 - "$1/.github/workflows/ci.yaml" "${2:-$group_base_value}" <<'PY'
+  local reading
+  reading=$(router_reading "$1") || return 1
+  python3 - "$(jq -r .path <<<"$reading")" "${2:-$group_base_value}" <<'PY'
 import re
 import sys
 
@@ -9558,6 +9581,7 @@ lines = [line for line in open(path).read().split("\n") if not re.match(r"\s{6}m
 lines.insert(lines.index("    outputs:") + 1, f"      merge_group_base: {value}")
 open(path, "w").write("\n".join(lines))
 PY
+  router_outputs "$1"
 }
 echo "case: merge_group_base is the scope step's value alone"
 # Negative control: the rule without its exact-value entry, which refuses its one value as an

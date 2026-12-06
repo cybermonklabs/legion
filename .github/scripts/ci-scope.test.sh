@@ -676,32 +676,40 @@ text_checks_in_fixture() {
 }
 check "a request of text-checks in the fixture copy turns exempt_report off" "$(text_checks_in_fixture)"
 
-echo "case: a request of either fallback starts ci-images with it, through needs: or through the producers file alone"
-no_needs=$work/no-needs/.github/workflows/ci.yaml
-mkdir -p "${no_needs%/ci.yaml}"
-python3 - "$ci" "$no_needs" <<'PY'
+echo "case: a request of either fallback starts ci-images with it, through the producers file or through needs: alone"
+# INFRA-7838 moved the fallbacks' edge to ci-images from `needs:` to .github/wait-in-place-producers.yaml,
+# so ci.yaml's fallbacks need changes alone. A copy that names ci-images in their `needs:` again,
+# beside an empty producers file, holds the other route; ci.yaml with an empty producers file is
+# the negative control: with neither edge, the closure is the fallback alone.
+with_needs=$work/with-needs/.github/workflows/ci.yaml
+mkdir -p "${with_needs%/ci.yaml}"
+python3 - "$ci" "$with_needs" <<'PY'
 import sys
 
 body = open(sys.argv[1]).read()
 for job in ("tool-fallback", "tool-fallback-arm"):
-    text = f"  {job}:\n    needs: [changes, ci-images]\n"
+    text = f"  {job}:\n    needs: changes\n"
     if body.count(text) != 1:
-        sys.exit(f"no-needs copy: ci.yaml holds {text!r} {body.count(text)} times, not once")
-    body = body.replace(text, f"  {job}:\n    needs: changes\n")
+        sys.exit(f"with-needs copy: ci.yaml holds {text!r} {body.count(text)} times, not once")
+    body = body.replace(text, f"  {job}:\n    needs: [changes, ci-images]\n")
 open(sys.argv[2], "w").write(body)
 PY
-cp "${ci%/*}/ci-job-ci-filters.yaml" "${no_needs%/*}/"
-printf '%s\n' 'tool-fallback: [ci-images]' 'tool-fallback-arm: [ci-images]' > "$work/fallback-producers.yaml"
-# fallback <job> <workflow> <producers>: true when a request of <job> over that workflow and
-# producers file is accepted with the closure <job> and ci-images alone.
+cp "${ci%/*}/ci-job-ci-filters.yaml" "${with_needs%/*}/"
+printf '{}\n' > "$work/no-producers.yaml"
+# fallback <job> <workflow> <producers> <closure>: true when a request of <job> over that workflow
+# and producers file is accepted with that closure.
 fallback() {
   WORKFLOW=$2 PRODUCERS=$3 request "$1"
-  accepted_shape "$2" "$3" "$1" "$(printf '%s\n' ci-images "$1" | sort | tr '\n' ' ')"
+  accepted_shape "$2" "$3" "$1" "$4"
 }
 for job in tool-fallback tool-fallback-arm; do
-  check "job=$job on ci.yaml (needs: ci-images): $job and ci-images alone" "$(fallback "$job" "$ci" "$PRODUCERS")"
-  check "job=$job on a copy with no needs edge, the producers file naming ci-images: $job and ci-images alone" \
-    "$(fallback "$job" "$no_needs" "$work/fallback-producers.yaml")"
+  both="$(printf '%s\n' ci-images "$job" | sort | tr '\n' ' ')"
+  check "job=$job on ci.yaml (the producers file names ci-images): $job and ci-images alone" \
+    "$(fallback "$job" "$ci" "$PRODUCERS" "$both")"
+  check "job=$job on a copy whose needs: names ci-images, with an empty producers file: $job and ci-images alone" \
+    "$(fallback "$job" "$with_needs" "$work/no-producers.yaml" "$both")"
+  check "negative control: job=$job on ci.yaml with an empty producers file starts $job alone" \
+    "$(fallback "$job" "$ci" "$work/no-producers.yaml" "$job ")"
 done
 
 echo "case: an open pull request's head branch, all four values right, is accepted"
@@ -945,8 +953,8 @@ done
 echo "case: each negative control fails the case it guards"
 QUIET=yes
 copy=$(scripts_with "$work/graph-no-producers" ci-job-graph.jq '_needs($member)[], _producers($member)[]' '_needs($member)[]')
-check "a ci-job-graph.jq that ignores the producers file starts tool-fallback without ci-images on the copy with no needs edge" \
-  "$(is "$(SCRIPTS=$copy fallback tool-fallback "$no_needs" "$work/fallback-producers.yaml")" false)"
+check "a ci-job-graph.jq that ignores the producers file starts tool-fallback without ci-images on ci.yaml, whose fallbacks need changes alone" \
+  "$(is "$(SCRIPTS=$copy fallback tool-fallback "$ci" "$PRODUCERS" "ci-images tool-fallback ")" false)"
 copy=$(scripts_with "$work/graph-no-whole" ci-job-graph.jq $'($condition | _event_test)\n          or (conjuncts' '(conjuncts')
 check "a ci-job-graph.jq that reads no whole-condition event test accepts private-names" \
   "$(SCRIPTS=$copy request private-names && is "$(out refusal)" "")"
@@ -1076,22 +1084,22 @@ work_of_prefix=$(appended "$work/graph-work-prefix" ci-job-graph.jq \
   'def work_of($name): first(.workflow.jobs | keys[] | select(. as $j | $name | startswith($j))) // null;')
 
 echo "case: consumers(ci-images) is [tool-fallback, tool-fallback-arm] on both graphs, and never holds ci-ok"
-# ci.yaml, whose fallbacks need ci-images, and the copy with no needs edge from them and the
-# producers file naming ci-images (no_needs, fallback-producers.yaml, above). ci-ok needs every job.
-# Negative controls: the consumers copy that reads needs: alone, which finds none on the second
-# graph, and the copy that keeps ci-ok.
+# ci.yaml, whose fallbacks reach ci-images through the producers file alone, and the copy whose
+# fallbacks need ci-images beside an empty producers file (with_needs, no-producers.yaml, above).
+# ci-ok needs every job. Negative controls: the consumers copy that reads needs: alone, which finds
+# none on ci.yaml, and the copy that keeps ci-ok.
 # fallback_consumers <scripts dir>: consumers(ci-images) on both graphs, joined by `|`.
 fallback_consumers() {
   printf '%s|%s' "$(graph_of "$1" "$ci" "$PRODUCERS" 'consumers("ci-images") | sort')" \
-    "$(graph_of "$1" "$no_needs" "$work/fallback-producers.yaml" 'consumers("ci-images") | sort')"
+    "$(graph_of "$1" "$with_needs" "$work/no-producers.yaml" 'consumers("ci-images") | sort')"
 }
 fallbacks='["tool-fallback","tool-fallback-arm"]'
 got_consumers=$(fallback_consumers "$script_dir")
 consumers_held=$(is "$got_consumers" "$fallbacks|$fallbacks")
-check "ci.yaml, and the copy with the producers file alone, each give [tool-fallback, tool-fallback-arm]${got_consumers:+ (got $got_consumers)}" \
+check "ci.yaml with the producers file, and the copy with needs: alone, each give [tool-fallback, tool-fallback-arm]${got_consumers:+ (got $got_consumers)}" \
   "$consumers_held"
 check "the harness's own walk gives the same on both graphs" \
-  "$(is "$(consumers_walk "$ci" "$PRODUCERS" | jq -c '.["ci-images"]')|$(consumers_walk "$no_needs" "$work/fallback-producers.yaml" | jq -c '.["ci-images"]')" "$fallbacks|$fallbacks")"
+  "$(is "$(consumers_walk "$ci" "$PRODUCERS" | jq -c '.["ci-images"]')|$(consumers_walk "$with_needs" "$work/no-producers.yaml" | jq -c '.["ci-images"]')" "$fallbacks|$fallbacks")"
 check "negative control: the consumers copy that reads needs: alone fails it" \
   "$(all_held "$consumers_held" "$(is "$(fallback_consumers "$consumers_needs_only")" "$fallbacks|$fallbacks")")"
 check "negative control: the consumers copy that keeps ci-ok fails it" \
@@ -1118,10 +1126,10 @@ bad += [f"{job} holds ci-ok" for job, members in got.items() if "ci-ok" in membe
 print("; ".join(bad))' "$1" "$2" || echo "the comparison failed"
 }
 differ_ci=$(consumers_differ "$(every_consumers "$script_dir" "$ci" "$PRODUCERS")" "$(consumers_walk "$ci" "$PRODUCERS")")
-differ_copy=$(consumers_differ "$(every_consumers "$script_dir" "$no_needs" "$work/fallback-producers.yaml")" \
-  "$(consumers_walk "$no_needs" "$work/fallback-producers.yaml")")
+differ_copy=$(consumers_differ "$(every_consumers "$script_dir" "$with_needs" "$work/no-producers.yaml")" \
+  "$(consumers_walk "$with_needs" "$work/no-producers.yaml")")
 check "every job of ci.yaml${differ_ci:+ (but: $differ_ci)}" "$(is "$differ_ci" "")"
-check "every job of the copy with the producers file alone${differ_copy:+ (but: $differ_copy)}" "$(is "$differ_copy" "")"
+check "every job of the copy with needs: alone${differ_copy:+ (but: $differ_copy)}" "$(is "$differ_copy" "")"
 check "negative control: the consumers copy that keeps ci-ok fails it" \
   "$(all_held "$(is "$differ_ci" "")" "$(is "$(consumers_differ "$(every_consumers "$consumers_with_ci_ok" "$ci" "$PRODUCERS")" \
     "$(consumers_walk "$ci" "$PRODUCERS")")" "")")"

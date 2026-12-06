@@ -736,11 +736,10 @@ class RunRoot:
     script's own directory, but `ci-ok-replace.sh`, which links to the stand-in classifier
     testdata/ci-replacement/ci-ok-replace.sh. Built at most once per invocation."""
 
-    def __init__(self, workflow, producers, checkout_sha, gh_env, runner_env, event_payload, classifier=False, called=None, history=None):
+    def __init__(self, workflow, producers, checkout_sha, gh_env, runner_env, event_payload, classifier=False, called=None):
         self.workflow = Path(workflow).resolve()
         self.called = Path(called).resolve() if called else None
         self.producers = Path(producers).resolve() if producers else None
-        self.history = Path(history).resolve() if history else None
         self.checkout_sha = checkout_sha
         self.gh_env = gh_env
         self.runner_env = runner_env
@@ -755,9 +754,6 @@ class RunRoot:
         if self._root is not None:
             return self._root, self._bin_dir, self._temp_dir
         root = Path(self._stack.enter_context(tempfile.TemporaryDirectory()))
-        if self.history is not None:
-            subprocess.run(["git", "-c", "protocol.file.allow=always", "clone", "-q", "--shared",
-                            "--no-checkout", str(self.history), str(root)], check=True, capture_output=True)
         github_dir = root / ".github"
         workflows_dir = github_dir / "workflows"
         workflows_dir.mkdir(parents=True)
@@ -786,8 +782,8 @@ class RunRoot:
             else:
                 producers_dst.write_text("{}\n", encoding="utf-8")
         git_dir = root / ".git"
-        (git_dir / "objects").mkdir(parents=True, exist_ok=True)
-        (git_dir / "refs").mkdir(parents=True, exist_ok=True)
+        (git_dir / "objects").mkdir(parents=True)
+        (git_dir / "refs").mkdir(parents=True)
         (git_dir / "HEAD").write_text(f"{self.checkout_sha}\n", encoding="utf-8")
         (root / "_event.json").write_text(json.dumps(self.event_payload, indent=2) + "\n", encoding="utf-8")
         (root / "_gh_state").mkdir()

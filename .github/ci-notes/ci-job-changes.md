@@ -149,8 +149,11 @@ The original manifest keeps its null; every change consumer receives the same fr
 even if main later advances. The event-base output remains the original event base.
 
 The real INFRA-7845 writer records this provenance from the successful outputs or the published
-base capture. The separately labelled synthetic component cases exercise selector policy;
-the producer-to-selector cases use the real writer's records unchanged.
+base capture. The separately labelled synthetic component cases exercise selector policy. The
+producer-to-selector cases hand the selector, unchanged, the records that INFRA-7845's producer
+rows (`.github/scripts/ci-ok-replace-capture-cases.sh`) write: loss while the base step runs and
+before publication (`none`), after the capture (`changes-base`), and recorded run 47647512949's
+published base.
 
 - `job=changes` with a committed base: the two base markers. The later merge-base step is
   skipped; `filter-base` names the recorded base, so the paths filter, generation and base-cache

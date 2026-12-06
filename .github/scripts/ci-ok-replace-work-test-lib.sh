@@ -7,11 +7,11 @@
 # file's command); each change a case makes to one is named beside it as a stated mutation, and no
 # fixture file is edited.
 #
-# Sourced, never run, by ci-ok-replace-work.test.sh, before the case files it sources, which use it
-# too. The caller sets wk_dir to its .github/scripts directory and wk_root to a scratch directory of
-# its own, and has sourced test-lib.sh (check, is, contains). Sourcing writes the stand-in programs
-# and the tree under wk_root and sets no trap and no shell option; the caller removes wk_root. With
-# WK_DEBUG set, wk_verdict and wk_wait also print each read's status, stderr and lines on stderr.
+# Sourced, never run, by ci-ok-replace-work.test.sh and its case files, and in a subshell by
+# ci-ok.test.sh's producer-to-consumer cases. The caller sets wk_dir to its .github/scripts
+# directory and wk_root to scratch of its own, and has sourced test-lib.sh (check, is, contains).
+# Sourcing writes the stand-ins and tree under wk_root and sets no trap or shell option; the
+# caller removes wk_root. WK_DEBUG makes wk_verdict and wk_wait print each read on stderr.
 
 wk_fixtures=$wk_dir/../../tests/ci/ci-ok-replace
 
@@ -385,6 +385,24 @@ wk_base_artifact() {
   mkdir -p "$wk_root/gh/bases"
   printf '%s\n' "$3" > "$wk_root/gh/bases/$1.txt"
   wk_listed "$wk_run_id" "$1" changes-base "$2" "$wk_root/gh/bases/$1.txt" changes-base.txt
+}
+
+# wk_base_unknown <cause> [<warning regex>]: the case's two reads, the second after an upload
+# that succeeded, of a run before whose changes-base proves nothing: each exits 0 and gives every
+# judged job no-replacement with that cause, and neither writes a record nor dispatches.
+# With a warning given, the first read must explain that invalid evidence on stderr.
+wk_base_unknown() {
+  wk_answer 1 200 $wk_r1
+  for read in 1 2; do
+    wk_verdict "$([ "$read" = 1 ] || echo success)"
+    if [ "$read" = 1 ] && [ -n "${2:-}" ]; then
+      check "the warning names the invalid listed evidence: $2" "$(contains "$wk_err" "$2")"
+    fi
+    check "read $read: exits 0, no-replacement naming the cause for every judged job, and no dispatch" \
+      "$(is "$wk_status|$(wk_lines no-replacement)|$(wk_line changes)|$(wk_posts)" "0|$(wk_owed_all)|no-replacement	$1|0")"
+    wk_tick
+  done
+  check "no record was written" "$(is "$(ls "$wk_root/state")" replace)"
 }
 
 # wk_before_artifact [<output>=<value>...]: the run before's changes-outputs artifact, made at

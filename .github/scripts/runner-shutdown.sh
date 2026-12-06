@@ -397,22 +397,6 @@ _runner_shutdown_annotations() {
   cat "$file"
 }
 
-# _runner_shutdown_log_read: the program of one read of a job's log into a file, for gh_read's
-# ladder to repeat, run as `bash -c "$_runner_shutdown_log_read" <name> <repository> <job id>
-# <file>`. It is a program and not a shell function because, under the wait step's
-# GH_READ_DEADLINE, gh_read runs its command under `timeout`, which cannot run a function
-# (gh-read.sh's header, "The command is then a program"). GitHub's 404 is its answer that it holds
-# no log, and no refusal: the read prints `404` and succeeds, so the ladder takes it at once.
-# shellcheck disable=SC2016 # the program expands its own arguments when bash runs it
-_runner_shutdown_log_read='status=0
-gh api --allow-escape-sequences "repos/$1/actions/jobs/$2/logs" > "$3" 2> "$3.err" || status=$?
-cat "$3.err" >&2
-if [ "$status" -ne 0 ] && grep -q "HTTP 404" "$3.err"; then
-  echo 404
-  exit 0
-fi
-exit "$status"'
-
 # _runner_shutdown_log_file <job id>: prints the path of the job's log in the cache, read once, and
 # returns 0; returns 2 when GitHub answered 404.
 _runner_shutdown_log_file() {
@@ -424,7 +408,15 @@ _runner_shutdown_log_file() {
       echo "::warning::runner-shutdown.sh could not keep the log of job $id in $RUNNER_SHUTDOWN_CACHE, so its failure cannot be read as a lost runner; it stands as a failure" >&2
       return 1
     fi
-    if ! answer=$(gh_read bash -c "$_runner_shutdown_log_read" runner-shutdown-log "$GITHUB_REPOSITORY" "$id" "$part"); then
+    # Keep the bash -c program constant; pass values as positional arguments.
+    if ! answer=$(gh_read bash -c 'status=0
+      gh api --allow-escape-sequences "repos/$1/actions/jobs/$2/logs" > "$3" 2> "$3.err" || status=$?
+      cat "$3.err" >&2
+      if [ "$status" -ne 0 ] && grep -q "HTTP 404" "$3.err"; then
+        echo 404
+        exit 0
+      fi
+      exit "$status"' runner-shutdown-log-read "$GITHUB_REPOSITORY" "$id" "$part"); then
       rm -f "$part" "$part.err"
       echo "::warning::GitHub refused the log of job $id at every attempt gh-read.sh made, so its failure cannot be read as a lost runner; it stands as a failure" >&2
       return 1

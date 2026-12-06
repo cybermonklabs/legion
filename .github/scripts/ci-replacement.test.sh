@@ -649,17 +649,28 @@ jq 'map(if .name == "changes" then .name = "changes / changes" else . end)
   + [{id: 146000000001, run_id: 47251097814, name: "changes / ci-filters", status: "completed", conclusion: "skipped", steps: []}]' \
   "$jobs_fixtures/jobs-47251097814.json" > "$work/jobs-leaf.json"
 leaf=(CI_RUNS_GH_REPLACED_JOBS="$work/jobs-leaf.json")
-leaf_record=$work/real-leaf/zip-15805860071/merge-group-work.json
-"$script_dir/ci-replacement-record.test-helper.sh" "$leaf_record" "$record_base" "$event_base" "$head" \
-  --loss=recorded-capture --leaf --ref="refs/heads/$queue_branch"
-cp "$fixtures/artifacts-one.json" "$work/real-leaf/artifacts.json"
-SCRIPTS=$script_dir scope JOB=changes GITHUB_REPOSITORY=o/r \
-  CI_RUNS_GH_REPLACED_RUN="$leaf_record.run.json" CI_RUNS_GH_REPLACED_JOBS="$leaf_record.jobs.json" \
-  CI_RUNS_GH_WORK_RECORD="$work/real-leaf/artifacts.json" \
-  CI_RUNS_GH_FALLBACK="$leaf_record.fixture/gh" WK_GH="$leaf_record.fixture"
+# The record is the after-reader capture row's: INFRA-7845's real base step and capture input, then
+# the real writer (ci-replacement-record.test-helper.sh --capture-rows, which runs
+# ci-ok-replace-capture-cases.sh unchanged). The writer-to-selector cases below read the other rows.
+# Stated mutation of that row's jobs alone: changes carries its API leaf name, beside a skipped
+# changes / ci-filters; the record is unchanged.
+capture_rows=$work/capture-rows
+"$script_dir/ci-replacement-record.test-helper.sh" --capture-rows="$capture_rows"
+leaf_dir=$capture_rows/after-reader
+jq 'map(if .name == "changes" then .name = "changes / changes" else . end)
+  + [{id: 146000000001, run_id: 47251097814, name: "changes / ci-filters", status: "completed", conclusion: "skipped", steps: []}]' \
+  "$leaf_dir/jobs.json" > "$work/capture-leaf-jobs.json"
+{
+  read -r leaf_head
+  read -r leaf_ref
+  read -r leaf_event
+} < "$leaf_dir/identity"
+SCRIPTS=$script_dir scope JOB=changes GITHUB_REPOSITORY=o/r GITHUB_SHA="$leaf_head" GITHUB_REF="$leaf_ref" \
+  CI_RUNS_GH_REPLACED_RUN="$leaf_dir/run.json" CI_RUNS_GH_REPLACED_JOBS="$work/capture-leaf-jobs.json" \
+  CI_RUNS_GH_WORK_RECORD="$leaf_dir/artifacts.json" CI_RUNS_GH_FALLBACK="$leaf_dir/gh-stand-in" WK_GH="$leaf_dir/gh"
 leaf_accepted=$(all_true "$(is "$status" 0)" "$(is "$(out refusal)" "")" "$(is "$(out requested_jobs)" "")" \
-  "$(is "$(out merge_group_base)" "$(jq -r .base_sha "$leaf_record")")" \
-  "$(is "$(out merge_group_event_base)" "$event_base")")
+  "$(is "$(out merge_group_base)" "$(jq -r .base_sha "$leaf_dir/zip-15805860071/merge-group-work.json")")" \
+  "$(is "$(out merge_group_event_base)" "$leaf_event")")
 check "changes / changes classed outside accepts job=changes, writing the recorded bases alone" "$leaf_accepted"
 # Negative control: the same jobs with the router leaf classed success and its skipped sibling
 # classed outside. A reader that took every `changes / ` leaf for the router would accept; this
