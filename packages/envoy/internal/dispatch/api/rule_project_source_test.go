@@ -155,9 +155,10 @@ func noStatementRequestsNowait(t *testing.T, _ *ruleProjectInventory) {
 	}
 }
 
-// projectLockTimeoutSites is every function of the module that sets lock_timeout, each the
-// base's: no batch of this change keeps a lock_timeout (spec v82), so none of its own is listed.
-// A constant that holds the setting is listed through each function that uses it.
+// projectLockTimeoutSites is every function of the module that sets lock_timeout: the base's, and
+// the one arrival trigger of this change that section 6 bounds at 5 s, as the owner lock's
+// registration trigger is bounded. No batch of this change keeps a lock_timeout (spec v82). A
+// constant that holds the setting is listed through each function that uses it.
 var projectLockTimeoutSites = map[string]string{
 	"cmd/dispatch/main.go searchFillTableHoldsRow":                                                                   "the boot check's read of the search fill table bounds its ACCESS SHARE wait",
 	"internal/cipher/enroll/serving.go Beat":                                                                         "the secrets broker's heartbeat bounds its waits on its own tables",
@@ -169,6 +170,7 @@ var projectLockTimeoutSites = map[string]string{
 	"internal/dispatch/textversions/fill.go batch":                                                                   "5s: the text-version fill's own cursor and plain reads (batchBoundsQuery)",
 	"internal/pgmigrate/census.go readLockBound":                                                                     "the migration census sets lock_timeout in a savepoint to compare it with deadlock_timeout",
 	"internal/dispatch/store/migrations/20261115200014_owner_lock_legacy_gate.up.sql owner_lock_legacy_registration": "the base's registration trigger bounds its wait for the owner lock gate at 5s",
+	"internal/dispatch/store/migrations/20261206171403_rule_project_arrivals.up.sql rule_project_registration":       "the registration's arrival trigger bounds its wait for R1's gate at 5s, as the owner lock's does (section 6, Arrivals)",
 }
 var lockTimeoutSetting = regexp.MustCompile(`(?i)\bset\s+(?:local\s+|session\s+)?lock_timeout\b|\bset_config\s*\(\s*'lock_timeout'`)
 var lockTimeoutStart = regexp.MustCompile(`(?i)^\s*set\s+(?:local\s+|session\s+)?lock_timeout\s*(?:=|to)\s`)

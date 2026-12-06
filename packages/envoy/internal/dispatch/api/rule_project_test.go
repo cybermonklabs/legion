@@ -1862,8 +1862,24 @@ func rawStatements(file *ast.File, constants map[string]string) []sourcetest.Loc
 // a parameter that carries the viewer's set: words a comment or a string constant holds, or another
 // statement of the same string, count for nothing (sqlStatementsOf).
 func (s sqlTokens) readsWithoutBaseBranch(copies map[string]bool, parameters []string) bool {
-	return s.namesAny(copies) && !s.calls("dispatch_viewer_projects") && !s.calls("dispatch_rule_project_reading") &&
+	return s.readsAny(copies) && !s.calls("dispatch_viewer_projects") && !s.calls("dispatch_rule_project_reading") &&
 		!slices.ContainsFunc(parameters, s.names)
+}
+
+// readsAny reports whether the statement reads any of words: names one outside its string
+// constants, other than as the output name of a null cast (`null::<type> as <word>`), which reads
+// no copy. The asof shadows answer each column this change adds that way (section 8).
+func (s sqlTokens) readsAny(words map[string]bool) bool {
+	for index, token := range s {
+		if token.str || !words[token.text] {
+			continue
+		}
+		if s.word(index-1) == "as" && s.word(index-3) == "::" && s.word(index-4) == "null" {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // copyReadersWithoutBaseBranch is each statement of sources that reads a copy without its base
@@ -1923,14 +1939,14 @@ func everyCopyReaderHasItsBaseBranch(t *testing.T, inventory *ruleProjectInvento
 		fixture := parseRuleProjectFixture(t, "copy_reader_controls.go.txt")
 		named := map[string]bool{}
 		for _, reader := range copyReadersWithoutBaseBranch([]sourcetest.Source{fixture}, constants, sectionOneCopies) {
-			for _, function := range []string{"guardInABlockComment", "guardInALineComment", "guardInASecondStatement", "guardInAStringConstant", "guardedRead"} {
+			for _, function := range []string{"guardInABlockComment", "guardInALineComment", "guardInASecondStatement", "guardInAStringConstant", "guardedRead", "shadowAlias", "aliasBesideARead"} {
 				if strings.Contains(reader, " "+function+":") {
 					named[function] = true
 				}
 			}
 		}
-		if want := []string{"guardInABlockComment", "guardInALineComment", "guardInASecondStatement", "guardInAStringConstant"}; !slices.Equal(slices.Sorted(maps.Keys(named)), want) {
-			t.Fatalf("the reading of the Go SQL names %v in %s, want %v and not guardedRead", slices.Sorted(maps.Keys(named)), fixture.Path, want)
+		if want := []string{"aliasBesideARead", "guardInABlockComment", "guardInALineComment", "guardInASecondStatement", "guardInAStringConstant"}; !slices.Equal(slices.Sorted(maps.Keys(named)), want) {
+			t.Fatalf("the reading of the Go SQL names %v in %s, want %v and neither guardedRead nor shadowAlias", slices.Sorted(maps.Keys(named)), fixture.Path, want)
 		}
 	})
 	if !inventory.requireCopyColumnsFunction(t) {
