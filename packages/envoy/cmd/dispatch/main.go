@@ -1368,6 +1368,15 @@ func main() {
 	// Until it is done, a listing that names an `advances` key walks each row's chain itself
 	// (api's issueResolvedFilled), so a process that does not run the fill lists the same answer.
 	runner.startJob(jobIssueResolvedFill, func() { api.RunIssueResolvedFill(ctx, database) })
+	// The issue fields priority_members stores on each row (migrations 20261206010100 to
+	// 20261206010102) are filled the same way, by a fill with a progress row of its own, which
+	// writes the issue values onto the rows written before the recompute wrote them, in place; the priorities read takes the
+	// fields from the table once `priority_members_fields_fill.done` reads true
+	// (api.RunPriorityMembersFieldsFill). It runs in `worker`, as the priority members fill does.
+	// Until it is done, the priorities read takes each member issue's fields from its issues row
+	// (api's priorityMembersFieldsFilled, priorityReadIssuesQuery), so a process that does not run
+	// the fill reads the same answer.
+	runner.startJob(jobPriorityMembersFieldsFill, func() { api.RunPriorityMembersFieldsFill(ctx, database) })
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	runner.startJob(jobSettlementResumption, func() {

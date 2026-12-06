@@ -1908,6 +1908,11 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobPriorityMembersFill, seed: (*workerAloneRig).seedPriorityMembersFill, check: workerAloneSQL(`select
 		(select done from priority_members_fill)
 		and exists (select from priority_members where priority_id = 'alone-priority' and issue_key = 'ACME-1' and own)`)},
+	{job: jobPriorityMembersFieldsFill, seed: (*workerAloneRig).seedPriorityMembersFieldsFill, check: workerAloneSQL(`select
+		(select done from priority_members_fields_fill)
+		and exists (select from priority_members m join issues i on i.key = m.issue_key
+			where m.priority_id = 'alone-priority' and m.issue_key = 'ACME-1' and m.status = i.status)
+		and not exists (select from priority_members where issue_key = 'GONE-1')`)},
 	{job: jobIssueResolvedFill, seed: (*workerAloneRig).seedIssueResolvedFill, check: workerAloneSQL(`select
 		(select done from issue_resolved_fill)
 		and exists (select from issue_resolved where issue_key = 'ACME-1')`)},
@@ -2202,6 +2207,17 @@ func (r *workerAloneRig) seedPriorityMembersFill() {
 		values ('issue', 'ACME-1', 'advances', 'priority', 'alone-priority', now(), ` + workerAloneActor + `, 0, true)`)
 	r.exec(`delete from priority_members`)
 	r.exec(`update priority_members_fill set cursor = '', done = false, completed_at = null`)
+}
+
+// seedPriorityMembersFieldsFill leaves a stored row with its fields unfilled and the fields fill's
+// record not done, as a database holds the row of an issue deleted before 20261206010101 created
+// the trigger that deletes a deleted issue's rows. The membership fill writes ACME-1's row with its
+// fields (priority_members_recompute writes them since 20261206010100), and the two fills run at
+// once, so this row, of an issue no issues row holds, is the one only the fields fill changes: its
+// last batch deletes it. It runs after seedPriorityMembersFill, whose delete would take it too.
+func (r *workerAloneRig) seedPriorityMembersFieldsFill() {
+	r.exec(`insert into priority_members (priority_id, issue_key, own, inherited) values ('alone-priority', 'GONE-1', true, false)`)
+	r.exec(`update priority_members_fields_fill set cursor = '', done = false, completed_at = null`)
 }
 
 // seedIssueResolvedFill leaves the stored resolutions empty and the fill's record not done, as a

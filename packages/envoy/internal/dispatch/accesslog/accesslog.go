@@ -626,9 +626,9 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	// charged it, so a caller's share lines sum the very numbers its access lines carry.
 	database := time.Duration(rec.timing.database.Load()).Milliseconds()
 	// The four timings come right after bytes and before every field a line may leave out, on
-	// every line: a production look reads status, elapsed_ms and bytes as one run of adjacent
-	// fields (packages/dispatch/e2e/acceptance/priorities-production.sh), so nothing goes between
-	// them.
+	// every line: a production look reads user_agent, status, elapsed_ms and bytes as one run of
+	// adjacent fields (packages/dispatch/e2e/acceptance/priorities-production.sh), so nothing goes
+	// between them.
 	lineKind, lineID, lineCredential := caller.lineFields()
 	attrs := []any{
 		"method", Clip(r.Method),

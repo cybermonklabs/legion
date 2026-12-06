@@ -37,6 +37,7 @@ const (
 	jobSearchItemsWorker
 	jobSearchItemsFill
 	jobPriorityMembersFill
+	jobPriorityMembersFieldsFill
 	jobIssueResolvedFill
 	jobSettlementResumption
 	jobTermStatisticsRefresh
@@ -100,6 +101,7 @@ var jobs = [...]struct {
 	jobSearchItemsWorker:              {"search items worker", workerRole, nil, nil},
 	jobSearchItemsFill:                {"search items fill", workerRole, []string{"search items fill"}, []string{"search-items-fill"}},
 	jobPriorityMembersFill:            {"priority members fill", workerRole, nil, nil},
+	jobPriorityMembersFieldsFill:      {"priority members fields fill", workerRole, nil, nil},
 	jobIssueResolvedFill:              {"issue_resolved fill", workerRole, nil, nil},
 	jobSettlementResumption:           {"settlement resumption", workerRole, []string{"settlement resumption"}, []string{"settlement-resumption"}},
 	jobTermStatisticsRefresh:          {"term statistics refresh", workerRole, []string{"search term statistics"}, []string{"search-term-stats"}},
