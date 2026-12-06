@@ -194,9 +194,7 @@ func TestListenerProxyPortKeepsInheritedIPv6WildcardMode(t *testing.T) {
 			}
 			// [::] names both modes, and an IPv6-only socket does not hold the IPv4 port of its
 			// number: the kernel may give it a port an IPv4 listener already has, so a dial of
-			// 127.0.0.1 there can reach another program. Compare the two sockets' IPV6_V6ONLY,
-			// read here rather than through proxyPrimaryIPv6Only, so a wrong answer of that
-			// reader cannot pass.
+			// 127.0.0.1 there can reach another program. Compare the actual socket options.
 			want := kernelIPv6Only(t, primary)
 			if got := kernelIPv6Only(t, listener.(*proxyHTTPListener).TCPListener); got != want {
 				t.Fatalf("PROXY socket IPV6_V6ONLY = %t, primary %s socket's = %t", got, network, want)
@@ -388,7 +386,9 @@ func readProxyTestResponse(t *testing.T, conn net.Conn) (int, string) {
 	return response.StatusCode, string(body)
 }
 
-// kernelIPv6Only reads a listening socket's IPV6_V6ONLY from the kernel.
+// kernelIPv6Only reads a listening socket's IPV6_V6ONLY from the kernel directly. It must not
+// use proxyPrimaryIPv6Only: the test checks the mode that reader chose, so a wrong answer of
+// that reader must fail the test, not stand on both sides of the comparison.
 func kernelIPv6Only(t *testing.T, ln *net.TCPListener) bool {
 	t.Helper()
 	raw, err := ln.SyscallConn()
