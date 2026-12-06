@@ -3915,7 +3915,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// back (supervise.StartWork): the fences above read the issue in a transaction of their
 		// own, which the workflow's move of the issue does not wait on, so the machine judges the
 		// same rule again under its own lock before it starts a process, and a start the issue has
-		// left since starts none and is finished without acting here (supervise.ErrStartLeft). So
+		// left since starts no process for that phase or run (supervise.ErrStartLeft); a re-admission
+		// it carries is still taken below, which ends a hold of its failed launches. So
 		// does the agent of the start's step (startAgent): the decision that brings the claim back
 		// leaves the claim's session behind where it is another agent's, and records this one.
 		agent, err := r.startAgent(ctx, issue.Key, token, payload.Agent, found)
@@ -4036,8 +4037,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		if errors.Is(brought, supervise.ErrStartLeft) {
-			r.log.Info("outbox start serves a phase or a run the issue left before its claim was brought back; finished without acting", "row", row.ID,
-				"issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
+			r.log.Info("outbox start serves a phase or a run the issue left before its claim was brought back; it starts no process for it", "row", row.ID,
+				"issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "readmissionTaken", payload.Readmission != nil, "error", brought)
 			return nil
 		}
 		if brought != nil {

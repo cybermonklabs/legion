@@ -13148,7 +13148,8 @@ each issue's pod (every role of it alike) and the image probe's.
   A wake whose work started more than one interval after the moment the limiter reserved for its turn adds `turnLate`, which counts both a turn that came late and a decision that began late after the let-out.
   A waiting launch an operator's retry or task runs before its turn names its `dueAtJoin` and a negative `laterThanDue`.
   A `catch-up` that waited names the same fields, `laterThanDue` counted to the moment the outbox publishes it.
-  A launch that wrote its join line and is dropped rather than run writes `supervise: the launch waiting for its turn in the wake pacing was dropped`, once, with the `due` moment it was given and its `cause`: the refusal a turn's lifecycle check met, or else the event of the decision that dropped it, a stop, a suspension, a pause's stop met at its turn, a later launch that replaced it, or a claim write the store refused.
+  A launch that wrote its join line and is dropped rather than run writes `supervise: the launch waiting for its turn in the wake pacing was dropped`, once, with the `due` moment it was given and its `cause`.
+  The `cause` is the refusal a turn's lifecycle check met, or else the kind of the event whose decision dropped it, such as `request_suspend`, `request_spawn` or `timer:pause`, or else the name of the locked section that dropped it outside an event, such as `EntryGiven`.
   A message wake that the pacing lets out more than 45 minutes after its mark writes its `supervise: wake ran` line as a warning, with `lateForMessage`.
 
 - **AskGate's time limit** is the operator's too.
