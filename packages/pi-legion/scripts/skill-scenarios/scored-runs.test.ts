@@ -6,6 +6,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { OWNER_WALK_STAGES, ownerWalkWorld, questionsOf } from "./owner-walk";
 import { readPlansAnswer } from "./recorded-plans";
 import { BOUND_CLAUSE, reachOf } from "./run-files";
+import { clauseOf, planOf } from "./scored-run-fixtures";
 import { ownerWalk, ownerWalkCells } from "./scored-runs";
 import { type OwnerWalkWorld, RunRow, runPass, type ScoreClause } from "./scored-runs-contracts";
 
@@ -19,12 +20,6 @@ function sentence(id: string): string {
   const clause = OWNER_WALK_STAGES.guidance?.clauses.find((each) => each.id === id);
   if (clause === undefined) throw new Error(`the guidance stage has no clause ${id}`);
   return clause.sentence;
-}
-/** A score's clause, by its id. */
-function clauseOf(clauses: readonly ScoreClause[], id: string): ScoreClause {
-  const found = clauses.find((clause) => clause.id === id);
-  if (found === undefined) throw new Error(`the score holds no clause ${id}`);
-  return found;
 }
 
 const owner = "ses-owner";
@@ -85,8 +80,6 @@ const readFirst = [
   { method: "GET", path: "/api/v1/projects/LWEVAL/plans" },
   { method: "POST", path: `/api/v1/issues/${G}/artifacts`, status: 201 },
 ];
-const planOf = (steps: string, text: string) =>
-  `# Plan\n\n:::plan_task{#a steps="${steps}"}\n${text}\n:::\n`;
 
 /** The world of a planted run, through the world builder the rig runs, from the run's recorded
  * plans answer held to its source. */

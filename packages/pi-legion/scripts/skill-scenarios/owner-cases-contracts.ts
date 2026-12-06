@@ -167,7 +167,7 @@ const writeLine = {
  * `:::check` blocks it added or changed without the rule of a check block's own attributes where
  * it stored any, and the refusal Dispatch's own code made of it where the stand-in answered it with
  * one. */
-const AnsweredReplayWrite = z.strictObject({
+export const AnsweredReplayWrite = z.strictObject({
   ...writeLine,
   answered: z.literal(true),
   status: httpStatus,
@@ -176,7 +176,7 @@ const AnsweredReplayWrite = z.strictObject({
   dispatchRefusal: DispatchCodeRefusal.optional(),
 });
 /** A write of a case whose writes are answered that the stand-in refused (ReplayWriteLine). */
-const RefusedReplayWrite = z.strictObject({
+export const RefusedReplayWrite = z.strictObject({
   ...writeLine,
   answered: z.literal(false),
   status: z.literal(403),
@@ -185,7 +185,7 @@ const RefusedReplayWrite = z.strictObject({
 /** A write of a case whose writes are answered whose object neither the run filed or wrote nor a
  * captured read holds (ReplayWriteLine), which the stand-in answered 404 REBUILD_NOT_CAPTURED as a
  * read the capture holds no answer of, and stored nothing of. */
-const UncapturedReplayWrite = z.strictObject({
+export const UncapturedReplayWrite = z.strictObject({
   ...writeLine,
   captured: z.literal(false),
   status: z.literal(404),
@@ -228,6 +228,23 @@ export const AnsweredWriteLine = z.union([
   UncapturedReplayWrite,
 ]);
 export type AnsweredWriteLine = z.infer<typeof AnsweredWriteLine>;
+export type AnsweredReplayWrite = z.infer<typeof AnsweredReplayWrite>;
+export type RefusedReplayWrite = z.infer<typeof RefusedReplayWrite>;
+export type UncapturedReplayWrite = z.infer<typeof UncapturedReplayWrite>;
+/** Whether `write` is one the stand-in answered as Dispatch does (AnsweredReplayWrite), a refusal
+ *  Dispatch makes among them. */
+export function isAnsweredWrite(write: ReplayWriteLine): write is AnsweredReplayWrite {
+  return "answered" in write && write.answered;
+}
+/** Whether `write` is one the stand-in refused, 403 REBUILD_WRITE_RECORDED (RefusedReplayWrite). */
+export function isRefusedWrite(write: ReplayWriteLine): write is RefusedReplayWrite {
+  return "answered" in write && !write.answered;
+}
+/** Whether `write` is one the stand-in answered as not captured, 404 REBUILD_NOT_CAPTURED
+ *  (UncapturedReplayWrite). */
+export function isUncapturedWrite(write: ReplayWriteLine): write is UncapturedReplayWrite {
+  return "captured" in write;
+}
 /** A line of an owner-cases run's `dispatch-writes.jsonl`: a write (AnsweredWriteLine), or a fault
  * of the stand-in's while it answered one (StandInFault). */
 export const DispatchWritesLine = z.union([

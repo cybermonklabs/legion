@@ -11,10 +11,10 @@
  * (dispatch-replay.ts), and its answered writes take the case's schema
  * from the bundle's reads (`stagedBlockSchema`, replay-writes.ts) for both of its readers: the
  * case's parser, which installs it (dispatch-blocks.ts, pmdoc.Install), and the attributes the
- * pointer check reads (block-pointers.ts). A bundle that holds no read of the route, one staged
- * before the stage put the schema in it, is run with the schema its parser's build embeds
- * (dispatch-blocks.ts `embeddedSchema`) as that read (rebuild.ts runStagedCase), so every run's
- * reads hold one, and a reads list that holds none is refused (`stagedBlockSchema`).
+ * pointer check reads (block-pointers.ts). A bundle that holds no read of the route is run with
+ * the schema its parser's build embeds (dispatch-blocks.ts `embeddedSchema`) as that read
+ * (rebuild.ts runStagedCase), so every run's reads hold one, and a reads list that holds none is
+ * refused (`stagedBlockSchema`).
  */
 import type { BlockAttributeScope } from "@legion/contracts";
 import { z } from "zod";

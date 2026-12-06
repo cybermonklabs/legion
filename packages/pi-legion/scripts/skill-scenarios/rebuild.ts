@@ -32,7 +32,7 @@ import {
   type DispatchCapture,
   type FollowReads,
 } from "./dispatch-capture";
-import { append, dispatchReplayStandIn, keptWrite, notCapturedRead } from "./dispatch-replay";
+import { append, dispatchReplayStandIn, keptWrite } from "./dispatch-replay";
 import type { CapturedRead, StandInFault } from "./owner-cases-contracts";
 import {
   caseKeys,
@@ -46,6 +46,7 @@ import { outRefusal, parseInstant } from "./production-dispatch";
 import { RebuildCase, StagedCase, servedCommit } from "./rebuild-case";
 import { ReplayWrites } from "./replay-writes";
 import type { ParserBuilt } from "./scored-runs-contracts";
+import { notCapturedAnswer } from "./stand-in-answers";
 import { SessionEntry } from "./transcript";
 
 const REPOSITORY = "cybermonklabs/legion";
@@ -521,7 +522,8 @@ async function recordingStandIn(directory: string, service: string) {
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
-      if (request.method === "GET" || request.method === "HEAD") return notCapturedRead(service);
+      if (request.method === "GET" || request.method === "HEAD")
+        return notCapturedAnswer(service, "for this route");
       return keptWrite(log, service, request, await request.text());
     },
   });
@@ -546,7 +548,8 @@ async function ompAncestor(directory: string): Promise<string | undefined> {
   }
 }
 
-function shellWord(value: string): string {
+/** `value` as one word of sh. */
+export function shellWord(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
@@ -585,13 +588,13 @@ export function keptParsers(directory: string): CaseParser {
  * both before the owner starts, a rig error, never a fall back to another commit's parser.
  * rebuilt-from.json names the commit the parser was built from as `parser`, the form of its glue
  * as `glue` and the form of its docs glue as `docsGlue` (ParserBuilt), which the run answers too
- * (undefined for a case whose writes are not answered). A bundle that holds no block schema,
- * staged before the stage put one in, is run with the schema its parser's build embeds as its read
- * of the schema route, which the stand-in answers that read with and its answered writes take
- * (block-schema.ts), one reads list for both. A fault of the Dispatch stand-in's while it answers
- * the owner, a call of the case's parser that fails among them (dispatch-replay.ts `onFault`),
- * ends the owner's session at once (`launch`'s signal aborts) and fails the run naming the call
- * and the error, a rig error, whatever the session then did. */
+ * (undefined for a case whose writes are not answered). A bundle that holds no block schema is run
+ * with the schema its parser's build embeds as its read of the schema route, which the stand-in
+ * answers that read with and its answered writes take (block-schema.ts), one reads list for both.
+ * A fault of the Dispatch stand-in's while it answers the owner, a call of the case's parser that
+ * fails among them (dispatch-replay.ts `onFault`), ends the owner's session at once (`launch`'s
+ * signal aborts) and fails the run naming the call and the error, a rig error, whatever the session
+ * then did. */
 export async function runStagedCase(
   bundle: string,
   directory: string,
@@ -668,7 +671,9 @@ export async function runStagedCase(
     // The stand-in's first fault ends the owner's session at once, and the run with it.
     const stop = new AbortController();
     const faults: StandInFault[] = [];
-    // The reads the stand-in answers and the answered writes take the case's block schema from.
+    // The reads the stand-in answers and the answered writes take the case's block schema from: the
+    // bundle's read of the schema route, and for a bundle with no read of the route, the schema its
+    // parser's build embeds.
     const reads =
       parser === undefined || staged.dispatch.some((read) => read.path === BLOCK_SCHEMA_ROUTE)
         ? staged.dispatch

@@ -24,6 +24,7 @@ import {
   routes,
   TEXT_ROUTES,
 } from "./dispatch-routes";
+import { clauseOf as clause } from "./scored-run-fixtures";
 import { controllerP0CaseCell, controllerP0Cells, scoreControllerP0Run } from "./scored-runs";
 import {
   type ControllerP0Captured,
@@ -212,12 +213,6 @@ function plantCli(options: Planted = {}) {
     return row;
   };
   return { ...run, scoreRun };
-}
-
-function clause(clauses: readonly ScoreClause[], id: string) {
-  const found = clauses.find((clause) => clause.id === id);
-  if (found === undefined) throw new Error(`the score holds no clause ${id}`);
-  return found;
 }
 
 function check(id: string, options: Planted) {

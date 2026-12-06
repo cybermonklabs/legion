@@ -292,7 +292,8 @@ function blocksOf(
     };
   return { blocks: planTaskBlocks(evidence.plan.markdown) };
 }
-const stepsOf = (block: PlanTaskBlock) => `#${block.id} steps="${block.steps.join(" ")}"`;
+/** A plan_task block as evidence names it: its id and its steps. */
+export const stepsOf = (block: PlanTaskBlock) => `#${block.id} steps="${block.steps.join(" ")}"`;
 
 /** review step: "puts a reviewer step after the implementer step". A `plan_task` block of the
  * newest plan names `reviewer` after `implementer` in its steps. */

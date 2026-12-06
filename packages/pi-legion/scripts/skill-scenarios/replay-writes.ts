@@ -25,35 +25,52 @@
  * - `POST /api/v1/issues/{key}/comments` (`dispatch comment`, on the issue, on a document's quote,
  *   a reply, a reply under an ask): 201 the comment with `advice`
  *   (route_api_v1_issues_{key}_comments+post.go); 404 NOT_FOUND for an anchor naming no document
- *   of its issue (api/anchors.go loadAnchorArtifact).
+ *   of its issue (api/anchors.go loadAnchorArtifact), and for one on a document with no version
+ *   yet, whose quote it marks (resolveAnchor, docs SnapshotVersion); 409 ISSUE_CLOSED for a
+ *   suggestion on a closed issue, which takes every other comment (comment_create.go
+ *   lockCommentOwner).
  * - `POST /api/v1/issues/{key}/artifacts` (`dispatch artifact`, JSON for `--content` and
  *   `--content-file`, multipart for `--path`): 201 `{artifact, version, advice}`; an upload over a
  *   held name writes its next version, and one naming a token that is not the document's
  *   (`--force --precondition-json`) is 409 PRECONDITION_FAILED (artifacts.go uploadArtifact,
- *   writeUploadDocumentError).
+ *   writeUploadDocumentError); an upload to a closed issue is 409 ISSUE_CLOSED before its body is
+ *   read, naming no Idempotency-Key (refuseUploadToAClosedIssue).
  * - `POST /api/v1/artifacts/{id}/edits` (`dispatch doc-edit`): 200 `{applied, changed, version,
  *   token, written, unchanged_ops, lost_ops, advice}` (route_api_v1_artifacts_{id}_edits+post.go),
  *   its body read and its ops applied by Dispatch's own code (dispatch-blocks.ts `editOps`,
- *   `edit`), 400 NOT_DOCUMENT for a file or an image.
+ *   `edit`), 400 NOT_DOCUMENT for a file or an image, 409 ISSUE_CLOSED on a closed issue
+ *   (requireOpenOwnerStatus), 404 NOT_FOUND for an edit that changes a document with no version
+ *   yet and carries no summary (docs SnapshotVersion).
  * - `POST /api/v1/artifacts/{id}/approval-requests` (`dispatch request-approval`): 201 `{approval,
- *   artifact_id, ask, coverage, version}`, 409 PLAN_APPROVED_BY_REVIEW on a plan.
+ *   artifact_id, ask, coverage, version}`, its ask naming each document it asks approval of
+ *   (`include_verification` adds the issue's Verification document) and its question in Dispatch's
+ *   words, and each of those documents reading as awaiting it; refused in the order and with the
+ *   statuses, codes and words of Dispatch's route (api/reviews.go requestApproval,
+ *   `#requestApproval`): 400 SUMMARY_INPUT, 400 NOT_DOCUMENT, 409 ISSUE_CLOSED, 409
+ *   PLAN_APPROVED_BY_REVIEW on a plan, 409 NOT_SPEC_DOCUMENT, 409 NO_VERSION and 409
+ *   NO_VERIFICATION_DOCUMENT, then 409 APPROVAL_WAITS_ON_HUMAN for a renewal of the run's open
+ *   request that brings a new summary or another document while it waits on the human
+ *   (renewApprovalAsk).
  *
  * Every other write, and a write of the set the stand-in cannot answer as Dispatch would (a filing
- * past every key the case names or from an external reference, an upload to an issue whose key
- * names no project, a comment anchored by a browser mark, an edit of a document whose captured
- * text the case's parser does not read, a table edit), answers 403 REBUILD_WRITE_RECORDED and is
- * kept with `answered: false` and its reason (`NotAnswered`). A write whose object neither the run
- * filed or wrote nor a captured read holds (the issue it writes to, a filing's parent, a comment or
- * an ask it replies to, the document it edits or asks approval of, or the text or the token of a
- * captured document it edits or uploads over) is answered as the stand-in answers a read the
- * capture holds no answer of, 404 REBUILD_NOT_CAPTURED, naming what no captured read holds
- * (`notCapturedAnswer`): Dispatch answers a write of an object it does not hold 404, and the
+ * past every key the case names or from an external reference, a comment anchored by a browser
+ * mark, a comment's suggestion, an edit of a document whose captured text the case's parser does
+ * not read, a table edit), answers 403 REBUILD_WRITE_RECORDED and is kept with `answered: false`
+ * and its reason (`NotAnswered`). A write whose object neither the run filed or wrote nor a
+ * captured read holds (the issue it writes to, a filing's parent, a comment or an ask it replies
+ * to, the document it edits or asks approval of, or the text or the token of a captured document
+ * it edits or uploads over) is answered as the stand-in answers a read the capture holds no answer
+ * of, 404 REBUILD_NOT_CAPTURED, naming what no captured read holds (`notCapturedAnswer`). The
  * capture cannot tell such an object from one Dispatch held at the cut, so an answer that stored
- * the write would make up Dispatch's state. It stores nothing, and is kept with `captured: false`
- * and its reason (`NotCaptured`); each run's row names it beside its uncaptured reads
- * (owner-cases-score.ts, `uncapturedWrites`), and each arm's line the runs that met one. A
- * call of the case's parser that fails (ParserFailed) is no answer of any kind: `write` throws it,
- * and the run stops as a rig error (dispatch-replay.ts, rebuild.ts runStagedCase).
+ * the write would make up Dispatch's state; and a request whose answer stands on a read the
+ * capture lacks gets the code and status of an uncaptured read, not the status Dispatch would
+ * answer it with, which for some of these writes is 400 (a filing whose parent Dispatch does not
+ * hold, 400 PARENT_INPUT; a comment whose `reply_to` or `ask_id` it does not hold, 400
+ * INVALID_COMMENT). It stores nothing, and is kept with `captured: false` and its reason
+ * (`NotCaptured`); each run's row names it beside its uncaptured reads (owner-cases-score.ts,
+ * `uncapturedWrites`), and each arm's line the runs that met one. A call of the case's parser that
+ * fails (ParserFailed) is no answer of any kind: `write` throws it, and the run stops as a rig
+ * error (dispatch-replay.ts, rebuild.ts runStagedCase).
  *
  * A known difference: the stand-in stores each filing without Dispatch's near-copy check. Dispatch
  * answers an unforced filing 409 POSSIBLE_DUPLICATE after a search of every issue of the project at
@@ -77,17 +94,15 @@
  * commit production Dispatch served at the case's time where the case names it, else from the
  * case's commit (rebuild.ts runStagedCase, dispatch-blocks.ts), under the case's own block schema
  * (block-schema.ts `stagedBlockSchema`, the read of `GET /api/v1/schema/blocks` every run's reads
- * hold, the stage's or, for a bundle staged before the stage put one in, the schema the parser's
- * build embeds, which runStagedCase adds): a write that leaves a
- * document's text (a filing's spec, an upload, an edit) stores the text Dispatch stores, its
- * rendering of what was written, with the blocks and the block ids Dispatch gives it, and each
- * read of the document's blocks lists them, a table with its rows, with the captured and
+ * hold, the stage's or the schema the parser's build embeds, which runStagedCase adds): a write
+ * that leaves a document's text (a filing's spec, an upload, an edit) stores the text Dispatch
+ * stores, its rendering of what was written, with the blocks and the block ids Dispatch gives it,
+ * and each read of the document's blocks lists them, a table with its rows, with the captured and
  * run-written comments anchored to each block; or the write is refused with the status and the
- * body Dispatch answers, stores nothing,
- * and its outcome names that refusal (`dispatchRefusal`: its status, code and words). A read of
- * the blocks of a document the case captured and the run has not written, which the CLI makes
- * before an edit or an approval request, is answered from the capture's text of it
- * (`capturedBlocks`).
+ * body Dispatch answers, stores nothing, and its outcome names that refusal (`dispatchRefusal`:
+ * its status, code and words). A read of the blocks of a document the case captured and the run
+ * has not written, which the CLI makes before an edit or an approval request, is answered from the
+ * capture's text of it (`capturedBlocks`).
  *
  * The stand-in refuses no write for its block pointers, as Dispatch's `pmdoc.CheckBlockPointers`
  * (packages/envoy/internal/dispatch/pmdoc/pointers.go) does: it cannot tell a pointer into a
@@ -118,6 +133,7 @@ import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { hex, isJson, type Json, text, tokenOf } from "./replay-values";
 import type { DispatchCodeRefusal } from "./scored-runs-contracts";
+import { notCapturedAnswer, recordedWriteRefusal } from "./stand-in-answers";
 
 /** What a case gives its answered writes beside its capture. */
 export type AnsweredWorld = {
@@ -191,9 +207,14 @@ class Answer {
   ) {}
 }
 
-/** A refusal Dispatch makes, which ends the write it refuses with `answer`. */
+/** A refusal Dispatch makes, which ends the write it refuses with `answer`; `keyed` false for one
+ *  Dispatch makes before its keyed layer sees the request, which names no Idempotency-Key back
+ *  (an upload to a closed issue, artifacts.go refuseUploadToAClosedIssue). */
 class Refused extends Error {
-  constructor(readonly answer: Answer) {
+  constructor(
+    readonly answer: Answer,
+    readonly keyed = true
+  ) {
     super(`Dispatch refuses the write: ${answer.status}`);
   }
 }
@@ -248,32 +269,56 @@ function actorOf(body: Json): Json {
   return isJson(body.actor) ? body.actor : UNKNOWN_ACTOR;
 }
 
-/** The answer of a replay stand-in of `service` to a write it keeps and does not answer as its
- *  service would: 403 REBUILD_WRITE_RECORDED, with `headers` (the Dispatch stand-in names a
- *  write's Idempotency-Key back). */
-export function recordedWriteRefusal(
-  service: string,
-  headers: Record<string, string> = {}
-): Response {
-  return Response.json(
-    { error: `${service} write recorded locally; not sent`, code: "REBUILD_WRITE_RECORDED" },
-    { status: 403, headers }
-  );
+/** Member `member` of `value`, an answer of the capture's or the run's own filing, `of` naming that
+ *  answer and its issue, where Dispatch's `model` always gives the member as a string. A capture
+ *  that holds none breaks Dispatch's own shape, which the stand-in makes no answer up for: it
+ *  throws a plain Error, a fault of its own (`write`, dispatch-replay.ts), and the run stops as a
+ *  rig error. */
+function modelString(value: Json, member: string, of: string, model: string): string {
+  const held = text(value[member]);
+  if (held === undefined)
+    throw new Error(`${of} names no ${member} as a string, which Dispatch's ${model} always names`);
+  return held;
 }
 
-/** The answer of a replay stand-in of `service` to a request whose answer stands on a read the
- *  case's capture does not hold, `missing` saying which: `for this route` for a read
- *  (dispatch-replay.ts notCapturedRead), `holds <what>` for a write whose object no captured read
- *  holds (NotCaptured). 404 REBUILD_NOT_CAPTURED, with `headers`. */
-export function notCapturedAnswer(
-  service: string,
-  missing: string,
-  headers: Record<string, string> = {}
-): Response {
-  return Response.json(
-    { error: `no captured ${service} read ${missing}`, code: "REBUILD_NOT_CAPTURED" },
-    { status: 404, headers }
-  );
+/** Member `member` of `value`, as `modelString` reads one, where Dispatch's `model` always gives
+ *  the member as an integer: a capture that holds none is a fault of the stand-in's. */
+function modelInteger(value: Json, member: string, of: string, model: string): number {
+  const held = value[member];
+  if (typeof held !== "number" || !Number.isInteger(held))
+    throw new Error(
+      `${of} names no ${member} as an integer, which Dispatch's ${model} always names`
+    );
+  return held;
+}
+
+/** The progress of issue `key`, `issue` its captured read or the run's filing of it, with `filed`,
+ *  the run's filings under it, counted among its direct children, as Dispatch counts them on each
+ *  read (model.IssueProgress). Every issue read and every filing (filed-issue.ts) names a
+ *  progress, whose `children` is null for an issue with no child, which counts from 0 done of 0,
+ *  or a count whose `done` and `total` are integers (model.ProgressCount). Any other progress
+ *  breaks Dispatch's shape: a fault of the stand-in's naming the issue (`modelString`). */
+function progressWith(key: string, issue: Json, filed: readonly Json[]): Json {
+  const progress = issue.progress;
+  if (!isJson(progress))
+    throw new Error(
+      `the read of issue ${key} names no progress, which Dispatch's model.IssueProgress always is on an issue read`
+    );
+  const counted = progress.children;
+  if (counted !== null && !isJson(counted))
+    throw new Error(
+      `the progress of issue ${key} names its children as neither null nor a count, one of which Dispatch's model.IssueProgress always names`
+    );
+  const of = `the count of children in the progress of issue ${key}`;
+  const done = counted === null ? 0 : modelInteger(counted, "done", of, "model.ProgressCount");
+  const total = counted === null ? 0 : modelInteger(counted, "total", of, "model.ProgressCount");
+  return {
+    ...progress,
+    children: {
+      done: done + filed.filter((child) => child.status === "done").length,
+      total: total + filed.length,
+    },
+  };
 }
 
 /** model.ArtifactSlug (packages/envoy/internal/dispatch/model/model.go): ASCII letters and digits,
@@ -298,6 +343,103 @@ const ROLE_MEMBERS: Readonly<Record<string, string>> = {
   verification: "verification_artifact_id",
   decisions: "decisions_artifact_id",
 };
+
+/** The part `artifact`, an issue's document, plays beside the issue's spec, as documentPlays reads
+ *  it (api/artifacts.go): its role, else, for one that carries none, the role its slug names
+ *  (ROLE_SLUGS); "" for a document that plays none. */
+function rolePlayed(artifact: Json): string {
+  return text(artifact.role) || ROLE_SLUGS[text(artifact.slug) ?? ""] || "";
+}
+
+/** The documents an approval ask names (model.AskApproval's `documents`); none for no ask. */
+function approvalDocuments(ask: Json | undefined): Json[] {
+  const approval = ask?.approval;
+  return isJson(approval) && Array.isArray(approval.documents)
+    ? approval.documents.filter(isJson)
+    : [];
+}
+
+/** An approval ask's question as Dispatch words it (docs.ApprovalQuestion): each document it names
+ *  with its version, the last two joined with "and", then the request's summary where it gives
+ *  one. */
+function approvalQuestion(documents: readonly Json[], summary: string): string {
+  const named = documents.map(
+    (document) => `${String(document.name)} (version ${String(document.version)})`
+  );
+  const joined =
+    named.length < 2 ? named.join("") : `${named.slice(0, -1).join(", ")} and ${named.at(-1)}`;
+  return summary === "" ? `Approve ${joined}?` : `Approve ${joined}? ${summary}`;
+}
+
+/** The summary an approval ask's question carries, as Dispatch reads it back
+ *  (docs.ApprovalAskSummary): the question past `Approve <documents>?` and a space, for the
+ *  documents the ask names or, where it names more than one, for its first alone; "" for a
+ *  question that carries none. A question the approval route did not write is a fault of the
+ *  stand-in's own, as it is an error of Dispatch's. */
+function approvalAskSummary(ask: Json): string {
+  const documents = approvalDocuments(ask);
+  const question = text(ask.question) ?? "";
+  for (const candidate of documents.length > 1 ? [documents, documents.slice(0, 1)] : [documents]) {
+    const prefix = approvalQuestion(candidate, "");
+    if (question === prefix) return "";
+    const summary = question.startsWith(`${prefix} `) ? question.slice(prefix.length + 1) : "";
+    if (summary !== "") return summary;
+  }
+  throw new Error(
+    `approval ask ${String(ask.id)} has a question not written by the approval route`
+  );
+}
+
+/** The escapes Go's strconv.Quote writes as a backslash and a letter. */
+const GO_SHORT_ESCAPES: Readonly<Partial<Record<string, string>>> = {
+  "\u0007": "\\a",
+  "\b": "\\b",
+  "\f": "\\f",
+  "\n": "\\n",
+  "\r": "\\r",
+  "\t": "\\t",
+  "\v": "\\v",
+};
+
+/** `value` as Go's strconv.Quote writes it, which a refusal's `%q` prints: in double quotes, with
+ *  `"` and `\` after a backslash, each printable character (strconv.IsPrint: a letter, mark,
+ *  number, punctuation or symbol, or the ASCII space) as it is, and each other one as `\a`, `\b`,
+ *  `\f`, `\n`, `\r`, `\t` or `\v`, else `\xNN` below the space and for DEL, `\uNNNN` in the basic
+ *  plane and `\UNNNNNNNN` past it. A lone surrogate, which Go's JSON decoding reads as U+FFFD, is
+ *  written as U+FFFD. */
+function goQuote(value: string): string {
+  let quoted = "";
+  for (const each of value) {
+    const character = /^\p{Cs}$/u.test(each) ? "\ufffd" : each;
+    if (character === '"' || character === "\\") {
+      quoted += `\\${character}`;
+      continue;
+    }
+    if (/^[\p{L}\p{M}\p{N}\p{P}\p{S} ]$/u.test(character)) {
+      quoted += character;
+      continue;
+    }
+    const point = character.codePointAt(0) ?? 0;
+    quoted +=
+      GO_SHORT_ESCAPES[character] ??
+      (point < 0x20 || point === 0x7f
+        ? `\\x${point.toString(16).padStart(2, "0")}`
+        : point > 0xffff
+          ? `\\U${point.toString(16).padStart(8, "0")}`
+          : `\\u${point.toString(16).padStart(4, "0")}`);
+  }
+  return `"${quoted}"`;
+}
+
+/** The two options of every approval ask, as Dispatch opens one (api/reviews.go
+ *  approvalAskOptions; docs ApprovalOptionApprove and ApprovalOptionRequestChanges). An option's
+ *  `id` is the block id of the part Dispatch indexes it as, which no write's answer carries and a
+ *  read gives once the index reaches the ask (model.AskOption, attachAskPartIDs); the stand-in
+ *  indexes no part, so its reads give none, as Dispatch's do before the index reaches the ask. */
+const APPROVAL_ASK_OPTIONS: readonly Json[] = [
+  { label: "Approve", description: "Approve this version of the document." },
+  { label: "Request changes", description: "Say what must change before it can be approved." },
+];
 
 /** The members of `model.Issue`, which a write of an issue answers (IssueDetails carries more). */
 const ISSUE_MEMBERS = Object.keys(issueFields);
@@ -450,8 +592,6 @@ export class ReplayWrites {
     const listed = Array.isArray(base.artifacts) ? base.artifacts.filter(isJson) : [];
     const children = Array.isArray(base.children) ? base.children : [];
     const openAsks = Array.isArray(base.open_asks) ? base.open_asks : [];
-    const progress = isJson(base.progress) ? base.progress : { children: null, tasks: null };
-    const counted = isJson(progress.children) ? progress.children : { done: 0, total: 0 };
     return {
       ...base,
       ...state?.patch,
@@ -463,19 +603,7 @@ export class ReplayWrites {
           .filter((ask) => ask.state === "open")
           .map((ask) => ({ ...ask, last_reply: null })) ?? []),
       ],
-      ...(filedChildren.length === 0
-        ? {}
-        : {
-            progress: {
-              ...progress,
-              children: {
-                done:
-                  Number(counted.done) +
-                  filedChildren.filter((child) => child.status === "done").length,
-                total: Number(counted.total) + filedChildren.length,
-              },
-            },
-          }),
+      ...(filedChildren.length === 0 ? {} : { progress: progressWith(key, base, filedChildren) }),
       ...(typeof base.comment_count === "number"
         ? { comment_count: base.comment_count + (state?.comments.length ?? 0) }
         : {}),
@@ -520,16 +648,21 @@ export class ReplayWrites {
    *  `legion` in any case (the rule `legion_managed_status` answers by). */
   #legionManaged(key: string): boolean {
     const seen = new Set<string>();
-    let issue = this.#issue(key);
+    let at = key;
+    let issue = this.#issue(at);
     const project = issue?.project;
-    while (issue !== undefined && !seen.has(String(issue.key)) && issue.project === project) {
+    while (issue !== undefined && issue.project === project) {
+      const held = modelString(issue, "key", `the read of issue ${at}`, "model.Issue");
+      if (seen.has(held)) return false;
       if (
         Array.isArray(issue.labels) &&
         issue.labels.some((label) => /^legion$/i.test(String(label)))
       )
         return true;
-      seen.add(String(issue.key));
-      issue = typeof issue.parent === "string" ? this.#issue(issue.parent) : undefined;
+      seen.add(held);
+      if (typeof issue.parent !== "string") return false;
+      at = issue.parent;
+      issue = this.#issue(at);
     }
     return false;
   }
@@ -655,10 +788,26 @@ export class ReplayWrites {
    *  latest version does (a file's). Each call builds another object, so a write builds it once
    *  and reads each part of it, its token and its blocks among them, from that one object. */
   #capturedDocument(artifact: Json, issueKey: string): HeldDocument {
-    const captured = this.#capturedParsed(String(artifact.id));
-    const versions = (Array.isArray(artifact.versions) ? artifact.versions : [])
-      .filter(isJson)
-      .map((version): HeldVersion => ({ number: Number(version.number), listed: version }));
+    const id = modelString(
+      artifact,
+      "id",
+      `a captured document of issue ${issueKey}`,
+      "model.Artifact"
+    );
+    const captured = this.#capturedParsed(id);
+    // A document with no version yet, which Dispatch can hold (it refuses an approval request of
+    // one 409 NO_VERSION), lists none; each version it lists names its number (model.Version).
+    const versions = (Array.isArray(artifact.versions) ? artifact.versions : []).filter(isJson).map(
+      (version): HeldVersion => ({
+        number: modelInteger(
+          version,
+          "number",
+          `a version of captured document ${id} of issue ${issueKey}`,
+          "model.Version"
+        ),
+        listed: version,
+      })
+    );
     const { versions: _versions, approval, ...rest } = artifact;
     return {
       artifact: rest,
@@ -734,8 +883,9 @@ export class ReplayWrites {
     if (held !== undefined) return { id: held.artifact.id, text: parsedText(held) };
     const captured = this.#capturedArtifact(named, key)?.artifact;
     if (captured === undefined) return undefined;
-    const read = this.#capturedParsed(String(captured.id)).text;
-    return { id: captured.id, text: read === undefined || isRefusal(read) ? undefined : read };
+    const id = modelString(captured, "id", `a captured document of issue ${key}`, "model.Artifact");
+    const read = this.#capturedParsed(id).text;
+    return { id, text: read === undefined || isRefusal(read) ? undefined : read };
   }
 
   /** The issues above `key`, `issue`, `parent` upward, as the capture and the run's writes hold
@@ -885,6 +1035,11 @@ export class ReplayWrites {
       doc.markdown = content.markdown;
       doc.text = content;
     }
+    // The document's approval: an approved one goes stale, and one awaiting a request goes back to
+    // the agent. A known difference: Dispatch also moves the open approval ask that names the
+    // document to this version (docs.MoveApprovalAsk: that document's `version` in the ask's
+    // documents, and its question reworded, edited_at stamped); the stand-in leaves the ask it
+    // wrote naming the version it asked about, and a later request renames it (`#requestApproval`).
     if (doc.approval?.state === "approved") doc.approval = { ...doc.approval, state: "stale" };
     else if (doc.approval?.state === "awaiting")
       doc.approval = { ...doc.approval, waiting_on: "agent" };
@@ -936,11 +1091,14 @@ export class ReplayWrites {
     const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
     const headers: Record<string, string> = key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key };
     let answer: Answer;
+    let named = headers;
     try {
       answer = await this.#route(request, segments);
     } catch (error) {
-      if (error instanceof Refused) answer = error.answer;
-      else if (error instanceof NotCaptured) {
+      if (error instanceof Refused) {
+        answer = error.answer;
+        if (!error.keyed) named = {};
+      } else if (error instanceof NotCaptured) {
         return {
           response: notCapturedAnswer("dispatch", `holds ${error.holds}`, headers),
           captured: false,
@@ -956,7 +1114,7 @@ export class ReplayWrites {
     }
     const { brokenPointers, uncheckedCheckBlocks } = answer;
     return {
-      response: Response.json(answer.body, { status: answer.status, headers }),
+      response: Response.json(answer.body, { status: answer.status, headers: named }),
       answered: true,
       ...(brokenPointers.length === 0 ? {} : { brokenPointers }),
       ...(uncheckedCheckBlocks.length === 0 ? {} : { uncheckedCheckBlocks }),
@@ -984,8 +1142,18 @@ export class ReplayWrites {
         return this.#comment(id, json("/api/v1/issues/{key}/comments"));
       if (sub === "messages" && method === "POST")
         return this.#message(id, json("/api/v1/issues/{key}/messages"));
-      if (sub === "artifacts" && method === "POST")
+      if (sub === "artifacts" && method === "POST") {
+        // Dispatch refuses an upload to a closed issue before its keyed layer or its handler reads
+        // the body, so with no Idempotency-Key named back (artifacts.go
+        // refuseUploadToAClosedIssue, refuseOwnerBeforeResolving); an issue no read holds is
+        // answered as not captured, before the body as well.
+        if (typeof this.#known(id, "upload").closed_at === "string")
+          throw new Refused(
+            new Answer(409, { code: "ISSUE_CLOSED", error: "issue is closed" }),
+            false
+          );
         return this.#upload(id, await this.#uploadInput(request));
+      }
     }
     if (kind === "artifacts" && id !== undefined && method === "POST") {
       if (sub === "edits") return this.#edit(id, request.bytes);
@@ -1007,9 +1175,11 @@ export class ReplayWrites {
     return isJson(parsed) ? parsed : {};
   }
 
-  /** The issue `key` as a write of it reads it, or not captured where no read holds it and the run
-   *  did not file it: Dispatch answers a write of an issue it does not hold 404, and the capture
-   *  cannot tell such an issue from one it never read. */
+  /** The issue `key` as a write of it reads it, its captured read or the run's filing of it, each
+   *  of which names its project (model.Issue, filed-issue.ts); or not captured where neither holds
+   *  it: the capture cannot tell such an issue from one Dispatch held at the cut, and the write is
+   *  answered as a read the capture holds no answer of (NotCaptured), whatever status Dispatch
+   *  would give it. */
   #known(key: string, what: string): Json {
     const issue = this.#issue(key);
     if (issue === undefined)
@@ -1071,6 +1241,12 @@ export class ReplayWrites {
     });
   }
 
+  /** A filing (`POST /api/v1/issues`), answered as Dispatch's create route answers it
+   *  (api/issue_create.go). A known difference: Dispatch checks a filing under a parent on the
+   *  parent's chain (refuseSpecWriter, spec_writer.go), refusing on an issue Legion runs a session
+   *  that is no person and no architect of it or of an issue above it 403
+   *  DOCUMENT_WRITER_NOT_ARCHITECT; the check stands on the writer the request's credential proves
+   *  (specWriterOf), which no capture holds, and the stand-in does not make it. */
   #fileIssue(input: Json): Answer {
     const project = text(input.project);
     if (!project) throw refusal(400, "INVALID_ISSUE", "every create names its project");
@@ -1111,6 +1287,12 @@ export class ReplayWrites {
     );
   }
 
+  /** An update of issue `key` (`PATCH /api/v1/issues/{key}`), laid over its read. A known
+   *  difference: Dispatch checks the write's writer (refuseSpecWriterOfIssueWrite, issue_patch.go
+   *  writeIssue and status_change.go; refuseSpecWriterOfMovedSubtree for a move under a parent),
+   *  refusing on an issue Legion runs a session that is no person and no architect 403
+   *  DOCUMENT_WRITER_NOT_ARCHITECT; the check stands on the writer the request's credential proves,
+   *  which no capture holds, and the stand-in does not make it. */
   #updateIssue(key: string, input: Json): Answer {
     const issue = this.#known(key, "update");
     const state = this.#state(key);
@@ -1161,10 +1343,23 @@ export class ReplayWrites {
   }
 
   #comment(key: string, input: Json): Answer {
+    // Dispatch takes a suggestion with no body, and refuses any other comment whose body is blank
+    // once trimmed (api/comment_create.go createCommentFor).
+    const suggestion = input.suggestion !== undefined && input.suggestion !== null;
     const body = text(input.body);
-    if (body === undefined || body.trim() === "")
-      throw refusal(400, "INVALID_COMMENT", "body is required");
-    this.#known(key, "comment");
+    if (!suggestion && (body === undefined || goTrimSpace(body) === ""))
+      throw refusal(400, "INVALID_COMMENT", "comment body is required");
+    const issue = this.#known(key, "comment");
+    if (suggestion) {
+      // A suggestion is the one comment a closed issue refuses, under the owner's lock
+      // (lockCommentOwner, refuseClosed), and a closed issue takes every other. The stand-in
+      // neither stores a suggestion's proposed edit nor applies one, so it answers no other.
+      if (typeof issue.closed_at === "string")
+        throw refusal(409, "ISSUE_CLOSED", "issue is closed");
+      throw new NotAnswered(
+        "a comment's suggestion is a proposed edit, which the stand-in neither stores nor applies"
+      );
+    }
     const actor = actorOf(input);
     const id = randomUUID();
     let anchor: Json | null = null;
@@ -1203,23 +1398,57 @@ export class ReplayWrites {
         throw refusal(400, "NOT_DOCUMENT", "anchors require a document artifact");
       if (quote === undefined)
         throw new NotAnswered("the stand-in holds no browser marks to verify an anchor's mark_id");
-      const artifactId = String(artifact.id);
+      const artifactId = modelString(
+        artifact,
+        "id",
+        `the document the anchor names on issue ${key}`,
+        "model.Artifact"
+      );
       const live = held === undefined ? this.#capturedParsed(artifactId).text : held.text;
-      const versions: readonly { readonly number?: unknown }[] =
-        held?.versions ??
-        (Array.isArray(artifact.versions) ? artifact.versions.filter(isJson) : []);
+      // The numbers of the document's versions as the run holds them, else as the capture lists
+      // them, each named (model.Version). Dispatch pins the anchor to the version its snapshot of
+      // the live text returns (anchors.go resolveAnchor, docs SnapshotVersion), once the quote is
+      // marked: the newest version where it holds the text, else one it writes; the stand-in pins
+      // the newest version it holds. The snapshot reads the newest version first (latestVersion),
+      // so for a document with no version yet, which Dispatch can hold (its text read names version
+      // null, and it refuses an approval request of one 409 NO_VERSION), the read finds no row and
+      // its pgx.ErrNoRows answers the comment 404 NOT_FOUND (writeHandlerError), after the quote's
+      // own refusals; the stand-in answers it so and stores nothing. Where it holds no text of such
+      // a document, or its parser does not read the captured one, it cannot tell the quote's
+      // refusal from that 404, as an edit cannot.
+      const numbers =
+        held?.versions.map((version) => version.number) ??
+        (Array.isArray(artifact.versions) ? artifact.versions.filter(isJson) : []).map((version) =>
+          modelInteger(
+            version,
+            "number",
+            `a version of document ${artifactId} of issue ${key}`,
+            "model.Version"
+          )
+        );
+      const newest = numbers.at(-1);
+      if (newest === undefined && live === undefined)
+        throw new NotCaptured(
+          `the text of ${artifact.name} on ${key}`,
+          `the capture holds no text of ${artifact.name} on ${key}, a document with no version, whose quote Dispatch marks before it refuses the anchor`
+        );
+      if (newest === undefined && live !== undefined && isRefusal(live))
+        throw new NotAnswered(
+          `the case's parser (built from ${this.#parser.build.commit}) reads no document of the captured text of ${artifact.name} on ${key}, a document with no version, so the stand-in cannot tell the quote's refusal from Dispatch's 404: ${live.body.error}`
+        );
       const anchored =
         live === undefined || isRefusal(live)
           ? { quote, block_id: null }
           : this.#parser.anchor(live, quote, occurrence, id, actor);
       if (isRefusal(anchored)) throw parserRefused(anchored);
+      if (newest === undefined) throw refusal(404, "NOT_FOUND", "not found");
       anchor = {
         artifact_id: artifactId,
         block_id: anchored.block_id,
         mark_id: id,
         orphaned: false,
         quote: anchored.quote,
-        version: Number(versions.at(-1)?.number ?? 0),
+        version: newest,
       };
     }
     // Dispatch reads the comment a reply names and the ask a reply under an ask names, each of
@@ -1352,6 +1581,12 @@ export class ReplayWrites {
     };
   }
 
+  /** An upload `input` to issue `key`, answered as Dispatch's upload route answers it
+   *  (api/artifacts.go uploadArtifact, storeArtifact). A known difference: Dispatch checks who
+   *  writes the issue's spec or Verification document (refuseSpecWriterOfDocument, in
+   *  storeArtifact), refusing on an issue Legion runs a session that is no person and no architect
+   *  403 DOCUMENT_WRITER_NOT_ARCHITECT; the check stands on the writer the request's credential
+   *  proves, which no capture holds, and the stand-in does not make it. */
   #upload(key: string, input: UploadInput): Answer {
     const name = input.name;
     if (!name) throw refusal(400, "ARTIFACT_INPUT", "name is required");
@@ -1373,8 +1608,12 @@ export class ReplayWrites {
         );
       }
     }
-    const project = text(this.#known(key, "upload").project) ?? issueProject(key);
-    if (project === undefined) throw new NotAnswered(`${key} names no project`);
+    const project = modelString(
+      this.#known(key, "upload"),
+      "project",
+      `the read of issue ${key}`,
+      "model.Issue"
+    );
     const holder = this.#documentNamed(key, name);
     if (holder === undefined) {
       if (precondition !== undefined) {
@@ -1500,16 +1739,26 @@ export class ReplayWrites {
   #capturedIssueSlugs(key: string): string[] | undefined {
     const issue = this.#captured(`/api/v1/issues/${key}`);
     if (!isJson(issue) || !Array.isArray(issue.artifacts)) return undefined;
-    return issue.artifacts.filter(isJson).map((artifact) => String(artifact.slug));
+    return issue.artifacts
+      .filter(isJson)
+      .map((artifact) =>
+        modelString(artifact, "slug", `a document the read of issue ${key} lists`, "model.Artifact")
+      );
   }
 
   /** The edit `bytes`, a request's body, of document `id`, answered as Dispatch's edit route
    *  answers it (api/artifacts.go editArtifact, applyEdits): its body read, and refused, first, by
    *  Dispatch's own read (dispatch-blocks.ts `editOps`); then the document, a file or an image
-   *  refused 400 NOT_DOCUMENT; then the edit, applied by Dispatch's own edit (dispatch-blocks.ts
-   *  `edit`), which checks its precondition as ApplyOps does against the tokens the stand-in's
-   *  reads give. A table edit is not answered, since the stand-in holds none of the comment anchors
-   *  on a table's rows and columns Dispatch refuses one by. */
+   *  refused 400 NOT_DOCUMENT; then its issue, closed refused 409 ISSUE_CLOSED under the owner's
+   *  lock before the edit applies (requireOpenOwnerStatus), and one no read holds answered as not
+   *  captured, since whether it is closed decides the edit; then the edit, applied by Dispatch's
+   *  own edit (dispatch-blocks.ts `edit`), which checks its precondition as ApplyOps does against
+   *  the tokens the stand-in's reads give; then its version, which refuses an edit that changes a
+   *  document with no version yet and carries no summary 404 NOT_FOUND. A table edit is not
+   *  answered, since the stand-in holds none of the comment anchors on a table's rows and columns
+   *  Dispatch refuses one by. Dispatch's check of who may write an issue's spec or Verification
+   *  document (refuseSpecWriterOfDocument), between the two, stands on the writer the request's
+   *  credential proves, which no capture holds, and the stand-in does not make it. */
   #edit(id: string, bytes: Uint8Array): Answer {
     const body = new TextDecoder().decode(bytes);
     const ops = this.#parser.editOps(body);
@@ -1519,6 +1768,8 @@ export class ReplayWrites {
       throw new NotCaptured(`document ${id}`, `the capture holds no document ${id}`);
     if (doc.artifact.kind !== "doc")
       throw refusal(400, "NOT_DOCUMENT", "artifact is not a document");
+    if (typeof this.#known(doc.issueKey, "edit").closed_at === "string")
+      throw refusal(409, "ISSUE_CLOSED", "issue is closed");
     const live = doc.text;
     if (doc.markdown === undefined || doc.token === undefined || live === undefined) {
       throw new NotCaptured(
@@ -1544,11 +1795,19 @@ export class ReplayWrites {
     // bracket or brace follows it, which Go's decoder leaves unread (readJSONBody).
     const parsed = parsedJson(body);
     const input = isJson(parsed) ? parsed : {};
-    const broken = edited.changed ? this.#brokenPointers(doc, edited.text, live) : [];
-    // The edit's storing step: each of its refusals is above (`#store`). An edit that changes the
-    // text writes a version, named with its summary where it carries one that is not blank
-    // (api/artifacts.go applyEdits: NamedVersion, else SnapshotVersion).
+    // An edit that changes the text writes a version (api/artifacts.go editArtifact): named with
+    // its summary where it carries one that is not blank (docs NamedVersion), numbered past the
+    // newest version, or 1 for a document with none (versionSlot), else its snapshot of the live
+    // text (SnapshotVersion), which reads the newest version first (latestVersion). For a document
+    // with no version yet, which Dispatch can hold (its text read names version null), that read
+    // finds no row, its pgx.ErrNoRows answers the edit 404 NOT_FOUND (writeHandlerError), and the
+    // edit's transaction does not commit: the stand-in answers it so, after every refusal of the
+    // edit's own above, and stores nothing.
     const summary = goTrimSpace(text(input.summary) ?? "") || null;
+    if (edited.changed && summary === null && doc.versions.length === 0)
+      throw refusal(404, "NOT_FOUND", "not found");
+    const broken = edited.changed ? this.#brokenPointers(doc, edited.text, live) : [];
+    // The edit's storing step: each of its refusals is above (`#store`).
     const version = edited.changed
       ? this.#writeVersion(doc, actorOf(input), edited.text, summary)
       : undefined;
@@ -1572,56 +1831,191 @@ export class ReplayWrites {
     );
   }
 
+  /** An approval request of document `id`, answered as Dispatch's route answers it (api/reviews.go
+   *  requestApproval), its body read first (`#jsonBody`) and its refusals in Dispatch's order: a
+   *  summary that is blank once trimmed 400 SUMMARY_INPUT; a document no read holds as not
+   *  captured (loadArtifact); a file or an image 400 NOT_DOCUMENT; an issue no read holds as not
+   *  captured (`#known`), since whether it is closed decides the next; a closed issue 409
+   *  ISSUE_CLOSED (requireOpenOwner); a plan 409 PLAN_APPROVED_BY_REVIEW; `include_verification`
+   *  on a document that is not its issue's spec 409 NOT_SPEC_DOCUMENT (isSpecDocument); a document
+   *  with no version 409 NO_VERSION (settledVersionNumber); with `include_verification`, an issue
+   *  with no Verification document 409 NO_VERIFICATION_DOCUMENT, or one whose Verification
+   *  document has no version 409 NO_VERSION (verificationDocumentFor); and, past the answer of a
+   *  request every document of which stands approved, a renewal of the run's open request that
+   *  brings a new summary or another document while it waits on the human 409
+   *  APPROVAL_WAITS_ON_HUMAN (renewApprovalAsk). Three refusals of the route the stand-in does not
+   *  make, each standing on what it cannot decide: an actor the request's credential does not
+   *  prove (requireActor: no capture holds a credential); a summary longer than the bound the
+   *  ask's question shares leaves room for (approvalQuestion), and The Spec's form (refuseSpecForm,
+   *  spec_form.go), each judged by Dispatch's own code, which the stand-in does not run. */
   #requestApproval(id: string, input: Json): Answer {
+    const summary = typeof input.summary === "string" ? goTrimSpace(input.summary) : "";
+    if (typeof input.summary === "string" && summary === "")
+      throw refusal(
+        400,
+        "SUMMARY_INPUT",
+        "summary is blank; say what the human is approving, or omit it"
+      );
     const doc = this.#document(id);
     if (doc === undefined)
       throw new NotCaptured(`document ${id}`, `the capture holds no document ${id}`);
-    const issue = this.#issue(doc.issueKey);
-    if (typeof issue?.closed_at === "string") {
+    if (doc.artifact.kind !== "doc")
+      throw refusal(400, "NOT_DOCUMENT", "only documents can be approved");
+    const issue = this.#known(doc.issueKey, "approval request");
+    if (typeof issue.closed_at === "string") {
       throw refusal(409, "ISSUE_CLOSED", "issue is closed");
     }
-    const role = text(doc.artifact.role) ?? "";
-    if (role === "plan" || (role === "" && doc.artifact.slug === "plan-md")) {
+    if (rolePlayed(doc.artifact) === "plan") {
       throw refusal(
         409,
         "PLAN_APPROVED_BY_REVIEW",
-        "a plan is approved by its plan review (dispatch plan-approve), never by a person"
+        "a plan is approved by its plan review, not by a person: record it with dispatch plan-approve (POST /api/v1/artifacts/{id}/plan-reviews)"
       );
     }
+    if (input.include_verification === true && doc.artifact.primary !== true)
+      throw refusal(
+        409,
+        "NOT_SPEC_DOCUMENT",
+        "include_verification asks for the issue's spec and its Verification document together, and this document is not the issue's spec: request approval of it alone"
+      );
     const latest = doc.versions.at(-1)?.number;
     if (latest === undefined)
-      throw refusal(409, "NO_VERSION", `${doc.artifact.name} has no version to approve`);
+      throw refusal(409, "NO_VERSION", "the document has no settled version to approve yet");
+    // The documents the request names, each at its newest version (model.AskApprovalDocument):
+    // the document, then, with include_verification, the issue's Verification document, as the
+    // documents its read lists and the run holds name it (verificationDocument, documentPlays).
+    const named: { readonly doc: HeldDocument; readonly version: number }[] = [
+      { doc, version: latest },
+    ];
+    if (input.include_verification === true) {
+      const listed = Array.isArray(issue.artifacts) ? issue.artifacts.filter(isJson) : [];
+      const listing = listed.find((artifact) => rolePlayed(artifact) === "verification");
+      if (listing === undefined)
+        throw refusal(
+          409,
+          "NO_VERIFICATION_DOCUMENT",
+          "the issue has no Verification document to approve beside this one; write verification.md first, or request approval of this document alone"
+        );
+      const verificationId = modelString(
+        listing,
+        "id",
+        `a document the read of issue ${doc.issueKey} lists`,
+        "model.Artifact"
+      );
+      const verification = this.#document(verificationId);
+      if (verification === undefined)
+        throw new NotCaptured(
+          `document ${verificationId}`,
+          `the capture holds no document ${verificationId}`
+        );
+      const version = verification.versions.at(-1)?.number;
+      if (version === undefined)
+        throw refusal(
+          409,
+          "NO_VERSION",
+          `${verification.artifact.name} has no settled version to approve yet`
+        );
+      named.push({ doc: verification, version });
+    }
+    const documents: Json[] = named.map(({ doc: each, version }) => ({
+      artifact_id: String(each.artifact.id),
+      name: each.artifact.name,
+      version,
+      requested_version: version,
+    }));
     const actor = actorOf(input);
-    const standing = doc.approval;
-    const answer = (status: number, ask: Json | null) =>
-      new Answer(status, {
-        approval: { ...doc.approval, latest_version: latest },
+    const before = doc.approval;
+    // An approval of every document the request names, each at its version, needs no request
+    // (docs.NamedDocumentsApproved): the answer is the document's approval as it stands.
+    const settled = named.every(
+      ({ doc: each, version }) =>
+        each.approval?.state === "approved" && each.approval.version === version
+    );
+    // The open request is the run's open approval ask that names any document this one names
+    // (docs.OpenApprovalAskForDocuments), stored on its issue alone, with no artifact_id
+    // (ownerForArtifact). A request renews it to name each document this one names besides its
+    // own, each at its newest version, handed back to the human (renewedApprovalDocuments,
+    // handBackApprovalAsk); one whose documents it names already, at those versions, while it
+    // waits on the human, stands as it is (200).
+    //
+    // Two known differences. Dispatch finds the newest open approval ask naming any of these
+    // documents among every ask of the issue (docs.OpenApprovalAskForDocuments); the stand-in looks
+    // among the asks the run wrote alone, so a request on a document a captured open approval ask
+    // names opens a second ask where Dispatch renews the captured one. And Dispatch's renewal
+    // (api/reviews.go renewApprovalAsk) keeps the open request's summary where this request names
+    // none, keeps each document at the version docs.MoveApprovalAsk moved it to, and rewords the
+    // question only for a new summary or another document; the stand-in names each document at
+    // its newest version and, where that changes the request or it waits on the agent, rewords it
+    // with this request's summary, none where it names none, and hands it back.
+    const asks = this.#state(doc.issueKey).asks;
+    const open = asks.find(
+      (ask) =>
+        ask.kind === "approval" &&
+        ask.state === "open" &&
+        approvalDocuments(ask).some((listed) =>
+          documents.some((document) => document.artifact_id === listed.artifact_id)
+        )
+    );
+    // A renewal that brings a new summary, or a document the open request does not name, while
+    // that request waits on the human is refused 409 APPROVAL_WAITS_ON_HUMAN in Dispatch's words,
+    // quoting the question it asks, after the settled answer above and before anything is stored
+    // (renewApprovalAsk); a request that names no summary keeps the open one's
+    // (docs.ApprovalAskSummary). Whom the request waits on is the state the stand-in keeps in place
+    // of Dispatch's turn rule (askWaitingOn, waitingOnExpression), which reads the version moves
+    // docs.MoveApprovalAsk makes: the ask's `waiting_on`, which a request sets to the human, and the
+    // approval of each document it names, which a version the run writes leaves waiting on the
+    // agent (`#writeVersion`). A reply in the ask's thread moves neither, where Dispatch's request
+    // waits on its agent after a session's reply marked `turn: "agent"` (askReplyTurn).
+    if (!settled && open !== undefined) {
+      const changed =
+        (summary !== "" && summary !== approvalAskSummary(open)) ||
+        documents.some(
+          (document) =>
+            !approvalDocuments(open).some((listed) => listed.artifact_id === document.artifact_id)
+        );
+      const waitsOnHuman =
+        open.waiting_on === "human" &&
+        approvalDocuments(open).every((listed) => {
+          const approval = this.#document(String(listed.artifact_id))?.approval;
+          return approval?.ask_id !== open.id || approval?.waiting_on !== "agent";
+        });
+      if (changed && waitsOnHuman)
+        throw refusal(
+          409,
+          "APPROVAL_WAITS_ON_HUMAN",
+          `the approval request already waits on the human, asking ${goQuote(String(open.question))}, and a different summary or another document would rewrite the card they are reading, so nothing was changed; raise what changed with the human first, in the request's thread or as an ask block in the document, and once they have agreed to every point in it and a reply or a new version leaves the request waiting on you, hand it back with the new summary`
+        );
+    }
+    // The request's storing step: each of its refusals is above (`#store`). An answered request
+    // stores each document it names whether or not it changes it, as an answered edit does.
+    for (const { doc: each } of named) this.#store(each);
+    if (settled) {
+      return new Answer(200, {
+        approval: { ...before, latest_version: latest },
         artifact_id: id,
-        ask,
+        ask: null,
         coverage: null,
         coverage_unread: true,
         version: latest,
       });
-    // The request's storing step: each of its refusals is above (`#store`). An answered request
-    // stores its document whether or not it changes it, as an answered edit does.
-    this.#store(doc);
-    if (standing?.state === "approved" && standing.version === latest) return answer(200, null);
-    // The open request is the ask the document's approval names: Dispatch stores an issue
-    // document's approval ask on its issue alone, with no artifact_id (api/reviews.go
-    // requestApproval, ownerForArtifact).
-    const open = this.#state(doc.issueKey).asks.find(
-      (ask) => ask.id === standing?.ask_id && ask.state === "open"
-    );
-    if (
-      open !== undefined &&
-      standing?.state === "awaiting" &&
-      standing.version === latest &&
-      standing.waiting_on === "human"
-    ) {
-      return answer(200, open);
     }
-    const summary = text(input.summary) ?? "";
-    const created = this.#now();
+    const renewed = [
+      ...approvalDocuments(open).map(
+        (listed) =>
+          documents.find((document) => document.artifact_id === listed.artifact_id) ?? {
+            ...listed,
+            requested_version: listed.version,
+          }
+      ),
+      ...documents.filter(
+        (document) =>
+          !approvalDocuments(open).some((listed) => listed.artifact_id === document.artifact_id)
+      ),
+    ];
+    const stood =
+      open !== undefined &&
+      open.waiting_on === "human" &&
+      JSON.stringify(approvalDocuments(open)) === JSON.stringify(renewed);
     const ask: Json = open ?? {
       anchor: null,
       answer: null,
@@ -1631,35 +2025,83 @@ export class ReplayWrites {
       asked_of_by: null,
       author: actor,
       block_id: null,
-      created_at: created,
+      created_at: this.#now(),
       edited_at: null,
       id: randomUUID(),
       issue_key: doc.issueKey,
       kind: "approval",
       multiple: false,
-      options: [],
+      options: APPROVAL_ASK_OPTIONS.map((option) => ({ ...option })),
       question: "",
       state: "open",
-      urgency: "med",
+      urgency: "high",
     };
-    Object.assign(ask, {
-      question: `Approve ${doc.artifact.name} at version ${latest}? ${summary}`.trim(),
-      waiting_on: "human",
-      ...(typeof issue?.assignee === "string" ? { waiting_on_person: issue.assignee } : {}),
-    });
-    if (open === undefined) this.#state(doc.issueKey).asks.push(ask);
-    doc.approval = {
-      ask_id: ask.id,
-      kind: "person",
-      latest_version: latest,
-      requested_by: actor,
-      state: "awaiting",
+    if (!stood) {
+      // The request as Dispatch stores it (model.AskApproval): its documents, the first one's
+      // artifact, name and versions leading them, and, on a request it opens, the approval a
+      // person gave the first one before (openApprovalAsk, docs.LatestApprovedReview), where the
+      // document's approval reads as that review's, approved or stale since; one whose latest
+      // review requested changes, or that an open request hides, may hold an earlier approval no
+      // capture tells, and carries none. Its question names them (docs.ApprovalQuestion).
+      const [lead] = renewed;
+      const approved =
+        open !== undefined
+          ? isJson(ask.approval)
+            ? ask.approval.approved
+            : undefined
+          : (before?.state === "approved" || before?.state === "stale") &&
+              typeof before.version === "number" &&
+              typeof before.at === "string" &&
+              isJson(before.by)
+            ? { version: before.version, at: before.at, by: before.by }
+            : undefined;
+      Object.assign(ask, {
+        approval: {
+          ...lead,
+          ...(approved === undefined ? {} : { approved }),
+          documents: renewed,
+        },
+        question: approvalQuestion(renewed, summary),
+        waiting_on: "human",
+        ...(typeof issue.assignee === "string" ? { waiting_on_person: issue.assignee } : {}),
+      });
+      if (open === undefined) asks.push(ask);
+      // Each document the request names reads as awaiting it, unless it stands approved
+      // (api/reviews.go applyApprovals): who asked, the ask, whose turn it is, and, for a request
+      // naming more than one document, each of them (scanOpenApprovalRequests).
+      for (const document of renewed) {
+        const each = this.#document(String(document.artifact_id));
+        if (each === undefined || each.approval?.state === "approved") continue;
+        const { documents: _documents, ...rest } = each.approval ?? {};
+        each.approval = {
+          ...rest,
+          state: "awaiting",
+          requested_by: actor,
+          ask_id: ask.id,
+          waiting_on: "human",
+          ...(renewed.length > 1 ? { documents: renewed } : {}),
+        };
+        this.#store(each);
+      }
+      this.#state(doc.issueKey).writes++;
+    }
+    // The answer's approval is the document's as it stood before the request, as the request
+    // leaves it (approvalAfterRequest): awaiting the request, which waits on the human.
+    return new Answer(stood ? 200 : 201, {
+      approval: {
+        ...before,
+        state: "awaiting",
+        requested_by: actor,
+        ask_id: ask.id,
+        waiting_on: "human",
+        latest_version: latest,
+      },
+      artifact_id: id,
+      ask,
+      coverage: null,
+      coverage_unread: true,
       version: latest,
-      waiting_on: "human",
-      ...(input.include_verification === true ? { documents: [] } : {}),
-    };
-    this.#state(doc.issueKey).writes++;
-    return answer(201, ask);
+    });
   }
 
   /**

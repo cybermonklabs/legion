@@ -781,7 +781,8 @@ test("each log line of a run parses, and one with an unknown field does not", ()
 // pointers, or a parser's refusal with no status or a status of no refusal) taken; or a write with
 // no answer taken as an answered one; or an owner-cases row with no refusedWrites,
 // dispatchRefusals, parser, planned, ownerTextReads or uncapturedWrites record, an uncaptured
-// write on it that names no method, or a parser that is no commit.
+// write on it that names no method or no reason or is recorded as one `<METHOD> <path>` string in
+// place of a refused write's shape, or a parser that is no commit.
 test("the replay's read and write rows parse with and without the answered case's fields", () => {
   const read = {
     at: AT,
@@ -952,13 +953,18 @@ test("the replay's read and write rows parse with and without the answered case'
     capturedBlockReads: 0,
   };
   const refused = { method: "POST", path: write.path, reason };
+  const notCaptured = {
+    method: "POST",
+    path: "/api/v1/issues/DEMO-99/comments",
+    reason: uncapturedReason,
+  };
   expect(
     parsing({
       "an owner-cases row with its refused writes": [RunRow, { ...row, refusedWrites: [refused] }],
       "an owner-cases row with none": [RunRow, { ...row, refusedWrites: [] }],
       "an owner-cases row with its uncaptured writes": [
         RunRow,
-        { ...row, refusedWrites: [], uncapturedWrites: ["POST /api/v1/issues/DEMO-99/comments"] },
+        { ...row, refusedWrites: [], uncapturedWrites: [notCaptured] },
       ],
       "an owner-cases row with its withheld reads": [
         RunRow,
@@ -1007,7 +1013,15 @@ test("the replay's read and write rows parse with and without the answered case'
       ],
       "an uncaptured write that names no method": [
         RunRow,
-        { ...row, refusedWrites: [], uncapturedWrites: ["/api/v1/issues/DEMO-99/comments"] },
+        { ...row, refusedWrites: [], uncapturedWrites: [without(notCaptured, "method")] },
+      ],
+      "an uncaptured write that names no reason": [
+        RunRow,
+        { ...row, refusedWrites: [], uncapturedWrites: [without(notCaptured, "reason")] },
+      ],
+      "an uncaptured write recorded as one string of its method and path": [
+        RunRow,
+        { ...row, refusedWrites: [], uncapturedWrites: ["POST /api/v1/issues/DEMO-99/comments"] },
       ],
       "a refused write with no reason": [
         RunRow,

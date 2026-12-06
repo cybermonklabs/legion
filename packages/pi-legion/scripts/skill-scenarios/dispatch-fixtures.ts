@@ -15,6 +15,7 @@ import {
   SOURCE_FILES,
 } from "./dispatch-blocks";
 import type { CapturedRead } from "./owner-cases-contracts";
+import { shellWord } from "./rebuild";
 
 let repository: DispatchBlocks | undefined;
 
@@ -59,9 +60,6 @@ export function parserFor(commit: string): DispatchBlocks {
   const { binary, glue, docsGlue } = repositoryParser();
   return new DispatchBlocks(binary, commit, glue, docsGlue);
 }
-
-/** `value` as one word of sh. */
-const shellWord = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 
 /** The program `parserFor(commit)` is, for a test to hand a process it starts as
  * SKILL_SCENARIOS_DISPATCH_BLOCKS: a script in `directory` that names `commit` as the commit it

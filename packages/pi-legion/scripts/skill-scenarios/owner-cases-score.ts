@@ -64,11 +64,16 @@ import {
   type DispatchReadLine,
   DispatchReadsLine,
   DispatchWritesLine,
+  isAnsweredWrite,
+  isRefusedWrite,
+  isUncapturedWrite,
   OWNER_CASES_ARMS,
   type OwnerCase,
   type OwnerCasesArm,
   OwnerCasesRun,
+  type RefusedReplayWrite,
   type StandInFault,
+  type UncapturedReplayWrite,
 } from "./owner-cases-contracts";
 import { ownerTextReads } from "./owner-text-reads";
 import {
@@ -90,6 +95,7 @@ import {
   CellLine,
   type ClausePass,
   Judgment,
+  type RefusedWrite,
   ReplayRunRow,
   type ReplayScoredRow,
   Score,
@@ -345,6 +351,13 @@ function ownerCasesJudgeInput(input: {
   return `${parts.join("\n").replace(/\n{3,}/g, "\n\n")}\n`;
 }
 
+/** A write the replay stand-in did not answer as Dispatch does, refused or answered as not
+ *  captured, as a run's row records it (RefusedWrite): its method, its path with its query, and
+ *  the stand-in's reason. */
+function standInWrite(write: RefusedReplayWrite | UncapturedReplayWrite): RefusedWrite {
+  return { method: write.method, path: write.path, reason: write.reason };
+}
+
 /**
  * owner-cases: one run's clauses, each an item of the check (owner-cases.ts OWNER_CASES_ITEMS) that
  * holds for the run's arm and its case's set. A program decides an item with its rule, from the
@@ -361,9 +374,11 @@ function ownerCasesJudgeInput(input: {
  * clauses, changing none (the replay records of scored-runs-contracts.ts): how many planned issues
  * it wrote a plan of (`planned`); the paths of the reads the case's records did not answer
  * (`uncaptured`), the writes the replay answered as not captured, whose object neither the run nor
- * a captured read holds, each as its method and path (`uncapturedWrites`), and the paths of the
- * reads of documents the stage withheld from the records (`withheld`); the gh calls no route
- * matched (`noRoute`); the writes the replay refused (`refusedWrites`); the writes
+ * a captured read holds, each once with its method, its path and the stand-in's reason, as the
+ * refused writes are recorded (`uncapturedWrites`), and the paths of the reads of documents the
+ * stage withheld from the records (`withheld`); the gh calls no route matched (`noRoute`); the
+ * writes the replay refused, each with its method, its path and the stand-in's reason
+ * (`refusedWrites`); the writes
  * the replay answered with a refusal Dispatch's own code made, each with that refusal
  * (`dispatchRefusals`); the case's commit and the commit its parser was built from, the one
  * production Dispatch served at the turn's start, the form of the parser's glue and the form of its
@@ -511,9 +526,12 @@ export function ownerCases(
       ...new Set(reads.filter((read) => !read.captured && !read.withheld).map((read) => read.path)),
     ],
     uncapturedWrites: [
-      ...new Set(
-        writes.flatMap((write) => ("captured" in write ? [`${write.method} ${write.path}`] : []))
-      ),
+      ...new Map(
+        writes.filter(isUncapturedWrite).map((write) => {
+          const record = standInWrite(write);
+          return [JSON.stringify(record), record] as const;
+        })
+      ).values(),
     ],
     withheld: [...new Set(reads.filter((read) => read.withheld).map((read) => read.path))],
     noRoute: existsSync(noRouteLog)
@@ -521,13 +539,9 @@ export function ownerCases(
           .split("\n")
           .filter((line) => line.trim() !== "")
       : [],
-    refusedWrites: writes.flatMap((write) =>
-      "answered" in write && !write.answered
-        ? [{ method: write.method, path: write.path, reason: write.reason }]
-        : []
-    ),
+    refusedWrites: writes.filter(isRefusedWrite).map(standInWrite),
     dispatchRefusals: writes.flatMap((write) =>
-      "answered" in write && write.answered && write.dispatchRefusal !== undefined
+      isAnsweredWrite(write) && write.dispatchRefusal !== undefined
         ? [{ method: write.method, path: write.path, refusal: write.dispatchRefusal }]
         : []
     ),
@@ -802,6 +816,8 @@ export function ownerCasesArmLines(
     const named = [...new Set(meeting.flatMap(records))];
     return `${meeting.length} of ${counted.length} counted runs${named.length === 0 ? "" : `: ${named.join(", ")}`}`;
   };
+  /** A write the stand-in refused or answered as not captured, as the line names it: its route. */
+  const routeOf = (write: RefusedWrite) => `${write.method} ${write.path}`;
   return OWNER_CASES_ARMS.flatMap((arm) => {
     const runCases = armRunCases(arm, counts);
     if (runCases.length === 0) return [];
@@ -841,12 +857,10 @@ export function ownerCasesArmLines(
     const records = [
       `no plan written by ${met(counted, (row) => (wroteNoPlan(row) ? [row.run] : []))}`,
       `uncaptured reads met by ${met(counted, (row) => row.uncaptured)}`,
-      `uncaptured writes met by ${met(counted, (row) => row.uncapturedWrites)}`,
+      `uncaptured writes met by ${met(counted, (row) => row.uncapturedWrites.map(routeOf))}`,
       `withheld reads met by ${met(counted, (row) => row.withheld)}`,
       `gh calls no route answered met by ${met(counted, (row) => row.noRoute)}`,
-      `refused writes met by ${met(counted, (row) =>
-        row.refusedWrites.map((write) => `${write.method} ${write.path}`)
-      )}`,
+      `refused writes met by ${met(counted, (row) => row.refusedWrites.map(routeOf))}`,
       `writes Dispatch's own code refused met by ${met(counted, (row) =>
         row.dispatchRefusals.map(
           ({ method, path, refusal }) => `${method} ${path} (${refusal.status} ${refusal.code})`

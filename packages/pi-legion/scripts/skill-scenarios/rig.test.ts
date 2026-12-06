@@ -41,6 +41,7 @@ import { OWNER_CASES_FIXTURE } from "./owner-cases-fixture";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { RIG_WORLD } from "./rig-world";
 import { BOUND_CLAUSE } from "./run-files";
+import { sha256 } from "./scored-run-fixtures";
 import { modelProblem, transcriptModels } from "./scored-runs";
 import { RunRow } from "./scored-runs-contracts";
 import { SCORED_SCENARIOS } from "./scored-scenarios";
@@ -2952,8 +2953,6 @@ const scenarios = import.meta.dir;
 const assignment = scriptAssignments(path.join(scenarios, "rig.sh"));
 /** rig.sh's definitions of NAMES, one after another. */
 const defs = (...names: string[]) => names.map((name) => fn(name)).join("\n");
-/** The sha256 of a file's bytes, in hex. */
-const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 /** An Oh My Pi release fakeRelease made: `base` the file:// address SKILL_SCENARIOS_OMP_RELEASES
  * takes, `archive` the file of its linux-x64 archive, `pin` the .omp-pin that names it, `digest`
  * the archive's sha256 (the ARG OMP_SHA256 that pins it), and `omp` the bin/omp it was packed

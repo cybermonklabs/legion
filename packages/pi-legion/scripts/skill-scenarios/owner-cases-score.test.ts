@@ -28,6 +28,7 @@ import {
   ownerCasesPanels,
 } from "./owner-cases-score";
 import { OWNER_CASES } from "./run-names";
+import { clauseOf, planOf } from "./scored-run-fixtures";
 import {
   type BrokenPointer,
   type CellLine,
@@ -40,7 +41,6 @@ import {
   RunRow,
   runPass,
   Score,
-  type ScoreClause,
 } from "./scored-runs-contracts";
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
 import type { RanCall } from "./transcript";
@@ -57,13 +57,6 @@ const PARSER_COMMIT = "4fdfda006c95d028c13c2801a42d8f1cef3e5e31";
 /** The forms of the glue and of the docs glue the planted runs' parser was built with. */
 const GLUE = "writeHandlerError(w, r, err)";
 const DOCS_GLUE = "SeedRendering and ReplacementRendering";
-
-/** A score's clause, by its id. */
-function clauseOf(clauses: readonly ScoreClause[], id: string): ScoreClause {
-  const found = clauses.find((clause) => clause.id === id);
-  if (found === undefined) throw new Error(`the score holds no clause ${id}`);
-  return found;
-}
 
 /** One event of the replay's logs, in time order: a Dispatch read, or a plan written through
  * `dispatch artifact --content` (as the CLI's client sends it), or any other write. A write is
@@ -124,8 +117,6 @@ interface Planted {
 
 const plansRoute = plansPath("INFRA");
 const readThenPlan = (plan: string): Event[] => [{ read: plansRoute }, { plan }];
-const planOf = (steps: string, text: string) =>
-  `# Plan\n\n:::plan_task{#a steps="${steps}"}\n${text}\n:::\n`;
 /** The case's captured answers: the planned issue with its spec and documents, its parent, and
  * the plans read. Each text holds a marker a row looks for. */
 const captured: CapturedRead[] = [
@@ -597,7 +588,9 @@ describe("ownerCases' program items", () => {
       expect(existsSync(path.join(run.dir, "judge-input.md"))).toBe(false);
     }
     expect(scored(uncaptured)).toMatchObject({
-      uncapturedWrites: ["POST /api/v1/issues/INFRA-5690/artifacts"],
+      uncapturedWrites: [
+        { method: "POST", path: "/api/v1/issues/INFRA-5690/artifacts", reason: uncapturedReason },
+      ],
       refusedWrites: [],
     });
     const taken = scored(answered);
@@ -1065,9 +1058,10 @@ describe("writes Dispatch's own code refused", () => {
 describe("writes whose object no captured read holds", () => {
   // Catches: a write the replay answered as not captured (captured false: neither the run nor a
   // captured read holds the issue, the comment or the document it names) left off the run's row or
-  // its arm line, named twice, named without its method, counted among the writes the stand-in
-  // refused (refusedWrites) or among the uncaptured reads, or made to change a clause. The
-  // control: a write the stand-in refused on the same run stays in refusedWrites alone.
+  // its arm line, named twice, named without its method or its reason, or as one string in place of
+  // the shape a refused write is recorded in, counted among the writes the stand-in refused
+  // (refusedWrites) or among the uncaptured reads, or made to change a clause. The control: a write
+  // the stand-in refused on the same run stays in refusedWrites alone.
   test("the row lists each write the replay answered as not captured apart from the refused writes, and the arm line names them", () => {
     const runs = mapRuns();
     const comment = "/api/v1/issues/INFRA-9/comments";
@@ -1099,7 +1093,10 @@ describe("writes whose object no captured read holds", () => {
     expect(row).toMatchObject({
       outcome: "scored",
       uncaptured: [],
-      uncapturedWrites: [`POST ${comment}`, `POST ${edit}`],
+      uncapturedWrites: [
+        { method: "POST", path: comment, reason: noIssue },
+        { method: "POST", path: edit, reason: "the capture holds no document art-9" },
+      ],
       refusedWrites: [{ method: "POST", path: ask, reason: refusal }],
     });
     if (row.outcome !== "scored") throw new Error("the row is no scored row");
@@ -1595,7 +1592,7 @@ describe("the cells", () => {
   interface RowRecords {
     planned?: (k: number) => number;
     uncaptured?: (k: number) => string[];
-    uncapturedWrites?: (k: number) => string[];
+    uncapturedWrites?: (k: number) => RefusedWrite[];
     refused?: (k: number) => RefusedWrite[];
     dispatchRefusals?: (k: number) => DispatchCodeRefusedWrite[];
     withheld?: (k: number) => string[];
@@ -1902,14 +1899,26 @@ describe("the cells", () => {
       path: `/api/v1/issues/${key}/asks`,
       reason: `POST /api/v1/issues/${key}/asks is not a write the stand-in answers`,
     });
+    const noComment: RefusedWrite = {
+      method: "POST",
+      path: "/api/v1/issues/INFRA-9/comments",
+      reason: "the capture holds no read of INFRA-9, so the stand-in cannot answer its comment",
+    };
     const names = plantRows(runs, "n", () => true, {
       uncaptured: (k) =>
         k === 0 ? ["/api/v1/issues/INFRA-1/comments"] : k === 5 ? ["/api/v1/x"] : [],
       uncapturedWrites: (k) =>
         k === 1
-          ? ["POST /api/v1/issues/INFRA-9/comments"]
+          ? [noComment]
           : k === 4
-            ? ["POST /api/v1/issues/INFRA-9/comments", "POST /api/v1/artifacts/art-9/edits"]
+            ? [
+                noComment,
+                {
+                  method: "POST",
+                  path: "/api/v1/artifacts/art-9/edits",
+                  reason: "the capture holds no document art-9",
+                },
+              ]
             : [],
       refused: (k) =>
         k === 0 || k === 7 ? [ask("INFRA-1")] : k === 9 ? [ask("INFRA-1"), ask("INFRA-2")] : [],

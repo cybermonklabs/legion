@@ -5,7 +5,6 @@
 // dispatch CLI or scored-job.sh as real processes, with stand-ins for the label's composer and the
 // RPC session alone, or, in the whole run, a script in place of the owner's session.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { createHash } from "node:crypto";
 import {
   cpSync,
   existsSync,
@@ -30,6 +29,7 @@ import {
 import { StandInFault } from "./owner-cases-contracts";
 import { OWNER_CASES_FIXTURE } from "./owner-cases-fixture";
 import { OWNER_CASES } from "./run-names";
+import { sha256 } from "./scored-run-fixtures";
 import { RunRow } from "./scored-runs-contracts";
 import { fileRowLimit, RIG_STEP, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
@@ -42,7 +42,6 @@ const fn = scriptFunctions(path.join(scenarios, "rig.sh"), path.join(scenarios, 
 /** The definitions of NAMES, one after another. */
 const defs = (...names: string[]) => names.map(fn).join("\n");
 const fresh = temporaryDirectories("owner-cases-rig");
-const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
 /** Runs ARGV within WAIT's bound, with the caller's PATH and HOME, the tests' case list, and ENV
  * over them. */
@@ -127,9 +126,12 @@ const TASK = "Phase: planning. Plan INFRA-6680 before its first implementation t
 /** The session id a case's replay hands the owner's session (rebuild.ts runStagedCase). */
 const REPLAY_SESSION = "0190a1b2-c3d4-4e5f-8a6b-7c8d9e0f1a2b";
 
+/** A read of an issue of the case's tree, which names the issue's project, as Dispatch's read of an
+ * issue always does (model.Issue). */
 const issueRead = (key: string, parent: string | null, extra: Record<string, unknown> = {}) =>
   capturedAnswer(`/api/v1/issues/${key}`, {
     key,
+    project: "INFRA",
     title: `The title of ${key}`,
     status: "in_progress",
     parent,
@@ -143,11 +145,21 @@ const issueRead = (key: string, parent: string | null, extra: Record<string, unk
  * an events page, a sibling the owner read in its turn, and whoami. */
 const CAPTURED = [
   issueRead("INFRA-6680", "INFRA-5535", {
-    artifacts: [{ id: "art-1", name: "spec.md", kind: "document", versions: [{ number: 1 }] }],
+    artifacts: [
+      {
+        id: "art-1",
+        slug: "spec-md",
+        name: "spec.md",
+        kind: "document",
+        versions: [{ number: 1 }],
+      },
+    ],
   }),
   capturedAnswer("/api/v1/issues/INFRA-6680/comments", []),
   capturedAnswer("/api/v1/issues/INFRA-6680/events?after=0&limit=10", []),
-  capturedAnswer("/api/v1/issues/INFRA-6680/artifacts", [{ id: "art-1", name: "spec.md" }]),
+  capturedAnswer("/api/v1/issues/INFRA-6680/artifacts", [
+    { id: "art-1", slug: "spec-md", name: "spec.md" },
+  ]),
   capturedAnswer(plansPath("INFRA"), {
     project: "INFRA",
     issues: [],

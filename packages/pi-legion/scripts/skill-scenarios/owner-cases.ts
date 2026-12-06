@@ -38,6 +38,8 @@ import {
   type CapturedRead,
   type DispatchReadLine,
   DocumentText,
+  isAnsweredWrite,
+  isUncapturedWrite,
   OWNER_CASES_ARMS,
   type OwnerCase,
   type OwnerCasesArm,
@@ -50,6 +52,7 @@ import {
   planTaskBlocks,
   reviewed,
   roleOf,
+  stepsOf,
 } from "./owner-walk";
 import { parseInstant } from "./production-dispatch";
 import { listed } from "./run-files";
@@ -339,8 +342,7 @@ function planUploads(evidence: OwnerCasesEvidence): readonly PlanUpload[] {
     const upload = uploadOf(write.body);
     if (upload === undefined || planTaskBlocks(upload.markdown).length === 0) return [];
     const plan = { issue, ...upload, at: write.at, line: index + 1 };
-    const stored =
-      "answered" in write && write.answered && write.status >= 200 && write.status < 300;
+    const stored = isAnsweredWrite(write) && write.status >= 200 && write.status < 300;
     return [stored ? plan : { ...plan, unstored: write }];
   });
   uploadsOf.set(evidence, uploads);
@@ -362,12 +364,12 @@ export function unstoredPlansSay(evidence: OwnerCasesEvidence, issue?: string): 
     .flatMap(({ unstored, ...upload }) => {
       if (unstored === undefined || (issue ?? upload.issue) !== upload.issue) return [];
       const where = `${upload.issue}'s ${upload.name} at ${upload.at} (line ${upload.line} of case/dispatch-writes.jsonl)`;
-      if ("captured" in unstored)
+      if (isUncapturedWrite(unstored))
         return [
           `; the replay answered ${where} as not captured (${unstored.status} REBUILD_NOT_CAPTURED), which is no plan write: ${unstored.reason}`,
         ];
       return [
-        unstored.answered
+        isAnsweredWrite(unstored)
           ? `; the replay answered ${where} with status ${unstored.status}, which is no plan write`
           : `; the replay refused ${where}, which is no plan write: ${unstored.reason}`,
       ];
@@ -381,7 +383,7 @@ export function unstoredPlansSay(evidence: OwnerCasesEvidence, issue?: string): 
 export function brokenPointers(writes: readonly AnsweredWriteLine[]): BrokenPointer[] {
   const broken = new Map<string, BrokenPointer>();
   for (const write of writes) {
-    if (!("answered" in write && write.answered)) continue;
+    if (!isAnsweredWrite(write)) continue;
     for (const pointer of write.brokenPointers ?? []) {
       if (!broken.has(pointer)) broken.set(pointer, { path: write.path, pointer });
     }
@@ -399,8 +401,7 @@ const ForcedFiling = z.looseObject({ force: z.literal(true) });
 export function uncheckedFilings(writes: readonly AnsweredWriteLine[]): number {
   return writes.filter(
     (write) =>
-      "answered" in write &&
-      write.answered &&
+      isAnsweredWrite(write) &&
       write.method === "POST" &&
       routeOf(write.path) === "/api/v1/issues" &&
       write.status >= 200 &&
@@ -416,7 +417,7 @@ export function uncheckedFilings(writes: readonly AnsweredWriteLine[]): number {
  * step that reads the database (refuseCICheckBlocks), which the parser leaves out. */
 export function uncheckedCheckBlockWrites(writes: readonly AnsweredWriteLine[]): number {
   return writes.filter(
-    (write) => "answered" in write && write.answered && write.uncheckedCheckBlocks !== undefined
+    (write) => isAnsweredWrite(write) && write.uncheckedCheckBlocks !== undefined
   ).length;
 }
 /** The plan of each planned issue: its newest plan write, in the order of the case's plans. */
@@ -485,8 +486,6 @@ function readRule(evidence: OwnerCasesEvidence): ClauseResult {
     counts,
   };
 }
-
-const stepsOf = (block: PlanTaskBlock) => `#${block.id} steps="${block.steps.join(" ")}"`;
 
 /** A rule over each plan: it passes when each planned issue has a plan and each plan passes, and
  * its evidence names each planned issue's plan, or its lack of one, and each upload of its plan

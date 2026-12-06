@@ -22,12 +22,8 @@ import type {
   StandInFault,
 } from "./owner-cases-contracts";
 import { parseInstant } from "./production-dispatch";
-import {
-  notCapturedAnswer,
-  type ReplayWrites,
-  recordedWriteRefusal,
-  type ServedRead,
-} from "./replay-writes";
+import type { ReplayWrites, ServedRead } from "./replay-writes";
+import { notCapturedAnswer, recordedWriteRefusal } from "./stand-in-answers";
 
 /** Appends `row` to `file` as one line of JSON, the file's mode 0600 where it makes it. */
 export async function append(file: string, row: object): Promise<void> {
@@ -50,13 +46,6 @@ export function withoutQueryMember(
     else if (pair !== "") kept.push(pair);
   }
   return { route: `${route.slice(0, mark)}${kept.length ? `?${kept.join("&")}` : ""}`, values };
-}
-
-/** The answer of a replay stand-in of `service` to a read the case's capture holds no answer of:
- * 404 REBUILD_NOT_CAPTURED, the answer a write whose object no captured read holds gets too
- * (replay-writes.ts NotCaptured). */
-export function notCapturedRead(service: string): Response {
-  return notCapturedAnswer(service, "for this route");
 }
 
 /** Keeps `request`, a write to a replay stand-in of `service` that it does not answer as its
@@ -368,7 +357,7 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
       if (!answer) {
         const withheld = replay.withheld.includes(capturedRoute);
         await recordRead(404, false, withheld ? { withheld } : {});
-        return notCapturedRead("dispatch");
+        return notCapturedAnswer("dispatch", "for this route");
       }
       await recordRead(answer.status, true);
       const noBody = answer.status === 204 || answer.status === 205 || answer.status === 304;

@@ -36,6 +36,7 @@ import {
   AnsweredWriteLine,
   type CapturedRead,
   DispatchReadLine,
+  isAnsweredWrite,
   ReplayWriteLine,
   type StandInFault,
 } from "./owner-cases-contracts";
@@ -315,6 +316,13 @@ test("replay writes answer each route of the set in the shape its route declares
   await write("PATCH", "/api/v1/issues/DEMO-30", { status: "done", actor });
   await write("POST", "/api/v1/issues/DEMO-21/claim", { actor });
   await write("DELETE", "/api/v1/issues/DEMO-21/claim", { actor });
+  // include_verification names the issue's Verification document beside its spec, which Dispatch
+  // refuses an issue without (409 NO_VERIFICATION_DOCUMENT).
+  await write("POST", "/api/v1/issues/DEMO-21/artifacts", {
+    name: "verification.md",
+    content: "# Verification of DEMO-21\n",
+    actor,
+  });
   const approval = await write("POST", "/api/v1/artifacts/art-21/approval-requests", {
     summary: "First version.",
     include_verification: true,
@@ -1750,8 +1758,7 @@ test("a write over a captured text the parser refuses counts each of its pointer
 });
 
 /** The body of the stand-in's answer to a request whose answer stands on a read the capture does
- *  not hold: 404 REBUILD_NOT_CAPTURED, naming what (dispatch-replay.ts notCapturedRead,
- *  replay-writes.ts notCapturedAnswer). */
+ *  not hold: 404 REBUILD_NOT_CAPTURED, naming what (stand-in-answers.ts notCapturedAnswer). */
 const notCaptured = (missing: string) => ({
   error: `no captured dispatch read ${missing}`,
   code: "REBUILD_NOT_CAPTURED",
@@ -1763,13 +1770,13 @@ const notCaptured = (missing: string) => ({
 // route loads the document first and answers 404 NOT_FOUND (api/anchors.go loadAnchorArtifact,
 // its scan's pgx.ErrNoRows in writeHandlerError); and a comment, a message, an upload, an update
 // or a claim on an issue the capture holds no read of, a filing under such a parent, or a reply to
-// a comment or an ask no read holds, each answered 201 where Dispatch answers 404 for one it does
-// not hold, which the capture cannot tell from one it never read; or any of those answered as a
-// refusal of the stand-in's (403 REBUILD_WRITE_RECORDED) rather than as a read the capture holds
-// no answer of (404 REBUILD_NOT_CAPTURED, naming what no captured read holds), or without its
-// Idempotency-Key named back, or stored: an issue held, a comment kept, a key taken from the next
-// filing. The controls: the same writes naming what the capture or the run holds are answered
-// 201, and the next filing takes the case's first key.
+// a comment or an ask no read holds, each answered 201 though the capture cannot tell such an
+// object from one Dispatch held at the cut; or any of those answered as a refusal of the
+// stand-in's (403 REBUILD_WRITE_RECORDED) rather than as a read the capture holds no answer of (404
+// REBUILD_NOT_CAPTURED, naming what no captured read holds), whatever Dispatch would answer it, or
+// without its Idempotency-Key named back, or stored: an issue held, a comment kept, a key taken
+// from the next filing. The controls: the same writes naming what the capture or the run holds are
+// answered 201, and the next filing takes the case's first key.
 test("a write naming what neither the run nor the capture holds is answered as Dispatch answers it, or as not captured where the capture cannot tell", async () => {
   const writes = replay(capture, { at, filed: ["DEMO-30"] });
   const notFound = await send(writes, "POST", "/api/v1/issues/DEMO-21/comments", {
@@ -1875,6 +1882,463 @@ test("a write naming what neither the run nor the capture holds is answered as D
     [anchored, replied, filed, message, plan, approval, underAsk].map(({ status }) => status)
   ).toEqual([201, 201, 201, 201, 201, 201, 201]);
   expect(Filed.parse(filed.body).key).toBe("DEMO-30");
+});
+
+// Catches: a captured read that breaks Dispatch's own shape answered with a member made up in its
+// place: an upload to an issue whose captured read names no project stored under the project
+// "undefined" or the one its key names; a new document's slug chosen past a document the issue's
+// read lists with no slug; a filing under an issue whose read counts its children with a `done`
+// that is no integer answered with the count `Number` makes of it; or a comment anchored to a
+// captured document one of whose versions names no number pinned to version 0; rather than a
+// fault of the stand-in's naming the issue, which it answers nothing and the run stops at as a rig
+// error (dispatch-replay.ts). The controls: the same upload, filing and comment over the issue's
+// read as Dispatch answers it are each answered 201.
+test("a write over a captured issue read that lacks a member Dispatch's model always gives, as a string or an integer, is a fault of the stand-in's naming the issue", async () => {
+  const route = "/api/v1/issues/DEMO-21/artifacts";
+  const upload = { name: "plan.md", content: "# Plan\n\nOne task.\n", actor };
+  const filing = { project: "DEMO", title: "A child", parent: "DEMO-21", actor };
+  const comment = {
+    body: "On the rule.",
+    anchor: { artifact: "spec-md", quote: "first rule" },
+    actor,
+  };
+  /** The capture with `issue` as DEMO-21's read. */
+  const reading = (issue: object) => [
+    capturedAnswer("/api/v1/issues/DEMO-21", issue),
+    ...capture.filter((read) => read.path !== "/api/v1/issues/DEMO-21"),
+  ];
+  const { project: _project, ...noProject } = capturedIssue();
+  await expect(send(replay(reading(noProject), { at }), "POST", route, upload)).rejects.toThrow(
+    "the read of issue DEMO-21 names no project as a string, which Dispatch's model.Issue always names"
+  );
+  const { slug: _slug, ...noSlug } = specArtifact;
+  await expect(
+    send(
+      replay(reading({ ...capturedIssue(), artifacts: [noSlug] }), { at }),
+      "POST",
+      route,
+      upload
+    )
+  ).rejects.toThrow(
+    "a document the read of issue DEMO-21 lists names no slug as a string, which Dispatch's model.Artifact always names"
+  );
+  const miscounted = {
+    ...capturedIssue(),
+    progress: { tasks: null, children: { done: "1", total: 2 } },
+  };
+  await expect(
+    send(replay(reading(miscounted), { at, filed: ["DEMO-30"] }), "POST", "/api/v1/issues", filing)
+  ).rejects.toThrow(
+    "the count of children in the progress of issue DEMO-21 names no done as an integer, which Dispatch's model.ProgressCount always names"
+  );
+  const { number: _number, ...unnumbered } = specArtifact.versions[0] ?? {};
+  const unnumberedSpec = { ...specArtifact, versions: [unnumbered] };
+  await expect(
+    send(
+      replay(reading({ ...capturedIssue(), artifacts: [unnumberedSpec] }), { at }),
+      "POST",
+      "/api/v1/issues/DEMO-21/comments",
+      comment
+    )
+  ).rejects.toThrow(
+    "a version of document art-21 of issue DEMO-21 names no number as an integer, which Dispatch's model.Version always names"
+  );
+  const stored = await send(replay(reading(capturedIssue()), { at }), "POST", route, upload);
+  const filed = await send(
+    replay(reading(capturedIssue()), { at, filed: ["DEMO-30"] }),
+    "POST",
+    "/api/v1/issues",
+    filing
+  );
+  const anchored = await send(
+    replay(reading(capturedIssue()), { at }),
+    "POST",
+    "/api/v1/issues/DEMO-21/comments",
+    comment
+  );
+  expect([stored, filed, anchored].map((sent) => [sent.status, sent.answered])).toEqual([
+    [201, true],
+    [201, true],
+    [201, true],
+  ]);
+});
+
+// Catches: a comment anchored to a captured document with no version yet answered 201 with its
+// anchor pinned to version 0, or to a version the stand-in wrote, and stored, where Dispatch's
+// anchor reads the document's newest version (anchors.go resolveAnchor, docs SnapshotVersion,
+// latestVersion), finds no row and answers 404 NOT_FOUND (writeHandlerError on pgx.ErrNoRows), after
+// the quote's own refusals; or such a comment on a document whose text the capture lacks answered
+// rather than as not captured. The control: the same comment on the document with its version is
+// answered 201, its anchor pinned to that version.
+test("a comment anchored to a document with no version is answered 404 NOT_FOUND once its quote is found, and stores nothing", async () => {
+  const route = "/api/v1/issues/DEMO-21/comments";
+  const comment = {
+    body: "On the rule.",
+    anchor: { artifact: "spec-md", quote: "first rule" },
+    actor,
+  };
+  /** The capture with `spec` as the document DEMO-21's read lists, with or without its text. */
+  const listing = (spec: object, withText = true) => [
+    capturedAnswer("/api/v1/issues/DEMO-21", { ...capturedIssue(), artifacts: [spec] }),
+    ...capture.filter(
+      (read) =>
+        read.path !== "/api/v1/issues/DEMO-21" &&
+        (withText || read.path !== "/api/v1/artifacts/art-21/text")
+    ),
+  ];
+  const versionless = { ...specArtifact, versions: [] };
+  const writes = replay(listing(versionless), { at });
+  const refused = await send(writes, "POST", route, comment);
+  expect([refused.status, refused.body, refused.answered]).toEqual([
+    404,
+    { code: "NOT_FOUND", error: "not found" },
+    true,
+  ]);
+  // It stores nothing: no read of the issue or of its comments is the run's to answer.
+  const none = new URLSearchParams();
+  expect([writes.read("/api/v1/issues/DEMO-21", none), writes.read(route, none)]).toEqual([
+    undefined,
+    undefined,
+  ]);
+  // The quote's own refusal comes first, as Dispatch marks the quote before its snapshot.
+  const missing = await send(writes, "POST", route, {
+    ...comment,
+    anchor: { artifact: "spec-md", quote: "no such words" },
+  });
+  expect(missing).toMatchObject({ status: 404, body: { code: "TARGET_NOT_FOUND" } });
+  const textless = await send(replay(listing(versionless, false), { at }), "POST", route, comment);
+  expect([textless.status, textless.captured, textless.reason]).toEqual([
+    404,
+    false,
+    "the capture holds no text of spec.md on DEMO-21, a document with no version, whose quote Dispatch marks before it refuses the anchor",
+  ]);
+  const anchored = await send(replay(listing(specArtifact), { at }), "POST", route, comment);
+  expect([anchored.status, AnchoredComment.parse(anchored.body).anchor.version]).toEqual([201, 1]);
+});
+
+// Catches: an edit that changes a captured document with no version yet and carries no summary
+// answered 200 with a version 1 the stand-in wrote, and stored, where Dispatch's edit takes its
+// version as its snapshot of the live text (artifacts.go editArtifact, docs SnapshotVersion),
+// whose read of the newest version (latestVersion) finds no row: its pgx.ErrNoRows answers the edit
+// 404 NOT_FOUND (writeHandlerError) and the edit's transaction does not commit; or such an edit
+// that carries a summary refused, where Dispatch's NamedVersion numbers its version 1
+// (versionSlot). The control: the same edit of the document with its version is answered 200,
+// writing version 2.
+test("an edit that changes a document with no version is answered 404 NOT_FOUND and stores nothing without a summary, and writes version 1 with one", async () => {
+  const route = "/api/v1/artifacts/art-21/edits";
+  const edit = { ops: [{ op: "insert", after: "end", markdown: "Added." }], actor };
+  /** The capture with `spec` as the document DEMO-21's read lists. */
+  const listing = (spec: object) => [
+    capturedAnswer("/api/v1/issues/DEMO-21", { ...capturedIssue(), artifacts: [spec] }),
+    ...capture.filter((read) => read.path !== "/api/v1/issues/DEMO-21"),
+  ];
+  const writes = replay(listing({ ...specArtifact, versions: [] }), { at });
+  const refused = await send(writes, "POST", route, edit);
+  expect([refused.status, refused.body, refused.answered]).toEqual([
+    404,
+    { code: "NOT_FOUND", error: "not found" },
+    true,
+  ]);
+  // It stores nothing: no read of the document's text is the run's to answer.
+  expect(writes.read("/api/v1/artifacts/art-21/text", new URLSearchParams())).toBeUndefined();
+  const named = await send(writes, "POST", route, { ...edit, summary: "Add a line." });
+  expect(named).toMatchObject({
+    status: 200,
+    body: { changed: true, version: { number: 1, named: true, summary: "Add a line." } },
+  });
+  const versioned = await send(replay(listing(specArtifact), { at }), "POST", route, edit);
+  expect(versioned).toMatchObject({
+    status: 200,
+    body: { changed: true, version: { number: 2, named: false } },
+  });
+});
+
+// Catches: an approval request answered where Dispatch's route refuses it, or refused with
+// another status, code or words, or in another order than Dispatch's (api/reviews.go
+// requestApproval): a summary blank once trimmed (400 SUMMARY_INPUT, before the document is
+// read), a file (400 NOT_DOCUMENT), a closed issue (409 ISSUE_CLOSED, before a plan's refusal), a
+// plan (409 PLAN_APPROVED_BY_REVIEW, before include_verification's), include_verification on a
+// document that is not the issue's spec (409 NOT_SPEC_DOCUMENT, before the version's), a document
+// with no version (409 NO_VERSION, Dispatch's words), and with include_verification an issue with
+// no Verification document (409 NO_VERIFICATION_DOCUMENT) or one whose Verification document has
+// no version (409 NO_VERSION naming it); or a request on a document whose issue no read holds
+// answered rather than as not captured. The controls: the spec's request with a summary that
+// trims to text, with include_verification beside a Verification document with a version, and
+// with neither, are each answered 201.
+test("an approval request is refused as Dispatch's route refuses it, in its order and with its words", async () => {
+  const file = {
+    ...specArtifact,
+    id: "art-file",
+    kind: "file",
+    primary: false,
+    name: "notes.pdf",
+    slug: "notes-pdf",
+  };
+  const plan = {
+    ...specArtifact,
+    id: "art-plan",
+    primary: false,
+    name: "plan.md",
+    slug: "plan-md",
+    role: "plan",
+  };
+  const notes = {
+    ...specArtifact,
+    id: "art-notes",
+    primary: false,
+    name: "notes.md",
+    slug: "notes-md",
+    versions: [],
+  };
+  const verification = {
+    ...specArtifact,
+    id: "art-ver",
+    primary: false,
+    name: "verification.md",
+    slug: "verification-md",
+    role: "verification",
+  };
+  const unversioned = { ...verification, versions: [] };
+  const closed = { closed_at: "2025-12-02T00:00:00Z", status: "done" };
+  /** The answer to a request of document `id`, sending `body`, over DEMO-21's read listing
+   *  `artifacts` with `fields` in place of its own: its status and body. */
+  const request = async (
+    artifacts: readonly object[],
+    id: string,
+    body: object = {},
+    fields: object = {}
+  ) => {
+    const reads = [
+      capturedAnswer("/api/v1/issues/DEMO-21", { ...capturedIssue(), ...fields, artifacts }),
+      ...capture.filter((read) => read.path !== "/api/v1/issues/DEMO-21"),
+    ];
+    const sent = await send(
+      replay(reads, { at }),
+      "POST",
+      `/api/v1/artifacts/${id}/approval-requests`,
+      { actor, ...body }
+    );
+    return [sent.status, sent.body];
+  };
+  const refused = (status: number, code: string, error: string) => [status, { code, error }];
+  const withVerification = { include_verification: true };
+  expect([
+    await request([specArtifact, file], "art-file", { summary: "  " }),
+    await request([specArtifact, file], "art-file"),
+    await request([specArtifact, plan], "art-plan", {}, closed),
+    await request([specArtifact, plan], "art-plan", withVerification),
+    await request([specArtifact, notes], "art-notes", withVerification),
+    await request([specArtifact, notes], "art-notes"),
+    await request([specArtifact], "art-21", withVerification),
+    await request([specArtifact, unversioned], "art-21", withVerification),
+  ]).toEqual([
+    refused(400, "SUMMARY_INPUT", "summary is blank; say what the human is approving, or omit it"),
+    refused(400, "NOT_DOCUMENT", "only documents can be approved"),
+    refused(409, "ISSUE_CLOSED", "issue is closed"),
+    refused(
+      409,
+      "PLAN_APPROVED_BY_REVIEW",
+      "a plan is approved by its plan review, not by a person: record it with dispatch plan-approve (POST /api/v1/artifacts/{id}/plan-reviews)"
+    ),
+    refused(
+      409,
+      "NOT_SPEC_DOCUMENT",
+      "include_verification asks for the issue's spec and its Verification document together, and this document is not the issue's spec: request approval of it alone"
+    ),
+    refused(409, "NO_VERSION", "the document has no settled version to approve yet"),
+    refused(
+      409,
+      "NO_VERIFICATION_DOCUMENT",
+      "the issue has no Verification document to approve beside this one; write verification.md first, or request approval of this document alone"
+    ),
+    refused(409, "NO_VERSION", "verification.md has no settled version to approve yet"),
+  ]);
+  // A document whose issue no read holds: whether that issue is closed decides the request.
+  const orphan = {
+    ...specArtifact,
+    id: "art-77",
+    issue_key: "DEMO-77",
+    ref_key: "DEMO-77/spec-md",
+  };
+  const unread = await send(
+    replay([capturedAnswer("/api/v1/artifacts/art-77", orphan), embeddedSchema], { at }),
+    "POST",
+    "/api/v1/artifacts/art-77/approval-requests",
+    { actor }
+  );
+  expect([unread.status, unread.captured, unread.reason]).toEqual([
+    404,
+    false,
+    "the capture holds no read of DEMO-77, so the stand-in cannot answer its approval request",
+  ]);
+  const answered = [
+    await request([specArtifact], "art-21", { summary: "  Ready.  " }),
+    await request([specArtifact, verification], "art-21", withVerification),
+    await request([specArtifact], "art-21"),
+  ];
+  expect(answered.map(([status]) => status)).toEqual([201, 201, 201]);
+});
+
+// Catches: an approval request with include_verification whose ask names the spec alone, or no
+// document, or whose question is not Dispatch's (docs.ApprovalQuestion: "Approve spec.md (version
+// 1) and verification.md (version 1)? <summary>", the summary trimmed); or whose ask carries other
+// options than Dispatch's two, or no options, or another urgency than Dispatch's (api/reviews.go
+// openApprovalAsk, approvalAskOptions), on its answer or on the issue's read of its open asks; or
+// whose Verification document reads as it did, or whose documents read awaiting it without naming
+// both, where Dispatch's reads of each document name the open request and both its documents
+// (api/reviews.go applyApprovals, scanOpenApprovalRequests); or whose answer names the documents,
+// where Dispatch answers the spec's approval as it stood, as the request leaves it
+// (approvalAfterRequest). The control: without include_verification the ask names the spec
+// alone, with the same two options, the spec reads awaiting it with no documents named, and the
+// run serves nothing of the Verification document.
+test("an approval request with include_verification names both documents on its ask, in Dispatch's words and with its two options, and each document then reads as awaiting it", async () => {
+  const verification = {
+    ...specArtifact,
+    id: "art-ver",
+    primary: false,
+    name: "verification.md",
+    slug: "verification-md",
+    role: "verification",
+    ref_key: "DEMO-21/verification-md",
+  };
+  const reads = [
+    capturedAnswer("/api/v1/issues/DEMO-21", {
+      ...capturedIssue(),
+      artifacts: [specArtifact, verification],
+    }),
+    ...capture.filter((read) => read.path !== "/api/v1/issues/DEMO-21"),
+  ];
+  const route = "/api/v1/artifacts/art-21/approval-requests";
+  const spec = { artifact_id: "art-21", name: "spec.md", version: 1, requested_version: 1 };
+  const documents = [
+    spec,
+    { artifact_id: "art-ver", name: "verification.md", version: 1, requested_version: 1 },
+  ];
+  const Asked = z.looseObject({
+    approval: z.unknown(),
+    ask: z.looseObject({
+      id: z.string(),
+      question: z.string(),
+      approval: z.unknown(),
+      options: z.unknown(),
+      urgency: z.unknown(),
+    }),
+  });
+  const options = [
+    { label: "Approve", description: "Approve this version of the document." },
+    { label: "Request changes", description: "Say what must change before it can be approved." },
+  ];
+  const Read = z.looseObject({ approval: z.unknown() });
+  const writes = replay(reads, { at });
+  const sent = await send(writes, "POST", route, {
+    summary: " Both ready. ",
+    include_verification: true,
+    actor,
+  });
+  const { approval, ask } = Asked.parse(sent.body);
+  const requested = { state: "awaiting", requested_by: actor, ask_id: ask.id, waiting_on: "human" };
+  expect([sent.status, ask.question, ask.approval, ask.options, ask.urgency, approval]).toEqual([
+    201,
+    "Approve spec.md (version 1) and verification.md (version 1)? Both ready.",
+    { ...spec, documents },
+    options,
+    "high",
+    { ...requested, latest_version: 1 },
+  ]);
+  const openAsks = z
+    .looseObject({ open_asks: z.array(z.looseObject({ id: z.string(), options: z.unknown() })) })
+    .parse(served(writes, "/api/v1/issues/DEMO-21").body).open_asks;
+  expect(openAsks.find((each) => each.id === ask.id)?.options).toEqual(options);
+  const awaiting = { ...requested, latest_version: 1, documents };
+  expect([
+    Read.parse(served(writes, "/api/v1/artifacts/art-21").body).approval,
+    Read.parse(served(writes, "/api/v1/artifacts/art-ver").body).approval,
+    z
+      .looseObject({ artifacts: z.array(Read) })
+      .parse(served(writes, "/api/v1/issues/DEMO-21").body)
+      .artifacts.map((each) => each.approval),
+  ]).toEqual([awaiting, awaiting, [awaiting, awaiting]]);
+  const alone = replay(reads, { at });
+  const single = await send(alone, "POST", route, { actor });
+  const singleAsk = Asked.parse(single.body).ask;
+  expect([single.status, singleAsk.question, singleAsk.approval, singleAsk.options]).toEqual([
+    201,
+    "Approve spec.md (version 1)?",
+    { ...spec, documents: [spec] },
+    options,
+  ]);
+  expect([
+    Read.parse(served(alone, "/api/v1/artifacts/art-21").body).approval,
+    alone.read("/api/v1/artifacts/art-ver", new URLSearchParams()),
+  ]).toEqual([
+    {
+      state: "awaiting",
+      requested_by: actor,
+      ask_id: singleAsk.id,
+      waiting_on: "human",
+      latest_version: 1,
+    },
+    undefined,
+  ]);
+});
+
+// Catches: an edit, an upload or a suggestion on a closed issue answered, where Dispatch's handler
+// refuses each 409 ISSUE_CLOSED (the edit under the owner's lock before it applies,
+// requireOpenOwnerStatus; the upload before its body is read, ahead of the keyed layer, so with no
+// Idempotency-Key, refuseUploadToAClosedIssue; the suggestion under the owner's lock,
+// lockCommentOwner), or the upload's refusal naming the request's key; or any other comment on a
+// closed issue refused, which Dispatch takes. The controls: on the open issue the edit is answered
+// 200 and the upload 201, naming the key; a suggestion, which the stand-in neither stores nor
+// applies, is kept unanswered (403); and a comment with no suggestion whose body is blank is
+// refused 400 INVALID_COMMENT in Dispatch's words.
+test("a closed issue refuses an edit, an upload and a suggestion as Dispatch's handlers do, and takes any other comment", async () => {
+  const closed = [
+    capturedAnswer("/api/v1/issues/DEMO-21", {
+      ...capturedIssue(),
+      closed_at: "2025-12-02T00:00:00Z",
+      status: "done",
+    }),
+    ...capture.filter((read) => read.path !== "/api/v1/issues/DEMO-21"),
+  ];
+  const edits = "/api/v1/artifacts/art-21/edits";
+  const comments = "/api/v1/issues/DEMO-21/comments";
+  const edit = { ops: [{ op: "insert", after: "end", markdown: "Added." }], actor };
+  const upload = { name: "plan.md", content: "# Plan\n", actor };
+  const suggestion = {
+    suggestion: { replace_with: "The only rule." },
+    anchor: { artifact: "spec-md", quote: "first rule" },
+    actor,
+  };
+  const issueClosed = { code: "ISSUE_CLOSED", error: "issue is closed" };
+  const writes = replay(closed, { at });
+  const refused = [
+    await send(writes, "POST", edits, edit),
+    await send(writes, "POST", uploadRoute, upload),
+    await send(writes, "POST", comments, suggestion),
+  ];
+  expect(refused.map(({ status, body, key }) => [status, body, key])).toEqual([
+    [409, issueClosed, refused[0]?.sentKey],
+    [409, issueClosed, null],
+    [409, issueClosed, refused[2]?.sentKey],
+  ]);
+  const commented = await send(writes, "POST", comments, { body: "Noted.", actor });
+  expect(commented.status).toBe(201);
+  const open = replay(capture, { at });
+  const answered = [
+    await send(open, "POST", edits, edit),
+    await send(open, "POST", uploadRoute, upload),
+    await send(open, "POST", comments, suggestion),
+    await send(open, "POST", comments, { body: "  ", actor }),
+  ];
+  expect(
+    answered.map(({ status, answered, key, sentKey }) => [status, answered, key === sentKey])
+  ).toEqual([
+    [200, true, true],
+    [201, true, true],
+    [403, false, true],
+    [400, true, true],
+  ]);
+  expect(answered[3]?.body).toEqual({ code: "INVALID_COMMENT", error: "comment body is required" });
 });
 
 /** DEMO-21's spec as a capture lists it with no token on its version and no read of its text. */
@@ -2227,7 +2691,7 @@ test("a write that stores a captured document is followed by reads that answer w
       status: 201,
       markdown: "# Spec of DEMO-21\n\nThe first rule.\n",
       versions: [1],
-      approval: { state: "awaiting", version: 1, latest_version: 1 },
+      approval: { state: "awaiting", latest_version: 1, waiting_on: "human" },
     },
   ] as const;
   const Stored = z.looseObject({
@@ -2499,10 +2963,86 @@ test("an approval request's ask is its issue's, with no artifact_id, and a later
       [asked?.id, null],
       [childAsked?.id, null],
     ],
-    moved: "Approve spec.md at version 2? Second version.",
+    moved: "Approve spec.md (version 2)? Second version.",
     openAsks: [[asked?.id, null]],
     childAsks: [[childAsked?.id, null]],
   });
+});
+
+// Catches: a renewal of the run's open approval request that brings a new summary or another
+// document while the request waits on the human answered, reworded and handed back or standing as
+// it was, where Dispatch refuses it 409 APPROVAL_WAITS_ON_HUMAN (api/reviews.go renewApprovalAsk),
+// its words quoting the question the request asks as Go's %q writes it (a `"` after a
+// backslash); or the refusal storing anything: the request's question changed on the issue's read
+// of its open asks, or the Verification document taken into the run's writes. The controls: the
+// same summary, trimmed, and no summary, which keeps the open one's (docs.ApprovalAskSummary),
+// stand as they are (200); and after an edit writes a new version, which leaves the request
+// waiting on the agent, the new summary is answered 201 and rewords it.
+test("a renewal that changes an approval request waiting on the human is refused 409 APPROVAL_WAITS_ON_HUMAN in Dispatch's words, storing nothing", async () => {
+  const verification = {
+    ...specArtifact,
+    id: "art-ver",
+    primary: false,
+    name: "verification.md",
+    slug: "verification-md",
+    role: "verification",
+    ref_key: "DEMO-21/verification-md",
+  };
+  const reads = [
+    capturedAnswer("/api/v1/issues/DEMO-21", {
+      ...capturedIssue(),
+      artifacts: [specArtifact, verification],
+    }),
+    ...capture.filter((read) => read.path !== "/api/v1/issues/DEMO-21"),
+  ];
+  const writes = replay(reads, { at });
+  const request = (body: object) =>
+    send(writes, "POST", "/api/v1/artifacts/art-21/approval-requests", { ...body, actor });
+  const Asked = z.looseObject({ ask: z.looseObject({ id: z.string(), question: z.string() }) });
+  const questions = () =>
+    z
+      .looseObject({ open_asks: z.array(z.looseObject({ question: z.string() })) })
+      .parse(served(writes, "/api/v1/issues/DEMO-21").body)
+      .open_asks.map(({ question }) => question);
+  const opened = await request({ summary: 'Say "yes".' });
+  const refused = [
+    await request({ summary: "Say no." }),
+    await request({ summary: 'Say "yes".', include_verification: true }),
+  ];
+  const waits = {
+    code: "APPROVAL_WAITS_ON_HUMAN",
+    error:
+      'the approval request already waits on the human, asking "Approve spec.md (version 1)? Say \\"yes\\".", and a different summary or another document would rewrite the card they are reading, so nothing was changed; raise what changed with the human first, in the request\'s thread or as an ask block in the document, and once they have agreed to every point in it and a reply or a new version leaves the request waiting on you, hand it back with the new summary',
+  };
+  expect([
+    opened.status,
+    ...refused.map(({ status, body }) => [status, body]),
+    questions(),
+    writes.read("/api/v1/artifacts/art-ver", new URLSearchParams()),
+  ]).toEqual([
+    201,
+    [409, waits],
+    [409, waits],
+    ['Approve spec.md (version 1)? Say "yes".'],
+    undefined,
+  ]);
+  const stood = [await request({ summary: ' Say "yes". ' }), await request({})];
+  const edited = await send(writes, "POST", specEdits, { ops: [reword], actor });
+  const handedBack = await request({ summary: "Say no." });
+  expect([
+    ...stood.map(({ status }) => status),
+    edited.status,
+    handedBack.status,
+    Asked.parse(handedBack.body).ask.id,
+    questions(),
+  ]).toEqual([
+    200,
+    200,
+    200,
+    201,
+    Asked.parse(opened.body).ask.id,
+    ["Approve spec.md (version 2)? Say no."],
+  ]);
 });
 
 // Catches: a reply under an ask, a reply to a comment, an edit or an approval request whose object
@@ -3069,7 +3609,7 @@ test("the stand-in names on a write's line of dispatch-writes.jsonl the refusal 
     .map((line) => ReplayWriteLine.parse(JSON.parse(line)));
   expect(
     lines.map((line) => [
-      "answered" in line && line.answered,
+      isAnsweredWrite(line),
       "status" in line && line.status,
       "dispatchRefusal" in line ? line.dispatchRefusal?.code : "none",
     ])

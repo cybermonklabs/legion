@@ -110,21 +110,21 @@ function optInsLacked(bundle: StagedCase): string[] {
 /** Each fact `bundle` gives otherwise than its entry of cases.json, `kase`: the case's issue, the
  * owner's issue and the planned issues in order (the bundle's keys, planning-capture.ts caseKeys),
  * which the capture follows while the claim and the scorer take the entry's; the commit production
- * Dispatch served at the turn's start (`world.served`, the entry's `served.commit`), which the run
- * builds its parser at and the stage staged its block schema from, a bundle that names none among
- * them; an entry whose served image's apply did not end before the turn's start (`at`, read by
- * `instant`), so it was not what Dispatch served then; and each planned issue the bundle can
- * neither serve nor file: one it holds no issue read of and that its turn did not file
- * (`world.filed`, `filed`), whose plan the run could not write. */
+ * Dispatch served at the turn's start (`world.served`, read by `servedOf`, the entry's
+ * `served.commit`), which the run builds its parser at and the stage staged its block schema from,
+ * a bundle that names none among them; an entry whose served image's apply did not end before the
+ * turn's start (`at`, read by `instant`), so it was not what Dispatch served then; and each planned
+ * issue the bundle can neither serve nor file: one it holds no issue read of and that its turn did
+ * not file (`world.filed`, `filed`), whose plan the run could not write. */
 function entryDifferences(
   kase: OwnerCase,
   bundle: StagedCase,
   { owner, planned: plans }: { readonly owner: string; readonly planned: readonly string[] },
   filed: ReadonlySet<string>,
-  instant: (text: string) => bigint | undefined
+  instant: (text: string) => bigint | undefined,
+  servedOf: (world: StagedCase["world"]) => string | undefined
 ): string[] {
-  // Only a planning world names the commit Dispatch served (rebuild-case.ts CaseWorld).
-  const served = bundle.world.moment === "planning" ? bundle.world.served : undefined;
+  const served = servedOf(bundle.world);
   const unserved = kase.plans.filter(
     (key) =>
       !filed.has(key) &&
@@ -195,7 +195,7 @@ async function runCase(
   const kase = OwnerCase.parse(JSON.parse(caseText));
   const [
     { checkoutFrom, keptParsers, runStagedCase },
-    { StagedCase },
+    { StagedCase, servedCommit },
     { capturedReads, caseKeys, filedPlans },
     { gitEnvironment },
     { openDispatchBlocks },
@@ -212,7 +212,14 @@ async function runCase(
   const lacked = optInsLacked(bundle);
   if (lacked.length > 0)
     throw new Refusal(`the staged case of ${kase.case} lacks ${lacked.join(", and ")}`);
-  const differ = entryDifferences(kase, bundle, caseKeys(bundle), filedPlans(bundle), parseInstant);
+  const differ = entryDifferences(
+    kase,
+    bundle,
+    caseKeys(bundle),
+    filedPlans(bundle),
+    parseInstant,
+    servedCommit
+  );
   if (differ.length > 0)
     throw new Refusal(
       `the staged case of ${kase.case} differs from its entry of the case list: ${differ.join("; ")}`
