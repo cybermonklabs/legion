@@ -419,14 +419,17 @@ The mark's request fields depend on how the run ends:
    answering attempt's `request_id`, `request_route` and `request_ms`, and `request_attempts`, the
    number of attempts the read took. Its whole step runs from the original press; its browser
    request and server part are those of the attempt that answered.
-3. An Inbox open whose read is still out at the bound, including a read that was already out
-   before the press, sends its mark at the bound with `request_pending: true` and that read's
-   `request_route`.
+3. An Inbox open whose result still waits at the bound for a read that is out sends its mark at
+   the bound with `request_pending: true` and that read's `request_route`. That read can be one
+   that was already out before the press, or the refetch of a list the cache held without the
+   thread's root. Only a read the result still needs can be pending: a refetch made after the
+   result had its data is not that read, even while it is still out at the bound.
 4. An Inbox open drawn from the cache or from a read made before the press, or whose own read's
    first attempt answered with no timing ID, names no request field. It never names another
    read's timing ID.
 5. An Inbox open whose read finally fails, or whose page is hidden or left before its result
-   draws, sends no mark.
+   draws, sends no mark. The refetch of a list the cache held without the thread's root is such
+   a read.
 6. A named write (an answer, a comment or a live-view Send) whose attempt fails and whose keyed
    retry succeeds and draws is one press. Its mark names the answering attempt's request fields
    and `request_attempts`.
@@ -474,9 +477,12 @@ and the Event Timing fields of a measured one.
 It carries no `press_view`: both senders send a bound mark only while the press's own view is shown.
 Its request fields are those of a measured press, without `request_attempts`, when the request
 answered before the bound; `request_route` with `request_pending: true` when it had not;
-and none for an Inbox open that can name no request of its own and waits on no read still out:
-a read it waits on, such as one already out before the press, can answer before the bound while
-the open's result has not yet drawn.
+and none for an Inbox open that can name no request of its own and whose result waits on no read
+still out.
+Only a read the open's result still needs can be pending: a read it waits on, such as one already
+out before the press, can answer before the bound while the result has not yet drawn, and a
+background refetch made after the result had its data is not that read, even while it is still
+out at the bound.
 A mark that names the bound beside a draw field, or names another bound, gives no timing.
 
 The report counts each run over the bound as one event of its step, in the step's whole-step row.

@@ -1,12 +1,13 @@
 import { expect, jest, type Mock, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_REPLAYED_HEADER } from "@legion/contracts/dispatch-api-constants";
 import {
+  DISPATCH_TIMING_GET_ROUTES,
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, type QueryKey, useQuery } from "@tanstack/react-query";
 import { act, render, renderHook } from "@testing-library/react";
-import { createElement, type ReactNode } from "react";
+import { createElement, type ReactNode, use } from "react";
 
 import { appQueryClient } from "../__tests__/app-query-client";
 import { settle } from "../__tests__/fake-clock";
@@ -16,6 +17,7 @@ import {
   InboxOpenContext,
   type InboxOpenTiming,
   useInboxAskRead,
+  useInboxOpenRead,
   useInboxOpenResult,
   useInboxOpenTiming,
 } from "../features/inbox/inbox-open-timing";
@@ -335,9 +337,9 @@ test.each([
   }
 );
 
-/** The answer to one attempt of the ask's read: a refusal the page's query client asks again
+/** The answer to one attempt of the open's read: a refusal the page's query client asks again
  *  (`queryRetry`), the ask itself, or an answer the row gives later. */
-type AskAnswer = "refused" | "the ask" | Promise<Response>;
+type ReadAnswer = "refused" | "the ask" | Promise<Response>;
 
 const ASK = { ask: { id: "row-1" } };
 
@@ -361,22 +363,84 @@ function AskPane(): ReactNode {
   return createElement("div", { "data-ask-card": "row-1", ref: laidOut }, "Ready?");
 }
 
-/** Runs `body` on an Inbox visit whose open of the ask `row-1`, pressed at 100 ms, reads the ask
- *  as the page does: through the Inbox's own hooks, the page's query client with its two retries
- *  500 ms apart (`appQueryClient`), and the API client's transport, which times each attempt the
- *  open passes its press to. Each attempt takes the next of `answers`. `to` moves the held clock
- *  inside `act` and lets the read and the pane go on as far as they can. `reselect(at)` selects
- *  the row `row-2` at `at`, which takes the ask's pane away, and presses `row-1` again at once. */
-async function withAskOpen(
-  answers: readonly AskAnswer[],
-  body: (page: {
-    readonly attempts: () => number;
-    readonly mark: Mock<typeof rumMark>;
-    readonly pane: HTMLElement;
-    readonly reselect: (at: number) => Promise<void>;
-    readonly runFrame: (at: number) => void;
-    readonly to: (at: number) => Promise<void>;
-  }) => Promise<void>
+const MESSAGES_KEY = ["issue-messages", "EXAMPLE-1"] as const;
+/** The issue's message list as its read answers it (`listIssueMessages`): with the root of the
+ *  thread `row-1`, or with another thread's root alone. */
+const WITH_ROOT = [{ message: { id: "row-1" } }];
+const WITHOUT_ROOT = [{ message: { id: "another-thread" } }];
+
+/** Fills the page's cache with the issue's message list `list` before the press, as a visit to
+ *  the issue left it; `stale`, as the live feed leaves a list it marked stale, so the thread's
+ *  read asks for it again as it mounts. */
+function cachedList(list: readonly object[], stale: boolean): (client: QueryClient) => void {
+  return (client) => {
+    client.setQueryData(MESSAGES_KEY, list);
+    if (stale) void client.invalidateQueries({ queryKey: MESSAGES_KEY, refetchType: "none" });
+  };
+}
+
+/** Gives the thread's root a box below the fold, where a frame does not see it drawn. */
+function belowTheFold(element: HTMLElement | null): void {
+  if (element !== null) {
+    element.getBoundingClientRect = () => new DOMRect(0, window.innerHeight, 20, 20);
+  }
+}
+
+/** The reading pane of the issue message thread `row-1` as the Inbox draws it for its open: the
+ *  pane's own result hook, which has no result for a thread (`ReadingPane`), around the thread's
+ *  body. */
+function MessageThreadPane(): ReactNode {
+  useInboxOpenResult(use(InboxOpenContext), undefined, "row-1", "ask");
+  return createElement(MessageThread);
+}
+
+/** The body of the issue message thread `row-1` as the Inbox reads and draws it
+ *  (`MessageThreadBody`): its result is the issue's message list once that list holds the
+ *  thread's root, an alert takes its place once the list's read has failed for good, and the root
+ *  draws below the fold. */
+function MessageThread(): ReactNode {
+  const timing = useInboxOpenRead(MESSAGES_KEY, DISPATCH_TIMING_GET_ROUTES.issueMessages);
+  const messages = useQuery({
+    queryKey: MESSAGES_KEY,
+    queryFn: () => timing.read((press) => api.listIssueMessages("EXAMPLE-1", press)),
+  });
+  const root = messages.data?.find((read) => read.message.id === "row-1");
+  useInboxOpenResult(
+    timing.open,
+    messages.isSuccess && root !== undefined ? messages.data : undefined,
+    "row-1"
+  );
+  if (messages.isError) {
+    return createElement("p", { role: "alert" }, "The thread could not be read.");
+  }
+  if (root === undefined) return null;
+  return createElement("div", { "data-inbox-thread": "row-1", ref: belowTheFold }, "Hello.");
+}
+
+/** What a row reads and moves on an Inbox visit of `withInboxOpen`. */
+interface InboxOpenPage {
+  readonly attempts: () => number;
+  readonly mark: Mock<typeof rumMark>;
+  readonly pane: HTMLElement;
+  readonly refresh: (queryKey: QueryKey) => Promise<void>;
+  readonly reselect: (at: number) => Promise<void>;
+  readonly runFrame: (at: number) => void;
+  readonly to: (at: number) => Promise<void>;
+}
+
+/** Runs `body` on an Inbox visit whose open of the row `row-1`, pressed at 100 ms, draws `Pane` in
+ *  its reading pane, which reads the row as the page does: through the Inbox's own hooks, the
+ *  page's query client with its two retries 500 ms apart (`appQueryClient`), and the API client's
+ *  transport, which times each attempt the open passes its press to. Each attempt takes the next
+ *  of `answers`. `cached` fills the page's cache before the press. `to` moves the held clock
+ *  inside `act` and lets the read and the pane go on as far as they can. `refresh(queryKey)` asks
+ *  for that query again, as an invalidation does (`invalidateQueries`). `reselect(at)` selects the
+ *  row `row-2` at `at`, which takes the pane away, and presses `row-1` again at once. */
+async function withInboxOpen(
+  Pane: () => ReactNode,
+  answers: readonly ReadAnswer[],
+  body: (page: InboxOpenPage) => Promise<void>,
+  cached?: (client: QueryClient) => void
 ): Promise<void> {
   const main = document.createElement("main");
   main.id = "main-content";
@@ -389,21 +453,24 @@ async function withAskOpen(
   let attempts = 0;
   const transport = createApiClient(async () => {
     const answer = answers[attempts++];
-    if (answer === undefined) throw new Error(`The ask's read was attempted ${attempts} times`);
+    if (answer === undefined) throw new Error(`The open's read was attempted ${attempts} times`);
     if (answer === "refused") return refusal();
     return answer === "the ask" ? Response.json(ASK) : answer;
   });
   const getAsk = spyOn(api, "getAsk").mockImplementation((id, press) =>
     transport.getAsk(id, press)
   );
-  /** The ask's pane drawn for `open`, or no pane. */
-  const askPane = (open: InboxOpenTiming | undefined) =>
+  const listIssueMessages = spyOn(api, "listIssueMessages").mockImplementation((key, press) =>
+    transport.listIssueMessages(key, press)
+  );
+  /** The row's pane drawn for `open`, or no pane. */
+  const readingPane = (open: InboxOpenTiming | undefined) =>
     createElement(
       QueryClientProvider,
       { client },
       open === undefined
         ? null
-        : createElement(InboxOpenContext, { value: open }, createElement(AskPane))
+        : createElement(InboxOpenContext, { value: open }, createElement(Pane))
     );
   const unmounts: (() => void)[] = [];
   try {
@@ -413,21 +480,27 @@ async function withAskOpen(
     history.replaceState(null, "", "/");
     startBrowserVisit("/", "/", "inbox", undefined);
     to(100);
+    cached?.(client);
     const opens = inboxOpens(client, pane);
     unmounts.push(opens.hook.unmount);
-    const view = render(askPane(opens.open("row-1", 100)), { container: pane });
+    const view = render(readingPane(opens.open("row-1", 100)), { container: pane });
     unmounts.push(view.unmount);
-    // The read's first attempt answers before the clock moves.
+    // A first attempt whose answer is there answers before the clock moves.
     await act(settle);
     await body({
       attempts: () => attempts,
       mark: screen.mark,
       pane,
+      refresh: (queryKey) =>
+        act(async () => {
+          void client.invalidateQueries({ queryKey });
+          await settle();
+        }),
       reselect: async (at) => {
         act(() => to(at));
         opens.open("row-2", at);
-        view.rerender(askPane(undefined));
-        view.rerender(askPane(opens.open("row-1", at)));
+        view.rerender(readingPane(undefined));
+        view.rerender(readingPane(opens.open("row-1", at)));
         await act(settle);
       },
       runFrame: screen.runFrame,
@@ -440,11 +513,51 @@ async function withAskOpen(
   } finally {
     for (const unmount of unmounts.reverse()) unmount();
     getAsk.mockRestore();
+    listIssueMessages.mockRestore();
     client.clear();
     identifyBrowserUser(undefined);
     screen.restore();
   }
 }
+
+/** `withInboxOpen` on the open of the ask `row-1`, whose pane is the ask's (`AskPane`). */
+function withAskOpen(
+  answers: readonly ReadAnswer[],
+  body: (page: InboxOpenPage) => Promise<void>
+): Promise<void> {
+  return withInboxOpen(AskPane, answers, body);
+}
+
+// An Inbox open whose read answers on its first attempt with its timing ID names that request in
+// its measured mark: its timing ID, route and time. Its mark counts no attempts: a measured mark
+// without `request_attempts` was answered on its first attempt.
+test("an Inbox open whose first attempt answers with its timing ID sends one measured mark that names it and no attempt count", async () => {
+  const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
+  const first = Promise.withResolvers<Response>();
+  await withAskOpen([first.promise], async ({ attempts, mark, runFrame, to }) => {
+    first.resolve(Response.json(ASK, { headers: { [DISPATCH_TIMING_ID_HEADER]: timingId } }));
+    await to(400);
+    expect(attempts()).toBe(1);
+    runFrame(500);
+    runFrame(516);
+    expect(mark.mock.calls).toEqual([
+      [
+        "dispatch.inbox.open",
+        {
+          duration_ms: 416,
+          press_to_mark_ms: 416,
+          render_bound_ms: 16,
+          render_source: "frame_bound",
+          request_id: timingId,
+          request_ms: 300,
+          request_route: "/api/v1/asks/{id}",
+        },
+      ],
+    ]);
+    await to(20_000);
+    expect(mark).toHaveBeenCalledTimes(1);
+  });
+});
 
 // A read the page asks again after a failed attempt still draws the open's result, and the retry
 // goes out timed for the open's press: the open's mark names the retry's read, with the attempts
@@ -506,11 +619,10 @@ test("an Inbox open whose read fails once and whose retry draws its result past 
   });
 });
 
-// c-telemetry-local asks that the result mark of a named press whose result waited for a request
-// give that request's id or route, which joins it to the request's line. When the first attempt
-// fails, the result waits for the retry, so the mark names the retry's read; and at the bound,
-// precision 2 of dispatch://LINUX-2409/comment/41d14eb2-d2ea-41af-be43-9620c41c4d85 asks the mark
-// to say that read is still out.
+// The result mark of a named press whose result waited for a request gives that request's id or
+// route, which joins it to the request's line. When the first attempt fails, the result waits for
+// the retry, so the mark names the retry's read; and at the bound, the mark says that read is
+// still out.
 test("an Inbox open whose retry draws its result before the bound names the retry's read in its mark", async () => {
   await withAskOpen(["refused", "the ask"], async ({ attempts, mark, runFrame, to }) => {
     await to(600);
@@ -662,6 +774,99 @@ test("an Inbox open pressed while its row's read is still out, a read then refus
     }
   );
 });
+
+// The open's result waits on its read only while the result has no data. Once it has, a later
+// read of the same query, such as the refresh an invalidation asks for, is not that read: an open
+// whose result had its data and had not drawn at its bound names no request of its own there,
+// and no pending read, even while that refresh is out. The reading pane's own result hook, which
+// has no result for a thread, does not make the result wait again.
+test.each(["its own read", "the cache"] as const)(
+  "an Inbox open whose result came from %s and has not drawn at its bound sends one over-bound mark naming no refresh still out",
+  async (source) => {
+    const first = Promise.withResolvers<Response>();
+    const again = Promise.withResolvers<Response>();
+    const own = source === "its own read";
+    await withInboxOpen(
+      MessageThreadPane,
+      own ? [first.promise, again.promise] : [again.promise],
+      async ({ attempts, mark, pane, refresh, runFrame, to }) => {
+        // The open's own read answers with no timing ID, so the open can name no request of its
+        // own.
+        if (own) {
+          first.resolve(Response.json(WITH_ROOT));
+          await to(400);
+        }
+        expect(pane.querySelector('[data-inbox-thread="row-1"]')).not.toBeNull();
+        runFrame(500);
+        runFrame(516);
+        await to(1_000);
+        await refresh(MESSAGES_KEY);
+        expect(attempts()).toBe(own ? 2 : 1);
+        await to(15_099);
+        expect(mark).not.toHaveBeenCalled();
+        await to(15_100);
+        expect(mark.mock.calls).toEqual([
+          ["dispatch.inbox.open", { over_bound_ms: 15_000, press_to_mark_ms: 15_000 }],
+        ]);
+        again.resolve(Response.json(WITH_ROOT));
+        await to(20_000);
+        expect(mark).toHaveBeenCalledTimes(1);
+      },
+      own ? undefined : cachedList(WITH_ROOT, false)
+    );
+  }
+);
+
+// A list the cache holds can lack the thread's root: the open's result then waits for the list's
+// refetch, which the open does not time, as it waits on a read already out at its press. Still
+// out at the bound, that refetch is named by its route alone, as pending; refused to the end, it
+// leaves the open nothing to draw, and the open sends no mark.
+test.each(["still out at its bound", "refused to the end"] as const)(
+  "an Inbox open whose cached list lacks its thread's root waits on the list's refetch, a refetch %s",
+  async (refetch) => {
+    const again = Promise.withResolvers<Response>();
+    const out = refetch === "still out at its bound";
+    await withInboxOpen(
+      MessageThreadPane,
+      out ? [again.promise] : ["refused", "refused", "refused"],
+      async ({ attempts, mark, pane, to }) => {
+        expect(attempts()).toBe(1);
+        if (out) {
+          await to(15_099);
+          expect(mark).not.toHaveBeenCalled();
+          await to(15_100);
+          expect(mark.mock.calls).toEqual([
+            [
+              "dispatch.inbox.open",
+              {
+                over_bound_ms: 15_000,
+                press_to_mark_ms: 15_000,
+                request_pending: true,
+                request_route: "/api/v1/issues/{key}/messages",
+              },
+            ],
+          ]);
+          // The refetch answers with the root after the bound: the run has sent its one mark.
+          again.resolve(Response.json(WITH_ROOT));
+          await to(16_000);
+          expect(pane.querySelector('[data-inbox-thread="row-1"]')).not.toBeNull();
+        } else {
+          await to(600);
+          await to(1_100);
+          expect(attempts()).toBe(3);
+          await to(15_100);
+          expect(pane.querySelector("[role=alert]")?.textContent).toBe(
+            "The thread could not be read."
+          );
+          expect(mark).not.toHaveBeenCalled();
+        }
+        await to(20_000);
+        expect(mark).toHaveBeenCalledTimes(out ? 1 : 0);
+      },
+      cachedList(WITHOUT_ROOT, true)
+    );
+  }
+);
 
 // The result watch keeps at most 32 candidate rows: past them it cannot tell which is the
 // comment's, so the comment may have drawn in time.

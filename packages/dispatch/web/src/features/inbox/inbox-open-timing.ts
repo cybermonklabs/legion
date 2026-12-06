@@ -18,9 +18,12 @@ export interface InboxOpenTiming {
   readonly press: NamedInboxPress;
   readonly isCurrent: () => boolean;
   readonly canTimeRead: (queryHash: string) => boolean;
-  /** The query whose read the open waits on for its result, timed or not, and that read's
-   *  route (`useInboxOpenRead`). */
+  /** The query the open's result reads, whether or not it held data at the press, and that
+   *  read's route (`useInboxOpenRead`). */
   read?: { readonly hash: string; readonly route: InboxPressRoute };
+  /** The number of result hooks (`useInboxOpenResult`) that currently have the result's data.
+   *  At zero, the result still waits on its read for data. */
+  ready: number;
   /** The hash of the query whose read the open times: its first attempt, and each retry the
    *  page makes of it (`useInboxOpenRead`). */
   timed?: string;
@@ -68,7 +71,9 @@ export function useInboxOpenTiming(
     () =>
       // The page asks a failed read again (`queryRetry`, `api/query-client.ts`), and once it gives
       // the read up its query rests in `error` with no fetch out. Until then a retry can still
-      // draw the open's result; after it the open has none to draw, so it gives no mark.
+      // draw the open's result; after it the open has none to draw, so it gives no mark. A query
+      // that held data, such as a list without the thread's root, ends the same way: the page
+      // shows the error in the place of its data.
       client.getQueryCache().subscribe(({ query, type }) => {
         const open = slot.current?.timing;
         const { fetchStatus, status } = query.state;
@@ -106,12 +111,15 @@ export function useInboxOpenTiming(
       canTimeRead: (hash) => slot.current?.timing === timing && !slot.current.priorReads.has(hash),
       isCurrent: () => slot.current?.timing === timing,
       press,
+      ready: 0,
     };
-    // The open's read is out while its query fetches: an attempt of it is out, or the page waits
-    // to ask again after a failed one, whether the open times that read or found it out already.
+    // While the open's result has no data, the read it waits on is out while that read's query
+    // fetches: an attempt of it is out, or the page waits to ask again after a failed one, whether
+    // the open times that read or found it out already. A fetch of that query once the result has
+    // its data is not that read.
     const readOut = () => {
       const { read } = timing;
-      if (read === undefined) return;
+      if (read === undefined || timing.ready > 0) return;
       const query = client.getQueryCache().get(read.hash);
       return query?.state.fetchStatus === "fetching" ? read.route : undefined;
     };
@@ -127,8 +135,9 @@ export function useInboxOpenTiming(
 
 export const InboxOpenContext = createContext<InboxOpenTiming | undefined>(undefined);
 
-/** The open's hold on the read of `queryKey`, a read of `route`: the open waits on that read for
- *  its result, and `read` times its attempts for the open's press when the open makes it. */
+/** The open's hold on the read of `queryKey`, a read of `route`: the open's result waits on that
+ *  read while it has no data, and `read` times its attempts for the open's press when the open
+ *  makes it. */
 export function useInboxOpenRead(queryKey: QueryKey, route: InboxPressRoute) {
   const open = use(InboxOpenContext);
   const client = useQueryClient();
@@ -137,17 +146,16 @@ export function useInboxOpenRead(queryKey: QueryKey, route: InboxPressRoute) {
   const queryHash =
     open === undefined ? undefined : client.defaultQueryOptions({ queryKey }).queryHash;
   useLayoutEffect(() => {
-    // The open waits on this read while its query has no data, whether the open times the read
-    // or finds it already out, untimed: once the page gives that read up, the open ends
-    // (`useInboxOpenTiming`), and while it is out at the open's bound, the open's over-bound mark
-    // names its route (`armInboxOpenBound`).
+    // The open's result reads this query whether or not it holds data: a list the cache holds
+    // can lack the thread's root, and the result then waits for the list's refetch. The open
+    // waits on this read, timed or found already out, untimed: once the page gives it up, the
+    // open ends (`useInboxOpenTiming`), and while the result has no data and the read is out at
+    // the open's bound, the open's over-bound mark names its route (`armInboxOpenBound`).
     if (open === undefined || queryHash === undefined || !open.isCurrent() || open.press.marked) {
       return;
     }
-    if (client.getQueryCache().get(queryHash)?.state.data === undefined) {
-      open.read = { hash: queryHash, route };
-    }
-  }, [client, open, queryHash, route]);
+    open.read = { hash: queryHash, route };
+  }, [open, queryHash, route]);
   return {
     open,
     read: <T extends object>(request: (press?: NamedInboxPress) => Promise<T>): Promise<T> => {
@@ -162,7 +170,6 @@ export function useInboxOpenRead(queryKey: QueryKey, route: InboxPressRoute) {
       if (open.press.attempted ? open.timed !== queryHash : !cold || !open.canTimeRead(queryHash)) {
         return request();
       }
-      open.read = { hash: queryHash, route };
       open.timed = queryHash;
       return request(open.press).then((data) => {
         if (open.press.request !== undefined) {
@@ -185,6 +192,9 @@ export function useInboxAskRead(threadId: string) {
   return { open, thread };
 }
 
+/** Watches for the draw of the open's result once its data is there. The reading pane also calls
+ *  this with no data for a thread, so each ready call holds its own count until its cleanup.
+ *  An empty call cannot clear another call's readiness. */
 export function useInboxOpenResult(
   open: InboxOpenTiming | undefined,
   data: object | undefined,
@@ -193,6 +203,13 @@ export function useInboxOpenResult(
 ): void {
   const hasResult = data !== undefined;
   const matchesResponse = hasResult && open?.result === data;
+  useLayoutEffect(() => {
+    if (open === undefined || !hasResult) return;
+    open.ready += 1;
+    return () => {
+      open.ready -= 1;
+    };
+  }, [hasResult, open]);
   useLayoutEffect(() => {
     if (open === undefined || !hasResult) return;
     const id = CSS.escape(threadId);
