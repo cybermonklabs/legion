@@ -10,10 +10,9 @@
 # refuses before dpkg runs on any difference. Then `dpkg -G -i` installs them all, through sudo
 # unless it runs as root: -G keeps a newer copy of a library the runner already holds.
 #
-# Each zsh package's fetch is capped at 22 s, as #6900 capped it, so the zsh step fits the 60 s
-# that claude-envoy's 12-minute budget gives it. Each tmux package's fetch takes
-# ci_tools_curl's whole ladder (120 s of new attempts, 10 s per attempt). The steps that use the
-# two actions take limits sized from those bounds (`.github/scripts/step-limits.py#BOUNDS`).
+# Each package's fetch, zsh's and tmux's alike, takes ci_tools_curl's whole ladder (120 s of new
+# attempts, 10 s per attempt). The steps that use the two actions take limits sized from those
+# bounds (`.github/scripts/step-limits.py#BOUNDS`).
 #
 # Each pin is its package's SHA256 in Ubuntu's noble index (dists/noble/main/binary-<arch>/Packages.gz),
 # which dists/noble/InRelease signs: check that signature and that index's digest before a pin
@@ -25,8 +24,8 @@ set -euo pipefail
 
 tool=${1:-}
 case $tool in
-  zsh) probe=(zsh --version) cap=22 ;;
-  tmux) probe=(tmux -V) cap='' ;;
+  zsh) probe=(zsh --version) ;;
+  tmux) probe=(tmux -V) ;;
   *)
     echo "::error::install-noble-packages.sh takes zsh or tmux, not '$tool'" >&2
     exit 2
@@ -67,7 +66,6 @@ PINS
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/ci-tools.sh
 source "$script_dir/ci-tools.sh"
-export -f ci_tools_curl
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/noble-$tool.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 files=()
@@ -75,11 +73,7 @@ for i in "${!paths[@]}"; do
   file=$work/${names[i]}
   url=$(ci_tools__seamed_url "$mirror/${paths[i]}")
   status=0
-  if [ -n "$cap" ]; then
-    timeout --kill-after=1s "${cap}s" bash -c 'ci_tools_curl "$@"' _ "$file" 10 "$url" || status=$?
-  else
-    ci_tools_curl "$file" 10 "$url" || status=$?
-  fi
+  ci_tools_curl "$file" 10 "$url" || status=$?
   if [ "$status" -ne 0 ]; then
     echo "::error::install-noble-packages.sh: ${names[i]} did not download from $url (exit $status), so nothing is installed" >&2
     exit 1

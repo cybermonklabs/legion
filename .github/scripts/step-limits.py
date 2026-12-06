@@ -440,12 +440,16 @@ BOUNDS: dict[str, dict[str, Any]] = {
         "min_attempt_bound": 90,
         "note": "#6900's install-frozen-bun.sh <B>: 2 attempts * (B + 5 s kill grace) + 10 s wrapper",
     },
+    # install-noble-packages.sh zsh: two packages for the runner's architecture (zsh-common, zsh),
+    # each on ci_tools_curl's whole ladder with 10 s per attempt.
     "install-zsh": {
         "kind": "action",
-        "bound_seconds": 2 * 22,
+        "bound_seconds": _ladders(10, 10),
+        "ladders": (10, 10),
         "min_seconds": _second_attempts(10, 10),
         "case": "other work",
-        "note": "install-noble-packages.sh zsh: two package fetches, each capped at 22 s (#6900's cap), + dpkg",
+        "note": ("install-noble-packages.sh zsh (ci_tools_curl): 2 packages x (130 s of new attempts + 10 s last "
+                 "attempt) + dpkg"),
     },
     "install-omp": {
         "kind": "action",
@@ -914,8 +918,6 @@ FETCH_EXPLICIT_TABLE: tuple[tuple[str, str, str, str], ...] = (
      "install-elan/install.sh prerequisite check for curl on PATH"),
     (".github/actions/install-model-tools/install.sh", r"^\s*for\s+command_name\s+in\b", "no-fetch:tool-check",
      "install-model-tools/install.sh prerequisite check for curl on PATH"),
-    (".github/scripts/install-noble-packages.sh", r"^\s*export\s+-f\s+ci_tools_curl\b", "no-fetch:shell-export",
-     "install-noble-packages.sh exports ci_tools_curl to the bash -c that runs each capped zsh fetch"),
     (".github/scripts/pull-test-images.sh", r"^\s*sed\s+-e\b.*docker pull:", "no-fetch:message",
      "pull-test-images.sh prefixes stderr lines with 'docker pull: '"),
     (".github/workflows/ci-job-tool-fallback.yaml", r"\.github/scripts/ci-tools-proof\.sh\s+(?:corrupt|report)\b",

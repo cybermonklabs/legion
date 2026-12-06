@@ -14,8 +14,10 @@
 #     stopped within 120 s, manifest unknown, a denial and a digest mismatch one pull) with
 #     captured Docker stderr, under a stand-in docker and clock
 #   - install-noble-packages.sh (zsh and tmux on amd64 and arm64 from a local pool with no index
-#     read, a changed pin refused before dpkg, a tool that runs not fetched) through ci-tools.sh's
-#     CI_TOOLS_URL_BASE seam, under stand-in dpkg, sudo, apt-get, zsh and tmux
+#     read, a changed pin refused before dpkg, a tool that runs not fetched; zsh's packages through
+#     500 for 60 s with real curl, a 404 one request and another digest one download, each of
+#     those two installing nothing) through ci-tools.sh's CI_TOOLS_URL_BASE seam, under stand-in
+#     dpkg, sudo, apt-get, zsh and tmux
 #   - install-frozen-bun.sh (a stalled first attempt cut at its bound and tried again, an
 #     out-of-date frozen lockfile and a 404 one attempt, a 503 tried again, the extra arguments
 #     passed on) with captured Bun stderr, under a stand-in bun
@@ -29,8 +31,8 @@
 #     inputs: a leg of two legs whose run holds one archive fails naming found 1, and one whose run
 #     holds two copies both
 #
-# The two 60-s real-curl cases (install-omp and the PostgreSQL key) run at the same time so the
-# harness completes in about 65 s rather than 130 s.
+# The three 60-s real-curl cases (install-omp, the PostgreSQL key and zsh's packages) run at the
+# same time, so the harness waits out one 60-s outage rather than three.
 #
 # Run from anywhere: .github/scripts/setup-fetch.test.sh
 # IMAGE_CANDIDATE_WORKFLOW names the image-candidate.yaml whose listener the candidate cases run
@@ -104,8 +106,9 @@ SH
   chmod +x "$bin_dir/sudo"
 }
 
-# Start the two 60-s real-curl cases in parallel right away so they run concurrently with all the
-# fast cases below, then collect their results.
+# Start the 60-s real-curl cases of install-omp and the PostgreSQL key in parallel right away so
+# they run concurrently with all the fast cases below (zsh's starts beside them once noble_run is
+# defined), then collect their results.
 omp60_dir="$work/omp-60s"
 make_repo_fixture "$omp60_dir/repo"
 mkdir -p "$omp60_dir/rt"
@@ -740,6 +743,26 @@ noble_installs_case() {
   check "$tool on $arch: installs them through sudo" "$(noble_sudo "$d")"
 }
 
+# zsh's 60-s real-curl case, started here, beside the two started above, and collected at their
+# wait: the pool's zsh-common answers 500 for its first 60 s, and the script's real ci_tools_curl
+# keeps trying through it. zsh's other package is asked for once zsh-common has come, after the
+# outage, so the pool serves it as it is. noble_run, given `true` as its script and the case's
+# pool as noble_routes for that one call, builds the case's stand-ins, starts its server in this
+# shell, whose EXIT trap stops it, and runs nothing; the script then runs in the background as
+# noble_run would run it.
+zsh60_dir="$work/noble-zsh-60s"
+zsh60_routes=$(jq -c --arg path /ubuntu/pool/main/z/zsh/zsh-common_5.9-6ubuntu2_all.deb \
+  '.[$path] |= {mode: "500-for", seconds: 60, path: .path}' <<<"$noble_routes")
+noble_routes=$zsh60_routes noble_run "$zsh60_dir" zsh amd64 true
+zsh60_port=$server_port
+(
+  set +e
+  PATH="$zsh60_dir/bin:$PATH" CI_TOOLS_URL_BASE="http://127.0.0.1:$zsh60_port" RUNNER_TEMP="$zsh60_dir/rt" \
+    "$noble/scripts/install-noble-packages.sh" zsh > "$zsh60_dir/out" 2>&1
+  echo $? > "$zsh60_dir/rc"
+) &
+zsh60_pid=$!
+
 echo "case: zsh on amd64 installs the pinned packages and reads no index"
 noble_installs_case zsh amd64 ubuntu \
   pool/main/z/zsh/zsh-common_5.9-6ubuntu2_all.deb pool/main/z/zsh/zsh_5.9-6ubuntu2_amd64.deb
@@ -1049,8 +1072,8 @@ check "after its own timeout the dashboard's guard writes cut=true and its secon
 check "and the second read asks the stand-in API for the run's artifacts of the dashboard's name" \
   "$(contains "$(cat "$d/srv/log")" ' GET /repos/cybermonklabs/legion/actions/runs/47373701722/artifacts?name=dispatch-browser-dashboard&per_page=100$')"
 
-# Collect the two parallel 60-s real-curl cases.
-wait "$omp60_pid" "$pgdg60_pid" || true
+# Collect the three parallel 60-s real-curl cases; zsh's is checked after the last case below.
+wait "$omp60_pid" "$pgdg60_pid" "$zsh60_pid" || true
 
 echo "case: install-omp outlasts 500 for 60 s"
 rc=$(cat "$omp60_dir/rc")
@@ -1096,5 +1119,43 @@ check "copies both archives and passes, each read once with no wait" \
   "$(is "$rc|$(wc -l < "$d/state/copy.log" | tr -d ' ')|$(reads "$d")|$(waits "$d")" '0|2|2|')"
 check "the copies are of the amd64 archive and then of the arm64 one" \
   "$(is "$(sed -n 's|.* oci-archive:.*/\([^/ ]*\) docker://.*|\1|p' "$d/state/copy.log" | tr '\n' ' ')" 'envoy-amd64.oci.tar envoy-arm64.oci.tar ')"
+
+echo "case: zsh outlasts 500 for 60 s"
+rc=$(cat "$zsh60_dir/rc")
+out=$(cat "$zsh60_dir/out")
+check "real curl outlasts 500 for 60 s, and zsh installs and runs" \
+  "$(is "$rc|$(contains "$out" '^zsh [0-9.]* (stand-in)$')" '0|true')"
+check "sent multiple requests for zsh-common across the 60-s outage" \
+  "$([ "$(grep -c zsh-common_5.9-6ubuntu2_all.deb "$zsh60_dir/srv/log" || true)" -ge 6 ] && echo true || echo false)"
+check "asked for zsh_5.9-6ubuntu2_amd64.deb once" \
+  "$(is "$(grep -c zsh_5.9-6ubuntu2_amd64.deb "$zsh60_dir/srv/log" || true)" 1)"
+check "installs both pinned packages in one dpkg call" \
+  "$(is "$(noble_installs "$zsh60_dir")" 'zsh-common_5.9-6ubuntu2_all.deb zsh_5.9-6ubuntu2_amd64.deb ')"
+
+echo "case: a zsh package's 404 makes one request and installs nothing"
+d="$work/noble-zsh-404"
+zsh404_routes=$(jq -c --arg path /ubuntu/pool/main/z/zsh/zsh_5.9-6ubuntu2_amd64.deb \
+  '.[$path] = {mode: "status", code: 404}' <<<"$noble_routes")
+noble_routes=$zsh404_routes noble_run "$d" zsh amd64
+check "fails on curl's 404 line, naming zsh_5.9-6ubuntu2_amd64.deb" \
+  "$(is "$rc|$(contains "$out" '^curl: (22) The requested URL returned error: 404$')|$(contains "$out" 'zsh_5\.9-6ubuntu2_amd64\.deb did not download from .* (exit 22), so nothing is installed$')" '1|true|true')"
+check "makes one request for it, after zsh-common's one" \
+  "$(is "$(noble_requests "$d")" '/ubuntu/pool/main/z/zsh/zsh-common_5.9-6ubuntu2_all.deb /ubuntu/pool/main/z/zsh/zsh_5.9-6ubuntu2_amd64.deb ')"
+check "runs dpkg only to read the architecture, so nothing is installed" \
+  "$(is "$(cat "$d/state/dpkg.log")" '--print-architecture')"
+
+# zsh-common's path serves zsh_5.9-6ubuntu2_amd64.deb's bytes, a package of another digest.
+echo "case: a zsh package of another digest is refused after one download and nothing is installed"
+d="$work/noble-zsh-wrong"
+pin=$(sed -n 's|^zsh \([0-9a-f]\{64\}\) pool/.*/zsh-common_5\.9-6ubuntu2_all\.deb$|\1|p' "$noble/scripts/install-noble-packages.sh")
+zsh_wrong_routes=$(jq -c --arg path /ubuntu/pool/main/z/zsh/zsh-common_5.9-6ubuntu2_all.deb \
+  --arg other "$noble/pool/zsh_5.9-6ubuntu2_amd64.deb" '.[$path].path = $other' <<<"$noble_routes")
+noble_routes=$zsh_wrong_routes noble_run "$d" zsh amd64
+check "fails naming zsh-common_5.9-6ubuntu2_all.deb's pin" \
+  "$(is "$rc|$(contains "$out" "zsh-common_5\.9-6ubuntu2_all\.deb is not the package its pin $pin names, so nothing is installed$")" '1|true')"
+check "downloads it once and asks for nothing after it" \
+  "$(is "$(noble_requests "$d")" '/ubuntu/pool/main/z/zsh/zsh-common_5.9-6ubuntu2_all.deb ')"
+check "runs dpkg only to read the architecture, so nothing is installed" \
+  "$(is "$(cat "$d/state/dpkg.log")" '--print-architecture')"
 
 summary "setup-fetch.test.sh"
