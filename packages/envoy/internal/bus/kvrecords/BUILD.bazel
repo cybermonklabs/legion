@@ -15,7 +15,6 @@ go_library(
 go_test(
     name = "kvrecords_test",
     srcs = [
-        "export_test.go",
         "kvrecords_line_test.go",
         "kvrecords_test.go",
         "kvrecords_walk_test.go",

@@ -2308,6 +2308,14 @@ go-envoy-test, the family of the slow half (the test binary of every package of 
 module) and of dispatch-browser.yaml's Go-building jobs. It also runs the guard that no CI file
 of this repository compares the spec files with the approved spec.
 
+The build step, "Build envoy services" (unit `envoy-go-build/services`), builds the services,
+cmd/dispatch and cmd/listener, and the four envoy packages whose listener calls listenerwire's
+clients test type-checks: internal/cipher/wake, internal/dispatch/envoy, loadtest/listenerclient
+and internal/testnats/cmd/refillrig.
+The test reads their export data with the host `go list -deps -export`, and Bazel's build writes
+none into the host Go build cache, so the test compiles what the restored go-envoy cache lacks
+itself.
+
 Two of the job's Bazel targets hold pmdoc's generator:
 `//packages/envoy/internal/dispatch/pmdoc/gen:check` runs gen.ts --check over the fixtures it
 writes, `testdata/engine-answers.json` among them, and
