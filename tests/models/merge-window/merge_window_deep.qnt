@@ -40,7 +40,7 @@ module merge_window_deep {
 
   action init = all { W::init, transitions' = 0 }
   action step = all {
-    any { W::environment, W::evaluate, W::reconcile, W::enterAny, queueResult, W::stutter },
+    any { W::environment, W::evaluate, W::reconcile, W::enterAny, queueResult, W::removeTail, W::stutter },
     transitions' = if (transitions < 3) transitions + 1 else 3,
   }
   // The step's parts, so the inductive step can be checked one part at a time; `step` is their union.
@@ -50,17 +50,18 @@ module merge_window_deep {
   action stepReconcile = all { W::reconcile, transitions' = nextTransitions(transitions) }
   action stepEnter = all { W::enterAny, transitions' = nextTransitions(transitions) }
   action stepQueue = all { queueResult, transitions' = nextTransitions(transitions) }
+  action stepRemoveTail = all { W::removeTail, transitions' = nextTransitions(transitions) }
   action stepStutter = all { W::stutter, transitions' = nextTransitions(transitions) }
-  // The environment events a behavior has had: each action of R5, a group's failure or time-out among them, and
-  // not the loss, which is a property of an event. `step` has at most 14; `stepWithin(k)` at most k, for the
-  // temporal check of a smaller environment (README, "TLC, the temporal properties").
+  // The environment events a behavior has had: each action of R5, a group's failure or time-out among them, the
+  // queue cap's setting and each read gap, and not the loss, which is a property of an event. `stepWithin(k)` allows
+  // at most k, for the temporal check of a smaller environment (README, "TLC, the temporal properties").
   pure def envEvents(s: W::State): int = W::EVENTS.exclude(Set("lost")).fold(0, (sum, e) => sum + s.counts.get(e))
   action stepWithin(limit: int): bool = all {
     any {
       all { envEvents(W::state) < limit, W::environment },
       W::evaluate, W::reconcile, W::enterAny, landAny,
       all { envEvents(W::state) < limit, ejectAny },
-      W::stutter,
+      W::removeTail, W::stutter,
     },
     transitions' = if (transitions < 3) transitions + 1 else 3,
   }
@@ -80,6 +81,9 @@ module merge_window_deep {
   val orderEntrySafe = W::orderEntrySafe
   val orderConflictAcyclic = W::orderConflictAcyclic
   val queuedWorkPreserved = W::queuedWorkPreserved
+  val capRespected = W::capRespected
+  val capByRank = W::capByRank
+  val giveWayOnlyPastReadGap = W::giveWayOnlyPastReadGap
   val noRace = W::noRace
   val noRaceInOneTransition = transitions >= 2 or W::noRace
   val noRaceInTwoTransitions = transitions >= 3 or W::noRace
@@ -91,6 +95,7 @@ module merge_window_deep {
   val someStackHeld = W::someStackHeld
   val someOrderHeld = W::someOrderHeld
   val someOrderReleased = W::someOrderReleased
+  val someGaveWay = W::someGaveWay
   // A state that no fair action leaves while a top ready request is outside the queue: evaluate, reconcile, every
   // request's entry and the queue are all disabled. The behavior that stutters there is fair and violates
   // topReachesQueue, so the simulator, which cannot check a temporal property, can find that violation as a
@@ -126,7 +131,7 @@ module merge_window_deep {
   pure val PROJECTS = Set("", "A", "B")
   pure val PRIORITIES = Set(0, 1, 5)
   pure val UNREAD = Set("reviews", "checks")
-  pure val CAUSES = Set("none", "head-pushed", "closed", "landed", "group-failed", "group-timed-out", "person", "window")
+  pure val CAUSES = Set("none", "head-pushed", "closed", "landed", "group-failed", "group-timed-out", "person", "window", "window-tail")
   pure val ACTORS = Set("none", "github", "person", "window")
   pure val PAIRS = tuples(W::HEADS, W::HEADS)
   // The explicit orders, completions and order holders the model writes (README, "Explicit merge order").
@@ -148,20 +153,18 @@ module merge_window_deep {
     f.prs.keys() == W::PRS, W::PRS.forall(n => prTyped(n, f.prs.get(n))),
     f.conflicts.subseteq(PAIRS), f.unreadConflicts.subseteq(PAIRS),
     f.mergeAfter.subseteq(ORDER_PAIRS), f.complete.subseteq(W::ORDER_ISSUES), f.completionUnread.subseteq(W::ORDER_ISSUES),
+    f.queueCap == 0 or W::CAPS.contains(f.queueCap), W::READ_AGES.contains(f.readAge),
   }
   pure def absentPost(h: int): W::Posted = { present: false, head: h, facts: W::initialFacts, verdict: W::absentVerdict }
   // Lemma: the posts are those of one evaluator pass: every post is what `postAll` makes of that pass's facts, the
   // facts of any present post; with no present post, every post is the absent one. So a current post shows the
-  // verdict that the definitions give for the current facts.
+  // verdict that the definitions give for the current facts, the queue cap's and the read gap's included.
   pure def passFacts(posted: int -> W::Posted): W::Facts =
     W::HEADS.fold(W::initialFacts, (acc, h) => if (posted.get(h).present) posted.get(h).facts else acc)
   pure def postsOfOnePass(posted: int -> W::Posted): bool = and {
     posted.keys() == W::HEADS,
     or {
-      and {
-        W::HEADS.exists(h => posted.get(h).present), factsTyped(passFacts(posted)),
-        W::HEADS.forall(h => posted.get(h) == W::postAt(passFacts(posted), h, W::evaluateHead(passFacts(posted), h))),
-      },
+      and { W::HEADS.exists(h => posted.get(h).present), factsTyped(passFacts(posted)), posted == W::postAll(passFacts(posted)) },
       W::HEADS.forall(h => posted.get(h) == absentPost(h)),
     },
   }
@@ -172,8 +175,10 @@ module merge_window_deep {
     W::PRS.forall(n => s.facts.prs.get(n).queued iff s.queue.indices().exists(i => s.queue.nth(i) == n)),
     s.groups == List(),
   }
+  // Each event of a behavior's budget at most once, but a read gap at most READ_GAP + 1 times.
   pure def bookkeepingTyped(s: W::State, t: int): bool = and {
-    s.counts.keys() == W::EVENTS, W::EVENTS.forall(e => s.counts.get(e) == 0 or s.counts.get(e) == 1),
+    s.counts.keys() == W::EVENTS,
+    W::EVENTS.forall(e => s.counts.get(e) >= 0 and s.counts.get(e) <= (if (e == "gap") W::READ_GAP + 1 else 1)),
     s.pending == W::PRS or s.pending == Set(), s.ownPush.subseteq(W::PRS), s.wasHeld.subseteq(W::PRS),
     s.landed.subseteq(W::PRS), s.lastExit.members.subseteq(W::PRS), CAUSES.contains(s.lastExit.cause),
     ACTORS.contains(s.lastExit.actor), 0 <= t, t <= 3,
@@ -196,6 +201,7 @@ module merge_window_deep {
       v.members.get(n).number == n, KINDS.contains(v.members.get(n).kind),
       v.members.get(n).holders.subseteq(W::PRS), v.members.get(n).unread.subseteq(REASONS),
       v.members.get(n).orderHolders.subseteq(ORDER_HOLDERS), v.members.get(n).unenforced.subseteq(W::ORDER_ISSUES),
+      WAITS.contains(v.members.get(n).wait), W::PRS.union(Set(0)).contains(v.members.get(n).lowerLayer),
     }),
     v.members.keys().forall(n => v.members.get(n).holders.forall(q => and {
       W::ready(f.prs.get(q)), W::holderHigher(f, h, n, q), W::holderConflicts(f, h, n, q), W::holderOutsideStacks(f, h, n, q),
@@ -229,7 +235,7 @@ module merge_window_deep {
       unread: (int, int) -> Set[str], baseRef: (int, int) -> str, stack: (int, int) -> int,
       stackKnown: (int, int) -> bool, conflicts: int -> Set[(int, int)], unreadConflicts: int -> Set[(int, int)],
       base: int -> int, mergeAfter: int -> Set[(str, str)], ordersKnown: int -> bool, complete: int -> Set[str],
-      completionUnread: int -> Set[str]): W::Facts = {
+      completionUnread: int -> Set[str], queueCap: int -> int, readAge: int -> int, everRead: int -> bool): W::Facts = {
     prs: W::PRS.mapBy(n => { ...W::initialPR(n),
       head: heads.get((k, n)), factsHead: factsHead.get((k, n)), queued: queued.get((k, n)), status: status.get((k, n)),
       approvals: approvals.get((k, n)), carriedFrom: carried.get((k, n)), failedChecks: failed.get((k, n)),
@@ -242,7 +248,8 @@ module merge_window_deep {
     }),
     conflicts: conflicts.get(k), unreadConflicts: unreadConflicts.get(k), base: base.get(k),
     mergeAfter: mergeAfter.get(k), ordersKnown: ordersKnown.get(k), complete: complete.get(k),
-    completionUnread: completionUnread.get(k),
+    completionUnread: completionUnread.get(k), queueCap: queueCap.get(k), readAge: readAge.get(k),
+    everRead: everRead.get(k),
   }
   pure val QUEUES = Set(List()).union(W::PRS.map(a => List(a)))
     .union(tuples(W::PRS, W::PRS).filter(t => t._1 != t._2).map(t => List(t._1, t._2)))
@@ -274,8 +281,11 @@ module merge_window_deep {
     nondet ordersKnown = COPIES.setOfMaps(Set(true, false)).oneOf()
     nondet complete = COPIES.setOfMaps(W::ORDER_ISSUES.powerset()).oneOf()
     nondet completionUnread = COPIES.setOfMaps(W::ORDER_ISSUES.powerset()).oneOf()
+    nondet queueCap = COPIES.setOfMaps(W::CAPS.union(Set(0))).oneOf()
+    nondet readAge = COPIES.setOfMaps(W::READ_AGES).oneOf()
+    nondet everRead = COPIES.setOfMaps(Set(true, false)).oneOf()
     nondet queue = QUEUES.oneOf()
-    nondet counts = W::EVENTS.setOfMaps(Set(0, 1)).oneOf()
+    nondet counts = W::EVENTS.setOfMaps(0.to(W::READ_GAP + 1)).oneOf()
     nondet pending = Set(W::PRS, Set()).oneOf()
     nondet ownPush = W::PRS.powerset().oneOf()
     nondet wasHeld = W::PRS.powerset().oneOf()
@@ -286,22 +296,23 @@ module merge_window_deep {
     nondet flags = Set(true, false).setOfMaps(Set(true, false)).oneOf()
     nondet raceEntry = Set(true, false).oneOf()
     nondet stackLanded = Set(true, false).oneOf()
+    nondet tailRemoved = Set(true, false).oneOf()
     nondet t = 0.to(3).oneOf()
     val f0 = mkFacts(0, heads, factsHead, queued, status, approvals, carried, failed, checksHead, known,
       rankUnread, hasIssue, issueKey, project, priority, board, unread, baseRef, stack, stackKnown,
-      conflicts, unreadConflicts, base, mergeAfter, ordersKnown, complete, completionUnread)
+      conflicts, unreadConflicts, base, mergeAfter, ordersKnown, complete, completionUnread, queueCap, readAge, everRead)
     val f1 = mkFacts(1, heads, factsHead, queued, status, approvals, carried, failed, checksHead, known,
       rankUnread, hasIssue, issueKey, project, priority, board, unread, baseRef, stack, stackKnown,
-      conflicts, unreadConflicts, base, mergeAfter, ordersKnown, complete, completionUnread)
+      conflicts, unreadConflicts, base, mergeAfter, ordersKnown, complete, completionUnread, queueCap, readAge, everRead)
     val f2 = mkFacts(2, heads, factsHead, queued, status, approvals, carried, failed, checksHead, known,
       rankUnread, hasIssue, issueKey, project, priority, board, unread, baseRef, stack, stackKnown,
-      conflicts, unreadConflicts, base, mergeAfter, ordersKnown, complete, completionUnread)
+      conflicts, unreadConflicts, base, mergeAfter, ordersKnown, complete, completionUnread, queueCap, readAge, everRead)
     val s: W::State = {
       facts: f0, recorded: f1, posted: W::postAll(f2), queue: queue, groups: List(),
       pending: pending, ownPush: ownPush, counts: counts,
       entered: flags.get(true), wasHeld: wasHeld, freed: flags.get(false), landed: landed, stackLanded: stackLanded,
       badEntry: false, badOrderEntry: false, raceEntry: raceEntry, badWindowExit: false,
-      lastExit: { members: exitMembers, cause: cause, actor: actor },
+      lastExit: { members: exitMembers, cause: cause, actor: actor }, tailRemoved: tailRemoved,
     }
     // postAll of typed facts satisfies postsOfOnePass, and every posts map that satisfies it is postAll of some
     // typed facts, so this start is exactly the states of the inductive invariant.
@@ -310,8 +321,12 @@ module merge_window_deep {
 
   // Apalache's start for the holders invariant: any typed state with posts whose verdicts are chosen freely and
   // kept only when sound against their own facts (copy h + 1 of the facts for head h).
-  pure val KINDS = Set("free", "held", "not-judged", "queued")
-  pure val REASONS = Set("", "rank", "issue", "state", "conflict", "stack", "order")
+  pure val KINDS = Set("free", "held", "not-judged", "queued", "waits-for-cap", "waits-for-layer", "gives-way")
+  pure val REASONS = Set("", "rank", "issue", "state", "conflict", "stack", "order", "repository")
+  // The waits a verdict can name: the queue's length and how many wait above, each at most the instance's requests,
+  // and a cap of the instance, or none.
+  pure val WAITS = tuples(0.to(W::PRS.size()), W::CAPS.union(Set(0)), 0.to(W::PRS.size()))
+    .map(t => { length: t._1, cap: t._2, above: t._3 })
   pure val ALL_COPIES = 0.to(7)
   pure val ALL_KEYS = tuples(ALL_COPIES, W::PRS)
   pure val MEMBER_KEYS = tuples(W::HEADS, W::PRS)
@@ -342,6 +357,9 @@ module merge_window_deep {
     nondet ordersKnown = ALL_COPIES.setOfMaps(Set(true, false)).oneOf()
     nondet complete = ALL_COPIES.setOfMaps(W::ORDER_ISSUES.powerset()).oneOf()
     nondet completionUnread = ALL_COPIES.setOfMaps(W::ORDER_ISSUES.powerset()).oneOf()
+    nondet queueCap = ALL_COPIES.setOfMaps(W::CAPS.union(Set(0))).oneOf()
+    nondet readAge = ALL_COPIES.setOfMaps(W::READ_AGES).oneOf()
+    nondet everRead = ALL_COPIES.setOfMaps(Set(true, false)).oneOf()
     nondet present = W::HEADS.setOfMaps(Set(true, false)).oneOf()
     nondet passes = W::HEADS.setOfMaps(Set(true, false)).oneOf()
     nondet kind = MEMBER_KEYS.setOfMaps(KINDS).oneOf()
@@ -349,8 +367,10 @@ module merge_window_deep {
     nondet orderHolders = MEMBER_KEYS.setOfMaps(ORDER_HOLDERS.powerset()).oneOf()
     nondet reasons = MEMBER_KEYS.setOfMaps(REASONS.powerset()).oneOf()
     nondet unenforced = MEMBER_KEYS.setOfMaps(W::ORDER_ISSUES.powerset()).oneOf()
+    nondet waits = MEMBER_KEYS.setOfMaps(WAITS).oneOf()
+    nondet lowerLayers = MEMBER_KEYS.setOfMaps(W::PRS.union(Set(0))).oneOf()
     nondet queue = QUEUES.oneOf()
-    nondet counts = W::EVENTS.setOfMaps(Set(0, 1)).oneOf()
+    nondet counts = W::EVENTS.setOfMaps(0.to(W::READ_GAP + 1)).oneOf()
     nondet pending = Set(W::PRS, Set()).oneOf()
     nondet ownPush = W::PRS.powerset().oneOf()
     nondet wasHeld = W::PRS.powerset().oneOf()
@@ -362,17 +382,19 @@ module merge_window_deep {
     nondet entryFlags = Set(true, false).setOfMaps(Set(true, false)).oneOf()
     nondet orderEntry = Set(true, false).oneOf()
     nondet stackLanded = Set(true, false).oneOf()
+    nondet tailRemoved = Set(true, false).oneOf()
     nondet t = 0.to(3).oneOf()
     val facts = W::HEADS.union(Set(0, -1)).mapBy(k => mkFacts(if (k == -1) 1 else if (k == 0) 0 else k + 1, heads,
       factsHead, queued, status, approvals, carried, failed, checksHead, known, rankUnread, hasIssue, issueKey,
       project, priority, board, unread, baseRef, stack, stackKnown, conflicts, unreadConflicts, base,
-      mergeAfter, ordersKnown, complete, completionUnread))
+      mergeAfter, ordersKnown, complete, completionUnread, queueCap, readAge, everRead))
     val posted = W::HEADS.mapBy(h => if (present.get(h)) {
       present: true, head: h, facts: facts.get(h),
       verdict: {
         members: W::subjectsAt(facts.get(h), h).mapBy(n => {
           number: n, kind: kind.get((h, n)), holders: holders.get((h, n)), orderHolders: orderHolders.get((h, n)),
-          unread: reasons.get((h, n)), unenforced: unenforced.get((h, n)),
+          unread: reasons.get((h, n)), unenforced: unenforced.get((h, n)), wait: waits.get((h, n)),
+          lowerLayer: lowerLayers.get((h, n)),
         }),
         passes: passes.get(h),
       },
@@ -382,7 +404,7 @@ module merge_window_deep {
       pending: pending, ownPush: ownPush, counts: counts,
       entered: flags.get(true), wasHeld: wasHeld, freed: flags.get(false), landed: landed, stackLanded: stackLanded,
       badEntry: entryFlags.get(true), badOrderEntry: orderEntry, raceEntry: entryFlags.get(false), badWindowExit: false,
-      lastExit: { members: exitMembers, cause: cause, actor: actor },
+      lastExit: { members: exitMembers, cause: cause, actor: actor }, tailRemoved: tailRemoved,
     }
     all { holdersSound(s, t), W::state' = s, transitions' = t }
   }
@@ -403,6 +425,10 @@ module merge_window_deep {
   val orderEntrySafeDeep = orderEntrySafe
   val orderConflictAcyclicDeep = orderConflictAcyclic
   val queuedWorkPreservedDeep = queuedWorkPreserved
+  // The queue cap and the read gap (R26, R4, R8) on the full environment: new rows at `deep`.
+  val capRespectedDeep = capRespected
+  val capByRankDeep = capByRank
+  val giveWayOnlyPastReadGapDeep = giveWayOnlyPastReadGap
   temporal staleBecomesCurrentDeep = staleBecomesCurrent
   temporal holderEventuallyReleasedDeep = holderEventuallyReleased
   temporal readyReachesQueueDeep = readyReachesQueue
@@ -413,12 +439,14 @@ module merge_window_deep {
   temporal holderWithoutEvaluatorDeep = holderWithoutEvaluator
   temporal readyWithoutMergerDeep = readyWithoutMerger
   temporal topWithoutMergerDeep = topWithoutMerger
+  temporal orderHolderWithoutEvaluatorDeep = orderHolderWithoutEvaluator
   val noRaceDeep = noRace
   val noRaceInTwoTransitionsDeep = noRaceInTwoTransitions
   val someEnteredDeep = someEntered
   val someHeldDeep = someHeld
   val someFreedDeep = someFreed
   val someLandedDeep = someLanded
+  val someGaveWayDeep = someGaveWay
   // `stepWithin1` to `stepWithin4`: the temporal properties with at most K environment events per behavior.
   temporal staleBecomesCurrentWithinOne = staleBecomesCurrent
   temporal holderEventuallyReleasedWithinOne = holderEventuallyReleased
@@ -433,7 +461,8 @@ module merge_window_deep {
   temporal topReachesQueueWithinThree = topReachesQueue
   temporal topReachesQueueWithinFour = topReachesQueue
   // Apalache, `inductiveInvariant`: its start, its implication of the properties from `inductiveInit`, its step
-  // and each of the step's six parts, and the start control that `inductiveInit` admits a state.
+  // and each of the step's seven parts (the tail removal, R4, the seventh), and the start control that
+  // `inductiveInit` admits a state.
   val inductiveInvariantAtInit = inductiveInvariant
   val inductiveInvariantStep = inductiveInvariant
   val inductiveInvariantStepEnvironment = inductiveInvariant
@@ -441,6 +470,7 @@ module merge_window_deep {
   val inductiveInvariantStepReconcile = inductiveInvariant
   val inductiveInvariantStepEnter = inductiveInvariant
   val inductiveInvariantStepQueue = inductiveInvariant
+  val inductiveInvariantStepRemoveTail = inductiveInvariant
   val inductiveInvariantStepStutter = inductiveInvariant
   val entryRespectsCurrentFromInductiveStart = entryRespectsCurrent
   val holdersReadyFromInductiveStart = holdersReady
@@ -455,13 +485,14 @@ module merge_window_deep {
   val queuedWorkPreservedFromInductiveStart = queuedWorkPreserved
   val noRaceFromInductiveStart = noRace
   // Apalache, `holdersInvariant`: its start, its implication of the properties from `holdersInit`, and each of
-  // the step's six parts.
+  // the step's seven parts.
   val holdersInvariantAtInit = holdersInvariant
   val holdersInvariantStepEnvironment = holdersInvariant
   val holdersInvariantStepEvaluate = holdersInvariant
   val holdersInvariantStepReconcile = holdersInvariant
   val holdersInvariantStepEnter = holdersInvariant
   val holdersInvariantStepQueue = holdersInvariant
+  val holdersInvariantStepRemoveTail = holdersInvariant
   val holdersInvariantStepStutter = holdersInvariant
   val holdersReadyFromHoldersStart = holdersReady
   val holdersHigherFromHoldersStart = holdersHigher

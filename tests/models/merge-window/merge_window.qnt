@@ -9,10 +9,20 @@ module merge_window {
   // GitHub builds at most BUILD_LIMIT groups at once and merges at most MERGE_LIMIT requests from a passed group.
   pure val BUILD_LIMIT = 3
   pure val MERGE_LIMIT = 2
-  // One of each environment event per behavior. A passed group result is not counted: a group passes at most once,
-  // and groups are built again only after a queue change, of which a behavior has finitely many. "order" and
-  // "complete" are Dispatch's explicit merge order and an issue's merge completion (README, "Explicit merge order").
-  pure val EVENTS = Set("push", "approve", "dismiss", "checks", "rank", "issue", "close", "reopen", "unread", "group-failed", "group-timed-out", "person", "lost", "main", "stack", "order", "complete")
+  // One of each environment event per behavior, but a read gap, of which a behavior has READ_GAP + 1 so that it can
+  // pass the gap once. A passed group result is not counted: a group passes at most once, and groups are built again
+  // only after a queue change, of which a behavior has finitely many. "order" and "complete" are Dispatch's explicit
+  // merge order and an issue's merge completion (README, "Explicit merge order"); "cap" is a repository's queue cap set
+  // and "gap" a read gap passing (README, "The queue cap and the read gap").
+  pure val EVENTS = Set("push", "approve", "dismiss", "checks", "rank", "issue", "close", "reopen", "unread", "group-failed", "group-timed-out", "person", "lost", "main", "stack", "order", "complete", "cap", "gap")
+  // The window's spec, R26: the queue caps a repository's setting can name in this instance. 0 is no cap, the rule
+  // before R26.
+  pure val CAPS = Set(1, 2)
+  // R8: the read age counts read gaps since the repository's last complete read of its queue and approvals (or since
+  // the window began to watch a repository it never read). READ_GAP gaps stand for the 15 minutes: an age of READ_GAP
+  // is at the bound and gives no way, and an age past it gives way, as `now - ReadAt > GitHubReadBound` does.
+  pure val READ_GAP = 1
+  pure val READ_AGES = 0.to(READ_GAP + 1)
   // The one repository's default branch, which is every stack's trunk here (README, "Stacks").
   pure val TRUNK = "main"
 
@@ -31,9 +41,13 @@ module merge_window {
   // ordersKnown is false after a failed read of the order relations; complete holds each issue whose merge work
   // completed (`IssueMergeCompletion.Complete`), and completionUnread each issue whose completion read failed. The
   // members using one check are the open pull requests at its head and the layers their runs land, read from prs.
+  // R26 and R8, Dispatch's own records: queueCap is the repository's queue cap (0 for none); readAge counts the read
+  // gaps since its last complete read (READ_AGES); everRead is false for a repository the window never read
+  // completely, whose age counts from when the window began to watch it.
   type Facts = {
     prs: int -> PullRequest, conflicts: Set[(int, int)], unreadConflicts: Set[(int, int)], base: int,
     mergeAfter: Set[(str, str)], ordersKnown: bool, complete: Set[str], completionUnread: Set[str],
+    queueCap: int, readAge: int, everRead: bool,
   }
   // A pull request's landing run: the layers its merge lands, bottom first; every layer the walk
   // reached, a broken walk's included; and whether the walk broke.
@@ -41,23 +55,29 @@ module merge_window {
   type Readiness = { ready: bool, unread: str }
   // holders are conflict holders (pull requests); orderHolders are order holders, each an explicit predecessor's issue
   // key with its reason ("order_pending", "separate_entry" or "unenforceable"); unenforced names each predecessor whose
-  // order this check cannot enforce while a queued request at the same head stays queued (queued_alias).
+  // order this check cannot enforce while a queued request at the same head stays queued (queued_alias). R26: wait is
+  // what a request that waits for the queue cap ("waits-for-cap") waits on, and lowerLayer the layer below it that a
+  // request waits for under the cap ("waits-for-layer"), 0 for every other verdict. R8: "gives-way" is the success of
+  // a repository read past the read gap.
+  type CapWait = { length: int, cap: int, above: int }
   type PullRequestVerdict = {
     number: int, kind: str, holders: Set[int], orderHolders: Set[(str, str)], unread: Set[str], unenforced: Set[str],
+    wait: CapWait, lowerLayer: int,
   }
   type HeadVerdict = { members: int -> PullRequestVerdict, passes: bool }
   type Posted = { present: bool, head: int, facts: Facts, verdict: HeadVerdict }
   type Exit = { members: Set[int], cause: str, actor: str }
   type Group = { members: List[int], result: str }
   // facts: the window's inputs as they are: GitHub's facts, Dispatch's ranks, issue links, explicit orders and merge
-  // completions, and failed reads.
+  // completions, its queue cap and read age, and failed reads.
   // recorded: the facts Dispatch holds and the evaluator reads. A lost GitHub event is missing from them
   // until the reconcile reads GitHub. The properties compare posted verdicts with facts.
+  // tailRemoved: the one removal of the queue's tail that a cap first applying makes (R4, R26) has run.
   type State = {
     facts: Facts, recorded: Facts, posted: int -> Posted, queue: List[int], groups: List[Group],
     pending: Set[int], ownPush: Set[int], counts: str -> int,
     entered: bool, wasHeld: Set[int], freed: bool, landed: Set[int], stackLanded: bool,
-    badEntry: bool, badOrderEntry: bool, raceEntry: bool, badWindowExit: bool, lastExit: Exit,
+    badEntry: bool, badOrderEntry: bool, raceEntry: bool, badWindowExit: bool, lastExit: Exit, tailRemoved: bool,
   }
   var state: State
 
@@ -188,10 +208,12 @@ module merge_window {
     rank: { ...rank(if (n == 1) 0 else 1, if (n == 3) "B" else "A", if (n == 4) "a" else "U"), issueKey: Map(1 -> "ACME-1", 2 -> "ACME-2", 3 -> "EXAMPLE-1", 4 -> "ACME-3").get(n) },
     unread: Set(),
   }
-  // No explicit order at the start, every order relation read, and no issue's merge completed.
+  // No explicit order at the start, every order relation read, and no issue's merge completed; no queue cap, and the
+  // repository read completely just now.
   pure val initialFacts: Facts = {
     prs: PRS.mapBy(initialPR), conflicts: Set((2, 1), (4, 1), (4, 2), (3, 2)), unreadConflicts: Set(), base: 0,
     mergeAfter: Set(), ordersKnown: true, complete: Set(), completionUnread: Set(),
+    queueCap: 0, readAge: 0, everRead: true,
   }
   // The conflict worker's possible answers at a new base: the initial edges, none, or every pair of distinct heads.
   // A commit never conflicts with itself: git's merge-tree of two identical commits finds no conflict.
@@ -202,11 +224,13 @@ module merge_window {
     ownPushOnly: bool, approvalOnly: bool, unreadAsNone: bool, ignoreConflicts: bool, dequeue: bool, noQueueHold: bool,
     perMember: bool, perLayerRank: bool, noStacks: bool, topLayerOnly: bool, noInheritance: bool, sameStackAlias: bool,
     noOrderHold: bool, noOrderInheritance: bool, orderAfterEntry: bool, noOrderRelease: bool,
+    noCap: bool, capLowestFirst: bool, earlyGiveWay: bool,
   }
   pure val SOUND: Faults = {
     ownPushOnly: false, approvalOnly: false, unreadAsNone: false, ignoreConflicts: false, dequeue: false, noQueueHold: false,
     perMember: false, perLayerRank: false, noStacks: false, topLayerOnly: false, noInheritance: false, sameStackAlias: false,
     noOrderHold: false, noOrderInheritance: false, orderAfterEntry: false, noOrderRelease: false,
+    noCap: false, capLowestFirst: false, earlyGiveWay: false,
   }
   // The window's spec, stacks (R7, version 19), and the native-stack inheritance
   // decision: a ready upper layer lends its rank
@@ -362,8 +386,27 @@ module merge_window {
       else { holders: pending.exclude(unreadPreds).map(x => (x, orderReason(f, cx.cs, h, x))),
         unread: unread, unenforced: Set() }
     }
+  pure val noWait: CapWait = { length: 0, cap: 0, above: 0 }
   pure def verdict(n: int, kind: str, holders: Set[int], unread: Set[str]): PullRequestVerdict =
-    { number: n, kind: kind, holders: holders, orderHolders: Set(), unread: unread, unenforced: Set() }
+    { number: n, kind: kind, holders: holders, orderHolders: Set(), unread: unread, unenforced: Set(), wait: noWait, lowerLayer: 0 }
+
+  // ## The read gap (R8)
+  //
+  // The window's spec, R8: when the window has read nothing of a repository's queue and approvals for 15 minutes, every
+  // request not queued there gets a success that says the window could not judge it, and no hold of the window applies,
+  // the cap's included. A repository the window never read completely is Not judged within the gap. Only a complete
+  // read (the reconcile, `readGitHub`) renews the read age; a partial failed read renews nothing and gives no way.
+  // This is `givesWay`, which the properties read; the evaluator's call reads `wholeRepoKind`.
+  pure def givesWay(f: Facts): bool = f.readAge > READ_GAP
+  // The verdict every request not queued gets while the repository as a whole cannot be judged: "gives-way" past the
+  // read gap (R8), "not-judged" for a repository never read completely within it, "" otherwise. earlyGiveWay, a
+  // planted fault, gives way at the bound, before the gap has passed.
+  pure def wholeRepoKind(f: Facts, faults: Faults): str =
+    if (givesWay(f) or (faults.earlyGiveWay and f.readAge >= READ_GAP)) "gives-way"
+    else if (not(f.everRead)) "not-judged"
+    else ""
+  // A verdict kind that lets its request into the queue: free, queued (its stay), or a give-way success.
+  pure def passing(kind: str): bool = kind == "free" or kind == "queued" or kind == "gives-way"
 
   // The ranks n's run is judged at: the maximal ranks of every ready layer, inherited ones included, because
   // a stack merge lands the whole run at once at the rank it enters (R7). None when no layer is ready.
@@ -463,6 +506,9 @@ module merge_window {
       else PRS.filter(q => openAt(f, p.head).exists(m => m != n and stackMates(f, cx.cs, m, q)))
     if (p.queued and not(faults.orderAfterEntry and order.holders.size() > 0)) verdict(n, "queued", Set(), Set())
     else if (p.queued) { ...verdict(n, "held", Set(), Set()), orderHolders: order.holders }
+    // R8: past the read gap every request not queued gives way, before any rule that holds it is read; a repository
+    // never read completely is Not judged within the gap (window.go, judge).
+    else if (wholeRepoKind(f, faults) != "") verdict(n, wholeRepoKind(f, faults), Set(), Set("repository"))
     else if (not(trunkKnown(p)) or chain.broken) withOrder(verdict(n, "not-judged", Set(), Set("stack")), order)
     else withOrder(judgeRun(f, cx, n, chain.layers,
       layersOf(chain.layers).mapBy(x => if (faults.perLayerRank or runRanks.size() == 0) cx.er.get(x) else runRanks),
@@ -496,7 +542,8 @@ module merge_window {
   // one check's success for its stay, even when an unqueued alias is Held or Not judged; its diagnostic stays.
   // R8 (spec b-r-unknown): a nonqueued member whose own stack, delivery rank or readiness fact is unread
   // (subjectUnread) keeps its own verdict, Not judged unless a holder names it, so the head fails: a passing check
-  // would let that member enter the queue too (window.go, judgeHead).
+  // would let that member enter the queue too (window.go, judgeHead). While the repository as a whole cannot be
+  // judged (R8, wholeRepoKind), every member keeps its own verdict: queued, or given way, or Not judged.
   pure def evaluateHeadIn(f: Facts, cx: Ctx, h: int, faults: Faults): HeadVerdict = {
     val order = orderPartWith(f, cx, h, faults)
     val own = subjectsAt(f, h).mapBy(n => judgeIn(f, cx, noOrderPart, n, faults))
@@ -509,16 +556,126 @@ module merge_window {
     val shared = if (faults.perMember or tops.size() == 0) own
       else own.keys().mapBy(n => if (f.prs.get(n).queued or subjectUnread(f, cx.cs, n)) own.get(n)
         else { ...own.get(n), kind: headKind, holders: headHolders, unread: headUnread })
-    val members = shared.keys().mapBy(n =>
-      if (f.prs.get(n).queued) judgeIn(f, cx, order, n, faults) else withOrder(shared.get(n), order))
+    val members = if (wholeRepoKind(f, faults) != "") own.keys().mapBy(n => judgeIn(f, cx, order, n, faults))
+      else shared.keys().mapBy(n =>
+        if (f.prs.get(n).queued) judgeIn(f, cx, order, n, faults) else withOrder(shared.get(n), order))
     val queuedHere = openAt(f, h).exists(n => f.prs.get(n).queued) and
       not(faults.orderAfterEntry and (order.holders.size() > 0 or order.unread.size() > 0))
-    { members: members, passes: queuedHere or members.keys().forall(n => {
-      val k = members.get(n).kind
-      k == "free" or k == "queued"
-    }) }
+    { members: members, passes: queuedHere or members.keys().forall(n => passing(members.get(n).kind)) }
   }
-  pure def evaluateHeadWith(f: Facts, h: int, faults: Faults): HeadVerdict = evaluateHeadIn(f, ctxWith(f, faults), h, faults)
+
+  // ## The queue cap (R26) and the one tail removal (R4)
+  //
+  // The window's spec, R26: the window lets a ready request into the queue only while the queue holds fewer entries
+  // than the repository's cap, highest effective rank first. The cap is the window's last rule: it judges only the
+  // heads every other rule passes, and only outside a give-way (R8). A repository with no cap keeps the rule before
+  // R26. The record shapes are the window's code's (`CapWait`, `WaitsForCap`, `WaitsForLayer`, `PullRequestVerdict.Wait`
+  // and `LowerLayer`); the rule is the spec's (README, "The queue cap and the read gap").
+  // The queue's length: every entry counts, one a client put in against the window's verdict too.
+  pure def queueLength(f: Facts): int = PRS.filter(n => f.prs.get(n).queued).size()
+  // A request at head h is queued, so h's check stays a success for that stay (R4, R18).
+  pure def queuedAt(f: Facts, h: int): bool = openAt(f, h).exists(m => f.prs.get(m).queued)
+  // A head the cap judges, given the head verdicts v of every other rule: no request at it is queued, and every other
+  // rule frees each subject at it. Each subject at it takes a place, since the head's one check frees them all.
+  pure def capCandidate(f: Facts, v: int -> HeadVerdict, h: int): bool = and {
+    not(queuedAt(f, h)), subjectsAt(f, h).size() > 0, subjectsAt(f, h).forall(n => v.get(h).members.get(n).kind == "free"),
+  }
+  // A head whose places go first: a ready request is at it.
+  pure def capReadyAt(f: Facts, h: int): bool = subjectsAt(f, h).exists(n => ready(f.prs.get(n)))
+  // The effective ranks head h takes places at: the run ranks of its ready requests (R6 judges a shared head at its
+  // top ready request, R7 a run at its highest ready layer), or, with none ready, each request's effective ranks.
+  pure def capRanksAt(f: Facts, cx: Ctx, h: int): Set[DeliveryRank] =
+    if (capReadyAt(f, h)) maximalRanks(subjectsAt(f, h).filter(n => ready(f.prs.get(n))).map(n => runRanksIn(f, cx, n)).flatten())
+    else maximalRanks(subjectsAt(f, h).map(n => cx.er.get(n)).flatten())
+  // The layers below the requests at h that their runs land, at another head and not queued: GitHub queues a layer
+  // with every layer below it, so the places a head takes are its run's.
+  pure def capBelow(f: Facts, cx: Ctx, h: int): Set[int] =
+    subjectsAt(f, h).map(n => layersOf(cx.cs.get(n).layers)).flatten()
+      .filter(x => f.prs.get(x).head != h and not(f.prs.get(x).queued))
+  // The lowest-numbered subject at h, which orders heads of one rank, as the code orders them when no time of
+  // readiness is recorded (queuecap.go, readyBefore).
+  pure def headNumber(f: Facts, h: int): int = subjectsAt(f, h).fold(100, (m, n) => if (n < m) n else m)
+  // Head a takes its places before head b at the ranks given: a's ranks are above b's. capLowestFirst, a planted
+  // fault, gives places to the lowest ranks first.
+  pure def capBefore(ranks: int -> Set[DeliveryRank], faults: Faults, a: int, b: int): bool =
+    if (faults.capLowestFirst) ranksAbove(ranks.get(b), ranks.get(a)) else ranksAbove(ranks.get(a), ranks.get(b))
+  // The places the heads hs take: one for each subject at them.
+  pure def capPlaces(f: Facts, hs: Set[int]): int = hs.map(x => subjectsAt(f, x)).flatten().size()
+  // The order the cap gives the heads hs places: ready heads first; among them, each head before every head whose
+  // ranks its own are above; among the heads none is above, the lowest number first.
+  pure def capOrder(f: Facts, hs: Set[int], ranks: int -> Set[DeliveryRank], faults: Faults): List[int] =
+    hs.fold({ left: hs, order: List() }, (acc, _) => {
+      val readyLeft = acc.left.filter(h => capReadyAt(f, h))
+      val pool = if (readyLeft.size() > 0) readyLeft else acc.left
+      val firsts = pool.filter(h => not(pool.exists(o => capBefore(ranks, faults, o, h))))
+      val pick = firsts.fold(0, (best, h) => if (best == 0 or headNumber(f, h) < headNumber(f, best)) h else best)
+      { left: acc.left.exclude(Set(pick)), order: acc.order.append(pick) }
+    }).order
+  // The candidates among cands that wait for a layer below them: a layer at a head that is neither a candidate, nor
+  // one whose check a queued request keeps a success, nor free of such a wait itself. A fixed point over the heads.
+  pure def capBlocked(f: Facts, cands: Set[int], below: int -> Set[int]): Set[int] =
+    HEADS.fold(Set(), (b, _) => cands.filter(h => below.get(h).exists(x => {
+      val hx = f.prs.get(x).head
+      not(queuedAt(f, hx)) and (not(cands.contains(hx)) or b.contains(hx))
+    })))
+  // The lowest-numbered layer below head h that keeps it waiting.
+  pure def capLowerLayer(f: Facts, cands: Set[int], blocked: Set[int], below: Set[int]): int =
+    below.filter(x => {
+      val hx = f.prs.get(x).head
+      not(queuedAt(f, hx)) and (not(cands.contains(hx)) or blocked.contains(hx))
+    }).fold(100, (m, x) => if (x < m) x else m)
+  // The cap's part of one pass over the head verdicts v of every other rule (R26). Every request at a queued head that
+  // is not itself queued takes a place first, since that head's check stays a success. With a place for every request
+  // the cap judges, every head that waits for no layer is freed and no rank is compared. Otherwise a head whose ranks
+  // hold a rank not read is Not judged, naming it, and takes no place; the others take places in capOrder, each for
+  // the requests of its run not yet freed, until one finds too few: it and every head after it wait for the cap,
+  // naming the queue's length, its cap and how many wait above it. A run that takes more places than the cap takes
+  // them when it is first and the queue is empty. A head freed with an earlier run takes no place again.
+  pure def capIn(f: Facts, cx: Ctx, v: int -> HeadVerdict, faults: Faults): int -> HeadVerdict = {
+    val qlen = queueLength(f)
+    val taken = HEADS.filter(h => queuedAt(f, h)).map(h => subjectsAt(f, h).filter(n => not(f.prs.get(n).queued))).flatten().size()
+    val free0 = f.queueCap - qlen - taken
+    val cands = HEADS.filter(h => capCandidate(f, v, h))
+    val below = cands.mapBy(h => capBelow(f, cx, h))
+    val needs = cands.mapBy(h => Set(h).union(below.get(h).map(x => f.prs.get(x).head).filter(x => not(queuedAt(f, x)))))
+    val runOf = cands.mapBy(h => HEADS.fold(needs.get(h), (acc, _) =>
+      acc.union(acc.filter(x => cands.contains(x)).map(x => needs.get(x)).flatten())))
+    val blockedAll = capBlocked(f, cands, below)
+    val roomy = capPlaces(f, cands.exclude(blockedAll)) <= free0
+    val unreadHeads = if (roomy) Set() else cands.filter(h => capRanksAt(f, cx, h).exists(r => not(r.known)))
+    val ranked = cands.exclude(unreadHeads)
+    val blocked = if (roomy) blockedAll else capBlocked(f, ranked, below)
+    val ranks = ranked.mapBy(h => capRanksAt(f, cx, h))
+    val walk = if (roomy) { free: free0, stopped: false, settled: ranked.exclude(blocked), above: 0, waits: Map() }
+      else capOrder(f, ranked.exclude(blocked), ranks, faults).foldl(
+        { free: free0, stopped: false, settled: Set(), above: 0, waits: Map() }, (acc, h) =>
+          if (acc.settled.contains(h)) acc
+          else {
+            val runHeads = runOf.get(h).exclude(acc.settled)
+            val n = capPlaces(f, runHeads)
+            if (not(acc.stopped) and (n <= acc.free or acc.free == f.queueCap))
+              { ...acc, free: acc.free - n, settled: acc.settled.union(runHeads) }
+            else { ...acc, stopped: true, waits: acc.waits.put(h, { length: qlen, cap: f.queueCap, above: acc.above }),
+              above: acc.above + subjectsAt(f, h).size() }
+          })
+    v.keys().mapBy(h =>
+      if (not(cands.contains(h)) or walk.settled.contains(h)) v.get(h)
+      else {
+        val members = v.get(h).members
+        { passes: false, members: members.keys().mapBy(n =>
+          if (blocked.contains(h)) { ...members.get(n), kind: "waits-for-layer", lowerLayer: capLowerLayer(f, ranked, blocked, below.get(h)) }
+          else if (unreadHeads.contains(h)) { ...members.get(n), kind: "not-judged", unread: unreadRanks(capRanksAt(f, cx, h)) }
+          else { ...members.get(n), kind: "waits-for-cap", wait: walk.waits.get(h) }) }
+      })
+  }
+  // Every head's verdict in one pass: each head by every other rule, then the cap where the repository has one, and
+  // only while the repository as a whole can be judged (R8). noCap, a planted fault, never applies the cap.
+  pure def verdictsIn(f: Facts, cx: Ctx, faults: Faults): int -> HeadVerdict = {
+    val heads = HEADS.mapBy(h => evaluateHeadIn(f, cx, h, faults))
+    if (f.queueCap == 0 or faults.noCap or wholeRepoKind(f, faults) != "") heads else capIn(f, cx, heads, faults)
+  }
+  pure def verdictsOf(f: Facts): int -> HeadVerdict = verdictsIn(f, ctxOf(f), SOUND)
+  pure def evaluateHeadWith(f: Facts, h: int, faults: Faults): HeadVerdict = verdictsIn(f, ctxWith(f, faults), faults).get(h)
   pure def evaluateHead(f: Facts, h: int): HeadVerdict = evaluateHeadWith(f, h, SOUND)
   // A post for a head with no subject is never read (every reader asks `present` first), so it is kept in one
   // canonical form: otherwise each pass would leave a different copy of the facts there and multiply the states.
@@ -527,8 +684,8 @@ module merge_window {
     if (subjectsAt(f, h).size() > 0) { present: true, head: h, facts: f, verdict: v }
     else { present: false, head: h, facts: initialFacts, verdict: absentVerdict }
   pure def postAll(f: Facts): int -> Posted = {
-    val cx = ctxOf(f)
-    HEADS.mapBy(h => postAt(f, h, evaluateHeadIn(f, cx, h, SOUND)))
+    val v = verdictsOf(f)
+    HEADS.mapBy(h => postAt(f, h, v.get(h)))
   }
   pure val emptyExit: Exit = { members: Set(), cause: "none", actor: "none" }
   pure def heldMembers(posted: int -> Posted): Set[int] = PRS.filter(n => HEADS.exists(h => {
@@ -593,7 +750,7 @@ module merge_window {
     facts: f, recorded: f, posted: postAll(f), queue: queue, groups: List(),
     pending: PRS, ownPush: Set(), counts: EVENTS.mapBy(_ => 0),
     entered: false, wasHeld: Set(), freed: false, landed: Set(), stackLanded: false,
-    badEntry: false, badOrderEntry: false, raceEntry: false, badWindowExit: false, lastExit: emptyExit,
+    badEntry: false, badOrderEntry: false, raceEntry: false, badWindowExit: false, lastExit: emptyExit, tailRemoved: false,
   }
   action init = all { state' = startState(initialFacts, List()) }
   action inspect(condition: bool): bool = all { assert(condition), state' = state }
@@ -729,6 +886,22 @@ module merge_window {
     val r = { ...state.recorded, completionUnread: state.recorded.completionUnread.union(Set(k)) }
     state' = record(touched(state, "unread"), f, r, true),
   }
+  // R26: a repository named to the window gets a queue cap, a setting changed without a code change. It is Dispatch's
+  // own record, so no transport loses it, and it wakes the evaluator. The model sets a cap once, on a repository with
+  // none; a change or a removal of a cap is a gap (README, "The queue cap and the read gap").
+  action configureCap(c: int): bool = all {
+    budget("cap"), state.facts.queueCap == 0, CAPS.contains(c),
+    state' = record(touched(state, "cap"), { ...state.facts, queueCap: c }, { ...state.recorded, queueCap: c }, true),
+  }
+  // R8: a read gap passes with no complete read of the repository's queue and approvals. Dispatch's own clock ages its
+  // records and GitHub's facts alike, and its periodic pass wakes the evaluator. A behavior passes at most READ_GAP + 1
+  // gaps, enough to pass the bound once; the reconcile's complete read renews the age.
+  action readGap: bool = all {
+    state.counts.get("gap") <= READ_GAP, state.facts.readAge <= READ_GAP,
+    val f = { ...state.facts, readAge: state.facts.readAge + 1 }
+    val r = { ...state.recorded, readAge: state.recorded.readAge + 1 }
+    state' = record(touched(state, "gap"), f, r, true),
+  }
 
   // Only this call site is changed by planted faults. The properties never read its altered input.
   action evaluate = evaluateWith(SOUND)
@@ -757,8 +930,9 @@ module merge_window {
       complete: if (faults.noOrderRelease) Set() else f.complete,
     }
     val cx = ctxWith(input, faults)
+    val verdicts = verdictsIn(input, cx, faults)
     val posted = HEADS.mapBy(h =>
-      if (not(faults.ownPushOnly) or state.ownPush.exists(n => f.prs.get(n).head == h)) postAt(f, h, evaluateHeadIn(input, cx, h, faults))
+      if (not(faults.ownPushOnly) or state.ownPush.exists(n => f.prs.get(n).head == h)) postAt(f, h, verdicts.get(h))
       else state.posted.get(h))
     val held = heldMembers(posted)
     val freed = state.freed or state.wasHeld.exclude(held).size() > 0
@@ -771,17 +945,18 @@ module merge_window {
       // Once a held member is freed, the witness someFreed holds for good and the held members are no longer
       // needed, so they are dropped: a behavior's past holds no longer tell apart states that are otherwise equal.
       wasHeld: if (freed) Set() else state.wasHeld.union(held), freed: freed,
-      badWindowExit: state.badWindowExit or state.queue.indices().exists(i => not(s.queue.indices().exists(j => s.queue.nth(j) == state.queue.nth(i)))),
+      badWindowExit: state.badWindowExit or not(windowExitAllowed(state, s, false)),
     },
   }
   // The window reconcile (plan-window:300-307) and the delivery reconcile's head pass (delivery/reconcile.go,
   // reconcilePullRequestHeads) read GitHub every 5 minutes, and Dispatch's own records with them. A read records
   // GitHub's facts and clears the unread entries it covers; a read that fails is failedRead, failedOrdersRead or
-  // failedCompletionRead.
-  pure def readGitHub(f: Facts): Facts = { ...f, ordersKnown: true, completionUnread: Set(), prs: f.prs.keys().mapBy(n => {
-    val p = f.prs.get(n)
-    { ...p, unread: Set(), stackKnown: true, rank: { ...p.rank, known: true, unread: "" } }
-  }) }
+  // failedCompletionRead. A complete read renews the repository's read age (R8), which no partial read renews.
+  pure def readGitHub(f: Facts): Facts = { ...f, ordersKnown: true, completionUnread: Set(), readAge: 0, everRead: true,
+    prs: f.prs.keys().mapBy(n => {
+      val p = f.prs.get(n)
+      { ...p, unread: Set(), stackKnown: true, rank: { ...p.rank, known: true, unread: "" } }
+    }) }
   action reconcile: bool = all {
     state.recorded != state.facts or readGitHub(state.facts) != state.facts,
     val f = readGitHub(state.facts)
@@ -818,9 +993,10 @@ module merge_window {
   }
   def eligible(n: int): bool = admissible(n) and ready(state.facts.prs.get(n))
   // Entry at head h breaks the explicit order (R16): h's post is current, no request at h is queued, so the order
-  // is enforceable there (R18), and a predecessor of h's check, as the facts are, has not completed its merge.
+  // is enforceable there (R18), a predecessor of h's check, as the facts are, has not completed its merge, and the
+  // window does not give way (R8: during a give-way no hold applies, the order's included).
   pure def orderEntryUnsafe(s: State, cs: int -> Chain, h: int): bool = and {
-    current(s, h), not(openAt(s.facts, h).exists(m => s.facts.prs.get(m).queued)),
+    current(s, h), not(givesWay(s.facts)), not(openAt(s.facts, h).exists(m => s.facts.prs.get(m).queued)),
     unitOrders(s.facts, cs, h).exists(k => not(s.facts.complete.contains(k))),
   }
   // GitHub adds every layer of the run to the queue in order ("Merging through a merge queue").
@@ -832,7 +1008,8 @@ module merge_window {
     val chain = cx.cs.get(n)
     val layers = layersOf(chain.layers)
     val entering = layers.filter(x => not(state.facts.prs.get(x).queued))
-    val truth = layers.forall(x => evaluateHeadIn(state.facts, cx, state.facts.prs.get(x).head, SOUND).passes)
+    val verdicts = verdictsIn(state.facts, cx, SOUND)
+    val truth = layers.forall(x => verdicts.get(state.facts.prs.get(x).head).passes)
     val f = { ...state.facts, prs: state.facts.prs.keys().mapBy(m =>
       { ...state.facts.prs.get(m), queued: state.facts.prs.get(m).queued or entering.contains(m) }) }
     val r = readQueueMembership(f, state.recorded)
@@ -841,7 +1018,7 @@ module merge_window {
       queue: state.queue.concat(chain.layers.select(x => entering.contains(x))), entered: true, lastExit: emptyExit,
       badEntry: state.badEntry or layers.exists(x => {
         val h = state.facts.prs.get(x).head
-        current(state, h) and not(evaluateHeadIn(state.facts, cx, h, SOUND).passes) }),
+        current(state, h) and not(verdicts.get(h).passes) }),
       badOrderEntry: state.badOrderEntry or entering.exists(x => orderEntryUnsafe(state, cx.cs, state.facts.prs.get(x).head)),
       raceEntry: state.raceEntry or not(truth),
     },
@@ -924,9 +1101,38 @@ module merge_window {
     state' = { ...record(touched(s, "person"), s.facts, readQueueMembership(s.facts, state.recorded), delivered),
       lastExit: s.lastExit },
   }
+  // R4 and R26: the one removal of the queue's tail when the cap first applies to a repository. The entries behind
+  // every merge group GitHub is building leave the queue, tail first, and wait outside by rank; the groups GitHub
+  // builds stay, since the removal restarts no build. An entry is built from when GitHub builds a group with it, so
+  // the built entries are the first `groups.length()`; with no group, every entry leaves (tail.go, TailRemovals).
+  // Nothing leaves while the repository gives way or was never read completely, as the code's plan lists nothing
+  // while the repository's facts are not read. The model takes the plan from GitHub's queue itself; the code's plan
+  // reads Dispatch's last read of the queue, which it refuses while that read is old or torn (a gap).
+  pure def tailRemovalAllowed(s: State): bool =
+    and { s.recorded.queueCap > 0, not(s.tailRemoved), s.recorded.everRead, not(givesWay(s.recorded)) }
+  pure def tailBehindBuilds(s: State): Set[int] =
+    PRS.filter(n => s.queue.indices().exists(i => i >= s.groups.length() and s.queue.nth(i) == n))
+  // The queue entries of pre that post no longer holds.
+  pure def removedBy(pre: State, post: State): Set[int] = PRS.filter(n => and {
+    pre.queue.indices().exists(i => pre.queue.nth(i) == n), not(post.queue.indices().exists(j => post.queue.nth(j) == n)) })
+  // A window step from pre to post removes no queue entry, but the one tail removal (tailStep), which removes exactly
+  // the entries behind every group GitHub builds, when the cap first applies: checked on the step itself, from the
+  // queues before and after it, whatever exit cause the step records.
+  pure def windowExitAllowed(pre: State, post: State, tailStep: bool): bool =
+    removedBy(pre, post) == Set() or and { tailStep, tailRemovalAllowed(pre), removedBy(pre, post) == tailBehindBuilds(pre) }
+  action removeTail: bool = all {
+    tailRemovalAllowed(state),
+    val removed = tailBehindBuilds(state)
+    val s = { ...state, facts: { ...state.facts, prs: dequeued(state.facts.prs, removed) },
+      queue: state.queue.select(n => not(removed.contains(n))),
+      lastExit: { members: removed, cause: "window-tail", actor: "window" } }
+    state' = { ...record(s, s.facts, readQueueMembership(s.facts, state.recorded), true), tailRemoved: true,
+      badWindowExit: state.badWindowExit or not(windowExitAllowed(state, s, true)) },
+  }
   // The environment's actions. With orders false it leaves out the four explicit merge order events (addOrder,
   // completeIssue, failedOrdersRead, failedCompletionRead): the projection the window's conflict-only replay samples
-  // (packages/envoy/internal/dispatch/mergewindow, conflictOnlyWindow). Every other branch is in both.
+  // (packages/envoy/internal/dispatch/mergewindow, conflictOnlyWindow). Every other branch is in both, the queue
+  // cap's setting and the read gap among them.
   action environmentWith(orders: bool): bool = {
     nondet delivered = Set(true, false).oneOf()
     any {
@@ -947,6 +1153,8 @@ module merge_window {
         nondet stack = Set(0, 1).oneOf() restack(n, base, stack, delivered) },
       { nondet n = PRS.oneOf() removeByPerson(n, delivered) },
       mainMoves(delivered),
+      { nondet c = CAPS.oneOf() configureCap(c) },
+      readGap,
       all { orders, { nondet d = ORDER_ISSUES.oneOf() nondet x = ORDER_ISSUES.oneOf() addOrder(d, x) } },
       all { orders, { nondet k = ORDER_ISSUES.oneOf() completeIssue(k) } },
       all { orders, failedOrdersRead },
@@ -957,14 +1165,18 @@ module merge_window {
   action stutter = all { state' = state }
   // One step of the model, its environment with or without explicit merge order. `step` is the full model.
   action stepWith(orders: bool): bool =
-    any { environmentWith(orders), evaluate, reconcile, enterAny, build, resolveGroup, mergeGroup, ejectGroup, stutter }
+    any { environmentWith(orders), evaluate, reconcile, enterAny, build, resolveGroup, mergeGroup, ejectGroup, removeTail, stutter }
   action step = stepWith(true)
 
-  // History flags are captured on the firing step, not checked against an exit label that can lag.
+  // History flags are captured on the firing step, not checked against an exit label that can lag. A window step
+  // removes no queue entry but the one tail removal (windowExitAllowed), during a give-way too.
   val entryRespectsCurrent = not(state.badEntry)
   val windowNeverDequeues = not(state.badWindowExit)
+  // R8: the properties of the holds that keep a request out of the queue read a current post outside a give-way, since
+  // none of those holds applies during one.
+  pure def holdChecked(s: State, h: int): bool = current(s, h) and not(givesWay(s.facts))
   // The conflict holders: an order holder is an issue, which the explicit order properties check (R3).
-  val holdersReady = HEADS.forall(h => current(state, h) implies state.posted.get(h).verdict.members.keys().forall(n =>
+  val holdersReady = HEADS.forall(h => holdChecked(state, h) implies state.posted.get(h).verdict.members.keys().forall(n =>
     state.posted.get(h).verdict.members.get(n).holders.forall(q => ready(state.facts.prs.get(q)))))
   // The rank sets a verdict of n compares changes against: the ranks of its run when a layer of the run is
   // ready, or, with no ready layer in the run, each layer's own effective ranks (R7).
@@ -1015,17 +1227,17 @@ module merge_window {
   pure def topIn(f: Facts, n: int): bool = isTop(f, ctxOf(f), n)
   val holdersHigher = {
     val cx = ctxOf(state.facts)
-    HEADS.forall(h => current(state, h) implies state.posted.get(h).verdict.members.keys().forall(n =>
+    HEADS.forall(h => holdChecked(state, h) implies state.posted.get(h).verdict.members.keys().forall(n =>
       state.posted.get(h).verdict.members.get(n).holders.forall(q => holderHigherIn(state.facts, cx, h, n, q))))
   }
   val holdersConflict = {
     val cx = ctxOf(state.facts)
-    HEADS.forall(h => current(state, h) implies state.posted.get(h).verdict.members.keys().forall(n =>
+    HEADS.forall(h => holdChecked(state, h) implies state.posted.get(h).verdict.members.keys().forall(n =>
       state.posted.get(h).verdict.members.get(n).holders.forall(q => holderConflictsIn(state.facts, cx, h, n, q))))
   }
   val stackNeverHoldsItself = {
     val cx = ctxOf(state.facts)
-    HEADS.forall(h => current(state, h) implies state.posted.get(h).verdict.members.keys().forall(n =>
+    HEADS.forall(h => holdChecked(state, h) implies state.posted.get(h).verdict.members.keys().forall(n =>
       state.posted.get(h).verdict.members.get(n).holders.forall(q => holderOutsideStacksIn(state.facts, cx, h, n, q))))
   }
   // A top pull request (topIn) has no conflict holder other than an entry already in the merge queue (R25), which
@@ -1035,7 +1247,7 @@ module merge_window {
     val cx = ctxOf(state.facts)
     PRS.forall(n => {
       val p = state.facts.prs.get(n)
-      and { isTop(state.facts, cx, n), current(state, p.head) }
+      and { isTop(state.facts, cx, n), holdChecked(state, p.head) }
         implies and {
           state.posted.get(p.head).verdict.members.keys().contains(n),
           state.posted.get(p.head).verdict.members.get(n).holders.forall(q => inQueue(state.facts, q)),
@@ -1063,7 +1275,7 @@ module merge_window {
       implies PRS.forall(q => not(queuedConflictIn(f, cx, h, n, q))))
   val queuedConflictNeverFree = {
     val cx = ctxOf(state.facts)
-    HEADS.forall(h => current(state, h) implies queuedConflictFreeIn(state.facts, cx, h, state.posted.get(h).verdict))
+    HEADS.forall(h => holdChecked(state, h) implies queuedConflictFreeIn(state.facts, cx, h, state.posted.get(h).verdict))
   }
   // R13 and the window's spec, R16: no request enters at a current post where its explicit order is
   // enforceable while a predecessor of its check has not completed its merge (orderEntryUnsafe, on the entry step).
@@ -1103,9 +1315,41 @@ module merge_window {
       queuedHere implies v.members.keys().forall(n => v.members.get(n).orderHolders == Set()),
     }
   })
+  // R26, outside a give-way: no current post frees a request at a head the cap judges while the queue holds as many
+  // entries as its cap. A head where a request is queued keeps its check a success for that stay (R4, R18), so its
+  // aliases are not asked.
+  val capRespected = HEADS.forall(h => and { holdChecked(state, h), state.facts.queueCap > 0, not(queuedAt(state.facts, h)) }
+    implies state.posted.get(h).verdict.members.keys().forall(n => state.posted.get(h).verdict.members.get(n).kind == "free"
+      implies queueLength(state.facts) < state.facts.queueCap))
+  // The requests at the heads among cands, other than h, that hold a ready request and whose ranks are above h's.
+  pure def capAheadOf(f: Facts, cx: Ctx, cands: Set[int], h: int): int =
+    capPlaces(f, cands.filter(x => and { x != h, capReadyAt(f, x), ranksAbove(capRanksAt(f, cx, x), capRanksAt(f, cx, h)) }))
+  // R26, outside a give-way: free places go to higher effective rank first. A head with a ready request is freed only
+  // while fewer requests that every other rule frees, at heads with a ready request and of higher effective rank,
+  // wait outside the queue than there are free places. Every other rule is the definitions' verdict for the current
+  // facts (evaluateHeadIn, which applies no cap); a head's rank is the one it takes places at (capRanksAt: R6's top
+  // ready request, R7's run). Equal ranks give no order, so two requests freed for two places enter in either order.
+  val capByRank = HEADS.forall(h => and {
+      holdChecked(state, h), state.facts.queueCap > 0, not(queuedAt(state.facts, h)), capReadyAt(state.facts, h),
+      state.posted.get(h).verdict.members.keys().exists(n => state.posted.get(h).verdict.members.get(n).kind == "free"),
+    } implies {
+      val cx = ctxOf(state.facts)
+      val others = HEADS.mapBy(x => evaluateHeadIn(state.facts, cx, x, SOUND))
+      val cands = HEADS.filter(x => capCandidate(state.facts, others, x))
+      cands.contains(h) implies capAheadOf(state.facts, cx, cands, h) < state.facts.queueCap - queueLength(state.facts)
+    })
+  // R8: on a current post, a request gives way exactly while the repository is past the read gap and the request is
+  // not queued: no give-way success before the gap (none from a partial failed read), no hold during it, and once a
+  // complete read comes back every head is judged again by every hold.
+  val giveWayOnlyPastReadGap = HEADS.forall(h => current(state, h) implies {
+    val v = state.posted.get(h).verdict
+    v.members.keys().forall(n =>
+      (v.members.get(n).kind == "gives-way") == (givesWay(state.facts) and not(state.facts.prs.get(n).queued)))
+  })
   val safety = and { entryRespectsCurrent, holdersReady, holdersHigher, holdersConflict, highestNeverHeld,
     windowNeverDequeues, stackNeverHoldsItself, queuedConflictNeverFree }
   val orderSafety = and { orderEntrySafe, orderConflictAcyclic, queuedWorkPreserved }
+  val capSafety = and { capRespected, capByRank, giveWayOnlyPastReadGap }
   val noRace = not(state.raceEntry)
   // Witnesses: each step must be reached, as an observation.
   val someEntered = state.entered
@@ -1114,6 +1358,15 @@ module merge_window {
   val someLanded = state.landed.size() > 0
   // A run of layers landed as one merge.
   val someStackLanded = state.stackLanded
+  // R8: a head the window would otherwise hold gets the give-way success once the read gap has passed: its current
+  // post gives way and passes, and the definitions for the same facts, read just now, hold a request at it.
+  val someGaveWay = HEADS.exists(h => and {
+    current(state, h), givesWay(state.facts), state.posted.get(h).verdict.passes,
+    state.posted.get(h).verdict.members.keys().exists(n => state.posted.get(h).verdict.members.get(n).kind == "gives-way"),
+  } and {
+    val ordinary = evaluateHead({ ...state.facts, readAge: 0, everRead: true }, h)
+    ordinary.members.keys().exists(n => ordinary.members.get(n).kind == "held")
+  })
   // A posted verdict that holds a pull request whose merge lands more than one layer: the run rule at work.
   val someStackHeld = HEADS.exists(h => {
     val v = state.posted.get(h)

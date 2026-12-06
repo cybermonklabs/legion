@@ -263,46 +263,109 @@
         "tests": ["merge_window_test.qnt"]
       },
       "properties": [
-        { "name": "entryRespectsCurrent", "kind": "hold" },
-        { "name": "holdersReady", "kind": "hold" },
-        { "name": "holdersHigher", "kind": "hold" },
-        { "name": "holdersConflict", "kind": "hold" },
-        { "name": "highestNeverHeld", "kind": "hold" },
-        { "name": "windowNeverDequeues", "kind": "hold" },
-        { "name": "stackNeverHoldsItself", "kind": "hold" },
-        { "name": "queuedConflictNeverFree", "kind": "hold" },
-        { "name": "orderEntrySafe", "kind": "hold" },
-        { "name": "orderConflictAcyclic", "kind": "hold" },
-        { "name": "queuedWorkPreserved", "kind": "hold" },
-        { "name": "noRaceInOneTransition", "kind": "hold" },
-        { "name": "holdersReadyAtCi", "kind": "hold", "depths": ["ci"] },
-        { "name": "windowNeverDequeuesAtCi", "kind": "hold", "depths": ["ci"] },
-        { "name": "staleBecomesCurrent", "kind": "hold", "temporal": true, "depths": ["ci"] },
-        { "name": "holderEventuallyReleased", "kind": "hold", "temporal": true },
-        { "name": "readyReachesQueue", "kind": "hold", "temporal": true },
-        { "name": "topReachesQueue", "kind": "hold", "temporal": true },
+        { "name": "entryRespectsCurrent", "kind": "hold", "stage": "simulate" },
+        { "name": "holdersReady", "kind": "hold", "stage": "simulate" },
+        { "name": "holdersHigher", "kind": "hold", "stage": "simulate" },
+        { "name": "holdersConflict", "kind": "hold", "stage": "simulate" },
+        { "name": "highestNeverHeld", "kind": "hold", "stage": "simulate" },
+        { "name": "windowNeverDequeues", "kind": "hold", "stage": "simulate" },
+        { "name": "stackNeverHoldsItself", "kind": "hold", "stage": "simulate" },
+        { "name": "queuedConflictNeverFree", "kind": "hold", "stage": "simulate" },
+        { "name": "orderEntrySafe", "kind": "hold", "stage": "simulate" },
+        { "name": "orderConflictAcyclic", "kind": "hold", "stage": "simulate" },
+        { "name": "queuedWorkPreserved", "kind": "hold", "stage": "simulate" },
+        { "name": "noRaceInOneTransition", "kind": "hold", "stage": "simulate" },
+        { "name": "capRespected", "kind": "hold", "stage": "simulate" },
+        { "name": "capByRank", "kind": "hold", "stage": "simulate" },
+        { "name": "giveWayOnlyPastReadGap", "kind": "hold", "stage": "simulate" },
+        {
+          "name": "staleBecomesCurrent",
+          "kind": "hold",
+          "temporal": true,
+          "stage": "exhaustive",
+          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast_holder" }
+        },
+        {
+          "name": "holderEventuallyReleased",
+          "kind": "hold",
+          "temporal": true,
+          "stage": "exhaustive",
+          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast_holder" }
+        },
+        {
+          "name": "readyReachesQueue",
+          "kind": "hold",
+          "temporal": true,
+          "stage": "exhaustive",
+          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast_holder" }
+        },
+        {
+          "name": "topReachesQueue",
+          "kind": "hold",
+          "temporal": true,
+          "stage": "exhaustive",
+          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast_top" }
+        },
         {
           "name": "orderHolderEventuallyReleased",
           "kind": "hold",
           "temporal": true,
-          "depths": ["ci"]
+          "stage": "exhaustive",
+          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast_order" }
         },
-        { "name": "staleWithoutEvaluator", "kind": "violate", "temporal": true },
-        { "name": "staleWithoutReconcile", "kind": "violate", "temporal": true },
-        { "name": "holderWithoutEvaluator", "kind": "violate", "temporal": true },
-        { "name": "readyWithoutMerger", "kind": "violate", "temporal": true },
-        { "name": "topWithoutMerger", "kind": "violate", "temporal": true },
-        { "name": "orderHolderWithoutEvaluator", "kind": "violate", "temporal": true },
-        { "name": "noRace", "kind": "violate" },
-        { "name": "noRaceInTwoTransitions", "kind": "violate" },
-        { "name": "someEntered", "kind": "witness" },
-        { "name": "someHeld", "kind": "witness" },
-        { "name": "someFreed", "kind": "witness" },
-        { "name": "someLanded", "kind": "witness" },
-        { "name": "someStackLanded", "kind": "witness" },
-        { "name": "someStackHeld", "kind": "witness" },
-        { "name": "someOrderHeld", "kind": "witness" },
-        { "name": "someOrderReleased", "kind": "witness" },
+        {
+          "name": "staleWithoutEvaluator",
+          "kind": "violate",
+          "temporal": true,
+          "stage": "exhaustive",
+          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast_holder" }
+        },
+        {
+          "name": "staleWithoutReconcile",
+          "kind": "violate",
+          "temporal": true,
+          "stage": "exhaustive",
+          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast_holder" }
+        },
+        {
+          "name": "holderWithoutEvaluator",
+          "kind": "violate",
+          "temporal": true,
+          "stage": "exhaustive",
+          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast_holder" }
+        },
+        {
+          "name": "readyWithoutMerger",
+          "kind": "violate",
+          "temporal": true,
+          "stage": "exhaustive",
+          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast_holder" }
+        },
+        {
+          "name": "topWithoutMerger",
+          "kind": "violate",
+          "temporal": true,
+          "stage": "exhaustive",
+          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast_holder" }
+        },
+        {
+          "name": "orderHolderWithoutEvaluator",
+          "kind": "violate",
+          "temporal": true,
+          "stage": "exhaustive",
+          "quint": { "main": "merge_window_fast.qnt", "module": "merge_window_fast_order" }
+        },
+        { "name": "noRace", "kind": "violate", "stage": "simulate" },
+        { "name": "noRaceInTwoTransitions", "kind": "violate", "stage": "simulate" },
+        { "name": "someEntered", "kind": "witness", "stage": "simulate" },
+        { "name": "someHeld", "kind": "witness", "stage": "simulate" },
+        { "name": "someFreed", "kind": "witness", "stage": "simulate" },
+        { "name": "someLanded", "kind": "witness", "stage": "simulate" },
+        { "name": "someStackLanded", "kind": "witness", "stage": "simulate" },
+        { "name": "someStackHeld", "kind": "witness", "stage": "simulate" },
+        { "name": "someOrderHeld", "kind": "witness", "stage": "simulate" },
+        { "name": "someOrderReleased", "kind": "witness", "stage": "simulate" },
+        { "name": "someGaveWay", "kind": "witness", "stage": "simulate" },
         { "name": "verdictAgreesWithTheModel", "kind": "hold", "go_test": "verdict-replay" },
         {
           "name": "windowSequenceAgreesWithTheModel",
@@ -328,84 +391,84 @@
           "name": "entryRespectsCurrentDeep",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
         {
           "name": "holdersReadyDeep",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
         {
           "name": "holdersHigherDeep",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
         {
           "name": "holdersConflictDeep",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
         {
           "name": "highestNeverHeldDeep",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
         {
           "name": "windowNeverDequeuesDeep",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
         {
           "name": "noRaceInOneTransitionDeep",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
         {
           "name": "stackNeverHoldsItselfDeep",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
         {
           "name": "queuedConflictNeverFreeDeep",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
         {
           "name": "orderEntrySafeDeep",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
         {
           "name": "orderConflictAcyclicDeep",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
         {
           "name": "queuedWorkPreservedDeep",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
         {
@@ -413,7 +476,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "81000s",
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
@@ -422,7 +485,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "81000s",
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
@@ -431,7 +494,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "81000s",
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
@@ -440,7 +503,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "81000s",
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
@@ -449,7 +512,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "81000s",
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
@@ -458,7 +521,7 @@
           "kind": "violate",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "5720s",
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
@@ -467,7 +530,7 @@
           "kind": "violate",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "2970s",
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
@@ -476,7 +539,7 @@
           "kind": "violate",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "4740s",
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
@@ -485,7 +548,7 @@
           "kind": "violate",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "1140s",
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
@@ -494,15 +557,23 @@
           "kind": "violate",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "1160s",
+          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
+        },
+        {
+          "name": "orderHolderWithoutEvaluatorDeep",
+          "kind": "violate",
+          "temporal": true,
+          "stage": "exhaustive",
+          "depths": ["deep"],
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
         {
           "name": "noRaceDeep",
           "kind": "violate",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "140s",
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
@@ -510,7 +581,7 @@
           "name": "noRaceInTwoTransitionsDeep",
           "kind": "violate",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "120s",
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
@@ -518,7 +589,7 @@
           "name": "someEnteredDeep",
           "kind": "witness",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "120s",
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
@@ -526,7 +597,7 @@
           "name": "someHeldDeep",
           "kind": "witness",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "140s",
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
@@ -534,7 +605,7 @@
           "name": "someFreedDeep",
           "kind": "witness",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "1140s",
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
@@ -542,7 +613,7 @@
           "name": "someLandedDeep",
           "kind": "witness",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "170s",
           "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
         },
@@ -551,7 +622,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "18690s",
           "quint": {
             "main": "merge_window_deep.qnt",
@@ -564,7 +635,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "18690s",
           "quint": {
             "main": "merge_window_deep.qnt",
@@ -577,7 +648,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "18690s",
           "quint": {
             "main": "merge_window_deep.qnt",
@@ -590,7 +661,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "18690s",
           "quint": {
             "main": "merge_window_deep.qnt",
@@ -603,7 +674,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "18690s",
           "quint": {
             "main": "merge_window_deep.qnt",
@@ -616,7 +687,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "23400s",
           "quint": {
             "main": "merge_window_deep.qnt",
@@ -629,7 +700,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "23400s",
           "quint": {
             "main": "merge_window_deep.qnt",
@@ -642,7 +713,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "23400s",
           "quint": {
             "main": "merge_window_deep.qnt",
@@ -655,7 +726,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "23400s",
           "quint": {
             "main": "merge_window_deep.qnt",
@@ -668,7 +739,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "23400s",
           "quint": {
             "main": "merge_window_deep.qnt",
@@ -681,7 +752,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "23400s",
           "quint": {
             "main": "merge_window_deep.qnt",
@@ -694,7 +765,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "23400s",
           "quint": {
             "main": "merge_window_deep.qnt",
@@ -706,8 +777,9 @@
           "name": "inductiveInvariantAtInit",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "410s",
+          "heap": "40G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -720,8 +792,9 @@
           "name": "entryRespectsCurrentFromInductiveStart",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "2200s",
+          "heap": "60G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -734,8 +807,9 @@
           "name": "holdersReadyFromInductiveStart",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "2200s",
+          "heap": "60G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -748,8 +822,9 @@
           "name": "holdersHigherFromInductiveStart",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "2200s",
+          "heap": "60G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -762,8 +837,9 @@
           "name": "holdersConflictFromInductiveStart",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "2200s",
+          "heap": "60G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -776,8 +852,9 @@
           "name": "highestNeverHeldFromInductiveStart",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "2200s",
+          "heap": "60G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -790,8 +867,9 @@
           "name": "windowNeverDequeuesFromInductiveStart",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "2200s",
+          "heap": "60G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -804,8 +882,9 @@
           "name": "stackNeverHoldsItselfFromInductiveStart",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "2200s",
+          "heap": "60G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -818,8 +897,9 @@
           "name": "queuedConflictNeverFreeFromInductiveStart",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "2200s",
+          "heap": "60G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -832,8 +912,9 @@
           "name": "orderEntrySafeFromInductiveStart",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "2200s",
+          "heap": "60G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -846,8 +927,9 @@
           "name": "orderConflictAcyclicFromInductiveStart",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "2200s",
+          "heap": "60G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -860,8 +942,9 @@
           "name": "queuedWorkPreservedFromInductiveStart",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "2200s",
+          "heap": "60G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -874,8 +957,9 @@
           "name": "noRaceFromInductiveStart",
           "kind": "violate",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "150s",
+          "heap": "12G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -888,8 +972,9 @@
           "name": "inductiveInvariantStep",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "28800s",
+          "heap": "200G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -903,8 +988,9 @@
           "name": "inductiveInvariantStepEnvironment",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "16200s",
+          "heap": "200G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -918,8 +1004,9 @@
           "name": "inductiveInvariantStepEvaluate",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "16200s",
+          "heap": "200G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -933,8 +1020,9 @@
           "name": "inductiveInvariantStepReconcile",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "16200s",
+          "heap": "200G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -948,8 +1036,9 @@
           "name": "inductiveInvariantStepEnter",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "16200s",
+          "heap": "200G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -963,8 +1052,9 @@
           "name": "inductiveInvariantStepQueue",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "16200s",
+          "heap": "200G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -978,8 +1068,9 @@
           "name": "inductiveInvariantStepStutter",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "16200s",
+          "heap": "200G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -993,8 +1084,9 @@
           "name": "holdersInvariantAtInit",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "13680s",
+          "heap": "200G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -1007,8 +1099,9 @@
           "name": "holdersReadyFromHoldersStart",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "13680s",
+          "heap": "200G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -1021,8 +1114,9 @@
           "name": "holdersHigherFromHoldersStart",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "13680s",
+          "heap": "200G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -1035,8 +1129,9 @@
           "name": "holdersConflictFromHoldersStart",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "13680s",
+          "heap": "200G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -1049,8 +1144,9 @@
           "name": "highestNeverHeldFromHoldersStart",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "13680s",
+          "heap": "200G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -1063,8 +1159,9 @@
           "name": "windowNeverDequeuesFromHoldersStart",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "13680s",
+          "heap": "200G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -1077,8 +1174,9 @@
           "name": "queuedConflictNeverFreeFromHoldersStart",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "13680s",
+          "heap": "200G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -1091,8 +1189,9 @@
           "name": "holdersStartIsEmpty",
           "kind": "violate",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "13680s",
+          "heap": "200G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -1105,8 +1204,9 @@
           "name": "holdersInvariantStepEnvironment",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "13680s",
+          "heap": "200G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -1120,8 +1220,9 @@
           "name": "holdersInvariantStepEvaluate",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "13680s",
+          "heap": "200G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -1135,8 +1236,9 @@
           "name": "holdersInvariantStepReconcile",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "13680s",
+          "heap": "200G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -1150,8 +1252,9 @@
           "name": "holdersInvariantStepEnter",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "13680s",
+          "heap": "200G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -1165,8 +1268,9 @@
           "name": "holdersInvariantStepQueue",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "13680s",
+          "heap": "200G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -1180,8 +1284,9 @@
           "name": "holdersInvariantStepStutter",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "13680s",
+          "heap": "200G",
           "quint": {
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
@@ -1192,10 +1297,139 @@
           }
         },
         {
+          "name": "entryRespectsCurrentOnFixtures",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": { "main": "merge_window_checks.qnt", "module": "merge_window_checks" }
+        },
+        {
+          "name": "holdersReadyOnFixtures",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": { "main": "merge_window_checks.qnt", "module": "merge_window_checks" }
+        },
+        {
+          "name": "holdersHigherOnFixtures",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": { "main": "merge_window_checks.qnt", "module": "merge_window_checks" }
+        },
+        {
+          "name": "holdersConflictOnFixtures",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": { "main": "merge_window_checks.qnt", "module": "merge_window_checks" }
+        },
+        {
+          "name": "highestNeverHeldOnFixtures",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": { "main": "merge_window_checks.qnt", "module": "merge_window_checks" }
+        },
+        {
+          "name": "windowNeverDequeuesOnFixtures",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": { "main": "merge_window_checks.qnt", "module": "merge_window_checks" }
+        },
+        {
+          "name": "stackNeverHoldsItselfOnFixtures",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": { "main": "merge_window_checks.qnt", "module": "merge_window_checks" }
+        },
+        {
+          "name": "queuedConflictNeverFreeOnFixtures",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": { "main": "merge_window_checks.qnt", "module": "merge_window_checks" }
+        },
+        {
+          "name": "orderEntrySafeOnFixtures",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": { "main": "merge_window_checks.qnt", "module": "merge_window_checks" }
+        },
+        {
+          "name": "orderConflictAcyclicOnFixtures",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": { "main": "merge_window_checks.qnt", "module": "merge_window_checks" }
+        },
+        {
+          "name": "queuedWorkPreservedOnFixtures",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": { "main": "merge_window_checks.qnt", "module": "merge_window_checks" }
+        },
+        {
+          "name": "noRaceInOneTransitionOnFixtures",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": { "main": "merge_window_checks.qnt", "module": "merge_window_checks" }
+        },
+        {
+          "name": "staleBecomesCurrentOnFixtures",
+          "kind": "hold",
+          "temporal": true,
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "timeout": "12900s",
+          "quint": { "main": "merge_window_checks.qnt", "module": "merge_window_checks" }
+        },
+        {
+          "name": "holderEventuallyReleasedOnFixtures",
+          "kind": "hold",
+          "temporal": true,
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "timeout": "12900s",
+          "quint": { "main": "merge_window_checks.qnt", "module": "merge_window_checks" }
+        },
+        {
+          "name": "readyReachesQueueOnFixtures",
+          "kind": "hold",
+          "temporal": true,
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "timeout": "12900s",
+          "quint": { "main": "merge_window_checks.qnt", "module": "merge_window_checks" }
+        },
+        {
+          "name": "topReachesQueueOnFixtures",
+          "kind": "hold",
+          "temporal": true,
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "timeout": "12900s",
+          "quint": { "main": "merge_window_checks.qnt", "module": "merge_window_checks" }
+        },
+        {
+          "name": "orderHolderEventuallyReleasedOnFixtures",
+          "kind": "hold",
+          "temporal": true,
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "timeout": "12900s",
+          "quint": { "main": "merge_window_checks.qnt", "module": "merge_window_checks" }
+        },
+        {
           "name": "entryRespectsCurrentOnStacks",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1206,7 +1440,7 @@
           "name": "holdersReadyOnStacks",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1217,7 +1451,7 @@
           "name": "holdersHigherOnStacks",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1228,7 +1462,7 @@
           "name": "holdersConflictOnStacks",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1239,7 +1473,7 @@
           "name": "highestNeverHeldOnStacks",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1250,7 +1484,7 @@
           "name": "windowNeverDequeuesOnStacks",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1261,7 +1495,7 @@
           "name": "stackNeverHoldsItselfOnStacks",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1272,7 +1506,7 @@
           "name": "noRaceInOneTransitionOnStacks",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1284,7 +1518,8 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
+          "timeout": "12900s",
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1296,7 +1531,8 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
+          "timeout": "12900s",
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1308,7 +1544,8 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
+          "timeout": "12900s",
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1320,7 +1557,8 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
+          "timeout": "12900s",
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1331,7 +1569,7 @@
           "name": "entryRespectsCurrentOnOrders",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1342,7 +1580,7 @@
           "name": "holdersReadyOnOrders",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1353,7 +1591,7 @@
           "name": "holdersHigherOnOrders",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1364,7 +1602,7 @@
           "name": "holdersConflictOnOrders",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1375,7 +1613,7 @@
           "name": "highestNeverHeldOnOrders",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1386,7 +1624,7 @@
           "name": "windowNeverDequeuesOnOrders",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1397,7 +1635,7 @@
           "name": "stackNeverHoldsItselfOnOrders",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1408,7 +1646,7 @@
           "name": "orderEntrySafeOnOrders",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1419,7 +1657,7 @@
           "name": "orderConflictAcyclicOnOrders",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1430,7 +1668,7 @@
           "name": "queuedWorkPreservedOnOrders",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1441,7 +1679,7 @@
           "name": "noRaceInOneTransitionOnOrders",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1453,7 +1691,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "12900s",
           "quint": {
             "main": "merge_window_checks.qnt",
@@ -1466,7 +1704,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "12900s",
           "quint": {
             "main": "merge_window_checks.qnt",
@@ -1479,7 +1717,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "12900s",
           "quint": {
             "main": "merge_window_checks.qnt",
@@ -1492,7 +1730,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "12900s",
           "quint": {
             "main": "merge_window_checks.qnt",
@@ -1505,7 +1743,8 @@
           "kind": "violate",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
+          "timeout": "12900s",
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1516,7 +1755,8 @@
           "name": "someOrderHeldOnOrders",
           "kind": "witness",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
+          "timeout": "1800s",
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1527,7 +1767,8 @@
           "name": "someOrderReleasedOnOrders",
           "kind": "witness",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
+          "timeout": "1800s",
           "quint": {
             "main": "merge_window_checks.qnt",
             "module": "merge_window_checks",
@@ -1538,7 +1779,7 @@
           "name": "noRaceInDepthOne",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "race_bounds.qnt",
             "module": "race_bounds",
@@ -1550,7 +1791,7 @@
           "name": "noRaceInDepthTwo",
           "kind": "violate",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "60s",
           "quint": {
             "main": "race_bounds.qnt",
@@ -1563,7 +1804,7 @@
           "name": "entryRespectsCurrentInDepthThree",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "race_bounds.qnt",
             "module": "race_bounds",
@@ -1575,7 +1816,7 @@
           "name": "holdersReadyInDepthThree",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "race_bounds.qnt",
             "module": "race_bounds",
@@ -1587,7 +1828,7 @@
           "name": "holdersHigherInDepthThree",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "race_bounds.qnt",
             "module": "race_bounds",
@@ -1599,7 +1840,7 @@
           "name": "holdersConflictInDepthThree",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "race_bounds.qnt",
             "module": "race_bounds",
@@ -1611,7 +1852,7 @@
           "name": "highestNeverHeldInDepthThree",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "race_bounds.qnt",
             "module": "race_bounds",
@@ -1623,7 +1864,7 @@
           "name": "windowNeverDequeuesInDepthThree",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "race_bounds.qnt",
             "module": "race_bounds",
@@ -1635,7 +1876,7 @@
           "name": "stackNeverHoldsItselfInDepthThree",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "race_bounds.qnt",
             "module": "race_bounds",
@@ -1647,7 +1888,7 @@
           "name": "queuedConflictNeverFreeInDepthThree",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "race_bounds.qnt",
             "module": "race_bounds",
@@ -1659,7 +1900,7 @@
           "name": "orderEntrySafeInDepthThree",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "race_bounds.qnt",
             "module": "race_bounds",
@@ -1671,7 +1912,7 @@
           "name": "orderConflictAcyclicInDepthThree",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "race_bounds.qnt",
             "module": "race_bounds",
@@ -1683,7 +1924,7 @@
           "name": "queuedWorkPreservedInDepthThree",
           "kind": "hold",
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "quint": {
             "main": "race_bounds.qnt",
             "module": "race_bounds",
@@ -1696,7 +1937,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "60s",
           "quint": {
             "main": "temporal_scenarios.qnt",
@@ -1710,7 +1951,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "60s",
           "quint": {
             "main": "temporal_scenarios.qnt",
@@ -1724,7 +1965,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "60s",
           "quint": {
             "main": "temporal_scenarios.qnt",
@@ -1738,7 +1979,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "60s",
           "quint": {
             "main": "temporal_scenarios.qnt",
@@ -1752,7 +1993,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "60s",
           "quint": {
             "main": "temporal_scenarios.qnt",
@@ -1766,7 +2007,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "70s",
           "quint": {
             "main": "temporal_scenarios.qnt",
@@ -1780,7 +2021,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "70s",
           "quint": {
             "main": "temporal_scenarios.qnt",
@@ -1794,7 +2035,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "70s",
           "quint": {
             "main": "temporal_scenarios.qnt",
@@ -1808,7 +2049,7 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "70s",
           "quint": {
             "main": "temporal_scenarios.qnt",
@@ -1822,13 +2063,185 @@
           "kind": "hold",
           "temporal": true,
           "stage": "exhaustive",
-          "depths": ["ci"],
+          "depths": ["deep"],
           "timeout": "70s",
           "quint": {
             "main": "temporal_scenarios.qnt",
             "module": "temporal_scenarios",
             "init": "queueOnlyInit",
             "step": "queueOnlyStep"
+          }
+        },
+        {
+          "name": "capRespectedDeep",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
+        },
+        {
+          "name": "capByRankDeep",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
+        },
+        {
+          "name": "giveWayOnlyPastReadGapDeep",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
+        },
+        {
+          "name": "someGaveWayDeep",
+          "kind": "witness",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": { "main": "merge_window_deep.qnt", "module": "merge_window_deep" }
+        },
+        {
+          "name": "capRespectedOnFixtures",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": { "main": "merge_window_checks.qnt", "module": "merge_window_checks" }
+        },
+        {
+          "name": "capByRankOnFixtures",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": { "main": "merge_window_checks.qnt", "module": "merge_window_checks" }
+        },
+        {
+          "name": "giveWayOnlyPastReadGapOnFixtures",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": { "main": "merge_window_checks.qnt", "module": "merge_window_checks" }
+        },
+        {
+          "name": "capRespectedOnCapGap",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": {
+            "main": "merge_window_checks.qnt",
+            "module": "merge_window_checks",
+            "init": "capGapInit"
+          }
+        },
+        {
+          "name": "capByRankOnCapGap",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": {
+            "main": "merge_window_checks.qnt",
+            "module": "merge_window_checks",
+            "init": "capGapInit"
+          }
+        },
+        {
+          "name": "giveWayOnlyPastReadGapOnCapGap",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": {
+            "main": "merge_window_checks.qnt",
+            "module": "merge_window_checks",
+            "init": "capGapInit"
+          }
+        },
+        {
+          "name": "windowNeverDequeuesOnCapGap",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": {
+            "main": "merge_window_checks.qnt",
+            "module": "merge_window_checks",
+            "init": "capGapInit"
+          }
+        },
+        {
+          "name": "someGaveWayOnCapGap",
+          "kind": "witness",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": {
+            "main": "merge_window_checks.qnt",
+            "module": "merge_window_checks",
+            "init": "capGapInit"
+          }
+        },
+        {
+          "name": "capRespectedInDepthThree",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": {
+            "main": "race_bounds.qnt",
+            "module": "race_bounds",
+            "init": "boundedInit",
+            "step": "depthThree"
+          }
+        },
+        {
+          "name": "capByRankInDepthThree",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": {
+            "main": "race_bounds.qnt",
+            "module": "race_bounds",
+            "init": "boundedInit",
+            "step": "depthThree"
+          }
+        },
+        {
+          "name": "giveWayOnlyPastReadGapInDepthThree",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "quint": {
+            "main": "race_bounds.qnt",
+            "module": "race_bounds",
+            "init": "boundedInit",
+            "step": "depthThree"
+          }
+        },
+        {
+          "name": "inductiveInvariantStepRemoveTail",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "timeout": "16200s",
+          "heap": "200G",
+          "quint": {
+            "main": "merge_window_deep.qnt",
+            "module": "merge_window_deep",
+            "init": "inductiveInit",
+            "step": "stepRemoveTail",
+            "backend": "apalache",
+            "steps": 1
+          }
+        },
+        {
+          "name": "holdersInvariantStepRemoveTail",
+          "kind": "hold",
+          "stage": "exhaustive",
+          "depths": ["deep"],
+          "timeout": "13680s",
+          "heap": "200G",
+          "quint": {
+            "main": "merge_window_deep.qnt",
+            "module": "merge_window_deep",
+            "init": "holdersInit",
+            "step": "stepRemoveTail",
+            "backend": "apalache",
+            "steps": 1
           }
         }
       ],
@@ -1870,149 +2283,37 @@
         {
           "name": "own-push-only",
           "patch": "tests/models/merge-window/faults/own-push-only.patch",
-          "violates": "staleBecomesCurrent",
-          "checks": [
-            {
-              "property": "holderEventuallyReleased",
-              "stage": "exhaustive",
-              "co_violation": "With no reevaluation, an obsolete holder stays posted, and the top request's post never turns to a pass"
-            },
-            {
-              "property": "topReachesQueue",
-              "stage": "exhaustive",
-              "co_violation": "With no reevaluation, an obsolete holder stays posted, and the top request's post never turns to a pass"
-            },
-            { "property": "readyReachesQueue", "stage": "exhaustive" },
-            { "property": "entryRespectsCurrent", "stage": "simulate" },
-            { "property": "holdersReady", "stage": "simulate" },
-            { "property": "holdersHigher", "stage": "simulate" },
-            { "property": "holdersConflict", "stage": "simulate" },
-            { "property": "highestNeverHeld", "stage": "simulate" },
-            { "property": "windowNeverDequeues", "stage": "simulate" },
-            { "property": "noRaceInOneTransition", "stage": "simulate" }
-          ]
+          "violates": "staleBecomesCurrent"
         },
         {
           "name": "approval-only",
           "patch": "tests/models/merge-window/faults/approval-only.patch",
-          "violates": "holdersReadyAtCi",
-          "checks": [
-            {
-              "property": "highestNeverHeld",
-              "stage": "simulate",
-              "co_violation": "A non-ready approved request can hold the highest-ranked ready request; reading a failed-check request as ready, it judges a shared head at that request's rank and names a holder that does not outrank the member it holds; a holder whose required check failed while its approval stays is named for ever"
-            },
-            {
-              "property": "holdersHigher",
-              "stage": "simulate",
-              "co_violation": "A non-ready approved request can hold the highest-ranked ready request; reading a failed-check request as ready, it judges a shared head at that request's rank and names a holder that does not outrank the member it holds; a holder whose required check failed while its approval stays is named for ever"
-            },
-            {
-              "property": "holderEventuallyReleasedOnFailedHolder",
-              "stage": "exhaustive",
-              "co_violation": "A non-ready approved request can hold the highest-ranked ready request; reading a failed-check request as ready, it judges a shared head at that request's rank and names a holder that does not outrank the member it holds; a holder whose required check failed while its approval stays is named for ever"
-            },
-            { "property": "entryRespectsCurrent", "stage": "simulate" },
-            { "property": "holdersConflict", "stage": "simulate" },
-            { "property": "windowNeverDequeues", "stage": "simulate" },
-            { "property": "noRaceInOneTransition", "stage": "simulate" },
-            { "property": "staleBecomesCurrentOnFailedHolder", "stage": "exhaustive" },
-            { "property": "readyReachesQueueOnFailedHolder", "stage": "exhaustive" }
-          ]
+          "violates": "holdersReady"
         },
         {
           "name": "window-dequeues",
           "patch": "tests/models/merge-window/faults/window-dequeues.patch",
-          "violates": "windowNeverDequeuesAtCi",
-          "checks": [
-            {
-              "property": "holderEventuallyReleasedOnQueueOnly",
-              "stage": "exhaustive",
-              "co_violation": "Removing and readmitting a queue-only-ready holder can keep its held verdict for ever; alternating queued subsets at evaluation can keep every posted snapshot stale"
-            },
-            {
-              "property": "staleBecomesCurrentOnQueueOnly",
-              "stage": "exhaustive",
-              "co_violation": "Removing and readmitting a queue-only-ready holder can keep its held verdict for ever; alternating queued subsets at evaluation can keep every posted snapshot stale"
-            },
-            { "property": "readyReachesQueueOnQueueOnly", "stage": "exhaustive" },
-            { "property": "entryRespectsCurrent", "stage": "simulate" },
-            { "property": "holdersReady", "stage": "simulate" },
-            { "property": "holdersHigher", "stage": "simulate" },
-            { "property": "holdersConflict", "stage": "simulate" },
-            { "property": "highestNeverHeld", "stage": "simulate" },
-            { "property": "noRaceInOneTransition", "stage": "simulate" }
-          ]
+          "violates": "windowNeverDequeues"
         },
         {
           "name": "unread-as-none",
           "patch": "tests/models/merge-window/faults/unread-as-none.patch",
-          "violates": "entryRespectsCurrent",
-          "checks": [
-            {
-              "property": "holdersHigher",
-              "stage": "simulate",
-              "co_violation": "Treating an unread issue link as absent can invent strict precedence, and so hold a ready request that has no higher ready request"
-            },
-            {
-              "property": "highestNeverHeld",
-              "stage": "simulate",
-              "co_violation": "Treating an unread issue link as absent can invent strict precedence, and so hold a ready request that has no higher ready request"
-            },
-            { "property": "holdersReady", "stage": "simulate" },
-            { "property": "holdersConflict", "stage": "simulate" },
-            { "property": "windowNeverDequeues", "stage": "simulate" },
-            { "property": "noRaceInOneTransition", "stage": "simulate" }
-          ]
+          "violates": "entryRespectsCurrent"
         },
         {
           "name": "ignore-conflicts",
           "patch": "tests/models/merge-window/faults/ignore-conflicts.patch",
-          "violates": "holdersConflict",
-          "checks": [
-            { "property": "entryRespectsCurrent", "stage": "simulate" },
-            { "property": "holdersReady", "stage": "simulate" },
-            { "property": "holdersHigher", "stage": "simulate" },
-            { "property": "highestNeverHeld", "stage": "simulate" },
-            { "property": "windowNeverDequeues", "stage": "simulate" },
-            { "property": "noRaceInOneTransition", "stage": "simulate" }
-          ]
+          "violates": "holdersConflict"
         },
         {
           "name": "no-queue-hold",
           "patch": "tests/models/merge-window/faults/no-queue-hold.patch",
-          "violates": "queuedConflictNeverFree",
-          "checks": [
-            {
-              "property": "entryRespectsCurrent",
-              "stage": "simulate",
-              "co_violation": "The sound rule holds the ready request whose head conflicts with a queued entry (`queueHoldFaultTest`); the faulty rule frees it, so it posts Free and current and is admissible, and `enter` sets `badEntry` because the sound `evaluateHeadIn` of the current facts still holds it"
-            },
-            { "property": "holdersReady", "stage": "simulate" },
-            { "property": "holdersHigher", "stage": "simulate" },
-            { "property": "holdersConflict", "stage": "simulate" },
-            { "property": "highestNeverHeld", "stage": "simulate" },
-            { "property": "windowNeverDequeues", "stage": "simulate" },
-            { "property": "noRaceInOneTransition", "stage": "simulate" }
-          ]
+          "violates": "queuedConflictNeverFree"
         },
         {
           "name": "shared-head-per-member",
           "patch": "tests/models/merge-window/faults/shared-head-per-member.patch",
-          "violates": "topReachesQueue",
-          "checks": [
-            {
-              "property": "holdersHigher",
-              "stage": "simulate",
-              "co_violation": "Each request at a shared head keeps its own verdict, so a request below the top is held by one that does not outrank the top"
-            },
-            { "property": "entryRespectsCurrent", "stage": "simulate" },
-            { "property": "holdersReady", "stage": "simulate" },
-            { "property": "holdersConflict", "stage": "simulate" },
-            { "property": "highestNeverHeld", "stage": "simulate" },
-            { "property": "windowNeverDequeues", "stage": "simulate" },
-            { "property": "noRaceInOneTransition", "stage": "simulate" }
-          ]
+          "violates": "topReachesQueue"
         },
         {
           "name": "top-layer-only",
@@ -2047,26 +2348,12 @@
         {
           "name": "no-order-hold",
           "patch": "tests/models/merge-window/faults/no-order-hold.patch",
-          "violates": "orderEntrySafe",
-          "checks": [
-            {
-              "property": "entryRespectsCurrent",
-              "stage": "simulate",
-              "co_violation": "The sound rule holds the entry the faulty one lets through, so the entry's sticky comparison with the sound verdict also fails"
-            }
-          ]
+          "violates": "orderEntrySafe"
         },
         {
           "name": "no-order-inheritance",
           "patch": "tests/models/merge-window/faults/no-order-inheritance.patch",
-          "violates": "orderConflictAcyclic",
-          "checks": [
-            {
-              "property": "holdersHigher",
-              "stage": "simulate",
-              "co_violation": "A holder named without the inherited rank does not outrank the member it holds by the effective ranks the property reads"
-            }
-          ]
+          "violates": "orderConflictAcyclic"
         },
         {
           "name": "order-after-entry",
@@ -2076,10 +2363,231 @@
         {
           "name": "no-order-release",
           "patch": "tests/models/merge-window/faults/no-order-release.patch",
-          "violates": "orderHolderEventuallyReleased",
+          "violates": "orderHolderEventuallyReleased"
+        },
+        {
+          "name": "code-board-rank-across-projects",
+          "patch": "tests/models/merge-window/faults/code-board-rank-across-projects.patch",
+          "violates": "verdictAgreesWithTheModel"
+        },
+        {
+          "name": "code-approval-alone",
+          "patch": "tests/models/merge-window/faults/code-approval-alone.patch",
+          "violates": "verdictAgreesWithTheModel"
+        },
+        {
+          "name": "code-reconcile-returns-before-read",
+          "patch": "tests/models/merge-window/faults/code-reconcile-returns-before-read.patch",
+          "violates": "windowSequenceAgreesWithTheModel"
+        },
+        {
+          "name": "code-window-dequeues",
+          "patch": "tests/models/merge-window/faults/code-window-dequeues.patch",
+          "violates": "windowSequenceAgreesWithTheModel"
+        },
+        {
+          "name": "no-cap",
+          "patch": "tests/models/merge-window/faults/no-cap.patch",
+          "violates": "capRespected"
+        },
+        {
+          "name": "cap-lowest-first",
+          "patch": "tests/models/merge-window/faults/cap-lowest-first.patch",
+          "violates": "capByRank"
+        },
+        {
+          "name": "early-give-way",
+          "patch": "tests/models/merge-window/faults/early-give-way.patch",
+          "violates": "giveWayOnlyPastReadGap"
+        },
+        {
+          "name": "own-push-only-on-fixtures",
+          "patch": "tests/models/merge-window/faults/own-push-only.patch",
+          "violates": "staleBecomesCurrentOnFixtures",
+          "timeout": "1800s",
           "checks": [
             {
-              "property": "topReachesQueue",
+              "property": "holderEventuallyReleasedOnFixtures",
+              "stage": "exhaustive",
+              "co_violation": "With no reevaluation, an obsolete holder stays posted, and the top request's post never turns to a pass"
+            },
+            {
+              "property": "topReachesQueueOnFixtures",
+              "stage": "exhaustive",
+              "co_violation": "With no reevaluation, an obsolete holder stays posted, and the top request's post never turns to a pass"
+            },
+            { "property": "readyReachesQueueOnFixtures", "stage": "exhaustive" },
+            { "property": "entryRespectsCurrent", "stage": "simulate" },
+            { "property": "holdersReady", "stage": "simulate" },
+            { "property": "holdersHigher", "stage": "simulate" },
+            { "property": "holdersConflict", "stage": "simulate" },
+            { "property": "highestNeverHeld", "stage": "simulate" },
+            { "property": "windowNeverDequeues", "stage": "simulate" },
+            { "property": "noRaceInOneTransition", "stage": "simulate" }
+          ]
+        },
+        {
+          "name": "approval-only-on-fixtures",
+          "patch": "tests/models/merge-window/faults/approval-only.patch",
+          "violates": "holdersReadyOnFixtures",
+          "timeout": "1800s",
+          "checks": [
+            {
+              "property": "highestNeverHeld",
+              "stage": "simulate",
+              "co_violation": "A non-ready approved request can hold the highest-ranked ready request; reading a failed-check request as ready, it judges a shared head at that request's rank and names a holder that does not outrank the member it holds; a holder whose required check failed while its approval stays is named for ever"
+            },
+            {
+              "property": "holdersHigher",
+              "stage": "simulate",
+              "co_violation": "A non-ready approved request can hold the highest-ranked ready request; reading a failed-check request as ready, it judges a shared head at that request's rank and names a holder that does not outrank the member it holds; a holder whose required check failed while its approval stays is named for ever"
+            },
+            {
+              "property": "holderEventuallyReleasedOnFailedHolder",
+              "stage": "exhaustive",
+              "co_violation": "A non-ready approved request can hold the highest-ranked ready request; reading a failed-check request as ready, it judges a shared head at that request's rank and names a holder that does not outrank the member it holds; a holder whose required check failed while its approval stays is named for ever"
+            },
+            { "property": "entryRespectsCurrent", "stage": "simulate" },
+            { "property": "holdersConflict", "stage": "simulate" },
+            { "property": "windowNeverDequeues", "stage": "simulate" },
+            { "property": "noRaceInOneTransition", "stage": "simulate" },
+            { "property": "staleBecomesCurrentOnFailedHolder", "stage": "exhaustive" },
+            { "property": "readyReachesQueueOnFailedHolder", "stage": "exhaustive" }
+          ]
+        },
+        {
+          "name": "window-dequeues-on-fixtures",
+          "patch": "tests/models/merge-window/faults/window-dequeues.patch",
+          "violates": "windowNeverDequeuesOnFixtures",
+          "timeout": "1800s",
+          "checks": [
+            {
+              "property": "holderEventuallyReleasedOnQueueOnly",
+              "stage": "exhaustive",
+              "co_violation": "Removing and readmitting a queue-only-ready holder can keep its held verdict for ever; alternating queued subsets at evaluation can keep every posted snapshot stale"
+            },
+            {
+              "property": "staleBecomesCurrentOnQueueOnly",
+              "stage": "exhaustive",
+              "co_violation": "Removing and readmitting a queue-only-ready holder can keep its held verdict for ever; alternating queued subsets at evaluation can keep every posted snapshot stale"
+            },
+            { "property": "readyReachesQueueOnQueueOnly", "stage": "exhaustive" },
+            { "property": "entryRespectsCurrent", "stage": "simulate" },
+            { "property": "holdersReady", "stage": "simulate" },
+            { "property": "holdersHigher", "stage": "simulate" },
+            { "property": "holdersConflict", "stage": "simulate" },
+            { "property": "highestNeverHeld", "stage": "simulate" },
+            { "property": "noRaceInOneTransition", "stage": "simulate" }
+          ]
+        },
+        {
+          "name": "unread-as-none-on-fixtures",
+          "patch": "tests/models/merge-window/faults/unread-as-none.patch",
+          "violates": "entryRespectsCurrentOnFixtures",
+          "timeout": "1800s",
+          "checks": [
+            {
+              "property": "holdersHigher",
+              "stage": "simulate",
+              "co_violation": "Treating an unread issue link as absent can invent strict precedence, and so hold a ready request that has no higher ready request"
+            },
+            {
+              "property": "highestNeverHeld",
+              "stage": "simulate",
+              "co_violation": "Treating an unread issue link as absent can invent strict precedence, and so hold a ready request that has no higher ready request"
+            },
+            { "property": "holdersReady", "stage": "simulate" },
+            { "property": "holdersConflict", "stage": "simulate" },
+            { "property": "windowNeverDequeues", "stage": "simulate" },
+            { "property": "noRaceInOneTransition", "stage": "simulate" }
+          ]
+        },
+        {
+          "name": "ignore-conflicts-on-fixtures",
+          "patch": "tests/models/merge-window/faults/ignore-conflicts.patch",
+          "violates": "holdersConflictOnFixtures",
+          "timeout": "1800s",
+          "checks": [
+            { "property": "entryRespectsCurrent", "stage": "simulate" },
+            { "property": "holdersReady", "stage": "simulate" },
+            { "property": "holdersHigher", "stage": "simulate" },
+            { "property": "highestNeverHeld", "stage": "simulate" },
+            { "property": "windowNeverDequeues", "stage": "simulate" },
+            { "property": "noRaceInOneTransition", "stage": "simulate" }
+          ]
+        },
+        {
+          "name": "no-queue-hold-on-fixtures",
+          "patch": "tests/models/merge-window/faults/no-queue-hold.patch",
+          "violates": "queuedConflictNeverFreeOnFixtures",
+          "timeout": "1800s",
+          "checks": [
+            {
+              "property": "entryRespectsCurrent",
+              "stage": "simulate",
+              "co_violation": "The sound rule holds the ready request whose head conflicts with a queued entry (`queueHoldFaultTest`); the faulty rule frees it, so it posts Free and current and is admissible, and `enter` sets `badEntry` because the sound `evaluateHeadIn` of the current facts still holds it"
+            },
+            { "property": "holdersReady", "stage": "simulate" },
+            { "property": "holdersHigher", "stage": "simulate" },
+            { "property": "holdersConflict", "stage": "simulate" },
+            { "property": "highestNeverHeld", "stage": "simulate" },
+            { "property": "windowNeverDequeues", "stage": "simulate" },
+            { "property": "noRaceInOneTransition", "stage": "simulate" }
+          ]
+        },
+        {
+          "name": "shared-head-per-member-on-fixtures",
+          "patch": "tests/models/merge-window/faults/shared-head-per-member.patch",
+          "violates": "topReachesQueueOnFixtures",
+          "timeout": "1800s",
+          "checks": [
+            {
+              "property": "holdersHigher",
+              "stage": "simulate",
+              "co_violation": "Each request at a shared head keeps its own verdict, so a request below the top is held by one that does not outrank the top"
+            },
+            { "property": "entryRespectsCurrent", "stage": "simulate" },
+            { "property": "holdersReady", "stage": "simulate" },
+            { "property": "holdersConflict", "stage": "simulate" },
+            { "property": "highestNeverHeld", "stage": "simulate" },
+            { "property": "windowNeverDequeues", "stage": "simulate" },
+            { "property": "noRaceInOneTransition", "stage": "simulate" }
+          ]
+        },
+        {
+          "name": "no-order-hold-on-fixtures",
+          "patch": "tests/models/merge-window/faults/no-order-hold.patch",
+          "violates": "orderEntrySafeOnFixtures",
+          "timeout": "1800s",
+          "checks": [
+            {
+              "property": "entryRespectsCurrent",
+              "stage": "simulate",
+              "co_violation": "The sound rule holds the entry the faulty one lets through, so the entry's sticky comparison with the sound verdict also fails"
+            }
+          ]
+        },
+        {
+          "name": "no-order-inheritance-on-fixtures",
+          "patch": "tests/models/merge-window/faults/no-order-inheritance.patch",
+          "violates": "orderConflictAcyclicOnFixtures",
+          "timeout": "1800s",
+          "checks": [
+            {
+              "property": "holdersHigher",
+              "stage": "simulate",
+              "co_violation": "A holder named without the inherited rank does not outrank the member it holds by the effective ranks the property reads"
+            }
+          ]
+        },
+        {
+          "name": "no-order-release-on-fixtures",
+          "patch": "tests/models/merge-window/faults/no-order-release.patch",
+          "violates": "orderHolderEventuallyReleasedOnFixtures",
+          "timeout": "1800s",
+          "checks": [
+            {
+              "property": "topReachesQueueOnFixtures",
               "stage": "exhaustive",
               "co_violation": "A hold that never lifts keeps the top ready request, whose order the facts have met, out of the queue for ever"
             }
@@ -2154,7 +2662,8 @@
         {
           "name": "same-stack-alias-on-stacks",
           "patch": "tests/models/merge-window/faults/same-stack-alias.patch",
-          "violates": "stackNeverHoldsItselfOnStacks"
+          "violates": "stackNeverHoldsItselfOnStacks",
+          "timeout": "1800s"
         },
         {
           "name": "same-stack-alias-deadlock-on-stacks",
@@ -2165,54 +2674,85 @@
         {
           "name": "per-layer-rank-on-stacks",
           "patch": "tests/models/merge-window/faults/per-layer-rank.patch",
-          "violates": "holdersHigherOnStacks"
+          "violates": "holdersHigherOnStacks",
+          "timeout": "1800s"
         },
         {
           "name": "no-stacks-on-stacks",
           "patch": "tests/models/merge-window/faults/no-stacks.patch",
-          "violates": "stackNeverHoldsItselfOnStacks"
+          "violates": "stackNeverHoldsItselfOnStacks",
+          "timeout": "1800s"
         },
         {
           "name": "top-layer-only-on-stacks",
           "patch": "tests/models/merge-window/faults/top-layer-only.patch",
-          "violates": "entryRespectsCurrentOnStacks"
+          "violates": "entryRespectsCurrentOnStacks",
+          "timeout": "1800s"
         },
         {
           "name": "no-order-hold-on-orders",
           "patch": "tests/models/merge-window/faults/no-order-hold.patch",
-          "violates": "orderEntrySafeOnOrders"
+          "violates": "orderEntrySafeOnOrders",
+          "timeout": "1800s"
         },
         {
           "name": "no-order-inheritance-on-orders",
           "patch": "tests/models/merge-window/faults/no-order-inheritance.patch",
-          "violates": "orderConflictAcyclicOnOrders"
+          "violates": "orderConflictAcyclicOnOrders",
+          "timeout": "1800s"
         },
         {
           "name": "order-after-entry-on-orders",
           "patch": "tests/models/merge-window/faults/order-after-entry.patch",
-          "violates": "queuedWorkPreservedOnOrders"
+          "violates": "queuedWorkPreservedOnOrders",
+          "timeout": "1800s"
         },
         {
           "name": "no-order-release-on-orders",
           "patch": "tests/models/merge-window/faults/no-order-release.patch",
           "violates": "orderHolderEventuallyReleasedOnOrders",
           "timeout": "12900s"
+        },
+        {
+          "name": "no-cap-on-cap-gap",
+          "patch": "tests/models/merge-window/faults/no-cap.patch",
+          "violates": "capRespectedOnCapGap",
+          "timeout": "1800s"
+        },
+        {
+          "name": "cap-lowest-first-on-cap-gap",
+          "patch": "tests/models/merge-window/faults/cap-lowest-first.patch",
+          "violates": "capByRankOnCapGap",
+          "timeout": "1800s"
+        },
+        {
+          "name": "early-give-way-on-cap-gap",
+          "patch": "tests/models/merge-window/faults/early-give-way.patch",
+          "violates": "giveWayOnlyPastReadGapOnCapGap",
+          "timeout": "1800s"
         }
       ],
       "depths": {
         "ci": {
           "limit": "5m",
+          "legs": [
+            { "name": "search", "stages": ["typecheck", "simulate", "exhaustive"] },
+            { "name": "tests", "stages": ["typecheck", "test"] },
+            { "name": "go", "stages": ["typecheck", "go-tests"] }
+          ],
           "simulate": {
             "seed": "6540",
-            "samples": 10000,
-            "steps": 30,
+            "samples": 2000,
+            "steps": 15,
             "main": "merge_window_checks.qnt",
-            "module": "merge_window_full"
+            "module": "merge_window_checks"
           },
           "exhaustive": {
-            "workers": 4,
-            "heap": "8G",
-            "timeouts": { "hold": "17200s", "temporal": "12900s" }
+            "workers": 1,
+            "heap": "3G",
+            "main": "merge_window_fast.qnt",
+            "module": "merge_window_fast_holder",
+            "timeout": "240s"
           }
         },
         "deep": {
@@ -2220,7 +2760,8 @@
             "samples": 50000,
             "steps": 30,
             "main": "merge_window_checks.qnt",
-            "module": "merge_window_full"
+            "module": "merge_window_full",
+            "timeout": "6300s"
           },
           "exhaustive": {
             "workers": 8,
@@ -2228,12 +2769,12 @@
             "main": "merge_window_deep.qnt",
             "module": "merge_window_deep",
             "timeouts": {
-              "hold": "3540s",
+              "hold": "17200s",
               "temporal": "600s",
               "violate": "60s",
               "witness": "240s",
               "fault": "300s",
-              "transpile": "200s"
+              "transpile": "1800s"
             }
           }
         }

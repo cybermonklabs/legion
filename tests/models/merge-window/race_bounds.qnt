@@ -30,4 +30,7 @@ module race_bounds {
   val orderEntrySafeInDepthThree = orderEntrySafe
   val orderConflictAcyclicInDepthThree = orderConflictAcyclic
   val queuedWorkPreservedInDepthThree = queuedWorkPreserved
+  val capRespectedInDepthThree = capRespected
+  val capByRankInDepthThree = capByRank
+  val giveWayOnlyPastReadGapInDepthThree = giveWayOnlyPastReadGap
 }

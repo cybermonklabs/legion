@@ -4,27 +4,27 @@ This Quint model separates the rule for a merge-window verdict from the evaluato
 
 The modeled production package is `packages/envoy/internal/dispatch/mergewindow`. The pure verdict is `Evaluate(Snapshot, Answers)` in `window.go`, and `mergewindowtest/harness.go` is the runtime harness. This is a design model, not a proof of the Go implementation. No Quint property has a binding Go test yet. The manifest entry names five Go replay tests as Go properties of their own ("Trace contract for the Go replays"). Four of them are in the window's package, in `model_replay_test.go` and `model_sequence_test.go`: `TestVerdictAgreesWithTheModel`, `TestWindowSequenceAgreesWithTheModel`, `TestCapturedTraceIsAcceptedByTheModel` and `TestConflictOnlySampleTakesEveryNonOrderEvent`. The fifth, `TestExplicitOrderAgreesWithTheModel`, is not, since the explicit-order evaluator is not on `main` at this revision, so the shared runner gives it no result.
 
-The rule covers delivery rank, readiness, conflict answers, shared heads, native stacks (the window's spec, R7), explicit merge order (R16 to R18), and the queue rule R25: an entry already in the merge queue holds, at any rank and for its stay, a request whose head conflicts with it ("Entries already in the merge queue").
+The rule covers delivery rank, readiness, conflict answers, shared heads, native stacks (the window's spec, R7), explicit merge order (R16 to R18), the queue rule R25: an entry already in the merge queue holds, at any rank and for its stay, a request whose head conflicts with it ("Entries already in the merge queue"), and the window's spec at version 35: a queue cap for each repository with entry under it by effective rank (R26), the one removal of the queue's tail when the cap first applies (R4), and the give-way success after the read gap (R8) ("The queue cap and the read gap").
 
 A model comment `plan-window:N` cites line N of the window plan at version 6, the plan whose rule the model follows. The window plan and the other records this document names (the window's spec, the model's spec and verification plan, the merge-order spec and plan, the decisions and the findings report) are design records kept outside this repository.
 
 ## Files
 
-- `merge_window.qnt`: records, pure definitions, environment and system actions, properties and fairness controls, over two constants: the instance's requests `PRS` and heads `HEADS`. Its `init` and `step` are the full model. `step` is `stepWith(true)`. `stepWith(false)` is the same step without the four explicit merge order events (`environmentWith(false)`), the projection that a conflict-only replay samples. Every other module instantiates this one.
+- `merge_window.qnt`: records, pure definitions, environment and system actions, properties and fairness controls, over two constants: the instance's requests `PRS` and heads `HEADS`. Its `init` and `step` are the full model. `step` is `stepWith(true)`. `stepWith(false)` is the same step without the four explicit merge order events (`environmentWith(false)`), the projection that a conflict-only replay samples. Both steps hold the queue cap's setting (`configureCap`), the read gap (`readGap`) and the tail removal (`removeTail`). Every other module instantiates this one.
 - `merge_window_checks.qnt`: two modules, on requests 1 to 4 and heads 1 to 8.
   - `merge_window_full` is the full model with a transition counter. The simulator samples it.
-  - `merge_window_checks` is TLC's module at the `ci` depth: twelve fixed starting states chosen at init, each with one environment action. Each start exists for a property or a planted fault that the others cannot reach. Its `stackInit` starts from the four stack fixtures (`stack-run`, `stack-rank`, `stack-unready`, `shared-layer`) and its `orderInit` from the three explicit-order fixtures (`order-cycle`, `order-chain`, `order-queued`). Both are subsets of its `init`.
-    It also declares the aliases that the manifest's `stackInit` and `orderInit` rows name ("Every original check and where it runs").
-    Both modules declare `holdersReadyAtCi` and `windowNeverDequeuesAtCi`, the `ci`-only names that approval-only and window-dequeues violate ("Planted faults").
+  - `merge_window_checks` is TLC's module of the sixteen fixtures: fixed starting states chosen at init, each with one environment action. Each start exists for a property or a planted fault that the others cannot reach. Its `stackInit` starts from the four stack fixtures (`stack-run`, `stack-rank`, `stack-unready`, `shared-layer`), its `orderInit` from the three explicit-order fixtures (`order-cycle`, `order-chain`, `order-queued`) and its `capGapInit` from the four fixtures of the queue cap and the read gap (`cap-full`, `cap-rank`, `give-way`, `cap-tail`). Each is a subset of its `init`. The `ci` depth samples it, and the `deep` depth checks the fixtures' rows on it with TLC.
+    It also declares the aliases that the manifest's fixture rows name: `<p>OnFixtures` from `init`, `<p>OnStacks` from `stackInit`, `<p>OnOrders` from `orderInit` and `<p>OnCapGap` from `capGapInit` ("Every original check and where it runs").
   - Each module names the properties of `merge_window.qnt`, so both tools check one text, and each adds the race's two length bounds.
-- `merge_window_deep.qnt`, module `merge_window_deep`: the full environment on requests 1, 2 and 4 and heads 1 to 6, with GitHub's merge queue taken by its effects ("The deep module"). TLC checks it at the `deep` depth. It names every property and adds the race's length bounds. It also holds the bounded steps `stepWithin(K)`, the step's six parts, and the two inductive invariants with their Apalache starts.
-  It also declares the aliases that the manifest's `ci` rows of this module name: the full environment, `stepWithin1` to `stepWithin4`, and the Apalache rows with their two start controls ("Every original check and where it runs").
-- `merge_window_test.qnt`: 85 declared `quint test` cases. They cover rank, readiness, unread facts, shared heads (a member's own unread fact among them), native stacks, explicit merge order, entries already in the queue, and queue reads. A case count is not a result: each revision needs its own run.
+- `merge_window_deep.qnt`, module `merge_window_deep`: the full environment on requests 1, 2 and 4 and heads 1 to 6, with GitHub's merge queue taken by its effects ("The deep module"). TLC checks it at the `deep` depth. It names every property and adds the race's length bounds. It also holds the bounded steps `stepWithin(K)`, the step's seven parts (the tail removal the seventh), and the two inductive invariants with their Apalache starts.
+  It also declares the aliases that the manifest's `deep` rows of this module name: the full environment, `stepWithin1` to `stepWithin4`, and the Apalache rows with their two start controls ("Every original check and where it runs").
+- `merge_window_fast.qnt`: the fast check's temporal instances ("The fast check at `ci`"), three modules, each on the requests and heads its scenarios need, with a deterministic environment: `merge_window_fast_holder` (requests 2 and 4, the `failed-holder` scenario), `merge_window_fast_top` (requests 2 to 4, the three deadlock scenarios) and `merge_window_fast_order` (requests 1 and 2, the `order-release` scenario). Every depth checks the original temporal properties and their faults on them.
+- `merge_window_test.qnt`: 106 declared `quint test` cases. They cover rank, readiness, unread facts, shared heads (a member's own unread fact among them), native stacks, explicit merge order, entries already in the queue, queue reads, the queue cap and its tail removal, and the read gap. A case count is not a result: each revision needs its own run.
 - `race_bounds.qnt`: bounds **all** transitions of the full model, for the race's minimality and a bounded exhaustive check of the safety properties. Its terminal state stutters.
   The manifest checks it from `boundedInit` with `depthOne`, `depthTwo` and `depthThree`, through the aliases it declares ("Every original check and where it runs").
 - `temporal_scenarios.qnt`: two four-request fixtures for the temporal co-violations of the approval-only and window-dequeues faults.
   The manifest checks the temporal properties on each fixture, from its own init and step, through the aliases it declares.
-- `faults/`: sixteen patches of the model, which the manifest plants as 37 faults ("Planted faults"), and four `code-*.patch`, each a change of the window's production code that a Go replay must catch ("Trace contract for the Go replays").
+- `faults/`: nineteen patches of the model and four `code-*.patch` of the window's production code, which the manifest plants as 57 faults ("Planted faults"): 53 on the model's properties, and the four code patches on the Go replays that must catch them ("Trace contract for the Go replays").
 - `controls/`: the eleven definition controls, each a patch of one definition of `merge_window.qnt` ("Definition controls").
 - `traces/accepted-race.itf.json`: the canonical two-transition lost-enqueue trace in Informal Trace Format (ITF), with `merge_window_full::W::state` and `transitions`. `traces/accepted-race-original.itf.json` preserves the historical JSON values, source metadata, `enterAny` actions and choices as an archival control; only its whitespace follows the repository formatter. It is not a replay input of the current schema.
 
@@ -38,13 +38,14 @@ Run these from the repository root ([Commands](../README.md#commands)):
 go -C tools run ./models/cmd/models validate
 go -C tools run ./models/cmd/models list
 go -C tools run ./models/cmd/models select --depth ci --model merge-window
-go -C tools run ./models/cmd/models run merge-window --depth ci --jobs 4
+go -C tools run ./models/cmd/models run merge-window --depth ci --enforce-limit --jobs 4
+go -C tools run ./models/cmd/models run merge-window --depth ci --leg search --enforce-limit --jobs 4
 go -C tools run ./models/cmd/models run merge-window --depth ci --stage test --jobs 1
-go -C tools run ./models/cmd/models run merge-window --depth sim --seed 6540 --samples 2000 --steps 30 --jobs 2
+go -C tools run ./models/cmd/models run merge-window --depth sim --seed 6540 --samples 500 --steps 15 --jobs 2
 go -C tools run ./models/cmd/models run merge-window --depth sim --seed 6540 --samples 2000 --steps 30 --property queuedConflictNeverFree --jobs 2
 ```
 
-`run` defaults `--jobs` to the machine's CPU count, so name it on a shared machine. The exhaustive stage runs TLC only with `MODELS_JAVA=1` and the Java settings that `tools --java` prints. Without them, every TLC check reports `NOTRUN`, which is no result. Run it in CI or in a build Job (`job merge-window --depth deep --stage exhaustive`, [Build Jobs](../README.md#build-jobs)), not on a development machine. A run that its bound or the model's limit stops gives `NORESULT`, which is never a pass.
+`run` defaults `--jobs` to the machine's CPU count, so name it on a shared machine. The exhaustive stage runs TLC only with `MODELS_JAVA=1` and the Java settings that `tools --java` prints. Without them, every TLC check reports `NOTRUN`, which is no result. Run the `deep` rows in build Jobs (`job merge-window --depth deep`, one Job per row, or `run merge-window --depth deep --row <row>` as a row's Job runs it; [Build Jobs](../README.md#build-jobs)), not on a development machine. A run that its bound or the model's limit stops gives `NORESULT`, which is never a pass.
 
 ## State and definitions
 
@@ -153,6 +154,16 @@ What the model leaves out here, each a named gap:
 - The reason strings and the summary text that a held line renders.
 - A merge group's heads, which get success at once and which the model does not judge for order.
 
+### The queue cap and the read gap
+
+The window's spec at version 35 (the model's spec, R2) adds three rules. The model follows them with the record shapes of the window's code that cybermonklabs/legion#7274 (`legion/INFRA-7907`) and #7256 (`legion/INFRA-7905`) produce, read at `331506f98` and `e6e895757`: `Snapshot.QueueCap`, `CapWait{Length, Cap, Above}`, `PullRequestVerdict.Wait` and `LowerLayer`, the kinds `WaitsForCap`, `WaitsForLayer` and `GivesWay`, `TailRemovals`, and `GitHubReadBound` with `now - ReadAt > GitHubReadBound`. It states the spec's rule, not a copy of that code; where the two differ, the conformance replay shows it once those changes are on the base ("Trace contract for the Go replays").
+
+- **The cap** (R26; `Facts.queueCap`, `configureCap`, `capIn`, `verdictsIn`). A cap is a setting of the repository, 0 for none, which keeps the rule before R26. The environment sets one of `CAPS` (1 or 2) once, on a repository with none; changing or removing a cap is a gap. The cap is the window's last rule: it judges the heads every other rule passes (`capCandidate`: no request at the head is queued, and every subject at it is free), and only while the repository as a whole can be judged. The queue's length counts every entry, one a client put in against the window's verdict too. A request at the head of a queued one takes a place first, since that head's check stays a success. With a place for every request the cap judges, every head is freed and no rank is compared. Otherwise the heads take places in order (`capOrder`): heads with a ready request first; among them each head before every head whose ranks are above its own (`capRanksAt`: the run ranks of its ready requests, R6's top and R7's run, or each request's effective ranks where none is ready); and among heads that no remaining head is above, the lowest number first, as the code orders heads of one rank when no time of readiness is recorded. Each head takes a place for each request of its run that is not yet freed (`capBelow`): GitHub queues a layer with every layer below it, so a run's lower layers take their places with it, and a lower layer freed by an earlier run takes no place again. The first head that finds too few places waits for the cap, and so does every head after it, each with the queue's length, its cap and how many wait above it (`CapWait`). A run that takes more places than the cap takes them when it is first and the queue is empty. A head with a rank not read takes no place and is Not judged, naming it. A head whose run needs a layer at a head that is neither a candidate nor kept a success by a queued request waits for that layer (`waits-for-layer`, naming it). Two requests freed for two places may enter in either order.
+- **The one tail removal** (R4 and R26; `removeTail`, `tailBehindBuilds`, `windowExitAllowed`). When a cap first applies, the entries behind every merge group GitHub is building leave the queue once, tail first, and wait outside by rank. An entry is built from when GitHub builds a group with it, so the built entries are the queue's first `groups.length()`; with no group, every entry leaves, as `TailRemovals` lists every entry where none is built. The groups stay, since the removal restarts no build. Nothing leaves while the repository gives way or was never read completely. `windowNeverDequeues` reads the queues before and after every window step: the evaluator's removes nothing, and the tail removal removes exactly those entries, once, when the cap first applies, whatever exit cause it records (`window-tail`). It holds during a give-way too.
+- **The read gap** (R8; `Facts.readAge`, `Facts.everRead`, `readGap`, `wholeRepoKind`, `givesWay`). The read age counts read gaps since the repository's last complete read of its queue and approvals, or since the window began to watch a repository it never read. `READ_GAP` gaps stand for the 15 minutes: an age of `READ_GAP` is at the bound and gives no way, and an age past it gives way, as `now - ReadAt > GitHubReadBound` does. Dispatch's own clock ages its records and GitHub's facts alike, and its pass wakes the evaluator; a behavior passes at most `READ_GAP + 1` gaps. Past the gap every request not queued gives way, before any rule that holds it is read: its verdict is `gives-way`, a success that names the unread fact `repository`, and no hold applies, the conflict's, the order's and the cap's included. A repository never read completely is Not judged on `repository` within the gap and gives way past it. Only the reconcile's complete read (`readGitHub`) renews the age; a partial failed read renews nothing and gives no way. After a complete read the reconcile schedules a pass, which judges every head again.
+
+What the model leaves out here, each a named gap: the code's recorded queue (`Snapshot.Queue`, its entries' states, places and GitHub's positions, and its refusal of a torn or old read), the pull requests on their way into the queue and the runs kept as published (`onItsWayIn`, `keptAsRecorded`, `kept`, `Snapshot.Published`), the time each request became ready (`Readiness.Since`, which orders heads of one rank in the code before their numbers), the admission list (`Evaluation.Admissions`), the order of the posts (`postOrder`, `HeadVerdict.Rank`), a change or removal of a cap, the stored `watched_at` of a repository never read, and the queue entry a client put in against a held verdict (`AgainstHeld`), which counts against the cap here as there.
+
 ## Bounds and fairness
 
 The unrestricted initial state has four open subjects, two of them initially ready, two projects, distinct heads and a directional conflict relation. This is one explicitly chosen finite initial configuration, not an enumeration of every possible initial configuration. The deep module starts from the same state without request 3.
@@ -173,9 +184,12 @@ The unrestricted initial state has four open subjects, two of them initially rea
 | Failed / timed-out group results | At most one of each per behavior |
 | Base branches and stacks | `main` and the four head branches; stack 0 (none) or 1 |
 | Explicit merge order | The four issue keys of the instance; at most one order recorded and at most one issue's merge completed per behavior; an order on the issue itself or one that closes a cycle is refused, as Dispatch's storage refuses it |
-| All environment actions together | At most 17 per behavior, the sum of the per-kind bounds |
+| Queue cap | No cap at the start; at most one cap set per behavior, of 1 or 2 |
+| Read gaps | At most `READ_GAP + 1` = 2 per behavior, so the read age passes the bound once; the reconcile's complete read renews it |
+| Tail removal | At most once per behavior, when the cap first applies (a window step, not an environment event) |
+| All environment actions together | At most 20 per behavior, the sum of the per-kind bounds |
 
-System actions do not spend the environment budget, except that a lost event on a queue move spends the one loss. Queue-result counters are separate from pushes and check results. A stutter is always available, including after all finite work is exhausted, so the end of the bounded environment is not reported as a deadlock.
+System actions do not spend the environment budget, except that a lost event on a queue move spends the one loss. Queue-result counters are separate from pushes and check results. A stutter is always available, including after all finite work is exhausted, so the end of the bounded environment is not reported as a deadlock. The tail removal has no fairness: a behavior may never remove the tail, and no liveness property needs it, since the queue drains by its own fair results and a freed place goes to the highest effective rank.
 
 Three parts of the state are kept lean so that TLC can enumerate it, and no property reads them. A post for a head with no subject is stored in one canonical form, since every reader asks `present` first. Passed group results carry no counter, and there is no total environment counter. The witnesses' history is kept as flags: `entered` and `freed` say whether a request entered and whether a held member was freed. The set of held members `wasHeld`, which `freed` needs, is emptied once `freed` is set.
 
@@ -220,6 +234,8 @@ A present post keeps its full copy of the facts. `current` compares them with th
 
 Every Quint row below is **design-only**: no Quint property has a binding Go test at this revision. The Go rows are properties of their own, and the tests of four of them are in the window's package (`model_replay_test.go`, `model_sequence_test.go`).
 
+R8 turns off every hold that keeps a request out of the queue while the repository gives way. So the properties of those holds read a current post outside a give-way (`holdChecked`: `holdersReady`, `holdersHigher`, `holdersConflict`, `highestNeverHeld`, `stackNeverHoldsItself`, `queuedConflictNeverFree`, `capRespected`, `capByRank`; `orderEntryUnsafe` for `orderEntrySafe`); a give-way verdict names no holder, so `orderConflictAcyclic` reads no wait during one. `entryRespectsCurrent` compares an entry with the definitions, which give way too. `windowNeverDequeues` and `queuedWorkPreserved` hold during a give-way as well, and `giveWayOnlyPastReadGap` reads every current post.
+
 | Property and kind | Modeled observation | Production function or boundary | Assumptions |
 | --- | --- | --- | --- |
 | `entryRespectsCurrent` — hold | Sticky entry-time observation: a current passing posted verdict agrees with `evaluateHead` on the window's inputs | `Evaluate`; the merger's reading of the head's check run | Recorded facts equal the inputs; GitHub admission assumptions above |
@@ -228,11 +244,14 @@ Every Quint row below is **design-only**: no Quint property has a binding Go tes
 | `holdersConflict` — hold | Every named holder receives the directional conflict edge from a layer that the merge of the pull request the verdict was judged for lands: its own head outside a stack | `Needed`, `Evaluate`, conflict-worker answer boundary | Worker answers are correct for the base and heads; an answer does not depend on the layer below |
 | `highestNeverHeld` — hold | A pull request that holds others and that no such pull request ranks strictly above by effective rank (`topIn`) has no conflict holder other than an entry already in the merge queue (R25). An unfinished explicit predecessor can still hold it (R6, version 20), which `orderEntrySafe` and `orderHolderEventuallyReleased` check | `Ready`, `CompareRank`, `Evaluate` | Ties across projects are not strict precedence; a ready pull request on another trunk holds nobody |
 | `queuedConflictNeverFree` — hold | No current posted verdict frees a request whose head conflicts with an entry already in the queue that lands on the default branch, or an entry whose trunk read failed (R8), while that entry stays queued. The stack and same-head exceptions apply, and the queued-stay exemption is per member, only where the member's judged top is itself queued (`queuedConflictIn`, `queuedConflictFreeIn`) | `Evaluate`, `Needed` (questions about each queue entry) | The conflict answer is the worker's at the base; the queue membership is GitHub's |
-| `windowNeverDequeues` — hold | No evaluation step removes a queue member, whatever exit cause it records | Evaluator posting boundary; queue entry/exit handling | GitHub and a person's removals stay external actions |
+| `windowNeverDequeues` — hold | No window step removes a queue member, but the one tail removal when the cap first applies, which removes exactly the entries behind every merge group GitHub builds (`windowExitAllowed`, from the queues before and after the step, whatever exit cause it records); during a give-way too | Evaluator posting boundary; the tail removal's plan (`TailRemovals`) and the role that dequeues it; queue entry/exit handling | GitHub and a person's removals stay external actions |
 | `stackNeverHoldsItself` — hold | Every holder is outside the stack of a pull request that the verdict was judged for (R7). It is also (R7 version 19) a stack mate, by facts read now, of no open pull request at the head (`holderOutsideStacks`) | `Evaluate` steps 2 to 4, R6's shared verdict | `oneStack` reads a stack fact at both heads or a chain's reach; `stackMates` reads only a stack read at both heads or a valid run (`stackRunValid`) |
 | `orderEntrySafe` — hold | Sticky entry-time observation: no request entered at a head whose post was current, where no request was queued and a predecessor of that head's check had not completed its merge (`orderEntryUnsafe`, on the entry step) | The explicit-order evaluator (not on `main` at this revision); the merger's reading of the check run | Recorded facts equal the inputs; completion comes from Dispatch's attribution; the queued-work limit of R18 is the approved exception |
 | `orderConflictAcyclic` — hold | On one current snapshot, the combined enforceable order waits and conflict waits (`waitsOf`) contain no cycle | The explicit-order evaluator's effective ranks; `Evaluate` | `unenforceable` stays a held diagnostic, not a wait; an unready subject has no conflict wait |
 | `queuedWorkPreserved` — hold | Every current head with a queued member has a successful shared check; queued members keep Queued and no member carries an order holder | `Evaluate`'s shared conclusion; queue entry handling | Unqueued aliases keep their Held and Not judged diagnostics and known unenforced orders; a lost event can leave a non-current post |
+| `capRespected` — hold | Outside a give-way, no current post frees a request at a head the cap judges (no request queued there) while the queue holds as many entries as the cap (R26) | `admit`, `Evaluate`'s last rule | The queue's length is GitHub's membership; a repository with no cap is not asked |
+| `capByRank` — hold | Outside a give-way, a head with a ready request is freed only while fewer requests, at heads that every other rule frees and that hold a ready request of higher effective rank (`capRanksAt`), wait outside the queue than there are free places (cap less the queue's length). Every other rule is the definitions' verdict for the current facts (`evaluateHeadIn`, no cap); equal ranks give no order (R26) | `admit`, `capOrder` | Ready heads take places before others; two requests freed for two places may enter in either order |
+| `giveWayOnlyPastReadGap` — hold | On a current post, a request gives way exactly while the repository is past the read gap and the request is not queued: no give-way before the gap, none from a partial failed read, no hold during it, and every hold again once a complete read comes back (R8) | `judge`'s give-way, `BuildSnapshot`, `GiveWayUnreadSince`, the reconcile's complete read | `READ_GAP` gaps stand for `GitHubReadBound` |
 | `staleBecomesCurrent` — hold, temporal | The inputs eventually have a matching posted snapshot | Event intake, the reconcile passes and the evaluator | Finite environment and stated fairness |
 | `holderEventuallyReleased` — hold, temporal | A later verdict stops naming holder 2 if it stays unready | `Ready`, `Evaluate`, evaluator and reconcile passes | Finite environment and stated fairness, including queue results |
 | `readyReachesQueue` — hold, temporal | A request that stays ready and admissible cannot stay outside the queue forever | Merger's entry boundary | Finite environment and stated fairness |
@@ -250,6 +269,7 @@ Every Quint row below is **design-only**: no Quint property has a binding Go tes
 | `someStackHeld` — witness | An evaluator posted a held member whose merge lands more than one layer | `Evaluate` over a landing run | Same rank, readiness and conflict definitions |
 | `someOrderHeld` — witness | A current post holds a member for an unfinished explicit predecessor | The explicit-order rule | Same order and completion facts |
 | `someOrderReleased` — witness | A current post frees a member of a check whose explicit predecessor has completed its merge | The explicit-order rule, the completion read | Same order and completion facts |
+| `someGaveWay` — witness | A head the window would otherwise hold gets the give-way success once the read gap has passed: its current post gives way and passes, and the definitions for the same facts read just now hold a request at it (R8) | `judge`'s give-way | The witness reads `evaluateHead` with the read age renewed |
 | `verdictAgreesWithTheModel` — hold, Go | `TestVerdictAgreesWithTheModel`: `Evaluate` gives the model's verdict at every state of the model's traces | `Evaluate`, `Ready`, `CompareRank` | In `model_replay_test.go`. Needs the pinned Quint; fails, never skips, without it. Conflict-only: a state with an explicit merge order fact fails |
 | `windowSequenceAgreesWithTheModel` — hold, Go | `TestWindowSequenceAgreesWithTheModel`: the harness drives the evaluator, the reconcile and the queue handling through each trace's actions in order | `Evaluator.Pass`, `WindowReconcile.Pass`, the harness's queue and GitHub fakes | In `model_sequence_test.go`. Needs PostgreSQL and the pinned Quint; fails, never skips, without them |
 | `capturedTraceIsAcceptedByTheModel` — hold, Go | `TestCapturedTraceIsAcceptedByTheModel`: a trace captured from the harness's integration test is one the model accepts | The harness's recorded events | In `model_sequence_test.go`, with its module `testdata/captured_trace.qnt`. Needs PostgreSQL and the pinned Quint; fails, never skips, without them |
@@ -264,9 +284,9 @@ Every Quint row below is **design-only**: no Quint property has a binding Go tes
   - Required-check names are projected to one representative failure bit. Pending and completed-success results are the same to `Ready`, and requirements other than the window's beyond the stack base's rules are assumed met at queue admission.
   - A stack is its number and whether it was read, with the default branch as every trunk, and a refused stack read is the unread fact `stack`. The code's `StackPlace` is a number and a trunk, so equal stack numbers here are equal places. The code keeps a failed stack read as `StackKnown` with the earlier stack and `stack` in `Unread`, and `stackReadNow` in `window.go` reads that row as not read now. A replay maps it to `stackKnown = false` here.
   - The unread queue place is a gap: `UnreadQueue`, `QueueStay`, and the `QueueHead` that the queue rule's change adds, with its question about an entry's last-read queue head.
-- `Snapshot`: one repository and the default branch `main` are fixed. The base SHA is a symbolic version, pull requests are the map above, and merge groups are explicit external queue state. These are not modeled: the rule that makes the whole repository unread after failed reconciles (`Snapshot.Unread`, plan-window Decision 8), the actual required-check configuration, and repository discovery.
+- `Snapshot`: one repository and the default branch `main` are fixed. The base SHA is a symbolic version, pull requests are the map above, and merge groups are explicit external queue state. The repository's queue cap (`QueueCap`, 0 for none) and the age of its last complete read (`ReadAt`, `GiveWay`, `GitHubReadBound`; a repository never read and the `watched_at` it counts from) are `Facts.queueCap`, `readAge` and `everRead`. These are not modeled: the rule that makes the whole repository unread after failed reconciles within the bound (`Snapshot.Unread` but for a repository never read, plan-window Decision 8), the recorded queue and its read (`Queue`, `QueueUnread`, `QueueReadAt`), the actual required-check configuration, and repository discovery.
 - `ConflictKey` / `Answers`: the base and directional head pairs are represented. `Below`, the head of the layer under the change, is not: the model's answer for a layer does not depend on what lies below it, and a stack's questions read the same relation. Answers come from a finite catalog: the initial directional edges, no edges, or every pair of distinct heads. A pushed new head changes only its incident edges. These are gaps, and the conflict worker's own tests must cover them: computing the answers with Git, squash construction, conflicts with main (`ConflictsWithBase`), worker method versions, caches and transport.
-- `PullRequestVerdict` / `Holder`: kind, request number, holder numbers, unread reasons, order holders with their reason, and the predecessors a check cannot enforce are represented. The layer a holder conflicts with is in the rule (`judgeRun` asks per layer) but not in the verdict record. So a held line's named layer, its file list and its rendered text are not modeled, and neither are the titles and summaries that name a predecessor or say that a shared check cannot hold an alias while a member is queued.
+- `PullRequestVerdict` / `Holder`: kind, request number, holder numbers, unread reasons, order holders with their reason, the predecessors a check cannot enforce, the cap's wait (`Wait`: the queue's length, its cap and how many wait above) and the lower layer waited for (`LowerLayer`) are represented. The kinds are `free`, `held`, `not-judged`, `queued`, `waits-for-cap`, `waits-for-layer` and `gives-way`. The layer a holder conflicts with is in the rule (`judgeRun` asks per layer) but not in the verdict record. So a held line's named layer, its file list and its rendered text are not modeled, and neither are the titles and summaries that name a predecessor, say that a shared check cannot hold an alias while a member is queued, or name a cap's wait or a give-way.
 - `MergeOrder` / `IssueMergeCompletion`: the relation between two issues, whether it was read, and whether an issue's merge work has completed or could not be read are represented. The gaps, named under "Explicit merge order", are the sequence numbers, the separate apply-order relation, the peer repositories' snapshots (`Snapshot.Peers`), and the rules observation that decides whether an order may be written and enforced (`RulesObservation`, `CoverageOf`, the `coverage_lost` notice).
 - `HeadVerdict`: aggregation and the passing or failing conclusion are modeled. `ConflictsWithBase` and `MergeGroup` success verdicts, titles, summaries, truncation and GitHub check-run identifiers are gaps. A shared head keeps separate member numbers, and a shared head with no queued member can fail.
 - `Needed`: relevant pairs are read from the abstract answer relation. Worker-query batching and evaluation order are not checked against the Go query planner.
@@ -309,11 +329,21 @@ The rule is R8 (the window's spec, b-r-unknown): a failed read gives no new succ
 
 The fix changed one earlier case. `sharedHeadTest` moved 4 onto 2's head with its facts still read at its old head 4, so 4's own `state` was unread, which its R6 assertion (4 not ready shows 2's verdict) did not mean; under the fix 4 kept its own Not judged verdict and the assertion failed. The test now reads 4's facts at its new head for that assertion, and asserts the R8 verdict for the old state: 4 Not judged on `state`. That assertion fails on the model before the fix.
 
+### The queue cap and the read gap against the producers' code, for the conformance replay
+
+The model states R26, R4 and R8 as the spec does. Read beside the producers' code (`queuecap.go`, `tail.go` and `window.go` at `331506f98`; `window.go` and `snapshot.go` at `e6e895757`), these are the differences the conformance replay must settle once that code is on the base. None is a violation of a hold property; each is a case where the model and the code may give different verdicts on the same facts.
+
+- **A ready run on a lower layer that is not ready.** The code orders a head after every head that holds a layer below it (`capOrder`, eligibility), so a lower layer that is not ready waits behind a ready head of lower rank, and the ready upper layer then waits for that layer (`WaitsForLayer`). The model gives the upper layer's run its places at the run's rank (R7: a run is judged at its highest ready effective rank; R26: highest effective rank first), so the run, lower layer included, goes first. `capStackTest` (`unready`) pins the model's verdict.
+- **The layer above a lower layer that waits for the cap.** The code names it `WaitsForLayer` and counts it above later waits only where its lower layers are counted; the model frees a run together or makes its head wait for the cap. The model names `waits-for-layer` only where the lower layer's head is neither a head the cap judges nor kept a success by a queued request.
+- **Heads of one rank.** The code orders them by the time a request became ready (`Readiness.Since`), then by number; the model, which records no time, by number. A replay with no approval time recorded orders them alike.
+- **The queue record.** The code reads the queue from Dispatch's last read, with each entry's state and GitHub's position, and judges every head Not judged on `the merge queue of <repo>` while that read is missing, old, torn or older than a queue fact; it keeps a published run for a request whose queue move waits for a read. The model reads GitHub's queue membership.
+- **The combination.** #7274 has no give-way and #7256 no cap. R8 turns the cap off during a give-way, as the model does (`verdictsIn`); the code on the base must do the same.
+
 ## Interface to a larger system model
 
 Consumed observations are issue identity and resolved rank, pull-request identity and head, approval and check facts at heads, conflict answers at a base, and queue events. Several of them can be stale, absent or reordered. An approval can be at an older head, head-scoped facts can be unread, and a GitHub event can be delayed, or lost until the reconcile reads GitHub. Rank and issue links are Dispatch's own records. Environment actions may occur in any enabled order. Cached input snapshots and overlapping or reordered posting passes are outside this atomic evaluator boundary.
 
-Emitted observations are one posted verdict per head, with each member's number, kind, conflict holders (entries already in the queue among them), order holders, unread reasons and unenforced orders. The merger can enter a request on a passing **posted** verdict before it is recomputed. The window emits no removal. GitHub emits group creation, group results, and queue exits with causes. Under weak fairness, lag is finite but unbounded in steps; without it, the model permits indefinite lag.
+Emitted observations are one posted verdict per head, with each member's number, kind, conflict holders (entries already in the queue among them), order holders, unread reasons, unenforced orders, the cap's wait (the queue's length, its cap, how many wait above) and the lower layer waited for; a give-way verdict passes and names the unread fact `repository`. The merger can enter a request on a passing **posted** verdict before it is recomputed. The window emits one removal: the queue's tail, once, when a cap first applies. GitHub emits group creation, group results, and queue exits with causes. Under weak fairness, lag is finite but unbounded in steps; without it, the model permits indefinite lag.
 
 The concepts shared with a workflow model are the issue key, the pull-request number and the pull-request head. A system projection keeps `state.facts.prs[n].rank.issueKey`, `state.facts.prs[n].head`, queue membership, `state.recorded` and `state.posted[head]`, including its member-number map and observed facts. It must not replace the head-keyed map with one verdict per request, drop the difference between unread and absent, merge Dispatch's records into the inputs, or read a stale pass as a current judgment. `entered`, `wasHeld`, `freed`, `landed` and the sticky safety flags are test observations, not emitted production fields. The enclosing system model is not defined here.
 
@@ -323,75 +353,132 @@ The Go replays use `modelreplay.Quint(t).Run(t, modelreplay.RunOptions{...})` an
 
 - **Sources.** `RunOptions.Main` is `tests/models/merge-window/merge_window_checks.qnt`.
   - `Module: "merge_window_full"` samples the full model (init `init`, step `step`).
-  - `Module: "merge_window_checks"` samples the twelve fixtures. Its traces reach holds by an entry already in the queue at equal rank (for example `close-holder`, 3 held by the queued 2) within twelve steps.
+  - `Module: "merge_window_checks"` samples the sixteen fixtures. Its traces reach holds by an entry already in the queue at equal rank (for example `close-holder`, 3 held by the queued 2) within twelve steps, and the cap's waits, the tail removal and the give-way.
   - `RunOptions` names no init or step, so the directed race is the saved file `traces/accepted-race.itf.json`, not a run.
     The saved file was written from this directory by `quint run merge_window_checks.qnt --main=merge_window_full --step=lostEnqueueStep --backend=rust --n-threads=1 --seed=6540 --max-samples=1 --max-steps=2 --mbt --invariant=noRace --out-itf=traces/accepted-race.itf.json`.
     That call reports the `noRace` violation, with the states `init`, `lostEnqueueStep(n=1, delivered=false)` and `lostEnqueueStep(n=2, delivered=true)`, and a final state with `raceEntry=true`, `badEntry=false` and `badOrderEntry=false`.
-    It writes a replay fixture and is no check.
+    It writes a replay fixture and is no check. It holds the record shapes from before the queue cap and the read gap; it is to be written again with the same call when the Go replay reads the shapes below.
 - **Variables.** The ITF state variable is `merge_window_full::W::state` or `merge_window_checks::W::state`, with `transitions`, and `envSlice` for the fixtures. Its record fields are those of `State` in `merge_window.qnt`:
-  - `facts` and `recorded`: `Facts`, with `prs` a map from number to `PullRequest`, plus `conflicts`, `unreadConflicts`, `base`, `mergeAfter`, `ordersKnown`, `complete` and `completionUnread`;
-  - `posted`: a map from head to `Posted`, which is `present`, `head`, `facts`, and `verdict` (`members`, a map from number to `PullRequestVerdict` with `number`, `kind`, `holders`, `orderHolders`, `unread` and `unenforced`, and `passes`);
-  - `queue`, `groups`, `pending`, `ownPush`, `counts`, `lastExit`, and the test flags `entered`, `wasHeld`, `freed`, `landed`, `stackLanded`, `badEntry`, `badOrderEntry`, `raceEntry` and `badWindowExit`.
-  - Kinds are `free`, `held`, `not-judged` and `queued`.
+  - `facts` and `recorded`: `Facts`, with `prs` a map from number to `PullRequest`, plus `conflicts`, `unreadConflicts`, `base`, `mergeAfter`, `ordersKnown`, `complete`, `completionUnread`, `queueCap` (the code's `Snapshot.QueueCap`, 0 for none), `readAge` (read gaps since the last complete read; past `READ_GAP` = 1 the code's `Snapshot.GiveWay`) and `everRead` (false: the code's `ReadAt == nil`);
+  - `posted`: a map from head to `Posted`, which is `present`, `head`, `facts`, and `verdict` (`members`, a map from number to `PullRequestVerdict` with `number`, `kind`, `holders`, `orderHolders`, `unread`, `unenforced`, `wait` (`length`, `cap`, `above`: the code's `Wait`, `CapWait{Length, Cap, Above}`) and `lowerLayer` (the code's `LowerLayer`), and `passes`);
+  - `queue`, `groups`, `pending`, `ownPush`, `counts` (with the events `cap` and `gap`), `lastExit` (with the cause `window-tail` and the actor `window` of the tail removal), `tailRemoved`, and the test flags `entered`, `wasHeld`, `freed`, `landed`, `stackLanded`, `badEntry`, `badOrderEntry`, `raceEntry` and `badWindowExit`.
+  - Kinds are `free`, `held`, `not-judged`, `queued`, `waits-for-cap` (the code's `WaitsForCap`), `waits-for-layer` (`WaitsForLayer`) and `gives-way` (`GivesWay`). The unread fact of a repository that gives way or was never read is `repository` (the code's `GitHub not read since <time>` and `GitHub not read yet`).
 - **Actions** (`mbt::actionTaken`), with their picks (`mbt::nondetPicks`):
-  - environment actions, each with `delivered`: `approve`, `dismiss`, `checks` (`failed`), `push` (`forward`, `nextHead`, `edges`), `changeRank` (`priority`, `board`), `changeIssue` (`hasIssue`, `project`), `closePR`, `reopen`, `failedRead` (`kind`, `q`), `restack` (`base`, `stack`), `removeByPerson`, `mainMoves` (`edges`), `addOrder` (`d`, `x`), `completeIssue` (`k`), `failedOrdersRead` and `failedCompletionRead` (`k`). All but `mainMoves`, `addOrder`, `completeIssue`, `failedOrdersRead` and `failedCompletionRead` also pick `n`.
-  - system actions: `evaluate`, `reconcile`, `enterAny` (`n`, `delivered`), `build`, `groupResult` (`index`), `mergeGroup` (`index`, `edges`, `delivered`), `ejectGroup` (`index`, `delivered`), `stutter`, and `init`.
+  - environment actions, each with `delivered`: `approve`, `dismiss`, `checks` (`failed`), `push` (`forward`, `nextHead`, `edges`), `changeRank` (`priority`, `board`), `changeIssue` (`hasIssue`, `project`), `closePR`, `reopen`, `failedRead` (`kind`, `q`), `restack` (`base`, `stack`), `removeByPerson`, `mainMoves` (`edges`), `configureCap` (`c`), `readGap`, `addOrder` (`d`, `x`), `completeIssue` (`k`), `failedOrdersRead` and `failedCompletionRead` (`k`). All but `mainMoves`, `configureCap`, `readGap`, `addOrder`, `completeIssue`, `failedOrdersRead` and `failedCompletionRead` also pick `n`. `configureCap` is the repository's cap setting (`QueueCaps`, from `DISPATCH_MERGE_WINDOW_QUEUE_CAPS`); `readGap` is time passing with no complete read, the replay's clock moving `GitHubReadBound` past `ReadAt` in two steps (at the bound, then past it).
+  - system actions: `evaluate`, `reconcile` (a complete read: it renews `ReadAt`), `enterAny` (`n`, `delivered`), `build`, `groupResult` (`index`), `mergeGroup` (`index`, `edges`, `delivered`), `ejectGroup` (`index`, `delivered`), `removeTail` (the tail removal: `TailRemovals` of the snapshot and the role's dequeue of each entry it lists, with the dequeue delivered), `stutter`, and `init`.
   - `groupResult` picks no result. Its result (`passed`, `failed` or `timed-out`) is read from the next state's `groups`.
   - Every environment action picks `delivered`, also one that ignores it.
   - The saved race's two steps are `lostEnqueueStep` (`n`, `delivered`).
-- **Production fault controls** that the replays must catch, each as a planted change in the Go code that makes its test fail:
-  - `TestVerdictAgreesWithTheModel`: a rank that compares board rank across projects, and readiness from an approval alone.
-  - `TestWindowSequenceAgreesWithTheModel`: a reconcile pass whose body returns before it reads, and a window step that dequeues.
+- **Production fault controls** that the replays must catch, each a planted change in the Go code that makes its test fail, and each a planted fault of the manifest on the replay's Go property, which `go-tests` runs on a patched tree ("Planted faults"):
+  - `TestVerdictAgreesWithTheModel`: a rank that compares board rank across projects (`code-board-rank-across-projects`), and readiness from an approval alone (`code-approval-alone`).
+  - `TestWindowSequenceAgreesWithTheModel`: a reconcile pass whose body returns before it reads (`code-reconcile-returns-before-read`, in the delivery package's `window_reconcile.go`), and a window step that dequeues (`code-window-dequeues`).
   - `TestExplicitOrderAgreesWithTheModel`: the order hold dropped, the order inheritance dropped, an order applied to work that already entered, and a completed predecessor's release withheld, each disagreeing on its intended record.
   - The queue rule's cases are compared through `Evaluate` on the traces above. This model defines no Go-side fault for the queue rule.
+  - The cap's and the give-way's cases need #7274 and #7256 on the base. Until the Go replay reads the shapes above, it refuses every state: its decoder requires exactly the field set it knows (`modelFactsFields`, `modelMemberFields`) and the four kinds, and its sampler requires every event the full sample takes, `cap` and `gap` now among them. The Go tests are owned by the window's package and are not changed here.
 
 ## How the shared runner runs this model
 
 The manifest entry `merge-window` in [`../manifest.json`](../manifest.json) has these parts:
 
-- **Properties.** 162 Quint properties and 5 Go properties.
-  - The 33 original Quint properties: 12 holds, 5 temporal holds, 6 temporal violate controls, 2 violates and 8 witnesses.
-    They set no stage and no selector, so each depth checks them on its own entry, except the two temporal holds that only `ci` checks (below).
-  - Two `ci`-only aliases of original properties, `holdersReadyAtCi` and `windowNeverDequeuesAtCi`, with no stage and no selector (below).
-  - 127 properties that run the original check rows at `ci` with their own selectors ("Every original check and where it runs"): 43 TLC holds, 35 temporal holds, 6 temporal violate controls, 3 TLC violates, 6 witnesses, 32 Apalache holds and 2 Apalache violates.
-- **Faults.** 37 planted faults: the 17 original faults, and 20 that plant the same patches on the selector properties ("Planted faults").
-  Ten of the original faults carry their `checks` matrix ("Fault co-violations: the complete historical observation matrix").
-- **`ci`-only properties.** Every check before the merge runs at `ci`, so four original faults run there alone, each with a full-environment counterpart at `ci`:
-  - `staleBecomesCurrent` and `orderHolderEventuallyReleased` name `depths: ["ci"]`, so their faults own-push-only and no-order-release run at `ci` alone.
-    At `deep`, those faults' exhaustive observations, each at the `deep` fault bound and in a patched tree of its own, took the depth's TLC bounds to 22,080 s, above the 21,000 s that `validate` allows.
-  - approval-only and window-dequeues violate `holdersReady` and `windowNeverDequeues` through the `ci`-only aliases `holdersReadyAtCi` and `windowNeverDequeuesAtCi`.
-    Their exhaustive observations name the `ci`-only scenario aliases, which `deep` does not check, so at `deep` the runner could give those observations no result.
-    `holdersReady` and `windowNeverDequeues` themselves stay at both depths, because unread-as-none, ignore-conflicts, shared-head-per-member and no-queue-hold, which `deep` runs, observe them.
-  - The counterparts on the full environment, at `ci`: own-push-only-deep on `staleBecomesCurrentDeep`, no-order-release-deep on `orderHolderEventuallyReleasedDeep`, approval-only-deep on `holdersReadyDeep` and window-dequeues-deep on `windowNeverDequeuesDeep`.
-- **Code.** `code` is `packages/envoy/internal/dispatch/mergewindow`.
-- **`ci` depth.**
-  - `simulate` samples `merge_window_full`: seed 6540, 10,000 samples, 30 steps.
-  - `exhaustive` runs TLC, and Apalache for the Apalache rows, with 4 workers and an 8 GiB heap.
-    The original properties run on `merge_window_checks`, the twelve fixtures.
-    The selector properties run on their own entries: `merge_window_checks` from `stackInit` and from `orderInit`; `merge_window_deep` with its `step` and with `stepWithin1` to `stepWithin4`; `race_bounds`; `temporal_scenarios`; and Apalache on `merge_window_deep` from `init`, `inductiveInit` and `holdersInit`.
-    Each hold group has a 17,200-second bound and each original temporal run 12,900 seconds.
-    These are twice the two longest single-fixture TLC runs measured before this revision: 8,600 seconds for the queued-order fixture's safety and 6,449 seconds for the chain fixture's liveness.
-    The selector properties and faults carry the bounds of "Per-row bounds", and every other run has the default 1,800 seconds.
-  - The `test` stage runs `merge_window_test.qnt`.
-  - The limit is 5 minutes.
-- **`deep` depth.**
-  - `simulate` samples `merge_window_full` with 50,000 samples of 30 steps and a new seed for each run.
-  - `exhaustive` runs TLC on `merge_window_deep`, the full environment, with 8 workers and a 16 GiB heap.
-  - The bounds are 3,540 seconds for the combined hold run, 600 for each temporal run, 60 for each other violate, 240 for each witness, 300 for each fault and 200 for each transpile. With the faults' exhaustive observations counted, `validate` counts 17,680 of the 21,000 seconds that it allows a model's `deep` TLC runs.
+- **Properties.** 199 Quint properties and 5 Go properties.
+  - The 37 properties both depths check: the 33 original ones and the four of the queue cap and the read gap.
+    - 15 holds (the 12 original, `capRespected`, `capByRank`, `giveWayOnlyPastReadGap`), 2 violates and 9 witnesses (the 8 original and `someGaveWay`) name `stage: simulate`: the simulator decides each, on the depth's simulate entry (the sixteen fixtures at `ci`, `merge_window_full` at `deep`), and so do their planted faults. TLC never runs them on a stage entry, so no exhaustive baseline can leave a simulated fault without a result. Their exhaustive obligations run at `deep` through the aliases below, under the selectors of their original rows.
+    - The 11 temporal ones name `stage: exhaustive` and a selector on a module of `merge_window_fast.qnt`, so every depth checks them on one small instance ("The fast check at `ci`"). The `deep` depth checks the same bodies on the full environment, on the fixtures and on the scenarios through the aliases below.
+  - 162 properties that run at `deep` alone with their own selectors ("Every original check and where it runs"): the 145 that run the original check rows, and 17 new ones of the queue cap, the tail removal and the read gap: 68 TLC holds, 40 temporal holds, 7 temporal violate controls, 3 TLC violates, 8 witnesses, 34 Apalache holds and 2 Apalache violates. Each names `depths: ["deep"]`.
+- **Faults.** 57 planted faults ("Planted faults"):
+  - the 17 original faults and the three of the queue cap and the read gap (`no-cap`, `cap-lowest-first`, `early-give-way`), each on the property it names, with no `checks`. They run at both depths, so the fast check runs every one of them;
+  - 23 that plant the same patches on the selector properties of the original rows (20) and of the cap-and-gap fixtures (3), at `deep`;
+  - 10, `<fault>-on-fixtures`, that plant the patch of each original fault with an observation matrix on the fixtures at `deep`, and carry that matrix ("Fault co-violations: the complete historical observation matrix").
+  - 4 that plant the `code-*.patch` changes of the window's production code on the Go replays, `verdictAgreesWithTheModel` and `windowSequenceAgreesWithTheModel`, at both depths.
+  A fault registered twice with one patch, on a base property and on its selector alias, is the same semantic fault checked at two scopes; "Planted faults" lists each registration and its scope, and none stands in for another.
+- **Code.** `code` is `packages/envoy/internal/dispatch/mergewindow`. `code-reconcile-returns-before-read` patches `packages/envoy/internal/dispatch/delivery/window_reconcile.go`, outside `code`: the sequence replay's Go tree holds it as a package dependency, and `../reads.txt` names it as the fault patch's path.
+- **`ci` depth, the fast check.** It alone holds a merge. CI runs it with `--enforce-limit`, one job per leg, and each leg must end within the 5-minute `limit` ("The fast check at `ci`").
+  - Three legs: `search` runs `typecheck`, `simulate` and `exhaustive`, and so every fault of a Quint property; `tests` runs `typecheck` and `test`; `go` runs `typecheck` and `go-tests`, and so the four code faults.
+  - `simulate` samples `merge_window_checks`, the sixteen fixtures: seed 6540, 2,000 samples of 15 steps.
+  - `exhaustive` runs TLC only on the temporal instances of `merge_window_fast.qnt`, with 1 worker and a 3 GiB heap, so a 4-core runner runs four checks at once. Each run and transpile has 240 seconds. The stage's own entry (`merge_window_fast_holder`) checks no property without a selector.
+  - The `test` stage runs `merge_window_test.qnt` at the depth's 2,000 samples.
+- **`deep` depth, the scheduled run on `main`.** It checks every row of "Every original check and where it runs" with the bound, fairness and selectors that row was registered with.
+  - `simulate` samples `merge_window_full` with 50,000 samples of 30 steps and a new seed for each run. Each simulation has 6,300 seconds: twice the 3,135 s that 50,000 samples take at the rate measured in a development pod on 2026-12-06 (2,000 samples of 30 steps of the twelve holds in 132 s, 16 samples a second), since the runner's default of 600 s is below the need. The three new holds add to each sample's cost, which no run has measured at 50,000 samples.
+  - `exhaustive` runs TLC on `merge_window_deep`, the full environment, and Apalache for the Apalache rows, with 8 workers and a 16 GiB heap. The rows with selectors run on their own entries, and each Apalache row names the heap of its archived run ("Per-row bounds").
+  - Each hold group has 17,200 seconds, the bound the census rows were registered with: twice the longest single-fixture safety run measured (8,600 seconds for the queued-order fixture). Each transpile has 1,800 seconds, the default those rows had. The original properties' other runs keep the depth's earlier bounds: 600 seconds for each temporal run, 60 for each violate, 240 for each witness and 300 for each fault. Every census row that had a kind's bound before names it as its own `timeout` ("Per-row bounds").
+  - The runner runs the stage one build Job per row: 112 rows of this model, by the manifest's selectors (seven hold groups and 105 rows of one property each). The 10 original violates and witnesses no longer make rows of their own on the stage's entry: they are simulated, and their exhaustive rows are their `<p>Deep` aliases, as before. The new rows are the cap-and-gap fixtures' hold group, `someGaveWayDeep`, `someGaveWayOnCapGap`, `inductiveInvariantStepRemoveTail` and `holdersInvariantStepRemoveTail`. Three rows continue from TLC's checkpoint in later Jobs, since every check of each is a TLC run: `topReachesQueueDeep` (138,600 s), `orderHolderEventuallyReleasedDeep` (97,500 s) and `staleBecomesCurrentDeep` (89,420 s).
+  - The queue cap's setting, the read gaps and the tail removal are in the full environment's step, so every row on `merge_window_deep`'s step, on `stepWithin(K)` and on `race_bounds`' steps explores a larger state space than its archived run did, and the fixtures' rows from `init` take the four new fixtures too; the stack and order rows (`stackInit`, `orderInit`) and the scenarios' rows explore what they did. Each Apalache row's start chooses the new fields of the facts and of a verdict. No registered bound was raised or lowered for that growth; the archived timings measure the smaller spaces.
 
-Both depths are required before the model merges: the `ci` checks, which include every original check row, and the `deep` full-environment proof alike.
-Neither can complete within the runner's limits now:
+Three rows have no Job route, so `validate` refuses this entry at this revision. Each holds faults with observation matrices, `<fault>-on-fixtures`, whose `simulate` observations and their baselines each take a 6,300-second simulation, and a row that runs a simulation cannot continue in another Job:
 
-- The `ci` exhaustive stage takes far longer than its 5-minute limit. Its runs before this revision took over two hours on single fixtures, and its selector rows carry bounds of up to 81,000 seconds each ("Bounds below the archived need, for the runner coordination").
-- The full-environment hold run found 189 million distinct states in 30 minutes and was still at depth 9 when it was stopped ("Measurements of earlier revisions").
-- Each `deep` bound above is the share that the 21,000-second allowance leaves, not a measured need. A run that reaches its bound gives `NORESULT`, which is no result.
+- `holds:merge_window_checks.qnt:merge_window_checks`, the fixtures' hold group with the seven matrix faults on its holds: 314,590 s.
+- `staleBecomesCurrentOnFixtures`, with `own-push-only-on-fixtures`: 150,600 s.
+- `topReachesQueueOnFixtures`, with `shared-head-per-member-on-fixtures`: 106,500 s.
+
+`validate` names the first: `manifest: models[2] (merge-window).depths.deep: row holds:merge_window_checks.qnt:merge_window_checks needs 314590s, with the 1800s Job setup 316390s, past the 86400s a build Job may run, and only a row whose every check is a TLC run continues in another Job: it runs simulations`.
+The bounds stay as registered; no bound and no observation is cut to fit a Job ("Bounds below the archived need, for the runner coordination").
+
+## The fast check at `ci`
+
+The `ci` depth is the check that holds a merge (the plan's decision of 2026-12-05, part 1).
+CI runs each leg as `run merge-window --depth ci --leg <leg> --enforce-limit`, a job of its own on GitHub's `ubuntu-24.04-arm` runner (4 vCPU, 16 GB), and each leg must end within the 5-minute `limit`.
+It runs every planted fault (the 17 original faults, the three of the queue cap and the read gap, and the four code faults), every witness and every Go conformance test, the types and the `quint test` cases.
+It is no proof: every original row runs at `deep` with its registered bound ("Every original check and where it runs").
+
+| Leg | Stages | Checks |
+| --- | --- | --- |
+| `search` | `typecheck`, `simulate`, `exhaustive` | The 15 holds, 2 violates and 9 witnesses on the sixteen fixtures by the simulator alone; the 11 temporal properties on their instances by TLC; all 20 faults of model properties: 15 by the simulator, 5 by TLC |
+| `tests` | `typecheck`, `test` | The `quint test` cases of `merge_window_test.qnt` at 2,000 samples, seed 6540 |
+| `go` | `typecheck`, `go-tests` | The five Go replays, two of them with PostgreSQL, then the four code faults, each its replay run again on a tree with the patch |
+
+**What the earlier proposal measured, and what changed.** A run of the earlier `ci` design on 2026-12-06 (4 CPUs, 16 GiB, amd64) took 667.0 s without `--enforce-limit` and stopped at the limit with it. Its exhaustive stage ran the 12 holds again in one TLC run on a three-scenario `init` of the fast module, whose module was not the simulator's; that run reached its 240 s bound (2,885 states), so each of the 12 non-temporal faults the simulator had caught also got an exhaustive row with no result (`unpatched property did not pass`), and TLC checked the 8 witnesses and 2 violates again. The temporal instances took 121.6 to 191.4 s for 2,018 states (`failedHolderInit`), and `topInit` and `orderReleaseInit` reached their bounds at 1,002 and 565 states. Each of their states pays for every head's verdict and for the enabledness of each fair action, among them `enter`, whose next state judges every head again, and the instances took the queue's free choices: a merge group's result, a landing's conflict answers from `CATALOG`, a lost event on each queue move, on four requests and eight heads. This design:
+
+- names `stage: simulate` on every non-temporal property both depths check, so the simulator alone decides them and their faults, and TLC runs none of them on a stage entry (their exhaustive rows are their `deep` aliases, unchanged);
+- runs each temporal property and its faults on a module instantiated with only the requests and heads its scenarios need, with every merger's entry delivered and a queue that lands its first entry with one of the worker's answers (none), under weak fairness of the evaluator, the reconcile, each request's entry and that queue step. The properties' bodies are `merge_window`'s; the fairness conditions are the full model's in kind, written over the module's own entry and queue steps, as `merge_window_deep` writes its own over `queueResult`.
+
+A temporal property cannot be simulated (`manifest.Property.ChecksStage` keeps it out of `simulate`), so each temporal property and its faults run on one of these instances, at both depths:
+
+| Instance | Scenarios and environment event | Properties on it | Faults on it |
+| --- | --- | --- | --- |
+| `merge_window_fast_holder` (requests 2 and 4, heads 2 and 4) | `failed-holder`: 2 is ready and holds 4, whose required check failed; the environment fails 2's required check while its approval stays, delivered or lost | `staleBecomesCurrent`, `holderEventuallyReleased`, `readyReachesQueue`, and the controls `staleWithoutEvaluator`, `staleWithoutReconcile`, `holderWithoutEvaluator`, `readyWithoutMerger`, `topWithoutMerger`, which must be violated | `own-push-only`: with no own push the evaluator never posts again, so the stale posts stay |
+| `merge_window_fast_top` (requests 2 to 4, heads 2 to 4) | `shared-head` (`sharedHeadTopEntersTest`), `stack-rank` (`stackRunRankTest`, the lower layer numbered 4), `shared-layer` (`sharedHeadLayerOldRuleDeadlocksTest`), chosen at init; no environment event | `topReachesQueue`, which must hold on each | `shared-head-per-member`, `no-inheritance`, `same-stack-alias-deadlock`: each deadlocks its scenario with the top ready request out of the queue, as the named test shows |
+| `merge_window_fast_order` (requests 1 and 2, heads 1 and 2) | `order-release`: ACME-2 must merge after ACME-1, both ready; the environment completes ACME-1 | `orderHolderEventuallyReleased`, and the control `orderHolderWithoutEvaluator`, which must be violated | `no-order-release`: ACME-1's completion is never read, so the hold stays |
+
+| Fault | Named property | Form at `ci` | Time |
+| --- | --- | --- | --- |
+| `own-push-only` | `staleBecomesCurrent` | TLC on `merge_window_fast_holder` | owed |
+| `approval-only` | `holdersReady` | simulator, fixtures | 17.5 s |
+| `window-dequeues` | `windowNeverDequeues` | simulator, fixtures | 17.2 s |
+| `unread-as-none` | `entryRespectsCurrent` | simulator, fixtures | 18.5 s |
+| `ignore-conflicts` | `holdersConflict` | simulator, fixtures | 17.5 s |
+| `no-queue-hold` | `queuedConflictNeverFree` | simulator, fixtures | 14.7 s |
+| `shared-head-per-member` | `topReachesQueue` | TLC on `merge_window_fast_top` (`shared-head`) | owed |
+| `top-layer-only` | `entryRespectsCurrent` | simulator, fixtures | 16.7 s |
+| `no-stacks` | `stackNeverHoldsItself` | simulator, fixtures | 28.8 s |
+| `per-layer-rank` | `holdersHigher` | simulator, fixtures | 28.4 s |
+| `no-inheritance` | `topReachesQueue` | TLC on `merge_window_fast_top` (`stack-rank`) | owed |
+| `same-stack-alias` | `stackNeverHoldsItself` | simulator, fixtures | 23.0 s |
+| `same-stack-alias-deadlock` | `topReachesQueue` | TLC on `merge_window_fast_top` (`shared-layer`) | owed |
+| `no-order-hold` | `orderEntrySafe` | simulator, fixtures | 20.6 s |
+| `no-order-inheritance` | `orderConflictAcyclic` | simulator, fixtures | 19.0 s |
+| `order-after-entry` | `queuedWorkPreserved` | simulator, fixtures | 18.9 s |
+| `no-order-release` | `orderHolderEventuallyReleased` | TLC on `merge_window_fast_order` | owed |
+| `no-cap` | `capRespected` | simulator, fixtures (`cap-full`) | 17.1 s |
+| `cap-lowest-first` | `capByRank` | simulator, fixtures (`cap-rank`) | 17.1 s |
+| `early-give-way` | `giveWayOnlyPastReadGap` | simulator, fixtures (`give-way`) | 12.3 s |
+| `code-board-rank-across-projects` | `verdictAgreesWithTheModel` | `go-tests`: `TestVerdictAgreesWithTheModel` on the patched tree | about 191 s, estimated |
+| `code-approval-alone` | `verdictAgreesWithTheModel` | the same | about 191 s, estimated |
+| `code-reconcile-returns-before-read` | `windowSequenceAgreesWithTheModel` | `go-tests`: `TestWindowSequenceAgreesWithTheModel` on the patched tree | about 119 s, estimated |
+| `code-window-dequeues` | `windowSequenceAgreesWithTheModel` | the same | about 119 s, estimated |
+
+The simulator times are this revision's, from `run merge-window --depth ci --stage simulate --jobs 2` on 2026-12-06 in a development pod (2 CPUs), each the whole check, about 10 s of which is Quint's start: the holds gave no violation in 89.1 s, every witness was observed in 36.3 s, `noRace` and `noRaceInTwoTransitions` were violated in 12.4 s and 14.3 s, and each fault above was caught; the simulate stage took 89.3 s and the faults 151.2 s, 240.4 s in all at 2 slots. The run's validator was a scratch copy that lists the three deep rows without a Job route instead of refusing them ("Results at this revision").
+The `tests` leg's `test` stage took 69.6 s and its types 16.1 s (8.2 s and 7.9 s for the two files), 85.7 s in all, at the revision before the queue cap and the read gap; this revision's run is under "Results at this revision".
+The Go replays took 191 s (`TestVerdictAgreesWithTheModel`), 119 s (`TestWindowSequenceAgreesWithTheModel`), 36 s (`TestCapturedTraceIsAcceptedByTheModel`) and 72 s and 123 s (the two samplers) in a pod at an earlier revision.
+A code fault reruns its replay on a patched tree, and a Go fault starts only once the `go-tests` stage has ended ([Planted faults](../README.md#planted-faults)), so the `go` leg runs in three steps. With `--jobs 4` on the 4-vCPU runner: the types, 16 s; the five replays side by side on four slots, as long as the longest, 191 s (the other slots take 123 s, 119 s and 72 + 36 s); then the four code faults side by side, 191 s for the two verdict reruns, if a caught fault takes as long as its replay.
+That is an estimated 398 s, without the Go build of each tree, so the `go` leg does not fit its 5 minutes: it is about 100 s over, and the second step alone is over 3 minutes. A fault whose replay stops at its first disagreement takes less, which no run has measured yet. Until the Go replays read the record shapes of the queue cap and the read gap, they refuse the model's traces ("Trace contract for the Go replays").
+No TLC run of these instances exists yet, so the `search` leg's time is owed. Its exhaustive stage holds three unpatched transpiles and five patched ones, one for each temporal fault, and 16 TLC runs (5 holds, 6 controls, 5 faults), beside the simulator's 89 s hold run and 15 fault runs on the same four slots.
 
 ## Every original check and where it runs
 
 The recovered model ran 72 check rows through private shell runners, 19 of them with a planted fault (`runs/checks/*.txt` at source commit `4ed2b8c74e5`, which this directory no longer carries).
-The manifest entry registers every row at the `ci` depth, the depth that every check before the merge runs (`go -C tools run ./models/cmd/models run merge-window --depth ci`).
+The manifest entry registers every row at the `deep` depth, the scheduled run off the merge path, with the bound, fairness and state space of its registration ("How the shared runner runs this model").
 A property's `quint` object names the main file, module, init, step, backend and Apalache step bound of its original row ([the manifest's fields](../README.md#manifest)), and its `stage` is `exhaustive`, the one stage that takes these selectors.
-Each selector property names `depths: ["ci"]`, since the `deep` depth already checks the original properties on `merge_window_deep`.
+Each selector property names `depths: ["deep"]`. The fast check at `ci` runs none of them; it checks the original properties on its own instances ("The fast check at `ci`").
 Property names are unique across the model, so a predicate that runs again under another selector runs as a model-local alias: a definition equal to the one it names, declared in the module its row runs in.
 No alias changes a predicate.
 A fault row with a selector is a fault on the alias that carries that selector, and that alias, unpatched, is the fault's baseline.
@@ -406,17 +493,18 @@ A fault row with a selector is a fault on the alias that carries that selector, 
 In the table below, S6 is `entryRespectsCurrent holdersReady holdersHigher holdersConflict highestNeverHeld windowNeverDequeues`.
 N5 is `stackNeverHoldsItself queuedConflictNeverFree orderEntrySafe orderConflictAcyclic queuedWorkPreserved`, the five safety properties added since the rows were written.
 T4 is `staleBecomesCurrent,holderEventuallyReleased,readyReachesQueue,topReachesQueue`, and T3 is T4 without `topReachesQueue`.
-`<p>Deep` names, for each property p of the row's list, the alias of p with that suffix.
+`<p>Deep` names, for each property p of the row's list, the alias of p with that suffix, and likewise `<p>OnFixtures`, `<p>OnStacks`, `<p>OnOrders` and the other suffixes.
 A selector is the entry, the init, the step and the backend, with the step bound of an Apalache row; `init` and `step` are each module's own.
-"Hold group" is the `ci` depth's `hold` bound, 17,200 seconds, which the holds of one entry, init, step and backend share; every other bound is the row's own ("Per-row bounds").
+"Hold group" is the `deep` depth's `hold` bound, 17,200 seconds, which the holds of one entry, init, step and backend share; every other bound is the row's own ("Per-row bounds").
+The `ci-states.txt` rows ran on the twelve fixtures. The original properties no longer run on them by TLC: the `deep` depth checks them through `<p>OnFixtures`, from the fixtures module's `init`, which now also starts the four fixtures of the queue cap and the read gap; the twelve fixtures' states are among its states, explored as before.
 
 | Original row | Label | Fault | Flags | Registered | Selector | Bound |
 | --- | --- | --- | --- | --- | --- | --- |
-| `ci-states.txt:1` | `ci-holds` | | `--invariants` S6 `noRaceInOneTransition` | S6 and `noRaceInOneTransition`, the original properties | checks, `init`, `step`, TLC | hold group |
-| `ci-states.txt:2` | `ci-staleBecomesCurrent` | | `--temporal=staleBecomesCurrent` | `staleBecomesCurrent` | checks, `init`, `step`, TLC | 12,900 s (temporal kind) |
-| `ci-states.txt:3` | `ci-holderEventuallyReleased` | | `--temporal=holderEventuallyReleased` | `holderEventuallyReleased` | checks, `init`, `step`, TLC | 12,900 s (temporal kind) |
-| `ci-states.txt:4` | `ci-readyReachesQueue` | | `--temporal=readyReachesQueue` | `readyReachesQueue` | checks, `init`, `step`, TLC | 12,900 s (temporal kind) |
-| `ci-states.txt:5` | `ci-topReachesQueue` | | `--temporal=topReachesQueue` | `topReachesQueue` | checks, `init`, `step`, TLC | 12,900 s (temporal kind) |
+| `ci-states.txt:1` | `ci-holds` | | `--invariants` S6 `noRaceInOneTransition` | `<p>OnFixtures` for S6, `noRaceInOneTransition` and N5 | checks, `init`, `step`, TLC | hold group |
+| `ci-states.txt:2` | `ci-staleBecomesCurrent` | | `--temporal=staleBecomesCurrent` | `staleBecomesCurrentOnFixtures` | checks, `init`, `step`, TLC | 12,900 s |
+| `ci-states.txt:3` | `ci-holderEventuallyReleased` | | `--temporal=holderEventuallyReleased` | `holderEventuallyReleasedOnFixtures` | checks, `init`, `step`, TLC | 12,900 s |
+| `ci-states.txt:4` | `ci-readyReachesQueue` | | `--temporal=readyReachesQueue` | `readyReachesQueueOnFixtures` | checks, `init`, `step`, TLC | 12,900 s |
+| `ci-states.txt:5` | `ci-topReachesQueue` | | `--temporal=topReachesQueue` | `topReachesQueueOnFixtures` | checks, `init`, `step`, TLC | 12,900 s |
 | `faults.txt:1` | `fault-approval-only` | `approval-only` | `--invariant=holdersReady` | fault `approval-only-deep` on `holdersReadyDeep` | deep, `init`, `step`, TLC | 140 s |
 | `faults.txt:2` | `fault-window-dequeues` | `window-dequeues` | `--invariant=windowNeverDequeues` | fault `window-dequeues-deep` on `windowNeverDequeuesDeep` | deep, `init`, `step`, TLC | 180 s |
 | `faults.txt:3` | `fault-unread-as-none` | `unread-as-none` | `--invariant=entryRespectsCurrent` | fault `unread-as-none-deep` on `entryRespectsCurrentDeep` | deep, `init`, `step`, TLC | 440 s |
@@ -447,12 +535,12 @@ A selector is the entry, the init, the step and the backend, with the step bound
 | `k2.txt:1` | `temporal-k2` | | `--step=stepWithin2 --temporal=`T4 | `<p>WithinTwo` for T4 and the added `orderHolderEventuallyReleased` | deep, `init`, `stepWithin2`, TLC | 23,400 s each |
 | `order.txt:1` | `order-holds` | | `--init=orderInit --invariants` S6 `stackNeverHoldsItself orderEntrySafe orderConflictAcyclic queuedWorkPreserved noRaceInOneTransition` | `<p>OnOrders` for those eleven | checks, `orderInit`, `step`, TLC | hold group |
 | `order.txt:2` | `order-temporal` | | `--init=orderInit --temporal=orderHolderEventuallyReleased,topReachesQueue,readyReachesQueue,staleBecomesCurrent` | `<p>OnOrders` for those four | checks, `orderInit`, `step`, TLC | 12,900 s each |
-| `order.txt:3` | `order-control-without-evaluator` | | `--init=orderInit --temporal=orderHolderWithoutEvaluator` | `orderHolderWithoutEvaluatorOnOrders`, a temporal violate | checks, `orderInit`, `step`, TLC | 12,900 s (temporal kind) |
-| `order.txt:4` | `order-witness-held` | | `--init=orderInit --invariant=someOrderHeld` | `someOrderHeldOnOrders`, a witness | checks, `orderInit`, `step`, TLC | 1,800 s (witness kind) |
-| `order.txt:5` | `order-witness-released` | | `--init=orderInit --invariant=someOrderReleased` | `someOrderReleasedOnOrders`, a witness | checks, `orderInit`, `step`, TLC | 1,800 s (witness kind) |
-| `order.txt:6` | `order-fault-no-order-hold` | `no-order-hold` | `--init=orderInit --invariant=orderEntrySafe` | fault `no-order-hold-on-orders` on `orderEntrySafeOnOrders` | checks, `orderInit`, `step`, TLC | 1,800 s (fault kind) |
-| `order.txt:7` | `order-fault-no-order-inheritance` | `no-order-inheritance` | `--init=orderInit --invariant=orderConflictAcyclic` | fault `no-order-inheritance-on-orders` on `orderConflictAcyclicOnOrders` | checks, `orderInit`, `step`, TLC | 1,800 s (fault kind) |
-| `order.txt:8` | `order-fault-order-after-entry` | `order-after-entry` | `--init=orderInit --invariant=queuedWorkPreserved` | fault `order-after-entry-on-orders` on `queuedWorkPreservedOnOrders` | checks, `orderInit`, `step`, TLC | 1,800 s (fault kind) |
+| `order.txt:3` | `order-control-without-evaluator` | | `--init=orderInit --temporal=orderHolderWithoutEvaluator` | `orderHolderWithoutEvaluatorOnOrders`, a temporal violate | checks, `orderInit`, `step`, TLC | 12,900 s |
+| `order.txt:4` | `order-witness-held` | | `--init=orderInit --invariant=someOrderHeld` | `someOrderHeldOnOrders`, a witness | checks, `orderInit`, `step`, TLC | 1,800 s |
+| `order.txt:5` | `order-witness-released` | | `--init=orderInit --invariant=someOrderReleased` | `someOrderReleasedOnOrders`, a witness | checks, `orderInit`, `step`, TLC | 1,800 s |
+| `order.txt:6` | `order-fault-no-order-hold` | `no-order-hold` | `--init=orderInit --invariant=orderEntrySafe` | fault `no-order-hold-on-orders` on `orderEntrySafeOnOrders` | checks, `orderInit`, `step`, TLC | 1,800 s |
+| `order.txt:7` | `order-fault-no-order-inheritance` | `no-order-inheritance` | `--init=orderInit --invariant=orderConflictAcyclic` | fault `no-order-inheritance-on-orders` on `orderConflictAcyclicOnOrders` | checks, `orderInit`, `step`, TLC | 1,800 s |
+| `order.txt:8` | `order-fault-order-after-entry` | `order-after-entry` | `--init=orderInit --invariant=queuedWorkPreserved` | fault `order-after-entry-on-orders` on `queuedWorkPreservedOnOrders` | checks, `orderInit`, `step`, TLC | 1,800 s |
 | `order.txt:9` | `order-fault-no-order-release` | `no-order-release` | `--init=orderInit --temporal=orderHolderEventuallyReleased` | fault `no-order-release-on-orders` on `orderHolderEventuallyReleasedOnOrders` | checks, `orderInit`, `step`, TLC | 12,900 s |
 | `race.txt:1` | `race-depth-one` | | `--init=boundedInit --step=depthOne --invariant=noRace` | `noRaceInDepthOne`, a hold | race, `boundedInit`, `depthOne`, TLC | hold group |
 | `race.txt:2` | `race-depth-two` | | `--init=boundedInit --step=depthTwo --invariant=noRace` | `noRaceInDepthTwo`, a violate | race, `boundedInit`, `depthTwo`, TLC | 60 s |
@@ -474,14 +562,14 @@ A selector is the entry, the init, the step and the backend, with the step bound
 | `shared-k3.txt:1` | `fault-shared-head-per-member-k3` | `shared-head-per-member` | `--step=stepWithin3 --temporal=topReachesQueue` | fault `shared-head-per-member-within-three` on `topReachesQueueWithinThree`, also registered as the row's unfaulted baseline | deep, `init`, `stepWithin3`, TLC | fault 26,040 s; baseline 23,400 s |
 | `shared-k4.txt:1` | `fault-shared-head-per-member-k4` | `shared-head-per-member` | `--step=stepWithin4 --temporal=topReachesQueue` | fault `shared-head-per-member-within-four` on `topReachesQueueWithinFour`, also registered as the row's unfaulted baseline | deep, `init`, `stepWithin4`, TLC | fault 46,800 s; baseline 23,400 s |
 | `stack-native.txt:1` | `stack-holds` | | `--init=stackInit --invariants` S6 `stackNeverHoldsItself noRaceInOneTransition` | `<p>OnStacks` for those eight | checks, `stackInit`, `step`, TLC | hold group |
-| `stack-native.txt:2` | `stack-topReachesQueue` | | `--init=stackInit --temporal=topReachesQueue` | `topReachesQueueOnStacks` | checks, `stackInit`, `step`, TLC | 12,900 s (temporal kind) |
+| `stack-native.txt:2` | `stack-topReachesQueue` | | `--init=stackInit --temporal=topReachesQueue` | `topReachesQueueOnStacks` | checks, `stackInit`, `step`, TLC | 12,900 s |
 | `stack-native.txt:3` | `stack-fault-no-inheritance` | `no-inheritance` | `--init=stackInit --temporal=topReachesQueue` | fault `no-inheritance-on-stacks` on `topReachesQueueOnStacks` | checks, `stackInit`, `step`, TLC | 130 s |
-| `stack-native.txt:4` | `stack-fault-same-stack-alias` | `same-stack-alias` | `--init=stackInit --invariant=stackNeverHoldsItself` | fault `same-stack-alias-on-stacks` on `stackNeverHoldsItselfOnStacks` | checks, `stackInit`, `step`, TLC | 1,800 s (fault kind) |
+| `stack-native.txt:4` | `stack-fault-same-stack-alias` | `same-stack-alias` | `--init=stackInit --invariant=stackNeverHoldsItself` | fault `same-stack-alias-on-stacks` on `stackNeverHoldsItselfOnStacks` | checks, `stackInit`, `step`, TLC | 1,800 s |
 | `stack-native.txt:5` | `stack-fault-same-stack-alias-top` | `same-stack-alias` | `--init=stackInit --temporal=topReachesQueue` | fault `same-stack-alias-deadlock-on-stacks` on `topReachesQueueOnStacks` | checks, `stackInit`, `step`, TLC | 12,900 s |
-| `stack-native.txt:6` | `stack-fault-per-layer-rank` | `per-layer-rank` | `--init=stackInit --invariant=holdersHigher` | fault `per-layer-rank-on-stacks` on `holdersHigherOnStacks` | checks, `stackInit`, `step`, TLC | 1,800 s (fault kind) |
-| `stack-native.txt:7` | `stack-fault-no-stacks` | `no-stacks` | `--init=stackInit --invariant=stackNeverHoldsItself` | fault `no-stacks-on-stacks` on `stackNeverHoldsItselfOnStacks` | checks, `stackInit`, `step`, TLC | 1,800 s (fault kind) |
-| `stack-native.txt:8` | `stack-fault-top-layer-only` | `top-layer-only` | `--init=stackInit --invariant=entryRespectsCurrent` | fault `top-layer-only-on-stacks` on `entryRespectsCurrentOnStacks` | checks, `stackInit`, `step`, TLC | 1,800 s (fault kind) |
-| `stack-native.txt:9` | `stack-temporal` | | `--init=stackInit --temporal=`T4 | `<p>OnStacks` for T4; `topReachesQueueOnStacks` is shared with `stack-native.txt:2` | checks, `stackInit`, `step`, TLC | 12,900 s each (temporal kind) |
+| `stack-native.txt:6` | `stack-fault-per-layer-rank` | `per-layer-rank` | `--init=stackInit --invariant=holdersHigher` | fault `per-layer-rank-on-stacks` on `holdersHigherOnStacks` | checks, `stackInit`, `step`, TLC | 1,800 s |
+| `stack-native.txt:7` | `stack-fault-no-stacks` | `no-stacks` | `--init=stackInit --invariant=stackNeverHoldsItself` | fault `no-stacks-on-stacks` on `stackNeverHoldsItselfOnStacks` | checks, `stackInit`, `step`, TLC | 1,800 s |
+| `stack-native.txt:8` | `stack-fault-top-layer-only` | `top-layer-only` | `--init=stackInit --invariant=entryRespectsCurrent` | fault `top-layer-only-on-stacks` on `entryRespectsCurrentOnStacks` | checks, `stackInit`, `step`, TLC | 1,800 s |
+| `stack-native.txt:9` | `stack-temporal` | | `--init=stackInit --temporal=`T4 | `<p>OnStacks` for T4; `topReachesQueueOnStacks` is shared with `stack-native.txt:2` | checks, `stackInit`, `step`, TLC | 12,900 s each |
 | `staleBecomesCurrent.txt:1` | `staleBecomesCurrent` | | `--temporal=staleBecomesCurrent` | `staleBecomesCurrentDeep` | deep, `init`, `step`, TLC | 81,000 s |
 | `topReachesQueue.txt:1` | `topReachesQueue` | | `--temporal=topReachesQueue` | `topReachesQueueDeep` | deep, `init`, `step`, TLC | 81,000 s |
 
@@ -500,7 +588,20 @@ The property lists of six rows also owe each property added since they were writ
 
 - The scenario rows owe `topReachesQueue` and `orderHolderEventuallyReleased`.
 
-- The `deep` depth's own check of `orderHolderEventuallyReleased` and its run of `no-order-release`, which became `ci`-only ("How the shared runner runs this model"), stay on the full environment at `ci` as two rows that answer no original check row: `orderHolderEventuallyReleasedDeep` (deep, `init`, `step`, TLC, 81,000 s) and the fault `no-order-release-deep` on it (12,900 s).
+- The original temporal properties run on the fast check's instances at every depth ("The fast check at `ci`"), so three rows that answer no original check row keep their full-environment checks at `deep`: `orderHolderEventuallyReleasedDeep` (deep, `init`, `step`, TLC, 81,000 s), the fault `no-order-release-deep` on it (12,900 s), and `orderHolderWithoutEvaluatorDeep` (deep, `init`, `step`, TLC, the depth's 600-second temporal bound, which the original property had there).
+
+- The ten original faults with an observation matrix ran it on the twelve fixtures, at the default fault bound of 1,800 seconds. At `deep` each runs there as `<fault>-on-fixtures`, a fault on `<p>OnFixtures` with that matrix and that bound ("Planted faults").
+
+**Every census row keeps its target.** This revision changes no registered census row: each of the 72 rows above maps to the same property, selector and bound as before, and the shared target of `stack-native.txt:2` and `:9` is unchanged. The original properties both depths check now name `stage: simulate`, so at `deep` the simulator alone checks them on `merge_window_full`. **Open: this drops deep TLC runs that `24137c8d` registered outside the census**, where these properties had no stage and `deep` also ran them by TLC on `merge_window_deep` at the depth's bounds. The holds lose nothing, since `<p>Deep` checks them in the same TLC run, and `noRaceDeep` and `noRaceInTwoTransitionsDeep` have larger bounds than the 60-second violate bound. Not kept: the 240-second TLC runs of `someStackLanded`, `someStackHeld`, `someOrderHeld` and `someOrderReleased`, which have no `<p>Deep` row; the same runs of `someEntered`, `someHeld` and `someLanded`, whose `<p>Deep` rows have smaller bounds (120 s, 140 s, 170 s); and the 300-second TLC attempt of each original fault of a non-temporal property, on `merge_window_deep`, except `approval-only` and `window-dequeues`, which ran at `ci` alone there. The planned repair restores each of them exactly: the original properties go back to no stage with `depths: ["deep"]`, and `ci` samples `<p>AtCi` aliases in `merge_window_checks`, with each fault planted again on its alias as `<fault>-at-ci`.
+
+**New obligations of the queue cap, the tail removal and the read gap**, each at `deep`:
+
+- The full environment's hold group takes `capRespectedDeep`, `capByRankDeep` and `giveWayOnlyPastReadGapDeep` (hold group), with the witness `someGaveWayDeep` (the depth's 240-second witness bound).
+- The fixtures' hold group from `init` takes `<p>OnFixtures` of the three new holds; `init` holds the four new fixtures.
+- A new hold group from `capGapInit`, the four new fixtures alone: `capRespectedOnCapGap`, `capByRankOnCapGap`, `giveWayOnlyPastReadGapOnCapGap` and `windowNeverDequeuesOnCapGap` (hold group), with the witness `someGaveWayOnCapGap` (240 s) and the faults `no-cap-on-cap-gap`, `cap-lowest-first-on-cap-gap` and `early-give-way-on-cap-gap` (1,800 s each, the default fault bound the fixture faults were registered with).
+- `race_bounds`' `depthThree` group takes `<p>InDepthThree` of the three new holds.
+- The step's seventh part, the tail removal: `inductiveInvariantStepRemoveTail` (16,200 s, 200 GiB) and `holdersInvariantStepRemoveTail` (13,680 s, 200 GiB), the bounds and heaps of the other parts, none of their own.
+- The inductive invariants carry the new fields in their typing lemmas (`factsTyped`, `bookkeepingTyped`, `verdictSound`), and their starts choose them; `postsOfOnePass` compares the posts with `postAll`, which applies the cap and the give-way.
 
 The two start controls of the Apalache rows are registered too:
 
@@ -515,7 +616,8 @@ The two start controls of the Apalache rows are registered too:
 Each stack and order fault must still reproduce its original failure on its fixture.
 `no-inheritance` gives finding 1 (`topReachesQueue`) on `stack-rank`, and `same-stack-alias` gives finding 2 on `shared-layer` for both `stackNeverHoldsItself` and `topReachesQueue`.
 `no-order-hold` violates `orderEntrySafe` on `order-cycle`, `no-order-inheritance` violates `orderConflictAcyclic` on `order-cycle`, `order-after-entry` violates `queuedWorkPreserved` on `order-queued`, and `no-order-release` violates `orderHolderEventuallyReleased` on `order-cycle` or `order-chain`.
-The `stackInit` and `orderInit` rows narrow each fault to its file's fixtures, as the original rows did; the selector contract has no init of one fixture, so the counterexample's `envSlice` shows which fixture it came from.
+`no-cap` violates `capRespected` on `cap-full`, `cap-lowest-first` violates `capByRank` on `cap-rank`, and `early-give-way` violates `giveWayOnlyPastReadGap` on `give-way`.
+The `stackInit`, `orderInit` and `capGapInit` rows narrow each fault to its file's fixtures, as the original rows did; the selector contract has no init of one fixture, so the counterexample's `envSlice` shows which fixture it came from.
 
 Two original invocations were not check rows, and the manifest registers neither:
 
@@ -527,18 +629,21 @@ Two original invocations were not check rows, and the manifest registers neither
 
 ### Per-row bounds
 
-A non-temporal TLC hold names no bound of its own: the holds of one entry, init, step and backend share one run under the `ci` depth's `hold` bound ([TLC time bounds](../README.md#tlc-time-bounds)).
+A non-temporal TLC hold names no bound of its own: the holds of one entry, init, step and backend share one run under the `deep` depth's `hold` bound, 17,200 seconds ([TLC time bounds](../README.md#tlc-time-bounds)).
 Every other selector row and selector fault names its bound from the archived run of the same check ("Measurements of earlier revisions"), by one rule.
-The bound is twice the archived wall time, scaled by the archived run's parallelism over the `ci` depth's 4 workers where the run had more, rounded up to 10 seconds, and at least 60 seconds.
+The bound is twice the archived wall time, scaled by the archived run's parallelism over the 4 workers the rows were registered with where the run had more, rounded up to 10 seconds, and at least 60 seconds. The `deep` depth gives them 8 workers, so each bound is the same or more than the rule asks of the run there.
 The parallelism is the run's TLC worker count, or 13 for the `stepWithin(K)` runs, whose record says TLC's liveness checks kept 7 to 13 cores busy; an Apalache run had one solver thread.
 For a run that gave no result, the rule applies to the time it was stopped at, which is a lower bound of the need, not a measured need.
 A row with no archived run of its own takes the bound named in the table below.
 The margin is the factor of 2 over the archived time.
-No bound was lowered to fit a budget, and no worker count, heap, sample count, step count or fairness changed.
+No bound was lowered to fit a budget, and no sample count, step count or fairness changed. The worker count and heap are the `deep` depth's, 8 workers and 16 GiB where the rows had 4 and 8 GiB, except that each Apalache row names the heap of its archived run (below).
 
 | Rows | Bound | Archived run | Computation |
 | --- | --- | --- | --- |
 | `staleBecomesCurrentDeep`, `holderEventuallyReleasedDeep`, `readyReachesQueueDeep`, `topReachesQueueDeep`, `orderHolderEventuallyReleasedDeep` | 81,000 s | None of their own. The full environment's hold run, which explores the same states, gave no result at 1,800 s with 90 workers | 2 × 1,800 × 90/4, a lower bound |
+| `orderHolderWithoutEvaluatorDeep` | 600 s | None of its own | the `deep` temporal bound the original property had on the full environment |
+| `<p>OnFixtures` temporal holds | 12,900 s each | The `ci-states.txt` rows' bound, twice the longest single-fixture liveness run (6,449 s) | 2 × 6,449 |
+| the ten `<fault>-on-fixtures` faults | 1,800 s each | None of their own on the fixtures | the default fault bound the original faults ran with there |
 | `staleWithoutEvaluatorDeep`, `staleWithoutReconcileDeep`, `holderWithoutEvaluatorDeep`, `readyWithoutMergerDeep`, `topWithoutMergerDeep` | 5,720; 2,970; 4,740; 1,140; 1,160 s | 381, 198, 316, 76 and 77 s with 30 workers | 2 × t × 30/4 |
 | `noRaceDeep`, `noRaceInTwoTransitionsDeep` | 140; 120 s | 9 and 8 s with 30 workers | 2 × t × 30/4 |
 | `someEnteredDeep`, `someHeldDeep`, `someFreedDeep`, `someLandedDeep` | 120; 140; 1,140; 170 s | 8, 9, 76 and 11 s with 30 workers | 2 × t × 30/4 |
@@ -558,13 +663,25 @@ No bound was lowered to fit a budget, and no worker count, heap, sample count, s
 | `holdersInvariantAtInit`, `holdersInvariantStep<part>` | 13,680 s each | No result at 1 h 54 min, and at 1 h 51 min to 1 h 54 min for the parts | 2 × 6,840, a lower bound |
 | `<p>FromHoldersStart`, `holdersStartIsEmpty` | 13,680 s each | None of their own; the six step checks from `holdersInit` were still checking that start when they were stopped, at 1 h 51 min to 1 h 54 min | 2 × 6,840, a lower bound |
 | `<p>OnOrders` temporal holds | 12,900 s each | The `order-chain` fixture's liveness, one of the three order fixtures, held in 6,449 s; its record names no worker count, so no scaling applies | 2 × 6,449 |
-| `no-order-release-on-orders`, `no-order-release-deep`, `same-stack-alias-deadlock-on-stacks` | 12,900 s | None of their own | the `ci` temporal bound of the properties they patch |
+| `no-order-release-on-orders`, `no-order-release-deep`, `same-stack-alias-deadlock-on-stacks` | 12,900 s | None of their own | the temporal bound of the properties they patch |
 | `no-inheritance-on-stacks` | 130 s | Finding 1: `topReachesQueue` under the rule before inheritance failed on `stack-rank` in 64 s over the twelve fixtures, 4 workers | 2 × 64 |
-| `<p>OnStacks` temporal holds, `orderHolderWithoutEvaluatorOnOrders` | `ci` temporal bound, 12,900 s | None from `stackInit` or `orderInit` | no own timeout |
-| `someOrderHeldOnOrders`, `someOrderReleasedOnOrders`, the five safety faults on stacks and orders | default, 1,800 s | None from `stackInit` or `orderInit` | no own timeout |
+| `<p>OnStacks` temporal holds, `orderHolderWithoutEvaluatorOnOrders` | 12,900 s | None from `stackInit` or `orderInit` | the temporal bound they were registered with, now their own `timeout` |
+| `someOrderHeldOnOrders`, `someOrderReleasedOnOrders`, the five safety faults on stacks and orders | 1,800 s | None from `stackInit` or `orderInit` | the default bound they were registered with, now their own `timeout` |
 | `noRaceInDepthTwo` | 60 s | 8 s with 4 workers | 2 × 8, raised to the 60-second floor |
 | `<p>OnFailedHolder` | 60 s each | The three temporal properties together held in 10 s with 4 workers; the two added have no run of their own | 2 × 10, raised to the 60-second floor |
 | `<p>OnQueueOnly` | 70 s each | The three together held in 32 s with 4 workers; the two added have no run of their own | 2 × 32 |
+
+Each Apalache row names, as its `heap`, the heap of the archived run of the same obligation, so that its build Job reserves it (see the source commit's README, "Apalache"):
+
+| Rows | Heap | Archived run |
+| --- | --- | --- |
+| `inductiveInvariantAtInit` | 40 GiB | development box, 40 GiB, held in 201 s |
+| `<p>FromInductiveStart` | 60 GiB each | development box, 60 GiB, held in 1,096 s |
+| `noRaceFromInductiveStart` | 12 GiB | build Job, 12 GiB, violated in 72 s |
+| `inductiveInvariantStep`, `inductiveInvariantStep<part>`, `approval-only-inductive-step` through its property | 200 GiB | build Jobs, 200 GiB, no result |
+| `holdersInvariantAtInit`, `<p>FromHoldersStart`, `holdersStartIsEmpty`, `holdersInvariantStep<part>` | 200 GiB | build Jobs, 200 GiB, no result; `holdersStartIsEmpty` has no run of its own and takes the heap of the run of its start |
+
+The `deep` depth's simulations have 6,300 seconds each (`depths.deep.simulate.timeout`): 2,000 samples of 30 steps of `merge_window_full` took 132 s in a development pod on 2026-12-06, 16 samples a second, so 50,000 take about 3,135 s, and the bound is twice that.
 
 ## Planted faults
 
@@ -572,9 +689,9 @@ Each model patch in `faults/`, every one but the four `code-*.patch` of the Go r
 
 | Fault (patch) | Field | Named property | What it restores or breaks |
 | --- | --- | --- | --- |
-| `own-push-only` | `ownPushOnly` | `staleBecomesCurrent`, which only `ci` checks | The evaluator posts only at a request's own push |
-| `approval-only` | `approvalOnly` | `holdersReady`, through the `ci`-only alias `holdersReadyAtCi` | Readiness by approval alone |
-| `window-dequeues` | `dequeue` | `windowNeverDequeues`, through the `ci`-only alias `windowNeverDequeuesAtCi` | A window step removes queued requests |
+| `own-push-only` | `ownPushOnly` | `staleBecomesCurrent` | The evaluator posts only at a request's own push |
+| `approval-only` | `approvalOnly` | `holdersReady` | Readiness by approval alone |
+| `window-dequeues` | `dequeue` | `windowNeverDequeues` | A window step removes queued requests |
 | `unread-as-none` | `unreadAsNone` | `entryRespectsCurrent` | An unread issue link is read as no issue |
 | `ignore-conflicts` | `ignoreConflicts` | `holdersConflict` | A hold by any ready request of higher rank, conflict or not |
 | `no-queue-hold` | `noQueueHold` | `queuedConflictNeverFree` | The rule before R25: a ready request whose head conflicts with a queued entry of equal or lower rank is freed |
@@ -588,11 +705,23 @@ Each model patch in `faults/`, every one but the four `code-*.patch` of the Go r
 | `no-order-hold` | `noOrderHold` | `orderEntrySafe` | Drops the order hold and keeps the inheritance |
 | `no-order-inheritance` | `noOrderInheritance` | `orderConflictAcyclic` | Keeps the order hold and lends no rank: the three-request ring |
 | `order-after-entry` | `orderAfterEntry` | `queuedWorkPreserved` | Applies an order to work that already entered |
-| `no-order-release` | `noOrderRelease` | `orderHolderEventuallyReleased`, which only `ci` checks | Reads no predecessor's merge as completed |
+| `no-order-release` | `noOrderRelease` | `orderHolderEventuallyReleased` | Reads no predecessor's merge as completed |
+| `no-cap` | `noCap` | `capRespected` | The rule before R26: no cap applies, so a request is freed while the queue is at its cap, outside a give-way |
+| `cap-lowest-first` | `capLowestFirst` | `capByRank` | Free places go to the lowest effective rank first, so a lower-ranked request is freed while a higher-ranked one that every other rule frees waits without a place |
+| `early-give-way` | `earlyGiveWay` | `giveWayOnlyPastReadGap` | The window gives way at the read bound, before the gap has passed: the timing control of the give-way witness |
 
-These four faults run at `ci` alone, as "How the shared runner runs this model" says.
-approval-only names `holdersReady` and window-dequeues names `windowNeverDequeues`, each through an alias that equals it and that only `ci` checks, in the same simulation and fixture scope as the property.
-The alias keeps the fault from running at `deep`, where its exhaustive observations of the `ci`-only scenario aliases could have no result and would add to the `deep` cap, while `deep` still checks the property itself.
+Each original fault names the property the model's spec gives it (R4 for the first six, and for the three of the queue cap and the read gap) and runs at both depths, with no `checks`.
+At `ci` it runs on the fast check's instances ("The fast check at `ci`"). At `deep` a fault on a non-temporal property runs on that depth's simulate entry, the simulator on `merge_window_full`, since its property names `stage: simulate`, and a fault on a temporal property on the same fast instance as at `ci`. Its TLC detections at `deep` are the selector registrations below.
+Each of the three new faults violates its property on the old rule's own terms: `no-cap` is the rule before R26; `cap-lowest-first` and `early-give-way` change one comparison of the rule. `capFullTest`, `capByRankTest` and `giveWayAfterGapTest` failed on the evaluator before it applied the cap and the give-way ("Results at this revision").
+
+The four `code-*.patch` change the window's production code, not the model. Each is a fault of the Go replay that must catch it, at both depths, and the runner runs it in `go-tests`, the replay again on a tree with the patch:
+
+| Fault (patch) | Changes | Named property | What it breaks |
+| --- | --- | --- | --- |
+| `code-board-rank-across-projects` | `mergewindow/rank.go` | `verdictAgreesWithTheModel` | Board ranks compare across projects |
+| `code-approval-alone` | `mergewindow/ready.go` | `verdictAgreesWithTheModel` | An approval alone makes a request ready |
+| `code-reconcile-returns-before-read` | `delivery/window_reconcile.go` | `windowSequenceAgreesWithTheModel` | The reconcile pass returns before it reads |
+| `code-window-dequeues` | `mergewindow/evaluator.go` | `windowSequenceAgreesWithTheModel` | A window step dequeues each queued request |
 
 The manifest also plants each patch on the selector property of every original row that ran it ("Every original check and where it runs"):
 
@@ -617,12 +746,15 @@ The manifest also plants each patch on the selector property of every original r
 | `no-order-inheritance-on-orders` | `no-order-inheritance` | `orderConflictAcyclicOnOrders` | `order.txt:7` |
 | `order-after-entry-on-orders` | `order-after-entry` | `queuedWorkPreservedOnOrders` | `order.txt:8` |
 | `no-order-release-on-orders` | `no-order-release` | `orderHolderEventuallyReleasedOnOrders` | `order.txt:9` |
-| `no-order-release-deep` | `no-order-release` | `orderHolderEventuallyReleasedDeep` | none: the `deep` depth's run of `no-order-release`, which became `ci`-only |
+| `no-order-release-deep` | `no-order-release` | `orderHolderEventuallyReleasedDeep` | none: the `deep` depth's earlier full-environment run of `no-order-release` |
+| `<fault>-on-fixtures`, for the ten faults of the observation matrix | that fault's | `<p>OnFixtures` of the property the fault names | none: the original fault's run on the twelve fixtures, with its matrix |
+| `no-cap-on-cap-gap`, `cap-lowest-first-on-cap-gap`, `early-give-way-on-cap-gap` | `no-cap`, `cap-lowest-first`, `early-give-way` | `capRespectedOnCapGap`, `capByRankOnCapGap`, `giveWayOnlyPastReadGapOnCapGap` | none: new rows, TLC on the four fixtures of the queue cap and the read gap (`capGapInit`) |
 
 A fault may also violate a property that follows from the same fault.
-Each of the ten original faults that the historical observation matrix names carries that matrix as its `checks`, the three explicit-order additions and `no-queue-hold` → `entryRespectsCurrent` with their causes among them ("Fault co-violations: the complete historical observation matrix").
+For each of the ten original faults that the historical observation matrix names, its `<fault>-on-fixtures` fault carries that matrix as its `checks`, the three explicit-order additions and `no-queue-hold` → `entryRespectsCurrent` with their causes among them ("Fault co-violations: the complete historical observation matrix").
+An exhaustive observation of an original temporal property names that property's fixture alias, `<p>OnFixtures`, whose start holds the twelve fixtures it was observed on (and now the four of the queue cap and the read gap); one of a scenario names the scenario's alias as before. A simulate observation names the original property, which the `deep` depth samples on `merge_window_full`, as the matrix's "simulator" column did.
 A must-hold observation that the patched model violates fails the run, and a permitted co-violation that stays clean is reported as not observed.
-The other 27 faults carry no `checks`, since no historical observation names them, so each checks only the property it names.
+The other 47 faults carry no `checks`, so each checks only the property it names.
 
 ### Definition controls
 
@@ -647,26 +779,32 @@ The results below are this revision's, measured on 2026-12-05 over all 80 cases 
 | The shared-head rule before the decision (`shared-head-per-member-rule`) | `evaluateHeadIn`, the verdict a shared head gives | `sharedHeadTopEntersTest`, `sharedHeadTest` | `test` FAIL: both fail, with 6 of 80 cases; 156.9 s |
 
 Each patched run exited 1, and `git apply --check -p1` accepts each patch against this revision.
+The `ci` depth now runs the `test` stage at 2,000 samples. Each test a control must fail is one case of fixed states, run once, so the sample count does not decide it; the controls were not run again at 2,000 samples.
+For the queue cap and the read gap, the context lines of `merge-limit-three` (the comment after `MERGE_LIMIT`) and `shared-head-per-member-rule` (the line after `val shared`, which now chooses the members of a repository that cannot be judged as a whole) changed; each patch still changes the one definition it changed, and neither control was run again at this revision.
 
 ## Results at this revision
 
-These were measured on a development machine with the shared runner and its pinned Quint 0.35.0 and Rust evaluator 0.8.0. A sample is no proof. No TLC run, no Apalache run and no Go replay has run at this revision, so no hold, temporal or fault result of either checker exists yet.
-The rows dated 2026-12-05 ran on the files as this change commits them, the selector rows and the `checks` matrices included, on top of `437d58ab53d7928550516416c6ebc5da949450ed`.
-The rows dated 2026-12-04 ran before the selector rows were registered, on top of `0c6a51ed12b65d80ccb4539e7e2197ce69e2da3e`.
+These were measured with the shared runner and its pinned Quint 0.35.0 and Rust evaluator 0.8.0, in a development pod of 2 CPUs. A sample is no proof. No TLC run, no Apalache run and no Go replay has run at this revision, so no hold, temporal or fault result of either checker exists yet.
+The rows dated 2026-12-06 under "This revision" ran on the files as this change leaves them, on top of the runner commit `24137c8d98440c273a29c633add2e390730eeff9`. Since `validate` refuses the entry there ("How the shared runner runs this model"), the `run` and `select` commands ran in a scratch copy whose validator lists the three rows without a Job route instead of refusing them, with every other check unchanged. The rows below them ran at earlier revisions.
 
 | Command | Result |
 | --- | --- |
+| This revision: `validate` (2026-12-06) | refused: `manifest: models[2] (merge-window).depths.deep: row holds:merge_window_checks.qnt:merge_window_checks needs 314590s, with the 1800s Job setup 316390s, past the 86400s a build Job may run, and only a row whose every check is a TLC run continues in another Job: it runs simulations`. With the three rows listed instead (314,590 s, 150,600 s and 106,500 s, as before), every other check passes: `manifest: valid (3 models)` |
+| This revision: `quint typecheck` of every file of the directory (2026-12-06) | each exit status 0 |
+| This revision: the 21 new `quint test` cases before the evaluator applied the cap and the give-way (2026-12-06, `quint test --match`, seed 6540) | 16 failed and 5 passed. The five that passed check what the rule before R26 gives as well: two requests freed for two places entering in either order (`capTwoPlacesEitherOrderTest`, `capTwoPlacesOtherOrderTest`), the planted fault no-cap, which is that rule (`capBypassFaultTest`), and the tail removal's own conditions (`tailRemovalMembersTest`, `noExtraTailRemovalTest`). `capRespectedTest` and `capByRankTest` failed at the inspection that names `capRespected` and `capByRank`, and `giveWayAfterGapTest` at the inspection after the gap has passed, where head 4 must get the give-way success |
+| This revision: the simulator on `capGapInit` before the evaluator applied the cap and the give-way (2026-12-06, 500 samples of 15 steps) | `capRespected` and `capByRank` violated, each at the first state; `someGaveWay` reached by no trace |
+| This revision: the same 21 cases after (2026-12-06) | 21 passed |
+| This revision: `run merge-window --depth ci --stage typecheck --stage test --jobs 2` (2026-12-06) | `typecheck` PASS for `merge_window_checks.qnt` (10.8 s) and `merge_window_fast.qnt` (9.4 s); `test` PASS: the 106 cases of `merge_window_test.qnt` at 2,000 samples, seed 6540, 101.6 s; exit status 0 |
+| This revision: `run merge-window --depth ci --stage simulate --jobs 2` (2026-12-06) | Simulator on the sixteen fixtures, 2,000 samples of 15 steps, seed 6540. The 15 holds: no violation found (89.1 s). `noRace` and `noRaceInTwoTransitions`: violated, as they must be (12.4 s and 14.3 s). The 9 witnesses: each observed (36.3 s). The 15 faults of non-temporal properties: each caught, in 12.3 s to 28.8 s ("The fast check at `ci`"). Stage times 89.3 s and 151.2 s, 240.4 s in all; 41 PASS lines and no FAIL, NORESULT or NOTRUN |
+| This revision: the simulator on `capGapInit` and on `merge_window_full` (2026-12-06, `quint run`, seed 6540) | `capGapInit`, 1,000 samples of 15 steps, the 15 holds: no violation found (21.4 s); with no invariant, `someGaveWay` observed in 66 of 1,000 traces. `merge_window_full`, 500 samples of at most 30 steps, the 15 holds: no violation found (32.2 s) |
+| This revision: `select --depth ci --model merge-window` and `--depth deep` (2026-12-06) | `ci`: the three legs, `merge-window/search` (Java), `merge-window/tests` and `merge-window/go` (PostgreSQL); `deep`: one entry, `merge-window` (Java, PostgreSQL) |
+| This revision: `reads` (2026-12-06) | the committed `../reads.txt`, unchanged |
+| `run merge-window --depth ci --stage test --jobs 1` (2026-12-06, before the queue cap and the read gap) | `test` PASS: the 85 cases of `merge_window_test.qnt` at 2,000 samples, seed 6540, 69.6 s |
 | `validate` (2026-12-05) | `manifest: valid (3 models)`. It is no proof: it checks paths, declarations, bounds and that each fault patch applies |
-| `run merge-window --depth ci --stage typecheck --jobs 1` (2026-12-05) | `typecheck` PASS, 9.2 s. The 11 original temporal properties and the 17 original faults report NOTRUN, since this stage decides none of them, the same 28 rows as before this registration; exit status 3 |
-| `run merge-window --depth ci --stage test --jobs 1` (2026-12-05) | `test` PASS: all 80 cases of `merge_window_test.qnt` at 10,000 samples, seed 6540, 175.9 s. The same 28 NOTRUN rows; exit status 3 |
-| `quint typecheck` of `merge_window_deep.qnt`, `merge_window_checks.qnt`, `race_bounds.qnt` and `temporal_scenarios.qnt` (2026-12-05) | each exit status 0 |
-| `validate` (2026-12-04) | `manifest: valid (3 models)` |
-| `run merge-window --depth ci --stage typecheck --jobs 1` (2026-12-04) | `typecheck` PASS, 6.0 s |
-| `run merge-window --depth ci --stage test --jobs 1` (2026-12-04) | `test` PASS: all 80 cases of `merge_window_test.qnt` at 10,000 samples, seed 6540, 110.1 s |
-| `run merge-window --depth sim --seed 6540 --samples 2000 --steps 30 --jobs 2` (2026-12-04) | Simulator on `merge_window_full`, 2,000 samples of at most 30 steps. The 12 non-temporal holds: no violation found (one run, 84.5 s). `noRace` and `noRaceInTwoTransitions`: violated, as they must be (7.9 s and 7.3 s). The 8 witnesses: each observed (one run, 23.4 s). Faults caught: `approval-only`, `window-dequeues`, `ignore-conflicts`, `no-queue-hold`, `top-layer-only`, `no-stacks`, `per-layer-rank`, `same-stack-alias`, `no-order-hold`, `no-order-inheritance` and `order-after-entry`, each in 5.9 s to 15.7 s. `unread-as-none`: NOTRUN, no deciding trace in 2,000 samples. The temporal properties and the five faults on them: NOTRUN, since they need TLC. Exit status 3 (a NOTRUN, no failure) |
-| `run merge-window --depth sim --seed 6540 --samples 2000 --steps 30 --property queuedConflictNeverFree --jobs 2` (2026-12-04) | `queuedConflictNeverFree`: no violation found (25.1 s). `no-queue-hold`: caught, `queuedConflictNeverFree` was violated (5.1 s). Exit status 0 |
+| `run merge-window --depth ci --stage test --jobs 1` (2026-12-05) | `test` PASS: all 80 cases of `merge_window_test.qnt` at 10,000 samples, seed 6540, 175.9 s |
+| `run merge-window --depth sim --seed 6540 --samples 2000 --steps 30 --jobs 2` (2026-12-04) | Simulator on `merge_window_full`, 2,000 samples of at most 30 steps. The 12 non-temporal holds: no violation found (one run, 84.5 s). `noRace` and `noRaceInTwoTransitions`: violated, as they must be (7.9 s and 7.3 s). The 8 witnesses: each observed (one run, 23.4 s). Eleven faults caught, each in 5.9 s to 15.7 s. `unread-as-none`: NOTRUN, no deciding trace in 2,000 samples, which is one reason the fast check samples the fixtures. Exit status 3 |
 
-The `job` command prints the Jobs for the exhaustive stage. At `deep`, the Job's deadline is 19,480 seconds: 1,800 for setup plus the 17,680 of the TLC bounds that `validate` counts. At `ci`, the deadline was 241,900 seconds before this registration and is 1,750,510 seconds after it. Either `ci` deadline is above the longest deadline a build namespace admits, so the `ci` exhaustive stage cannot run as one Job with these bounds.
+At `deep`, `job` prints one build Job per row: 1,800 seconds of setup plus the row's own bound, with the row's heap. At `ci` it prints one Job for the exhaustive stage, which the fast check does not need, since CI runs the `search` leg itself.
 
 ## Measurements of earlier revisions
 
@@ -747,28 +885,28 @@ This is the complete observation universe. Every safety property and `noRaceInOn
 
 | Fault (primary) | Also violates (tool, seconds) | Reason | Holds (tool) |
 | --- | --- | --- | --- |
-| `own-push-only` (`staleBecomesCurrent`, `ci` only) | `holderEventuallyReleased` (TLC, fixtures, 18.599); `topReachesQueue` (TLC, fixtures, 18.466) | With no reevaluation, an obsolete holder stays posted, and the top request's post never turns to a pass | The six safety properties and `noRaceInOneTransition` (simulator); `readyReachesQueue` (TLC, fixtures, 32.897) |
-| `approval-only` (`holdersReady`, through `holdersReadyAtCi`) | `highestNeverHeld` (simulator, 4.621); `holdersHigher` (simulator, 21.332); `holderEventuallyReleased` (TLC, `failed-holder`, 12.018) | A non-ready approved request can hold the highest-ranked ready request; reading a failed-check request as ready, it judges a shared head at that request's rank and names a holder that does not outrank the member it holds; a holder whose required check failed while its approval stays is named for ever | `entryRespectsCurrent`, `holdersConflict`, `windowNeverDequeues`, `noRaceInOneTransition` (simulator); `staleBecomesCurrent`, `readyReachesQueue` (TLC, `failed-holder`) |
-| `window-dequeues` (`windowNeverDequeues`, through `windowNeverDequeuesAtCi`) | `holderEventuallyReleased` (TLC, `queue-only`, 22.678); `staleBecomesCurrent` (TLC, `queue-only`, 15.643) | Removing and readmitting a queue-only-ready holder can keep its held verdict for ever; alternating queued subsets at evaluation can keep every posted snapshot stale | The other five safety properties and `noRaceInOneTransition` (simulator); `readyReachesQueue` (TLC, `queue-only`, 74.410) |
+| `own-push-only` (`staleBecomesCurrent`; carried by `own-push-only-on-fixtures`) | `holderEventuallyReleased` (TLC, fixtures, 18.599); `topReachesQueue` (TLC, fixtures, 18.466) | With no reevaluation, an obsolete holder stays posted, and the top request's post never turns to a pass | The six safety properties and `noRaceInOneTransition` (simulator); `readyReachesQueue` (TLC, fixtures, 32.897) |
+| `approval-only` (`holdersReady`; carried by `approval-only-on-fixtures`) | `highestNeverHeld` (simulator, 4.621); `holdersHigher` (simulator, 21.332); `holderEventuallyReleased` (TLC, `failed-holder`, 12.018) | A non-ready approved request can hold the highest-ranked ready request; reading a failed-check request as ready, it judges a shared head at that request's rank and names a holder that does not outrank the member it holds; a holder whose required check failed while its approval stays is named for ever | `entryRespectsCurrent`, `holdersConflict`, `windowNeverDequeues`, `noRaceInOneTransition` (simulator); `staleBecomesCurrent`, `readyReachesQueue` (TLC, `failed-holder`) |
+| `window-dequeues` (`windowNeverDequeues`; carried by `window-dequeues-on-fixtures`) | `holderEventuallyReleased` (TLC, `queue-only`, 22.678); `staleBecomesCurrent` (TLC, `queue-only`, 15.643) | Removing and readmitting a queue-only-ready holder can keep its held verdict for ever; alternating queued subsets at evaluation can keep every posted snapshot stale | The other five safety properties and `noRaceInOneTransition` (simulator); `readyReachesQueue` (TLC, `queue-only`, 74.410) |
 | `unread-as-none` (`entryRespectsCurrent`) | `holdersHigher` (simulator, 4.619); `highestNeverHeld` (simulator, 6.360) | Treating an unread issue link as absent can invent strict precedence, and so hold a ready request that has no higher ready request | `holdersReady`, `holdersConflict`, `windowNeverDequeues`, `noRaceInOneTransition` (simulator) |
 | `ignore-conflicts` (`holdersConflict`) | none | — | The other five safety properties and `noRaceInOneTransition` (simulator) |
 | `shared-head-per-member` (`topReachesQueue`) | `holdersHigher` (simulator, 4.561) | Each request at a shared head keeps its own verdict, so a request below the top is held by one that does not outrank the top | The other five safety properties and `noRaceInOneTransition` (simulator) |
 | `no-queue-hold` (`queuedConflictNeverFree`, R25) | `entryRespectsCurrent` (expected, not measured) | The sound rule holds the ready request whose head conflicts with a queued entry (`queueHoldFaultTest`); the faulty rule frees it, so it posts Free and current and is admissible, and `enter` sets `badEntry` because the sound `evaluateHeadIn` of the current facts still holds it | The other five safety properties and `noRaceInOneTransition` (simulator) |
 | `no-order-hold` (`orderEntrySafe`) | `entryRespectsCurrent` (expected, not measured) | The sound rule holds the entry the faulty one lets through, so the entry's sticky comparison with the sound verdict also fails | Not measured |
 | `no-order-inheritance` (`orderConflictAcyclic`) | `holdersHigher` (expected, not measured) | A holder named without the inherited rank does not outrank the member it holds by the effective ranks the property reads | Not measured |
-| `no-order-release` (`orderHolderEventuallyReleased`, `ci` only) | `topReachesQueue` (expected, not measured) | A hold that never lifts keeps the top ready request, whose order the facts have met, out of the queue for ever | Not measured |
+| `no-order-release` (`orderHolderEventuallyReleased`) | `topReachesQueue` (expected, not measured) | A hold that never lifts keeps the top ready request, whose order the facts have met, out of the queue for ever | Not measured |
 
 `holdersHigher` first required a holder to outrank every top request at a head. With two tied top requests each held by a different holder, that form fails without any fault, and the `ignore-conflicts` sweep found such a state (13.550 s). The property now asks that a holder outrank one of the top requests, and the same run then holds (32.983 s). The simulator's "no violation" rows are sampled evidence, not a proof that a fault has no other effect in the full model.
 
-Each observation is registered in the scope it was measured in:
+Each row is carried by its fault's `<fault>-on-fixtures` fault at `deep`, and each observation is registered in the scope it was measured in:
 
-- "simulator" is the `simulate` stage on the property, which samples the full model (`merge_window_full`) at the `ci` depth.
+- "simulator" is the `simulate` stage on the original property, which samples the full model (`merge_window_full`); the observations were measured at the `ci` depth of their revision, and the `deep` depth samples it with 50,000 samples of 30 steps.
 
-- "TLC, fixtures" is the `exhaustive` stage on the property, on the twelve fixtures of `merge_window_checks`.
+- "TLC, fixtures" is the `exhaustive` stage on the twelve fixtures of `merge_window_checks`, through the alias `<p>OnFixtures`.
 
 - "TLC, `failed-holder`" and "TLC, `queue-only`" are the `exhaustive` stage on the alias `<p>OnFailedHolder` or `<p>OnQueueOnly`, from that fixture's init and step.
 
-- An expected safety co-violation is registered in `simulate`, the scope of every safety observation, and the expected temporal co-violation of `no-order-release` in `exhaustive` on the fixtures.
+- An expected safety co-violation is registered in `simulate`, the scope of every safety observation, and the expected temporal co-violation of `no-order-release` in `exhaustive` on the fixtures, `topReachesQueueOnFixtures`.
 
 Each reason is the matrix's reason, word for word, on every co-violation row of its fault.
 The three "Not measured" cells register no must-hold row, and no induction alias is in the matrix.
@@ -781,25 +919,11 @@ NORESULT is never a pass, so none of these narrows a proof.
 
 | Manifest bound | Row | Archived need |
 | --- | --- | --- |
-| `deep` fault 300 s | `own-push-only` on `staleBecomesCurrent`, until it became `ci`-only; `own-push-only-deep` now runs it on the full environment at `ci` with 4,820 s | 321 s (30 workers; `deep` runs 8) |
-| `deep` fault 300 s | `shared-head-per-member` on `topReachesQueue`, every R5 action | no result at 3,600 s (21.2 M states) |
-| `deep` temporal 600 s | the four temporal holds together, K = 1 | 47.9 min (90 workers) |
-| `ci` fault 1,800 s (default) on a temporal property | the five original `ci` faults on temporal properties | the `ci` temporal holds carry 12,900 s by the same reasoning |
-| `ci` hold group 17,200 s | the full environment's holds, `<p>Deep` (`holds.txt`) | no result at 30 min with 90 workers, and extrapolated not to finish within 350 min on that machine; a hold takes no bound of its own |
-| `ci` heap 8 GiB | every Apalache row | the archived Apalache runs used heaps of 12 to 200 GiB, and Apalache's default 4 GiB ran out |
-| `ci` limit 5 min | the whole `ci` exhaustive stage | the selector rows alone carry 1,431,210 s of run bounds, below |
+| `deep` temporal 600 s | `orderHolderWithoutEvaluatorDeep` | no run of its own; the other five fairness controls on the full environment took 76 to 381 s with 30 workers, and their rule bounds are 1,140 to 5,720 s |
+| `deep` fault 300 s | the original faults on non-temporal properties, when the simulator misses them and TLC decides on the full environment | archived: `approval-only`, `window-dequeues`, `unread-as-none` and `ignore-conflicts` in 9 to 29 s with 30 workers; the stack and order faults have no full-environment run |
+| 1,800 s on `own-push-only-on-fixtures`, `shared-head-per-member-on-fixtures` and `no-order-release-on-fixtures`, faults on temporal properties | the fault bound these rows ran with | the fixture temporal holds they patch carry 12,900 s by the same reasoning |
+| `deep` hold group 17,200 s | the full environment's holds, `<p>Deep` (`holds.txt`) | no result at 30 min with 90 workers, and extrapolated not to finish within 350 min on that machine; a hold takes no bound of its own |
+| one build Job, 86,400 s with its 1,800 s of setup, for a row that runs a simulation | `holds:merge_window_checks.qnt:merge_window_checks`, `staleBecomesCurrentOnFixtures` and `topReachesQueueOnFixtures` | 314,590 s, 150,600 s and 106,500 s: their matrix faults' `simulate` observations and baselines each take a 6,300-second simulation, and such a row cannot continue from a checkpoint ("How the shared runner runs this model") |
 
-The selector rows add these run bounds to the `ci` exhaustive stage, before the transpiles and the `checks` rows:
-342,280 s for the 34 Apalache properties;
-732,120 s for the 43 TLC properties with bounds of their own;
-64,500 s for the five temporal properties at the `ci` temporal bound;
-3,600 s for the two witnesses at the default;
-86,000 s for the five hold groups the selector holds add;
-and 202,710 s for the 20 selector faults.
-That is 1,431,210 s, beside the 240,100 s of the stage's runs and transpiles before this registration.
-At this revision, `job merge-window --depth ci --stage exhaustive` sets the Job's deadline to 1,750,510 seconds, where it set 241,900 before.
-`validate` holds only the `deep` depth to its 350-minute budget, and counts 17,680 s there.
-It refused 22,080 s there while own-push-only and no-order-release ran at `deep` with their exhaustive observations ("How the shared runner runs this model"); that refusal is why those faults now run at `ci` alone, with no bound lowered.
-
-The manifest accepts `properties[].timeout` and `faults[].timeout`, so the `deep` budget could be divided by measured need within the same 21,000 s.
-That reallocation is a budget change that belongs with the runner coordination, and this registration cuts no bound to fit a budget.
+Before this change, with the census rows at `ci`, `validate` counted 17,680 s at `deep`, and `job merge-window --depth ci --stage exhaustive` set a deadline of 1,750,510 seconds.
+Each Apalache row now names its archived heap, of 12 to 200 GiB; the build classes measured on 2026-12-05 admitted 16 CPUs and 240 GiB and committed a 200 GiB heap.

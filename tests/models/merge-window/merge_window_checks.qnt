@@ -24,15 +24,14 @@ module merge_window_full {
   val holdersConflict = W::holdersConflict
   val highestNeverHeld = W::highestNeverHeld
   val windowNeverDequeues = W::windowNeverDequeues
-  // The `ci`-only names that approval-only and window-dequeues violate (README, "Planted faults"): each equals the
-  // property it names, so those faults run at `ci` alone while `deep` keeps checking the property itself.
-  val holdersReadyAtCi = holdersReady
-  val windowNeverDequeuesAtCi = windowNeverDequeues
   val stackNeverHoldsItself = W::stackNeverHoldsItself
   val queuedConflictNeverFree = W::queuedConflictNeverFree
   val orderEntrySafe = W::orderEntrySafe
   val orderConflictAcyclic = W::orderConflictAcyclic
   val queuedWorkPreserved = W::queuedWorkPreserved
+  val capRespected = W::capRespected
+  val capByRank = W::capByRank
+  val giveWayOnlyPastReadGap = W::giveWayOnlyPastReadGap
   val noRace = W::noRace
   val noRaceInOneTransition = transitions >= 2 or W::noRace
   val noRaceInTwoTransitions = transitions >= 3 or W::noRace
@@ -44,24 +43,27 @@ module merge_window_full {
   val someStackHeld = W::someStackHeld
   val someOrderHeld = W::someOrderHeld
   val someOrderReleased = W::someOrderReleased
+  val someGaveWay = W::someGaveWay
 }
 
-/// TLC's fixtures. Each behavior starts in one of twelve fixed states, chosen at init, and has one environment action
+/// TLC's fixtures. Each behavior starts in one of sixteen fixed states, chosen at init, and has one environment action
 /// (that fixture's), with the system's actions, the queue and the one lost event. They do not hold every action of
 /// R5: TLC finishes no slice of the full environment at the ci setting (README, "TLC, the full environment"), so
 /// those actions are checked by the simulator only. Each fixture exists for a property or a planted fault that the
 /// others cannot reach. Their results do not establish the properties of the unrestricted model. `stackInit`
-/// starts from the four stack fixtures alone, the smallest TLC check of the stack rule and its controls, and
-/// `orderInit` from the three explicit-order fixtures alone.
+/// starts from the four stack fixtures alone, the smallest TLC check of the stack rule and its controls, `orderInit`
+/// from the three explicit-order fixtures alone, and `capGapInit` from the four fixtures of the queue cap, its tail
+/// removal and the read gap alone.
 module merge_window_checks {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "./merge_window"
 
   var envSlice: str
   var transitions: int
   pure val SLICES = Set("close-holder", "failed-holder", "shared-head", "unread-issue", "top-ready", "stack-run", "stack-rank",
-    "stack-unready", "shared-layer", "order-cycle", "order-chain", "order-queued")
+    "stack-unready", "shared-layer", "order-cycle", "order-chain", "order-queued", "cap-full", "cap-rank", "give-way", "cap-tail")
   pure val STACK_SLICES = Set("stack-run", "stack-rank", "stack-unready", "shared-layer")
   pure val ORDER_SLICES = Set("order-cycle", "order-chain", "order-queued")
+  pure val CAP_GAP_SLICES = Set("cap-full", "cap-rank", "give-way", "cap-tail")
   // Only 2 can enter, and 2 holds 4: staleBecomesCurrent, holderEventuallyReleased, the race, own-push-only and
   // window-dequeues. The environment closes 2, or (failed-holder) fails 2's required check while its approval
   // stays, which approval-only reads as still ready.
@@ -161,17 +163,47 @@ module merge_window_checks {
       .setBy(2, p => { ...p, queued: true })
       .setBy(3, p => { ...p, status: "closed" })
       .setBy(4, p => { ...p, head: 2, factsHead: 2, checksHead: 2, approvals: Set(2) }) }
+  // R26 at its cap: 1 is queued, the cap is 1, 2 is closed, nothing conflicts, and 3 (P1 B U) and 4 (P0 A a) are ready,
+  // so every other rule frees both and both wait for the cap: no-cap frees them (capRespected). The environment
+  // removes 1 from the queue, which frees a place for 4.
+  pure val capFullFacts = { ...W::initialFacts,
+    conflicts: Set(), queueCap: 1,
+    prs: W::initialFacts.prs
+      .setBy(1, p => { ...p, queued: true })
+      .setBy(2, p => { ...p, status: "closed" })
+      .setBy(4, p => { ...p, approvals: Set(4), rank: { ...p.rank, priority: 0 } }) }
+  // R26 with one free place: the same, at a cap of 2. 4 (P0) takes the place and 3 (P1) waits; cap-lowest-first gives
+  // the place to 3 (capByRank). The environment removes 1, which frees a place for each.
+  pure val capRankFacts = { ...capFullFacts, queueCap: 2 }
+  // R8: the initial state, where 2 holds 4. The environment passes read gaps: past the second the window gives way,
+  // and 4's head, which it would otherwise hold, passes (someGaveWay); early-give-way gives way at the first
+  // (giveWayOnlyPastReadGap). The reconcile's complete read holds 4 again.
+  pure val giveWayFacts = W::initialFacts
+  // R4 and R26: 1, 2 and 3 are queued, GitHub builds a group of 1 (queueOf, groupsOf), 4 is ready outside and nothing
+  // conflicts. The environment sets a cap of 1; the window then removes 2 and 3, the entries behind every group GitHub
+  // builds, once, and they wait outside by rank.
+  pure val capTailFacts = { ...W::initialFacts,
+    conflicts: Set(),
+    prs: W::initialFacts.prs
+      .setBy(1, p => { ...p, queued: true }).setBy(2, p => { ...p, queued: true }).setBy(3, p => { ...p, queued: true })
+      .setBy(4, p => { ...p, approvals: Set(4) }) }
   pure def factsOf(s: str): W::Facts =
     if (s == "shared-head") sharedFacts else if (s == "unread-issue") unreadIssueFacts
     else if (s == "top-ready") topReadyFacts else if (s == "stack-run") stackRunFacts
     else if (s == "stack-rank" or s == "stack-unready") stackRankFacts else if (s == "shared-layer") sharedLayerFacts
     else if (s == "order-cycle") orderCycleFacts else if (s == "order-chain") orderChainFacts
     else if (s == "order-queued") orderQueuedFacts
+    else if (s == "cap-full") capFullFacts else if (s == "cap-rank") capRankFacts
+    else if (s == "give-way") giveWayFacts else if (s == "cap-tail") capTailFacts
     else closeHolderFacts
-  pure def queueOf(s: str): List[int] = if (s == "order-queued") List(2) else List()
+  pure def queueOf(s: str): List[int] =
+    if (s == "order-queued") List(2) else if (s == "cap-full" or s == "cap-rank") List(1)
+    else if (s == "cap-tail") List(1, 2, 3) else List()
+  pure def groupsOf(s: str): List[W::Group] = if (s == "cap-tail") List({ members: List(1), result: "building" }) else List()
+  pure def startOf(s: str): W::State = { ...W::startState(factsOf(s), queueOf(s)), groups: groupsOf(s) }
   action init = {
     nondet s = SLICES.oneOf()
-    all { W::state' = W::startState(factsOf(s), queueOf(s)), envSlice' = s, transitions' = 0 }
+    all { W::state' = startOf(s), envSlice' = s, transitions' = 0 }
   }
 
   // Quint's TLA+ translator requires each init to own its state assignments.
@@ -182,6 +214,10 @@ module merge_window_checks {
   action orderInit = {
     nondet s = ORDER_SLICES.oneOf()
     all { W::state' = W::startState(factsOf(s), queueOf(s)), envSlice' = s, transitions' = 0 }
+  }
+  action capGapInit = {
+    nondet s = CAP_GAP_SLICES.oneOf()
+    all { W::state' = startOf(s), envSlice' = s, transitions' = 0 }
   }
 
   action env = {
@@ -197,12 +233,15 @@ module merge_window_checks {
       all { envSlice == "order-cycle" or envSlice == "order-chain", W::completeIssue("ACME-1") },
       all { envSlice == "order-queued", W::addOrder("ACME-2", "ACME-1") },
       all { envSlice == "order-queued", W::addOrder("ACME-3", "ACME-1") },
+      all { envSlice == "cap-full" or envSlice == "cap-rank", W::removeByPerson(1, d) },
+      all { envSlice == "give-way", W::readGap },
+      all { envSlice == "cap-tail", W::configureCap(1) },
     }
   }
   action step = all {
     any {
       env, W::evaluate, W::reconcile, W::enterAny,
-      W::build, W::resolveGroup, W::mergeGroup, W::ejectGroup, W::stutter,
+      W::build, W::resolveGroup, W::mergeGroup, W::ejectGroup, W::removeTail, W::stutter,
     },
     envSlice' = envSlice,
     transitions' = if (transitions < 3) transitions + 1 else 3,
@@ -214,14 +253,14 @@ module merge_window_checks {
   val holdersConflict = W::holdersConflict
   val highestNeverHeld = W::highestNeverHeld
   val windowNeverDequeues = W::windowNeverDequeues
-  // The same `ci`-only names as in `merge_window_full`, for the fixtures' TLC run (README, "Planted faults").
-  val holdersReadyAtCi = holdersReady
-  val windowNeverDequeuesAtCi = windowNeverDequeues
   val stackNeverHoldsItself = W::stackNeverHoldsItself
   val queuedConflictNeverFree = W::queuedConflictNeverFree
   val orderEntrySafe = W::orderEntrySafe
   val orderConflictAcyclic = W::orderConflictAcyclic
   val queuedWorkPreserved = W::queuedWorkPreserved
+  val capRespected = W::capRespected
+  val capByRank = W::capByRank
+  val giveWayOnlyPastReadGap = W::giveWayOnlyPastReadGap
   val noRace = W::noRace
   val noRaceInOneTransition = transitions >= 2 or W::noRace
   val noRaceInTwoTransitions = transitions >= 3 or W::noRace
@@ -233,6 +272,7 @@ module merge_window_checks {
   val someStackHeld = W::someStackHeld
   val someOrderHeld = W::someOrderHeld
   val someOrderReleased = W::someOrderReleased
+  val someGaveWay = W::someGaveWay
   temporal staleBecomesCurrent = W::staleBecomesCurrent
   temporal holderEventuallyReleased = W::holderEventuallyReleased
   temporal readyReachesQueue = W::readyReachesQueue
@@ -279,4 +319,34 @@ module merge_window_checks {
   temporal orderHolderWithoutEvaluatorOnOrders = orderHolderWithoutEvaluator
   val someOrderHeldOnOrders = someOrderHeld
   val someOrderReleasedOnOrders = someOrderReleased
+  // `<p>OnFixtures`: the sixteen fixtures from `init`, the starts of the original `ci-states.txt` rows and of the
+  // original faults' observation matrices ("Fault co-violations"), with the four of the queue cap and the read gap, which
+  // the `deep` depth checks here.
+  val entryRespectsCurrentOnFixtures = entryRespectsCurrent
+  val holdersReadyOnFixtures = holdersReady
+  val holdersHigherOnFixtures = holdersHigher
+  val holdersConflictOnFixtures = holdersConflict
+  val highestNeverHeldOnFixtures = highestNeverHeld
+  val windowNeverDequeuesOnFixtures = windowNeverDequeues
+  val stackNeverHoldsItselfOnFixtures = stackNeverHoldsItself
+  val queuedConflictNeverFreeOnFixtures = queuedConflictNeverFree
+  val orderEntrySafeOnFixtures = orderEntrySafe
+  val orderConflictAcyclicOnFixtures = orderConflictAcyclic
+  val queuedWorkPreservedOnFixtures = queuedWorkPreserved
+  val noRaceInOneTransitionOnFixtures = noRaceInOneTransition
+  val capRespectedOnFixtures = capRespected
+  val capByRankOnFixtures = capByRank
+  val giveWayOnlyPastReadGapOnFixtures = giveWayOnlyPastReadGap
+  temporal staleBecomesCurrentOnFixtures = staleBecomesCurrent
+  temporal holderEventuallyReleasedOnFixtures = holderEventuallyReleased
+  temporal readyReachesQueueOnFixtures = readyReachesQueue
+  temporal topReachesQueueOnFixtures = topReachesQueue
+  temporal orderHolderEventuallyReleasedOnFixtures = orderHolderEventuallyReleased
+  // `<p>OnCapGap`: the four fixtures of the queue cap, its tail removal and the read gap, from `capGapInit`, which the
+  // `deep` depth checks with the planted faults of those rules.
+  val capRespectedOnCapGap = capRespected
+  val capByRankOnCapGap = capByRank
+  val giveWayOnlyPastReadGapOnCapGap = giveWayOnlyPastReadGap
+  val windowNeverDequeuesOnCapGap = windowNeverDequeues
+  val someGaveWayOnCapGap = someGaveWay
 }

@@ -1289,4 +1289,280 @@ module merge_window_test {
       assert(evaluateHead(read, 2).passes),
     }
   }
+
+  // ## The queue cap (R26) and the one tail removal (R4)
+  //
+  // The window's spec, R26: the window lets a ready request into the queue only while the queue holds fewer entries
+  // than the repository's cap, and it lets in the highest effective rank first. A repository with no cap keeps the
+  // rule before R26, so every case above, at cap 0, keeps its meaning.
+
+  // Nothing conflicts. 1 is queued when queuedOne holds, else closed; 2 is closed; 3 (P1 B U) and 4 (P0 A a) are ready.
+  pure def capFacts(cap: int, queuedOne: bool): Facts = { ...initialFacts,
+    conflicts: Set(), queueCap: cap,
+    prs: initialFacts.prs
+      .setBy(1, p => if (queuedOne) { ...p, queued: true } else { ...p, status: "closed" })
+      .setBy(2, p => { ...p, status: "closed" })
+      .setBy(4, p => { ...p, approvals: Set(4), rank: { ...p.rank, priority: 0 } }) }
+  pure def capWaits(n: int, qlen: int, cap: int, above: int): PullRequestVerdict =
+    { ...verdict(n, "waits-for-cap", Set(), Set()), wait: { length: qlen, cap: cap, above: above } }
+
+  // At the cap, every request that every other rule frees waits, naming the queue's length, its cap and how many wait
+  // above it. Under the cap, with a place for each, each is freed; with no cap, the rule before R26.
+  run capFullTest = {
+    val full = capFacts(1, true)
+    all {
+      assert(queueLength(full) == 1),
+      assert(evaluateHead(full, 4).members.get(4) == capWaits(4, 1, 1, 0)),
+      assert(evaluateHead(full, 3).members.get(3) == capWaits(3, 1, 1, 1)),
+      assert(not(evaluateHead(full, 3).passes) and not(evaluateHead(full, 4).passes)),
+      assert(evaluateHead(full, 1).passes),
+      assert(evaluateHead({ ...full, queueCap: 3 }, 3).members.get(3) == verdict(3, "free", Set(), Set())),
+      assert(evaluateHead({ ...full, queueCap: 0 }, 3).members.get(3) == verdict(3, "free", Set(), Set())),
+      assert(evaluateHead({ ...full, queueCap: 0 }, 4).passes),
+    }
+  }
+
+  // Free places go to higher effective rank first, and ready requests before ones that are not ready.
+  run capFreePlacesByRankTest = {
+    val onePlace = capFacts(2, true)
+    // 4 at P1 in project A ranks with 3 at P1 in project B: no order of rank, so the lower number takes the place.
+    val tied = { ...onePlace, prs: onePlace.prs.setBy(4, p => { ...p, rank: { ...p.rank, priority: 1 } }) }
+    // 4 is approved only at an older head, so it is not ready: the ready 3 takes the place, whatever 4's rank.
+    val unready = { ...onePlace, prs: onePlace.prs.setBy(4, p => { ...p, approvals: Set(5) }) }
+    all {
+      assert(evaluateHead(onePlace, 4).members.get(4) == verdict(4, "free", Set(), Set())),
+      assert(evaluateHead(onePlace, 3).members.get(3) == capWaits(3, 1, 2, 0)),
+      assert(evaluateHead(tied, 3).members.get(3) == verdict(3, "free", Set(), Set())),
+      assert(evaluateHead(tied, 4).members.get(4) == capWaits(4, 1, 2, 0)),
+      assert(evaluateHead(unready, 3).members.get(3) == verdict(3, "free", Set(), Set())),
+      assert(evaluateHead(unready, 4).members.get(4) == capWaits(4, 1, 2, 0)),
+    }
+  }
+
+  // Two places, two requests freed: they may enter in either order, and the cap still holds.
+  action capTwoPlacesInit = all { state' = startState(capFacts(2, false), List()) }
+  run capTwoPlacesEitherOrderTest = capTwoPlacesInit
+    .then(inspect(and { state.posted.get(3).verdict.passes, state.posted.get(4).verdict.passes, capRespected, capByRank }))
+    .then(enter(3, true))
+    .then(enter(4, true))
+    .then(inspect(state.queue == List(3, 4)))
+  run capTwoPlacesOtherOrderTest = capTwoPlacesInit
+    .then(enter(4, true))
+    .then(evaluate)
+    .then(inspect(and { current(state, 3), state.posted.get(3).verdict.passes, capRespected, capByRank }))
+    .then(enter(3, true))
+    .then(inspect(state.queue == List(4, 3)))
+
+  // A stack's run takes a place for each of its layers. 2 (P0) is a ready layer on 1, which takes 2's rank; 3 (P1 B)
+  // is ready, and 4 is closed. Nothing conflicts.
+  pure def capStack(lowerApprovals: Set[int]): Facts = stackOf({ ...initialFacts,
+    conflicts: Set(), queueCap: 1,
+    prs: initialFacts.prs
+      .setBy(1, p => { ...p, rank: rank(1, "A", "U"), approvals: lowerApprovals })
+      .setBy(2, p => { ...p, rank: rank(0, "A", "U"), approvals: Set(2) })
+      .setBy(3, p => { ...p, rank: rank(1, "B", "B"), approvals: Set(3) })
+      .setBy(4, p => { ...p, status: "closed" }) }, 1, 2, 1)
+  run capStackTest = {
+    // The lower layer, ready at the upper layer's rank, takes the one place; the upper layer then finds none.
+    val ready = capStack(Set(1))
+    // The lower layer is approved only at an older head: not ready, but the ready P0 run it carries goes first, and
+    // a run that needs more places than the cap takes them when it is first and the queue is empty.
+    val unready = capStack(Set(5))
+    // The lower layer has no approval, so it is no subject: the run cannot enter, and the upper layer waits for it.
+    val unapproved = capStack(Set())
+    all {
+      assert(evaluateHead(ready, 1).members.get(1) == verdict(1, "free", Set(), Set())),
+      assert(evaluateHead(ready, 2).members.get(2) == capWaits(2, 0, 1, 0)),
+      assert(evaluateHead(ready, 3).members.get(3) == capWaits(3, 0, 1, 1)),
+      assert(evaluateHead(unready, 2).members.get(2) == verdict(2, "free", Set(), Set())),
+      assert(evaluateHead(unready, 1).members.get(1) == verdict(1, "free", Set(), Set())),
+      assert(evaluateHead(unready, 3).members.get(3) == capWaits(3, 0, 1, 0)),
+      assert(evaluateHead(unapproved, 2).members.get(2) == { ...verdict(2, "waits-for-layer", Set(), Set()), lowerLayer: 1 }),
+      assert(evaluateHead(unapproved, 3).members.get(3) == verdict(3, "free", Set(), Set())),
+    }
+  }
+
+  // A shared head takes a place for each request at it; a request at the head of a queued one takes a place first,
+  // since that head's check stays a success.
+  run capSharedHeadTest = {
+    val shared = { ...capFacts(2, true), prs: capFacts(2, true).prs.setBy(3, p => { ...p, head: 4, factsHead: 4, checksHead: 4, approvals: Set(4) }) }
+    val alias = { ...capFacts(2, true), prs: capFacts(2, true).prs.setBy(3, p => { ...p, head: 1, factsHead: 1, checksHead: 1, approvals: Set(1) }) }
+    all {
+      assert(subjectsAt(shared, 4) == Set(3, 4)),
+      assert(evaluateHead(shared, 4).members.get(4) == capWaits(4, 1, 2, 0)),
+      assert(evaluateHead(shared, 4).members.get(3) == capWaits(3, 1, 2, 0)),
+      assert(evaluateHead({ ...shared, queueCap: 3 }, 4).passes),
+      assert(evaluateHead(alias, 1).passes),
+      assert(evaluateHead(alias, 4).members.get(4) == capWaits(4, 1, 2, 0)),
+    }
+  }
+
+  // The two cap properties fail on the rule before R26, the planted fault no-cap, and hold under the cap.
+  action capFullInit = all { state' = startState(capFacts(1, true), List(1)) }
+  run capRespectedTest = capFullInit
+    .then(evaluate)
+    .then(inspect(and { current(state, 3), capRespected, capByRank, not(admissible(3)), not(admissible(4)) }))
+  run capBypassFaultTest = capFullInit
+    .then(evaluateWith({ ...SOUND, noCap: true }))
+    .then(inspect(and { current(state, 3), state.posted.get(3).verdict.members.get(3).kind == "free", admissible(3), not(capRespected) }))
+  action capRankInit = all { state' = startState(capFacts(2, true), List(1)) }
+  run capByRankTest = capRankInit
+    .then(evaluate)
+    .then(inspect(and {
+      current(state, 4), state.posted.get(4).verdict.passes, not(state.posted.get(3).verdict.passes),
+      capRespected, capByRank, admissible(4), not(admissible(3)),
+    }))
+  run capLowestFirstFaultTest = capRankInit
+    .then(evaluateWith({ ...SOUND, capLowestFirst: true }))
+    .then(inspect(and {
+      current(state, 3), state.posted.get(3).verdict.members.get(3) == verdict(3, "free", Set(), Set()),
+      state.posted.get(4).verdict.members.get(4) == capWaits(4, 1, 2, 0), capRespected, not(capByRank),
+    }))
+
+  // R4: the one removal of the queue's tail when the cap first applies. 1, 2 and 3 are queued, GitHub builds a group
+  // of 1, and 4 is ready outside; nothing conflicts.
+  pure val tailFacts: Facts = { ...initialFacts, conflicts: Set(), prs: initialFacts.prs
+    .setBy(1, p => { ...p, queued: true }).setBy(2, p => { ...p, queued: true }).setBy(3, p => { ...p, queued: true })
+    .setBy(4, p => { ...p, approvals: Set(4) }) }
+  action tailInit = all {
+    state' = { ...startState(tailFacts, List(1, 2, 3)), groups: List({ members: List(1), result: "building" }) },
+  }
+  run tailRemovalTest = tailInit
+    .then(inspect(not(tailRemovalAllowed(state))))
+    .then(configureCap(1))
+    .then(inspect(and { tailRemovalAllowed(state), tailBehindBuilds(state) == Set(2, 3) }))
+    .then(removeTail)
+    .then(inspect(and {
+      state.queue == List(1), state.groups == List({ members: List(1), result: "building" }),
+      state.lastExit == { members: Set(2, 3), cause: "window-tail", actor: "window" }, state.tailRemoved,
+      not(state.facts.prs.get(2).queued), not(state.recorded.prs.get(3).queued), windowNeverDequeues,
+      not(tailRemovalAllowed(state)),
+    }))
+    .then(evaluate)
+    .then(inspect(and {
+      state.queue == List(1), windowNeverDequeues, capRespected, capByRank,
+      // The entries that left wait outside by rank: the queue is at its cap, so each waits for it.
+      state.posted.get(2).verdict.members.get(2).kind == "waits-for-cap",
+      state.posted.get(3).verdict.members.get(3).kind == "waits-for-cap",
+      state.posted.get(4).verdict.members.get(4).kind == "waits-for-cap",
+    }))
+  // With no group built, every entry leaves; and the removal checks the members on the step, not the exit label.
+  run tailRemovalMembersTest = {
+    val pre = { ...startState({ ...tailFacts, queueCap: 1 }, List(1, 2, 3)), groups: List({ members: List(1), result: "building" }) }
+    val unbuilt = { ...pre, groups: List() }
+    val dropOnly3 = { ...pre, queue: List(1, 2) }
+    val dropTail = { ...pre, queue: List(1) }
+    all {
+      assert(tailBehindBuilds(unbuilt) == Set(1, 2, 3)),
+      assert(windowExitAllowed(pre, dropTail, true)),
+      assert(not(windowExitAllowed(pre, dropOnly3, true))),
+      assert(not(windowExitAllowed(pre, dropTail, false))),
+      assert(not(windowExitAllowed({ ...pre, tailRemoved: true }, dropTail, true))),
+      assert(windowExitAllowed(pre, pre, false)),
+    }
+  }
+  // No other window step removes a queued entry, the evaluator's included, even on the pass after the cap applies;
+  // and nothing leaves during a give-way, or more than once.
+  run noExtraTailRemovalTest = tailInit
+    .then(configureCap(1))
+    .then(evaluateWith({ ...SOUND, dequeue: true }))
+    .then(inspect(not(windowNeverDequeues)))
+  run noTailRemovalDuringGiveWayTest = tailInit
+    .then(configureCap(1))
+    .then(readGap)
+    .then(readGap)
+    .then(inspect(and { givesWay(state.facts), not(tailRemovalAllowed(state)) }))
+    .then(evaluate)
+    .then(inspect(and { state.queue == List(1, 2, 3), windowNeverDequeues, giveWayOnlyPastReadGap }))
+    .then(reconcile)
+    .then(inspect(tailRemovalAllowed(state)))
+    .then(removeTail)
+    .then(inspect(and { state.queue == List(1), windowNeverDequeues, not(tailRemovalAllowed(state)) }))
+
+  // ## The read gap (R8)
+  //
+  // After READ_GAP read gaps with no complete read, the window gives way: every head it would otherwise hold gets a
+  // success that says it could not judge, and no hold applies, the cap's included. At the bound it gives no way yet.
+  // A complete read judges every head again; a partial failed read gives no way and renews nothing.
+
+  // initialFacts: 2 holds 4.
+  run giveWayBoundaryTest = {
+    val atGap = { ...initialFacts, readAge: READ_GAP }
+    val past = { ...initialFacts, readAge: READ_GAP + 1 }
+    all {
+      assert(not(givesWay(initialFacts)) and not(givesWay(atGap)) and givesWay(past)),
+      assert(evaluateHead(initialFacts, 4).members.get(4) == verdict(4, "held", Set(2), Set())),
+      assert(evaluateHead(atGap, 4).members.get(4) == verdict(4, "held", Set(2), Set())),
+      assert(evaluateHead(past, 4).members.get(4) == verdict(4, "gives-way", Set(), Set("repository"))),
+      assert(evaluateHead(past, 4).passes),
+      assert(evaluateHead(past, 2).members.get(2) == verdict(2, "gives-way", Set(), Set("repository"))),
+      // A queued request stays queued.
+      assert(evaluateHead({ ...past, prs: past.prs.setBy(2, p => { ...p, queued: true }) }, 2).members.get(2).kind == "queued"),
+      // The planted fault early-give-way gives way at the bound.
+      assert(evaluateHeadWith(atGap, 4, { ...SOUND, earlyGiveWay: true }).members.get(4).kind == "gives-way"),
+    }
+  }
+  // The conflict, the order and the cap hold nothing during a give-way.
+  run giveWayHoldsNothingTest = {
+    val capPast = { ...capFacts(1, true), readAge: READ_GAP + 1 }
+    val orderPast = { ...orderPairFacts, readAge: READ_GAP + 1 }
+    all {
+      assert(evaluateHead(capPast, 3).members.get(3).kind == "gives-way" and evaluateHead(capPast, 3).passes),
+      assert(evaluateHead(capPast, 1).members.get(1).kind == "queued"),
+      assert(evaluateHead(orderPast, 2).members.get(2) == verdict(2, "gives-way", Set(), Set("repository"))),
+    }
+  }
+  // A head held by 2 gives way only once the gap has passed, and the complete read holds it again.
+  run giveWayAfterGapTest = init
+    .then(readGap)
+    .then(evaluate)
+    .then(inspect(and { current(state, 4), state.posted.get(4).verdict.members.get(4).holders == Set(2), not(someGaveWay), giveWayOnlyPastReadGap }))
+    .then(readGap)
+    .then(evaluate)
+    .then(inspect(and {
+      current(state, 4), state.posted.get(4).verdict.members.get(4).kind == "gives-way", state.posted.get(4).verdict.passes,
+      someGaveWay, giveWayOnlyPastReadGap, admissible(4), holdersHigher, capRespected,
+    }))
+    .then(reconcile)
+    .then(evaluate)
+    .then(inspect(and {
+      state.facts.readAge == 0, current(state, 4), state.posted.get(4).verdict.members.get(4).holders == Set(2),
+      not(someGaveWay), giveWayOnlyPastReadGap, not(admissible(4)),
+    }))
+  // A partial failed read gives no way and renews no read: the gap passes later all the same.
+  run partialFailedReadGivesNoWayTest = init
+    .then(readGap)
+    .then(failedRead(2, "reviews", 1))
+    .then(evaluate)
+    .then(inspect(and {
+      state.facts.readAge == READ_GAP, current(state, 4), state.posted.get(4).verdict.members.get(4).kind == "not-judged",
+      HEADS.forall(h => state.posted.get(h).verdict.members.keys().forall(n => state.posted.get(h).verdict.members.get(n).kind != "gives-way")),
+      giveWayOnlyPastReadGap,
+    }))
+    .then(readGap)
+    .then(evaluate)
+    .then(inspect(and { givesWay(state.facts), state.posted.get(4).verdict.members.get(4).kind == "gives-way", giveWayOnlyPastReadGap }))
+  // A repository never read completely is Not judged within the gap, gives way past it, and is judged once read.
+  run neverReadRepositoryTest = {
+    val never = { ...initialFacts, everRead: false }
+    all {
+      assert(evaluateHead(never, 2).members.get(2) == verdict(2, "not-judged", Set(), Set("repository"))),
+      assert(not(evaluateHead(never, 2).passes)),
+      assert(evaluateHead({ ...never, readAge: READ_GAP }, 2).members.get(2).kind == "not-judged"),
+      assert(evaluateHead({ ...never, readAge: READ_GAP + 1 }, 2).members.get(2).kind == "gives-way"),
+      assert(readGitHub(never).everRead and readGitHub(never).readAge == 0),
+      assert(evaluateHead(readGitHub(never), 2).members.get(2) == verdict(2, "free", Set(), Set())),
+    }
+  }
+  // The planted fault early-give-way gives way at the bound, which giveWayOnlyPastReadGap refuses.
+  run earlyGiveWayFaultTest = init
+    .then(readGap)
+    .then(evaluateWith({ ...SOUND, earlyGiveWay: true }))
+    .then(inspect(and { current(state, 4), state.posted.get(4).verdict.members.get(4).kind == "gives-way", not(giveWayOnlyPastReadGap) }))
+  // An entry during a give-way, with its predecessor unfinished, breaks no order hold: none applies then.
+  action orderPastInit = all { state' = startState({ ...orderPairFacts, readAge: READ_GAP + 1 }, List()) }
+  run giveWayEntryBreaksNoOrderTest = orderPastInit
+    .then(inspect(and { admissible(2), state.posted.get(2).verdict.members.get(2).kind == "gives-way" }))
+    .then(enter(2, true))
+    .then(inspect(and { orderEntrySafe, entryRespectsCurrent, state.queue == List(2) }))
 }
