@@ -60,8 +60,9 @@ import {
   STATE_LINES,
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
+import { useStandingRow } from "../readers-row-landing";
+import { type ReaderRow, type RowDrawing, useOfferDrawings } from "../readers-row-record";
 import { ROWS_PENDING_ATTRIBUTE, rowsForLanding, rowsThrough } from "../row-chunks";
-import type { ReaderRow } from "../slots/body";
 import { FAILED_READ_RETRY, FailedReadLine } from "../slots/failed-read-line";
 import { landOnGroup, useAddressLanding, useGroupLanding } from "../spec-filter/address-landing";
 import { focusIsLoose } from "../tree-focus";
@@ -253,9 +254,10 @@ interface DecisionsFilterBodyProps {
    *  stands under "Your decisions" too, with that person's name on its row. */
   reader: string | undefined;
   /** What the entry of the reader's history records of the row they had there
-   *  (`slots/body.tsx`'s `recordedRowOf`), given once every read the tree is built from has
-   *  settled: where the list draws that row, it takes the landing and the focus before the entry
-   *  or the part the address names (`useAddressLanding`). */
+   *  (`readers-row-record.ts`'s `recordedRowOf`), given once every read the tree is built from has
+   *  settled: where the list draws that row, or one now standing where it stood
+   *  (`useStandingRow`), it takes the landing and the focus before the entry or the part the
+   *  address names (`useAddressLanding`). */
   readerRow?: ReaderRow;
   /** What the page last asked of the outline: go to a node, which the Contents pane's list
    *  asks (`outline-request.tsx`). Each ask is acted on once. */
@@ -408,14 +410,32 @@ function DecisionsBody({
     const trail = [view.id];
     return drawn.map((entry) => ({ level: 1, node: entry.node, trail }));
   }, [drawn, view.id]);
+  // The rows of `drawn` as drawings, in the same order, whether drawn yet or not, which the
+  // record of the reader's row is read from (`useOfferDrawings`): each in the part it stands in
+  // (`data-group`), the node the address names in none.
+  const drawings = useMemo<readonly RowDrawing[]>(() => {
+    const groups = footShown ? [...HEADED, "agents" as const] : HEADED;
+    return [
+      ...parts.named.map(({ node }) => ({ id: node.id })),
+      ...groups.flatMap((group) => parts[group].map(({ node }) => ({ group, id: node.id }))),
+    ];
+  }, [footShown, parts]);
+  useOfferDrawings(drawings);
   // The row the entry of the reader's history records they had there (`readerRow`), where the
-  // list draws a row of it (`had`, its place in `rows` `hadAt`): coming back to the entry, the list
-  // lands on it before the entry or the part the address names, as the Spec view does
-  // (`SpecFilterBody`).
-  const recorded = readerRow?.readerRow;
-  const hadAt = recorded === undefined ? -1 : rows.findIndex(({ node }) => node.id === recorded);
-  const had = hadAt === -1 ? undefined : readerRow;
+  // list draws a row of it, else the row now standing where it stood (`had`, its place in `rows`
+  // `hadAt`; `useStandingRow`): coming back to the entry, the list lands on it before the entry or
+  // the part the address names, as the Spec view does (`SpecFilterBody`). The record comes once
+  // the reads have settled (`view-decisions.tsx`).
+  const entryIds = useMemo(() => new Set(rows.map(({ node }) => node.id)), [rows]);
+  const had = useStandingRow({
+    acts: addressActs,
+    draws: ({ id }) => entryIds.has(id),
+    record: readerRow,
+    settled: true,
+    tree: body,
+  });
   const hadRow = had?.readerRow;
+  const hadAt = hadRow === undefined ? -1 : rows.findIndex(({ node }) => node.id === hadRow);
   // The rows drawn now (`useRowChunks`): at a cold open the rows that fill two screens, as the
   // tree lays them out, and every row up to the ones the page is taking the reader to of its own
   // accord - the entry the address names, the entry the Contents list or a key asked for

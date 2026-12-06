@@ -59,6 +59,7 @@ import { CONTROL_LABELS, nodeStateWord } from "./page-words";
 import { type Press, trackPress, usePressFocus } from "./press-focus";
 import { abortOnReaderAct } from "./reader-acts";
 import { landInNextFrame, landOnReadersRow } from "./readers-row-landing";
+import type { ReaderRow } from "./readers-row-record";
 import { ROWS_PENDING_ATTRIBUTE, rowsThrough } from "./row-chunks";
 import { FAILED_READ_RETRY, FailedReadLine } from "./slots/failed-read-line";
 import { useFollowing } from "./slots/following";
@@ -132,12 +133,12 @@ export function IssueTree({
   onEditing,
   point,
   published,
+  readersRow,
   readsHeld = true,
   readsSettled = true,
   request,
   reveal,
   revealAtTop = false,
-  revealReadersRow = false,
   root,
   rootRow,
   statementNumbers,
@@ -201,6 +202,10 @@ export function IssueTree({
    *  it to the names store as well, which names each target. Every caller hands it, so no tree
    *  draws a row that reads what its page asks for. */
   published: PublishedReferences;
+  /** What the reader's history entry records of the row `reveal` names, where `reveal` is that
+   *  row (`slots/body.tsx`'s `useStandingRow`): the landing gives the reader the row at the place
+   *  the record holds (`landOnReadersRow`) rather than landing as on an address's own node. */
+  readersRow?: ReaderRow;
   /** Whether each read the tree's nodes come from holds an answer, which a failed read never
    *  does: the six reads - the coverage, the decisions, the results, the asks, the comments and
    *  the messages - and each document's blocks (`outline-reads.ts`'s `readsHeld`). Until then a
@@ -222,12 +227,9 @@ export function IssueTree({
    *  puts the focus on its last node, once per address. */
   reveal: readonly TreeNode[] | undefined;
   /** Whether the reader had the page's very top where `reveal` was recorded, which Back to the
-   *  entry of their history gives back (`slots/body.tsx`'s `ReaderRow`): the landing puts the
-   *  page at its top and the focus on the row, and brings the row on the screen no further. */
+   *  entry of their history gives back (`readers-row-record.ts`'s `ReaderRow`): the landing puts
+   *  the page at its top and the focus on the row, and brings the row on the screen no further. */
   revealAtTop?: boolean;
-  /** Whether `reveal` names the row the reader's history entry records, whose place is restored
-   *  by `landOnReadersRow` rather than the landing on an address's own node. */
-  revealReadersRow?: boolean;
   /** The tree as the view left it. */
   root: TreeNode;
   /** Whether no filter is on (`presets.ts`'s `PresetView.rootRow`): the conversation, which the
@@ -864,8 +866,8 @@ export function IssueTree({
       });
     }
     const landing =
-      revealReadersRow && !revealAtTop && body.current !== null
-        ? landOnReadersRow(body.current, targetId, onScreenHold, false)
+      readersRow !== undefined && !revealAtTop && body.current !== null
+        ? landOnReadersRow(body.current, readersRow, onScreenHold)
         : landOnRow(row, onScreenHold, landed, revealAtTop);
     landingAsked.current = { row, signal: landing.signal };
   }, [
@@ -873,9 +875,9 @@ export function IssueTree({
     focusReveal,
     landingKey,
     landingReport,
+    readersRow,
     reportHere,
     revealAtTop,
-    revealReadersRow,
     rootId,
     rows,
     tabStop,

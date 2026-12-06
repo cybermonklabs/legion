@@ -1,8 +1,17 @@
-import { createContext, type ReactNode, useCallback, useContext, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import type { Actor, DisplayTree } from "../../api/types";
 import type { TextSource } from "../refs/text-references";
 import type { NodeType } from "./page-words";
+import { VIEW_ROW } from "./tree-focus";
 
 /**
  * What the reader's focus is on, which the panel draws the facts of.
@@ -45,34 +54,40 @@ const FocusedNodeContext = createContext<FocusedNode | undefined>(undefined);
 
 const SetFocusedNodeContext = createContext<(node: FocusedNode | undefined) => void>(() => {});
 
-const LastFocusedIdContext = createContext<string | undefined>(undefined);
-
-const NoteLastFocusedIdContext = createContext<(id: string) => void>(() => {});
+const LastFocusedRowContext = createContext<() => HTMLElement | null>(() => null);
 
 /**
  * Holds the focused node for one issue page, above the page itself: the tree sets it, and the
  * page reads it and hands it to the panel, whose facts are that node's, and to the preset row,
- * which draws the toolbar of the document holding it. Beside it, it holds the id of the node the
- * focus was last on, which the focus going back to the issue itself does not clear
- * (`useLastFocusedNodeId`), and which a view whose rows draw no facts in the panel notes alone
- * (`useNoteLastFocusedNodeId`).
+ * which draws the toolbar of the document holding it. Beside it, it keeps the row of the view the
+ * focus was last in (`useLastFocusedRow`), which the focus going back to the issue itself, or out
+ * to the Contents pane or the Outline sheet, does not clear.
  */
 export function FocusedNodeProvider({ children }: { children: ReactNode }): ReactNode {
   const [focused, setFocused] = useState<FocusedNode | undefined>(undefined);
-  const [lastId, setLastId] = useState<string | undefined>(undefined);
-  // One setter sets both, so the node the focus is on is the last one in the same render, and
-  // `undefined` leaves the last one as it was.
-  const setFocusedNode = useCallback((node: FocusedNode | undefined) => {
-    setFocused(node);
-    if (node !== undefined) setLastId(node.id);
+  // The row of the view the focus was last in, by the drawing itself: a check of the Verification
+  // view is drawn under each statement it serves, each drawing under the check's one node id, and
+  // the reader had one of them. Heard on the document, so every view's rows are heard alike, the
+  // focus a key, a press or a landing gives one; kept in a ref, so a move of the focus draws
+  // nothing. Heard from the layout of the provider's first commit, before any passive effect of
+  // that commit gives a row the focus, starting from the row that holds it then, if any.
+  const lastRow = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    lastRow.current = document.activeElement?.closest<HTMLElement>(VIEW_ROW) ?? null;
+    const noted = (event: FocusEvent) => {
+      const row =
+        event.target instanceof Element ? event.target.closest<HTMLElement>(VIEW_ROW) : null;
+      if (row !== null) lastRow.current = row;
+    };
+    document.addEventListener("focusin", noted, { capture: true });
+    return () => document.removeEventListener("focusin", noted, { capture: true });
   }, []);
+  const lastFocusedRow = useCallback(() => lastRow.current, []);
   return (
-    <SetFocusedNodeContext.Provider value={setFocusedNode}>
-      <NoteLastFocusedIdContext.Provider value={setLastId}>
-        <FocusedNodeContext.Provider value={focused}>
-          <LastFocusedIdContext.Provider value={lastId}>{children}</LastFocusedIdContext.Provider>
-        </FocusedNodeContext.Provider>
-      </NoteLastFocusedIdContext.Provider>
+    <SetFocusedNodeContext.Provider value={setFocused}>
+      <LastFocusedRowContext.Provider value={lastFocusedRow}>
+        <FocusedNodeContext.Provider value={focused}>{children}</FocusedNodeContext.Provider>
+      </LastFocusedRowContext.Provider>
     </SetFocusedNodeContext.Provider>
   );
 }
@@ -83,27 +98,15 @@ export function useFocusedNode(): FocusedNode | undefined {
   return useContext(FocusedNodeContext);
 }
 
-/** The id of the node the focus was last on, kept once the focus goes back to the issue itself,
- *  where `useFocusedNode` answers `undefined`, until it takes another node; `undefined` while no
- *  node has taken it. A tree that moves the focus sets it (`useSetFocusedNode`), and a view whose
- *  rows draw no facts in the panel notes it (`useNoteLastFocusedNodeId`). The provider is drawn
- *  anew for each issue (`slots/providers.tsx`), so it never names another issue's node. The
- *  Contents slot reads it (`slots/contents.tsx`'s `LastFocusedRow`): a choice of an entry records
- *  the row the reader had on the entry of the history it leaves, and the Outline sheet draws its
- *  slot anew each time it opens, after the focus left the outline for the Outline control. */
-export function useLastFocusedNodeId(): string | undefined {
-  return useContext(LastFocusedIdContext);
-}
-
-/** Notes node `id` as the node the focus was last on (`useLastFocusedNodeId`), and leaves what
- *  the focus is on for the panel (`useFocusedNode`) as it is: for a view whose rows draw no facts
- *  in the panel, the Verification view's (`VerificationFilterBody`), whose row the reader
- *  focused is still the row they had, which a press of a line of the view's index records.
- *  Unnoted, that press recorded the row at the column's top - at 390 px the statement whose
- *  checks the reader stood among - and Back moved the page 1,214 px to it (row B7 of
- *  `c-contents-back`). */
-export function useNoteLastFocusedNodeId(): (id: string) => void {
-  return useContext(NoteLastFocusedIdContext);
+/** The row of the view the focus was last in, read when it is called: a row of the outline or of
+ *  the view the stage draws (`tree-focus.ts`'s `VIEW_ROW`), the drawing itself, which may have
+ *  left the page since; null while no row has taken the focus. The provider is drawn anew for
+ *  each issue (`slots/providers.tsx`), so it never answers another issue's row. What the entry of
+ *  the reader's history records of the row they had reads it (`readers-row-record.ts`): the
+ *  Outline sheet and the Contents pane hold the focus as the reader presses their lines, after it
+ *  left the row. */
+export function useLastFocusedRow(): () => HTMLElement | null {
+  return useContext(LastFocusedRowContext);
 }
 
 /** Moves the focus to `node`, or back to the issue itself with `undefined`. */

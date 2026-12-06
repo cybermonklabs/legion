@@ -14,11 +14,11 @@ import { IssuePresets } from "../IssuePresets";
 import { issueAddress } from "../issue-address";
 import { useOutlineReads } from "../outline-reads";
 import { filterSignals, type PresetSignal } from "../presets";
+import { recordedRowOf } from "../readers-row-record";
 import type { SlotProps } from "../slot-props";
 import { useWaitingRead } from "../threads/ThreadList";
 import { useIssueKeymap } from "../useIssueKeymap";
 import { useOfferedFilter, useStateOn, useWriteState, useWriteWords } from "../view-row-tools";
-import { readerRowOf } from "./body";
 import { useFirstFrame, useOnceTrue } from "./first-frame";
 
 /**
@@ -99,7 +99,7 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   // a frame or more after it, once the observer has answered (`useWatchReaderPlace`).
   useWatchReaderPlace(
     useAddressTarget(root, address).reveal?.at(-1)?.id,
-    firstFrame && readerRowOf(state) === undefined,
+    firstFrame && recordedRowOf(state) === undefined,
     drawsContents(address.preset)
   );
   // The reader's login: the tree marks no decision `waiting` until it answers.

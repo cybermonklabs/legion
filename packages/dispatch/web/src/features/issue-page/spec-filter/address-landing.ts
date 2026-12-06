@@ -4,7 +4,7 @@ import { placeInView } from "../../doc/readers-place";
 import { landOnRow } from "../IssueTree";
 import { abortOnReaderAct, followingOf } from "../reader-acts";
 import { landOnReadersRow } from "../readers-row-landing";
-import type { ReaderRow } from "../slots/body";
+import type { ReaderRow } from "../readers-row-record";
 import { useFollowing } from "../slots/following";
 import { focusAsOpening } from "../tree-focus";
 import { holdWhereItStands } from "./hold-where-it-stands";
@@ -18,14 +18,15 @@ import { holdWhereItStands } from "./hold-where-it-stands";
  * reader had (`readerRow`).
  *
  * Coming back to an entry of their history that records the row the reader had there
- * (`slots/body.tsx`'s `ReaderRow`) - Back from a press of a Contents entry or of a line of the
- * view's index, which recorded it on the entry the press left (`slots/contents.tsx`'s
+ * (`readers-row-record.ts`'s `ReaderRow`) - Back from a press of a Contents entry or of a line of
+ * the view's index, which recorded it on the entry the press left (`slots/contents.tsx`'s
  * `writeEntry`), and Forward to the entry such a press wrote - the view gives that row as `id`,
- * where it draws it, in place of the node or the group the address names, as the outline lands
- * on it (`slots/body.tsx`'s `BodySlot`), and the landing gives the reader that row and the place
- * they had there (`landOnReadersRow`) rather than bringing the row on screen. Without it, Back
- * from a line of Spec's index put the page back where the reader had it and left the focus on
- * the statement the press had landed on, 7,837 px above the screen at 390 px (check
+ * where it draws it, or the row now standing where it stood (`readers-row-landing.ts`'s
+ * `useStandingRow`), in place of the node or the group the address names, as the outline lands
+ * on it (`slots/body.tsx`'s `BodySlot`), and the landing gives the reader that row at the place
+ * on the screen they had there (`landOnReadersRow`) rather than bringing the row on screen.
+ * Without it, Back from a line of Spec's index put the page back where the reader had it and left
+ * the focus on the statement the press had landed on, 7,837 px above the screen at 390 px (check
  * `c-contents-back`, row B6).
  *
  * A view gives `id` only once every read the page's tree is built from has settled
@@ -78,18 +79,15 @@ export function useAddressLanding({
    *  until then. */
   id: string | undefined;
   /** What the entry of the reader's history records of the row they had there, where the view
-   *  draws that row (`slots/body.tsx`'s `recordedRowOf`): where `id` is that row, the landing
-   *  gives the reader the row and their place back (`landOnReadersRow`). */
+   *  lands on that row (`readers-row-landing.ts`'s `useStandingRow`): where `id` is that row, the
+   *  landing gives the reader the row and their place back (`landOnReadersRow`). */
   readerRow?: ReaderRow | undefined;
   tree: RefObject<HTMLElement | null>;
 }): RefObject<AbortController | undefined> {
   const { following, held, taken } = useLandingKeep();
-  // Where `id` is the row the entry records, whether the reader had the page's very top there;
-  // undefined where `id` is the node the address names.
-  const hadTop =
-    readerRow !== undefined && readerRow.readerRow === id
-      ? readerRow.readerTop === true
-      : undefined;
+  // Where `id` is the row the entry records, that record, which the landing gives back; undefined
+  // where `id` is the node the address names.
+  const recorded = readerRow !== undefined && readerRow.readerRow === id ? readerRow : undefined;
   useEffect(() => {
     const due = dueLanding(taken, following, id, drawn);
     if (due === undefined) return;
@@ -100,9 +98,9 @@ export function useAddressLanding({
     // The landing ends as it starts: the reader has acted since the following, and the page
     // stays as they left it.
     if (acts?.current?.signal.aborted === true) return;
-    if (hadTop === undefined) landOnRow(item, held);
-    else landOnReadersRow(container, due.id, held, hadTop);
-  }, [acts, drawn, following, hadTop, id, tree]);
+    if (recorded === undefined) landOnRow(item, held);
+    else landOnReadersRow(container, recorded, held);
+  }, [acts, drawn, following, id, recorded, tree]);
   return held;
 }
 

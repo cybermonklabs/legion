@@ -11,6 +11,7 @@ import { issueAddress } from "../issue-address";
 import { NoTooltips } from "../NoTooltips";
 import { blocksKey, useOutlineReads } from "../outline-reads";
 import { presetView } from "../presets";
+import { recordedRowOf } from "../readers-row-record";
 import {
   type FailedRead,
   queryTyped,
@@ -18,7 +19,6 @@ import {
   type VerificationRead,
   type VerificationReads,
 } from "../verification-filter/VerificationFilterBody";
-import { recordedRowOf } from "./body";
 import { useFirstFrame } from "./first-frame";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";

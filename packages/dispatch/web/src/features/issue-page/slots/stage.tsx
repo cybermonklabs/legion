@@ -17,6 +17,7 @@ import { DocumentStages } from "../document-stage";
 import { bringOnScreen } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import type { Preset } from "../page-words";
+import { useKeepReadersRow } from "../readers-row-record";
 import type { SlotProps } from "../slot-props";
 import {
   focusAsOpening,
@@ -73,6 +74,11 @@ import { ViewVerificationSlot } from "./view-verification";
  * Wherever no Contents pane stands - below 1024 px, where the reader hid it, where it gave way to
  * Details - the issue's three sentences stand above the slot (`contents-frame.tsx`'s
  * `ThreeThingsAbove`), but under the Spec view, whose own first group draws them (R13, root R8).
+ *
+ * While the reader stands at an entry of their history that records the place they left there,
+ * the stage, which draws the rows of that place whichever slot it chooses, keeps the record
+ * current at the end of each of their scrolls and at each move of their focus
+ * (`readers-row-record.ts`'s `useKeepReadersRow`), so Back gives the place they left last.
  */
 export function StageSlot({
   filled = SLOT_FILLED,
@@ -94,6 +100,7 @@ export function StageSlot({
   useEffect(() => {
     drawnBefore.current = true;
   }, []);
+  useKeepReadersRow();
   const following = useFollowing();
   const address = issueAddress(props.route, search, hash, primarySpec(props.issue)?.slug);
   const { preset } = address;

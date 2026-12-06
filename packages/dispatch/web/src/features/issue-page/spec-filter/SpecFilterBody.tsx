@@ -84,8 +84,9 @@ import {
 import { usePressFocus } from "../press-focus";
 import { RowText, useOutOfTabOrder } from "../RowText";
 import { abortOnReaderAct } from "../reader-acts";
+import { useStandingRow } from "../readers-row-landing";
+import { type ReaderRow, type RowDrawing, useOfferDrawings } from "../readers-row-record";
 import { ROWS_PENDING_ATTRIBUTE, rowsForLanding, rowsThrough } from "../row-chunks";
-import type { ReaderRow } from "../slots/body";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { specSummary } from "../spec-summary";
 import { treeContext } from "../target-naming";
@@ -253,8 +254,9 @@ interface SpecFilterBodyProps {
   /** Who is reading, so a decision of theirs reads as their own words (R34). */
   reader: string | undefined;
   /** What the entry of the reader's history records of the row they had there
-   *  (`slots/body.tsx`'s `recordedRowOf`): where the body draws that row, it takes the landing,
-   *  the focus and the tab stop before the node the address names (`useAddressLanding`). */
+   *  (`readers-row-record.ts`'s `recordedRowOf`): where the body draws that row, or one now
+   *  standing where it stood (`useStandingRow`), it takes the landing, the focus and the tab stop
+   *  before the node the address names (`useAddressLanding`). */
   readerRow?: ReaderRow;
   /** Whether every read the tree's rows come from has answered, with its data or with its
    *  failure (`useOutlineReads`'s `readsSettled`), which the node the address names waits on
@@ -660,13 +662,24 @@ function SpecBody({
     onOwnEdit: noteEdit,
     onReport: reportHere,
   });
+  // The statements in the view's order, whether drawn yet or not, which the record of the
+  // reader's row is read from (`useOfferDrawings`); Spec draws no row in a group.
+  const drawings = useMemo(() => rows.map(({ node }): RowDrawing => ({ id: node.id })), [rows]);
+  useOfferDrawings(drawings);
   // The row the entry of the reader's history records they had there (`readerRow`), where the
-  // view draws a row of it (`had`, its place in `rows` `hadAt`): coming back to the entry, the
-  // view lands on it before the node the address names, as the outline does (`slots/body.tsx`),
-  // and it takes the tab stop as the address's row does. The view lands on `landsOn`.
-  const recorded = readerRow?.readerRow;
-  const hadAt = recorded === undefined ? -1 : rows.findIndex(({ node }) => node.id === recorded);
-  const had = hadAt === -1 ? undefined : readerRow;
+  // view draws a row of it, else the statement now standing where it stood (`had`, its place in
+  // `rows` `hadAt`; `useStandingRow`): coming back to the entry, the view lands on it before the
+  // node the address names, as the outline does (`slots/body.tsx`), and it takes the tab stop as
+  // the address's row does. The view lands on `landsOn`.
+  const statementIds = useMemo(() => new Set(rows.map(({ node }) => node.id)), [rows]);
+  const had = useStandingRow({
+    acts: addressActs,
+    draws: ({ id }) => statementIds.has(id),
+    record: readerRow,
+    settled: readsSettled,
+    tree,
+  });
+  const hadAt = had === undefined ? -1 : rows.findIndex(({ node }) => node.id === had.readerRow);
   const landsOn = had?.readerRow ?? reveal;
   // The statements drawn now (`useRowChunks`): at a cold open the statements that fill two
   // screens, as the tree lays them out, and every statement up to the ones the page is taking

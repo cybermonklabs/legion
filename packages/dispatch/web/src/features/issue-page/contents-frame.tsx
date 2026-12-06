@@ -19,6 +19,7 @@ import {
   UNSAFE_LocationContext,
   UNSAFE_RouteContext,
   useLocation,
+  useNavigationType,
 } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
@@ -66,6 +67,7 @@ import { abortOnReaderAct } from "./reader-acts";
 import type { SlotProps } from "./slot-props";
 import { ContentsSentences, ContentsSlot } from "./slots/contents";
 import { useFirstFrame } from "./slots/first-frame";
+import { useFollowing } from "./slots/following";
 import { specSummary } from "./spec-summary";
 
 /** The width the Contents pane may stand beside the content column from (R8, R14, design part
@@ -674,7 +676,15 @@ function ListIcon(): ReactNode {
  * ruling 1), else on the first line it shows, so no words box takes the caret and no phone's
  * keyboard rises over the list; a chosen entry or index line closes it
  * (`contents-chosen.ts`'s `useContentsChosen`), and so do Escape, Close and the shade, which give
- * the focus back to the control (`useDialog`).
+ * the focus back to the control (`useDialog`). Opening it writes no entry of the reader's history.
+ *
+ * The browser's Back or Forward closes it in the render that draws the entry it comes to (the
+ * architect's ruling 3, dispatch://INFRA-6968/comment/34642418-8cf1-488a-82f7-5cb18f5e8f18): the
+ * place the reader left by a press in the sheet is one with the sheet closed, so the sheet's own
+ * close - its focus given back to the control, its hold on the page's scroll let go - comes before
+ * the row that entry records lands at its place with the focus (`readers-row-landing.ts`), and no
+ * row behind an open sheet takes the focus. A move the page makes in place, by a replace, leaves
+ * it open.
  */
 export function OutlineSheet({
   compact = false,
@@ -686,8 +696,14 @@ export function OutlineSheet({
   slot: SlotProps;
 }): ReactNode {
   const pane = usePane();
-  const [open, setOpen] = useState(false);
-  const close = useCallback(() => setOpen(false), []);
+  const following = useFollowing();
+  const move = useNavigationType();
+  // The following of the address the sheet stands open at (`useFollowing`, which tells an entry
+  // of the reader's history from another); undefined while it is closed.
+  const [openAt, setOpenAt] = useState<string | undefined>(undefined);
+  const open = openAt !== undefined && !(move === "POP" && following !== openAt);
+  if (openAt !== undefined && !open) setOpenAt(undefined);
+  const close = useCallback(() => setOpenAt(undefined), []);
   const closeButton = useRef<HTMLButtonElement>(null);
   // Read a frame after the sheet opens, once the list has drawn and placed its entries.
   const firstFocus = useMemo<RefObject<HTMLElement | null>>(
@@ -728,7 +744,7 @@ export function OutlineSheet({
           // focus off the menu to the body: so the control takes it first, and Escape and Close
           // come back to it.
           event.currentTarget.focus();
-          setOpen(true);
+          setOpenAt(following);
         }}
         type="button"
         {...{ [OUTLINE_CONTROL_ATTRIBUTE]: "" }}

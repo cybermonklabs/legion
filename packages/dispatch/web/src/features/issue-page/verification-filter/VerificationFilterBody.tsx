@@ -1,6 +1,5 @@
 import {
   createContext,
-  type FocusEvent,
   Fragment,
   type KeyboardEvent,
   type MouseEvent,
@@ -45,7 +44,6 @@ import { PublishedReferenceNames, type PublishedReferences } from "../../refs/re
 import { parseNodeReference } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
 import { agentRoleWord } from "../agent-role";
-import { useNoteLastFocusedNodeId } from "../focused-node";
 import { type HeadingGroups, type HeadingWords, useOfferHeadings } from "../heading-groups";
 import { bringOnScreen, LINE_SPACE } from "../identity-block";
 import { blockPath } from "../issue-address";
@@ -79,8 +77,9 @@ import {
   VERIFICATION_WORDS,
 } from "../page-words";
 import { RowText } from "../RowText";
+import { useStandingRow } from "../readers-row-landing";
+import { type ReaderRow, type RowDrawing, useOfferDrawings } from "../readers-row-record";
 import { ROWS_PENDING_ATTRIBUTE, rowsForLanding } from "../row-chunks";
-import type { ReaderRow } from "../slots/body";
 import { NamedFailedReadLines } from "../slots/failed-read-line";
 import {
   useAddressActed,
@@ -280,9 +279,9 @@ interface VerificationFilterBodyProps {
    *  being read again by the row (R8). */
   published: PublishedReferences;
   /** What the entry of the reader's history records of the row they had there
-   *  (`slots/body.tsx`'s `recordedRowOf`): where the tree draws a row of that node, it takes the
-   *  landing, the focus and the tab stop before the row or the group the address names
-   *  (`useAddressLanding`). */
+   *  (`readers-row-record.ts`'s `recordedRowOf`): where the tree draws a row of that node, or one
+   *  now standing where it stood (`useStandingRow`), it takes the landing, the focus and the tab
+   *  stop before the row or the group the address names (`useAddressLanding`). */
   readerRow?: ReaderRow;
   /** How the three reads the body is drawn from stand (the slot's `reads`): the coverage read,
    *  the results read and the blocks read of the Verification document. Until all three hold an
@@ -370,6 +369,25 @@ function VerificationBody({
     () => (answered && holds ? treeRows(view.id, groups, others) : []),
     [answered, groups, holds, others, view.id]
   );
+  // The rows of `rows` as drawings, in the same order, whether drawn yet or not, which the record
+  // of the reader's row is read from (`useOfferDrawings`): each in the group the view draws it in
+  // (`data-group`), where a statement's own row stands in its own, and the issue's row and each
+  // other row in none.
+  const drawings = useMemo<readonly RowDrawing[]>(
+    () =>
+      answered && holds
+        ? [
+            { id: view.id },
+            ...groups.flatMap((group) => [
+              ...(group.statement === undefined ? [] : [{ group: group.id, id: group.id }]),
+              ...group.entries.map(({ check }) => ({ group: group.id, id: check.node.id })),
+            ]),
+            ...others.map(({ id }) => ({ id })),
+          ]
+        : [],
+    [answered, groups, holds, others, view.id]
+  );
+  useOfferDrawings(drawings);
   // What the body hands the view row's Filter control (`verification-states.ts`): its states
   // with the issue's counts once all three reads have answered, and the words of what it shows
   // while one is on, which its header and its headings say.
@@ -481,16 +499,39 @@ function VerificationBody({
   const landingFirst = landing === undefined ? undefined : firstRowOf(landing);
   const landingPlace = landingFirst === undefined ? -1 : rows.indexOf(landingFirst);
   // The row the entry of the reader's history records they had there (`readerRow`), where the
-  // tree draws a row of it (`had`): coming back to the entry, the view lands on it before the row
-  // or the group the address names, as the Spec view does (`SpecFilterBody`), with a first
-  // commit's rows below it, since its landing may bring it to the column's top
-  // (`rowsForLanding`). The view lands on `landsOn`. A check that serves several statements is
-  // drawn whole under one and as a line under each other (`DrawnUnder`), every one of them under
-  // the check's node id, which is all the entry records: the first commit draws through its last
-  // drawing (`lastRowOf`), and the landing takes the drawing that stands on the screen where the
-  // browser put the page back, the one the reader had (`useAddressLanding`).
-  const recorded = readerRow?.readerRow;
-  const had = recorded !== undefined && rows.includes(recorded) ? readerRow : undefined;
+  // tree draws a row of it, else the row now standing where it stood (`had`, `useStandingRow`):
+  // coming back to the entry, the view lands on it before the row or the group the address names,
+  // as the Spec view does (`SpecFilterBody`), with a first commit's rows below it, since its
+  // landing may bring it to the column's top (`rowsForLanding`). The view lands on `landsOn`. A
+  // check that serves several statements is drawn whole under one and as a line under each other
+  // (`DrawnUnder`), every one of them under the check's node id: the first commit draws through
+  // its last drawing (`lastRowOf`), and the landing takes the drawing the reader had, in the group
+  // the entry records (`useAddressLanding`). So a drawing the entry records in a group stands only
+  // where that group still draws its node (`groupRows`, read from `drawings`, which holds the rows
+  // of chunks not drawn yet too): where the check no longer serves the later statement the reader
+  // had it under, that drawing is gone, and the row now standing at its place lands, not the
+  // check's whole row under the earlier statement. A drawing in no group - the issue's row, another
+  // row, or the row alone that a build before the place recorded or that a press records on the
+  // entry it goes to - stands where a row of its node does (`rowIds`).
+  const rowIds = useMemo(() => new Set(rows), [rows]);
+  const groupRows = useMemo<ReadonlyMap<string, ReadonlySet<string>>>(() => {
+    const drawn = new Map<string, Set<string>>();
+    for (const { group, id } of drawings) {
+      if (group === undefined) continue;
+      const ids = drawn.get(group);
+      if (ids === undefined) drawn.set(group, new Set([id]));
+      else ids.add(id);
+    }
+    return drawn;
+  }, [drawings]);
+  const had = useStandingRow({
+    acts: addressActs,
+    draws: ({ group, id }) =>
+      group === undefined ? rowIds.has(id) : groupRows.get(group)?.has(id) === true,
+    record: readerRow,
+    settled: readsSettled,
+    tree,
+  });
   const landsOn = had?.readerRow ?? reveal;
   const chunks = useRowChunks(
     rows.length,
@@ -563,16 +604,6 @@ function VerificationBody({
   const column = useRef<HTMLDivElement>(null);
   const box = useOneLineBox(column);
   const lineNames = useIssueNames(view.id);
-  // The row the reader's focus comes to, the innermost one that holds it - a check's, where it
-  // is on the check's words or a link in them - noted as the node the focus was last on, which a
-  // press of a line of the view's index records as the row the reader had
-  // (`useNoteLastFocusedNodeId`). The view draws no facts of its rows in the panel, so it moves
-  // nothing the panel draws.
-  const noteFocused = useNoteLastFocusedNodeId();
-  const noteFocusedRow = (event: FocusEvent<HTMLElement>) => {
-    const id = event.target.closest<HTMLElement>(TREE_ROW)?.dataset.nodeId;
-    if (id !== undefined) noteFocused(id);
-  };
   // Each drawn check's press, by its row's id in `rows`: true where the reader pressed its facts
   // open, false where they pressed them shut while the focus held them open, and no entry where
   // the focus alone decides. It is held here rather than in each check so the tree's keys and a
@@ -710,7 +741,6 @@ function VerificationBody({
       <div
         aria-label={CONTROL_LABELS.tree}
         className="flex min-w-0 flex-col"
-        onFocus={noteFocusedRow}
         onKeyDown={keyDown}
         // Marks the tree while chunks of groups are still to come (`useRowChunks`), which a
         // browser row that reads the rows waits out (`row-chunks.ts`'s `ROWS_PENDING`).

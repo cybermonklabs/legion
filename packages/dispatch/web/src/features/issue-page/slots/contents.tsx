@@ -1,30 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
-import {
-  createContext,
-  type ReactNode,
-  type RefObject,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-} from "react";
+import { createContext, type ReactNode, useCallback, useContext, useMemo } from "react";
 import { createPath, parsePath, useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
 import type { IssueDetails } from "../../../api/types";
-import { whereTheReaderIs } from "../../doc/readers-place";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
 import { useContentsChosen } from "../contents-chosen";
 import { producingMessages } from "../contents-entries";
-import { entriesAtOrBefore, readerPlaceNode, useReaderPlaceEntry } from "../current-point";
+import { entriesAtOrBefore, useReaderPlaceEntry } from "../current-point";
 import { useDecisionsEntries } from "../decisions-filter/decisions-entries";
 import { decisionsIndex } from "../decisions-filter/decisions-index";
 import { conversationPath } from "../decisions-filter/decisions-parts";
 import { DECISIONS_STATES, narrowedParts, partWord } from "../decisions-filter/decisions-states";
-import { useLastFocusedNodeId } from "../focused-node";
+import { useLastFocusedRow } from "../focused-node";
 import { useHeadingGroup } from "../heading-groups";
 import {
   ContentsList,
@@ -34,7 +24,6 @@ import {
   IndexSection,
 } from "../IssueContents";
 import { briefCounts, IssueThreeThings } from "../IssueThreeThings";
-import { FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "../identity-block";
 import {
   blockPath,
   type IssueAddress,
@@ -52,6 +41,7 @@ import { useOutlineReads } from "../outline-reads";
 import { useAskOutline, useFocusBranch } from "../outline-request";
 import { CONTROL_LABELS, SPEC_WORDS, VERIFICATION_WORDS } from "../page-words";
 import { presetView } from "../presets";
+import { type ReaderRow, readersRowNow } from "../readers-row-record";
 import type { SlotProps } from "../slot-props";
 import { landOnGroup } from "../spec-filter/address-landing";
 import { specIndex, statementNumbers } from "../spec-filter/spec-index";
@@ -65,7 +55,6 @@ import { queryTyped } from "../verification-filter/VerificationFilterBody";
 import { childChecks, verificationIndex } from "../verification-filter/verification-index";
 import { drawnReading, VERIFICATION_STATES } from "../verification-filter/verification-states";
 import { stateIn, useStateOn } from "../view-row-tools";
-import type { ReaderRow } from "./body";
 import { useVerificationReads } from "./view-verification";
 
 /**
@@ -87,10 +76,11 @@ import { useVerificationReads } from "./view-verification";
  * address of its node in the conversation (`conversationPath`, the address Spec, Plan's chart and
  * Decisions go to a node by: an ask's, a comment's or a message's own), with the words filter
  * kept, which the outline lands on as it lands on every address that names a node. Before it,
- * the entry the reader leaves records the row they had there (`body.tsx`'s `ReaderRow`): the node
- * the focus was last on, else the row at the column's top; the entry it writes records the
- * entry's own node. The browser's Back comes back to the address the reader was at and lands on
- * the row it records, and Forward on the entry's (plan v22, check `c-contents-back`). A choice at
+ * the entry the reader leaves records the row they had there and where it stood on the screen
+ * (`readers-row-record.ts`'s `ReaderRow`, `readersRowNow`): the row of the view the focus was
+ * last in, else the row at the column's top; the entry it writes records the entry's own node.
+ * The browser's Back comes back to the address the reader was at and lands that row where it
+ * stood, and Forward on the entry's (plan v22, check `c-contents-back`). A choice at
  * the address the reader is at replaces it, as a link to it does (`RowText.tsx`'s
  * `useFollowInPlace`), so a second choice of an entry adds nothing to Back. It also sends the
  * outline to the node through the outline's own request (`useAskOutline`), which Focus branch
@@ -132,19 +122,19 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
   const navigate = useNavigate();
   // The address the reader is at, which a choice of the entry it already names replaces.
   const here = useLocation();
-  // The node the focus was last on, the row the reader had (`LastFocusedRow`).
-  const lastFocused = useRef<string | undefined>(undefined);
+  // The row of the view the focus was last in, the row the reader had (`useLastFocusedRow`).
+  const lastFocused = useLastFocusedRow();
   // One entry of the reader's history, which a press of a Contents entry (`onGo`) and a press of a
   // line of the view's index (`toGroup`) write alike, so one mechanism serves both. The row the
-  // reader had - the node the focus was last on, where its row stands on the screen, else the row
-  // at the column's top, else the focused one where no row stands there - is recorded on the entry
-  // they leave, beside what it holds already, as the words box's mark of its following
-  // (`slots/following.ts`); and where the page stood at its very top, that the top was theirs,
-  // which Back gives back (`body.tsx`'s `ReaderRow`). A focus the reader scrolled away from is no
-  // row they had: the page's opening focuses its first row, and Back from a place 2,048 to 5,400
-  // px down went to that first row. Then `to` is pushed, with `entryRow` on the entry it writes
-  // where it names a node. A press at the address the reader is at replaces it, as a link to it
-  // does (`RowText.tsx`'s `useFollowInPlace`), so a second press adds nothing to Back.
+  // reader had and where it stood (`readersRowNow`) is recorded on the entry they leave, beside
+  // what it holds already, as the words box's mark of its following (`slots/following.ts`); and
+  // where the page stood at its very top, that the top was theirs, which Back gives back. The
+  // record is written as the press leaves the entry, by the router, whose in-memory history a
+  // test's page keeps too; while the reader stands at the entry again after Back, the page keeps
+  // it current behind the router's back (`useKeepReadersRow`). Then `to` is pushed, with
+  // `entryRow` on the entry it writes where it names a node. A press at the address the reader is
+  // at replaces it, as a link to it does (`RowText.tsx`'s `useFollowInPlace`), so a second press
+  // adds nothing to Back.
   const writeEntry = useCallback(
     (to: string, entryRow: ReaderRow | undefined): void => {
       const state = entryRow === undefined ? undefined : { state: entryRow };
@@ -152,17 +142,14 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
         navigate(to, { replace: true, ...state });
         return;
       }
-      const focused = lastFocused.current;
-      const had =
-        focused !== undefined && rowOnScreen(focused) ? focused : (readerPlaceNode() ?? focused);
+      const had = readersRowNow(lastFocused());
       if (had !== undefined) {
-        const held: ReaderRow = { readerRow: had, readerTop: whereTheReaderIs(null) === 0 };
         const kept = typeof here.state === "object" && here.state !== null ? here.state : {};
-        navigate(createPath(here), { replace: true, state: { ...kept, ...held } });
+        navigate(createPath(here), { replace: true, state: { ...kept, ...had } });
       }
       navigate(to, state);
     },
-    [here, navigate]
+    [here, lastFocused, navigate]
   );
   // A line of the index writes one entry of the reader's history (`writeEntry`), closes the sheet,
   // then brings its group to the top of the column, a frame later, once the sheet has given the
@@ -194,7 +181,6 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
   );
   return (
     <NoTooltips>
-      <LastFocusedRow into={lastFocused} />
       {sentences ? (
         <IssueThreeThings
           counts={counts}
@@ -236,38 +222,6 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
       />
     </NoTooltips>
   );
-}
-
-/** Keeps in `into` the id of the node the focus was last on (`useLastFocusedNodeId`), the row
- *  the reader had, which a choice of an entry records on the entry of the history it leaves. A
- *  component of its own, so a move of the focus draws it alone and not the whole list. */
-function LastFocusedRow({ into }: { into: RefObject<string | undefined> }): ReactNode {
-  const id = useLastFocusedNodeId();
-  useEffect(() => {
-    into.current = id;
-  }, [id, into]);
-  return null;
-}
-
-/** Whether a row of node `id` in the content column stands on the screen now, some of it between
- *  what stays at the top and the box at the foot, by the heights the page publishes for them, as
- *  the page's one rule reads them (`identity-block.ts`'s `bringOnScreen`). Any row of it: a check
- *  of the Verification view that serves several statements is drawn whole under one and as a line
- *  under each other, all under its node id, and the one the reader focused may be a line on the
- *  screen below its whole row, which the reader scrolled away from. */
-function rowOnScreen(id: string): boolean {
-  const rows = document.querySelectorAll<HTMLElement>(
-    `[data-testid="issue-column"] ${nodeRowSelectorOf(id)}`
-  );
-  if (rows.length === 0) return false;
-  const published = getComputedStyle(document.documentElement);
-  const height = (property: string) => Number.parseFloat(published.getPropertyValue(property)) || 0;
-  const top = height(IDENTITY_HEIGHT_PROPERTY);
-  const bottom = window.innerHeight - height(FOOT_HEIGHT_PROPERTY);
-  return [...rows].some((row) => {
-    const box = row.getBoundingClientRect();
-    return box.bottom > top && box.top < bottom;
-  });
 }
 
 /**

@@ -38,6 +38,13 @@ import { KEY_REPORTS } from "../page-structure";
 import { ADDRESS_FALLBACK_WORDS, EMPTY_STATE_LINES } from "../page-words";
 import { presetView } from "../presets";
 import { abortOnReaderAct, startedFor } from "../reader-acts";
+import { useStandingRow } from "../readers-row-landing";
+import {
+  type ReaderRow,
+  type RowDrawing,
+  recordedRowOf,
+  useOfferDrawings,
+} from "../readers-row-record";
 import type { SlotProps } from "../slot-props";
 import { statementNumbers } from "../spec-filter/spec-index";
 import { specSummary } from "../spec-summary";
@@ -94,17 +101,19 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // address's own node; and a block or the children the tree holds no node of are said to be
   // so, in the outline's place.
   const addressed = useAddressTarget(root, address);
-  // The row the reader had on this entry of their history, which a choice of a Contents entry
-  // recorded on it as it left it, and on the entry it wrote (`slots/contents.tsx`): coming back to
-  // the entry, by Back or Forward, lands on that row before the node the address names, where the
-  // whole tree holds it, and the view keeps it as it keeps the address's own node. A reader who
-  // had the page's very top there is given the top back, the focus on that row (`readerTop`).
-  // It is read as each view with an index reads it (`recordedRowOf`).
+  // The row the reader had on this entry of their history (`readers-row-record.ts`'s
+  // `recordedRowOf`), which a press of a Contents entry recorded on it as it left it, and the node
+  // the entry the press wrote names (`slots/contents.tsx`): coming back to the entry, by Back or
+  // Forward, lands on that row before the node the address names, as each view with an index
+  // does. The entry a press wrote records its node alone, which the view keeps, where the whole
+  // tree holds it, as it keeps the address's own node. Where the entry records the place the
+  // reader left, the row is the one the view draws (`useStandingRow`, below): a row deleted, or
+  // out of the words filter, is gone from that place, and the row now standing there lands.
   const record = recordedRowOf(state);
-  const readerRow = record?.readerRow;
-  const recorded = useMemo(
-    () => (readerRow === undefined ? undefined : pathTo(root, readerRow)),
-    [readerRow, root]
+  const kept = record?.readerPlace === undefined ? record?.readerRow : undefined;
+  const keptPath = useMemo(
+    () => (kept === undefined ? undefined : pathTo(root, kept)),
+    [kept, root]
   );
   const fallback = useAddressFallback({
     address,
@@ -122,13 +131,13 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
     [ancestor]
   );
   const addressNamed = ancestorNamed ?? addressed.named;
-  const recordedId = recorded?.at(-1)?.id;
+  const keptId = keptPath?.at(-1)?.id;
   const named = useMemo(
     () =>
-      recordedId === undefined || addressNamed.has(recordedId)
+      keptId === undefined || addressNamed.has(keptId)
         ? addressNamed
-        : new Set([...addressNamed, recordedId]),
-    [addressNamed, recordedId]
+        : new Set([...addressNamed, keptId]),
+    [addressNamed, keptId]
   );
   const memo = useMemo(() => specSummary(root, specSlug ?? "")?.id, [root, specSlug]);
   // The rows are drawn at the page's first frame (`useFirstFrame`), the frame the view row draws
@@ -147,6 +156,36 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // Whether the focus is on the body's box - a row of the outline, or a line drawn in its place -
   // as it stays while those swap (`useFocusHeld`).
   const { box, held } = useFocusHeld();
+  // The outline's rows in its order, whether drawn yet or not: every node of its tree but the
+  // issue's own, first, which is no row (`IssueTree`). What the record of the reader's row is read
+  // from (`useOfferDrawings`); the outline draws no row in a group.
+  const drawings = useMemo(() => {
+    if (view === undefined) return undefined;
+    const [, ...nodes] = nodesInOrder(view.root);
+    return nodes.map(({ id }): RowDrawing => ({ id }));
+  }, [view]);
+  useOfferDrawings(drawings);
+  // The row the outline lands on for the entry's record: its row where the view draws it, else
+  // the row now standing where it stood (ruling 2), with the place it records; a reader who had
+  // the page's very top there is given the top back, the focus on that row (`readerTop`).
+  const viewIds = useMemo(
+    () =>
+      record?.readerPlace === undefined || drawings === undefined
+        ? undefined
+        : new Set(drawings.map(({ id }) => id)),
+    [drawings, record]
+  );
+  const standing = useStandingRow({
+    acts,
+    draws: ({ id }) => (viewIds === undefined ? id === keptId : viewIds.has(id)),
+    record,
+    settled: readsSettled && view !== undefined,
+    tree: box,
+  });
+  const recorded = useMemo(
+    () => (standing === undefined ? undefined : pathTo(root, standing.readerRow)),
+    [root, standing]
+  );
   // Whether a line drawn in the outline's place takes the focus (`useFocusOnDraw`): always while
   // the reader has not acted since they followed the address, and after an act only where the
   // focus was on the body's box and nothing holds it as the line is drawn - it fell to the page's
@@ -210,12 +249,12 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
             onEditing={onEditing}
             point={point}
             published={published}
+            {...(recorded === undefined || standing === undefined ? {} : { readersRow: standing })}
             readsHeld={readsHeld}
             readsSettled={readsSettled}
             {...(request === undefined ? {} : { request })}
             reveal={recorded ?? ancestor ?? addressed.reveal}
-            revealAtTop={recorded !== undefined && record?.readerTop === true}
-            revealReadersRow={recorded !== undefined}
+            revealAtTop={recorded !== undefined && standing?.readerTop === true}
             root={view.root}
             rootRow={view.rootRow}
             statementNumbers={numbers}
@@ -225,37 +264,6 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
       {panels}
     </NoTooltips>
   );
-}
-
-/** What a choice of a Contents entry or a press of a line of a view's index records on an entry
- *  of the reader's history, beside what the entry's state already holds (`slots/contents.tsx`):
- *  the node id of the row the reader had there, which the outline (`BodySlot`) and each view with
- *  an index (`spec-filter/address-landing.ts`'s `useAddressLanding`) land on when the reader comes
- *  back to the entry, and whether they had the page's very top there, scrolled 0 px, which is
- *  then theirs and not the row's place: the landing gives the top back and focuses the row where
- *  it stands. */
-export interface ReaderRow {
-  readonly readerRow: string;
-  readonly readerTop?: boolean;
-}
-
-/** The row the history state `state` records the reader had (`ReaderRow`), or undefined where it
- *  records none. */
-export function readerRowOf(state: unknown): string | undefined {
-  return typeof state === "object" &&
-    state !== null &&
-    "readerRow" in state &&
-    typeof state.readerRow === "string"
-    ? state.readerRow
-    : undefined;
-}
-
-/** What the history state `state` records of the row the reader had (`ReaderRow`): the row, and
- *  whether they had the page's very top there; undefined where it records no row. The one reader
- *  of the record, which the outline and each view with an index read it by. */
-export function recordedRowOf(state: unknown): ReaderRow | undefined {
-  const readerRow = readerRowOf(state);
-  return readerRow === undefined ? undefined : { readerRow, readerTop: readerTopOf(state) };
 }
 
 /** What a view with an index reads of the address the reader is at, for `issue` and `route`: what
@@ -271,14 +279,6 @@ export function useViewAddress({ issue, route }: SlotProps): {
     address: issueAddress(route, search, hash, primarySpec(issue)?.slug),
     readerRow: recordedRowOf(state),
   };
-}
-
-/** Whether the history state `state` records that the reader had the page's very top
- *  (`ReaderRow`'s `readerTop`). */
-function readerTopOf(state: unknown): boolean {
-  return (
-    typeof state === "object" && state !== null && "readerTop" in state && state.readerTop === true
-  );
 }
 
 /**

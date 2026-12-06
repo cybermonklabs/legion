@@ -2,8 +2,10 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import HistoryItemList from "happy-dom/lib/history/HistoryItemList.js";
 import type { ReactNode } from "react";
 import {
+  BrowserRouter,
   createPath,
   MemoryRouter,
   type NavigateFunction,
@@ -27,14 +29,16 @@ import {
   publishHeadingHeads,
 } from "../identity-block";
 import { presetPath } from "../issue-address";
-import { TWO_THREADS } from "../outline-fixtures";
+import { readComment, TWO_THREADS } from "../outline-fixtures";
+import { recordedRowOf } from "../readers-row-record";
 import { blockNodeId } from "../statement-rules";
 import { NO_STATEMENT_GROUP } from "../verification-filter/no-statement-group";
 import { check, VERIFICATION_SLUG } from "../verification-filter/verification-fixtures";
 import { ContentsSlot } from "./contents";
 import { ProvidersSlot } from "./providers";
 import { StageSlot } from "./stage";
-import { AppProviders, focusedRow, rowTakesFocus, stubReads } from "./stage-fixtures";
+import { AppProviders, commentGone, focusedRow, rowTakesFocus, stubReads } from "./stage-fixtures";
+import { ViewRowSlot } from "./view-row";
 
 /**
  * A choice of a Contents entry writes one entry of the reader's history (plan v22 of
@@ -56,37 +60,45 @@ afterEach(() => {
   for (const stub of stubs) stub.mockRestore();
 });
 
-/** What the router holds as the page draws: the address, the move that made it by the router's
- *  word for it ("PUSH", "REPLACE", "POP"), and the call that moves it, as the browser's Back and
- *  Forward do. */
+/** What the router holds as the page draws: the address, the entry's key and what it holds
+ *  besides its address, the move that made it by the router's word for it ("PUSH", "REPLACE",
+ *  "POP"), and the call that moves it, as the browser's Back and Forward do. */
 interface Held {
   address?: string;
+  key?: string;
   move?: string;
   navigate?: NavigateFunction;
+  state?: unknown;
 }
 
 /** The page's stage and its Contents slot at the address the router holds, under the page's own
  *  providers and in the issue's keymap scope, as the page's root draws them: the route read from
  *  the address at every render. With `watchesPlace`, in the page's frame and its content column,
- *  with the watch of the reader's place the view row's slot keeps (`useWatchReaderPlace`). */
+ *  with the watch of the reader's place the view row's slot keeps (`useWatchReaderPlace`). With
+ *  `viewRow`, under the view row itself, which draws the Outline control where no pane stands. */
 function AddressedPage({
   held,
   issue,
+  viewRow = false,
   watchesPlace = false,
 }: {
   held: Held;
   issue: IssueDetails;
+  viewRow?: boolean;
   watchesPlace?: boolean;
 }): ReactNode {
   const location = useLocation();
   held.address = createPath(location);
+  held.key = location.key;
   held.move = useNavigationType();
   held.navigate = useNavigate();
+  held.state = location.state;
   useKeymapScope("issue");
   const route = parseIssuePath(location.pathname, location.search);
   if (route === undefined) throw new Error(`${location.pathname} names no route`);
   const page = (
     <ProvidersSlot issue={issue} route={route}>
+      {viewRow ? <ViewRowSlot issue={issue} route={route} /> : null}
       <StageSlot issue={issue} route={route} />
       <ContentsSlot issue={issue} route={route} />
     </ProvidersSlot>
@@ -106,23 +118,55 @@ function PlaceWatch(): ReactNode {
   return null;
 }
 
-/** The page of `issue` (`issueDetails()` where none is given) at `address`, and what its router
- *  holds. */
+/** How `drawPage` draws the page beyond its address: the router's history kept in memory, or in
+ *  the window's own (`"window"`), as the app's router keeps it (`BrowserRouter`), for a case that
+ *  reads what the page writes there behind the router's back, which then puts the window's
+ *  address back once it ends; and with `viewRow`, under the view row (`AddressedPage`). */
+interface PageOptions {
+  readonly history?: "memory" | "window";
+  readonly viewRow?: boolean;
+}
+
+/** The page of `issue` (`issueDetails()` where none is given) at `address` (`PageOptions`), what
+ *  its router holds, and its query client. */
 function drawPage(
   address: string,
   watchesPlace = false,
-  issue: IssueDetails = issueDetails()
-): { held: Held; view: RenderResult } {
+  issue: IssueDetails = issueDetails(),
+  { history = "memory", viewRow = false }: PageOptions = {}
+): { client: QueryClient; held: Held; view: RenderResult } {
   const held: Held = {};
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
-    <MemoryRouter initialEntries={[address]}>
-      <AppProviders client={client}>
-        <AddressedPage held={held} issue={issue} watchesPlace={watchesPlace} />
-      </AppProviders>
-    </MemoryRouter>
+  const page = (
+    <AppProviders client={client}>
+      <AddressedPage held={held} issue={issue} viewRow={viewRow} watchesPlace={watchesPlace} />
+    </AppProviders>
   );
-  return { held, view };
+  if (history === "window") {
+    // happy-dom 20.14's HistoryItemList.replace truncates forward entries as push would.
+    // A browser's replaceState keeps them. Correct that one primitive, not the router or the
+    // page's writes: the last-place cases must still traverse the original destination entry.
+    stubs.push(
+      spyOn(HistoryItemList.prototype, "replace").mockImplementation(function (
+        this: HistoryItemList,
+        entry: Parameters<HistoryItemList["replace"]>[0]
+      ) {
+        const at = this.items.indexOf(this.currentItem);
+        if (at === -1) throw new Error("The current history entry is missing");
+        this.items[at] = entry;
+        this.currentItem = entry;
+      })
+    );
+    window.history.replaceState(null, "", address);
+  }
+  const view = render(
+    history === "window" ? (
+      <BrowserRouter>{page}</BrowserRouter>
+    ) : (
+      <MemoryRouter initialEntries={[address]}>{page}</MemoryRouter>
+    )
+  );
+  return { client, held, view };
 }
 
 /** The Contents entry of thread `id`, once the list draws it. */
@@ -635,10 +679,11 @@ test("a press on a line of Decisions' index leaves the part at the column's top,
 // rows set no node the focus is on (`useSetFocusedNode`), and a press of a line of its index
 // recorded the row at the column's top - the statement whose checks the reader stood among - where
 // they had pressed a check's words: Back put the focus on the statement and moved the page 1,214
-// px at 390 px on the preview. The view notes the row the focus comes to
-// (`useNoteLastFocusedNodeId`), so the press records the check, which Back lands on. The cases
-// draw the issue with its Verification document, whose checks serve the spec's statements r1 and
-// r2, and one check that serves none, whose group the last line of the index names.
+// px at 390 px on the preview. The page notes the row of the view the focus comes to
+// (`focused-node.tsx`'s `useLastFocusedRow`), so the press records the check, which Back lands
+// on. The cases draw the issue with its Verification document, whose checks serve the spec's
+// statements r1 and r2, and one check that serves none, whose group the last line of the index
+// names.
 
 const VERIFICATION = presetPath(KEY, "verification");
 
@@ -704,12 +749,13 @@ function verificationRow(view: RenderResult, selector: string): Promise<HTMLElem
 /**
  * Lays the page out, which happy-dom does not: the page's watch of the reader's place sees the
  * row of node `place` alone on the screen, as it sees a statement whose checks the reader stands
- * among, and each element that matches a selector of `boxes` stands in its box, every other one at
- * the screen's top with no size. Answers what takes both back.
+ * among, and each element that matches a selector of `boxes` stands in its box, or the box its
+ * function answers for it, every other one at the screen's top with no size. Answers what takes
+ * both back.
  */
 function layOut(
   place: string,
-  boxes: readonly (readonly [string, DOMRect | (() => DOMRect)])[]
+  boxes: readonly (readonly [string, DOMRect | ((element: HTMLElement) => DOMRect)])[]
 ): () => void {
   const original = globalThis.IntersectionObserver;
   globalThis.IntersectionObserver = class {
@@ -731,7 +777,7 @@ function layOut(
     this: HTMLElement
   ) {
     const box = boxes.find(([selector]) => this.matches(selector))?.[1];
-    return typeof box === "function" ? box() : (box ?? new DOMRect(0, 0, 0, 0));
+    return typeof box === "function" ? box(this) : (box ?? new DOMRect(0, 0, 0, 0));
   });
   return () => {
     placed.mockRestore();
@@ -742,12 +788,13 @@ function layOut(
 /**
  * Presses the last line of Verification's index, the checks that serve no statement, from 300 px
  * down the page, whose top is no place of the reader's, and holds that it writes the group's
- * address, whose first check takes the focus; then the browser's Back. `page` is drawn at
- * Verification's own address.
+ * address, whose first check takes the focus; then does what `atEntry` does there, where it is
+ * given, and the browser's Back. `page` is drawn at Verification's own address.
  */
 async function pressNoStatementAndBack(
   page: { held: Held; view: RenderResult },
-  user: UserEvent
+  user: UserEvent,
+  atEntry?: () => Promise<void>
 ): Promise<void> {
   window.scrollTo(0, 300);
   await user.click(await indexLineOf(page.view, NO_STATEMENT_GROUP));
@@ -757,6 +804,7 @@ async function pressNoStatementAndBack(
       blockNodeId(VERIFICATION_SLUG, LOOSE_CHECK)
     )
   );
+  await atEntry?.();
   await go(page.held, -1);
   expect(page.held.address, "Back did not come back to the address before the press").toBe(
     VERIFICATION
@@ -967,3 +1015,466 @@ test.each(["Decisions", "Conversation"] as const)(
     }
   }
 );
+
+// Rows B10 to B13 at the unit's scale (the design's part 3.3; the architect's rulings,
+// dispatch://INFRA-6968/comment/34642418-8cf1-488a-82f7-5cb18f5e8f18 and
+// dispatch://INFRA-6968/comment/7417044e-4f0e-42e1-9153-03043005db6d): the entry a press leaves
+// records the reader's row and where it stood on the screen, and Back puts it there again,
+// whatever changed above it while the reader was at the entry. The browser puts the page back at
+// the offset it had as the reader left the entry, which `travel` does by hand.
+
+/** The outline's rows (`rowOf`), in the order the page draws them. */
+const OUTLINE_ROWS = "[data-issue-body] [data-node-row]";
+
+/** Where the outline's rows stand (`layOut`): each 200 px under the one before it, the first
+ *  1,000 px down the page, and the row of node `grown.from` and each after it `grown.by` px
+ *  further down, as rows another session wrote above them push them, less how far the page has
+ *  scrolled. A row taken out of the page leaves its place to the rows after it. */
+function outlineColumn(grown: {
+  readonly by: number;
+  readonly from: string;
+}): (row: HTMLElement) => DOMRect {
+  return (row) => {
+    const rows = [...document.querySelectorAll<HTMLElement>(OUTLINE_ROWS)];
+    const at = rows.indexOf(row);
+    const from = rows.findIndex((one) => one.dataset.nodeId === grown.from);
+    const top = 1000 + 200 * at + (from !== -1 && at >= from ? grown.by : 0);
+    return new DOMRect(0, top - window.scrollY, 600, 100);
+  };
+}
+
+/** The outline's row of node `id`, once the page draws it. */
+function outlineRow(view: RenderResult, id: string): Promise<HTMLElement> {
+  return waitFor(() => {
+    const row = view.container.querySelector<HTMLElement>(rowOf(id));
+    expect(row, `the outline draws no row of ${id}`).not.toBeNull();
+    return row as HTMLElement;
+  });
+}
+
+/** The browser's Back (-1) or Forward (1), which puts the page back at `top`, where it stood as
+ *  the reader left the entry it comes to, as the browser keeps a page's scroll. */
+function travel(held: Held, delta: number, top: number): Promise<void> {
+  return act(async () => {
+    await held.navigate?.(delta);
+    window.scrollTo(0, top);
+  });
+}
+
+/** The comments `ids` taken out of the comments' read while the reader is at the entry, and the
+ *  page's read of them again, as a live update draws another session's delete. */
+async function takeOut(
+  page: { client: QueryClient; view: RenderResult },
+  ids: readonly string[],
+  comments = TWO_THREADS
+): Promise<void> {
+  spyOn(api, "listComments").mockResolvedValue(comments.filter(({ id }) => !ids.includes(id)));
+  await act(async () => {
+    await page.client.invalidateQueries();
+  });
+  for (const id of ids) {
+    await waitFor(() =>
+      expect(page.view.container.querySelector(rowOf(id)), `the page still draws ${id}`).toBeNull()
+    );
+  }
+}
+
+// Read from the offset the browser restores alone, Back left the row lower by what grew above it,
+// or brought it to the column's top where that offset left it off the screen.
+test.each([
+  ["200 px written above it", 200],
+  ["more than a screen written above it", 2_400],
+  ["150 px taken away above it", -150],
+] as const)(
+  "Back gives the reader's row back at its top on the screen after %s at the entry, at each Back",
+  async (_change, by) => {
+    const user = userEvent.setup();
+    const grown = { by: 0, from: "reply-b" };
+    const restore = layOut("reply-b", [[OUTLINE_ROWS, outlineColumn(grown)]]);
+    const page = drawPage(CONVERSATION);
+    try {
+      await rowTakesFocus(page.view, rowOf("head-a"), "the page's opening");
+      await user.click(await outlineRow(page.view, "reply-b"));
+      const had = await rowTakesFocus(page.view, rowOf("reply-b"), "the reader's press");
+      window.scrollTo(0, had.getBoundingClientRect().top + window.scrollY - 600);
+      const stood = had.getBoundingClientRect().top;
+      let left = window.scrollY;
+      await user.click(await entryOf(page.view, "head-a"));
+      await rowTakesFocus(page.view, rowOf("head-a"), "the choice of the first thread's entry");
+      for (let back = 1; back <= 2; back += 1) {
+        grown.by += by;
+        const away = window.scrollY;
+        await travel(page.held, -1, left);
+        const row = await rowTakesFocus(page.view, rowOf("reply-b"), `Back ${back}`);
+        await afterFrameAndTasks();
+        expect(row.getBoundingClientRect().top, `Back ${back} moved the reader's row`).toBe(stood);
+        left = window.scrollY;
+        await travel(page.held, 1, away);
+        await rowTakesFocus(page.view, rowOf("head-a"), `Forward ${back}`);
+      }
+    } finally {
+      window.scrollTo(0, 0);
+      cleanup();
+      restore();
+    }
+  }
+);
+
+// Ruling 1: after a Back, the place the reader leaves last is what the next Back gives back, kept
+// in the entry itself behind the router's back, in the window's history, with the entry's key and
+// what else it holds kept; a scroll that ends once the browser stands on the next entry writes
+// nothing there, so Forward still lands on the entry the press wrote. The second thread stands
+// 2,000 px under the first's reply, so a scroll takes the reader's row off the screen with the
+// first thread's reply, the reader's place, at the column's top. Read from the record the press
+// wrote alone, the second Back pulled the reader's row back.
+test.each([
+  ["a scroll that takes their row off the screen", "reply-a"],
+  ["a press on another row", "head-b"],
+] as const)(
+  "after a Back, %s, then Forward and Back give back the place the reader left last, and Forward the entry's row",
+  async (_moved, last) => {
+    const user = userEvent.setup();
+    const column = outlineColumn({ by: 2_000, from: "head-b" });
+    const restore = layOut("reply-a", [[OUTLINE_ROWS, column]]);
+    const page = drawPage(CONVERSATION, true, issueDetails(), { history: "window" });
+    try {
+      await rowTakesFocus(page.view, rowOf("head-a"), "the page's opening");
+      await act(async () => {
+        await page.held.navigate?.(CONVERSATION, { replace: true, state: { kept: "unrelated" } });
+      });
+      const had = await outlineRow(page.view, "reply-b");
+      await user.click(had);
+      await rowTakesFocus(page.view, rowOf("reply-b"), "the reader's press");
+      const readerAt = had.getBoundingClientRect().top + window.scrollY - 600;
+      window.scrollTo(0, readerAt);
+      await user.click(await entryOf(page.view, "head-a"));
+      await rowTakesFocus(page.view, rowOf("head-a"), "the choice of the first thread's entry");
+      const away = window.scrollY;
+      await travel(page.held, -1, readerAt);
+      await rowTakesFocus(page.view, rowOf("reply-b"), "Back");
+      const entryKey = page.held.key;
+      const moved = await outlineRow(page.view, last);
+      let lastAt = readerAt;
+      if (last === "reply-a") {
+        lastAt = moved.getBoundingClientRect().top + window.scrollY - 50;
+        await act(async () => {
+          window.dispatchEvent(new WheelEvent("wheel"));
+          window.scrollTo(0, lastAt);
+          window.dispatchEvent(new Event("scrollend"));
+        });
+      } else {
+        await user.click(moved);
+        await rowTakesFocus(page.view, rowOf(last), "the reader's press on another row");
+        // The move of the focus is written once the page has rested after it.
+        await waitFor(() =>
+          expect(recordedRowOf(Reflect.get(window.history.state ?? {}, "usr"))?.readerRow).toBe(
+            last
+          )
+        );
+      }
+      const top = moved.getBoundingClientRect().top;
+      await act(async () => {
+        await page.held.navigate?.(1);
+        window.scrollTo(0, away);
+        window.dispatchEvent(new Event("scrollend"));
+      });
+      await rowTakesFocus(page.view, rowOf("head-a"), "Forward");
+      await travel(page.held, -1, lastAt);
+      const landed = await rowTakesFocus(page.view, rowOf(last), "Back after Forward");
+      await afterFrameAndTasks();
+      expect(landed.getBoundingClientRect().top, "Back moved the place left last").toBe(top);
+      expect(page.held.key, "keeping the place gave the entry another key").toBe(entryKey);
+      expect(page.held.state, "keeping the place lost what the entry held").toMatchObject({
+        kept: "unrelated",
+      });
+      await go(page.held, 1);
+      await rowTakesFocus(page.view, rowOf("head-a"), "Forward again, to the entry's own row");
+    } finally {
+      window.scrollTo(0, 0);
+      cleanup();
+      restore();
+      window.history.replaceState(null, "", "/");
+    }
+  }
+);
+
+// Ruling 2: the reader's row gone by Back leaves its place to the row now standing there, the
+// next in the view's order, else the one before it, with the focus at the recorded top. Read
+// from the record alone, Back left the focus on the entry's row, off the reader's place.
+test.each([
+  ["the row after it", "reply-a", "head-b"],
+  ["the row before it, where none comes after", "reply-b", "head-b"],
+] as const)(
+  "Back after the reader's row was taken out at the entry lands %s at its top, with the focus",
+  async (_which, had, lands) => {
+    const user = userEvent.setup();
+    const restore = layOut(had, [[OUTLINE_ROWS, outlineColumn({ by: 0, from: "" })]]);
+    const page = drawPage(CONVERSATION);
+    try {
+      await rowTakesFocus(page.view, rowOf("head-a"), "the page's opening");
+      const row = await outlineRow(page.view, had);
+      await user.click(row);
+      await rowTakesFocus(page.view, rowOf(had), "the reader's press");
+      const readerAt = row.getBoundingClientRect().top + window.scrollY - 500;
+      window.scrollTo(0, readerAt);
+      await user.click(await entryOf(page.view, "head-a"));
+      await rowTakesFocus(page.view, rowOf("head-a"), "the choice of the first thread's entry");
+      await takeOut(page, [had]);
+      await travel(page.held, -1, readerAt);
+      const landed = await rowTakesFocus(page.view, rowOf(lands), "Back");
+      await afterFrameAndTasks();
+      expect(landed.getBoundingClientRect().top, `Back left ${lands} off the recorded top`).toBe(
+        500
+      );
+    } finally {
+      window.scrollTo(0, 0);
+      cleanup();
+      restore();
+    }
+  }
+);
+
+// Removing the row and more than four neighbours must not turn Back into an opening at the top.
+// Keep the destination's row, but select the first surviving successor, or the nearest surviving
+// predecessor when nothing follows, at the reader's recorded top.
+test.each([
+  ["successor", "thread-2", "thread-7", [2, 3, 4, 5, 6]],
+  ["predecessor", "thread-7", "thread-2", [3, 4, 5, 6, 7, 8]],
+] as const)(
+  "Back crosses more than four deleted neighbours to the remaining %s",
+  async (_direction, had, lands, removed) => {
+    const comments = Array.from({ length: 8 }, (_, at) => readComment(`thread-${at + 1}`, at + 1));
+    spyOn(api, "listComments").mockResolvedValue(comments);
+    const user = userEvent.setup();
+    const restore = layOut(had, [[OUTLINE_ROWS, outlineColumn({ by: 0, from: "" })]]);
+    const page = drawPage(CONVERSATION);
+    try {
+      await rowTakesFocus(page.view, rowOf("thread-1"), "the page's opening");
+      const row = await outlineRow(page.view, had);
+      await user.click(row);
+      await rowTakesFocus(page.view, rowOf(had), "the reader's press");
+      const readerAt = row.getBoundingClientRect().top + window.scrollY - 500;
+      window.scrollTo(0, readerAt);
+      await user.click(await entryOf(page.view, "thread-1"));
+      await rowTakesFocus(page.view, rowOf("thread-1"), "the destination entry");
+      await takeOut(
+        page,
+        removed.map((at) => `thread-${at}`),
+        comments
+      );
+      await travel(page.held, -1, readerAt);
+      const landed = await rowTakesFocus(page.view, rowOf(lands), "Back across the deleted rows");
+      await afterFrameAndTasks();
+      expect(landed.getBoundingClientRect().top, "Back lost the recorded top").toBe(500);
+    } finally {
+      window.scrollTo(0, 0);
+      cleanup();
+      restore();
+    }
+  }
+);
+
+// Ruling 2, with no row of the view left: the column's top, and the view's opening focus, which
+// is on no row. Read from the record alone, Back left the page where the browser put it.
+test("Back after every row of the view was taken out at the entry puts the page at its top, the focus on no row", async () => {
+  const user = userEvent.setup();
+  const restore = layOut("reply-b", [[OUTLINE_ROWS, outlineColumn({ by: 0, from: "" })]]);
+  // The entry's own comment is taken out too, which its own read then answers is gone.
+  const gone = commentGone();
+  const page = drawPage(CONVERSATION);
+  try {
+    await rowTakesFocus(page.view, rowOf("head-a"), "the page's opening");
+    const row = await outlineRow(page.view, "reply-b");
+    await user.click(row);
+    await rowTakesFocus(page.view, rowOf("reply-b"), "the reader's press");
+    const readerAt = row.getBoundingClientRect().top + window.scrollY - 500;
+    window.scrollTo(0, readerAt);
+    await user.click(await entryOf(page.view, "head-a"));
+    await rowTakesFocus(page.view, rowOf("head-a"), "the choice of the first thread's entry");
+    await takeOut(
+      page,
+      TWO_THREADS.map(({ id }) => id)
+    );
+    await travel(page.held, -1, readerAt);
+    expect(
+      page.view.container.querySelector(OUTLINE_ROWS),
+      "the outline still draws a row"
+    ).toBeNull();
+    await waitFor(() => expect(window.scrollY, "Back left the page off its top").toBe(0));
+    expect(focusedRow(), "Back left the focus on a row").toBeUndefined();
+  } finally {
+    window.scrollTo(0, 0);
+    cleanup();
+    restore();
+    gone.mockRestore();
+  }
+});
+
+// Verification draws a check under each statement it serves; the reader pressed its later
+// drawing, with the earlier one on the screen above it. The press focuses the drawing pressed,
+// and Back lands that drawing, by the group the entry records. Read from the record's node
+// alone, Back took the first drawing whose top stood on the screen, the earlier one.
+test("a press on the later drawing of a check focuses that drawing, and Back lands it, the earlier drawing on the screen above it", async () => {
+  answerVerificationReads({ "c-shared": ["r1", "r2"] });
+  const shared = blockNodeId(VERIFICATION_SLUG, "c-shared");
+  const line = `[data-verification-drawn-under][data-node-id="${shared}"]`;
+  const whole = `[data-verification-check][data-node-id="${shared}"]`;
+  const restore = layOut(blockNodeId(SPEC_SLUG, "r1"), [
+    [`[data-verification-body] ${whole}`, new DOMRect(0, 300, 600, 100)],
+    [`[data-verification-body] ${line}`, new DOMRect(0, 500, 600, 24)],
+  ]);
+  const user = userEvent.setup();
+  const page = drawPage(VERIFICATION, true, verifiedIssue());
+  try {
+    await verificationRow(page.view, whole);
+    const pressed = await verificationRow(page.view, line);
+    await user.click(pressed);
+    await waitFor(() => expect(pressed, "the press focused another drawing").toHaveFocus());
+    await pressNoStatementAndBack(page, user);
+    const landed = await rowTakesFocus(page.view, `[data-verification-body] ${line}`, "Back");
+    await afterFrameAndTasks();
+    expect(landed.getBoundingClientRect().top).toBe(500);
+  } finally {
+    window.scrollTo(0, 0);
+    cleanup();
+    restore();
+  }
+});
+
+/** Verification's rows (`layOut`), in the order the page draws them. */
+const VERIFICATION_ROWS = "[data-verification-body] [data-node-row]";
+
+/** Where Verification's rows stand (`layOut`): each 150 px under the one before it, the first
+ *  200 px down the page, less how far the page has scrolled. A row taken out of the page leaves
+ *  its place to the rows after it. */
+function verificationColumn(row: HTMLElement): DOMRect {
+  const rows = [...document.querySelectorAll<HTMLElement>(VERIFICATION_ROWS)];
+  return new DOMRect(0, 200 + 150 * rows.indexOf(row) - window.scrollY, 600, 100);
+}
+
+// Ruling 2 for a check's later drawing: while the reader was at the entry, the check stopped
+// serving r2, under which they had its line, and still serves r1, under which its whole row
+// stands. The line is gone, so the row now standing at their place is the one after it in the
+// view's order, the next check of r2, and Back lands it at the recorded top: the line stood 500
+// px down the screen at the 300 px the press leaves the page at (`pressNoStatementAndBack`).
+// Read by the check's node alone, the line still stood, and Back took the whole row under r1.
+test("Back after the later drawing of a check was taken out at the entry lands the row after it at its top, and not the check's other drawing", async () => {
+  const serves = { "c-shared": ["r1", "r2"], "c-next": ["r2"] };
+  answerVerificationReads(serves);
+  const r2 = blockNodeId(SPEC_SLUG, "r2");
+  const shared = blockNodeId(VERIFICATION_SLUG, "c-shared");
+  const next = blockNodeId(VERIFICATION_SLUG, "c-next");
+  const line = `[data-verification-drawn-under][data-node-id="${shared}"]`;
+  const whole = `[data-verification-check][data-node-id="${shared}"]`;
+  const after = `[data-verification-check][data-node-id="${next}"]`;
+  const restore = layOut(r2, [[VERIFICATION_ROWS, verificationColumn]]);
+  const user = userEvent.setup();
+  const page = drawPage(VERIFICATION, true, verifiedIssue());
+  try {
+    await verificationRow(page.view, whole);
+    await verificationRow(page.view, after);
+    const pressed = await verificationRow(page.view, line);
+    const underR2 = [
+      ...page.view.container.querySelectorAll<HTMLElement>(
+        `[data-group="${r2}"] [data-verification-entry]`
+      ),
+    ].map((row) => row.dataset.nodeId);
+    expect(underR2, "r2 draws its checks in another order").toEqual([shared, next]);
+    await user.click(pressed);
+    await waitFor(() => expect(pressed, "the press focused another drawing").toHaveFocus());
+    await pressNoStatementAndBack(page, user, async () => {
+      answerVerificationReads({ ...serves, "c-shared": ["r1"] });
+      await act(async () => {
+        await page.client.invalidateQueries();
+      });
+      await waitFor(() =>
+        expect(
+          page.view.container.querySelector(`[data-verification-body] ${line}`),
+          "the page still draws the check under r2"
+        ).toBeNull()
+      );
+      expect(
+        page.view.container.querySelector(`[data-verification-body] ${whole}`),
+        "the page no longer draws the check under r1"
+      ).not.toBeNull();
+    });
+    const landed = await rowTakesFocus(page.view, `[data-verification-body] ${after}`, "Back");
+    await afterFrameAndTasks();
+    expect(landed.getBoundingClientRect().top, "Back left the row off the recorded top").toBe(500);
+  } finally {
+    window.scrollTo(0, 0);
+    cleanup();
+    restore();
+  }
+});
+
+/** The window as happy-dom draws it, whose width every media query of the page is answered from. */
+const testWindow = window as unknown as {
+  happyDOM: { setViewport(size: { width: number }): void };
+  innerWidth: number;
+};
+
+/** The Outline sheet (`contents-frame.tsx`'s `OutlineSheet`), drawn in the document's body. */
+const OUTLINE_SHEET = '[data-testid="issue-outline-sheet"]';
+
+/** Opens the Outline sheet by a press of the view row's Outline control, and answers it. */
+async function openSheet(user: UserEvent): Promise<HTMLElement> {
+  const control = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>("[data-outline-control]");
+    expect(found, "the view row draws no Outline control").not.toBeNull();
+    return found as HTMLElement;
+  });
+  await user.click(control);
+  return await waitFor(() => {
+    const sheet = document.querySelector<HTMLElement>(OUTLINE_SHEET);
+    expect(sheet, "the Outline control opened no sheet").not.toBeNull();
+    return sheet as HTMLElement;
+  });
+}
+
+// Ruling 3: at 390 px Back closes the Outline sheet the reader opened at the entry before the row
+// they had takes the focus, and opening it wrote no entry. Before it, the sheet stayed open and
+// the row took the focus behind it.
+test("at 390 px, Back with the Outline sheet open at the entry closes it before the reader's row takes the focus, and opening it wrote no entry", async () => {
+  const width = testWindow.innerWidth;
+  testWindow.happyDOM.setViewport({ width: 390 });
+  const behind: string[] = [];
+  const watch = (event: FocusEvent) => {
+    const row = event.target instanceof Element ? event.target.closest("[data-node-row]") : null;
+    if (row === null || row.closest(OUTLINE_SHEET) !== null) return;
+    if (document.querySelector(OUTLINE_SHEET) !== null) {
+      behind.push(row.getAttribute("data-node-id") ?? "");
+    }
+  };
+  const user = userEvent.setup();
+  const page = drawPage(CONVERSATION, false, issueDetails(), { viewRow: true });
+  try {
+    await rowTakesFocus(page.view, rowOf("head-a"), "the page's opening");
+    await user.click(await outlineRow(page.view, "reply-b"));
+    await rowTakesFocus(page.view, rowOf("reply-b"), "the reader's press");
+    const sheet = await openSheet(user);
+    const entry = await waitFor(() => {
+      const found = sheet.querySelector<HTMLElement>('[data-contents-entry="head-a"]');
+      expect(found, "the sheet draws no entry of the first thread").not.toBeNull();
+      return found as HTMLElement;
+    });
+    await user.click(entry);
+    await rowTakesFocus(page.view, rowOf("head-a"), "the choice of the first thread's entry");
+    await waitFor(() => expect(document.querySelector(OUTLINE_SHEET)).toBeNull());
+    const at = { address: page.held.address, key: page.held.key };
+    await openSheet(user);
+    expect(
+      { address: page.held.address, key: page.held.key },
+      "opening the sheet wrote an entry"
+    ).toEqual(at);
+    document.addEventListener("focusin", watch, true);
+    await go(page.held, -1);
+    await rowTakesFocus(page.view, rowOf("reply-b"), "Back with the sheet open");
+    expect(document.querySelector(OUTLINE_SHEET), "Back left the sheet open").toBeNull();
+    expect(behind, "Back focused a row behind the open sheet").toEqual([]);
+  } finally {
+    document.removeEventListener("focusin", watch, true);
+    cleanup();
+    testWindow.happyDOM.setViewport({ width });
+  }
+});

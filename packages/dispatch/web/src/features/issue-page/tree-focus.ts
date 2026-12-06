@@ -19,6 +19,11 @@ export const TAB_STOP_ROW = '[role="tree"] [role="treeitem"][tabindex="0"]';
  *  to another view (`leaveTheView`). */
 export const STAGE_VIEW_ATTRIBUTE = "data-stage-view";
 
+/** Every row of the view the stage draws (`STAGE_VIEW_ATTRIBUTE`), the outline's included, in the
+ *  order the page draws them, which is the view's: no row of the Contents pane, of the heading
+ *  line under the view row or of Details, which stand outside the stage. */
+export const VIEW_ROW = `[${STAGE_VIEW_ATTRIBUTE}] [data-node-row]`;
+
 /**
  * Takes the focus off the view the stage draws now (`STAGE_VIEW_ATTRIBUTE`), onto the page's body,
  * as the reader's move is about to draw `to` in its place: a press of a view control
