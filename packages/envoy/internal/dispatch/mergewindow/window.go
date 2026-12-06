@@ -23,9 +23,7 @@ type Snapshot struct {
 	Unread                       string // "", "GitHub not read yet", or "GitHub not read since <time>"
 	GiveWay                      bool
 	// readAt is the start of the last complete read (SnapshotInput.ReadAt) that BuildSnapshot
-	// built the snapshot from, for the moment it gives way (giveWayAt). No verdict reads it, and
-	// json.Marshal skips it, so fingerprintOf does not hash it: it moves at every complete read,
-	// and hashing it would have the evaluator judge every repository again at each.
+	// built the snapshot from, for the moment it gives way (giveWayAt).
 	readAt *time.Time
 }
 

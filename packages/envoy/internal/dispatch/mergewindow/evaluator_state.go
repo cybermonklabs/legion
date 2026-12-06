@@ -59,13 +59,19 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 		return time.Time{}
 	}
 	if due.IsZero() {
-		due = e.clock().Now().Add(min(5*time.Second*time.Duration(1<<min(failures, 4)), time.Minute))
+		due = e.clock().Now().Add(passBackoff(failures))
 	}
 	_, err := lease.Exec(ctx, `update merge_window_passes set retry_at=$2, failures=least(failures+1,8) where repo=$1`, repo, due)
 	if err != nil {
 		e.log().Error("dispatch: merge window: record the retry", "repository", repo, "error", err)
 	}
 	return due
+}
+
+// passBackoff is how long a repository waits after an incomplete pass, failures being the failed
+// passes before it: five seconds, doubled at each, up to a minute.
+func passBackoff(failures int) time.Duration {
+	return min(5*time.Second*time.Duration(1<<min(failures, 4)), time.Minute)
 }
 
 // reservePost serializes a rolling budget on the installation, not on a token, repository or

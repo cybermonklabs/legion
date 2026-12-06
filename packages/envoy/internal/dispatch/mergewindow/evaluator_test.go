@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -404,13 +405,13 @@ func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 	}
 }
 
-// An installation's posts wait only for its own repositories: a pass judges the repositories of
-// one installation, posts their verdicts, and only then judges the next installation's. o/r is the
-// pass's first repository, on installation 1, and x/r its second, on installation 2; o/r's one pull
-// request is free and asks the worker nothing, and x/r's two ask it one question. When the worker
-// is asked x/r's question, o/r's run is on GitHub already. Negative control: judging every
-// repository of every installation before any post asks x/r's question before o/r's run is posted,
-// and the test fails.
+// An installation's posts wait for its own repositories and for the installations judged before
+// it, never for those after it: a pass judges the repositories of one installation, posts their
+// verdicts, and only then judges the next installation's. o/r is the pass's first repository, on
+// installation 1, and x/r its second, on installation 2; o/r's one pull request is free and asks
+// the worker nothing, and x/r's two ask it one question. When the worker is asked x/r's question,
+// o/r's run is on GitHub already. Negative control: judging every repository of every
+// installation before any post asks x/r's question before o/r's run is posted, and the test fails.
 func TestEvaluatorPostOrderOfTwoInstallations(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -489,24 +490,51 @@ func TestEvaluatorPostOrderOfTwoInstallations(t *testing.T) {
 
 // While a retry backoff holds back one repository of an installation, no success of another of
 // its repositories is posted until the held one is planned again, and then the held one's failure
-// goes first. o/r and o/q are of one installation. o/r's one verdict, a failure (#1's Dispatch
-// issue is not read), meets a 502, so o/r waits out its pass backoff; o/q, empty until then, opens
-// a pull request that is free a second later, before that backoff ends. The pass then judges o/r
-// with o/q, before o/r's retry time, and posts o/r's failure before o/q's success. Where that pass
-// cannot read o/r's window a second time, it posts no success, and the pass after both backoffs
-// posts the two, the failure first. Negative control: skipping o/r until its retry time, as a
-// repository that waits out its backoff is skipped where nothing else of its installation is
-// planned, posts o/q's success while o/r's failure waits, and both rows fail.
+// goes first; a repository the pass cannot read, or one its own judgement settles into a backoff,
+// holds back those successes alike. o/r and o/q are of one installation. o/r's one verdict, a
+// failure (#1's Dispatch issue is not read), meets a 502, so o/r waits out its pass backoff; o/q,
+// empty until then, opens a pull request that is free a second later, before that backoff ends.
+// The pass then judges o/r with o/q, once, before o/r's retry time, and posts o/r's failure before
+// o/q's success. Where that pass's one load of o/r fails, it posts no success, and the pass after
+// both backoffs posts the two, the failure first. Where o/r's failure was posted, and o/r, changed
+// a second later, cannot have its posted verdicts read, the pass posts o/q's failure alone, and
+// the pass after both backoffs posts o/r's new failure and then o/q's success. A repository whose
+// check-token mint fails once GitHub has named its installation holds them back alike: with one
+// place left in the installation's hour, o/r, whose mint fails at the first pass, keeps o/q's
+// success from that place a second later, and once its mint works again, past its retry time, its
+// failure takes the place. Negative controls: skipping o/r until its retry time, as a repository
+// that waits out its backoff is skipped where nothing else of its installation is planned, posts
+// o/q's success while o/r's failure waits, and the first row fails; letting a repository the pass
+// could not read, or one its judgement settled, hold back nothing posts o/q's success a second
+// later, and the next two rows fail; putting a repository whose mint failed in a group of its
+// own, as one whose installation lookup failed is, posts o/q's success in the last place, and the
+// last row fails.
 func TestEvaluatorPostOrderWaitsForARepositoryInItsBackoff(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
+	const (
+		first, second = "POST failure o/r #1", "POST success o/q #1"
+	)
 	for _, row := range []struct {
 		name string
-		// unreadable is whether the load that would bring o/r into the plan fails.
-		unreadable bool
+		// refused is whether GitHub answers o/r's first post 502, which leaves o/r in its backoff.
+		refused bool
+		// mintRefused is whether the first mint of o/r's check token fails, after GitHub named its
+		// installation, and placesLeft how many posts the installation's hour has left (all at 0).
+		mintRefused bool
+		placesLeft  int
+		// fault is what fails of o/r in the pass a second later: "load", its one load, or
+		// "verdicts", the read of its posted verdicts once o/r has changed.
+		fault string
+		// later and after are the posts of the pass a second later and of the pass after both
+		// backoffs, which runs only where after names posts.
+		later, after []string
 	}{
-		{name: "the held repository is planned with the other"},
-		{name: "the held repository cannot be read again", unreadable: true},
+		{name: "the held repository is planned with the other", refused: true, later: []string{first, second}},
+		{name: "the held repository's first read fails", refused: true, fault: "load", after: []string{first, second}},
+		{name: "a repository's posted verdicts cannot be read", fault: "verdicts",
+			later: []string{"POST failure o/q #2"}, after: []string{"POST failure o/r #2", second}},
+		{name: "a repository whose mint fails on its known installation", mintRefused: true, placesLeft: 1, after: []string{first}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -515,11 +543,14 @@ func TestEvaluatorPostOrderWaitsForARepositoryInItsBackoff(t *testing.T) {
 			h.Evaluator.Clock = h.Clock
 			w := &writes{h: h}
 			base := h.Origin.SHA("main")
-			held, free := strings.Repeat("a", 40), strings.Repeat("b", 40)
-			label := map[string]string{held: "o/r #1", free: "o/q #1"}
+			held, free, changed, unjudged := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
+			label := map[string]string{held: "o/r #1", free: "o/q #1", changed: "o/r #2", unjudged: "o/q #2"}
 			failed := func(p *mergewindow.PullRequest) { p.FailedChecks = []string{"ci-ok"} }
+			unreadIssue := func(n int) mergewindow.DeliveryRank {
+				return mergewindow.DeliveryRank{Unread: fmt.Sprintf("the Dispatch issue of #%d", n)}
+			}
 			prs := map[string][]mergewindow.PullRequest{
-				"o/r": {pull(1, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #1"}, atHead(held), failed)},
+				"o/r": {pull(1, unreadIssue(1), atHead(held), failed)},
 			}
 			// loads counts o/r's loads, and refuse is the one that fails (none at 0).
 			loads, refuse := 0, 0
@@ -547,28 +578,184 @@ func TestEvaluatorPostOrderWaitsForARepositoryInItsBackoff(t *testing.T) {
 					t.Fatalf("%s posted\n  %s\nwant\n  %s", step, strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 				}
 			}
-			h.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 1)
-			h.Pass()
-			requirePosts("the pass whose post of o/r's failure GitHub answered 502")
-			if n := h.GitHub.Attempts(); n != 1 {
-				t.Fatalf("the first pass attempted %d check writes, want o/r's failure alone", n)
+			if row.placesLeft > 0 {
+				if _, err := h.Store.Pool.Exec(t.Context(), `insert into merge_window_post_attempts (installation, attempted_at)
+					select 'installation:1', $1 from generate_series(1, $2)`, h.Clock.Now().Add(-30*time.Minute), mergewindow.PostsPerHour-row.placesLeft); err != nil {
+					t.Fatalf("spend all but %d of the hour's posts: %v", row.placesLeft, err)
+				}
+			}
+			switch {
+			case row.refused:
+				h.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 1)
+				h.Pass()
+				requirePosts("the pass whose post of o/r's failure GitHub answered 502")
+				if n := h.GitHub.Attempts(); n != 1 {
+					t.Fatalf("the first pass attempted %d check writes, want o/r's failure alone", n)
+				}
+			case row.mintRefused:
+				h.GitHub.RefuseCheckMints("o/r", http.StatusBadGateway, 1)
+				h.Pass()
+				requirePosts("the pass that could not mint o/r's check token")
+			default:
+				h.Pass()
+				requirePosts("the first pass", first)
 			}
 			prs["o/q"] = []mergewindow.PullRequest{pull(1, issueRank(1, "ACME", "A"), atHead(free), failed)}
 			h.Clock.Advance(time.Second)
-			if row.unreadable {
-				// The first load of the pass finds o/r waiting out its backoff, and the second
-				// would bring it into the plan.
-				refuse = loads + 2
+			release := func() {}
+			switch row.fault {
+			case "load":
+				refuse = loads + 1
+			case "verdicts":
+				prs["o/r"] = append(prs["o/r"], pull(2, unreadIssue(2), atHead(changed), failed))
+				prs["o/q"] = append(prs["o/q"], pull(2, unreadIssue(2), atHead(unjudged), failed))
+				release = refuseVerdictReads(t, h, "o/r")
 			}
 			h.Pass()
-			if !row.unreadable {
-				requirePosts("the pass a second later, inside o/r's backoff", "POST failure o/r #1", "POST success o/q #1")
+			requirePosts("the pass a second later", row.later...)
+			if row.after == nil {
 				return
 			}
-			requirePosts("the pass a second later, which could not read o/r again")
+			release()
+			if row.fault == "verdicts" {
+				var confirmed bool
+				if err := h.Store.Pool.QueryRow(t.Context(), `select confirmed from merge_window_verdicts where repo = 'o/q' and head_sha = $1`, unjudged).Scan(&confirmed); err != nil || !confirmed {
+					t.Fatalf("o/q's failure posted while o/r's verdicts could not be read is journaled confirmed %t (%v), want confirmed", confirmed, err)
+				}
+			}
 			h.Clock.Advance(5 * time.Second)
 			h.Pass()
-			requirePosts("the pass after both backoffs", "POST failure o/r #1", "POST success o/q #1")
+			requirePosts("the pass after both backoffs", row.after...)
+		})
+	}
+}
+
+// refuseVerdictReads makes each read of repo's posted verdicts fail in h's database until the
+// release it answers is called, which puts the table back as it was: merge_window_verdicts becomes
+// a view of its rows whose filter raises at a row of repo, through which every other statement
+// reads and writes the table's rows as before, and repo is given a row at a head no pull request
+// has, so each read of repo's posted verdicts meets one.
+func refuseVerdictReads(t *testing.T, h *mergewindowtest.Harness, repo string) (release func()) {
+	t.Helper()
+	publicationSQL(t, h, `alter table merge_window_verdicts rename to merge_window_verdict_rows;
+		create table merge_window_unreadable (repo text primary key);
+		create function merge_window_readable(subject text) returns boolean language plpgsql volatile as $$
+		begin
+			if exists (select 1 from merge_window_unreadable u where u.repo = subject) then
+				raise exception 'injected refusal to read the posted verdicts of %', subject;
+			end if;
+			return true;
+		end $$;
+		create view merge_window_verdicts as select * from merge_window_verdict_rows where merge_window_readable(repo)`)
+	const closedHead = `repeat('0', 40)`
+	for _, statement := range []string{
+		`insert into merge_window_verdict_rows (repo, head_sha, check_run_id, conclusion, title, summary_sha256, posted_at)
+			values ($1, ` + closedHead + `, 1, 'failure', 'a run of a closed head', '', now())`,
+		`insert into merge_window_unreadable (repo) values ($1)`,
+	} {
+		if _, err := h.Store.Pool.Exec(t.Context(), statement, repo); err != nil {
+			t.Fatalf("refuse the reads of %s's posted verdicts: %v", repo, err)
+		}
+	}
+	return func() {
+		t.Helper()
+		if _, err := h.Store.Pool.Exec(t.Context(), `delete from merge_window_verdict_rows where repo = $1 and head_sha = `+closedHead, repo); err != nil {
+			t.Fatalf("delete %s's row of a closed head: %v", repo, err)
+		}
+		publicationSQL(t, h, `drop view merge_window_verdicts; drop function merge_window_readable(text);
+			drop table merge_window_unreadable; alter table merge_window_verdict_rows rename to merge_window_verdicts`)
+	}
+}
+
+// A repository whose check-token mint fails asks GitHub for the token again at its retry time, not
+// at every pass: the pass that meets the failure settles the repository into its backoff, and each
+// pass inside that backoff takes the failure the evaluator remembers. Five passes a second apart
+// inside the first backoff make one attempt, one installation lookup and one refused mint, and the
+// pass at the retry time one more. So too for a repository whose completed input stands unchanged
+// when another process's evaluator, which holds no check token of it, meets the failure; and for a
+// repository whose window cannot be read, which no pass settles: its failed mint is bounded at
+// once by the pass backoff, and once the window reads and GitHub mints again, the pass at the next
+// bound, ten seconds on, completes its input. Negative controls: minting at every pass, ahead of
+// the backoff's skip, makes an attempt in each of the five passes, and every row fails; leaving a
+// completed input standing past a failed mint, so that no pass settles it into a backoff, does the
+// same, and the second row fails; bounding a failed mint only where a pass settles the repository
+// does the same, and the third row fails.
+func TestEvaluatorPostOrderTriesAFailingMintOncePerBackoff(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	for _, row := range []struct {
+		name string
+		// complete is whether a pass whose mint works first completes the repository's input,
+		// which then stands unchanged.
+		complete bool
+		// unreadable is whether every load of the repository's window fails until the retry time.
+		unreadable bool
+	}{
+		{name: "a repository whose input is new"},
+		{name: "a repository whose completed input stands", complete: true},
+		{name: "a repository whose window cannot be read", unreadable: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := mergewindowtest.NewHarness(t, storetest.Open(t))
+			h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
+			h.Evaluator.Clock = h.Clock
+			if row.complete {
+				h.Pass()
+				var completed string
+				if err := h.Store.Pool.QueryRow(t.Context(), `select completed from merge_window_passes where repo = $1`, mergewindowtest.Repo).Scan(&completed); err != nil || completed == "" {
+					t.Fatalf("the pass whose mint worked left completed input %q, %v; want the input it completed", completed, err)
+				}
+				h.Clock.Advance(time.Second)
+				// Another process's evaluator, which holds no check token, mints one at its first pass.
+				h.Evaluator = replica(h.Evaluator)
+			}
+			readable, load := !row.unreadable, h.Evaluator.Load
+			h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+				if !readable {
+					return mergewindow.Snapshot{}, errors.New("the window could not be read")
+				}
+				return load(ctx, repo, now)
+			}
+			recorder := &requestRecorder{}
+			h.Evaluator.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: recorder}))
+			h.GitHub.RefuseCheckMints(mergewindowtest.Repo, http.StatusBadGateway, 100)
+			requireAttempts := func(step string, want int) {
+				t.Helper()
+				lookups, mints := 0, 0
+				for _, r := range recorder.requests() {
+					switch {
+					case r.method == http.MethodGet && r.path == "/repos/"+mergewindowtest.Repo+"/installation":
+						lookups++
+					case r.method == http.MethodPost && strings.HasSuffix(r.path, "/access_tokens") && r.status == http.StatusBadGateway:
+						mints++
+					}
+				}
+				if lookups != want || mints != want {
+					t.Fatalf("%s: GitHub saw %d installation lookups and %d refused Checks write mints, want %d of each", step, lookups, mints, want)
+				}
+			}
+			start := h.Clock.Now()
+			for range 5 {
+				h.Pass()
+				h.Clock.Advance(time.Second)
+			}
+			requireAttempts("five passes a second apart inside the first backoff", 1)
+			// The first backoff is five seconds, and the second ten (passBackoff).
+			h.Clock.Set(start.Add(5 * time.Second))
+			h.Pass()
+			requireAttempts("the pass at the retry time", 2)
+			if !row.unreadable {
+				return
+			}
+			readable = true
+			h.GitHub.RefuseCheckMints(mergewindowtest.Repo, 0, 0)
+			h.Clock.Set(start.Add(15 * time.Second))
+			h.Pass()
+			var completed string
+			if err := h.Store.Pool.QueryRow(t.Context(), `select completed from merge_window_passes where repo = $1`, mergewindowtest.Repo).Scan(&completed); err != nil || completed == "" {
+				t.Fatalf("the pass at the next bound, the window read and the mint answered again, left completed input %q, %v; want the input it completed", completed, err)
+			}
 		})
 	}
 }

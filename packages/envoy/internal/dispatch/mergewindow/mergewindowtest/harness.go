@@ -102,6 +102,9 @@ type GitHub struct {
 	publicationReads                               int
 	publicationReadStatus, publicationReadFailures int
 	publicationAppReads                            int
+	// checkMintRepo, checkMintStatus and checkMintFailures are RefuseCheckMints'.
+	checkMintRepo                      string
+	checkMintStatus, checkMintFailures int
 	// installations is SetInstallation's: the App's installation on each owner's repositories.
 	installations map[string]int64
 }
@@ -173,6 +176,14 @@ func (g *GitHub) RefusePublicationReads(status, count int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.publicationReadStatus, g.publicationReadFailures = status, count
+}
+
+// RefuseCheckMints makes the next count mints of a Checks write token for repo answer status,
+// after reaching GitHub.
+func (g *GitHub) RefuseCheckMints(repo string, status, count int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.checkMintRepo, g.checkMintStatus, g.checkMintFailures = repo, status, count
 }
 
 // Attempts counts writes received, including refused writes.
@@ -897,6 +908,11 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			if len(scope) != 1 {
 				g.t.Error("writer was not scoped to a repository")
 				g.encode(w, http.StatusUnprocessableEntity, map[string]any{"message": "writer must be scoped"})
+				return
+			}
+			if g.checkMintFailures > 0 && scope[0]["full_name"] == g.checkMintRepo {
+				g.checkMintFailures--
+				g.encode(w, g.checkMintStatus, map[string]any{"message": "injected check token mint refusal"})
 				return
 			}
 			if g.writers == nil {

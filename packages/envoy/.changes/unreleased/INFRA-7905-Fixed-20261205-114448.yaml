@@ -9,11 +9,17 @@ body: |-
   (`graphql`). Past its hourly cap the window posts failures first and new runs before summary
   patches, as before, then merge groups, then the verdicts of the highest delivery rank, in one
   order across every repository on an App installation, which share its caps, so a burst
-  delays lower-ranked new runs only. Each installation posts as soon as its own repositories are
-  judged, and while a retry backoff holds back one of its repositories, no success of another is
-  posted until the held one is judged again, its failures first. Every GitHub call of the window
-  made with an installation token, the reads that confirm the conflict worker's token mints
-  included, is counted in the GitHub rate reading under the caller `merge_window`. The window
+  delays lower-ranked new runs only. An installation's posts wait for its own repositories and
+  for the installations judged before it in the pass. While a retry backoff holds back one of
+  its repositories, or the pass cannot read one, or one's own judgement in the pass fails (its
+  posted verdicts cannot be read, its pending input cannot be written, or its check token
+  cannot be minted), no success of another is posted until that one is planned again; a held
+  repository is judged once, with the others, its failures first. A repository whose
+  check-token mint fails stays with the installation GitHub named before the failure, and only
+  one whose installation lookup fails holds back nothing; a failed mint is tried again at its
+  retry time, not at every pass. Every GitHub call of the window made with an installation
+  token, the reads that confirm the conflict worker's token mints included, is counted in the
+  GitHub rate reading under the caller `merge_window`. The window
   gives way at the first moment the last completed repository read's start time, stored as
   `read_at`, is more than 15 minutes old, since the evaluator's pass is due then.
   Partial reads do not renew it. Before any complete read, the window uses persistent

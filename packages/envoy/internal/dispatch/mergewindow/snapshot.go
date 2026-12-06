@@ -100,9 +100,8 @@ func giveWay(s *Snapshot, since time.Time) {
 // more than GitHubReadBound after the start of its last complete read, or, before any complete
 // read (Unread notReadYet), after watched (GiveWayUnreadSince). It is the zero time where s gives
 // way already, and where BuildSnapshot did not build s, which then never gives way. No event marks
-// that moment, since nothing is written at it, so the evaluator's pass is due then (Evaluator.pass);
-// a complete read before it wakes the evaluator itself, and the snapshot that pass reads has a
-// later bound.
+// the moment a repository gives way, so a pass is due then (Evaluator.Pass); a complete read before
+// it wakes the evaluator itself, and the snapshot that pass reads has a later bound.
 func giveWayAt(s Snapshot, watched time.Time) time.Time {
 	switch {
 	case s.GiveWay:
