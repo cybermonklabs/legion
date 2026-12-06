@@ -329,13 +329,13 @@ func goingSchemaWrite[T any](s *goingSchemaSeed, method, target string, body any
 	return decodeBody[T](s.t, s.rig.fixture(s.t, "alice", method, target, body))
 }
 
-// goingSchemaDocumentText is the text of a document a call edits: two paragraphs and a table, so
-// every operation of an edit has a block to work on.
-const goingSchemaDocumentText = "# Draft\n\nThe first line.\n\nThe second line.\n\n| Name | Size |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n"
+// goingSchemaDocumentText gives each edit an eligible block: two paragraphs, a table, and a quote
+// that can hold an insert's blocks.
+const goingSchemaDocumentText = "# Draft\n\nThe first line.\n\nThe second line.\n\n| Name | Size |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n\n> A quoted line.\n"
 
 // newGoingSchemaSeed makes the project DEMO with its architecture source, its issue with a spec,
-// notes, a plan, a Verification document, decisions and a picture, the project's guide, twenty
-// more issues, twenty priorities and the items each write names.
+// notes, a plan, a Verification document, an agent's document of one decision and a picture, the
+// project's guide, twenty more issues, twenty priorities and the items each write names.
 func newGoingSchemaSeed(t *testing.T, rig goingWritesRig) *goingSchemaSeed {
 	t.Helper()
 	s := &goingSchemaSeed{t: t, rig: rig}
@@ -357,13 +357,16 @@ func newGoingSchemaSeed(t *testing.T, rig goingWritesRig) *goingSchemaSeed {
 	uploadDocument(t, rig.mux, owner, "verification.md", twoChecks)
 	picture := uploadImage(t, rig.mux, f.issue, "screen.png", "pixels")
 	f.image = "dispatch://" + f.issue + "/artifact/" + picture.Artifact.Slug
-	decisions := uploadDocument(t, rig.mux, owner, "decisions.md", "## Keep the change small\n\nThe smallest change wins.\n")
-	f.decisions = decisions.Artifact.ID
-	kept := readIssueDecisions(t, rig.mux, f.issue)
-	if len(kept.Decisions) == 0 {
-		t.Fatalf("%s's decisions.md holds no decision", f.issue)
-	}
-	f.decisionBlock, f.decisionSHA = kept.Decisions[0].BlockID, kept.Decisions[0].TextSHA256
+	// Decisions are nodes: an agent writes one as a `decision` block in a document of the issue,
+	// where it waits for a person's keep, and a document named decisions.md is refused.
+	choices := sessionRequest(t, rig.mux, http.MethodPost, owner+"/artifacts", map[string]any{
+		"name": "choices.md", "actor": sessionActor(),
+		"content": ":::decision{#keep-small}\nKeep the change small: the smallest change wins.\n:::\n",
+	})
+	requireAgentWrite(t, "the agent's choices.md", choices, http.StatusCreated)
+	f.decisions = decodeBody[uploadedArtifact](t, choices).Artifact.ID
+	decision := decisionAtBlock(t, readIssueDecisions(t, rig.mux, f.issue), "keep-small")
+	f.decisionBlock, f.decisionSHA = decision.BlockID, decision.TextSHA256
 	for index := range 20 {
 		f.pool = append(f.pool, rig.issue(t, fmt.Sprintf("Pool issue %d", index)))
 		f.priorities = append(f.priorities, s.newPriority())
@@ -838,7 +841,7 @@ func (items goingSchemaItemsOf) value(s *goingSchemaSeed, tool string) goingSche
 var goingSchemaOpFields = map[string][]string{
 	"replace":       {"find", "with", "occurrence"},
 	"delete":        {"find", "occurrence"},
-	"insert":        {"markdown", "after", "before"},
+	"insert":        {"markdown", "after", "before", "into"},
 	"retype":        {"block", "type", "attributes"},
 	"move":          {"block", "after", "before"},
 	"delete_row":    {"block", "index"},
@@ -850,6 +853,7 @@ var goingSchemaOpFields = map[string][]string{
 var goingSchemaOpHome = map[string]string{
 	"find": "replace", "with": "replace", "occurrence": "replace", "markdown": "insert", "after": "insert",
 	"before": "insert", "block": "retype", "type": "retype", "attributes": "retype", "index": "delete_row",
+	"into": "insert",
 }
 
 // repairEdit makes each operation of a document edit what its op takes, and its precondition
@@ -858,7 +862,7 @@ var goingSchemaOpHome = map[string]string{
 // the field goes with, and each op names the block or the text of the call's document it works
 // on.
 func (items goingSchemaItemsOf) repairEdit(arguments map[string]any) {
-	paragraph, second, table := "", "", ""
+	paragraph, second, table, quote := "", "", "", ""
 	for _, block := range items.blocks {
 		switch {
 		case block.Type == "paragraph" && paragraph == "":
@@ -867,6 +871,8 @@ func (items goingSchemaItemsOf) repairEdit(arguments map[string]any) {
 			second = block.ID
 		case block.Type == "table" && table == "":
 			table = block.ID
+		case block.Type == "blockquote" && quote == "":
+			quote = block.ID
 		}
 	}
 	ops, _ := arguments["ops"].([]any)
@@ -887,7 +893,9 @@ func (items goingSchemaItemsOf) repairEdit(arguments map[string]any) {
 			op["find"] = "The second line."
 		case "insert":
 			op["markdown"] = "A new paragraph."
-			if !anchored {
+			if _, inside := op["into"]; inside {
+				op["into"] = "block:" + quote
+			} else if !anchored {
 				op["after"] = "The first line."
 			}
 		case "retype":
