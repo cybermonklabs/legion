@@ -411,8 +411,9 @@ export function mergeReplay(
 /** History can fill missing messages and results, but cannot update a live snapshot or set
  * live metadata. Its sequence numbers may come from the transcript rather than the stream. A
  * fetched turn is first seen at its page frame's sequence; a transcript-only copy's sequence
- * (`AGENT_STREAM_TRANSCRIPT_SEQ`) is below the stream's, so in a tie of milliseconds the turn
- * stays above a Send, and a later live or replayed snapshot keeps that first sequence. */
+ * (`AGENT_STREAM_TRANSCRIPT_SEQ`) is below the stream's, so in a tie of milliseconds that no host
+ * tie settles (`StreamPosition`) the turn stays above a Send, and a later live or replayed
+ * snapshot keeps that first sequence. */
 export function mergeHistory(
   state: AgentConversation,
   frames: readonly unknown[]
@@ -452,8 +453,13 @@ export function mergeHistory(
 /** One content part of a message assistant-ui renders. */
 type ThreadPart = Exclude<ThreadMessageLike["content"], string>[number];
 
+/** Where the host put a turn, as the view orders its rows and compares them with a Send's echo:
+ *  the host's time, then its readable tie (`readableHistoryTie`), the order its ring holds turns
+ *  of one time in, then the sequence the view first saw the turn at. A turn keeps its tie and its
+ *  first sequence through every snapshot. */
 export interface StreamPosition {
   readonly at: number;
+  readonly historyTie?: string;
   readonly id: string;
   readonly sequence: number;
 }
@@ -493,7 +499,12 @@ export function toThreadMessages(
     createdAt: new Date(message.at),
     id: message.id,
     role: message.role,
-    stream: { at: message.at, id: message.id, sequence: message.firstSequence },
+    stream: {
+      at: message.at,
+      historyTie: readableHistoryTie(message),
+      id: message.id,
+      sequence: message.firstSequence,
+    },
     // A status belongs to an assistant message alone: assistant-ui refuses one on a user
     // message, and a whole page would fail to render rather than one turn.
     ...(message.role === "assistant"
