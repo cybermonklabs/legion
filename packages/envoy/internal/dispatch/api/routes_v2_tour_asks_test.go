@@ -15,9 +15,6 @@ import (
 
 func init() { addTourSteps("asks", asksTourSteps) }
 
-// asksTourSteps are the route tour's steps of the asks: each route, the
-// states of PUT /api/v2/asks/{id}/state, the reads with what include= and the filters add, and the
-// count reads of the asks waiting on the caller, of every project and of one, and of each session's.
 func asksTourSteps() []tourStep {
 	alice := tourPerson("alice")
 	askMissing := []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.AskNotFound}}

@@ -18,7 +18,6 @@ var _ = declareRoute(routeDecl{
 	Shape: routeShape{
 		Status: http.StatusOK, Response: []inboxAsk{}, Params: inboxQuery{},
 		TaggedAtV1: "Pages read this list again on each ask event and on focus, and most reads find it as it " +
-			"was: a read that names the tag of the list it holds is answered 304 with no body " +
-			"(dispatch://INFRA-8052, R1).",
+			"was: a read that names the tag of the list it holds is answered 304 with no body.",
 	},
 })

@@ -181,10 +181,8 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 	return rows, true
 }
 
-// rosterSessions is the session list of Dispatch's copy of the listener's answer, which the agents
-// list and the states read of both versions answer from (listAgents says how it is read), or the
-// refusal it writes and false. The list is in the listener's order and is every read's, so a
-// caller sorts or changes a copy of it.
+// rosterSessions returns the shared listener roster in the listener's order. Callers must copy
+// it before sorting or changing it.
 func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy.Session, bool) {
 	if s.deps.Envoy == nil {
 		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
@@ -197,18 +195,13 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 		return nil, false
 	}
 	if !roster.answered && s.lifetime.Err() != nil {
-		// The process is shutting down: the shared fetch runs on its lifetime, so it has ended or
-		// failed at once, and its silence says nothing about the listener. A request the drain
-		// still serves asks the listener on its own context instead, as every agents list did
-		// before the copy existed.
+		// The shared fetch uses the process lifetime, so its failure during shutdown says
+		// nothing about the listener. Drain requests use their own context instead.
 		roster = s.listRouteRoster(r.Context())
 	}
 	if !roster.answered {
-		// The roster's reason is the one every process reads, stored on the row beside the
-		// answer, so a refill one process met answers ENVOY_REFILLING here too, with the
-		// Retry-After the listener sent, never the unreachable listener dispatch://INFRA-261
-		// forbids (readIssueListing, the issue list of both versions, refuses a judged filter the
-		// same way).
+		// The stored refusal is shared across processes. Preserve a listener refill and its
+		// Retry-After instead of reporting the listener as unreachable.
 		if roster.reason == model.RouteReasonRefilling {
 			writeEnvoyRefilling(w, r, roster.retryAfter)
 			return nil, false
@@ -219,15 +212,10 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 	return roster.sessions, true
 }
 
-// agentStateRow is one item of GET /api/v1/agents/states and GET /api/v2/agents/states: what a
-// page draws of a session it names, as Dispatch's copy of the listener's session list holds it,
-// and no field that moves while the session works on unchanged. State is the listener's own
-// judgement of the session's last registration (envoy.Session.State); LastSeen is that
-// registration's epoch milliseconds for an unresponsive session and null for a live one, whose
-// every heartbeat moves it. Host is MachineID where the listener names none, as agentRows answers
-// it. open_asks, last_activity and tmux_place, which the agents list answers, are left out: the
-// first two move with the session's own work and the third rides every registration, and only a
-// page that reads every session draws them.
+// agentStateRow omits fields that change during otherwise unchanged work, so heartbeats do not
+// invalidate a page's state read. LastSeen is null while live and preserves the listener's last
+// registration time when unresponsive. open_asks and last_activity change with work; tmux_place
+// rides every registration. Those fields belong only to the full agents list.
 type agentStateRow struct {
 	SessionID    string   `json:"session_id"`
 	Title        string   `json:"title"`
@@ -240,9 +228,6 @@ type agentStateRow struct {
 	LastSeen     *int64   `json:"last_seen"`
 }
 
-// agentStatesQuery is GET /api/v1/agents/states's query: the sessions a page draws, by id, and the
-// roles it draws, by token, 1 to contracts.KnownSessionsMax values in all (checkAgentStatesQuery),
-// and the page of the answer.
 type agentStatesQuery struct {
 	pageQuery
 	// ID is one session id a page draws, repeated.
@@ -251,14 +236,9 @@ type agentStatesQuery struct {
 	Role []string `query:"role"`
 }
 
-// listAgentStates answers GET /api/v1/agents/states and GET /api/v2/agents/states: the state row
-// (agentStateRow) of each session of the copy the agents list reads (rosterSessions: at most
-// routeRosterTTL old, with the same drain fallback and refusals) whose id the query names or that
-// holds a role it names, each once, ordered by session id. A named id the copy does not list has
-// no row: that session is not running. A role's claim names one session (the listener's
-// RolesBySession), so the at most contracts.KnownSessionsMax values a query names list at most that
-// many sessions, which one page of the route's bounds holds. A page polls this read for the
-// sessions and roles it draws, so its answer changes only when one of them does.
+// A role has at most one holder, so the query's name bound also bounds the number of sessions.
+// One page can therefore hold the entire answer. Missing ids have no row because they name
+// sessions that are not running.
 func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -303,10 +283,8 @@ func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, pageOf(rows, query.pageQuery))
 }
 
-// checkAgentStatesQuery holds a states read's query to its rule before anything is read, each
-// refusal 400 INVALID_QUERY naming the parameter: neither id nor role, more than
-// contracts.KnownSessionsMax values in all (counted as sent, duplicates included), an empty value,
-// and a value longer than knownSessionIDMax, the longest target id a reference in text names.
+// Validate names before reading the roster. Duplicates count toward the bound because it limits
+// the submitted query, not only the resulting session set.
 func checkAgentStatesQuery(query agentStatesQuery) error {
 	switch named := len(query.ID) + len(query.Role); {
 	case named == 0:

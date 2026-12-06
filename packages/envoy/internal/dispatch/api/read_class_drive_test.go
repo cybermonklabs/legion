@@ -89,9 +89,7 @@ const postHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+id,\s*body
 
 var projectControllerReadStatement = statementOf(`\bfrom\s+projects\s+p\s+left\s+join\s+project_controllers\b`)
 
-// inboxCountsStatement is the one statement of the count reads, readInboxCountRows' read of the
-// asks the Inbox lists.
-var inboxCountsStatement = statementOf(`\bselect\s+a\.id::text,\s*coalesce\(a\.author->>'kind',\s*''\)`)
+var inboxCountsStatement = statementOf(`\bselect\s+coalesce\(a\.author->>'kind',\s*''\)`)
 
 // readRowDrives is the drive of every read row of the table (readWritesNothing), keyed
 // "GET <pattern>", as a route names itself: the request that shows the row writes nothing a read may

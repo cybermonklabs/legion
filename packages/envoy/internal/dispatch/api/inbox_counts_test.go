@@ -15,14 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// inboxCountsCase is one case of testdata/inbox-counts.json, the one table of cases the server's
-// count reads (asksWaitingOn, sessionAskCounts) and the browser-side statement of their rules are
-// held to: TestTheInboxCountRulesMatchTheSharedTable reads it here, and
-// packages/dispatch/web/src/features/inbox/inbox-counts.test.ts applies waitingOnYou, needsYou,
-// inboxNumber, tallyBySession and sessionIssueKeys to the same rows. Asks are rows as GET
-// /api/v1/inbox lists them, open asks only. waiting_count and sessions are the answers this test
-// reads, over the asks of project alone where the case names one; the case's credential requests,
-// unread threads and sidebar are the browser's sum, which only the web half reads.
+// inboxCountsCase is shared with the browser's count-rule tests in
+// packages/dispatch/web/src/features/inbox/inbox-counts.test.ts. Only the browser evaluates the
+// credential-request and unread-thread fields when checking the combined sidebar count.
 type inboxCountsCase struct {
 	Name         string                `json:"name"`
 	Viewer       string                `json:"viewer"`
@@ -33,9 +28,6 @@ type inboxCountsCase struct {
 	Sessions     []sessionAskCount     `json:"sessions"`
 }
 
-// inboxCountsTableAsk is one ask of the table: the fields the count rules read (inboxCountRow),
-// and the issue or the project document that owns it, which a case that names a project narrows
-// by.
 type inboxCountsTableAsk struct {
 	inboxCountRow
 	Document *inboxDocument `json:"document"`
@@ -56,10 +48,8 @@ func (ask inboxCountsTableAsk) project() string {
 	return ""
 }
 
-// TestTheInboxCountRulesMatchTheSharedTable holds the server's two count rules to the shared table
-// (c-count step 1 and c-session-counts step 1, whose web half reads the same file): for each case,
-// over its asks, narrowed to its project where it names one, asksWaitingOn answers waiting_count
-// and sessionAskCounts answers sessions, field for field and in its order.
+// TestTheInboxCountRulesMatchTheSharedTable checks both count rules against the cases the browser
+// also reads, including project filtering and the order of each session's issue keys.
 func TestTheInboxCountRulesMatchTheSharedTable(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("testdata/inbox-counts.json")
@@ -104,20 +94,11 @@ const (
 	countsPrivateProject = "HUSH"
 )
 
-// TestTheCountReadsAgreeWithTheInbox holds the statement of the count reads to the rows GET
-// /api/v1/inbox lists, on Postgres, for two people and each scope: it is the regression test beside
-// c-count-filters, which checks the same on a running server.
+// TestTheCountReadsAgreeWithTheInbox checks that count reads agree with the Inbox for two people
+// across public and private projects.
 //
-// Seeded through the API, in countsPublicProject: on alice's issue, an ask waiting on her, one
-// handed to bob, one whose last reply has turn agent, one she snoozed for an hour, an ask she
-// answered and one bob wrote; an ask on an issue that closed; an ask on a project document; and a
-// reply thread of alice's that she dismissed. In countsPrivateProject, whose default assignee is
-// alice and never bob, an ask on bob's own issue, which waits on him through its assignee, and one
-// on an issue nobody holds, which waits on alice through the project's default. Then, in one
-// transaction, alice comes to own countsPrivateProject and it turns private (access.SetOwner,
-// access.SetVisibility), as makePrivate does: no route writes a project's owner or visibility, and
-// the owner arm of the rule (store.PersonSeesProjectSQL) gives alice the project, while bob is
-// neither its owner nor on its list.
+// Project access is set directly because no route writes a project's owner or visibility.
+// Alice owns the private project; Bob is neither its owner nor a member.
 //
 // For alice and for bob: the waiting count answers {count} alone, asksWaitingOn over their Inbox's
 // rows; each project's count answers the status their read of that project's issues (GET
@@ -224,18 +205,22 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 			}
 			inboxOf := func(target string) []inboxCountRow {
 				t.Helper()
-				var rows []inboxCountRow
-				if err := json.Unmarshal(read(target), &rows); err != nil {
+				var decoded []struct {
+					inboxCountRow
+					ID string `json:"id"`
+				}
+				if err := json.Unmarshal(read(target), &decoded); err != nil {
 					t.Fatalf("decode GET %s as %s: %v", target, login, err)
 				}
-				for _, row := range rows {
+				rows := make([]inboxCountRow, len(decoded))
+				for index, row := range decoded {
 					if what, out := leftOut[row.ID]; out {
 						t.Errorf("GET %s as %s lists %s %s", target, login, what, row.ID)
 					}
+					rows[index] = row.inboxCountRow
 				}
 				return rows
 			}
-			// holdCount holds a count read's answer to the number alone, the rule's count over rows.
 			holdCount := func(target string, body []byte, rows []inboxCountRow, scope string, now time.Time) {
 				t.Helper()
 				want := asksWaitingOn(rows, login, now)

@@ -27,6 +27,6 @@ var _ = declareRoute(routeDecl{
 		Nullable: true,
 		// The null of a Dispatch with no broker is tagged as any other answer.
 		TaggedAtV1: "A page polls this list while it is visible, and most polls find it as it was: a poll that " +
-			"names the tag of the list it holds is answered 304 with no body (dispatch://INFRA-8052, R1).",
+			"names the tag of the list it holds is answered 304 with no body.",
 	},
 })

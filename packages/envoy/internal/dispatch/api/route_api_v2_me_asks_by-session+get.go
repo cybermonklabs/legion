@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/me/asks/by-session", Auth: authAny,
-		Read: readNoHistory, // Reads the open asks the Inbox lists, their newest replies and the caller's snoozes.
+		Read: readNoHistory,
 		Description: "The caller's counts (the person scope) of the open asks each session wrote, over the rows of " +
 			"GET /api/v1/inbox, by the rule whose browser-side statement is the web app's tallyBySession and " +
 			"sessionIssueKeys: {sessions}, one entry for each session that wrote at " +
@@ -25,7 +25,7 @@ var _ = declareRow(func(s *server) routeRow {
 			Status: http.StatusOK, Response: sessionAskCountsRead{},
 			TaggedAtV1: "The Agents page and a machine page read these counts again on each ask event and on focus, " +
 				"and most reads find them as they were: a read that names the tag of the counts it holds is answered " +
-				"304 with no body (dispatch://INFRA-8052, R1 and R2).",
+				"304 with no body.",
 		},
 		OAuthScopes: routeScopeSet{model.ScopePerson},
 		Refusals:    []apicode.Refusal{undeclaredKeyRefusal},

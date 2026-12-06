@@ -32,8 +32,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{
 			Status: http.StatusOK, Response: page[agentStateRow]{},
 			TaggedAtV1: "Every page polls the states of the sessions and roles it draws, and most polls find them as " +
-				"they were: a poll that names the tag of the answer it holds is answered 304 with no body " +
-				"(dispatch://INFRA-8052, R1 and R6).",
+				"they were: a poll that names the tag of the answer it holds is answered 304 with no body.",
 		},
 		Refusals: listRefusals(envoyListenerRefusals()...),
 	}
