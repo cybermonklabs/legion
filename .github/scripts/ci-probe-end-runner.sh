@@ -17,7 +17,13 @@
 # The fetch goes through .github/scripts/fetch-depth-if-shallow.sh so a whole clone stays whole.
 # In actions/checkout's shallow repository it runs `git fetch --depth=1 --no-tags origin <sha>`.
 # A commit that holds no .github/ci-probe has no lines.
-# A failed fetch or read warns with the commit, its place in the group and git's last words.
+# Only a regular file holds lines: an ls-tree entry of type blob and mode 100644 or 100755.
+# Any other entry, a tree, a symlink (120000) or a gitlink (160000), has no lines.
+# The log names that entry's mode and type.
+# It counts lines on the blob's exact bytes, written to a file rather than through a command substitution.
+# So a line that holds a NUL byte, or any other extra byte, is not the line.
+# A grep that cannot count those bytes, any exit but 0 or 1, is a failed read.
+# A failed fetch or read warns with the commit, its place in the group and the last words of git or grep.
 # It ends no runner and exits 0, since a read fault cannot show that the group adds the line.
 # The fetch has a 60-second bound, then at most 1 second before timeout kills a child that ignores TERM.
 # PROBE_FETCH_SECONDS may lower the 60-second bound in the harness.
@@ -72,9 +78,10 @@ if [ "${#empty[@]}" -gt 0 ]; then
 fi
 
 # lines_at <sha> <which commit of the group>: the exact probe-line count at that commit.
-# ls-tree distinguishes a missing path (no lines) from an unreadable commit or file.
+# ls-tree distinguishes a missing path (no lines) from an unreadable commit or file, and gives the
+# entry's mode and type: only a regular file holds lines.
 lines_at() {
-  local words entry answer last
+  local words entry mode type bytes count grep_exit last
   words=$(mktemp)
   if entry=$(git ls-tree "$1" -- .github/ci-probe 2> "$words"); then
     if [ -z "$entry" ]; then
@@ -82,11 +89,27 @@ lines_at() {
       echo 0
       return 0
     fi
-    if answer=$(git show "$1:.github/ci-probe" 2> "$words"); then
+    read -r mode type _ <<<"$entry"
+    if [ "$type" != blob ] || { [ "$mode" != 100644 ] && [ "$mode" != 100755 ]; }; then
       rm -f "$words"
-      grep -c -x -F -- "$line" <<<"$answer" || true
+      echo ".github/ci-probe at $2 $1 is an entry of mode $mode and type $type, not a regular file (a blob of mode 100644 or 100755), so it holds no line '$line'." >&2
+      echo 0
       return 0
     fi
+    bytes=$(mktemp)
+    # For a blob, git show writes its exact bytes; a command substitution would drop its NUL bytes.
+    if git show "$1:.github/ci-probe" > "$bytes" 2> "$words"; then
+      # -a keeps a NUL byte inside its line, where grep would otherwise end a line of a binary file.
+      # grep -c exits 1 on a count of 0; any other failure leaves no count, a read fault.
+      grep_exit=0
+      count=$(LC_ALL=C grep -a -c -x -F -- "$line" "$bytes" 2> "$words") || grep_exit=$?
+      if [ "$grep_exit" -le 1 ]; then
+        rm -f "$words" "$bytes"
+        echo "$count"
+        return 0
+      fi
+    fi
+    rm -f "$bytes"
   fi
   last=$(tail -n 1 "$words")
   rm -f "$words"

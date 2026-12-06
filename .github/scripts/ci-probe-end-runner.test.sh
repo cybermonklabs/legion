@@ -469,4 +469,17 @@ check "symlink target: the script exits 0" "$(is "$status" 0)"
 check "symlink target: the listener got nothing" "$(is "$(took "$listener")" WINCH)"
 check "symlink target: the script did not enter sleep infinity" "$(is "$waited" "")"
 
+echo "case: probe: the probe line followed by a NUL byte is not an exact probe line and sends nothing"
+fresh
+serve base .github/ci-probe "$exists"
+printf '# ci-probe: end-runner\0\n' > "$case_dir/nul-after-line"
+serve head .github/ci-probe "$case_dir/nul-after-line"
+make_repository
+stand_in Runner.Listener
+listener=$pid
+run_probe
+check "NUL after the line: the script exits 0" "$(is "$status" 0)"
+check "NUL after the line: the listener got nothing" "$(is "$(took "$listener")" WINCH)"
+check "NUL after the line: the script did not enter sleep infinity" "$(is "$waited" "")"
+
 summary "the probe ends the listener only on a group that adds the probe line"
