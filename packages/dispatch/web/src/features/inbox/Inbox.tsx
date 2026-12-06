@@ -1954,10 +1954,13 @@ function InboxBody({
    *  `focusin` either, so the ref still names that row until the row hand-off notes the focus
    *  again. */
   const rowFocus = useRef<HTMLElement | null>(null);
-  /** Where the row `rowFocus` names stood among the list's rows when the document's `focusin`
-   *  below or the row hand-off last noted it (`placeAmongRows`), -1 where it names none: the
-   *  place the row hand-off lands by below 1280 px once a commit has taken that row away. */
+  /** Where `rowFocus`'s row stands among the list's rows in the list layout (`placeAmongRows`),
+   *  as noted by the document's `focusin` and after each commit the row hand-off does not wait
+   *  for the column. Each writes -1 outside that layout or with no row; `back` also clears it.
+   *  The list-layout hand-off lands by this place after the row goes. */
   const rowFocusPlace = useRef(-1);
+  /** The last committed layout, read by the document's `focusin` listener. */
+  const modeNow = useRef(mode);
   // The column shows another question, so the record is spent: the row it names belongs to a
   // question the reader has been carried off, whichever route carried them. Read after every
   // commit, as the selection's own settling is (`pane-selection.ts`), and dropped here rather
@@ -2016,7 +2019,8 @@ function InboxBody({
       // `focusin` fires once the focus has landed, so the document already names where.
       const focused = document.activeElement;
       rowFocus.current = rowAround(focused);
-      rowFocusPlace.current = placeAmongRows(listScroller.current, rowFocus.current);
+      rowFocusPlace.current =
+        modeNow.current === "list" ? placeAmongRows(listScroller.current, rowFocus.current) : -1;
       phoneBarFocus.current = null;
       if (focused instanceof HTMLElement && regionRef.current?.contains(focused)) {
         const matchingControl = PHONE_ITEM_CONTROLS.find((selector) => focused.matches(selector));
@@ -2229,6 +2233,7 @@ function InboxBody({
    *  focus stop. Null at every other commit. */
   const rowGone = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
+    modeNow.current = mode;
     const noted = rowFocus.current;
     const id = noted?.dataset.inboxRow;
     const leaves =
@@ -2248,7 +2253,7 @@ function InboxBody({
       landWhereRowStood(list, rowFocusPlace.current, "rows");
     }
     rowFocus.current = rowAround(document.activeElement);
-    if (mode === "list") rowFocusPlace.current = placeAmongRows(list, rowFocus.current);
+    rowFocusPlace.current = mode === "list" ? placeAmongRows(list, rowFocus.current) : -1;
   });
   // A bar replacement can remove or hide its focused control without a focus event. Remember
   // the origin before the commit, then land only if no other control took focus in the meantime.
@@ -2481,6 +2486,7 @@ function InboxBody({
           // The focus falls to the body, which takes no `focusin`, so `rowFocus` is cleared here.
           row?.blur();
           rowFocus.current = null;
+          rowFocusPlace.current = -1;
         } else {
           row?.focus();
         }

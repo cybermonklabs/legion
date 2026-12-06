@@ -50,8 +50,8 @@ interface InboxOwnSend {
   /** Below 1280 px, the reading view's own focus stop as the page draws it now, where a form that
    *  the reader's own Send took away with no row around it hands its focus (`landAfterOwnSend`);
    *  null beside the list, whose column's own hand-off (`Inbox.tsx`) places that focus, and
-   *  wherever no view is drawn. Absent for a host that draws no reading view. */
-  readonly viewStop?: () => HTMLElement | null;
+   *  wherever no view is drawn. */
+  readonly viewStop: () => HTMLElement | null;
 }
 
 export const InboxOwnSendContext = createContext<InboxOwnSend | null>(null);
@@ -139,7 +139,8 @@ function askReplyRow(askId: string): string {
   return `reply:${askId}`;
 }
 
-/** The ask that row `id` is of: a Reply row's ask, else `id` itself, an ask row's own id. */
+/** The key `pendingAsks` holds row `id`'s ask under: the id after `reply:`, else `id`; a row of no
+ *  ask gives a key no ask has. */
 function askOfRow(id: string): string {
   return id.startsWith("reply:") ? id.slice("reply:".length) : id;
 }
@@ -165,7 +166,7 @@ export function useInboxOwnSend({
   shownId: string | undefined;
   threads: readonly InboxListRow[];
   /** The host's `InboxOwnSend.viewStop`. */
-  viewStop?: () => HTMLElement | null;
+  viewStop: () => HTMLElement | null;
 }) {
   const pendingAsks = useRef(new Map<string, { ask: AskSendMark; rows: readonly string[] }>());
   const sentHere = useRef(new Map<string, SendMark>());
@@ -382,13 +383,15 @@ export function placeAmongRows(list: Element | null, row: Element | null): numbe
   return list === null || row === null ? -1 : [...list.querySelectorAll(ROW_SELECTOR)].indexOf(row);
 }
 
-/** Lands the focus that a row of `list` took away with it, with no scroll, by the row's place
- *  among the list's rows before the commit that took it (`ordinal`): on the row now at that place,
- *  else on each row before it, walking back, the first the reader can see taking it, else on the
- *  list's own stop. A focus on a row itself lands on such a row's own stop (`rows`): the Inbox's
- *  hand-off of a focused short row its own Send took away below 1280 px (`Inbox.tsx`). A focus
- *  in a row's form lands on such a row's controls that take no typed text (`controls`): the first
- *  of the row at the place, else the last of each row before it (`landAfterOwnSend`). */
+/** Lands the focus that a row of `list` took away with it, by the row's place among the list's
+ *  rows before the commit that took it (`ordinal`): on the row now at that place, else on each
+ *  row before it, walking back, the first the reader can see taking it, else on the list's own
+ *  stop. The browser scrolls nothing on focus; a candidate cut at the edge of sight is scrolled
+ *  whole into it (`landFirstInSight`). A focus on a row itself lands on such a row's own stop
+ *  (`rows`): the Inbox's hand-off of a focused short row its own Send took away below 1280 px
+ *  (`Inbox.tsx`). A focus in a row's form lands on such a row's controls that take no typed text
+ *  (`controls`): the first of the row at the place, else the last of each row before it
+ *  (`landAfterOwnSend`). */
 export function landWhereRowStood(
   list: HTMLElement,
   ordinal: number,
@@ -397,11 +400,14 @@ export function landWhereRowStood(
   const remaining = [...list.querySelectorAll<HTMLElement>(ROW_SELECTOR)];
   const next = remaining[ordinal];
   const earlier = remaining.slice(0, ordinal).reverse();
-  const candidates = (next === undefined ? earlier : [next, ...earlier]).flatMap((candidate) => {
-    if (stops === "rows") return [candidate];
-    const controls = focusableIn(candidate).filter((control) => !takesText(control));
-    return candidate === next ? controls : controls.reverse();
-  });
+  const walk = next === undefined ? earlier : [next, ...earlier];
+  const candidates =
+    stops === "rows"
+      ? walk
+      : walk.flatMap((candidate) => {
+          const controls = focusableIn(candidate).filter((control) => !takesText(control));
+          return candidate === next ? controls : controls.reverse();
+        });
   if (!landFirstInSight(candidates)) focusOwnStop(list);
 }
 
@@ -415,14 +421,14 @@ export function landWhereRowStood(
 function landAfterOwnSend(
   form: HTMLElement,
   oldOrdinal: number | undefined,
-  viewStop: (() => HTMLElement | null) | undefined
+  viewStop: () => HTMLElement | null
 ): void {
   const lost = document.activeElement;
   if (lost === null || !form.contains(lost) || !causedByReader(lost)) return;
   const row = form.closest(ROW_SELECTOR);
   if (row === null) {
     queueMicrotask(() => {
-      if (focusLost()) viewStop?.()?.focus({ preventScroll: true });
+      if (focusLost()) viewStop()?.focus({ preventScroll: true });
     });
     return;
   }

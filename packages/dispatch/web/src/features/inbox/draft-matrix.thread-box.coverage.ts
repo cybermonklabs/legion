@@ -461,7 +461,7 @@ export const coverage: readonly CoverageEntry[] = [
     'InboxBody | - | form | if (leaves && mode === "list" && list !== null && focusLost())',
     { reason: REASONS[13] }
   ),
-  ...answers('InboxBody | - | form | if (mode === "list")', { reason: REASONS[13] }),
+  ...answers('InboxBody | - | form | (mode === "list") ? …', { reason: REASONS[13] }),
   ...answers(
     "InboxBody | - | form | if (keysOnShownRow && paneSelection.selectedNow.current === id)",
     {
@@ -484,7 +484,6 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[13] }
   ),
   ...answers("useReadingViewLanding | - | form | if (!columns)", { reason: REASONS[13] }),
-  ...answers('InboxBody | - | form | (mode === "list") ? …', { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | if (mode === "list") return …', { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | (mode === "reading") ? …', { reason: REASONS[13] }),
   // The selection bar's hand-off reads the row open in the reading view below the column's width

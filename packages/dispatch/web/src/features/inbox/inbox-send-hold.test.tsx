@@ -87,6 +87,7 @@ function OwnSendHold({
     retained: () => subject,
     shownId: rowId(subject),
     threads: subject.kind === "thread" ? [subject] : [],
+    viewStop: () => null,
   });
   useEffect(() => ownSend.afterSelection());
   const host = ownSend.contextFor(subject);
