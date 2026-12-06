@@ -72,6 +72,7 @@ packages/daemon:
       - internal/sim/raw
       - internal/sim/queue
       - internal/sim/window
+      - internal/sim/windowfeed
     2:
       - internal/store                          # 274 s
       - internal/cipher                         # 9 s
