@@ -2,7 +2,9 @@
 -- of messages.send_request_key carried into it, for a database that ran the first text of
 -- 20261204090404 (releases legion-envoy-v35.126.1 to v35.127.x, none of them production). There
 -- that version is recorded, and its replaces line accepts the row, so its new text never runs:
--- the table is missing, and every key stored before this release is in the old column.
+-- the table is missing, and every key stored before this migration runs is in the old column. A
+-- Send that the release before stores while this release rolls keeps its key only in the old
+-- column, which no build of this release reads; no production database ran that column.
 --
 -- The table is 20261204090404's, byte for byte apart from `if not exists`, so on every other
 -- database, production and a new one, where 20261204090404 created it, the create does nothing.
@@ -19,8 +21,8 @@
 -- nothing`). It is no `do` block because the pre-deploy census refuses one: it cannot read which
 -- relations a `do` block locks.
 --
--- The old column stays. Nothing reads or writes it any more, so it holds the keys it held, and
--- dropping it would take ACCESS EXCLUSIVE on messages.
+-- The old column stays: no build of this release reads or writes it, and dropping it would take
+-- ACCESS EXCLUSIVE on messages.
 create table if not exists message_send_request_keys (
   message_id uuid primary key,
   send_request_key text not null

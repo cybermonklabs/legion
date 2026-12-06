@@ -1,7 +1,6 @@
 package storetest
 
 import (
-	"context"
 	"fmt"
 	"io/fs"
 	"strings"
@@ -26,6 +25,14 @@ const (
 		"alter table messages add column send_request_key text;\n"
 )
 
+// SendRequestKeyColumnInsert is the insert of a message that createStoredMessage ran in the
+// release holding #7080's text (main at 4cf2bd80): its eleven columns in that order, the Send's
+// request key last, in send_request_key. A test writes a Send as that release stored it through
+// it, on a store OpenAtSendRequestKeyColumn returns.
+const SendRequestKeyColumnInsert = `
+	insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at, send_request_key)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`
+
 // sendRequestKeysCarryPrefix begins the name of each file of migration 20261206082611, which
 // carries the keys of that column into message_send_request_keys, and which no release holding
 // #7080's text had.
@@ -37,8 +44,8 @@ const sendRequestKeysCarryPrefix = "20261206082611_message_send_request_keys_car
 // next release's boot does. Each call clones a template made once (OpenFrom), which the runner
 // migrates over every embedded migration but the files of 20261206082611, with the text of
 // 20261204090404 in place of this tree's (sendRequestKeyColumnText), and in which autovacuum is
-// off for embeddings, as in Open's (embeddingsStatistics). It skips t when
-// DISPATCH_TEST_DATABASE_URL is unset.
+// off for embeddings, as in Open's (migrateWith). It skips t when DISPATCH_TEST_DATABASE_URL is
+// unset.
 func OpenAtSendRequestKeyColumn(t testing.TB) *store.Store {
 	t.Helper()
 	return OpenFrom(t, sendRequestKeyColumnKey, func(databaseURL string) error {
@@ -46,15 +53,7 @@ func OpenAtSendRequestKeyColumn(t testing.TB) *store.Store {
 		if err != nil {
 			return err
 		}
-		return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
-			if err := database.MigrateSet(ctx, set); err != nil {
-				return err
-			}
-			if _, err := database.Pool.Exec(ctx, embeddingsStatistics); err != nil {
-				return fmt.Errorf("turn autovacuum off for embeddings: %w", err)
-			}
-			return nil
-		})
+		return migrateWith(databaseURL, set)
 	})
 }
 

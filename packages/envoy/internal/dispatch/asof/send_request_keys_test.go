@@ -39,13 +39,11 @@ func TestTheAsOfReadOfAMessageGivesItsSendRequestKey(t *testing.T) {
 			return w
 		}},
 		{"on a database that ran the column", func(t *testing.T) world {
-			// The insert of createStoredMessage in the release holding the column (main at
-			// 4cf2bd80), then the next release's boot.
+			// The insert of createStoredMessage in the release holding the column
+			// (storetest.SendRequestKeyColumnInsert), then the next release's boot.
 			w := world{t: t, database: storetest.OpenAtSendRequestKeyColumn(t)}
-			w.exec(`
-				insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at, send_request_key)
-				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-			`, id, nil, w.encode(alice), "Where is the dashboard?", "session:s1", nil, nil, nil, nil, made, key)
+			w.exec(storetest.SendRequestKeyColumnInsert,
+				id, nil, w.encode(alice), "Where is the dashboard?", "session:s1", nil, nil, nil, nil, made, key)
 			if err := w.database.Migrate(context.Background()); err != nil {
 				t.Fatalf("migrate the database as the next release's boot does: %v", err)
 			}

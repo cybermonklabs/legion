@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -56,26 +55,17 @@ func TestTheSendRequestKeyIsKeptOnANewDatabaseAndOnOneThatRanTheColumn(t *testin
 
 // sendStoredInTheColumn writes alice's direct Send to s1 under key as a release holding #7080's
 // text of 20261204090404 stored it: the messages row through the insert of that release's
-// createStoredMessage (main at 4cf2bd80), with no issue and the key in send_request_key. It
-// answers the message's id.
+// createStoredMessage (storetest.SendRequestKeyColumnInsert), with no issue and the key in
+// send_request_key. It answers the message's id.
 func sendStoredInTheColumn(t *testing.T, database *store.Store, key string) string {
 	t.Helper()
-	ctx := context.Background()
 	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var createdAt time.Time
-	if err := database.Pool.QueryRow(ctx, `select now()`).Scan(&createdAt); err != nil {
-		t.Fatalf("read the database's now: %v", err)
-	}
-	id, target := uuid.NewString(), "session:s1"
-	var issueKey, inReplyTo, repliesToBlock, quote *string
-	var occurrence *int
-	if _, err := database.Pool.Exec(ctx, `
-		insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at, send_request_key)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-	`, id, issueKey, author, "Sent before the upgrade.", &target, inReplyTo, repliesToBlock, quote, occurrence, createdAt, &key); err != nil {
+	id := uuid.NewString()
+	if _, err := database.Pool.Exec(context.Background(), storetest.SendRequestKeyColumnInsert,
+		id, nil, author, "Sent before the upgrade.", "session:s1", nil, nil, nil, nil, databaseClock(t, database), key); err != nil {
 		t.Fatalf("store the send as the release holding the column did: %v", err)
 	}
 	return id
