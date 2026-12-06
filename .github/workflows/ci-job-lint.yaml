@@ -160,6 +160,7 @@ jobs:
             done <<< "$commit"
             if ((${#parents[@]} >= 2)); then shas+=("${parents[0]}"); fi
           fi
+          if ((${#shas[@]} == 0)); then echo "This step has no base commit to fetch: on a merge group, lint's step \"Find main's commit under this merge group\" found none"; exit 0; fi
           fetch=()
           for sha in "${shas[@]}"; do
             if git cat-file -e "$sha^{commit}" 2>/dev/null; then continue; fi
