@@ -540,6 +540,41 @@ test("a resize that arrives before the reader's own scroll leaves that scroll th
   }
 });
 
+test("the scroll event of the hook's own hold, arriving after another row was drawn, leaves the reader's line theirs", async () => {
+  jest.useFakeTimers();
+  const live = startHarness([...SIX, "send:k1"]);
+
+  try {
+    live.layout({ extraHeight: 300 });
+    live.scroll({ scrollTop: 650 });
+    expect(live.reported().at(-1)).toEqual({ id: "send:k1", top: -50 });
+
+    // Two rows arrive above the Send, and the runtime draws only the first in this commit. The
+    // hook holds the reader's line against that one, and the browser queues a scroll event for
+    // the move.
+    const next = [...SIX, "g", "h", "send:k1"];
+    live.update({ contentIds: next, renderedIds: [...SIX, "g", "send:k1"] });
+    expect(live.position()).toBe(750);
+    expect(offsetOf(live, "send:k1")).toBe(-50);
+
+    // The second row is drawn before that event is dispatched, so it arrives with the box where
+    // the hook left it and the Send 100 px lower. It is the page's own move, not the reader's:
+    // their place stays the Send's line, and the resize puts that line back.
+    await live.updateRendered(next);
+    live.scroll();
+    expect(live.position()).toBe(750);
+    expect(live.reported().at(-1)).toEqual({ id: "send:k1", top: -50 });
+
+    live.resize();
+    expect(live.position()).toBe(850);
+    expect(live.atEnd()).toBe(false);
+    expect(offsetOf(live, "send:k1")).toBe(-50);
+  } finally {
+    realClock();
+    live.stop();
+  }
+});
+
 test.each(["scroll first", "resize first"] as const)(
   "opening the keyboard follows the final end after the overlay moved to an intermediate end: %s",
   (order) => {

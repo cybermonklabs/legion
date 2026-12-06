@@ -370,7 +370,11 @@ export function useLiveFollow({
         following.current = false;
         setAtEnd(false);
       }
-      if (wasFollowing || source === "scroll") {
+      // A scroll event that finds the box where the hook last measured or held the place is no
+      // move of the reader's but the event of the hook's own (`holdPlace`, `settleRebuild`), and
+      // rows drawn since can reach the DOM before it: measuring there would take their
+      // displacement for the reader's place.
+      if (wasFollowing || (source === "scroll" && top !== rememberedAt.current)) {
         remember(rememberTurn(element));
         rememberedAt.current = element.scrollTop;
       }
