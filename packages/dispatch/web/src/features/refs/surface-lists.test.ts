@@ -2178,14 +2178,8 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
   {
     file: `${FEATURES}/activity/activity-model.ts`,
     holds:
-      "the merge window's reason code for one merge wait (`MergeWaitSchema.reason`), one of five words `delivery.RecordIssueMergeReceipts` alone writes and refuses any other, drawn as itself only where the issue page has no word for it",
+      "the merge window's reason code for one merge wait (`MergeWaitSchema.reason`), one of five words `delivery.RecordIssueMergeReceipts` alone writes and refuses any other",
     written: "wait.reason",
-  },
-  {
-    file: `${FEATURES}/activity/activity-model.ts`,
-    holds:
-      "the issue page's own word for the merge window's reason code of one merge wait (`CONTROL_LABELS.legion.merge_wait_reasons`)",
-    written: "ownEntry(MERGE_WAIT_REASONS, wait.reason)",
   },
   {
     file: `${FEATURES}/agents/AgentsPage.tsx`,
@@ -2326,14 +2320,8 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
   {
     file: `${FEATURES}/issue/event-description.ts`,
     holds:
-      "the merge window's reason code for one merge wait (`MergeWaitSchema.reason`), one of five words `delivery.RecordIssueMergeReceipts` alone writes and refuses any other, drawn as itself only where the issue page has no word for it",
+      "the merge window's reason code for one merge wait (`MergeWaitSchema.reason`), one of five words `delivery.RecordIssueMergeReceipts` alone writes and refuses any other",
     written: "wait.reason",
-  },
-  {
-    file: `${FEATURES}/issue/event-description.ts`,
-    holds:
-      "the issue page's own word for the merge window's reason code of one merge wait (`CONTROL_LABELS.legion.merge_wait_reasons`)",
-    written: "ownEntry(MERGE_WAIT_REASONS, wait.reason)",
   },
   {
     file: `${FEATURES}/machines/MachinePage.tsx`,

@@ -79,6 +79,10 @@ type createIssueInput struct {
 	Actor      *model.Actor    `json:"actor"`
 }
 
+// newIssueName is how a refusal of a create names the issue the create files: a refused create
+// makes no issue, and the key it would have taken goes to the project's next issue.
+const newIssueName = "the new issue"
+
 func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -592,17 +596,17 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := writeIssueLinks(r.Context(), tx, blockedByLink, key, input.Project, callerProject, blockers); err != nil {
+	if err := writeIssueLinksNaming(r.Context(), tx, blockedByLink, key, newIssueName, input.Project, callerProject, blockers); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	// A new issue holds no merge order, so one with none to write runs no statement for it.
 	if len(mergeAfter) > 0 {
-		if err := writeIssueLinks(r.Context(), tx, mergeAfterLink, key, input.Project, callerProject, mergeAfter); err != nil {
+		if err := writeIssueLinksNaming(r.Context(), tx, mergeAfterLink, key, newIssueName, input.Project, callerProject, mergeAfter); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if err := s.refuseUnenforcedMergeOrderOf(r.Context(), tx, key); err != nil {
+		if err := s.refuseUnenforcedMergeOrderOfNew(r.Context(), tx, key); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

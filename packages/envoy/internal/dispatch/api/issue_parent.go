@@ -679,10 +679,10 @@ type waitNode struct {
 // two waits: the parent's merge waits on the child's completion, and the child's start waits on
 // the parent's start.
 func assertParentLeavesNoDependencyCycle(ctx context.Context, tx pgx.Tx, child, parent string) error {
-	if err := assertNoWaitPath(ctx, tx, []waitNode{{key: child, phase: waitDone}}, waitNode{key: parent, phase: waitMerge}); err != nil {
+	if err := assertNoWaitPath(ctx, tx, []waitNode{{key: child, phase: waitDone}}, waitNode{key: parent, phase: waitMerge}, parent); err != nil {
 		return err
 	}
-	return assertNoWaitPath(ctx, tx, []waitNode{{key: parent, phase: waitStart}}, waitNode{key: child, phase: waitStart})
+	return assertNoWaitPath(ctx, tx, []waitNode{{key: parent, phase: waitStart}}, waitNode{key: child, phase: waitStart}, child)
 }
 
 // writeIssueLinks validates and replaces the issue's normalized target list of one kind, leaving
@@ -697,8 +697,14 @@ func assertParentLeavesNoDependencyCycle(ctx context.Context, tx pgx.Tx, child, 
 // asks about each target of another project here, under the locks, and this is the final check.
 // lockIssueDependencyWrite asks the same before any lock is taken, and refuses in the same words.
 func writeIssueLinks(ctx context.Context, tx pgx.Tx, kind issueLinkKind, issue, project, caller string, targets []string) error {
+	return writeIssueLinksNaming(ctx, tx, kind, issue, issue, project, caller, targets)
+}
+
+// writeIssueLinksNaming is writeIssueLinks, whose refusals name the issue as name: its key, or
+// newIssueName for the issue a create files, whose key a refused create never makes.
+func writeIssueLinksNaming(ctx context.Context, tx pgx.Tx, kind issueLinkKind, issue, name, project, caller string, targets []string) error {
 	if slices.Contains(targets, issue) {
-		return errorf(kind.input, "%s cannot name itself in %s", issue, kind.name)
+		return errorf(kind.input, "%s cannot name itself in %s", name, kind.name)
 	}
 	for _, target := range targets {
 		targetProject, targetPrivate, err := issueProject(ctx, tx, target)
@@ -717,7 +723,7 @@ func writeIssueLinks(ctx context.Context, tx pgx.Tx, kind issueLinkKind, issue, 
 	for index, target := range targets {
 		from[index] = waitNode{key: target, phase: kind.target}
 	}
-	if err := assertNoWaitPath(ctx, tx, from, waitNode{key: issue, phase: kind.waiter}); err != nil {
+	if err := assertNoWaitPath(ctx, tx, from, waitNode{key: issue, phase: kind.waiter}, name); err != nil {
 		return err
 	}
 	// A link the write keeps keeps its row, so its created_at stays the time it was first added: a
@@ -740,10 +746,11 @@ func writeIssueLinks(ctx context.Context, tx pgx.Tx, kind issueLinkKind, issue, 
 	return err
 }
 
-// assertNoWaitPath refuses a wait whose head reaches its tail, stopping at parentDepthCap.
-// The caller serializes link and parent changes, so traversal needs only plain reads. A phase
-// reached also reaches every earlier phase of the same issue, which it waits on.
-func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []waitNode, goal waitNode) error {
+// assertNoWaitPath refuses a wait whose head reaches its tail, stopping at parentDepthCap. The
+// refusal names the goal's issue as name. The caller serializes link and parent changes, so
+// traversal needs only plain reads. A phase reached also reaches every earlier phase of the same
+// issue, which it waits on.
+func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []waitNode, goal waitNode, name string) error {
 	seen := map[waitNode]bool{}
 	frontier := from
 	for depth := 0; len(frontier) > 0; depth++ {
@@ -755,7 +762,7 @@ func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []waitNode, goal wait
 			for phase := node.phase; phase >= waitStart; phase-- {
 				reached := waitNode{key: node.key, phase: phase}
 				if reached == goal {
-					return errorf(apicode.DependencyCycle, "%s would wait on itself through blocked_by, merge_after and parent links", goal.key)
+					return errorf(apicode.DependencyCycle, "%s would wait on itself through blocked_by, merge_after and parent links", name)
 				}
 				if seen[reached] {
 					continue
