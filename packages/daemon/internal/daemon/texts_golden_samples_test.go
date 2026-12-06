@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // goldenRendering is the values of one of the two renderings of every kind. Each value of one is
@@ -138,6 +139,7 @@ func goldenSamples(t *testing.T) []goldenSample {
 		b.controllerNotices(r)
 		b.roleMessages(r)
 		b.newKinds(r)
+		b.closeKinds(r)
 	}
 	order := map[texts.Kind]int{}
 	for i, entry := range texts.Entries() {
@@ -587,9 +589,9 @@ func (b *goldenBuild) checkLooks(r goldenRendering) {
 	want := func(woken string) map[string]string {
 		return goldenWant("issue", issue.Key, "title", issue.Title, "look", check.Looks, "look_id", check.LookID, "woken_by", woken,
 			"pull_request", texts.PullRequestRef(r.repo, check.Number), "merge_commit", check.MergeSHA,
-			"bound_days", 2+r.n, "last_look", check.BoundAt)
+			"bound_days", 2+r.n, "last_look", check.BoundAt, "no_checks", true)
 	}
-	b.task(r, "merge", check.Role, issue.Key, workflow.CheckLook(issue, check, "merge", "", false), want(texts.WokenByMerge))
+	b.task(r, "merge", check.Role, issue.Key, workflow.CheckLook(issue, check, "merge", "", false, nil), want(texts.WokenByMerge))
 	summary := r.words("look/summary", 500) + " " + goldenHostile[r.n-1][5]
 	named := want(texts.WokenByNamed)
 	named["summary"], named["summary@by"] = summary, string(check.Role)
@@ -599,17 +601,17 @@ func (b *goldenBuild) checkLooks(r goldenRendering) {
 	for key, value := range goldenWant("summary@at", reportedAt) {
 		named[key] = value
 	}
-	b.task(r, "named", check.Role, issue.Key, workflow.CheckLook(issue, reported, "check wake", summary, false), named)
+	b.task(r, "named", check.Role, issue.Key, workflow.CheckLook(issue, reported, "check wake", summary, false, nil), named)
 	retry := r.words("look/retry", 80)
 	retried := want(texts.WokenByRetry)
 	retried["retry_of"] = retry
-	b.task(r, "retry", check.Role, issue.Key, workflow.CheckLook(issue, check, "check retry", "the retry of a look nobody reported: "+retry, false), retried)
+	b.task(r, "retry", check.Role, issue.Key, workflow.CheckLook(issue, check, "check retry", "the retry of a look nobody reported: "+retry, false, nil), retried)
 	unmerged := check
 	unmerged.MergeSHA = ""
 	last := want(texts.WokenByBound)
 	last["last"] = "true"
 	delete(last, "merge_commit")
-	b.task(r, "bound-last", check.Role, issue.Key, workflow.CheckLook(issue, unmerged, "bound", "", true), last)
+	b.task(r, "bound-last", check.Role, issue.Key, workflow.CheckLook(issue, unmerged, "bound", "", true, nil), last)
 	// A bound that is not whole days, as production_check_hours takes one: 37 hours, then an hour
 	// and a half, each named as Go writes the duration.
 	hours := check
@@ -617,7 +619,7 @@ func (b *goldenBuild) checkLooks(r goldenRendering) {
 	inHours := want(texts.WokenByMerge)
 	delete(inHours, "bound_days")
 	inHours["bound_duration"], inHours["last_look"] = []string{"37h0m0s", "1h30m0s"}[r.n-1], hours.BoundAt.UTC().Format(time.RFC3339Nano)
-	b.task(r, "hours", check.Role, issue.Key, workflow.CheckLook(issue, hours, "merge", "", false), inHours)
+	b.task(r, "hours", check.Role, issue.Key, workflow.CheckLook(issue, hours, "merge", "", false, nil), inHours)
 }
 
 // architectStarts adds the root architect's start in each of its shapes (dispatch://INFRA-2614's
@@ -652,6 +654,13 @@ func (b *goldenBuild) architectStarts(r goldenRendering) {
 		Gate: record.TreeGate{Steps: steps}},
 		goldenWant("shape", texts.ShapeCarriedPhase, "phase", carried.Phase, "gate_carried", r.n == 1, "daemon_starts_worker", r.n == 1,
 			"first_act", []string{workflow.FirstActClaim, workflow.FirstActResumePhase}, "decompose", false))
+	stacked := root
+	stacked.Phase = phase.Merging
+	mergedInto := workspace.Bookmark(r.key(31))
+	add("carried-stacked-merge", workflow.ArchitectStart{Root: stacked, Carried: true, PhaseFinished: true,
+		StackedMerge: &record.PullRequest{Repo: r.repo, Number: 330 + r.n, Base: mergedInto, MergedIntoIssueBase: true}},
+		goldenWant("shape", texts.ShapeCarriedPhase, "phase", phase.Merging, "merged", true, "daemon_starts_worker", false,
+			"merged_pull_request", texts.PullRequestRef(r.repo, 330+r.n), "merged_into", mergedInto))
 
 	version := 2 + r.n
 	changes := version
@@ -942,4 +951,8 @@ func (b *goldenBuild) startParts(r goldenRendering) {
 		codeWant["http_status"] = strconv.Itoa(codeStatus)
 	}
 	b.task(r, "code", claim.RoleImplementer, issue, supervise.ProviderErrorNote(issue, codeStatus, code), codeWant)
+	// A turn that no model the session may use can serve, which sent no request and so names no
+	// status: an implementer's (sample 1) and an architect's (sample 2).
+	b.task(r, "no-route", []claim.Role{claim.RoleImplementer, claim.RoleArchitect}[r.n-1], issue, supervise.ProviderErrorNote(issue, 0, "no_route"),
+		goldenWant("issue", issue, "code", "no_route"))
 }

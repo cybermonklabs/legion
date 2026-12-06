@@ -155,6 +155,8 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 			Generation: 2, RegisteredAt: now.Add(-time.Hour + 123*time.Microsecond)},
 		ReparentSeed{Parent: "LEGION-301", Tree: "LEGION-300", Ran: "it ran as a tree of its own from 2026-11-01"},
 		Notice{Kind: "basis-changes-requested", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-100/spec", Reason: "name the rollback path"},
+		Notice{Kind: BranchRefusedNotice, Role: claim.RoleArchitect,
+			Reason: "Legion could not create branch legion/LEGION-208 on GitHub, and this create is not retried. Ask a person to fix the refusal."},
 		LingerClose{Generation: 7},
 		WorkspaceRemove{Linger: 3},
 		GatedStepsPublish{Project: "LEGION", Steps: []DesignStep{DesignStepCriteria, DesignStepSpec}},
@@ -165,6 +167,20 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		ClaimRelease{},
 		ClaimRelease{Session: "ses-1"},
 		IssueBranch{Generation: 2},
+		IssueBranch{Generation: 4, From: &BranchFrom{Base: "main", MergedHead: strings.Repeat("a", 40)}},
+		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RolePlanner, Generation: 4, Phase: phase.Planning, Task: "Plan the next change.",
+			StartAt: &StartAt{Bookmark: "legion/LEGION-208", Base: "main"}},
+		CloseRead{Generation: 3},
+		CloseWaitPublish{Generation: 3},
+		MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: "issue.updated todo by user:a-person"},
+		MergeRead{Issue: "LEGION-208", Generation: 3, Requester: claim.RoleController, Request: "set_status todo",
+			Progress: MergeReadProgress{Stage: MergeReadStageCandidates, Cursor: "https://api.github.com/repositories/1/commits/c0de/pulls?page=2",
+				Resolved: "acme/widgets",
+				Bases:    []MergeReadBase{{Repo: "acme/widgets", SHA: "c0de", Source: MergeReadSourceResults, Done: true}},
+				Candidates: []MergeReadCandidate{{Repo: "acme/widgets", Number: 41, Source: MergeReadSourceLink,
+					Answer: &MergeReadAnswer{Merged: true, Names: true, Head: "h1", SHA: "c0de", Base: "main", MergedAt: now}}},
+				Attempts: 4, Failures: 1, Cause: "502 Bad Gateway", RetryAt: now.Add(time.Minute), Reserved: true, Uncertain: 1,
+				MetadataReads: 1, Refreshes: 2, RefreshesRead: 1}},
 		SuperviseRequest{Op: "issue_close", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Reason: "LEGION-209 is done"},
 		IssueSuspend{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7},
 		// A release's workspace check, and a left pod's close's, which names the roles it closes and
@@ -299,6 +315,39 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 				t.Fatalf("payload = %s, want %s", gotJSON, wantJSON)
 			}
 		})
+	}
+}
+
+// Every branch row is built by IssueBranchOf. A generation that is a next change of the issue
+// (Issue.NextChange) starts its branch at the base its last pull request merged into and names the
+// head that merged, from the merge snapshot. Any other generation carries no start: the first run
+// of the issue, a generation after a next change ended, and a next change of an issue with no
+// snapshot. A working copy's start on anything but a supervise start is refused.
+func TestTheBranchRowOfANextChangeCarriesFrom(t *testing.T) {
+	merge := Merge{Number: 41, Head: strings.Repeat("a", 40), SHA: strings.Repeat("b", 40), Base: "release/v7", Repo: "acme/widgets"}
+	for _, tc := range []struct {
+		name  string
+		issue Issue
+		want  IssueBranch
+	}{
+		{"a next change", Issue{Key: "ACME-1", Generation: 4, NextChange: 4, Merge: merge},
+			IssueBranch{Generation: 4, From: &BranchFrom{Base: "release/v7", MergedHead: merge.Head}}},
+		{"the first run", Issue{Key: "ACME-1", Generation: 1}, IssueBranch{Generation: 1}},
+		{"a generation after a next change", Issue{Key: "ACME-1", Generation: 5, NextChange: 4, Merge: merge}, IssueBranch{Generation: 5}},
+		{"a merged issue that runs no next change", Issue{Key: "ACME-1", Generation: 4, Merge: merge}, IssueBranch{Generation: 4}},
+		{"a next change with no snapshot", Issue{Key: "ACME-1", Generation: 4, NextChange: 4}, IssueBranch{Generation: 4}},
+	} {
+		if got := IssueBranchOf(tc.issue); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: IssueBranchOf = %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+	if _, err := NewOutboxRow("ACME-1", SuperviseRequest{Op: "suspend", Tree: "ACME-1", Role: claim.RolePlanner, Generation: 4,
+		StartAt: &StartAt{Bookmark: "legion/ACME-1", Base: "main"}}, time.Now()); err == nil {
+		t.Error("a suspend that names where the working copy starts was taken, want it refused")
+	}
+	if _, err := NewOutboxRow("ACME-1", SuperviseRequest{Op: "start", Tree: "ACME-1", Role: claim.RolePlanner, Generation: 4,
+		StartAt: &StartAt{Bookmark: "legion/ACME-1"}}, time.Now()); err == nil {
+		t.Error("a start whose working copy names no base was taken, want it refused")
 	}
 }
 
@@ -440,6 +489,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
 		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPlanRecord,
+		OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound}
 	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneDocuments, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
@@ -544,6 +594,14 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// supervise start the pause holds (op start above), so the pause lets the reconcile run,
 		// and at the resume each held start carries what it recorded.
 		OutboxKindDesignChanges: "",
+		// The read of an issue's checks for the judge of its close reads Dispatch and starts no
+		// turn, and the document of what the close waits for is a write to Dispatch: the pause lets
+		// both run, as it lets a status write.
+		OutboxKindCloseRead:        "",
+		OutboxKindCloseWaitPublish: "",
+		// The read of whether a closed issue's work merged reads Dispatch and GitHub and applies
+		// what it read as a fact, as the close read does, and starts no turn.
+		OutboxKindMergeRead: "",
 		// A retro's bound ends a retro nobody reported: a stop that starts no turn, so the pause lets
 		// it run, as it lets a stop of any other kind.
 		OutboxKindRetroBound: "",
@@ -626,6 +684,20 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a re-parent seed of no parent", payload: ReparentSeed{Tree: "LEGION-300", Ran: "it ran as a tree of its own"}, reason: "a re-parent seed names"},
 		{name: "a re-parent seed of no tree", payload: ReparentSeed{Parent: "LEGION-301", Ran: "it ran as a tree of its own"}, reason: "a re-parent seed names"},
 		{name: "a re-parent seed of no reason", payload: ReparentSeed{Parent: "LEGION-301", Tree: "LEGION-300"}, reason: "a re-parent seed names"},
+		{name: "a merge read of another issue", payload: MergeRead{Issue: "LEGION-209", Generation: 3, Requester: RequesterPerson, Request: "todo"}, reason: "names its row's issue"},
+		{name: "a merge read of no generation", payload: MergeRead{Issue: "LEGION-208", Requester: RequesterPerson, Request: "todo"}, reason: "names the generation"},
+		{name: "a merge read asked by a reviewer", payload: MergeRead{Issue: "LEGION-208", Generation: 3, Requester: claim.RoleReviewer, Request: "todo"}, reason: "asked by a person, the controller or an architect"},
+		{name: "a merge read of no request", payload: MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: " "}, reason: "carries the text of the request"},
+		{name: "a merge read at no stage it runs", payload: MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: "todo",
+			Progress: MergeReadProgress{Stage: "guess"}}, reason: "stands at no stage it runs"},
+		{name: "a merge read in no state it knows", payload: MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: "todo",
+			Progress: MergeReadProgress{State: "done"}}, reason: "is in no state it knows"},
+		{name: "a merge read past its third failure", payload: MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: "todo",
+			Progress: MergeReadProgress{Failures: 4}}, reason: "counts 4 failed attempts"},
+		{name: "a merge read's base of no commit", payload: MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: "todo",
+			Progress: MergeReadProgress{Bases: []MergeReadBase{{Repo: "acme/widgets", Source: MergeReadSourceResults}}}}, reason: "base names its repository"},
+		{name: "a merge read's candidate of pull request 0", payload: MergeRead{Issue: "LEGION-208", Generation: 3, Requester: RequesterPerson, Request: "todo",
+			Progress: MergeReadProgress{Candidates: []MergeReadCandidate{{Repo: "acme/widgets", Source: MergeReadSourceLink}}}}, reason: "candidate names its repository"},
 		{name: "a decision on an architect's notice", payload: Notice{Kind: texts.DesignApproved, Decision: DecisionDesignApproved}, reason: "only a parked-decision controller notice does"},
 		{name: "a root on an architect's notice", payload: Notice{Kind: texts.DesignApproved, Root: "LEGION-1"}, reason: "only a parked-decision controller notice does"},
 		{name: "a review's document on a phase-finished notice",
@@ -703,9 +775,9 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "an intake-gave-up notice naming more than it counts", payload: ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: noticeGiveUps(2)}, reason: "names between 1 and 1 of them, not 2"},
 		{name: "an intake-gave-up notice naming a give-up with no id", payload: ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: []NoticeGiveUp{{Consumer: "legion-go-LEGION-dispatch"}}}, reason: "by its positive record id"},
 		{name: "an intake-gave-up notice to a role", payload: ControllerNotice{Kind: IntakeGaveUpNotice, Role: claim.RoleArchitect, Count: 1, GiveUps: noticeGiveUps(1)}, reason: "carries no role"},
-		{name: "give-ups named on a tick", payload: ControllerNotice{Kind: TickNotice, GiveUps: noticeGiveUps(1)}, reason: "only an intake-gave-up notice does"},
-		{name: "a count on a tick", payload: ControllerNotice{Kind: TickNotice, Count: 1}, reason: "only an intake-gave-up notice does"},
-		{name: "a count on an architect's notice", payload: Notice{Kind: "phase-finished", Count: 1}, reason: "only an intake-gave-up notice does"},
+		{name: "give-ups named on a tick", payload: ControllerNotice{Kind: TickNotice, GiveUps: noticeGiveUps(1)}, reason: "names give-ups; only an intake-gave-up notice does"},
+		{name: "a count on a tick", payload: ControllerNotice{Kind: TickNotice, Count: 1}, reason: "carries a count; only an intake-gave-up or a next-change-count notice does"},
+		{name: "a count on an architect's notice", payload: Notice{Kind: "phase-finished", Count: 1}, reason: "carries a count; only an intake-gave-up or a next-change-count notice does"},
 		{name: "unknown supervise operation", payload: SuperviseRequest{Op: "unknown"}, reason: "unknown supervise operation"},
 		{name: "a stop that is not a tree close", payload: SuperviseRequest{Op: "stop", Tree: "LEGION-208", Role: claim.RoleArchitect}, reason: "unknown supervise operation"},
 		{name: "an issue close naming a linger", payload: SuperviseRequest{Op: "issue_close", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Linger: 7}, reason: "only a tree close"},
@@ -1649,7 +1721,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Reason: string(HoldEscalated), Escalation: "a person should look at the runner",
 			Words: map[string]texts.WordsMeta{"escalation": {By: "architect", At: answered}}}),
 		mustNotice(t, texts.PRBlockedRecord{NoticeHead: texts.NoticeHead{Kind: texts.PRBlocked, Issue: "LEGION-208", Resends: 1}, Cap: 5, Counted: 5, ConflictRounds: 1}),
-		mustNotice(t, texts.PRMergedRecord{NoticeHead: head(texts.PRMerged), PullRequest: "sjawhar/legion#42", Phase: phase.Reviewing, WaitingFor: []string{"LEGION-209"}}),
+		mustNotice(t, texts.PRMergedRecord{NoticeHead: head(texts.PRMerged), PullRequest: "sjawhar/legion#42", Phase: phase.Reviewing}),
 		mustNotice(t, texts.PRMergedIntoBaseRecord{NoticeHead: head(texts.PRMergedIntoBase), PullRequest: "sjawhar/legion#42", Base: "legion/LEGION-208",
 			DefaultBranch: "main", Reaches: texts.ReachLater, WaitsFor: "legion/LEGION-208", ProductionCheck: true,
 			StatusNotTakenYet: StatusNotTakenYet, EndChildRule: EndChildRule}),
@@ -1724,6 +1796,27 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Session: "ses_1"}),
 		mustNotice(t, texts.SessionStoreFaultRecord{NoticeHead: head(texts.SessionStoreFault), Role: claim.RoleImplementer, Phase: phase.Implementing,
 			Detail: "the session store did not answer", RetryEvery: "1m0s"}),
+		mustNotice(t, texts.CloseWaitsRecord{NoticeHead: head(texts.CloseWaits), PullRequest: "sjawhar/legion#42", Status: "testing",
+			WaitingFor: []string{"LEGION-209"}}),
+		mustNotice(t, texts.CheckFailedRecord{NoticeHead: head(texts.CheckFailed), Check: "c-done", Result: "result-7", Commit: "c0de"}),
+		mustNotice(t, texts.CheckUnknownRecord{NoticeHead: head(texts.CheckUnknown), Check: "c-done"}),
+		mustNotice(t, texts.CloseWaitNoResultRecord{NoticeHead: head(texts.CloseWaitNoResult), Outcome: "not_run", Generation: 3,
+			MergeCommit: "c0de", NoPass: []texts.CheckAnswer{{Check: "c-done", Answer: "unknown", Reason: "not_placed"}}}),
+		mustNotice(t, texts.CloseWaitStandingRecord{NoticeHead: head(texts.CloseWaitStanding),
+			Unread: &texts.WaitUnread{Since: answered, Cause: "the read failed"}, Beneath: []texts.WaitIssue{{Key: "LEGION-209", Status: "todo", Since: answered}},
+			Production: &texts.WaitProduction{Generation: 3, MergeCommit: "c0de", State: "open", Since: answered},
+			Reasons:    []texts.NoticeReason{{ID: 7, Kind: "defect", Since: answered, Text: "the retry never stops"}},
+			Words:      map[string]texts.WordsMeta{"reasons[0].text": {By: "tester", At: answered}}}),
+		mustNotice(t, texts.ChecksUnapprovedRecord{NoticeHead: head(texts.ChecksUnapproved), Checks: []string{"c-done"}}),
+		mustNotice(t, texts.DefectReportedRecord{NoticeHead: head(texts.DefectReported), ReportedBy: claim.RoleMerger, Defect: 7, Head: "c0de", NextChange: 4}),
+		mustNotice(t, texts.NextChangeRecord{NoticeHead: head(texts.NextChange), Generation: 4,
+			Reasons: []texts.NoticeReason{{ID: 7, Kind: "check", Check: "c-done", Text: "Dispatch computes check c-done as failed after the merge."}},
+			Words:   map[string]texts.WordsMeta{"reasons[0].text": {By: texts.ByDaemon, At: answered}}}),
+		mustNotice(t, texts.NextChangeCountRecord{NoticeHead: head(texts.NextChangeCount), Count: 4, PullRequests: []string{"sjawhar/legion#42"}}),
+		mustNotice(t, texts.NextChangeWorkspaceRecord{NoticeHead: head(texts.NextChangeWorkspace), Role: claim.RoleImplementer, Phase: phase.Implementing,
+			Cause: texts.WorkspaceStartRefused, Branch: "legion/LEGION-208", ShimAnswer: "Bookmark legion/LEGION-208 is conflicted."}),
+		mustNotice(t, texts.BranchRefusedRecord{NoticeHead: head(texts.BranchRefused), Branch: "legion/LEGION-208", Write: texts.BranchWriteCreate,
+			Refusal: "forbidden", Error: "GitHub answered POST /git/refs with 403", Retried: true}),
 		mustNotice(t, texts.VolumeNearFullRecord{NoticeHead: head(texts.VolumeNearFull),
 			Volume: &VolumeNearFull{PodUID: "pod-uid", Trimmer: "trim-1", Episode: 2, RaisedBy: "rise",
 				UsedBytes: 48 << 30, FreeBytes: 2 << 30, FreedBytes: 1 << 30,
@@ -1875,6 +1968,49 @@ func TestARowAnOlderDaemonQueuedStillDecodes(t *testing.T) {
 		{"a pr-merged-into-base notice with its facts in a sentence", OutboxKindNotice,
 			fmt.Sprintf(`{"kind":"pr-merged-into-base","role":"architect","reason":%q}`, mergedIntoBaseOfADoneIssue),
 			Notice{Kind: texts.PRMergedIntoBase, Role: claim.RoleArchitect, Reason: mergedIntoBaseOfADoneIssue}},
+		// legion-v26.106.0 and legion-v26.107.0 wrote each notice of an issue's close that waits for
+		// its checks, and of the next changes it starts, with its facts in a sentence of the reason
+		// and none of the fields this release's records carry. A row either queued is published
+		// once as it is.
+		{"a close-waits notice with its facts in a sentence", OutboxKindNotice,
+			fmt.Sprintf(`{"kind":"close-waits","role":"architect","reason":%q}`, releasedCloseWaits),
+			Notice{Kind: texts.CloseWaits, Role: claim.RoleArchitect, Reason: releasedCloseWaits}},
+		{"a check-failed notice with its facts in a sentence", OutboxKindNotice,
+			fmt.Sprintf(`{"kind":"check-failed","role":"architect","reason":%q}`, releasedCheckFailed),
+			Notice{Kind: texts.CheckFailed, Role: claim.RoleArchitect, Reason: releasedCheckFailed}},
+		{"a check-unknown notice with its facts in a sentence", OutboxKindNotice,
+			fmt.Sprintf(`{"kind":"check-unknown","role":"architect","reason":%q}`, releasedCheckUnknown),
+			Notice{Kind: texts.CheckUnknown, Role: claim.RoleArchitect, Reason: releasedCheckUnknown}},
+		{"a close-wait-no-result notice with its facts in a sentence", OutboxKindNotice,
+			fmt.Sprintf(`{"kind":"close-wait-no-result","role":"architect","reason":%q}`, releasedNoResult),
+			Notice{Kind: texts.CloseWaitNoResult, Role: claim.RoleArchitect, Reason: releasedNoResult}},
+		{"a close-wait-standing notice with its facts in a sentence", OutboxKindNotice,
+			fmt.Sprintf(`{"kind":"close-wait-standing","role":"architect","reason":%q}`, releasedStanding),
+			Notice{Kind: texts.CloseWaitStanding, Role: claim.RoleArchitect, Reason: releasedStanding}},
+		{"a checks-unapproved notice with its facts in a sentence", OutboxKindNotice,
+			fmt.Sprintf(`{"kind":"checks-unapproved","role":"architect","reason":%q}`, releasedUnapproved),
+			Notice{Kind: texts.ChecksUnapproved, Role: claim.RoleArchitect, Reason: releasedUnapproved}},
+		{"a defect-reported notice with its facts in a sentence", OutboxKindNotice,
+			fmt.Sprintf(`{"kind":"defect-reported","role":"architect","reason":%q}`, releasedDefect),
+			Notice{Kind: texts.DefectReported, Role: claim.RoleArchitect, Reason: releasedDefect}},
+		{"a next-change notice with its facts in a sentence", OutboxKindNotice,
+			fmt.Sprintf(`{"kind":"next-change","role":"architect","reason":%q}`, releasedNextChange),
+			Notice{Kind: texts.NextChange, Role: claim.RoleArchitect, Reason: releasedNextChange}},
+		{"a next-change-count notice with its facts in a sentence", OutboxKindNotice,
+			fmt.Sprintf(`{"kind":"next-change-count","role":"architect","reason":%q}`, releasedChangeCount),
+			Notice{Kind: texts.NextChangeCount, Role: claim.RoleArchitect, Reason: releasedChangeCount}},
+		{"the controller's next-change-count notice with its facts in a sentence", OutboxKindControllerNotice,
+			fmt.Sprintf(`{"kind":"next-change-count","reason":%q}`, releasedChangeCount),
+			ControllerNotice{Kind: texts.NextChangeCount, Reason: releasedChangeCount}},
+		{"a next-change-workspace notice with its facts in a sentence", OutboxKindNotice,
+			fmt.Sprintf(`{"kind":"next-change-workspace","role":"implementer","phase":"implementing","reason":%q}`, releasedWorkspace),
+			Notice{Kind: texts.NextChangeWorkspace, Role: claim.RoleImplementer, Phase: phase.Implementing, Reason: releasedWorkspace}},
+		{"a branch-refused notice with its facts in a sentence", OutboxKindNotice,
+			fmt.Sprintf(`{"kind":"branch-refused","role":"architect","reason":%q}`, releasedBranchRefused),
+			Notice{Kind: texts.BranchRefused, Role: claim.RoleArchitect, Reason: releasedBranchRefused}},
+		{"a closed-check-failed notice with its facts in a sentence", OutboxKindControllerNotice,
+			fmt.Sprintf(`{"kind":"closed-check-failed","reason":%q}`, releasedClosedCheckFailed),
+			ControllerNotice{Kind: texts.ClosedCheckFailed, Reason: releasedClosedCheckFailed}},
 		{"a catch-up notice", OutboxKindNotice,
 			`{"kind":"catch-up","role":"architect","reason":"the tree of LEGION-208 at generation 3 as the daemon records it now; start or resume it as your role says; in accepting, waiting for your acceptance, which no worker gives: LEGION-209 (read the evidence, then sign_off or request_backward_move)","paced_at":"2026-11-08T09:01:00Z","paced_from":"2026-11-08T09:00:00Z","catch_up":{"generation":3,"launch":2,"gates":[{"step":"spec","gated":true,"artifact":"artifact-208","version":3,"approved":3,"open":true}],"issues":[{"key":"LEGION-208","title":"The outbox's notices","phase":"implementing","status":"in_progress"},{"key":"LEGION-209","parent":"LEGION-208","title":"A child","phase":"accepting","status":"in_progress"}],"decided":"A person answered dispatch://LEGION-208/ask/a1 (user:alice) while nobody in the tree could hear it.","kept":{"decisions":[{"ref":"dispatch://LEGION-208/ask/a1","at":"2026-11-08T09:00:00Z","issue":"LEGION-208","decision":"ask-answered","actor":"user:alice"}]}}}`,
 			Notice{Kind: texts.CatchUp, Role: claim.RoleArchitect, PacedAt: at.Add(time.Minute), PacedFrom: at,
@@ -1970,6 +2106,36 @@ const (
 	mergedIntoBaseOfARoot = "Pull request #43 merged into `legion/LEGION-300`. This merge closes nothing and moves no phase. " +
 		"Legion cannot confirm that this change reaches the default branch `main` through the recorded merges. " +
 		"A person closes the root issue. `close_root` refuses it once its phase has started."
+)
+
+// The sentences of the notices of a close that waits for the checks of its goal, and of the next
+// changes it starts, as legion-v26.106.0's workflow (close_wait.go, defects.go, next_change.go,
+// closed_check_failed.go) and daemon (outbox.go, workflow.go) wrote them in a notice's reason.
+const (
+	releasedCloseWaits = "Pull request #42 of LEGION-208 merged. LEGION-208 now waits in verifying for the checks of its goal, with the status testing. " +
+		"Read what the close waits for in close-wait.md and in legion state."
+	releasedCheckFailed  = "Dispatch computes check c-done of LEGION-208 as failed after its merge. Its deciding result is result-7, at commit c0de."
+	releasedCheckUnknown = "Check c-done of LEGION-208 has a pass and a fail at one commit. Dispatch counts no pass of it, and no later pass at that commit ends it."
+	releasedNoResult     = "The production check of LEGION-208 closed as not_run, at generation 3 and merge commit c0de. These checks have no pass:\n" +
+		"- c-done (unknown, not_placed)\nLEGION-208 stays open in verifying. Read what its close waits for in close-wait.md."
+	releasedStanding = "LEGION-208 still waits in verifying for its close. Each term that holds it:\n" +
+		"- Check c-done has no pass since 2026-11-08T09:00:00Z: no, fail.\nRead the whole wait in close-wait.md."
+	releasedUnapproved = "These checks of LEGION-208 changed since the approved Verification document:\n- c-done\n" +
+		"A person must approve its current version before LEGION-208 closes."
+	releasedDefect = "The merger reported defect 7 of LEGION-208 at head c0de. The next change of LEGION-208 carries it after the merge; " +
+		"withdraw it with withdraw_defect where it is no defect."
+	releasedNextChange = "The next change of LEGION-208 started as generation 4, on its own branch with its approved design kept. " +
+		"It carries these reasons:\n- 7 (check) check c-done: Dispatch computes check c-done as failed after the merge.\nIt waits in the admission line for a slot."
+	releasedChangeCount = "LEGION-208 has started 4 next changes of itself, and Legion stops none of them. Its pull requests:\n- #42\n" +
+		"Move the issue to backlog or icebox where the work should stop."
+	releasedWorkspace = "The implementer's task of the next change of LEGION-208, written before the change's working copy was started at legion/LEGION-208, " +
+		"waits. Its shim did not start the working copy there. The shim answered: Bookmark legion/LEGION-208 is conflicted."
+	releasedBranchRefused = "Legion could not create branch legion/LEGION-208 on GitHub, and this create is not retried. The refusal is forbidden. " +
+		"The error of the write, in quotes, is: \"GitHub answered POST /git/refs with 403\". The issue's next branch row — its first " +
+		"phase's start or a re-admission — tries the create again, and until one passes a role's first push must create the branch. " +
+		"Ask a person to fix the refusal."
+	releasedClosedCheckFailed = "LEGION-208 closed on its checks, and check c-done then recorded a fail: result result-9. Legion opens and reopens nothing for it. " +
+		"Route the fail as you route any defect."
 )
 
 // A pr-merged-into-base row an earlier release's daemon queued, with its facts in the sentences of its reason, can

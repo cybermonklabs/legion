@@ -20,11 +20,11 @@ const heldParentChild = "LEGION-209"
 
 // heldParentNotice is the retro-held notice LEGION-208 gets while heldParentChild is in the
 // workflow beneath it: the retro and its implementer, the hold that holds it (the issues beneath it
-// still in the workflow, signOffChildInWorkflow), the issue the retro waits for, and the daemon's
-// sentence on a status not taken yet and its rules for ending a child, each a field of its own, as
-// the pr-merged notice carries them. The rest of an earlier release's reason ("A parent is accepted only once no
-// issue beneath it is still in the workflow. ...", and what starts the retro) is the architect's
-// prompt's.
+// whose work has still to happen, signOffChildInWorkflow), the issue the retro waits for, and the
+// daemon's sentence on a status not taken yet and its rules for ending a child, each a field of its
+// own, as the pr-merged-into-base notice of a child carries them. The rest of an earlier release's
+// reason ("A parent is accepted only once no issue beneath it is still in the workflow and not in
+// verifying. ...", and what starts the retro) is the architect's prompt's.
 var heldParentNotice = record.Notice{Kind: texts.RetroHeld, Issue: "LEGION-208", Role: claim.RoleImplementer, Phase: phase.Retro,
 	Hold: signOffChildInWorkflow, WaitingFor: []string{heldParentChild}, StatusNotTakenYet: record.StatusNotTakenYet, EndChildRule: record.EndChildRule}
 
@@ -80,17 +80,17 @@ func lastStepEnd(t *testing.T, pool *pgxpool.Pool, key, role string) string {
 }
 
 // A parent whose plan has no acceptance step passes its last step while an issue beneath it is in
-// the workflow. A parent is accepted only once no issue beneath it is still in the workflow, so
-// Legion holds it before its retro: issues.phase held, from retro for its children, its task held
-// at the retro's place for its children, with no slot
-// and no retro started, its owner told once in a retro-held notice naming the child. The child's
-// leave is the last one, so the hold ends, the parent stands in retro, its Dispatch status is
-// written retro, and the implementer starts the retro once, at a raised entry, with the task the
-// approval would have started it with; a task held with the parent, as the upgrade to the release
-// that holds a task leaves it, runs again at its retro. The control is the same parent with no
-// child, which moves into its retro at the approval with no hold. The twin is an issue with no plan
-// rows, which walks today's line: its approval takes it to accepting, and the child's leave
-// changes nothing of it.
+// the workflow. A parent is accepted only once no issue beneath it has work still to happen
+// (record.WorkBeneath), so Legion holds it before its retro: issues.phase held, from retro for
+// its children, its task held at the retro's place for its children, with no slot and no retro
+// started, its owner told once in a retro-held notice naming the child. The child's leave is the
+// last one, so the hold ends, the parent stands in retro, its Dispatch status is written retro,
+// and the implementer starts the retro once, at a raised entry, with the task the approval would
+// have started it with; a task held with the parent, as the upgrade to the release that holds a
+// task leaves it, runs again at its retro. The control is the same parent with no child, which
+// moves into its retro at the approval with no hold. The twin is an issue with no plan rows, which
+// walks today's line: its approval takes it to accepting, and the child's leave changes nothing of
+// it.
 func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 	t.Parallel()
 	// parent is LEGION-208 walking `implementer reviewer`, standing in reviewing at step 2, with

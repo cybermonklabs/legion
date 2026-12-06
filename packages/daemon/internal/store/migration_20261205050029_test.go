@@ -15,6 +15,23 @@ const planDocumentVersion = 20261205050029
 // failure to read that block names it.
 const planDocumentRelease = "the release that keeps the reference of a plan version's document on the version's row"
 
+// runThePlanDocumentAndHeldWordsWaysBack runs, on conn, the ways back of two migrations, newest
+// first, as a rollback past them runs them after the way back of every migration above them
+// (runTheReleaseHoldsWayBack) and before every other: the plan document's, which drops
+// issue_plans.document, and the held start words', which drops plan_tasks.children_wait_words. A
+// way back below them that drops or recreates either table then finds none of their columns.
+func runThePlanDocumentAndHeldWordsWaysBack(t *testing.T, conn *wayBackConn) {
+	t.Helper()
+	for _, wayBack := range []struct {
+		version int
+		release string
+	}{{planDocumentVersion, planDocumentRelease}, {taskHeldWordsVersion, taskHeldWordsRelease}} {
+		if _, err := conn.run(t, wayBackOf(t, wayBack.version, wayBack.release), ""); err != nil {
+			t.Fatalf("run the way back of %s: %v", wayBack.release, err)
+		}
+	}
+}
+
 // planDocumentBelow is the write of version $2 of the plan of LEGION-208 at generation $1 in the
 // columns of issue_plans below this migration: the insert the release before's PutPlan makes, which
 // names no reference.

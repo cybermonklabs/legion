@@ -36,7 +36,7 @@ func TestALookTaskNamesABoundThatIsNotWholeDaysAsAGoDuration(t *testing.T) {
 		t.Run(tc.bound.String(), func(t *testing.T) {
 			check := record.ProductionCheck{Issue: issue.Key, Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43",
 				OpenedAt: checkOpened, BoundAt: checkOpened.Add(tc.bound), Looks: 1, Role: claim.RoleTester}
-			read := readTaskOf(t, checkTask(issue, check, wakeMerge, "", false))
+			read := readTaskOf(t, checkTask(issue, check, wakeMerge, "", false, nil))
 			if read.fields["bound_days"] != tc.days || read.fields["bound_duration"] != tc.duration {
 				t.Errorf("a bound of %s is named as bound_days %q and bound_duration %q, want %q and %q", tc.bound,
 					read.fields["bound_days"], read.fields["bound_duration"], tc.days, tc.duration)
@@ -77,6 +77,10 @@ func TestEveryLookOfACheckNamesTheBoundTheRecordKeeps(t *testing.T) {
 			seedMergingChild(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
 			rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
+			// The merge leaves the child waiting in verifying for its checks; a person's done closes
+			// it and opens its check at look 1, as childCheckRig does.
+			rig.apply("child-closed", intake.DispatchIssue{Key: "LEGION-209", Seq: 2, Type: "issue.closed", Status: "done", Title: "child",
+				Parent: "LEGION-208", Rank: "V"})
 			rig.clock.now = checkOpened.Add(tc.bound + time.Minute)
 			rig.apply("pending", intake.CheckReport{Issue: "LEGION-209", Look: 1, Verdict: "pending"})
 			rig.apply("bound", intake.CheckBound{Issue: "LEGION-209"})

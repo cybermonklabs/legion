@@ -27,12 +27,12 @@ func TestTheCheckTaskNamesItsCheckInTheFormAReportSendsBack(t *testing.T) {
 	issue := record.Issue{Key: "LEGION-208", Title: "a production check"}
 	for _, last := range []bool{false, true} {
 		check := record.ProductionCheck{Issue: issue.Key, OpenedAt: opened, Looks: 2, LookID: checkTaskLookID}
-		look := CheckLook(issue, check, wakeMerge, "merge-43", last)
+		look := CheckLook(issue, check, wakeMerge, "merge-43", last, nil)
 		if look.CheckOpenedAt != "2026-10-19T06:00:00.123456Z" || look.LookID != checkTaskLookID {
 			t.Fatalf("the look (last %t) names the check opened at %s and the look id %q, want %s and %q", last, look.CheckOpenedAt, look.LookID,
 				opened.Format(time.RFC3339Nano), checkTaskLookID)
 		}
-		task := checkTask(issue, check, wakeMerge, "merge-43", last)
+		task := checkTask(issue, check, wakeMerge, "merge-43", last, nil)
 		read := readTaskOf(t, task)
 		if value := read.fields["check_opened_at"]; value != "2026-10-19T06:00:00.123456Z" {
 			t.Fatalf("wire identity = %q, want RFC3339 with its microseconds", value)
@@ -89,7 +89,7 @@ var checkTaskWakes = []struct {
 	{"the agent's own wake", wakeNamed, "production runs yesterday's build; the release train runs at 09:00", texts.WokenByNamed, "",
 		"production runs yesterday's build; the release train runs at 09:00"},
 	{"the retry of a look nobody reported", wakeRetry, retryOfLook + "look bound", texts.WokenByRetry, "look bound", ""},
-	{"the bound", wakeBound, boundText(14*24*time.Hour) + " since the issue closed", texts.WokenByBound, "", ""},
+	{"the bound", wakeBound, boundText(14*24*time.Hour) + " since the check opened", texts.WokenByBound, "", ""},
 }
 
 // checkTaskFor is the task of a look woken by cause with detail, last marking the bound's look.
@@ -99,7 +99,7 @@ func checkTaskFor(cause, detail string, last bool) (texts.CheckLookRecord, strin
 	issue := record.Issue{Key: "LEGION-208", Title: "A production check"}
 	check := record.ProductionCheck{Issue: issue.Key, Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43",
 		OpenedAt: checkOpened, BoundAt: checkOpened.Add(14 * 24 * time.Hour), Looks: 2, Role: claim.RoleTester, LookID: checkTaskLookID}
-	return CheckLook(issue, check, cause, detail, last), checkTask(issue, check, cause, detail, last)
+	return CheckLook(issue, check, cause, detail, last, nil), checkTask(issue, check, cause, detail, last, nil)
 }
 
 // The task tells the checking agent what woke this look, and nothing else does: the session may be
@@ -143,11 +143,11 @@ func TestTheCheckTaskNamesWhatWokeItsOwnLook(t *testing.T) {
 // (check_opened_at), and the look's own id (look_id).
 func TestTheCheckTaskNamesTheFactsOfItsLook(t *testing.T) {
 	t.Parallel()
-	look, _ := checkTaskFor(wakeBound, boundText(14*24*time.Hour)+" since the issue closed", true)
+	look, _ := checkTaskFor(wakeBound, boundText(14*24*time.Hour)+" since the check opened", true)
 	want := texts.CheckLookRecord{Issue: "LEGION-208", Title: "A production check", Kind: texts.CheckLook, Look: 2, WokenBy: texts.WokenByBound,
 		Last: true, NotMetRequirement: texts.LookNotMetRequirement, UnobservedRequirement: texts.LookUnobservedRequirement, Pending: texts.LastLookPending,
 		Unreported: texts.LastLookUnreported, PullRequest: "sjawhar/legion#43", MergeCommit: "merge-43", BoundDays: 14, LastLook: checkOpened.Add(14 * 24 * time.Hour).UTC(),
-		CheckOpenedAt: checkOpened.UTC().Format(time.RFC3339Nano), LookID: checkTaskLookID}
+		CheckOpenedAt: checkOpened.UTC().Format(time.RFC3339Nano), LookID: checkTaskLookID, NoChecks: true}
 	if !reflect.DeepEqual(look, want) {
 		t.Fatalf("the bound's look = %+v, want %+v", look, want)
 	}
@@ -164,7 +164,7 @@ func TestTheCheckTaskNamesTheFactsOfItsLook(t *testing.T) {
 		}
 	}
 	issue := record.Issue{Key: "LEGION-208", Title: "A production check"}
-	unknown := checkTask(issue, record.ProductionCheck{Issue: issue.Key, Repo: "sjawhar/legion", Number: 43, Looks: 1}, wakeMerge, "", false)
+	unknown := checkTask(issue, record.ProductionCheck{Issue: issue.Key, Repo: "sjawhar/legion", Number: 43, Looks: 1}, wakeMerge, "", false, nil)
 	if read := readTaskOf(t, unknown); read.fields["merge_commit"] != "" || strings.Contains(unknown, "merge_commit") {
 		t.Fatalf("the look of a check whose record holds no merge commit = %q, want no merge commit named", unknown)
 	}
@@ -182,9 +182,9 @@ func TestTheCheckTaskAsksForAWakeOnEveryPendingButTheLastLooks(t *testing.T) {
 	if read := readTaskOf(t, task); before.Last || read.fields["last"] != "" {
 		t.Errorf("the task of a look that is not the last = %+v, want no last field:\n%s", before, task)
 	}
-	last, lastTask := checkTaskFor(wakeBound, boundText(14*24*time.Hour)+" since the issue closed", true)
-	if read := readTaskOf(t, lastTask); !last.Last || read.fields["last"] != "true" {
-		t.Errorf("the task of the bound's look = %+v, want last: true:\n%s", last, lastTask)
+	last, lastTask := checkTaskFor(wakeBound, boundText(14*24*time.Hour)+" since the check opened", true)
+	if read := readTaskOf(t, lastTask); !last.Last || read.fields["last"] != "true" || read.fields["pending"] != texts.LastLookPending {
+		t.Errorf("the task of the bound's look = %+v, want last: true and its pending closing the check as not run:\n%s", last, lastTask)
 	}
 }
 
@@ -238,12 +238,11 @@ func limitFaults(clause string) []string {
 	return faults
 }
 
-// The last look ends the check, so a requirement only the deploy can show that is still
-// unobserved there is a fail, never a pending, whether or not production carries the merge. A
-// requirement observed as not met is a fail on every look. The task of every wake and of both
-// looks states the facts of its look, its record says whether it is the last, and no clause of it
-// states a limit the rule no longer has (bannedCheckLimits) or limits a fail by whether production
-// carries the merge (limitFaults).
+// A requirement only the deploy can show that a look observes as not met is a fail on every look,
+// and one still unobserved is a pending (unobserved_requirement), whose last look's pending closes
+// the check as not run. The task of every wake and of both looks states the facts of its look,
+// its record says whether it is the last, and no clause of it states a limit the rule no longer
+// has (bannedCheckLimits) or limits a fail by whether production carries the merge (limitFaults).
 func TestNoCheckTaskStatesALimitOnTheLastLooksFailOfAnUnobservedRequirement(t *testing.T) {
 	t.Parallel()
 	for _, tc := range checkTaskWakes {
@@ -261,12 +260,11 @@ func TestNoCheckTaskStatesALimitOnTheLastLooksFailOfAnUnobservedRequirement(t *t
 	}
 }
 
-// The last look's pending is only for an issue with none of the requirements that only the deploy
-// can show, since for any other issue a requirement still unobserved there is a fail. That pending
-// carries no wake_at and closes the check as not run. The task of the last look, for every wake,
-// says it is the last (`last: true`), and no clause of it keeps a pending for a merge production
-// does not carry, the case a look before the last pends. The task of a look before the last says
-// nothing of a close as not run, since its pending names the time of the next look.
+// The last look's pending, for a requirement still unobserved, carries no wake_at and closes the
+// check as not run. The task of the last look, for every wake, says it is the last (`last: true`),
+// and no clause of it keeps a pending for a merge production does not carry, the case a look before
+// the last pends. The task of a look before the last says nothing of a close as not run, since its
+// pending names the time of the next look.
 func TestTheTaskOfTheLastLookKeepsNoPendingForAMergeProductionDoesNotCarry(t *testing.T) {
 	t.Parallel()
 	for _, tc := range checkTaskWakes {

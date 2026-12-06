@@ -69,7 +69,25 @@ var goldenRoleAgents = claim.Roles
 // or a field added to a record, fails TestEveryKindWithAnotherAuthorsWordsNamesTheirAct until it
 // has a row here, and every sample of the golden file is held to its row (goldenWordsProblems).
 var goldenWords = []goldenWordsOf{
+	// A reason's text is cut at R1's bound, and the issue's close-wait.md holds it whole under the
+	// reason's kind and id (record's writeWaitReason).
+	{kind: texts.CloseWaitStanding, fields: []goldenWordsField{
+		{path: "reasons[].text", act: "each stored reason of a next change, by its reporting role, requester or the daemon",
+			bound: texts.OneAct, several: true, ref: []string{"reasons[].id"}},
+	}},
+	{kind: texts.NextChange, fields: []goldenWordsField{
+		{path: "reasons[].text", act: "each reason the started or open next change carries, by its reporting role, requester or the daemon",
+			bound: texts.OneAct, several: true, ref: []string{"reasons[].id"}},
+	}},
+	{kind: texts.NextChangeCount, fields: []goldenWordsField{
+		{path: "reasons[].text", act: "each reason this next change carries, by its reporting role, requester or the daemon",
+			bound: texts.OneAct, several: true, ref: []string{"reasons[].id"}},
+	}},
 	{kind: texts.PhaseAssignment, fields: []goldenWordsField{
+		{path: "carried_defects[].text", act: "the defects a return carries, by the reporting role",
+			bound: texts.OneAct, several: true, ref: []string{"carried_defects[].id"}},
+		{path: "change_reasons[].text", act: "the reasons a next change carries, by the reporting role, requester or the daemon",
+			bound: texts.OneAct, several: true, ref: []string{"change_reasons[].id"}},
 		{path: "held_words", act: "the words behind the cause of a held testing, reviewing or accepting that a wait for open children held, " +
 			"which the task the return builds for it carries: the reason of an agent's own move back, by its role, the architect's among them, " +
 			"or the architect's words of its retry (workflow's heldCause, retryHeldCause)",
@@ -81,9 +99,13 @@ var goldenWords = []goldenWordsOf{
 				"own, which go whole (wholeBy)"},
 		{path: "reason", act: "a worker's own move back, by its role, or the architect's words of its retry; or the reason an earlier release kept beside " +
 			"its prose report for the start after a step's wait for its agent, a move back's or a restart's (workflow's EarlierReleaseStart)", by: "retried",
-			why: "an agent's own words, which R1 does not bound: a move back posts its reason on the issue, so Dispatch's own bound holds it " +
-				"(workflow's backwardReasonRefusal), and the architect's retry carries its words whole (workflow's PhaseAssignment); the reason an " +
-				"earlier release kept goes as that release kept it, whole, with no author and no time, since it kept neither (workflow's EarlierReleaseStart)"},
+			bound: texts.OneAct, wholeBy: goldenRoleAgents,
+			whyNoRef: "no item the task can name holds the reason an earlier release kept whole: that release kept it beside the start in the " +
+				"task's row alone (record.WaitedStart.StartReason), and the one of legion-v26.106.0 or v26.107.0 holds the text of each defect and " +
+				"change reason it carried, a person's request among them, so the task carries its first texts.OneAct units with no author and no " +
+				"time and counts the rest (workflow's EarlierReleaseStart); the field's other words are an agent's own, which R1 does not bound " +
+				"and which go whole (wholeBy): a move back posts its reason on the issue, so Dispatch's own bound holds it (workflow's " +
+				"backwardReasonRefusal), and the architect's retry carries its words whole (workflow's PhaseAssignment)"},
 		{path: "body", act: "the body of a review that asked for changes: a person's, or the reviewer's own", bound: texts.OneAct,
 			wholeBy: []claim.Role{claim.RoleReviewer}, ref: []string{"review_id"}},
 		{path: "report_summary", act: "a worker's summary: the summary of a role the deployment defines with its report",

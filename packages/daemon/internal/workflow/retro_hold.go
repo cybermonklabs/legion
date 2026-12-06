@@ -44,7 +44,7 @@ func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 // of its task's last step (MovedBack). A notice of the issues beneath it or of its open Dispatch
 // children carries the sentence on a write the daemon has not taken yet and that write's rules
 // word for word (record.StatusNotTakenYet, record.EndChildRule; holdTexts.childRules), as the
-// pr-merged notice does (PRMergedNotice); a resting root is a tree of its own, which no status
+// sign-off's refusal does (endChildrenFirst); a resting root is a tree of its own, which no status
 // write of this architect ends. It names the retro and the implementer whose work the hold keeps,
 // as the held notice of any hold names the phase it is from (HeldNotice). It carries no sentence
 // of what starts the retro (intake.HeldParentRetroStarts) or of what the owner does about the

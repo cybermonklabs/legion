@@ -28,6 +28,7 @@ const (
 	OutOfMemoryNote      Kind = "out-of-memory-note"
 	ProviderErrorNote    Kind = "provider-error-note"
 	SentAgainNote        Kind = "sent-again-note"
+	BranchStartNote      Kind = "branch-start-note"
 )
 
 // The notices to the architect that owns an issue.
@@ -74,6 +75,17 @@ const (
 	ClaimWriteRefused       Kind = "claim-write-refused"
 	OwnerStep               Kind = "owner-step"
 	BaseMerged              Kind = "base-merged"
+	CloseWaits              Kind = "close-waits"
+	CheckFailed             Kind = "check-failed"
+	CheckUnknown            Kind = "check-unknown"
+	CloseWaitNoResult       Kind = "close-wait-no-result"
+	CloseWaitStanding       Kind = "close-wait-standing"
+	ChecksUnapproved        Kind = "checks-unapproved"
+	DefectReported          Kind = "defect-reported"
+	NextChange              Kind = "next-change"
+	NextChangeCount         Kind = "next-change-count"
+	NextChangeWorkspace     Kind = "next-change-workspace"
+	BranchRefused           Kind = "branch-refused"
 )
 
 // The notices to the controller.
@@ -91,6 +103,7 @@ const (
 	ProjectPaused      Kind = "project-paused"
 	ProjectResumed     Kind = "project-resumed"
 	IntakeGaveUp       Kind = "intake-gave-up"
+	ClosedCheckFailed  Kind = "closed-check-failed"
 )
 
 // The role messages: the messages that the daemon publishes to a role.
@@ -134,6 +147,7 @@ var list = []Entry{
 	{Kind: OutOfMemoryNote, Form: Task, Record: OutOfMemoryNoteRecord{}, Readers: toPodRoles},
 	{Kind: ProviderErrorNote, Form: Task, Record: ProviderErrorNoteRecord{}, Readers: toEveryRole},
 	{Kind: SentAgainNote, Form: Task, Record: SentAgainNoteRecord{}, Readers: toEveryRole},
+	{Kind: BranchStartNote, Form: Task, Record: BranchStartNoteRecord{}, Readers: toPhaseWorkers},
 
 	{Kind: PhaseFinished, Form: Notice, Record: PhaseFinishedRecord{}, Readers: toArchitect, Urgency: phaseFinishedUrgency},
 	{Kind: WorkerDied, Form: Notice, Record: WorkerDiedRecord{}, Readers: toArchitectAndController},
@@ -177,6 +191,17 @@ var list = []Entry{
 	{Kind: ClaimWriteRefused, Form: Notice, Record: ClaimWriteRefusedRecord{}, Readers: toArchitectAndController},
 	{Kind: OwnerStep, Form: Notice, Record: OwnerStepRecord{}, Readers: toArchitect},
 	{Kind: BaseMerged, Form: Notice, Record: BaseMergedRecord{}, Readers: toArchitect},
+	{Kind: CloseWaits, Form: Notice, Record: CloseWaitsRecord{}, Readers: toArchitect},
+	{Kind: CheckFailed, Form: Notice, Record: CheckFailedRecord{}, Readers: toArchitect},
+	{Kind: CheckUnknown, Form: Notice, Record: CheckUnknownRecord{}, Readers: toArchitect},
+	{Kind: CloseWaitNoResult, Form: Notice, Record: CloseWaitNoResultRecord{}, Readers: toArchitect},
+	{Kind: CloseWaitStanding, Form: Notice, Record: CloseWaitStandingRecord{}, Readers: toArchitect},
+	{Kind: ChecksUnapproved, Form: Notice, Record: ChecksUnapprovedRecord{}, Readers: toArchitect},
+	{Kind: DefectReported, Form: Notice, Record: DefectReportedRecord{}, Readers: toArchitect},
+	{Kind: NextChange, Form: Notice, Record: NextChangeRecord{}, Readers: toArchitect},
+	{Kind: NextChangeCount, Form: Notice, Record: NextChangeCountRecord{}, Readers: toArchitectAndController},
+	{Kind: NextChangeWorkspace, Form: Notice, Record: NextChangeWorkspaceRecord{}, Readers: toArchitect},
+	{Kind: BranchRefused, Form: Notice, Record: BranchRefusedRecord{}, Readers: toArchitect},
 
 	{Kind: Triage, Form: ControllerNotice, Record: TriageRecord{}, Readers: toController},
 	{Kind: SlotFree, Form: ControllerNotice, Record: SlotFreeRecord{}, Readers: toController},
@@ -191,6 +216,7 @@ var list = []Entry{
 	{Kind: ProjectPaused, Form: ControllerNotice, Record: ProjectPausedRecord{}, Readers: toController},
 	{Kind: ProjectResumed, Form: ControllerNotice, Record: ProjectResumedRecord{}, Readers: toController},
 	{Kind: IntakeGaveUp, Form: ControllerNotice, Record: IntakeGaveUpRecord{}, Readers: toController},
+	{Kind: ClosedCheckFailed, Form: ControllerNotice, Record: ClosedCheckFailedRecord{}, Readers: toController},
 
 	{Kind: CISettled, Form: RoleMessage, Record: CISettledRecord{}, Readers: toPodRoles, Urgency: ciSettledUrgency},
 	{Kind: GateMoved, Form: RoleMessage, Record: GateMovedRecord{}, Readers: toPodRoles},

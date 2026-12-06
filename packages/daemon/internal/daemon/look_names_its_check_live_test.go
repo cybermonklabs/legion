@@ -62,17 +62,22 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 	l.walkSteps([]string{"implementer", "tester"})
 	tester := l.worker(claim.RoleTester)
 	opened, lookID := l.lookOpens(tester)
+	// The control: an issue whose look is open stands in verifying, which no role
+	// works, so the tester's completion that names no check is refused as of a phase it does not
+	// work (409 HANDOFF_NOT_CURRENT_PHASE). The report is refused, nothing of it reaches the check,
+	// and look 1 stays open at its time.
 	l.check("control-client-look-unnamed", func() {
 		outcome := l.client(root, tester, "handoff_complete", map[string]any{"summary": "looked", "verdict": "pass"}, nil)
-		if err := apiRefused(outcome, http.StatusConflict, "CHECK_LOOK_NOT_SERVED"); err != nil {
+		if err := apiRefused(outcome, http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE"); err != nil {
 			t.Fatal(err)
 		}
 		got := state()
-		if got.Phase != phase.Done || got.Check == nil || got.Check.Looks != 1 || !got.Check.LookOpen || !got.Check.OpenedAt.Equal(opened) {
-			t.Fatalf("after unnamed report: phase %s, check %+v; want the named issue's first look still open", got.Phase, got.Check)
+		if got.Phase != phase.Verifying || got.Check == nil || got.Check.Looks != 1 || !got.Check.LookOpen || !got.Check.OpenedAt.Equal(opened) {
+			t.Fatalf("after unnamed report: phase %s, check %+v; want the named issue in verifying with its first look still open", got.Phase, got.Check)
 		}
-		l.note("unnamed report: %s; legion state --json: look 1 still open at %s", outcome, got.Check.OpenedAt.Format(time.RFC3339Nano))
+		l.note("unnamed report: %s; legion state --json: phase %s, look 1 still open at %s", outcome, got.Phase, got.Check.OpenedAt.Format(time.RFC3339Nano))
 	})
+	// The named report retires look 1 on its open check, and the issue stays in verifying.
 	l.check("client-look-named", func() {
 		wake := time.Now().UTC().Add(10 * time.Minute).Truncate(time.Microsecond)
 		outcome := l.client(root, tester, "handoff_complete", map[string]any{"summary": "the deploy has not run", "verdict": "pending",
@@ -81,8 +86,8 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 			t.Fatalf("named look's report: %v", err)
 		}
 		got := state()
-		if got.Phase != phase.Done || got.Check == nil || got.Check.Looks != 1 || got.Check.LookOpen || !got.Check.OpenedAt.Equal(opened) || !got.Check.NextWakeAt.Equal(wake) {
-			t.Fatalf("after named report: phase %s, check %+v; want look 1 retired on its open check with next wake %s", got.Phase, got.Check, wake)
+		if got.Phase != phase.Verifying || got.Check == nil || got.Check.Looks != 1 || got.Check.LookOpen || !got.Check.OpenedAt.Equal(opened) || !got.Check.NextWakeAt.Equal(wake) {
+			t.Fatalf("after named report: phase %s, check %+v; want the issue in verifying and look 1 retired on its open check with next wake %s", got.Phase, got.Check, wake)
 		}
 		l.note("named report: %s; legion state --json: check open, lookOpen false, nextWakeAt %s", outcome, got.Check.NextWakeAt.Format(time.RFC3339Nano))
 	})

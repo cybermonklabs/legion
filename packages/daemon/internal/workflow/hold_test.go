@@ -162,7 +162,7 @@ func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 // evidence; the tree architect's own carries no failure record and names the sentence in its
 // detail instead, as R5 has it, while the controller's copy of it carries the failure record,
 // since that copy is all the controller is told of what killed that architect
-// (dispatch://INFRA-1117 R9), and so names no sentence beside it; and the one that ends a closed
+// (dispatch://INFRA-1117 R9), and so names no sentence beside it; and the one that ends a merged
 // issue's production-check look names its look beside the failure record, and what the check does
 // next: the look that retries the claim, when, and how (checkRoleFailed).
 func TestTheHeldNoticeNamesTheFailure(t *testing.T) {

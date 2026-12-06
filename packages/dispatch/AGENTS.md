@@ -1,18 +1,29 @@
 # Dispatch web app
 
-- Run one unit test file with `bun run test:web <file>` from `packages/dispatch`: a bare `bun test <file>` loads no DOM.
+The React app for Dispatch (`web/`) and its Playwright suite (`e2e/`).
+The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
+`README.md` has the commands, the local instance, and the accessibility and visual review.
+`e2e/README.md` has the end-to-end suite, its projects and its Playwright configuration.
+`e2e/acceptance/README.md` has the acceptance drivers.
+`e2e/stub/README.md` has the stubbed layer.
+`docs/testing.md` at the repository root has the rules a unit test follows, and its sections "A Dispatch browser row" and "What a spec costs the browser lane".
 
-- `README.md`, "What a spec costs the browser lane", says what each end-to-end spec costs the browser lane and how to measure a new one.
+- Run one unit test file with `bun run test:web <file>` from `packages/dispatch`: a bare `bun test <file>` loads no DOM.
 
 - Order two server timestamps with `compareTimestamps`, never as text or by `Date.parse`.
   Go writes them with no trailing fractional zeros and with microseconds, so the text does not sort and `Date.parse` drops digits.
 
-- A query key is a literal array, and a read of data that some reader already caches uses that reader's key.
-  An event refreshes a cached read only through `eventRefreshTargets`, which matches keys by prefix, so a read under a key of its own goes stale.
-
 - Below 1280 px every link outside prose and every button is an inline-flex box, where `truncate` draws no ellipsis: put the text in `TruncatedText`.
 
 ## Code (paths under `web/src/`)
+
+- API types come from `@legion/contracts`.
+
+- Every content write goes through the store in `features/writes/`.
+
+- Query keys are literal arrays, reused for the same data.
+
+- Keys: `useKeymap` (`features/shell/keymap.ts`).
 
 - A page draws its search, sort and filter controls with the shared components of `components/`.
   `components/one-definition.test.ts` refuses a page's own search box, `<table>`, panel, hand-written control mark and value import of the table library, but not a `<select>`.
@@ -39,6 +50,9 @@
 
 - Show an agent only through `AgentName`, or `useAgentText()` for a string.
   Biome refuses a named import of the contracts naming functions but not a namespace import (`import * as`), so never reach them through one.
+
+- The editor stack (`prosemirror-*`, `yjs`, `y-prosemirror`, `y-protocols`, `@milkdown/*`, `@hocuspocus/*`) comes through `@legion/proof-editor` and its entries, `./testing` for a test; this package declares none of it.
+  `bun run lint` refuses any other import of it under `web/src` but `features/doc/editor.ts` (`biome.json` and `web/scripts/check-editor-imports.ts`).
 
 - In a unit test, silence `console.error` only with `quietConsoleError()`.
   A row's own spy that swallows calls, or a replacement, drops React's act messages before the act rule reads them, and the row passes.

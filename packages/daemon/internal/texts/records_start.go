@@ -101,7 +101,9 @@ func NewOutOfMemoryNote(issue string) OutOfMemoryNoteRecord {
 // answered none, and Oh My Pi's class of the error where it is one the daemon names (Code:
 // cost_cap, the session's cost cap, which a person raises; cyber_policy, OpenAI's refusal of the
 // session's content, after which the task goes again to the same session, whose next run Oh My
-// Pi serves on the next model of its chain that is not cooling).
+// Pi serves on the next model of its chain that is not cooling; no_route, no model the session
+// may use can serve its turn, so the run sent no request, which clears when the usage that held
+// the models back resets or a person raises the effort cap).
 type ProviderErrorNoteRecord struct {
 	TaskHead
 	HTTPStatus int    `json:"http_status,omitempty"`
@@ -119,6 +121,23 @@ type SentAgainNoteRecord struct {
 	TaskHead
 	ReadAs  string `json:"read_as"`
 	Process string `json:"process"`
+}
+
+// BranchStartNoteRecord is the note in front of a task of a next change whose send started the
+// working copy every role of the issue shares at the issue's branch (supervise's BranchStartNote,
+// Delivery.StartAt): the branch, and, where the start moved the working copy, the commit it moved
+// from and the commit it moved to, the head of the branch after the merge (MovedFrom, MovedTo);
+// and, where the base on origin holds commits the branch does not hold, that base (Base, with
+// BaseAhead). What the worker does about a base ahead, before its task, is its prompt's
+// (go/worker-common.md). A start that moved nothing and found the branch level with its base puts
+// no note in front of the task.
+type BranchStartNoteRecord struct {
+	TaskHead
+	Branch    string `json:"branch"`
+	MovedFrom string `json:"moved_from,omitempty"`
+	MovedTo   string `json:"moved_to,omitempty"`
+	Base      string `json:"base,omitempty"`
+	BaseAhead bool   `json:"base_ahead,omitempty"`
 }
 
 // The words of a sent-again note: the daemon read the process as ended (SentAgainNoteRecord.ReadAs),

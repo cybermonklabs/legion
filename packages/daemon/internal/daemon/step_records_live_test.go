@@ -65,8 +65,8 @@ type stepRecordsLive struct {
 // it, so with Dispatch stopped it is refused and records nothing; once Dispatch restarts it is
 // taken, and the retro runs. The ended records of the review, the acceptance and the retro must
 // appear within the outbox's longest backoff and one lease after Dispatch restarts. The merge
-// then takes the issue to done, and its ended record must appear within the same bound after the
-// merge.
+// then takes the issue to verifying, the read of its checks closes it, and the merge's ended
+// record must appear within the same bound after the merge.
 func TestStepRecordsLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newStepRecordsLive).
 	l := newStepRecordsLive(t, "scripts/e2e/step-records.sh", 1, "steps-reader")
@@ -130,8 +130,10 @@ func (l *stepRecordsLive) walkToTheSecondReview() {
 // and the retro completes. Verify that the three ended records, the review's, the acceptance's and
 // the retro's, appear within the outbox's longest backoff and one lease after Dispatch restarts.
 // The merger's start reads the design approval from Dispatch. Run the merge after verifying the
-// outage records, then verify that the ended merge record appears within the same bound after the
-// merge.
+// outage records. The merge closes nothing by itself: the issue waits in verifying for the read of
+// its checks, which closes it, since the project runs no production check and the issue has no
+// check to wait for. Then verify that the ended merge record appears within the same bound after
+// the merge.
 func (l *stepRecordsLive) outage() {
 	t := l.t
 	l.dispatch.stop()
@@ -161,8 +163,9 @@ func (l *stepRecordsLive) outage() {
 
 	l.merge()
 	merged := time.Now()
-	l.note("the pull request merged with Dispatch up; %s reached done", l.key)
-	l.waitEndedSteps(merged, "the merge reached done", []stepWant{stepRecordsTen[9]})
+	l.waitPhase(phase.Done)
+	l.note("the pull request merged with Dispatch up, and the read of %s's checks closed it: done", l.key)
+	l.waitEndedSteps(merged, "the merge", []stepWant{stepRecordsTen[9]})
 }
 
 // signOffRefused is the architect's sign-off of the issue while Dispatch is stopped, refused with

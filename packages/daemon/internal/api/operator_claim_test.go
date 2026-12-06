@@ -131,7 +131,7 @@ func TestTheOperatorClaimViewWithholdsTheLookIDOfALooksRecord(t *testing.T) {
 		issue := record.Issue{Key: "LEGION-209", Title: "child"}
 		check := record.ProductionCheck{Issue: issue.Key, Repo: "acme/widgets", Number: 42, MergeSHA: "merge-42", Role: claim.RoleTester,
 			OpenedAt: opened, BoundAt: opened.Add(48 * time.Hour), Looks: 1, LookID: lookID}
-		task, err := texts.Render(workflow.CheckLook(issue, check, texts.WokenByMerge, "merge-42", false))
+		task, err := texts.Render(workflow.CheckLook(issue, check, texts.WokenByMerge, "merge-42", false, nil))
 		if err != nil {
 			t.Fatalf("render the look task: %v", err)
 		}

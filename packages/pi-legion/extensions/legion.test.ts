@@ -806,7 +806,7 @@ function hostTitleReader(
 }
 
 /** Lays out a `{ parentFile, childFile }` transcript pair matching OMP's own subagent
- * convention (oh-my-pi packages/coding-agent/src/session/session-manager.ts:553-573 at the
+ * convention (oh-my-pi packages/coding-agent/src/session/session-manager.ts:557-577 at the
  * pinned tag): the child's transcript sits inside a directory named after the parent's
  * transcript file, minus its `.jsonl` extension, so
  * `fs.existsSync(path.dirname(childFile) + ".jsonl")` finds `parentFile`. */
@@ -2822,7 +2822,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     // The host starts a run before that run's messages (`agent_start`,
     // `packages/agent/src/agent-loop.ts:693-695, 760-771`). The start clears the end it saved for
-    // the run it continues (`AgentSession`, `agent-session.ts:6721-6724`), so the hidden
+    // the run it continues (`AgentSession`, `agent-session.ts:6808-6811`), so the hidden
     // run's end is its own and its pass reports it. Red when the hidden run's terminal end is taken
     // for a dropped continuation, or for a turn closed with no pass: that end then sends a third
     // report.
@@ -2949,29 +2949,42 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       ]);
     });
 
-    // The first run of a restored session stops before calling the model. The plugin has
-    // not seen the restored refusal before, so only the stop pass says the run has no reply.
-    test("a stop pass with no reply reports a clean outcome despite a restored refusal", async () => {
+    // The first run of a restored session stops before calling the model, as Oh My Pi's router
+    // stops a run that no route may serve. The plugin has not seen the restored refusal before, so
+    // only the stop pass says the run has no reply. The run sent no provider request, so it
+    // reports refused in the plugin's own words, with none of the restored refusal's code or
+    // status (`src/turn-outcome.ts`). The next run's request (`before_provider_request`) makes its
+    // end, with no reply either, clean.
+    test("a stop pass with no reply reports refused with no request, and clean after one, despite a restored refusal", async () => {
       const worker = await bootStalling({});
       const reply = { ...refusedBy(CYBER_POLICY_REFUSAL).last_assistant_message, errorStatus: 503 };
+      const noReply = { ...settlingOn(""), last_assistant_message: undefined };
       await worker.starts();
-      await hook(worker.handlers, "session_stop")(
-        { ...settlingOn(""), last_assistant_message: undefined },
-        worker.context
-      );
+      await hook(worker.handlers, "session_stop")(noReply, worker.context);
       await worker.ends({ messages: [reply] });
+      expect(turnOutcomes(worker)).toHaveLength(1);
+      expect(turnOutcomes(worker)[0]).toMatchObject({
+        sequence: 1,
+        outcome: "refused",
+        message: "Oh My Pi ended this run with no reply and sent no provider request for it",
+        unprompted: true,
+      });
+      expect(turnOutcomes(worker)[0]).not.toHaveProperty("httpStatus");
+      expect(turnOutcomes(worker)[0]).not.toHaveProperty("code");
 
+      await worker.starts();
+      await hook(worker.handlers, "before_provider_request")({ payload: {} }, worker.context);
+      await hook(worker.handlers, "session_stop")(noReply, worker.context);
+      await worker.ends({ messages: [reply] });
       const outcomes = turnOutcomes(worker);
-      expect(outcomes).toHaveLength(1);
-      expect(outcomes[0]).toMatchObject({ sequence: 1, outcome: "clean", unprompted: true });
-      expect(outcomes[0]).not.toHaveProperty("message");
-      expect(outcomes[0]).not.toHaveProperty("httpStatus");
-      expect(outcomes[0]).not.toHaveProperty("code");
+      expect(outcomes).toHaveLength(2);
+      expect(outcomes[1]).toMatchObject({ sequence: 2, outcome: "clean", unprompted: true });
+      expect(outcomes[1]).not.toHaveProperty("message");
     });
 
     // A prompt's run that settles with a message waiting — an Envoy steer the host runs next —
     // is still the run the prompt's result reports: the pinned host gives a prompt the outcome of
-    // its first settled end whatever is queued (`rpc-prompt-results.ts:164-169`). So the run the
+    // its first settled end whatever is queued (`rpc-prompt-results.ts:234-239`). So the run the
     // waiting message starts is no prompt's, and its report says so, for the daemon to judge: a
     // 400 there fails the claim. The entry reads nothing of `ctx.hasPendingMessages()` for this.
     test("a run a waiting message starts after a prompt's settled end is reported unprompted", async () => {

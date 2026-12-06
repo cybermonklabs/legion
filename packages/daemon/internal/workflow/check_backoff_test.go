@@ -182,7 +182,7 @@ func TestACheckRoleFailureBetweenLooksIsRetriedAtTheNextLook(t *testing.T) {
 			if told.Failure == nil || told.Failure.Cause != string(supervise.CauseNeverRegistered) {
 				t.Errorf("the worker-died of the failure between looks carries the failure %+v, want its cause %s", told.Failure, supervise.CauseNeverRegistered)
 			}
-			if told.RetryLook != look+1 || !told.RetryAt.Equal(due) || told.RetryAtBound || !told.OneAttemptLeft || told.NoStartOfItsOwn {
+			if told.RetryLook != look+1 || !told.RetryAt.Equal(due) || told.RetryAtBound || !told.OneAttemptLeft {
 				t.Errorf("the worker-died of the failure between looks = %+v, want look %d to retry the claim at %s with one attempt left of the budget its failure spent",
 					told, look+1, due.Format(time.RFC3339))
 			}

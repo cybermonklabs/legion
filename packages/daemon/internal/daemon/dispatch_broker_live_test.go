@@ -1831,6 +1831,9 @@ func daemonPlan() dispatch.PlanWrite {
 // internal/dispatch's HTTPClient, every write and every read, Whoami among them, on the
 // daemon's issue of P and project P. The document UploadArtifact writes is named for the run, as
 // the role scripts' documents are, so each run's upload is a first upload, which names no token.
+// ArtifactToken then reads that document's whole-document token, and UploadArtifactOver writes
+// the document again, under the same name with new content, over that token, as the close's wait
+// writes close-wait.md (outbox_close_wait.go).
 // SetAcceptanceStatus writes retro, as sign_off writes it, at the sequence of the read before it
 // and under a key of its own (the issue has no child, so no open child of another project refuses
 // it), and HandOver, at the next read's sequence, takes the issue back out of it.
@@ -1873,15 +1876,25 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("IssueRow", true, readIssue)
 	call("HandOver", false, func() error { return client.HandOver(ctx, issue, "todo") })
 	call("PostMessage", false, func() error { return client.PostMessage(ctx, issueKey, "The daemon's notice on its own issue.") })
-	slug := ""
+	slug, document := "", "rig-"+run+"-daemon.md"
 	call("UploadArtifact", false, func() error {
 		var err error
-		slug, err = client.UploadArtifact(ctx, issueKey, "rig-"+run+"-daemon.md", "# The "+run+" run's daemon document\n")
+		slug, err = client.UploadArtifact(ctx, issueKey, document, "# The "+run+" run's daemon document\n")
 		return err
 	})
 	if refs.document == "" && slug != "" {
 		refs.document = r.artifacts(issueKey)[slug]
 	}
+	var token dispatch.DocumentToken
+	call("ArtifactToken", true, func() error {
+		var err error
+		token, err = client.ArtifactToken(ctx, issueKey, slug)
+		return err
+	})
+	call("UploadArtifactOver", false, func() error {
+		_, err := client.UploadArtifactOver(ctx, issueKey, document, "# The "+run+" run's daemon document, written again over its token\n", token.Token)
+		return err
+	})
 	call("PutGatedSteps", false, func() error { return client.PutGatedSteps(ctx, rigP, []string{}) })
 	call("PutDesignGates", false, func() error { return client.PutDesignGates(ctx, issueKey, []dispatch.DesignGateDocument{}) })
 	call("PutRoleHolders", false, func() error { return client.PutRoleHolders(ctx, issueKey, []dispatch.RoleHolder{}) })

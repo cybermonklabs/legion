@@ -171,9 +171,10 @@ func stopRefusal(issue record.Issue, task string) *intake.Refusal {
 // stopUnreturned stops s's task, whose step standing in its copy's phase failed with no step
 // before it of the type implementation to take its work back (returnTarget), as stop_task
 // stops it (stopTask), its step ending as end says; and tells the task's owner once, in a notice
-// of kind task-stopped that names the task and the failed step (StopUnreturnedNotice). No return
-// happened, so no pass, pair, round or hook is counted. A failed step stands in the phase of its
-// role, where a hold always stands, so the stop's refusal is an error.
+// of kind task-stopped that names the task, the failed step and the tasks of the plan that need it
+// and wait for it (StopUnreturnedNotice, tasksWaitingOn). No return happened, so no pass, pair,
+// round or hook is counted. A failed step stands in the phase of its role, where a hold always
+// stands, so the stop's refusal is an error.
 func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end StepEnd) error {
 	issue, w := s.issue, s.walk
 	place, _ := w.placeIn(issue.Phase)
@@ -186,16 +187,19 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end
 	if refusal != nil {
 		return fmt.Errorf("stop task %s of %s after its failed step: %s", w.Task, issue.Key, refusal.Message)
 	}
-	return e.notice(ctx, tx, issue.Key, StopUnreturnedNotice(issue.Key, w.Task, place.Position, claim.Role(w.Steps[place.Position-1].Role), issue.Phase))
+	return e.notice(ctx, tx, issue.Key, StopUnreturnedNotice(issue.Key, w.Task, place.Position, claim.Role(w.Steps[place.Position-1].Role), issue.Phase,
+		tasksWaitingOn(s.plan, w.Task)))
 }
 
 // StopUnreturnedNotice is the task-stopped notice of task of issue, which a failed step stopped:
 // the step at place, whose role is role, standing in phase, failed, and no step before it of the
 // type implementation can take the work back (texts.TaskStoppedNoReturn), as an earlier release's reason said
-// ("step %d (%s) failed and no earlier step of the type implementation can take the work").
-func StopUnreturnedNotice(issue, task string, place int, role claim.Role, at phase.Phase) texts.TaskStoppedRecord {
+// ("step %d (%s) failed and no earlier step of the type implementation can take the work"), and
+// waiting, the tasks of the plan that need the stopped task and wait for it (tasksWaitingOn, nil
+// when none do).
+func StopUnreturnedNotice(issue, task string, place int, role claim.Role, at phase.Phase, waiting []string) texts.TaskStoppedRecord {
 	return texts.TaskStoppedRecord{NoticeHead: texts.NoticeHead{Kind: texts.TaskStopped, Issue: issue}, Role: role, Phase: at, Task: task,
-		Cause: texts.TaskStoppedNoReturn, Step: place}
+		Cause: texts.TaskStoppedNoReturn, Step: place, Waiting: waiting}
 }
 
 // OwnerStoppedNotice is the task-stopped notice of task of issue, which its owner's stop_task
@@ -211,11 +215,12 @@ func OwnerStoppedNotice(issue, task string, at phase.Phase, role claim.Role, by 
 
 // LostRoleStoppedNotice is the task-stopped notice of task of issue, stopped because its step at
 // place names role, which the deployment no longer defines (texts.TaskStoppedLostRole), while the
-// issue stands at phase at. The stop itself records its sentence as the task's reason and the
-// Dispatch status write's (lostStop).
-func LostRoleStoppedNotice(issue, task string, place int, role claim.Role, at phase.Phase) texts.TaskStoppedRecord {
+// issue stands at phase at, naming waiting, the tasks of the plan that need the stopped task and
+// wait for it (tasksWaitingOn, nil when none do). The stop itself records its sentence as the
+// task's reason and the Dispatch status write's (lostStop).
+func LostRoleStoppedNotice(issue, task string, place int, role claim.Role, at phase.Phase, waiting []string) texts.TaskStoppedRecord {
 	return texts.TaskStoppedRecord{NoticeHead: texts.NoticeHead{Kind: texts.TaskStopped, Issue: issue}, Role: role, Phase: at, Task: task,
-		Cause: texts.TaskStoppedLostRole, Step: place}
+		Cause: texts.TaskStoppedLostRole, Step: place, Waiting: waiting}
 }
 
 // taskStopped is the owner's stop_task of one task of a recorded issue: the task stops where it

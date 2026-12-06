@@ -213,8 +213,7 @@ func (b *goldenBuild) notices(r goldenRendering) {
 		goldenWant("issue", issue.Key, "phase", phase.Testing, "task", escTask, "step", 1+r.n, "hold", texts.HoldEscalation,
 			"reason", string(record.HoldEscalated), "escalation", escalation, "words.escalation.by", arch, "words.escalation.at", now))
 
-	// pr-blocked, pr-merged (outside merging, and a close that waits for the issues beneath),
-	// pr-closed-unmerged, pull-request-missing.
+	// pr-blocked, pr-merged (outside merging), pr-closed-unmerged, pull-request-missing.
 	b.notice(r, "cap", arch, workflow.PRBlockedNotice(issue.Key, "", 3+r.n, 3+r.n, r.n),
 		goldenWant("issue", issue.Key, "cap", 3+r.n, "counted", 3+r.n, "conflict_rounds", r.n))
 	blockedTask := "task-" + r.words("blocked/task", 3)
@@ -224,11 +223,8 @@ func (b *goldenBuild) notices(r goldenRendering) {
 	// (dispatch://INFRA-1442's R5).
 	b.notice(r, "cap-no-conflict", arch, workflow.PRBlockedNotice(issue.Key, "", 5+r.n, 5+r.n, 0),
 		goldenWant("issue", issue.Key, "cap", 5+r.n, "counted", 5+r.n, "conflict_rounds", 0))
-	b.notice(r, "outside-merging", arch, workflow.PRMergedNotice(issue.Key, pr, phase.Reviewing, nil),
+	b.notice(r, "outside-merging", arch, workflow.PRMergedNotice(issue.Key, pr, phase.Reviewing),
 		goldenWant("issue", issue.Key, "pull_request", ref, "phase", phase.Reviewing))
-	waiting := []string{r.key(102), r.key(103), r.key(104)}[:1+r.n]
-	b.notice(r, "waiting", arch, workflow.PRMergedNotice(issue.Key, pr, "", waiting),
-		goldenWant("issue", issue.Key, "pull_request", ref, "waiting_for", waiting))
 	// base-merged: the merge of the pull request that this issue's open pull request is based on.
 	mergedIssue := r.key(140)
 	merged := record.PullRequest{Issue: mergedIssue, Repo: r.repo, Number: 800 + r.n, Branch: claim.IssueBranch(mergedIssue), MergeSHA: r.sha("base-merged/merge")}
@@ -434,11 +430,12 @@ func (b *goldenBuild) notices(r goldenRendering) {
 		b.notice(r, "owner-waiting", arch, workflow.OwnerStoppedNotice(issue.Key, task, at, phase.RoleFor(at), by, waiting),
 			goldenWant("issue", issue.Key, "role", phase.RoleFor(at), "phase", at, "task", task, "cause", texts.TaskStoppedByOwner, "stoppedBy", string(by), "waiting", waiting))
 		role := []claim.Role{claim.RoleTester, claim.RoleReviewer}[r.n-1]
-		b.notice(r, "no-return", arch, workflow.StopUnreturnedNotice(issue.Key, task, 1+r.n, role, at),
-			goldenWant("issue", issue.Key, "role", role, "phase", at, "task", task, "cause", texts.TaskStoppedNoReturn, "step", 1+r.n))
+		b.notice(r, "no-return", arch, workflow.StopUnreturnedNotice(issue.Key, task, 1+r.n, role, at, waiting),
+			goldenWant("issue", issue.Key, "role", role, "phase", at, "task", task, "cause", texts.TaskStoppedNoReturn, "step", 1+r.n, "waiting", waiting))
 		lostRole := []claim.Role{"checker", "linter"}[r.n-1]
-		b.notice(r, "lost-role", arch, workflow.LostRoleStoppedNotice(issue.Key, task, 1+r.n, lostRole, phase.Step),
-			goldenWant("issue", issue.Key, "role", lostRole, "phase", phase.Step, "task", task, "cause", texts.TaskStoppedLostRole, "step", 1+r.n))
+		b.notice(r, "lost-role", arch, workflow.LostRoleStoppedNotice(issue.Key, task, 1+r.n, lostRole, phase.Step, waiting),
+			goldenWant("issue", issue.Key, "role", lostRole, "phase", phase.Step, "task", task, "cause", texts.TaskStoppedLostRole, "step", 1+r.n,
+				"waiting", waiting))
 	}
 
 	// plan-not-taken: the first step passed over the plans of earlier owners (workflow's
@@ -858,6 +855,15 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 		goldenWant("issue", r.key(220), "role", claim.RoleTester, "turns", 5+r.n))
 	b.notice(r, "errors-unprompted", ctl, supervise.ProviderErrorsNotice(r.key(221), claim.RoleImplementer, 5+r.n, "", []int{429, 0}[r.n-1], "", true),
 		goldenWant("issue", r.key(221), "role", claim.RoleImplementer, "turns", 5+r.n, "last_turn_unprompted", true))
+	// A code the daemon names (cyber_policy, cost_cap), which the architect's and the controller's
+	// prompts read.
+	providerCode := []string{"cyber_policy", "cost_cap"}[r.n-1]
+	b.notice(r, "errors-code", ctl, supervise.ProviderErrorsNotice(r.key(222), claim.RoleReviewer, 5+r.n, "model-"+r.words("model-code", 6), []int{400, 0}[r.n-1], providerCode, false),
+		goldenWant("issue", r.key(222), "role", claim.RoleReviewer, "turns", 5+r.n, "code", providerCode))
+	// A run whose last turn no model the session may use could serve (no_route), which sent no
+	// request, so it names no model and no status.
+	b.notice(r, "errors-no-route", ctl, supervise.ProviderErrorsNotice(r.key(223), claim.RoleImplementer, 5+r.n, "", 0, "no_route", false),
+		goldenWant("issue", r.key(223), "role", claim.RoleImplementer, "turns", 5+r.n, "code", "no_route"))
 	{
 		root := r.key(230)
 		members := []record.Issue{

@@ -119,6 +119,14 @@ const (
 // beside it, the move back's or the restart's as that release kept it (the daemon's own sentence or
 // another author's words, which that release did not tell apart), in the reason block, with no
 // author and no time, since that release kept neither.
+//
+// A move back out of the retro or the merge is a return for a cause that stays, and it carries
+// each open defect a role reported in this generation that no change carries yet (CarriedDefects,
+// workflow's carryReturn). The gate's opening of a next change starts its first phase, whose task
+// names each reason the change carries, whatever its kind (ChangeReasons, workflow's
+// carriedByChange). Each names its id, its kind, the check it is about where it names one, and
+// what it says in its text block, by its author at the time it was reported. That the worker's
+// work takes each is its prompt's (go/worker-common.md).
 type PhaseAssignmentRecord struct {
 	TaskHead
 	Title  string      `json:"title"`
@@ -157,6 +165,8 @@ type PhaseAssignmentRecord struct {
 	Restarted            string            `json:"restarted,omitempty"`
 	PlanVersion          int               `json:"plan_version,omitempty"`
 	StoppedTasks         []string          `json:"stopped_tasks,omitempty"`
+	CarriedDefects       []ChangeReason    `json:"carried_defects,omitempty"`
+	ChangeReasons        []ChangeReason    `json:"change_reasons,omitempty"`
 	HeldStart            phase.Phase       `json:"held_start,omitempty"`
 	HeldReason           string            `json:"held_reason,omitempty"`
 	HeldWords            *Words            `json:"held_words"`
@@ -164,6 +174,20 @@ type PhaseAssignmentRecord struct {
 	Body                 *Words            `json:"body"`
 	ReportSummary        *Words            `json:"report_summary"`
 	TaskText             *Words            `json:"task_text"`
+}
+
+// ChangeReason is one reason of a next change, or one defect a return carried, as a phase
+// assignment names it (PhaseAssignmentRecord.CarriedDefects, ChangeReasons): its id, its kind (a
+// record.DefectKind word: check, production, defect or request), the check it is about (empty
+// where it names none, so every row of the list has the same keys, as a list of records must),
+// and what it says in the text block (Text), by its author at the time it was reported: the role
+// that reported a defect, who asked for a request, and the daemon for a check's or a production
+// check's fail. The block names its path, such as change_reasons[1].text.
+type ChangeReason struct {
+	ID    int64  `json:"id"`
+	Kind  string `json:"kind"`
+	Check string `json:"check"`
+	Text  *Words `json:"text"`
 }
 
 // Standing is where a phase worker's work stands, which its phase assignment and its resume task
@@ -326,45 +350,65 @@ func (r RootResumeRecord) Kept() []string {
 	return []string{DesignApprovedWake}
 }
 
-// The words of what woke a look of a production check (CheckLookRecord.WokenBy).
+// The words of what woke a look of a production check (CheckLookRecord.WokenBy). WokenByResult is a
+// result of a check recorded after the check closed as not run (CheckLookRecord.ResultOf names the
+// check), and WokenByRead a read of the checks after that close in which each check passes.
 const (
-	WokenByMerge = "merge"
-	WokenByBound = "bound"
-	WokenByNamed = "named"
-	WokenByRetry = "retry"
+	WokenByMerge  = "merge"
+	WokenByBound  = "bound"
+	WokenByNamed  = "named"
+	WokenByRetry  = "retry"
+	WokenByResult = "result"
+	WokenByRead   = "read"
 )
 
-// The rule of a look's verdict, in the terms of dispatch://INFRA-904's R7, which
-// dispatch://INFRA-4533's R1 has every look's task state: a requirement of the issue that only the
-// deploy can show and that a look observes as not met is a fail, on every look, the last among them
-// (CheckLookRecord.NotMetRequirement); one that is still unobserved at the last look is a fail too,
-// which every look states, as an earlier release's task said it on every look ("or still unobserved when no look
-// follows this one ... is a defect") and as INFRA-4533's R3 holds it for each look before the last
-// (CheckLookRecord.UnobservedRequirement); the last look's pending is only for an issue with no
-// such requirement (CheckLookRecord.Pending); and a last look that nobody reported gives no verdict,
-// and the daemon closes the check as not run, which is no pass (CheckLookRecord.Unreported, R7's
-// second sentence).
+// The rule of a look's verdict, which every look's task states: a requirement of the issue that
+// only the deploy can show and that a look observes as not met is a fail, on every look, the last
+// among them (CheckLookRecord.NotMetRequirement), whose reason starts the next change of the issue;
+// one that is still unobserved is a pending, on every look (CheckLookRecord.UnobservedRequirement);
+// the last look's pending closes the check as not run (CheckLookRecord.Pending); and a last look
+// that nobody reported gives no verdict, and the daemon closes the check as not run, which is no
+// pass (CheckLookRecord.Unreported).
 const (
 	LookNotMetRequirement     = "fail"
-	LookUnobservedRequirement = "fail"
-	LastLookPending           = "only_with_no_deploy_only_requirement"
+	LookUnobservedRequirement = "pending"
+	LastLookPending           = "not_run"
 	LastLookUnreported        = "not_run"
 )
+
+// Where a check a look runs records its result (LookCheck.ResultAt): a check of the code at a commit
+// of the merge's branch that holds the merge commit, and a check of production or of the graph at the
+// commit of the build the live system runs, which holds the merge commit.
+const (
+	ResultAtMergeBranch = "merge_branch"
+	ResultAtLiveBuild   = "live_build"
+)
+
+// LookCheck is one check of the issue's Verification document a look runs (CheckLookRecord.Checks):
+// its block id, when it runs, as the document says it, and where its result is recorded (ResultAt).
+type LookCheck struct {
+	Check    string `json:"check"`
+	When     string `json:"when"`
+	ResultAt string `json:"result_at"`
+}
 
 // LookIDKey is the key of the field that gives a look's id in a look's task (the json key of
 // CheckLookRecord.LookID), so the task has the line `look_id: <id>`. The operator claim view finds
 // each such line by it and withholds the id (api's withheldLookIDLines).
 const LookIDKey = "look_id"
 
-// CheckLookRecord is the task of a look of a closed issue's production check (workflow's
-// checkTask). Its first line is its lead, kept word for word, since the legion tool's
-// description names it; the lead names the issue and its title, so they are no fields.
+// CheckLookRecord is the task of a look of an issue's production check, which runs after its merge
+// while its close waits for the checks of its goal (workflow's checkTask). Its first line is its
+// lead, kept word for word, since the legion tool's description names it; the lead names the issue
+// and its title, so they are no fields.
 //
 // The fields: the look, what woke it (one of the WokenBy words), the cause of a retried look
-// that nobody reported, whether it is the last look, the rule of every look's verdict
-// (NotMetRequirement and UnobservedRequirement, the Look words) and, beside it on the last look
-// alone, the rest of that look's rule (Pending and Unreported, the LastLook words), the pull
-// request, the merge commit (absent where the record holds none), and the check's bound with the
+// that nobody reported, the check whose result woke it (ResultOf), whether it is the last look,
+// the rule of every look's verdict (NotMetRequirement and UnobservedRequirement, the Look words)
+// and, beside it on the last look alone, the rest of that look's rule (Pending and Unreported, the
+// LastLook words), the pull request, the merge commit (absent where the record holds none), each
+// check the look runs with where its result is recorded (Checks), or that the newest read of the
+// Verification document names none (NoChecks), and the check's bound with the
 // time it comes due (LastLook, the check's bound_at). The last look starts at that time, or, while
 // a look is still open then, a look's bound later each time (workflow's checkBound), so LastLook
 // is when the bound comes due rather than when the last look starts. The bound is in whole days
@@ -378,26 +422,29 @@ const LookIDKey = "look_id"
 // The report names both back, from this task alone: the task is the one text that gives the role
 // the id, which is a secret (dispatch://INFRA-3518's R3).
 type CheckLookRecord struct {
-	Issue                 string    `json:"-"`
-	Title                 string    `json:"-"`
-	Kind                  Kind      `json:"kind"`
-	ViewOf                string    `json:"view_of,omitempty"`
-	Look                  int       `json:"look"`
-	CheckOpenedAt         string    `json:"check_opened_at,omitempty"`
-	LookID                string    `json:"look_id,omitempty"`
-	WokenBy               string    `json:"woken_by"`
-	RetryOf               string    `json:"retry_of,omitempty"`
-	Last                  bool      `json:"last,omitempty"`
-	NotMetRequirement     string    `json:"not_met_requirement,omitempty"`
-	UnobservedRequirement string    `json:"unobserved_requirement,omitempty"`
-	Pending               string    `json:"pending,omitempty"`
-	Unreported            string    `json:"unreported,omitempty"`
-	PullRequest           string    `json:"pull_request"`
-	MergeCommit           string    `json:"merge_commit,omitempty"`
-	BoundDays             int       `json:"bound_days,omitempty"`
-	BoundDuration         string    `json:"bound_duration,omitempty"`
-	LastLook              time.Time `json:"last_look,omitzero"`
-	Summary               *Words    `json:"summary"`
+	Issue                 string      `json:"-"`
+	Title                 string      `json:"-"`
+	Kind                  Kind        `json:"kind"`
+	ViewOf                string      `json:"view_of,omitempty"`
+	Look                  int         `json:"look"`
+	CheckOpenedAt         string      `json:"check_opened_at,omitempty"`
+	LookID                string      `json:"look_id,omitempty"`
+	WokenBy               string      `json:"woken_by"`
+	RetryOf               string      `json:"retry_of,omitempty"`
+	ResultOf              string      `json:"result_of,omitempty"`
+	Last                  bool        `json:"last,omitempty"`
+	NotMetRequirement     string      `json:"not_met_requirement,omitempty"`
+	UnobservedRequirement string      `json:"unobserved_requirement,omitempty"`
+	Pending               string      `json:"pending,omitempty"`
+	Unreported            string      `json:"unreported,omitempty"`
+	PullRequest           string      `json:"pull_request"`
+	MergeCommit           string      `json:"merge_commit,omitempty"`
+	Checks                []LookCheck `json:"checks,omitempty"`
+	NoChecks              bool        `json:"no_checks,omitempty"`
+	BoundDays             int         `json:"bound_days,omitempty"`
+	BoundDuration         string      `json:"bound_duration,omitempty"`
+	LastLook              time.Time   `json:"last_look,omitzero"`
+	Summary               *Words      `json:"summary"`
 }
 
 // Lead is the first line of the look task: Production check of <KEY>: <title>. The title is a
@@ -436,13 +483,18 @@ const (
 // (KeptDecisionsRecord).
 //
 // The facts and the first act that dispatch://INFRA-2614's R3 gives each shape: the shape, the
-// generation the tree is open at, whether the root holds an admission slot, the phase the root
-// stands in, whether the hand-over that carried a root in brought its design gate (GateCarried)
-// and whether its pull request has merged (Merged), whether the daemon starts the worker of that
-// phase, whether a member of the tree runs, the gate step by step, the steps the deployment gates,
-// the first act as words (FirstAct, such as claim, write_spec, decompose, request_approval and
-// register_gate), whether the architect decomposes the tree, what the root's own first phase waits
-// for (such as gate, slot, children and blockers), and whether nothing else starts the tree.
+// run the tree is open at (Generation: workflow's record.Issue.TreeRun), whether the root holds an
+// admission slot, the phase the root stands in, whether the hand-over that carried a root in
+// brought its design gate (GateCarried) and whether its pull request has merged (Merged), and,
+// where that merge went into another issue's branch, which is no merge of the root and leaves it
+// in merging, that pull request (MergedPullRequest, owner/name#n) and the branch it merged into
+// (MergedInto); whether the daemon starts the worker of that phase, whether a member of the tree
+// runs, the gate step by step, the steps the deployment gates, the first act as words (FirstAct,
+// such as claim, write_spec, decompose, request_approval and register_gate), whether the
+// architect decomposes the tree, what the root's own first phase waits for (such as gate, slot,
+// children and blockers), and whether nothing else starts the tree. What a merged root does next,
+// and who closes a root whose merge went into another issue's branch, is the root architect's
+// prompt's (go/architect-root.md).
 type ArchitectStartRecord struct {
 	TaskHead
 	Shape              string          `json:"shape"`
@@ -451,6 +503,8 @@ type ArchitectStartRecord struct {
 	Phase              phase.Phase     `json:"phase"`
 	GateCarried        *bool           `json:"gate_carried,omitempty"`
 	Merged             bool            `json:"merged,omitempty"`
+	MergedPullRequest  string          `json:"merged_pull_request,omitempty"`
+	MergedInto         string          `json:"merged_into,omitempty"`
 	DaemonStartsWorker *bool           `json:"daemon_starts_worker,omitempty"`
 	MembersRun         bool            `json:"members_run,omitempty"`
 	Gates              []ArchitectGate `json:"gates,omitempty"`

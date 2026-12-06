@@ -847,9 +847,10 @@ func TestAReturnOfTwoTasksOntoALostStepWritesTheIssueOnceAndStopsTheTask(t *test
 	if starts := startsOfTask(t, pool, cwParent, claim.RoleImplementer, "b"); len(starts) != 1 || starts[0].Phase != phase.Implementing {
 		t.Fatalf("the implementer's starts of task b after the return = %+v, want one, of implementing", starts)
 	}
+	// Task c needs task a, so it waits for the stopped task, and the notice names it.
 	stopped := noticesOf(t, pool, cwParent, "task-stopped")
 	wantNotice := record.Notice{Kind: texts.TaskStopped, Issue: cwParent, Role: deploymentChecker, Phase: phase.Step, Task: "a",
-		Cause: texts.TaskStoppedLostRole, Step: 2}
+		Cause: texts.TaskStoppedLostRole, Step: 2, Waiting: []string{"c"}}
 	if len(stopped) != 1 || !reflect.DeepEqual(stopped[0], wantNotice) {
 		t.Fatalf("the task-stopped notices = %+v, want the one %+v", stopped, wantNotice)
 	}
