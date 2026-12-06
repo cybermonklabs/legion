@@ -81,23 +81,6 @@ func signOffsUnproved(t *testing.T, st *Store) []string {
 		where sign_off_unproved is not null and sign_off_unproved <> '' order by issue`)
 }
 
-// The migration's backfill reads the sign-offs an earlier release made from the store's records
-// alone. Each issue below stands past its acceptance and before any merger start: a later step,
-// the retro, or a hold for children. The sign-off is owed where the acceptance's run ended at the
-// issue's generation and either no start of the merge counted at that generation (no merge at
-// all, or one of an earlier run), or the step the task stands at was entered from accepting at
-// that generation by a move forward and waits for no agent and no children (phases.entry_from):
-// today's line in its retro, also held from it for a failed claim, and a plan's reviewer after
-// the owner's acceptance. It is used, and nothing is written, where that step was entered back
-// from the merge at that generation, and there is none where the acceptance's counted run is of
-// an earlier generation. Every other issue gets the reason the records prove neither: a merge an
-// earlier release moved uncounted, a merge of the generation beside a step that waits for its
-// agent, a hold for children, an entry of an earlier run or one from a held parent's release,
-// an acceptance an earlier release left uncounted, one whose row names another role or none, and
-// one no start counted at all, whose row is written. A legacy acceptance the boot opened with no
-// moment is backfilled from the records alone. An issue in accepting or in merging and a plan with
-// no acceptance get nothing.
-//
 // After a rollback to a release before step_starts, whose roll forward runs again before this
 // migration, an issue that release moved from the acceptance into a merge held for children is
 // unproved, since that release may have started a merger the store never counted; one it moved
