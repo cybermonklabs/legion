@@ -24,6 +24,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -190,6 +191,16 @@ type Spec struct {
 	// it implements to its close at hour 24. Off by default so the golden files keep their
 	// recorded rows.
 	CheckedTree bool
+	// Coalesce has the daemon's publisher publish only the last value of each issue's field in
+	// each batch of Coalesce observations, to show whether such a publisher moves Dispatch's
+	// Legion metrics. The observations, in time order with ties in the order this rig recorded
+	// them, are cut into consecutive batches of Coalesce, and of each batch only the last
+	// observation of each issue's field is written, at its own time
+	// (coalesce). Zero writes every observation without cutting them, and one cuts them into
+	// batches of one, which keeps every observation, row for row. The issues, events, handoffs and
+	// pull requests are written whole, and the Fixture's fields that come from the observations
+	// are read off the ones written (readObservations).
+	Coalesce int
 }
 
 // spacing is how long before the tree after it each tree opens.
@@ -231,8 +242,8 @@ type Fixture struct {
 	// Checked is the keys of the issues of Spec.CheckedTree's tree that ran its plan, which are
 	// the ones of that tree that carry Legion phase work.
 	Checked []string
-	// Phases is the keys the sampler recorded in each phase, by the daemon's own phase name. A
-	// caller reads it to state which of legion.PhaseColumns the history reaches.
+	// Phases is the keys the written observations put in each phase, by the daemon's own phase
+	// name. A caller reads it to state which of legion.PhaseColumns the history reaches.
 	Phases map[string][]string
 	// SlotHours is how long each issue that held an admission slot of its own held it, from the
 	// slot observations Write wrote as a history of taking one and giving it up.
@@ -244,6 +255,10 @@ type Fixture struct {
 	// earliest close of an issue with Legion phase work, the first day a Legion measure has
 	// input.
 	FirstObserved, FirstFinished time.Time
+	// Observations is how many observations Write wrote, and Sampled how many the sampler
+	// recorded before Spec.Coalesce kept the last value of each field per batch. Without
+	// Coalesce the two are equal.
+	Observations, Sampled int
 }
 
 // Summary is one line naming the history and its counts, which Seed logs and a command prints.
@@ -269,6 +284,16 @@ func Seed(t testing.TB, pool *store.Pool, spec Spec) Fixture {
 // project's row is written where the project has none and kept where it has one, so the history
 // can join a project another history, or a person, made first.
 func Write(ctx context.Context, pool *store.Pool, spec Spec) (Fixture, error) {
+	run := build(spec)
+	if err := run.write(ctx, pool); err != nil {
+		return Fixture{}, err
+	}
+	return run.fixture, nil
+}
+
+// build makes the rows of the history spec names, and the Fixture that answers them, and writes
+// nothing, so a check of the rows alone needs no database.
+func build(spec Spec) *seeding {
 	if spec.Project == "" {
 		spec.Project = defaultProject
 	}
@@ -304,16 +329,14 @@ func Write(ctx context.Context, pool *store.Pool, spec Spec) (Fixture, error) {
 	if spec.CheckedTree {
 		run.tree(index, checkedPlan)
 	}
+	run.keepObservations()
 	for index, key := range run.rows.issueKeys {
 		closed := run.rows.issueClosed[index]
 		if closed != nil && run.phaseWork[key] && (run.fixture.FirstFinished.IsZero() || closed.Before(run.fixture.FirstFinished)) {
 			run.fixture.FirstFinished = *closed
 		}
 	}
-	if err := run.write(ctx, pool); err != nil {
-		return Fixture{}, err
-	}
-	return run.fixture, nil
+	return run
 }
 
 // The trees of SeedOneTree's history, by their index in Fixture.Roots, which is the order Write
@@ -1174,8 +1197,99 @@ func (s *seeding) observe(issue, field, value string, at time.Time) {
 	s.rows.observeFields = append(s.rows.observeFields, field)
 	s.rows.observeValues = append(s.rows.observeValues, value)
 	s.rows.observeAt = append(s.rows.observeAt, at)
-	if s.fixture.FirstObserved.IsZero() || at.Before(s.fixture.FirstObserved) {
-		s.fixture.FirstObserved = at
+}
+
+// keepObservations counts the observations the sampler recorded (Fixture.Sampled), keeps those a
+// publisher of Spec.Coalesce would publish (coalesce), and reads the Fixture's observation fields
+// off what it kept (readObservations).
+func (s *seeding) keepObservations() {
+	s.fixture.Sampled = len(s.rows.observeAt)
+	s.coalesce()
+	s.readObservations()
+}
+
+// coalesce keeps of the observations the ones a daemon publisher that publishes only the last
+// value of each field per batch of Spec.Coalesce would publish. It cuts the observations, in time
+// order with ties in the order they were recorded, into consecutive batches of Spec.Coalesce, and
+// of each batch keeps the last observation of each issue's field, at its own time. The rows it
+// keeps stay in the order they were recorded, so the ids the insert gives them, by which a reader
+// orders two observations of one moment (metrics' ReadProject reads by observed_at, id), keep
+// their order too.
+//
+// A Spec.Coalesce of zero leaves the rows alone. One runs the same cut, into batches of one, each
+// of which keeps its one row, so a cut that kept any other observation than the last of a field
+// in its batch would change even that history, and the checks of it that the history of no
+// Coalesce passes would fail.
+func (s *seeding) coalesce() {
+	size := s.spec.Coalesce
+	if size <= 0 {
+		return
+	}
+	r := &s.rows
+	order := make([]int, len(r.observeAt))
+	for row := range order {
+		order[row] = row
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return r.observeAt[a].Compare(r.observeAt[b]) })
+	type field struct{ issue, name string }
+	keep := make([]bool, len(order))
+	published := map[field]bool{}
+	for start := 0; start < len(order); start += size {
+		clear(published)
+		batch := order[start:min(start+size, len(order))]
+		for index := len(batch) - 1; index >= 0; index-- {
+			row := batch[index]
+			if key := (field{r.observeIssues[row], r.observeFields[row]}); !published[key] {
+				published[key] = true
+				keep[row] = true
+			}
+		}
+	}
+	kept := 0
+	for row, publish := range keep {
+		if !publish {
+			continue
+		}
+		r.observeIssues[kept], r.observeFields[kept] = r.observeIssues[row], r.observeFields[row]
+		r.observeValues[kept], r.observeAt[kept] = r.observeValues[row], r.observeAt[row]
+		kept++
+	}
+	r.observeIssues, r.observeFields = r.observeIssues[:kept], r.observeFields[:kept]
+	r.observeValues, r.observeAt = r.observeValues[:kept], r.observeAt[:kept]
+}
+
+// readObservations sets the Fixture's fields that come from the observations off the rows write
+// writes, so they answer the history the database holds whether or not coalesce dropped rows:
+// how many observations it holds, the oldest of them, the keys each phase observation names and
+// the hours each issue held a slot. An issue holds a slot from an observation of a slot number to
+// the next `null` of its slot, and a number observed while it holds one keeps the stretch going.
+// Every stretch ends: each issue's slot observations are recorded in time order, which coalesce
+// keeps, and the last of them is the `null` of its last slot stretch, which coalesce keeps as the
+// last value of that field in its batch.
+func (s *seeding) readObservations() {
+	r := &s.rows
+	s.fixture.Observations = len(r.observeAt)
+	taken := map[string]time.Time{}
+	for row, at := range r.observeAt {
+		issue, value := r.observeIssues[row], r.observeValues[row]
+		if s.fixture.FirstObserved.IsZero() || at.Before(s.fixture.FirstObserved) {
+			s.fixture.FirstObserved = at
+		}
+		switch r.observeFields[row] {
+		case legion.FieldPhase:
+			// phases writes each phase with %q, which Unquote reverses.
+			phase, _ := strconv.Unquote(value)
+			s.fixture.Phases[phase] = append(s.fixture.Phases[phase], issue)
+		case legion.FieldSlot:
+			since, holds := taken[issue]
+			switch {
+			case value == "null" && holds:
+				s.fixture.SlotHours[issue] += at.Sub(since).Hours()
+				delete(taken, issue)
+			case value != "null" && !holds:
+				taken[issue] = at
+			}
+		}
 	}
 }
 
@@ -1187,7 +1301,6 @@ func (s *seeding) phases(issue string, at func(float64) time.Time, marks []phase
 	}
 	for _, mark := range marks {
 		s.observe(issue, legion.FieldPhase, fmt.Sprintf("%q", mark.phase), at(mark.hour))
-		s.fixture.Phases[mark.phase] = append(s.fixture.Phases[mark.phase], issue)
 	}
 }
 
@@ -1201,7 +1314,6 @@ func (s *seeding) slot(issue string, index int, taken, released time.Time) {
 	}
 	s.observe(issue, legion.FieldSlot, fmt.Sprintf("%d", index), taken)
 	s.observe(issue, legion.FieldSlot, "null", released)
-	s.fixture.SlotHours[issue] += released.Sub(taken).Hours()
 }
 
 // claim writes one role's turn on the issue: the moment the role started to work and the moment
