@@ -13,7 +13,7 @@ import (
 
 // setCursorFillPace sets fill's batch size and progress period for the length of t, so a test
 // forces a multi-batch pass over a small fixture and sees its progress lines.
-func setCursorFillPace(t *testing.T, fill *cursorFill, size int, every time.Duration) {
+func setCursorFillPace(t *testing.T, fill *CursorFill, size int, every time.Duration) {
 	t.Helper()
 	prevSize, prevEvery := *fill.batchSize, *fill.progressEvery
 	t.Cleanup(func() { *fill.batchSize, *fill.progressEvery = prevSize, prevEvery })
@@ -24,6 +24,25 @@ func setCursorFillPace(t *testing.T, fill *cursorFill, size int, every time.Dura
 // logs its start, intermediate progress lines, finish line with issue/batch counts and duration,
 // and logs its single nothing-to-do line when called again after done is true.
 func TestThePriorityMembersFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault) and the batch size and the
+	// progress interval every fill of this package reads.
+	priorityMembersPassLogs(t, &PriorityMembersFill)
+}
+
+// TestThePriorityMembersFieldsFillLogsItsStartItsProgressAndItsFinish verifies the same lines of
+// FillPriorityMembersFields, the fill of the fields priority_members stores, with its own record
+// (priority_members_fields_fill) read done before and after.
+func TestThePriorityMembersFieldsFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault) and the batch size and the
+	// progress interval every fill of this package reads.
+	priorityMembersPassLogs(t, &PriorityMembersFieldsFill)
+}
+
+// priorityMembersPassLogs runs pass over a fresh store of 12 issues in batches of 4, and holds the
+// lines it logs and its record's done before and after, then runs it again and holds it to its
+// nothing-to-do line.
+func priorityMembersPassLogs(t *testing.T, pass *CursorFill) {
+	t.Helper()
 	ctx := context.Background()
 	database := migratedEmptyStore(t)
 
@@ -48,35 +67,35 @@ func TestThePriorityMembersFillLogsItsStartItsProgressAndItsFinish(t *testing.T)
 		t.Fatalf("clear priority_members: %v", err)
 	}
 
-	setCursorFillPace(t, &priorityMembersFill, 4, 0)
+	setCursorFillPace(t, pass, 4, 0)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 
-	doneBefore, err := database.PriorityMembersFillDone(ctx)
+	doneBefore, err := pass.Done(ctx, database)
 	if err != nil {
 		t.Fatalf("read done before fill: %v", err)
 	}
 	if doneBefore {
-		t.Fatal("priority_members_fill.done = true before fill ran, want false")
+		t.Fatalf("%s.done = true before fill ran, want false", pass.table)
 	}
 
-	processed, err := database.FillPriorityMembers(ctx)
+	processed, err := pass.Run(ctx, database)
 	if err != nil {
-		t.Fatalf("fill priority_members: %v", err)
+		t.Fatalf("run the %s fill: %v", pass.name, err)
 	}
 	if processed != issueCount {
-		t.Errorf("FillPriorityMembers processed %d issues, want %d", processed, issueCount)
+		t.Errorf("the %s fill processed %d issues, want %d", pass.name, processed, issueCount)
 	}
 
-	doneAfter, err := database.PriorityMembersFillDone(ctx)
+	doneAfter, err := pass.Done(ctx, database)
 	if err != nil {
 		t.Fatalf("read done after fill: %v", err)
 	}
 	if !doneAfter {
-		t.Error("priority_members_fill.done = false after fill finished, want true")
+		t.Errorf("%s.done = false after fill finished, want true", pass.table)
 	}
 
-	began := oneLine(t, records, priorityMembersFillBeganLine)
+	began := oneLine(t, records, pass.beganLine)
 	if from := loggedAttr(t, began, "from_key").String(); from != "" {
 		t.Errorf("from_key = %q, want empty cursor", from)
 	}
@@ -84,7 +103,7 @@ func TestThePriorityMembersFillLogsItsStartItsProgressAndItsFinish(t *testing.T)
 		t.Errorf("batch = %d, want 4", batch)
 	}
 
-	filling := loggedLines(records, priorityMembersFillFillingLine)
+	filling := loggedLines(records, pass.fillingLine)
 	if len(filling) == 0 {
 		t.Fatal("expected at least one intermediate progress line")
 	}
@@ -97,7 +116,7 @@ func TestThePriorityMembersFillLogsItsStartItsProgressAndItsFinish(t *testing.T)
 		climbed = issues
 	}
 
-	finished := oneLine(t, records, priorityMembersFillFinishedLine)
+	finished := oneLine(t, records, pass.finishedLine)
 	if issues := loggedAttr(t, finished, "issues").Int64(); issues != issueCount {
 		t.Errorf("finish issues = %d, want %d", issues, issueCount)
 	}
@@ -112,14 +131,14 @@ func TestThePriorityMembersFillLogsItsStartItsProgressAndItsFinish(t *testing.T)
 	after := &logtest.Recorder{}
 	restore := logtest.Swap(t, after)
 	defer restore()
-	again, err := database.FillPriorityMembers(ctx)
+	again, err := pass.Run(ctx, database)
 	if err != nil {
 		t.Fatalf("run finished fill again: %v", err)
 	}
 	if again != 0 {
-		t.Errorf("second FillPriorityMembers processed %d issues, want 0", again)
+		t.Errorf("the second %s fill processed %d issues, want 0", pass.name, again)
 	}
-	oneLine(t, after, priorityMembersFillNothingLine)
+	oneLine(t, after, pass.nothingLine)
 }
 
 // TestPriorityMembersFillWaitsForTransactionsOlderThanTheMigration proves that FillPriorityMembers

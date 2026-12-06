@@ -86,8 +86,9 @@ esac
 readonly before_deploy
 
 readonly forms=(reads)
-readonly reads_per_form=200 stop_after=21 slow_read_us=1000000 bound_ms=200
-readonly max_time_s=60 fleet_wait_s=10800 log_window_s=7200 log_pause_s=30 log_pauses=20
+# The probe's numbers, `reads_per_form`, `stop_after`, `slow_read_us`, `bound_ms`, `log_window_s`,
+# `log_pause_s` and `log_pauses`, are lib.sh's, which `probe_numbers` sets.
+readonly max_time_s=60 fleet_wait_s=10800
 readonly agent_prefix=priority-page-production
 # The fixture of the page's first-page request, beside this script.
 page_request="$(dirname "${BASH_SOURCE[0]}")/priority-page-request.json"
@@ -118,6 +119,7 @@ printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 if ((before_deploy)); then wanted=no; else wanted=yes; fi
 readonly wanted
 
+probe_numbers
 probe_inputs
 if ((replay)); then
   # A look that reads back an earlier probe: it sends nothing.
@@ -175,19 +177,22 @@ else
   printf 'PROBE_ID=%s PROBE_AT=%s PROBE_STOPPED=%s\n' "$probe_id" "$probe_at" "$stopped"
 fi
 readonly probe_id probe_at probe_at_s stopped
-if [[ "$stopped" == none ]]; then sent=$reads_per_form; else sent=$((10#${stopped#*:})); fi
-readonly sent
+# `reads_sent`: the reads the probe sent of its one form. This look's counts take names of their
+# own: lib.sh's probe of forms keeps its counts per form as `sent`, `held`, `over`,
+# `failed_status` and `statuses`.
+if [[ "$stopped" == none ]]; then reads_sent=$reads_per_form; else reads_sent=$((10#${stopped#*:})); fi
+readonly reads_sent
 
 # Fourth: the probe's lines in the container logs, GET /api/v1/issues under its user agent, from
-# PROBE_AT to two hours after it. read_log sets `held`, `over` (over the bound), `failed_status`
-# and `statuses`, and writes each elapsed_ms to $work/elapsed.
+# PROBE_AT to two hours after it. read_log sets `reads_held`, `reads_over` (over the bound),
+# `reads_failed_status` and `reads_statuses`, and writes each elapsed_ms to $work/elapsed.
 printf -v log_until 'timestamp<="%s"' "$(stamp $((probe_at_s + log_window_s)))"
 readonly log_terms=("textPayload:\"user_agent=$agent_prefix/$probe_id\"" "timestamp>=\"$probe_at\"" "$log_until")
 read_log() {
   local line status elapsed
   local -a lines
   access_log "${log_terms[@]}"
-  held=0 over=0 failed_status=0 statuses=''
+  reads_held=0 reads_over=0 reads_failed_status=0 reads_statuses=''
   : >"$work/elapsed"
   mapfile -t lines <"$work/log"
   for line in "${lines[@]}"; do
@@ -197,59 +202,63 @@ read_log() {
       continue
     request_fields "$line" "a line of probe $probe_id"
     printf '%d\n' "$elapsed" >>"$work/elapsed"
-    held=$((held + 1))
-    ((elapsed <= bound_ms)) || over=$((over + 1))
+    reads_held=$((reads_held + 1))
+    ((elapsed <= bound_ms)) || reads_over=$((reads_over + 1))
     if ((status != 200)); then
-      failed_status=$((failed_status + 1))
-      statuses="${statuses:+$statuses }$status"
+      reads_failed_status=$((reads_failed_status + 1))
+      reads_statuses="${reads_statuses:+$reads_statuses }$status"
     fi
   done
 }
 # complete: whether the log holds a line of each read the probe sent.
-complete() { ((held >= sent)); }
-probe_log_wait
-((held > 0)) ||
+complete() { ((reads_held >= reads_sent)); }
+probe_log_wait complete read_log
+((reads_held > 0)) ||
   cannot_measure "no line of probe $probe_id reached the log in $((log_pause_s * log_pauses / 60)) minutes: its User-Agent header did not reach it"
-printf 'the log holds %d lines of probe %s, of the %d reads it sent\n' "$held" "$probe_id" "$sent"
+printf 'the log holds %d lines of probe %s, of the %d reads it sent\n' "$reads_held" "$probe_id" "$reads_sent"
 
 # Fifth: the p90 by the server's clock.
 failed=0 missing=0 restart=0
 over_bound() {
-  printf 'the first rows: p90 %d ms over %d reads, over %d ms\n' "$(p90 "$work/elapsed")" "$held" "$bound_ms"
+  printf 'the first rows: p90 %d ms over %d reads, over %d ms\n' "$(p90 "$work/elapsed")" "$reads_held" "$bound_ms"
   failed=1
 }
 if [[ "$stopped" != none ]]; then
   # 21 lines over 200 ms put the p90 of any 200 reads over 200 ms; fewer say the network was slow
   # and the server was not, and a new probe is owed.
-  if ((over >= stop_after)); then
+  if ((reads_over >= stop_after)); then
     over_bound
-  elif ((held < sent)); then
+  elif ((reads_held < reads_sent)); then
     missing=1
   else
     printf 'the first rows: stopped after %d reads, %d of them over %d ms on the server\n' \
-      "$sent" "$over" "$bound_ms"
+      "$reads_sent" "$reads_over" "$bound_ms"
     restart=1
   fi
-elif ((held >= sent)); then
+elif ((reads_held >= reads_sent)); then
   value="$(p90 "$work/elapsed")"
   if ((value > bound_ms)); then
     over_bound
   else
-    printf 'the first rows: p90 %d ms over %d reads, at most %d ms\n' "$value" "$held" "$bound_ms"
+    printf 'the first rows: p90 %d ms over %d reads, at most %d ms\n' "$value" "$reads_held" "$bound_ms"
   fi
-elif ((over >= stop_after)); then
+elif ((reads_over >= stop_after)); then
   # The lines still missing cannot bring the p90 of 200 reads back to 200 ms.
   over_bound
 else
   missing=1
 fi
 if ((missing)); then
-  printf 'the first rows: %d of the %d reads sent are in the log\n' "$held" "$sent"
+  printf 'the first rows: %d of the %d reads sent are in the log\n' "$reads_held" "$reads_sent"
 fi
-if ((failed_status > 0)); then
-  printf 'the first rows: %d of the lines answered a status other than 200 (%s)\n' "$failed_status" "$statuses"
+if ((reads_failed_status > 0)); then
+  printf 'the first rows: %d of the lines answered a status other than 200 (%s)\n' "$reads_failed_status" "$reads_statuses"
   failed=1
 fi
 
 ((failed == 0)) || exit 1
-probe_ends "$missing" "$restart"
+probe_waits 'two hours'
+if ((again_s)); then
+  printf 'read again at or after %s with %s\n' "$(stamp "$again_s")" "$again_with"
+  exit 3
+fi
