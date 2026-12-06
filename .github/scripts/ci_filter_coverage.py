@@ -2091,13 +2091,11 @@ ENV_ALLOWED = frozenset({
     # The env of the wait step of each browser leg of dispatch-browser.yaml and of the two tool
     # fallbacks, which .github/scripts/wait-in-place.sh reads: STEP_TIMEOUT_MINUTES, the step's
     # timeout-minutes, which the wait's own limit stays within; WAIT_CHECK_RUN_ID, the job's own
-    # check run; WAIT_MERGE_GROUP_WORK, BASE_SHA and HEAD_REF, which say whether the run may carry
-    # the marker of a producer cancelled from outside and what the classifier reads (HEAD_SHA is
-    # above); and WAIT_IN_PLACE_PRODUCERS, a fallback's producer jobs. The multiprocess, embedder
-    # and visual jobs run go commands, and around_job reads the env of every step of a job. go
-    # reads none of them.
-    "BASE_SHA", "HEAD_REF", "STEP_TIMEOUT_MINUTES", "WAIT_CHECK_RUN_ID", "WAIT_IN_PLACE_PRODUCERS",
-    "WAIT_MERGE_GROUP_WORK",
+    # check run; WAIT_MERGE_GROUP_WORK, which says whether the run may carry the marker of a
+    # producer cancelled from outside; and WAIT_IN_PLACE_PRODUCERS, a fallback's producer jobs. The
+    # multiprocess, embedder and visual jobs run go commands, and around_job reads the env of every
+    # step of a job. go reads none of them.
+    "STEP_TIMEOUT_MINUTES", "WAIT_CHECK_RUN_ID", "WAIT_IN_PLACE_PRODUCERS", "WAIT_MERGE_GROUP_WORK",
     "LEGION_E2E", "LEGION_E2E_DISPATCH_STACK", "LEGION_E2E_ENVOY_STACK", "LEGION_E2E_PG_DSN",
     # Where a live test writes its evidence: the daemon's own log file, and the step-models
     # chain's directory. The chain writes its records, transcripts, captures and verdicts to that

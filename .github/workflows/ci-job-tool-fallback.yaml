@@ -63,9 +63,6 @@ jobs:
           WAIT_IN_PLACE_PRODUCERS: ci-images
           WAIT_CHECK_RUN_ID: ${{ job.check_run_id }}
           WAIT_MERGE_GROUP_WORK: ${{ inputs.merge-group-base != '' && 'true' || '' }}
-          BASE_SHA: ${{ github.event.merge_group.base_sha || inputs.merge-group-base }}
-          HEAD_SHA: ${{ github.event.merge_group.head_sha || github.sha }}
-          HEAD_REF: ${{ github.event.merge_group.head_ref || github.ref }}
         run: .github/scripts/wait-in-place.sh --step "Fill the copy of every tool asset the package does not hold"
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-packages-blob-is-read-for-every-mirrored-row

@@ -31,9 +31,9 @@
 # GITHUB_SERVER_URL, GITHUB_OUTPUT as Actions sets them; STEP_TIMEOUT_MINUTES, the wait step's
 # timeout-minutes; WAIT_CHECK_RUN_ID, the job's own ${{ job.check_run_id }}, which finds the name
 # prefix of a ci.yaml that another workflow calls (`approval / `); WAIT_MERGE_GROUP_WORK, `true` on
-# a replacement run the router validated; BASE_SHA, HEAD_SHA and HEAD_REF, which the classifier
-# reads. CI_OK_REPLACE_SCRIPT replaces the classifier (default: ci-ok-replace.sh beside this file)
-# and WAIT_POLL_SECONDS the 10 seconds of the polling grid; both are seams of the tests.
+# a replacement run the router validated. CI_OK_REPLACE_SCRIPT replaces the classifier (default:
+# ci-ok-replace.sh beside this file) and WAIT_POLL_SECONDS the 10 seconds of the polling grid; both
+# are seams of the tests.
 #
 # The schedule, in fake-clock words the tests check (entry is second 0):
 #   * The first discovery reads the run's jobs (`jobs?filter=latest`, 30 to a page: page 1, then

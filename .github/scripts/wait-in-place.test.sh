@@ -52,8 +52,8 @@
 #   settings GH_NO_UPDATE_NOTIFIER, GH_PROMPT_DISABLED, GH_TELEMETRY=false, DO_NOT_TRACK, NO_COLOR;
 #   STEP_TIMEOUT_MINUTES (35 for shard and alone, 31 for multiprocess, 50 for a fallback, as the
 #   plan sets them, or a row's shorter one), JOB_TIMEOUT_MINUTES, WAIT_CHECK_RUN_ID (the consumer
-#   job's id in the list), WAIT_MERGE_GROUP_WORK, BASE_SHA, HEAD_SHA, HEAD_REF, and in fallback
-#   mode WAIT_IN_PLACE_PRODUCERS=ci-images;
+#   job's id in the list), WAIT_MERGE_GROUP_WORK, and in fallback mode
+#   WAIT_IN_PLACE_PRODUCERS=ci-images;
 #   CI_OK_REPLACE_SCRIPT, the plan's seam for the classifier: the classifier stand-in below, or
 #   testdata/wait-in-place/classify-fault.sh in S19;
 #   PATH, with the fake clock's date, sleep and timeout first (S35's own tools before them, and
@@ -115,10 +115,9 @@
 # keeps its call: `classify <jobs file> <producer job name>`. It refuses (exit 2, naming each
 # fault on stderr) a call whose jobs file is not one JSON array of job objects each with its
 # steps, made from a directory without .github/workflows/ci.yaml, or without GH_TOKEN,
-# GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_SERVER_URL, BASE_SHA, HEAD_SHA or HEAD_REF; else, after
-# the row's scripted delay on the fake clock, prints `<producer job name>\t<class>` with the row's
-# scripted class and exits 0. It logs each call: its time, arguments, environment and a copy of the
-# jobs file.
+# GITHUB_REPOSITORY, GITHUB_RUN_ID or GITHUB_SERVER_URL; else, after the row's scripted delay on the
+# fake clock, prints `<producer job name>\t<class>` with the row's scripted class and exits 0. It
+# logs each call: its time, arguments, environment and a copy of the jobs file.
 #
 # CI runs it in ci.yaml's test job.
 set -euo pipefail
@@ -432,7 +431,7 @@ if ! jq -e 'type == "array" and length > 0 and all(.[]; type == "object" and (.i
   problems+=("the jobs file is not one JSON array of job objects, each with its steps")
 fi
 [ -f .github/workflows/ci.yaml ] || problems+=(".github/workflows/ci.yaml is not in its working directory, $PWD")
-for var in GH_TOKEN GITHUB_REPOSITORY GITHUB_RUN_ID GITHUB_SERVER_URL BASE_SHA HEAD_SHA HEAD_REF; do
+for var in GH_TOKEN GITHUB_REPOSITORY GITHUB_RUN_ID GITHUB_SERVER_URL; do
   [ -n "${!var:-}" ] || problems+=("$var is not set")
 done
 answer=$(awk -F '\t' -v n="$name" '$1 == n { print $2 "\t" $3; exit }' "$case_dir/classify")
@@ -440,7 +439,7 @@ answer=$(awk -F '\t' -v n="$name" '$1 == n { print $2 "\t" $3; exit }' "$case_di
 printf '%s\n' "${problems[@]}" | jq -R . | jq -sc --arg t "$start" --arg name "$name" --arg copy "$copy" \
   --arg cwd "$PWD" --arg pid "$$" \
   '{event: "call", t: ($t | tonumber), pid: $pid, name: $name, jobs: $copy, cwd: $cwd,
-    problems: map(select(. != "")), env: $ENV | with_entries(select(.key | test("^(GH_TOKEN|GITHUB_REPOSITORY|GITHUB_RUN_ID|GITHUB_SERVER_URL|BASE_SHA|HEAD_SHA|HEAD_REF|GH_READ_DEADLINE|CI_OK_REPLACE_STATE)$")))}' \
+    problems: map(select(. != "")), env: $ENV | with_entries(select(.key | test("^(GH_TOKEN|GITHUB_REPOSITORY|GITHUB_RUN_ID|GITHUB_SERVER_URL|GH_READ_DEADLINE|CI_OK_REPLACE_STATE)$")))}' \
   >> "$case_dir/classify.log"
 if [ "${#problems[@]}" -gt 0 ]; then
   printf 'ci-ok-replace.sh classify (the stand-in): %s\n' "${problems[@]}" >&2
@@ -533,11 +532,10 @@ run_case() {
     expect "the stand-in GitHub started" false
     return 0
   fi
-  local port base_sha='' head_sha=$SHA_HEAD head_ref=$c_ref
+  local port
   port=$(< "$case_dir/http-port")
-  if [ "$c_event" = merge_group ] || [ "$c_event" = workflow_dispatch ]; then
-    base_sha=$SHA_BASE
-  fi
+  # No merge group base, head or ref: the wait steps bind none, so every case runs the wait and the
+  # classifier's classify mode without them, as a runner does.
   local -a env=(
     HOME="$work/home" LANG=C.UTF-8 PATH="${c_path_prefix:+$c_path_prefix:}$c_bin:$base_path"
     TMPDIR="$case_dir/tmp" RUNNER_TEMP="$case_dir/runner-temp" GITHUB_ACTIONS=true
@@ -551,7 +549,6 @@ run_case() {
     HTTP_PROXY="http://127.0.0.1:$port" http_proxy="http://127.0.0.1:$port" NO_PROXY= no_proxy=
     STEP_TIMEOUT_MINUTES="$c_minutes" JOB_TIMEOUT_MINUTES="$c_job_minutes"
     WAIT_CHECK_RUN_ID="$c_consumer" WAIT_MERGE_GROUP_WORK="$c_flag"
-    BASE_SHA="$base_sha" HEAD_SHA="$head_sha" HEAD_REF="$head_ref"
     CI_OK_REPLACE_SCRIPT="$c_classifier" WAIT_TEST_CLOCK="$case_dir" WAIT_TEST_CASE="$case_dir"
     WAIT_TEST_STAND_IN="$stand_in" PYTHONDONTWRITEBYTECODE=1
   )
@@ -1319,9 +1316,9 @@ case_S11() {
   expect "from the checkout's root" "$(is "$(jq -r .cwd <<< "$call")" "$repo_root")"
   expect "with the run's environment and no CI_OK_REPLACE_STATE ($(jq -c .env <<< "$call"))" \
     "$(is "$(jq -cS '.env | del(.GH_READ_DEADLINE)' <<< "$call")" \
-      "$(jq -ncS --arg ref "$QUEUE_REF" --arg run "$RUN_BROWSER" --arg base "$SHA_BASE" --arg head "$SHA_HEAD" \
+      "$(jq -ncS --arg run "$RUN_BROWSER" \
         '{GH_TOKEN: "test-token", GITHUB_REPOSITORY: "cybermonklabs/legion", GITHUB_RUN_ID: $run,
-          GITHUB_SERVER_URL: "http://github.localhost", BASE_SHA: $base, HEAD_SHA: $head, HEAD_REF: $ref}')")"
+          GITHUB_SERVER_URL: "http://github.localhost"}')")"
   expect "with GH_READ_DEADLINE at the decision deadline, +49" \
     "$(is "$(jq -r '.env.GH_READ_DEADLINE // ""' <<< "$call")" "$((ENTRY + 49))")"
   expect_jobs_file "$ID_BIN"
@@ -2727,6 +2724,7 @@ report_S37_reporter() {
     fi
     c_cwd=$tree c_wait=$script_dir/ci-ok-report.sh c_args=()
     c_env+=(JOB=dispatch-browser JOB_STATUS=failure EVENT=merge_group BASE_REF=refs/heads/main
+      BASE_SHA="$SHA_BASE" HEAD_SHA="$SHA_HEAD"
       RUNNER_NAME="$(jq -r --arg name "$consumer" '.[] | select(.name == $name) | .runner_name' "$case_dir/jobs.json")"
       CHANGES='{"result":"success","outputs":{"dispatch_browser":"true"}}')
     run_case
@@ -2914,7 +2912,7 @@ for call in 1 2 3; do
 done'
   c_cwd=$tree c_args=()
   c_env+=(CI_OK_REPLACE_STATE="$case_dir/replace-state" MERGE_GROUP_WORK_UPLOAD=
-    REAL_CLASSIFIER="$script_dir/ci-ok-replace.sh" HEAD_SHA="$head" HEAD_REF="$QUEUE_REF")
+    REAL_CLASSIFIER="$script_dir/ci-ok-replace.sh" BASE_SHA="$SHA_BASE" HEAD_SHA="$head" HEAD_REF="$QUEUE_REF")
   run_case
   expect_status 0
   local call kind expected actual

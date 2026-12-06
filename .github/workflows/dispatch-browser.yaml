@@ -47,9 +47,9 @@ on:
         description: >-
           The base commit of the merge group that a replacement run of ci.yaml stands in for, as
           ci.yaml's changes job validated it; empty on any other run, and where the caller passes
-          none. Each leg's wait step (.github/scripts/wait-in-place.sh) reads it as BASE_SHA, and a
-          value as the sign that the run may end with the marker of a producer cancelled from
-          outside.
+          none. Each leg's wait step (.github/scripts/wait-in-place.sh) reads only whether it is
+          empty (WAIT_MERGE_GROUP_WORK): a value is the sign that the run may end with the marker
+          of a producer cancelled from outside.
         type: string
         default: ""
 
@@ -212,9 +212,6 @@ jobs:
           STEP_TIMEOUT_MINUTES: 35 # this step's timeout-minutes, which the wait's own limit stays within
           WAIT_CHECK_RUN_ID: ${{ job.check_run_id }}
           WAIT_MERGE_GROUP_WORK: ${{ inputs.merge-group-base != '' && 'true' || '' }}
-          BASE_SHA: ${{ github.event.merge_group.base_sha || inputs.merge-group-base }}
-          HEAD_SHA: ${{ github.event.merge_group.head_sha || github.sha }}
-          HEAD_REF: ${{ github.event.merge_group.head_ref || github.ref }}
         run: |
           .github/scripts/wait-in-place.sh --caller "${{ inputs.job }}" --tools "gh yq" \
             --producer binaries --artifact "${{ inputs.job }}-binaries" \
@@ -426,9 +423,6 @@ jobs:
           STEP_TIMEOUT_MINUTES: 35 # this step's timeout-minutes, which the wait's own limit stays within
           WAIT_CHECK_RUN_ID: ${{ job.check_run_id }}
           WAIT_MERGE_GROUP_WORK: ${{ inputs.merge-group-base != '' && 'true' || '' }}
-          BASE_SHA: ${{ github.event.merge_group.base_sha || inputs.merge-group-base }}
-          HEAD_SHA: ${{ github.event.merge_group.head_sha || github.sha }}
-          HEAD_REF: ${{ github.event.merge_group.head_ref || github.ref }}
         run: |
           .github/scripts/wait-in-place.sh --caller "${{ inputs.job }}" --tools "gh yq" \
             --producer binaries --artifact "${{ inputs.job }}-binaries" \
@@ -675,9 +669,6 @@ jobs:
           STEP_TIMEOUT_MINUTES: 31 # this step's timeout-minutes, which the wait's own limit stays within
           WAIT_CHECK_RUN_ID: ${{ job.check_run_id }}
           WAIT_MERGE_GROUP_WORK: ${{ inputs.merge-group-base != '' && 'true' || '' }}
-          BASE_SHA: ${{ github.event.merge_group.base_sha || inputs.merge-group-base }}
-          HEAD_SHA: ${{ github.event.merge_group.head_sha || github.sha }}
-          HEAD_REF: ${{ github.event.merge_group.head_ref || github.ref }}
         run: .github/scripts/wait-in-place.sh --caller "${{ inputs.job }}" --producer dashboard --artifact "${{ inputs.job }}-dashboard"
       # why: .github/ci-notes/dispatch-browser.md#what-a-job-that-runs-rows-downloads-in-place-of-a-dashboard-build
       - name: Fail the leg when the run skipped the dashboard job
@@ -847,9 +838,6 @@ jobs:
           STEP_TIMEOUT_MINUTES: 31 # this step's timeout-minutes, which the wait's own limit stays within
           WAIT_CHECK_RUN_ID: ${{ job.check_run_id }}
           WAIT_MERGE_GROUP_WORK: ${{ inputs.merge-group-base != '' && 'true' || '' }}
-          BASE_SHA: ${{ github.event.merge_group.base_sha || inputs.merge-group-base }}
-          HEAD_SHA: ${{ github.event.merge_group.head_sha || github.sha }}
-          HEAD_REF: ${{ github.event.merge_group.head_ref || github.ref }}
         run: .github/scripts/wait-in-place.sh --caller "${{ inputs.job }}" --producer dashboard --artifact "${{ inputs.job }}-dashboard"
       # why: .github/ci-notes/dispatch-browser.md#what-a-job-that-runs-rows-downloads-in-place-of-a-dashboard-build
       - name: Fail the leg when the run skipped the dashboard job
@@ -971,9 +959,6 @@ jobs:
           STEP_TIMEOUT_MINUTES: 31 # this step's timeout-minutes, which the wait's own limit stays within
           WAIT_CHECK_RUN_ID: ${{ job.check_run_id }}
           WAIT_MERGE_GROUP_WORK: ${{ inputs.merge-group-base != '' && 'true' || '' }}
-          BASE_SHA: ${{ github.event.merge_group.base_sha || inputs.merge-group-base }}
-          HEAD_SHA: ${{ github.event.merge_group.head_sha || github.sha }}
-          HEAD_REF: ${{ github.event.merge_group.head_ref || github.ref }}
         run: .github/scripts/wait-in-place.sh --caller "${{ inputs.job }}" --producer dashboard --artifact "${{ inputs.job }}-dashboard"
       # why: .github/ci-notes/dispatch-browser.md#what-a-job-that-runs-rows-downloads-in-place-of-a-dashboard-build
       - name: Fail the leg when the run skipped the dashboard job

@@ -44,9 +44,6 @@ PRODUCERS = {job: (("ci-images",) if job in FALLBACKS else
              for job in JOBS}
 BINDINGS = {
     "WAIT_MERGE_GROUP_WORK": "${{ inputs.merge-group-base != '' && 'true' || '' }}",
-    "BASE_SHA": "${{ github.event.merge_group.base_sha || inputs.merge-group-base }}",
-    "HEAD_SHA": "${{ github.event.merge_group.head_sha || github.sha }}",
-    "HEAD_REF": "${{ github.event.merge_group.head_ref || github.ref }}",
 }
 FETCH = f"{SCRIPTS}/dispatch-browser-fetch-artifact.sh"
 REPORT = "./.github/actions/ci-ok-report"
@@ -779,13 +776,9 @@ def sha_bindings(docs, ci, job):
 
 def binding_mutations(docs, ci, job):
     sha_bindings(docs, ci, job)
-    for name, value in (("BASE_SHA", "${{ github.event.merge_group.base_sha }}"),
-                        ("HEAD_SHA", "${{ inputs.merge-group-head-sha }}"),
-                        ("HEAD_REF", "${{ inputs.merge-group-head-ref }}"),
-                        ("WAIT_MERGE_GROUP_WORK", "true")):
-        copied = {**docs, workflow_path(job): copy.deepcopy(docs[workflow_path(job)])}
-        wait_of(copied[workflow_path(job)], job)["env"][name] = value
-        refused(lambda: sha_bindings(copied, ci, job), f"S45 {name} wrong replacement binding")
+    copied = {**docs, workflow_path(job): copy.deepcopy(docs[workflow_path(job)])}
+    wait_of(copied[workflow_path(job)], job)["env"]["WAIT_MERGE_GROUP_WORK"] = "true"
+    refused(lambda: sha_bindings(copied, ci, job), "S45 WAIT_MERGE_GROUP_WORK wrong replacement binding")
     wired = copy.deepcopy(ci)
     wired["jobs"]["changes"].setdefault("outputs", {})["merge_group_base"] = "${{ steps.validate.outputs.base }}"
     for caller in ("dispatch-browser", *FALLBACKS):
@@ -1027,9 +1020,9 @@ def self_test(guard_source=None):
     refused(lambda: WorkflowEvaluator(ctx).evaluate("unknownFunction('x')"), "unknown expression function")
     print("PASS: evaluator positive/negative status, operands and missing properties")
     for event, supplied, expected in (
-            ("workflow_dispatch", "base-B", ("true", "base-B", "dispatch-head", "queue-ref")),
-            ("workflow_dispatch", "", ("", "", "dispatch-head", "queue-ref")),
-            ("merge_group", "", ("", "event-base", "event-head", "event-ref"))):
+            ("workflow_dispatch", "base-B", ("true",)),
+            ("workflow_dispatch", "", ("",)),
+            ("merge_group", "", ("",))):
         ctx = context()
         ctx["github"].update(event_name=event, ref="queue-ref")
         ctx["needs"]["changes"]["outputs"]["merge_group_base"] = supplied
@@ -1038,7 +1031,7 @@ def self_test(guard_source=None):
             ctx["github"]["event"]["merge_group"] = {"base_sha": "event-base", "head_sha": "event-head", "head_ref": "event-ref"}
         actual = tuple(rendered(value, ctx) for value in BINDINGS.values())
         assert actual == expected, f"S45 {event} input={supplied!r}: expected {expected}, got {actual}"
-    print("PASS: S45 bindings render the replacement's base, the head and the ref for each event")
+    print("PASS: S45 the eligibility flag renders true only where the replacement's base is passed")
     server = ArtifactServer("binaries")
     try:
         with zipfile.ZipFile(io.BytesIO(server.blobs[NEW_ID])) as archive:
