@@ -3,8 +3,7 @@
  * arrives after the landing has answered: the Inbox opened on an unread comment thread, on an
  * unread issue message thread and on an agent's reply, each whose reply cites an issue's spec; a
  * document page whose comment cites an issue; and a document page with an ask, a comment and
- * Referenced by rows. It measures the reads and waves of cold landings against the real server,
- * whose answers decide when each read can start, which a recording cannot answer for.
+ * Referenced by rows.
  *
  * Why this row exists. Spec v12's R9 of dispatch://INFRA-6276 says that a read that needs no other
  * read's answer goes out in the same draw as the reads beside it, so a late chunk delays a wave and

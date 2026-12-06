@@ -1,9 +1,7 @@
 /**
- * Two cold landings of a project's document page, whose route chunk and margin chunk have both
- * arrived before the landing answers, draw the page from the landing without its skeleton: the
- * page and the margin render in the commit the landing's answer starts, so the page's reads and
- * the margin's go out in one draw. It measures cold landings against the real server, whose
- * answer the row holds until the chunks have arrived, which a recording cannot answer for.
+ * Two cold landings of a project's document page, whose route chunk has arrived before the
+ * landing answers, draw the page from the landing without its skeleton: the page renders in the
+ * commit the landing's answer starts, so its reads and the margin's go out in one draw.
  *
  * Why this row exists. Check `3376056c` of dispatch://INFRA-6276 holds every page the landing row
  * drives to two waves of reads (R9). The tester of dispatch://INFRA-6276 measured, at `2baf5533`,
@@ -17,16 +15,20 @@
  * its skeleton after the landing has answered, and React holds the next reveal up to 300 ms after
  * that commit (its fallback throttle). In the loads that drew three waves, the margin's reads went
  * out at one reveal and the document's text read 298 ms later, at the next. Holding the landing's
- * answer until both chunks have arrived makes the skeleton certain where the page suspends, so this
- * row fails on every run where the landing row fails only when its timing falls that way.
+ * answer until the page's route chunk has arrived makes the skeleton certain where the page
+ * suspends, so this row fails on every run where the landing row fails only when its timing falls
+ * that way. The margin's chunk is not held for: the entry starts only the page's route chunk
+ * beside the landing read of a project's document page (`preloadRouteChunk` in `web/src/app.tsx`),
+ * so the page asks for the margin's chunk only once it draws, and the margin's cards start their
+ * reads in the margin's place whether or not that chunk has arrived (`MarginCardReads`).
  *
  * What a READ and a WAVE are is what `e2e/landing-reads.e2e.ts` says they are
  * (`e2e/landing-waves.ts`). The skeleton is the route's fallback (`IssuePageFallback` in
  * `web/src/app.tsx`), the `aria-busy` block that stands in `#main-content` while a page's code
  * loads.
  *
- * @stack real it holds the real server's landing until the page's chunks have arrived and reads
- * what the page draws from that answer, which a recording cannot time
+ * @stack real it holds the real server's landing until the page's route chunk has arrived and
+ * reads what the page draws from that answer, which a recording cannot time
  */
 import type { Page, Request } from "@playwright/test";
 
@@ -50,8 +52,9 @@ import { issueReferenceName } from "./reference-surfaces";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-/** The chunks the landing's answer is held for: the document page's route chunk and the margin's. */
-const HELD_FOR = [/^\/assets\/DocumentPage-[^/]+\.js$/, /^\/assets\/Margin-[^/]+\.js$/] as const;
+/** The chunk the landing's answer is held for: the document page's route chunk, the one chunk the
+ *  entry starts beside the landing read of a project's document page. */
+const HELD_FOR = [/^\/assets\/DocumentPage-[^/]+\.js$/] as const;
 
 /** Resolves once every chunk of `HELD_FOR` has arrived and no script the page asked for is still
  *  on its way, so each chunk's `import()` has what it needs before the landing answers. */
