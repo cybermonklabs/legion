@@ -5727,7 +5727,7 @@
     },
     "/api/v1/going/catalogue": {
       "get": {
-        "description": "The catalogue of operations an agent may propose on Dispatch's graph: every tool spec agents operate Dispatch with that writes but dispatch_review, dispatch_answer, dispatch_project_update and dispatch_spec_source, each carried whole - its own name, its own description, the arguments it takes with an example call, the rows of this table it writes, and the graph relations its verbs write. It leaves them out on purpose: a review records an approval or a changes request in a person's name, an answer records a person's answer to an ask in their name, dispatch_project_update turns a check of a project on or off (its proven-sessions setting), dispatch_spec_source names which repositories' approved spec a project holds (its spec sources), and the loop that proposes operations must never propose any of them. The catalogue is a list read whole, so the route takes no query and serves no page. An action the catalogue does not hold is no action at all: nothing serves it. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "The catalogue of operations an agent may propose on Dispatch's graph: every tool spec agents operate Dispatch with that writes but dispatch_review, dispatch_answer, dispatch_project_update, dispatch_spec_source and dispatch_fold, each carried whole - its own name, its own description, the arguments it takes with an example call, the rows of this table it writes, and the graph relations its verbs write. It leaves them out on purpose: a review records an approval or a changes request in a person's name, an answer records a person's answer to an ask in their name, dispatch_project_update turns a check of a project on or off (its proven-sessions setting), dispatch_spec_source names which repositories' approved spec a project holds (its spec sources), a fold is a client-side sequence of issue writes, not one operation, and the loop that proposes operations must never propose any of them. The catalogue is a list read whole, so the route takes no query and serves no page. An action the catalogue does not hold is no action at all: nothing serves it. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV1GoingCatalogue",
         "parameters": [
           {
@@ -10584,6 +10584,45 @@
         "x-write-scope": "session"
       }
     },
+    "/api/v1/merge-window/rules": {
+      "get": {
+        "description": "The merge window's rules observation of each repository DISPATCH_MERGE_WINDOW_REPOS names, sorted: {repositories: [{repo, window_trunk, observation, coverage}]}, repositories [] where it names none. observation is the repository's stored row, null before any was written: {repo, trunk, known, unread, required_check, integration_id, observed_at, writer_app_id, writer_revision, writer_seen_at}. The reconcile writes the rules half at each read of the trunk's rules: the ref read, whether the read answered (unread names what it met where it did not), whether a rule requires the merge-window check there, the App it binds it to, and the read's time. The window's evaluator writes the writer half at each pass: the App it posts the check as, its build's commit (\"\" for an unstamped build), and the pass's time. window_trunk is refs/heads/ and the default branch the window's last complete read recorded, \"\" before one; coverage is {enforced, reason}, the judgement a merge_after write of the repository is held to at the server's clock, reason one of unread, wrong_trunk, not_required, wrong_app, no_writer or stale, \"\" where enforced. It reads PostgreSQL alone. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV1MergeWindowRules",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeWindowRulesAnswer"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any"
+      }
+    },
     "/api/v1/messages/_test/queued": {
       "get": {
         "description": "Test hook: list the targeted messages this process queued itself for a session neither the listener's registry nor its known-session store held, each as the envelope its session's subject would hold: {queued: [{subject, dedupe_key, event_id, source, payload_summary, payload, urgency}]}, oldest first; 404 QUEUED_ON_BUS on a process that publishes them to NATS. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
@@ -13255,6 +13294,53 @@
         },
         "x-auth": "any",
         "x-write-scope": "deployment"
+      }
+    },
+    "/api/v1/projects/{key}/merge-window/issue-waits": {
+      "get": {
+        "description": "Each open issue of the project that holds a merge_after link or a merge-window receipt, sorted by key, with its merge waits as the merge window last posted them: {project, issues: [{issue, state, unknown, repo, head_sha, check_run_id, receipt_seq, posted_at, waits, inherited_rank}]}, issues [] where none. state is current only for a receipt at the head of the issue's open pull request that judged the merge order the issue holds now; otherwise it is unknown, with unknown no_receipt, no_head, stale_head or stale_relation, waits [] and inherited_rank null, since an unread receipt is no empty wait. waits is [{predecessor, reason}], reason order_pending, order_unknown, separate_entry, unenforceable or queued_alias; inherited_rank is null or {ranks, lent_by}. It reads PostgreSQL alone. 404 PROJECT_NOT_FOUND for a project that does not exist, and for a private project a credential naming another project may not see. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV1ProjectsByKeyMergeWindowIssueWaits",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeWindowIssueWaits"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any"
       }
     },
     "/api/v1/projects/{key}/plans": {
@@ -19801,6 +19887,12 @@
           "legion_managed_status": {
             "type": "boolean"
           },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "number": {
             "type": "integer"
           },
@@ -21142,6 +21234,15 @@
             "type": "boolean"
           },
           "labels": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "merge_after": {
             "items": {
               "type": "string"
             },
@@ -25368,6 +25469,33 @@
         ],
         "type": "object"
       },
+      "InheritedRank": {
+        "properties": {
+          "lent_by": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "ranks": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ranks",
+          "lent_by"
+        ],
+        "type": "object"
+      },
       "Issue": {
         "properties": {
           "advances": {
@@ -25464,6 +25592,12 @@
           },
           "last_seq": {
             "type": "integer"
+          },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "number": {
             "type": "integer"
@@ -25816,6 +25950,12 @@
           },
           "key": {
             "type": "string"
+          },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "needs": {
             "items": {
@@ -26468,6 +26608,18 @@
           "last_seq": {
             "type": "integer"
           },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "merge_before": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "number": {
             "type": "integer"
           },
@@ -26651,6 +26803,63 @@
           "candidates",
           "code",
           "error"
+        ],
+        "type": "object"
+      },
+      "IssueMergeWaits": {
+        "properties": {
+          "check_run_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "head_sha": {
+            "type": "string"
+          },
+          "inherited_rank": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InheritedRank"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "issue": {
+            "type": "string"
+          },
+          "posted_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "receipt_seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "unknown": {
+            "type": "string"
+          },
+          "waits": {
+            "items": {
+              "$ref": "#/components/schemas/MergeWait"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "issue",
+          "state",
+          "waits",
+          "inherited_rank"
         ],
         "type": "object"
       },
@@ -27219,6 +27428,12 @@
           },
           "last_seq": {
             "type": "integer"
+          },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "moved_at": {
             "format": "date-time",
@@ -28132,6 +28347,9 @@
           "issue": {
             "type": "string"
           },
+          "merge_waits": {
+            "$ref": "#/components/schemas/IssueMergeWaits"
+          },
           "project": {
             "type": "string"
           },
@@ -28403,6 +28621,104 @@
         },
         "required": [
           "markdown"
+        ],
+        "type": "object"
+      },
+      "MergeWait": {
+        "properties": {
+          "predecessor": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "predecessor",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "MergeWindowCoverage": {
+        "properties": {
+          "enforced": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enforced",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "MergeWindowIssueWaits": {
+        "properties": {
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/IssueMergeWaits"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "issues"
+        ],
+        "type": "object"
+      },
+      "MergeWindowRepositoryRules": {
+        "properties": {
+          "coverage": {
+            "$ref": "#/components/schemas/MergeWindowCoverage"
+          },
+          "observation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WindowRules"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "repo": {
+            "type": "string"
+          },
+          "window_trunk": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "window_trunk",
+          "observation",
+          "coverage"
+        ],
+        "type": "object"
+      },
+      "MergeWindowRulesAnswer": {
+        "properties": {
+          "repositories": {
+            "items": {
+              "$ref": "#/components/schemas/MergeWindowRepositoryRules"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "repositories"
         ],
         "type": "object"
       },
@@ -35223,6 +35539,15 @@
               "array"
             ]
           },
+          "merge_after": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "null",
+              "array"
+            ]
+          },
           "parent": {
             "anyOf": [
               {
@@ -35601,6 +35926,63 @@
           "kind",
           "login",
           "scopes"
+        ],
+        "type": "object"
+      },
+      "WindowRules": {
+        "properties": {
+          "integration_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "known": {
+            "type": "boolean"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "repo": {
+            "type": "string"
+          },
+          "required_check": {
+            "type": "boolean"
+          },
+          "trunk": {
+            "type": "string"
+          },
+          "unread": {
+            "type": "string"
+          },
+          "writer_app_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "writer_revision": {
+            "type": "string"
+          },
+          "writer_seen_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "repo",
+          "trunk",
+          "known",
+          "unread",
+          "required_check",
+          "integration_id",
+          "observed_at",
+          "writer_app_id",
+          "writer_revision",
+          "writer_seen_at"
         ],
         "type": "object"
       },

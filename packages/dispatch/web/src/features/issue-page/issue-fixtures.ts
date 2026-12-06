@@ -15,17 +15,19 @@ export function narrowIssue(details: IssueDetails): Issue {
   return rest;
 }
 
-/** The server's answer to a PATCH of `issue` with `input`. A null `status` or `title` in the
- *  body means "leave it as it is", which is what the server does with it; every other field the
- *  body names is written through, but for `rank`, `components` and `advances`: the body holds
- *  each in the request's own shape - the rank's neighbours, the components' input, a list of
- *  priority ids - which the answer states resolved instead, so each is left to the issue's own. */
+/** The server's answer to a PATCH of `issue` with `input`. A null `status`, `title` or
+ *  `merge_after` in the body means "leave it as it is", which is what the server does with it;
+ *  every other field the body names is written through, but for `rank`, `components` and
+ *  `advances`: the body holds each in the request's own shape - the rank's neighbours, the
+ *  components' input, a list of priority ids - which the answer states resolved instead, so each
+ *  is left to the issue's own. */
 export function patchAnswer(issue: IssueDetails, input: UpdateIssueInput): Issue {
   const {
     rank: _rank,
     components: _components,
     advances: _advances,
     advances_revision: _advancesRevision,
+    merge_after,
     status,
     title,
     ...update
@@ -33,6 +35,7 @@ export function patchAnswer(issue: IssueDetails, input: UpdateIssueInput): Issue
   return narrowIssue({
     ...issue,
     ...update,
+    merge_after: merge_after ?? issue.merge_after,
     status: status ?? issue.status,
     title: title ?? issue.title,
   });

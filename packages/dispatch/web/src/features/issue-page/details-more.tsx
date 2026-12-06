@@ -431,7 +431,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
         <>
           {open ? (
             <>
-              <LegionBlock issueKey={issue.key} />
+              <LegionBlock holdsOrder={(issue.merge_after ?? []).length > 0} issueKey={issue.key} />
               <LegionRunsFollower issueKey={issue.key} />
             </>
           ) : null}

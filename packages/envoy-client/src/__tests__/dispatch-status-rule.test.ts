@@ -583,7 +583,7 @@ describe("dispatch issue-update with an option of the status change", () => {
         expect({ flag, other: name, code }).toEqual({ flag, other: name, code: 2 });
         expect(stdout).toStartWith("dispatch issue-update was not called: 1 problem\n");
         expect(stdout).toContain(
-          `- With ${field}, give status alone, and reason when the status is done. This call also names ${name}. Send those fields in a call of their own.`
+          `- With ${field}, give only status, expected_sequence, and reason when the status is done. This call also names ${name}. Send those fields in a call of their own.`
         );
       }
       // An option says what happens when the status changes, so it needs the status.

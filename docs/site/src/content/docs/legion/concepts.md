@@ -142,7 +142,11 @@ Each round tests a large pull request whole again; one failure holds all the wor
 It can also conflict with the default branch.
 Many small pull requests each cost a workspace, an admission wait, review, CI, a queue wait and a deploy.
 They can conflict with each other, and dependent slices run in sequence.
-A child may wait on a sibling's merge in the same repository: release it with `--blocked-by` that sibling, and Legion holds it until the sibling is `done`.
+A child that needs a sibling's finished work before it can start is released with `--blocked-by` that sibling, and Legion holds its start until the sibling is `done`.
+A child that must only merge after a sibling is released with `--blocked-by` that sibling too, unless the repository's merge window enforces merge order.
+Where it does, the child is released with `--merge-after` that sibling instead: Legion starts it at once, and the repository's `merge-window` check holds only its merge until the sibling's merge completes.
+Dispatch takes `--merge-after` only for a repository whose merge window enforces merge order, and answers `409 MERGE_ORDER_UNAVAILABLE` elsewhere, changing nothing.
+A list order alone is no wait, and needs no link.
 
 **Each child gets an architect of its own.** When the daemon starts a child's first phase, it also
 starts an architect on that child; no agent starts one. That architect owns the child to its close
@@ -755,10 +759,12 @@ of any pull request. The repository's own required reviews and checks decide whe
 bypasses none of them and waits for a review only a person can give. The one check the merger reads
 before it merges or enqueues is Dispatch's merge window, `merge-window`: the newest run of the App
 the base's rules require for it, or of any App while the rules name no App for it. Only a success,
-or no run at the head, lets the merge go on. While that run holds the head, its title starting
-`Held by` or `Not judged:`, while it is any other run, or while the merger cannot read it, the
-merger merges nothing, sends nothing back and waits; the window's success reaches it as a CI
-settlement. A pull request already in the merge queue stays there. On
+or no run at the head, lets the merge go on. A success whose title starts
+`Could not judge, holds nothing:` is the window giving way: it has had no complete read of the
+repository for 15 minutes, holds no head meanwhile, and the merger merges on it. While that run
+holds the head, its title starting `Held by` or `Not judged:`, while it is any other run, or while
+the merger cannot read it, the merger merges nothing, sends nothing back and waits; the window's
+success reaches it as a CI settlement. A pull request already in the merge queue stays there. On
 an issue whose plan has no reviewer step and a base that requires an approving review, the merger
 also tells the architect which review is missing. Nothing holds the head that merges to the head a
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.

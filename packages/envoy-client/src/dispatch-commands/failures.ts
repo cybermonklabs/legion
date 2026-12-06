@@ -26,32 +26,36 @@ import { optionalString } from "./context";
  * the client's advice could judge only from the method (a write is told to check whether it took
  * effect), so that account, which knows what its call did, takes its place and must say what to do;
  * otherwise the request never reached Dispatch, and the account follows the client's advice.
+ *
+ * A refusal this function told before leads with its code. Telling it again, as a command does
+ * with the refusal of a command it ran (`dispatch fold`'s close), keeps what it says, the code once
+ * and the account it carries, and adds the clauses after it.
  */
 export function refusalWithCode(error: unknown, ...clauses: string[]): unknown {
   const suffix = clauses.filter((clause) => clause !== "").join("; ");
   const joined = suffix === "" ? "" : `; ${suffix}`;
-  if (error instanceof DispatchGatewayError) {
-    let told = error.message;
-    if (joined !== "") {
-      told = error.mayHaveReachedDispatch
-        ? `${error.answer}${joined}`
-        : `${error.answer}, so ${error.advice}${joined}`;
-    }
-    return new DispatchGatewayError(
-      error.status,
-      error.answer,
-      error.advice,
-      `${error.code}: ${told}`
-    );
-  }
   if (!(error instanceof DispatchServiceError)) return error;
+  const coded = `${error.code}: `;
+  const toldBefore = error.message.startsWith(coded);
+  const said = toldBefore ? error.message.slice(coded.length) : error.message;
+  if (error instanceof DispatchGatewayError) {
+    let told = said;
+    if (joined !== "") {
+      told = toldBefore
+        ? `${said}${joined}`
+        : error.mayHaveReachedDispatch
+          ? `${error.answer}${joined}`
+          : `${error.answer}, so ${error.advice}${joined}`;
+    }
+    return new DispatchGatewayError(error.status, error.answer, error.advice, `${coded}${told}`);
+  }
   // A message that ends a sentence (a parent-status conflict's does) takes the clauses as a
   // sentence of their own, as withAccount joins its account.
   const told =
-    joined !== "" && /[.!?]$/.test(error.message)
-      ? `${error.message} ${suffix.charAt(0).toUpperCase()}${suffix.slice(1)}`
-      : `${error.message}${joined}`;
-  return new DispatchServiceError(error.code, error.status, `${error.code}: ${told}`, error);
+    joined !== "" && /[.!?]$/.test(said)
+      ? `${said} ${suffix.charAt(0).toUpperCase()}${suffix.slice(1)}`
+      : `${said}${joined}`;
+  return new DispatchServiceError(error.code, error.status, `${coded}${told}`, error);
 }
 
 /**

@@ -42,6 +42,27 @@ export function refuseUnsavedDueDate(
   );
 }
 
+/** A Dispatch server from before merge orders that takes a write naming `merge_after` answers
+ *  without the field: it did not save the order, or did not clear it, and that must not pass as a
+ *  success. An update meets one while a release rolls, when its read reached a build that knows
+ *  merge orders and its PATCH one that does not. A create that names an empty list stores what such
+ *  a server stores, none, so it asks nothing of the answer. */
+export function refuseUnsavedMergeOrder(
+  verb: "created" | "updated" | "already holds",
+  issue: { readonly key: string; readonly merge_after?: readonly string[] },
+  mergeAfter: readonly string[] | undefined
+): void {
+  if (mergeAfter === undefined || issue.merge_after !== undefined) return;
+  const clears = mergeAfter.length === 0;
+  if (clears && verb !== "updated") return;
+  const lost = clears
+    ? "the merge order was not cleared"
+    : `the merge order after ${mergeAfter.join(", ")} was not saved`;
+  throw new Error(
+    `Dispatch ${verb} ${issue.key} without its merge order: this Dispatch server predates merge orders, so ${lost}; upgrade the server`
+  );
+}
+
 /** A Dispatch server from before priorities answers a read without `advances_revision` and
  *  refuses a write naming `advances`, so a call that names `advances` says so and sends nothing,
  *  the closing reason included. */
@@ -59,5 +80,15 @@ export function refuseServerWithoutDueDate(issue: IssueDetails): void {
   if (issue.due_date !== undefined) return;
   throw new Error(
     `Dispatch read ${issue.key} without its due date: this Dispatch server predates due dates, so nothing was sent; upgrade the server`
+  );
+}
+
+/** A Dispatch server from before merge orders answers a read without `merge_after` and ignores one
+ *  in a PATCH, so a call that names the merge order says so and sends nothing, the closing reason
+ *  included: a conversion would otherwise clear `blocked_by` and drop the order. */
+export function refuseServerWithoutMergeOrder(issue: IssueDetails): void {
+  if (issue.merge_after !== undefined) return;
+  throw new Error(
+    `Dispatch read ${issue.key} without its merge order: this Dispatch server predates merge orders, so nothing was sent; upgrade the server`
   );
 }

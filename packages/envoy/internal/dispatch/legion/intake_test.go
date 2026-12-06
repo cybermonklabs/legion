@@ -751,15 +751,15 @@ func TestEachAppliedBatchWakesTheProjectsBoard(t *testing.T) {
 	rig := newIntakeRig(t)
 	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
 	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
-	announced := announcements(t, rig.database, "INFRA")
+	announced := announcements(t, rig.database, StateChannel)
 
 	rig.start()
-	announced("the starting read")
+	announced("the starting read", "INFRA")
 	rig.awaitStartingRead("INFRA")
 	rig.publish("INFRA", change(11, "INFRA-1", moved("phase", "implementing")))
-	announced("a batch of state events")
+	announced("a batch of state events", "INFRA")
 	rig.publish("INFRA", change(12, "INFRA-1", claimMoved("planner", "idle")))
-	announced("a second batch")
+	announced("a second batch", "INFRA")
 }
 
 // TestAStoppedIntakeReplaysWhatItMissed: the messages published while no intake ran stay with the

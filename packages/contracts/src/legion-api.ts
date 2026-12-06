@@ -1807,6 +1807,30 @@ const legionPaused = z.object({
   held: z.array(legionPauseHeldRow),
 });
 
+/** One issue's merge-window receipt as the whole state shows it (`api.IssueMergeWaitsView`):
+ * `state` is `current` or `unknown`, `unknown` why an unknown one is unknown, the receipt's
+ * repository, head, check run, sequence and posting time where Dispatch has one, `waits` each
+ * predecessor and reason (never null; empty for an unknown receipt), and `inheritedRank` the
+ * ranks it holds from other issues and who lent them, or null. The daemon shows them for display
+ * and no plugin code reads a field of one, so every field is optional (LEGION_ANSWER_READS). */
+const legionIssueMergeWaits = z.object({
+  issue: z.string().optional(),
+  state: z.enum(["current", "unknown"]).optional(),
+  unknown: z.string().optional(),
+  repo: z.string().optional(),
+  headSha: z.string().optional(),
+  checkRunId: z.number().int().optional(),
+  receiptSeq: z.number().int().optional(),
+  postedAt: z.string().optional(),
+  waits: z
+    .array(z.object({ predecessor: z.string().optional(), reason: z.string().optional() }))
+    .optional(),
+  inheritedRank: z
+    .object({ ranks: z.array(z.string()).optional(), lentBy: z.array(z.string()).optional() })
+    .nullable()
+    .optional(),
+});
+
 /** `api.State`, the body of `GET /legion/v1/state`. `controllerLocator` is absent until a session
  * registers as the project's controller: with the capability `legion controller start` fetched, or,
  * under `controller: daemon`, with the boot token of the daemon's own controller launch;
@@ -1888,6 +1912,13 @@ export const LegionStateResponse = z.object({
   // plugin it knows the contract of.
   lowestPluginContract: z.number().int().positive().optional(),
   intakeGiveUps: legionIntakeGiveUps.optional(),
+  // `mergeWaits` is the merge window's receipt of each open issue of the project that holds a
+  // merge order or has a receipt, as Dispatch reads them (entry 20261130042026 merge-window-waits),
+  // and `mergeWaitsUnread` why the state carries none. The daemon shows
+  // them for display and decides nothing on them; no plugin code reads them, so both are optional
+  // and a missing list reads as unknown, never as issues that wait on nothing.
+  mergeWaits: z.array(legionIssueMergeWaits).optional(),
+  mergeWaitsUnread: z.string().optional(),
 });
 
 export type LegionState = z.output<typeof LegionStateResponse>;

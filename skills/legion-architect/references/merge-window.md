@@ -18,6 +18,7 @@ The read counts only the runs of the App that the base's rules require for `merg
 ```
 
 - A `success`, or no run at the head (`{"status":null,"conclusion":null,"title":null}`): the enqueue goes on.
+  A `success` whose title starts `Could not judge, holds nothing: ` is such a success.
 
 - A `failure` whose title starts `Held by ` or `Not judged: ` holds the head: enqueue nothing, turn no auto-merge on, name the title in your summary, and read the window again on each wake before you enqueue.
 

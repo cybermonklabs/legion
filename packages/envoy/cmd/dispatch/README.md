@@ -575,10 +575,10 @@ A project key that is empty or is not a project key keeps its `400`, and a crede
 A credential that names one project may ask of any project, and of every project at once.
 Such a credential gets `404 PROJECT_NOT_FOUND` for a private project that it does not name and for a project that does not exist, with one body for both.
 A credential that names no project is answered as before: its question of a project that does not exist is recorded.
-A `blocked_by` target and a parent may each be an issue of any project.
-The issue create and `PATCH /api/v1/issues/{key}` make the same check for the parent and for each `blocked_by` target, before any lock is taken (`foreignDependencyTargets`) and again under the locks (`writeBlockedBy` for a target, and `validateIssueParent` or the create's own read of its parent for the parent).
-For a credential that names one project, the first check reads every key in one statement and refuses the first key that no issue holds or that is of a private project the credential does not name, in the order that the reads under the locks ask: the parent, then the targets in key order.
-Such a parent is `400 PARENT_INPUT` and such a target `400 BLOCKED_BY_INPUT`, each with the message of a key that does not exist.
+A `blocked_by` or `merge_after` target and a parent may each be an issue of any project.
+The issue create and `PATCH /api/v1/issues/{key}` make the same check for the parent and for each `blocked_by` and `merge_after` target, before any lock is taken (`foreignDependencyTargets`) and again under the locks (`writeIssueLinks` for a target, and `validateIssueParent` or the create's own read of its parent for the parent).
+For a credential that names one project, the first check reads every key in one statement and refuses the first key that no issue holds or that is of a private project the credential does not name, in the order that the reads under the locks ask: the parent, then the `blocked_by` targets and then the `merge_after` targets, each in key order.
+Such a parent is `400 PARENT_INPUT` and such a target `400 BLOCKED_BY_INPUT` or `400 MERGE_AFTER_INPUT`, each with the message of a key that does not exist.
 The check comes before a create's near-copy gate and its other checks of the body, and before a `PATCH` settles the documents of an issue it closes, so a key that does not exist and a private key get one answer whatever else the body holds.
 A result and its retraction are appended to the check's issue, which a parent of another project can put in another project, and which the path does not name.
 The two results routes, `POST /api/v1/issues/{key}/results` and its dry run (`POST /api/v1/issues/{key}/results/dry-run`), leave out each check of a private project that the credential does not name when they resolve the body's `check`.
@@ -862,10 +862,11 @@ It reads the merge queue, the default branch's rules, a search of the approved o
 For an unchanged, complete short page of branch rules, Dispatch reuses the decoded rules only after an authenticated `304 Not Modified` for the same repository, branch and installation.
 It reads paginated rules in full.
 A failed read does not refresh the stored rule facts.
+Each rules read, a failed one among them, writes the repository's rules observation (`merge_window_rules_observations`, "Database migrations" below has its columns), a failed one as unread at once.
 A pass due while the lease is held elsewhere, by a sibling's refresh say, stays owed: it is tried again about two seconds later, with no refresh of this process in between, until it runs or another process's pass serves those five minutes.
 A refresh notification (`delivery.MergeWindowRefreshChannel`) wakes one refresh (`WindowReconcile.Refresh`), at least two seconds after the last read began, under the same lease, deadline and pacing as a complete pass.
 For each repository in turn, the refresh reads directly each open pull request with an approval no writers-only read has returned, then that repository's merge queue if a queue move is due, then at most 20 of the pull requests an issue link owes the window a read of and whose read is due, the longest owed first; where it took 20 and more were due when it began, it asks for another refresh, which the loop holds two seconds.
-A due query that fails (the selection of a repository's queue move and approvals) marks that repository's unconfirmed approvals unread and the refresh goes on; a rate limit or the refresh's deadline ends it and marks unread each approval it did not read, and any other failure leaves its other reads to run.
+A due query that fails (the selection of a repository's queue move and approvals) marks that repository's unconfirmed approvals unread and the refresh goes on; a rate limit ends that repository's reads and marks unread each approval of it the refresh did not read, and the refresh goes on to the next repository; the refresh's deadline ends it and marks unread each approval it did not read; and any other failure leaves its other reads to run.
 The complete passes and the refreshes run on one goroutine and one connection of the lease pool (`merge window reconcile`, `WindowReconcile.Run`), so the two never run at once.
 A pull request whose reviews are unread is not read again by a refresh: the next complete pass reads it, so one whose reviews run past ten pages, or whose read failed, costs one read a pass, not one a wake.
 A queue read answers every queue move recorded before it began, and a move recorded during it leaves another read due; a failed queue read is not repeated before the next complete pass, or before GitHub's own wait after a rate limit.
@@ -919,7 +920,8 @@ Another read repairs the unread entries.
 Other failed reads leave the time of the last complete pass unchanged.
 A review GitHub answers with no author, commit or time is no opinion and is left out: GitHub names no author for an account deleted since it reviewed.
 A pull request's opinionated reviews are read at most ten pages deep; one with more has its reviews marked unread.
-One repository's failed read does not stop the next one's; a rate limit, on a GraphQL or a REST read, ends the pass.
+One repository's failed read, a rate limit's included, does not stop the next one's: GitHub budgets each installation of the App apart, its GraphQL points as well as its REST calls, so a limit met on one repository's installation leaves another installation's repository to be read, and a repository on the limited installation has its reads held by the shared ledger before any is sent (`github_rate_limits`, below).
+The pass's error names each repository whose read failed, and only the pass's deadline ends it.
 
 Each window query is followed by a wait of twice its duration (`githubapp.GraphQLWait`), so the reconcile takes 20 seconds of GraphQL time a minute (`delivery.WindowGraphQLTimePerMinute`); the CI reconcile sends no query, and 40 are left for delivery's search and other reads, inside GitHub's 60 seconds a minute for the App ([GitHub's GraphQL limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)).
 A query without a mutation costs one point of GitHub's secondary limit of 2,000 a minute, and a pass's queries cost one primary point each, of an installation's 5,000 an hour (more as the organization grows, up to 12,500, or 10,000 on Enterprise Cloud).
@@ -940,8 +942,9 @@ A pass of both takes about 72 seconds, inside the 4 minutes a complete pass must
 ### The `merge-window` check run
 
 The window's evaluator (lease `merge-window`, `mergewindow.Run`) posts a check run named `merge-window`, through the App, to the head of each open pull request of those repositories that is approved at any commit or queued, and to each open merge group's commit.
-It runs once at start, after each write of the window's facts (`dispatch_merge_window`, which an issue link's mark that owes the window a read, and the end of that read, also notify) and each event commit (`dispatch_events`, which carries a change of a priority, a board rank or an issue link), two seconds apart at least, and every five minutes, when a repository whose last complete read began over 15 minutes ago turns unread.
-A pass reads each repository's snapshot (`delivery.LoadWindowSnapshot`), asks the worker whether each approval that is not at its head carries to it by forward merges of the base alone, asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
+It runs once at start, after each write of the window's facts (`dispatch_merge_window`, which an issue link's mark that owes the window a read, and the end of that read, also notify, and so do a write that adds or removes a merge order, a rules read that changes a repository's rules observation, a record of a Legion daemon's state that changes an issue's `phase` row of `legion_current`, so the merge order a predecessor's move out of `merging` releases is judged at the next pass, and a write that adds or removes a project's `legion_settings` row), each event commit (`dispatch_events`, which carries a change of a priority, a board rank or an issue link), two seconds apart at least, every five minutes, and at the first moment a repository's last complete read began over 15 minutes ago (or, before any complete read, the window began reading it over 15 minutes ago), when the repository turns unread and the window gives way on it (below): no event marks that moment, so the pass before it is due then.
+Each pass of a repository writes the writer half of its rules observation, the App the check is posted as and the build, and judges the window's coverage by the observation at the pass's time (`mergewindow.Snapshot.Coverage`).
+A pass reads each repository's snapshot once, at its start (`delivery.LoadWindowSnapshot`), which that repository's judgement reads and so does the judgement of each repository it lends rank to along a merge order, asks the worker whether each approval that is not at its head carries to it by forward merges of the base alone, asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
 Worker reads share a five-minute deadline.
 Answered questions are reused while their commits remain relevant; transient failures retry with a delay of five seconds to one minute, and deterministic stale stacks wait for changed inputs.
 Approval carry uses the worker's commit-parentage rule.
@@ -971,6 +974,21 @@ A stale, unread, or broken stack does not lend rank.
 A failed stack read does not establish a trunk for a pull request based on another branch.
 Only a selected in-repository branch defines each lower layer.
 Members of a valid stack do not hold one another.
+
+A pull request also waits for its explicit merge order (`merge_after`, `mergewindow/order.go`): before it enters the queue, its check holds it until each predecessor has completed its merge, which `delivery.LoadMergeOrderInputs` reads from Dispatch's own records.
+A check applies the orders of every request it can let in: those of each pull request at its head, and of each layer of the landing run each of them lands, so one unfinished predecessor holds the whole head, its top ready pull request too.
+A shorter run, which uses its own check, does not take a longer run's orders.
+A predecessor whose pull request is a lower layer of the run must enter the queue and merge on its own first (`separate_entry`), and one whose pull request is at the same head cannot enter apart, so the order cannot be met there (`unenforceable`), as on a cycle a read of the stored order meets.
+While ready work waits for a predecessor, the predecessor counts at that work's rank for conflicts, through every unfinished link of the order, the work of another repository named to the window included; no rank falls, no board rank moves, and with no order every verdict is as before.
+Only work that would hold others lends: ready, and landing on its own repository's default branch, by its trunk as read or as a layer of a validated landing run; work on another trunk lends nothing, and work whose trunk was not read lends a rank not read.
+A line whose rank is lent along the order names the lender, as in `P3, ACME-3, at the rank of ACME-9, which waits for it`.
+A predecessor whose completion was not read (`the merge of <KEY>`), or a rank that rests on one or on the pull requests of another repository not read, gives no new success; a failed read of the order, or a ready request whose issue's order no read answered, makes every verdict not queued `Not judged: merge order not read`, and where the repository has an order, so does a check that would let in a pull request whose issue was not read, for that check alone.
+The order is enforced only while the repository's coverage is (`Snapshot.Coverage`, `mergewindow.CoverageOf`): otherwise a pull request whose check applies an order, complete or not, is `Not judged: merge order not enforced (<reason>)`.
+In a read gap the order gives way like every other hold, and the next pass after reads return holds again.
+A queued pull request keeps its success for its stay; another pull request at its head lists each unfinished predecessor of the head's order in `Unenforced`, and its line says the check cannot enforce it during that stay.
+The check names a predecessor by its key only where it is of the dependent issue's own project or of a project Dispatch does not mark private; any other is `an issue of another project`, with its pull request number where it has one in the repository, since a check run's text is public.
+Two limits hold: a pull request counts the orders of the one issue the window reads for it (the first of Dispatch's attribution), and another issue linked to it adds none; and an issue's pull request in a repository not named to the window gets no check, so nothing holds it there.
+
 Every verdict is `completed`:
 
 | Verdict | Conclusion | Title |
@@ -980,20 +998,48 @@ Every verdict is `completed`:
 | Conflicts with the default branch | success | `#<n> conflicts with main: GitHub holds it until main is merged in` |
 | Merge group | success | `Merge group: the queued pull requests land` |
 | Held | failure | `Held by #<q>[, #<q2>...]` |
-| Not judged | failure | `Not judged: <the first fact not read>` |
+| Held for a merge order | failure | `Held by <KEY> (merge order)[ #<n>][, ...]`, each predecessor first, then each pull request that holds it, as above |
+| Not judged | failure | `Not judged: <the first fact not read>`; for a merge order, `Not judged: the merge of <KEY>`, `Not judged: merge order not read` or `Not judged: merge order not enforced (<reason>)` |
+| Gives way | success | `Could not judge, holds nothing: GitHub not read since <time>` |
 
 A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a holder's readiness, or the queue place, which a read did not answer, of a pull request of any rank that may land on the default branch (`the state of #<q>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`), a conflict the worker did not answer (`the conflict of #<x> with #<q>`), or GitHub itself, and none of them justifies a new success.
 A stale stack says `the stack of #<n>, not up to date`.
-The summary has a line per pull request at the head, with its rank and its readiness (`approved at <sha7>` or `queued`), and a held line names each holder, its rank, its readiness and the files git names; it holds 60,000 bytes at most.
+The window gives way when the stored `merge_window_repositories.read_at` is more than 15 minutes old (`mergewindow.GitHubReadBound`), at the pass due at that moment.
+A completed repository read stores its start time as `read_at`, not its completion time.
+Partial reads do not renew it.
+
+Before any complete read, the window instead uses persistent `merge_window_passes.watched_at` (`mergewindow.GiveWayUnreadSince`).
+The first evaluator pass stores that time, and no later pass changes it.
+Migration `20261205120502` gives pre-existing rows the migration's time.
+Heads that need repository facts remain `Not judged: GitHub not read yet` until `watched_at` is more than 15 minutes old.
+Within that bound, startup posts no success that its first complete read would withdraw.
+The give-way title names `read_at`, or `watched_at` before any complete read, so every replica uses the same stored time.
+
+Each head the window would hold gets a success whose title and line say it could not judge and why.
+No hold applies meanwhile, including a queued pull request's hold.
+A queued pull request keeps its queued success, and a merge group lands.
+The window asks the worker no conflict question.
+
+An evaluator must run and reach its database and GitHub to replace an existing failure with that success.
+While all Dispatch processes are down, the existing check stays.
+After a complete read stores a `read_at` within the bound, the window judges every head again.
+A hold that applies then stands again.
+The Legion merger merges on that success (`packages/daemon/internal/prompts/roles/merger.md`, step 1).
+The summary has a line per pull request at the head, with its rank and its readiness (`approved at <sha7>`, `approved at <sha7>, carried across merges of <base>` for an approval of an earlier head that the head carries, or `queued`), and a held line names each holder, its rank, its readiness and the files git names, or, for a merge order, the predecessor issue and why it holds the head; it holds 60,000 bytes at most.
+A merge order's titles keep the prefixes `Held by ` and `Not judged: `, on which the merger waits (step 1 of the same prompt).
 
 A head whose conclusion or title changes gets a new run, and one whose summary alone changes has its run patched, so the CI settlement that wakes a Legion merger comes only when the verdict does.
 A temporary patch failure retains the run; only an answer that the run is gone permits its replacement.
 `merge_window_verdicts` keeps the run each head was last given, written only once GitHub has answered; a row of a head the window no longer judges goes after seven days.
 Create and patch attempts share limits of 60 per rolling minute and 400 per rolling hour across every repository and replica on one App installation.
 Reservations are atomic in Postgres; refused requests count, but requests held locally before sending do not.
-Failures post first, and deferred writes wait until both limits allow them.
+Failures post first and a new run before a summary patch; within each, a merge group's commit first (its entries are already in the queue, so its verdict holds the queue, and its check has no delivery rank), then the higher delivery rank: each head at the highest effective rank of its pull requests (`mergewindow.postOrder`, which keeps `CompareRank`'s order and puts two projects at one priority by board rank), so a burst past either limit delays lower-ranked new runs only; deferred writes wait until both limits allow them.
+That order holds across every repository on one App installation, which share its limits: a pass judges every repository before it posts, then posts each installation's verdicts in one order, the repository's name breaking a tie before the head, so one repository's successes never delay another's failures.
+A full limit, a GitHub rate limit, or a failed reservation or journal write ends the pass's posts of that installation alone, and a token GitHub refuses ends those of its repository alone.
+The evaluator's plan of those posts reads nothing and writes nothing (`mergewindow.planPosts` for a repository, `mergewindow.installationOrder` across an installation's): what each head's verdict changes of its posted one, and the order above.
 Each pass of the evaluator logs one line for each repository it may call GitHub for (`dispatch: merge window pass`), and its `requests` field counts that repository's GitHub requests as the reconcile pass counts its own (above): by method and endpoint template, configured repository, App installation ID, and HTTP status.
 It counts the token mints, the App identity read, the check-run reads and the check-run writes, including a write GitHub refused.
+Every GitHub call of the window made with an installation token, of the reconcile and of the evaluator, the reads that confirm the conflict worker's token mints included, is counted in the GitHub rate reading under the caller `merge_window` (`mergewindow.GitHubCaller`, below); a mint itself runs under the App's JWT, which no count holds.
 A pass whose check-token mint fails logs the line too, with every other count zero and the requests the mint made.
 An App without Checks write is tried again every minute, so these lines show what those tries cost.
 The evaluator asks for a token restricted to the configured repository and Checks write.
@@ -1821,6 +1867,7 @@ What the two processes share, and what each keeps to itself:
 - GitHub's rate limits hold every process.
   GitHub budgets the App and each installation, not a process, and warns that requests sent while limited may get the integration banned, so a limit one process meets is recorded in `github_rate_limits` (migration `0160`) and every process reads it before it sends GitHub anything (`githubapp.Client.request`, `githubapp/ratelimit`).
   Scope `app` holds the calls the App JWT signs (installation lookups, token mints, the webhook delivery endpoints) and `installation:<id>` the calls under that installation's token, each for the wait GitHub gave, by the database's clock.
+  GitHub budgets each installation's GraphQL points apart from its REST calls and from every other installation's points, so a GraphQL query's primary limit is held under `graphql:installation:<id>`, the installation whose token met it, and holds that installation's queries alone; a limit met with a token that names no installation is held under `graphql`, which holds every query; a GraphQL secondary limit is held under `installation:<id>`, as GitHub shares it with that installation's REST calls (`githubapp.Client.GraphQL`).
   While one is in force a call under it fails at once with no request:
   the GitHub proxy answers `503 GITHUB_RATE_LIMITED` with `Retry-After` (Routes, below), a delivery intake read fails and is acknowledged as any failure is and the five-minute reconcile catches up once the limit ends, and the webhook redelivery sweep stops (Webhook redelivery, above).
   A database that cannot be read or written leaves each process to GitHub's own answers, with a log line.
@@ -2490,7 +2537,7 @@ A process that finds it held tries again
     So a pass logs as many lines as the list held, and a list that fails or holds no installation logs one line with its `error`, which names no installation and so carries no `permissions`.
 
   - `core_own` and `graphql_own` are this process's own calls on that counter since its last reset, by caller kind: the process's two GitHub clients that call with an installation token count on one `githubrate.Counter` (`githubapp.WithRateCounter`), the API's, which the architecture importer and the delivery intakes and reconcile share, and the CI reconcile's; it learns each token a client mints with its installation, and each call counts under the kind its context carries.
-    The kinds are `architecture_import`, `delivery_reconcile` and `ci_reconcile` for those leased passes (the one `githubreads.Begin` of each pass names its read and tags its calls), `webhook_intake` for the two delivery intakes, `api` for the API's routes and the GitHub proxy, `rate_reading` for the reading itself, and `other` for a call nothing tagged; `webhook_redelivery` would appear only were the sweep to call with an installation token, and it calls with the App's JWT alone.
+    The kinds are `architecture_import`, `delivery_reconcile` and `ci_reconcile` for those leased passes (the one `githubreads.Begin` of each pass names its read and tags its calls), `webhook_intake` for the two delivery intakes, `api` for the API's routes and the GitHub proxy, `merge_window` for every call of the merge window's reconcile and evaluator, the reads that confirm the conflict worker's token mints among them (`mergewindow.GitHubCaller`), `rate_reading` for the reading itself, and `other` for a call nothing tagged; `webhook_redelivery` would appear only were the sweep to call with an installation token, and it calls with the App's JWT alone.
     A call under the App's JWT is in no count, since GitHub charges it to no installation: the webhook redelivery sweep's calls, installation lookups and token mints.
     Neither is GitHub's `GET /rate_limit` endpoint, at the API root or at a GitHub Enterprise Server's `/api/v3` root, which costs nothing, nor an answer of `304 Not Modified`, which GitHub charges an authenticated request nothing for; a read of a repository named `rate_limit` is counted like any other.
     The used counts are REST requests or GraphQL points, while the own counts are answered calls: a GraphQL query can cost several points, and a refused REST call can cost nothing, so subtracting the own counts does not measure every other holder's use.
@@ -3146,6 +3193,39 @@ Migration `0094_issue_links` creates `issue_links`, the issues each issue waits 
 The table's two foreign keys take `SHARE ROW EXCLUSIVE` on `issues` for the migration's short transaction, so an issue write waits behind it while an issue read does not, and re-stating the view holds `graph_edges` `ACCESS EXCLUSIVE`, so a reference read waits too.
 It touches no row; its census answers `0`.
 
+Migration `20261130012639_issue_merge_order` widens `issue_links`' kind check to take `merge_after` beside `blocked_by`, and re-states `graph_edges` with the `merge_after` arm (dispatch://INFRA-6597).
+A `merge_after` link names an issue whose merge must complete before the dependent's merge enters the merge queue; it holds no start, which `blocked_by` alone holds, and the Legion daemon admits an issue on its `blocked_by` alone.
+Every stored row is `blocked_by`, which the wider check takes, and the release before this one reads and writes `blocked_by` alone, naming the kind in each statement, so the two run against it at once.
+Replacing the check holds `issue_links` `ACCESS EXCLUSIVE` while it reads the table's rows once, and re-stating the view holds `graph_edges` `ACCESS EXCLUSIVE`, so a reference read waits behind it.
+Its census answers `0`.
+
+A nonempty `merge_after` is written only for an issue whose repository `DISPATCH_MERGE_WINDOW_REPOS` names and whose merge window's rules observation is enforced (`mergewindow.CoverageOf`): a known read of the window's exact trunk, at most 15 minutes old, requiring `merge-window` bound to the App the window's active check writer posts as.
+Anything less is `409 MERGE_ORDER_UNAVAILABLE`, which changes neither list; a change of an issue's repository or parent, or of its project's default repository, that moves an open issue holding an order to such a repository is refused the same way, and a closed issue's order, which holds no merge, refuses no move.
+The observation is `merge_window_rules_observations`, one row per repository the window names; a build before that table writes none and wires no source, so every repository reads unread there and every nonempty merge order is refused.
+Where `DISPATCH_MERGE_WINDOW_REPOS` names a repository, the boot wires `delivery.WindowRulesSource` into the API (`api.DepsInput.MergeWindowRules`, `MergeWindowTrunks`), whose check reads it in the write's own transaction, and into the evaluator's `Load`, which judges each pass's coverage by it (`mergewindow.Snapshot.Coverage`); with none named it wires none.
+The window's reconcile writes the rules half at each read of the trunk's rules: `trunk`, the ref read (`refs/heads/` and the default branch the read was of); `known`, whether the read answered, and `unread`, what a read that did not answer met; `required_check`, whether an active `required_status_checks` rule there requires `merge-window`; `integration_id`, the App that rule binds it to, 0 for none (of several such rules, the writer's App where one binds it, else the first App bound); and `observed_at`, the read's time.
+A read that fails writes `known` false and clears the three facts, so no older fact stays current, and a `304 Not Modified` keeps them and moves `observed_at`; a read that changes the facts notifies `dispatch_merge_window`.
+The window's evaluator writes the writer half at each pass of the repository: `writer_app_id`, the App its check token is of (GitHub's `GET /app`), `writer_revision`, its build's commit (`""` for an unstamped build), and `writer_seen_at`, the pass's time; a pass that finds its input unchanged moves `writer_seen_at` alone.
+The source answers a writer half older than 15 minutes with no build (`no_writer`) and a row with no writer half with no App (`wrong_app`), and the window's trunk as `refs/heads/` and `merge_window_repositories.default_branch`.
+`GET /api/v1/merge-window/rules` answers each repository the window names, sorted, with its row (`observation`, null before one is written), the trunk the row is held to (`window_trunk`) and its `coverage` at the server's clock, the judgement a `merge_after` write is held to, for any signed-in caller, as the project's `merge-window/issue-waits` read is; `dispatch api --path /api/v1/merge-window/rules` reads it.
+
+Migration `20261205212215_merge_window_rules_observations` creates `merge_window_rules_observations`: a new table, which the release before neither reads nor writes, so the two roll side by side, and rolling back past it is an image rollback alone.
+It carries no `merge_window_notify` trigger: the evaluator writes its half at every pass and must not wake itself, and the reconcile's write notifies the evaluator itself where the facts change.
+Its census answers `0`.
+
+Migration `20261130035513_merge_window_issue_receipts` creates `merge_window_issue_receipts` and `merge_order_attention` (dispatch://INFRA-6597); its census answers `0`.
+The first is the merge window's posted verdict per repository, head and dependent issue, whose one writer is the window's successful-post recording transaction (`delivery.RecordIssueMergeReceipts`) once the window's posting code calls it; until then nothing writes either table.
+It decides nothing, and no daemon reads it for a decision.
+A reader (`delivery.ReadIssueMergeWaits`) takes a receipt as `current` only while its head is the head of the issue's attributed open pull request and its relation digest is the issue's merge order now (`delivery.MergeOrderRelationDigests`, each link with its `issue_links.created_at`, which a write that keeps a link keeps); otherwise it is `unknown` with `no_receipt`, `no_head`, `stale_head` or `stale_relation`, never an empty wait.
+`GET /api/v1/issues/{key}/legion` carries it as `merge_waits` whether or not the project names a daemon, and `GET /api/v1/projects/{key}/merge-window/issue-waits` answers every open issue of the project that holds a merge order or a receipt, after the project visibility check (a private project the credential does not name answers `404 PROJECT_NOT_FOUND`); the daemon's whole state reads that route for display.
+A post that changes an issue's receipt appends the quiet `issue.merge_wait_changed`, which wakes nobody; the live hub marks the issue's `legion_issue` view on it, and on `issue.updated` and `issue.pull_request_attribution_changed`, which can turn a receipt stale.
+`merge_order_attention` is the outbox of the one notice an abnormal wait gets, keyed by the dependent, the predecessor, the link's generation and the reason, with the message id reserved on insert.
+The merge window's evaluator writes both in the transaction that records each post (`mergewindow.Evaluator.Receipts`, which this command sets to `delivery.RecordMergeOrderPost`): each order hold, `Unenforced` entry and unread predecessor of the posted verdict becomes a wait, and `delivery.ReserveMergeOrderAttention` reserves `closed_unmerged`, `parked` and `coverage_lost` beside the notices of the waits.
+The maintenance sweep (`api.Background.RunMergeOrderAttention`) stores each due row once under that id: a targeted message to the nearest daemon-proven architect of the dependent or of an issue above it in the dependent's own project, else to the dependent's claim session, else an open ask on the dependent waiting on its assignee or its project's default assignee, which is what reaches a person's Inbox.
+A row no destination takes stays due with its tries and the reason, and a notice already stored under the id completes its row with nothing more.
+A row on a dependent that has closed ends with why and stores nothing, since that issue merges nothing more; a pass takes due rows by fewest tries and then oldest, so rows that keep failing never keep a newer one out of its pass.
+The tables' three foreign keys to `issues` take `SHARE ROW EXCLUSIVE` on `issues` for the migration's short transaction, so an issue write waits behind it while an issue read does not.
+
 Migrations `0095_user_threads` through `0099_user_threads_catch_up` build `user_threads`, the table behind the Inbox's Reply rows, which `20261105093500` through `20261105093503` give its dismissal mark and the two indexes the Inbox list and the Dismissed view read.
 `0095` creates the table, its partial index `user_threads_unread` and its `(thread_id)` index, the functions `user_threads_login`, `user_threads_record`, `user_threads_comment` and `user_threads_message`, and the trigger on `comments`;
 `0096` adds the trigger on `asks` (`insert or update of answer`); `0097` attaches `user_threads_message` to `messages`.
@@ -3497,6 +3577,12 @@ A process reads the record at its first priorities read, again at most once a se
 `graphcensus.CensusPriorityMembers` compares the table with the read's own walk (`prioritystore.AdvancesMemberWalk`) in one repeatable-read transaction: it prints `census: priority_members table=N walk=N table_md5=… walk_md5=… only_in_table=N only_in_walk=N`, up to 20 rows of each kind of difference, and then `census: priority_members ok` or `census: priority_members REFUSED (N difference(s))`.
 The tests run it; the `census` subcommand does not.
 A rollback to the release before leaves the table, its functions, its triggers and the progress row in place: that release neither reads nor fills the table, its writes still fire the triggers, which keep the rows right, and a fill it cut short resumes from its cursor once this release boots again.
+
+Migration `20261205120502_merge_window_passes_watched_at` adds `merge_window_passes.watched_at`, `timestamptz not null default now()`: when the merge window's evaluator began reading each repository.
+The first pass of any replica creates the repository's row with its own time (`insert … on conflict do nothing`, so the first replica's time wins), and no later write moves it; every replica counts a never-read repository's 15 minutes from it and names it in the give-way's title.
+It is additive: the release before names its columns of the table and never reads this one, so the two roll side by side, and rolling back past it is an image rollback alone.
+An existing row gets the migration's time, which only delays a give-way.
+`now()` is a stable default, which Postgres stores once in the catalog, so the add rewrites no row and holds `merge_window_passes` `ACCESS EXCLUSIVE` for milliseconds; its census answers `0`.
 
 Migrations `20261205103100_issue_resolved`, `20261205103101_issue_resolved_components` and `20261205103102_issue_resolved_fill` store what each issue resolves by its parent chain, which every listing otherwise climbs for each row it lists: the repository walk's answer and whether it ran out of depth (`refs.IssueRepoTerms`), the priority walk's answer and the issue it comes from (`refs.IssuePriorityTerms`), and the key of the issue whose component attachment the issue takes (`api`'s `issueComponentsTerms`).
 `issue_resolved` holds one row for each issue, and keeps out of the row what a reader reads by key: the project's default repository, the owner's mode and reason, and its members.
@@ -8957,7 +9043,7 @@ Each item below names a path with its method and identity, then its purpose.
   Serve the dashboard static files.
 
 An event's payload says what its write moved, so a reader can refresh only what it shows (the dashboard's rules are `packages/dispatch/web/src/api/event-refresh.ts`).
-`issue.created`, `issue.updated` and `issue.closed` carry `changed`, the fields whose value the write moved (`title`, `status`, `closed_at` for a close or a reopen, `rank`, `priority`, `resolved_priority`, `priority_from`, `assignee`, `parent`, `labels`, `route`, `repo`, `components`, `blocked_by`, `external_links`;
+`issue.created`, `issue.updated` and `issue.closed` carry `changed`, the fields whose value the write moved (`title`, `status`, `closed_at` for a close or a reopen, `rank`, `priority`, `resolved_priority`, `priority_from`, `assignee`, `parent`, `labels`, `route`, `repo`, `components`, `blocked_by`, `merge_after`, `external_links`;
 on `issue.created` every field the new issue holds a value in), and `ancestors`, the issue's parent chain, parent first up to the root (`[]` for a root).
 A write that moves what an issue passes down to the issues under it that take their priority from it (a change or a clear of its own priority, a move under another parent, a detach) appends one `issue.updated` on each of them, at any status and in any project, in the write's own transaction, after the write's own events, with the writer as its actor (`api/issue_patch.go`, `queueInheritedPriorityEvents`);
 each step of a status change that unlinks a child appends its own.
@@ -8986,9 +9072,9 @@ its node id `<document ref_key>#<block id>`, its reference and its document's uu
 Each kind is capped on its own at 100 targets:
 past the cap of a kind the event names none of that kind, lists it in `references_changed_truncated_kinds` (of `issue`, `ask`, `artifact` and `block`), still names the targets of every other kind, and carries `references_changed_truncated: true`, which a reader that does not read the kinds takes as every kind cut.
 It also names a target whose edge the write kept but whose excerpt it moved:
-an edit of an ask's question or a comment's body that changes the head of its text names every target the text still cites, a document version names each target whose stored excerpt it changed and each target a block it changed still cites, and a retitle names the issue's parent and the issues it is blocked by, whose panels show its title.
+an edit of an ask's question or a comment's body that changes the head of its text names every target the text still cites, a document version names each target whose stored excerpt it changed and each target a block it changed still cites, and a retitle names the issue's parent and the issues it is blocked by or merges after, whose panels show its title.
 A document version also names each block it changed or deleted that something cites, since every link to the block shows its text, and a comment's or issue message's write names each target whose link it moved from one of the item's blocks to another.
-An issue write that adds or removes a `blocked_by` entry names each blocker it added or removed, whose `referenced_by_count` counts the edge, and an `issue.created` names every blocker the new issue holds.
+An issue write that adds or removes a `blocked_by` or `merge_after` entry names each target it added or removed, whose `referenced_by_count` counts the edge, and an `issue.created` names every target the new issue holds.
 A changed target that is an issue's own content (a document of the issue or a block of it, an ask of it or a part of it, a comment, a message, or a block of one) also names that issue, as a target of kind `issue`, once and after the other targets, unless the write names that issue already; a comment, a message and their blocks still name no target of their own.
 Those issues count toward the cap of `issue` (`refs.CountedChangeLimit`), so a page holding that issue's references read (`GET /api/v1/issues/{key}/references`, whose `linked_from` lists what links into the issue's content) refreshes it on that target.
 Each field is absent from an event written before it existed.

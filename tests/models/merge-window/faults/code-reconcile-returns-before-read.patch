@@ -1,10 +1,10 @@
 --- a/packages/envoy/internal/dispatch/delivery/window_reconcile.go
 +++ b/packages/envoy/internal/dispatch/delivery/window_reconcile.go
-@@ -417,6 +417,7 @@
+@@ -428,6 +428,7 @@
  	if r == nil || len(r.repos) == 0 {
  		return nil
  	}
 +	return nil
- 	ctx, cancel := context.WithTimeout(ctx, windowPassTimeout)
+ 	ctx, cancel := context.WithTimeout(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), windowPassTimeout)
  	defer cancel()
  	start := r.now()

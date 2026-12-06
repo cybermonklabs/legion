@@ -171,7 +171,10 @@ type bootConfig struct {
 	ClosePullRequests bool
 	// MergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS, the repositories whose merge window facts
 	// the intake records, the merge window reconcile reads and the window's evaluator judges
-	// (mergeWindowRepos); empty turns the window off.
+	// (mergeWindowRepos); empty turns the window off. The API's merge-order check reads it too,
+	// through the list main hands the router (mergeWindow, built.MergeWindowRepos), and writes a
+	// merge order only for an issue of one of them whose window enforces it
+	// (api.Deps.MergeWindowRepos).
 	MergeWindowRepos []string
 	// MergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL, the conflict worker the window's
 	// evaluator asks (mergeWindowWorkerURL); set whenever MergeWindowRepos names a repository.
@@ -882,8 +885,19 @@ func main() {
 		Lifetime:       ctx,
 		AnswersLatency: answersLatency,
 	}
-	// The API's Attributor owes the merge window the reads this process's does (mergeWindow).
+	// The API's Attributor owes the merge window the reads this process's does (mergeWindow), and
+	// the API's merge-order check writes a merge order only for one of these repositories
+	// (api.Deps.MergeWindowRepos): a window that does not run enforces no order.
 	built.MergeWindowRepos = mergeWindow
+	// The window's rules observation of each of its repositories, which its reconcile and its
+	// evaluator write (delivery.WindowRulesSource): the API's merge-order check holds a merge_after
+	// write to it, and the evaluator's Load judges each pass's coverage by it (Snapshot.Coverage).
+	// None where the window does not run, where every nonempty merge order is refused.
+	var windowRules *delivery.WindowRulesSource
+	if len(mergeWindow) > 0 {
+		windowRules = delivery.NewWindowRulesSource(database.Pool, nil)
+		built.MergeWindowRules, built.MergeWindowTrunks = windowRules, windowRules
+	}
 	// Set only when configured: a nil *oidc.LazyVerifier in the interface field would read as a
 	// configured verifier, and every JWT-shaped bearer would be sent to it.
 	if serviceTokens != nil {
@@ -1286,8 +1300,11 @@ func main() {
 	var mergeWindowWakes []<-chan struct{}
 	if len(mergeWindow) > 0 {
 		windowRefreshWake = listenerHub.Wake(delivery.MergeWindowRefreshChannel)
-		// The evaluator wakes on writes of window facts and on events, which carry priority,
-		// board rank or issue link changes.
+		// The evaluator wakes on writes of window facts, which a Legion record that moves an
+		// issue's phase and a write that adds or removes a project's Legion setting also notify
+		// (legion's insertObservations and settingWritten), so a merge order a predecessor's move
+		// out of merging releases is judged at the next pass rather than at the PassInterval
+		// backstop; and on events, which carry priority, board rank or issue link changes.
 		mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
 	}
 	// The keyword fill's own wakes (textversions.Run): a commit that wrote an event wakes its
@@ -1579,7 +1596,29 @@ func main() {
 			Repos:  mergeWindow,
 			Log:    slog.Default(),
 			Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
-				return delivery.LoadWindowSnapshot(ctx, database.Pool, repo, now)
+				s, err := delivery.LoadWindowSnapshot(ctx, database.Pool, repo, now)
+				if err != nil {
+					return s, err
+				}
+				// The window trunk is the default branch the snapshot just read, from the same
+				// merge_window_repositories row WindowRulesSource.Trunk reads, "" before the first
+				// complete read, which CoverageOf judges wrong_trunk; a rules read that fails is the
+				// zero observation, which it judges unread.
+				observation, err := windowRules.Rules(ctx, repo)
+				if err != nil {
+					observation = mergewindow.RulesObservation{}
+				}
+				trunk := ""
+				if s.DefaultBranch != "" {
+					trunk = "refs/heads/" + s.DefaultBranch
+				}
+				s.Coverage = mergewindow.CoverageOf(observation, trunk, now)
+				return s, nil
+			},
+			// Each post's receipts and notices of the merge order, in the transaction that records
+			// the post; the issue.merge_wait_changed events they append go out once it commits.
+			Receipts: func(ctx context.Context, tx pgx.Tx, post mergewindow.OrderPost) (func(), error) {
+				return delivery.RecordMergeOrderPost(ctx, tx, broker, post)
 			},
 		}
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "worker", redact.URL(boot.MergeWindowWorkerURL))
@@ -1816,15 +1855,17 @@ func main() {
 		Deliveries:   factsChangesWake,
 		Workflow:     factsWorkflow,
 	})
-	// The Idempotency-Keys past their 24 hours and the deliveries a process that died
-	// left owed, once a minute across the processes under the suggestion-outcomes lease. It is a
-	// timer and not a woken loop because no commit announces either, and it starts here because
-	// it resumes those deliveries through the API server built just above.
+	// The Idempotency-Keys past their 24 hours, the deliveries a process that died left owed and
+	// the due merge order notices (api.Background.RunMergeOrderAttention), once a minute across
+	// the processes under the suggestion-outcomes lease. It is a timer and not a woken loop
+	// because no commit announces any of them, and it starts here because it resumes those
+	// deliveries and posts those notices through the API server built just above.
 	maintenanceInterval := api.MaintenanceSweepInterval
 	if boot.MaintenanceSweepInterval > 0 {
 		maintenanceInterval = boot.MaintenanceSweepInterval
 	}
-	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
+	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases,
+		background.ResumeDeliveries, background.RunMergeOrderAttention)
 	// /healthz names each GitHub read this process runs, from the copy of the record kept above. A
 	// loop this process did not start, for want of NATS or of the App's private key, is a read it
 	// does not run.

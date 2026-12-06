@@ -129,6 +129,12 @@ function describe(
       return event.payload.holders.length === 0
         ? "cleared the role holders"
         : `gave the roles to ${event.payload.holders.map((holder) => `${holder.role} ${holder.session}`).join(", ")}`;
+    // The merge window's own system actor (`merge-window`) writes this event, and the line follows
+    // its author's name, so the window is the subject: it holds the issue's merge.
+    case "issue.merge_wait_changed":
+      return event.payload.waits.length === 0
+        ? `holds the issue's merge for no other issue, by check run ${event.payload.check_run_id}`
+        : `holds the issue's merge until ${event.payload.waits.map((wait) => `${wait.predecessor} (${wait.reason})`).join(", ")}, by check run ${event.payload.check_run_id}`;
     case "deploy.recorded":
       return `recorded a deploy of ${event.payload.program} in ${event.payload.repo} at ${event.payload.commit}, deployed ${event.payload.deployed_at}.`;
     case "handoff.recorded":

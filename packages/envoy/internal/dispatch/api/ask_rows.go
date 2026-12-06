@@ -164,24 +164,27 @@ func askWaitingOn(ctx context.Context, q queryer, askID string) (string, error) 
 	return waitingOn, nil
 }
 
-// askWaitingOnPerson reads the person a question on owner reaches, for a write that opens one or
-// hands an approval request back and must name that person on its answer. askedOf is the
-// question's own asked_of as the write leaves it: nil for a question the write opens, and the
-// open request's stored field for one it hands back, which a hand-back does not touch. It is the
-// one rule every read of that person shares (askedOfPersonExpression) over the three tables that
-// rule names beside the ask - its issue, its own document and the project of whichever of the
-// two owns it, the joins askReadFrom makes - read against a row of one holding the ask's three
-// columns rather than against the stored ask: the writes of both callers are queued on the
+// askWaitingOnPerson reads the person a question on owner reaches, for a caller that must name
+// that person: a write that opens a question or hands an approval request back, on its answer,
+// and the merge order notice sweep, for a notice an earlier pass stored as an ask. askedOf is the
+// question's own asked_of: nil for a question the write opens, the open request's stored field
+// for one a write hands back, which a hand-back does not touch, and the stored notice's field for
+// the sweep. It is the one rule every read of that person shares (askedOfPersonExpression) over
+// the three tables that rule names beside the ask - its issue, its own document and the project
+// of whichever of the two owns it, the joins askReadFrom makes - read against a row of one holding
+// the ask's three columns rather than against the stored ask: the two writes are queued on the
 // ledger (docs.Ledger), so the row a write opens is not there until Commit, and the read runs in
-// the read phase, under the owner's lock the caller holds, before anything is written. The
-// person is scanned into a string: the foreign keys, asks_one_owner and the not-null
-// projects.default_assignee leave no question reaching nobody, so a null here is a broken
-// invariant and fails the scan rather than answering a missing field.
+// the read phase, under the owner's lock the write holds, before anything is written. The sweep
+// reads after the ask it found was committed, and holds no lock. The person is scanned into a
+// string: the foreign keys, asks_one_owner and the not-null projects.default_assignee leave no
+// question reaching nobody, so a null here is a broken invariant and fails the scan rather than
+// answering a missing field.
 //
-// It is deliberately not the whole of askReadColumns: a write's answer needs this one field,
-// and the two functions that call it (openAsk in api/asks.go, requestApproval in api/reviews.go)
-// already hold the ask they wrote. A route whose answer is a full ask read back - the hand-on's -
-// reads it through loadAsk instead.
+// It is deliberately not the whole of askReadColumns: each caller needs this one field. Two of
+// the three callers (storeAsk in api/asks.go, requestApproval in api/reviews.go) already hold the
+// ask they wrote, and the third (storedMergeOrderNotice in api/merge_order_notice.go) has read the
+// stored ask's asked_of with the other columns it checks. A route whose answer is a full ask read
+// back - the hand-on's - reads it through loadAsk instead.
 func askWaitingOnPerson(ctx context.Context, q queryer, owner owner, askedOf *string) (string, error) {
 	var person string
 	if err := q.QueryRow(ctx, `select `+askedOfPersonExpression+`

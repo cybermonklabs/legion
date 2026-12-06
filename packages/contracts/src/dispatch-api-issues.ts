@@ -108,8 +108,12 @@ export const issueFields = {
   rank: z.string(),
   labels: z.array(z.string()),
   parent: z.string().nullable(),
-  /** Issue keys this issue waits on, of any project, sorted. */
+  /** Issue keys this issue waits on, of any project, sorted: the issue starts once each is done. */
   blocked_by: z.array(z.string()),
+  /** Issue keys whose merge must complete before this issue's merge enters the merge queue, of any
+   *  project, sorted. It holds no start, which `blocked_by` alone holds; a write of either list
+   *  leaves the other. Absent from a Dispatch older than merge order. */
+  merge_after: z.array(z.string()).optional(),
   /** Every priority this issue advances: the ones it states itself and, marked `inherited`, the
    *  ones an issue above it states. Absent from a Dispatch older than priorities. */
   advances: z
@@ -204,8 +208,8 @@ export type CollaboratorReason = NonNullable<IssueCollaboratorPerson["reasons"]>
 export const issueEventChangesFields = {
   /** Each field whose value the write moved, of `title`, `status`, `closed_at` (for a close or a
    *  reopen), `rank`, `priority`, `resolved_priority`, `priority_from`, `assignee`, `parent`,
-   *  `labels`, `route`, `repo`, `due_date`, `components`, `advances`, `blocked_by` and
-   *  `external_links`; for `issue.created`, every field the new issue holds a value in.
+   *  `labels`, `route`, `repo`, `due_date`, `components`, `advances`, `blocked_by`, `merge_after`
+   *  and `external_links`; for `issue.created`, every field the new issue holds a value in.
    *  `resolved_priority` and `priority_from` move with the priority the issue takes and the issue
    *  it takes it from, which a write of its own priority or of its parent can move, together or
    *  either alone. A write that moves them on the issues under the written one, in any project,
@@ -327,6 +331,43 @@ export const IssueRoleHoldersChangedEventPayloadSchema = z
 
 export type IssueRoleHoldersChangedEventPayload = z.output<
   typeof IssueRoleHoldersChangedEventPayloadSchema
+>;
+
+/** One predecessor a dependent waits on in the merge window's posted verdict, and why: `reason`
+ *  is `order_pending`, `order_unknown`, `separate_entry`, `unenforceable` or `queued_alias`
+ *  (`delivery.MergeWait` in `packages/envoy/internal/dispatch/delivery/merge_order_receipts.go`). */
+export const MergeWaitSchema = z
+  .strictObject({ predecessor: z.string(), reason: z.string() })
+  .readonly();
+
+/** The rank an issue takes from the issues that wait on it, where that exceeds its own: the
+ *  effective rank and the issues lending it (`delivery.InheritedRank`). */
+export const InheritedRankSchema = z
+  .strictObject({ ranks: z.array(z.string()), lent_by: z.array(z.string()) })
+  .readonly();
+
+/**
+ * `issue.merge_wait_changed`: the merge window posted a verdict whose receipt for this issue
+ * differs from the one it replaces at that head (`delivery.RecordIssueMergeReceipts`).
+ * It names the post (repository, head and check run) and the issue's
+ * waits and inherited rank as that post recorded them. Its actor is the system actor
+ * `merge-window`. Quiet: it wakes nobody, and the window's check settlement stays the only merger
+ * wake; a page reloads the issue's Legion view on it. Strict: the Go writer
+ * (`IssueMergeWaitChangedEventPayload`) emits exactly these six fields.
+ */
+export const IssueMergeWaitChangedEventPayloadSchema = z
+  .strictObject({
+    issue: z.string(),
+    repo: z.string(),
+    head_sha: z.string(),
+    check_run_id: z.number(),
+    waits: z.array(MergeWaitSchema),
+    inherited_rank: InheritedRankSchema.nullable(),
+  })
+  .readonly();
+
+export type IssueMergeWaitChangedEventPayload = z.output<
+  typeof IssueMergeWaitChangedEventPayloadSchema
 >;
 
 /**

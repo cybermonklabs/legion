@@ -18,7 +18,7 @@ import { labelsControlName } from "../issue/IssueLabels";
 import { repoControlName, repoTextControlName } from "../issue/RepoControl";
 import { addPriorityControlName } from "../priorities/IssuePriorityLine";
 import { roveFocus } from "../shell/roving";
-import { blockedByControlName } from "./details-names";
+import { blockedByControlName, mergeAfterControlName } from "./details-names";
 import type { IssueField } from "./IssueFieldForms";
 import { useMarginDrawer } from "./margin-slot";
 import { PROPERTY_LABELS, pageChrome } from "./page-structure";
@@ -31,19 +31,19 @@ import { USABLE_CONTROL_ATTRIBUTES, usableControl } from "./usable-control";
  * so nothing is hidden behind this; what it lists is exactly what is not there yet, and picking
  * one opens the control that sets it.
  *
- * Seven of the fields it lists are edited by a control drawn elsewhere on the page (the assignee,
- * the labels, the due date, the issues this one waits on, the repository, the components and the
- * priorities it advances), so the menu presses those rather than holding a second copy of them.
- * It finds each by the name exported for that control - `assigneeControlName`,
- * `labelsControlName`, `dueDateControlName` and `dueDateTextControlName`, `blockedByControlName`,
- * `repoControlName` and `repoTextControlName`, `componentsControlName`, `addPriorityControlName` -
- * so the two sides cannot drift apart, and lists one only while that control takes a press
- * (`usableControl`). A press on an entry opens that property's control, and a control that takes
- * no press opens nothing: Advances presses "Add a priority to CORE-1", the trigger of the
- * priorities' picker, which opens the picker; while the picker's save is out that trigger takes
- * no press (`aria-disabled`), and an Advances listed then would leave the picker shut and the
- * focus on the body when pressed. A control of Details still takes a press while Details is
- * closed, since the reach opens Details first.
+ * Eight of the fields it lists are edited by a control drawn elsewhere on the page (the assignee,
+ * the labels, the due date, the issues this one waits on, the issues it merges after, the
+ * repository, the components and the priorities it advances), so the menu presses those rather
+ * than holding a second copy of them. It finds each by the name exported for that control -
+ * `assigneeControlName`, `labelsControlName`, `dueDateControlName` and `dueDateTextControlName`,
+ * `blockedByControlName`, `mergeAfterControlName`, `repoControlName` and `repoTextControlName`,
+ * `componentsControlName`, `addPriorityControlName` - so the two sides cannot drift apart, and
+ * lists one only while that control takes a press (`usableControl`). A press on an entry opens
+ * that property's control, and a control that takes no press opens nothing: Advances presses
+ * "Add a priority to CORE-1", the trigger of the priorities' picker, which opens the picker;
+ * while the picker's save is out that trigger takes no press (`aria-disabled`), and an Advances
+ * listed then would leave the picker shut and the focus on the body when pressed. A control of
+ * Details still takes a press while Details is closed, since the reach opens Details first.
  *
  * Which entries can be reached - which decides whether Add is drawn at all, and what its open
  * menu lists - is read from the page, never while the menu renders: during a render the page
@@ -363,6 +363,16 @@ export function IssueAddMenu({
       fields.push({
         label: PROPERTY_LABELS.blocked_by,
         ...atControl(blockedByControlName(details.key, 0)),
+      });
+    }
+    if ((details.merge_after ?? []).length === 0) {
+      // Listed for every issue that holds no merge order: Details draws its control on every
+      // issue, as it draws Blocked by's (IssueMargin.tsx). Where the issue's repository runs no
+      // merge window that enforces merge order, Dispatch refuses the order (409
+      // MERGE_ORDER_UNAVAILABLE), and the editor says so in place.
+      fields.push({
+        label: PROPERTY_LABELS.merge_after,
+        ...atControl(mergeAfterControlName(details.key, 0)),
       });
     }
     if (details.repo === null) {

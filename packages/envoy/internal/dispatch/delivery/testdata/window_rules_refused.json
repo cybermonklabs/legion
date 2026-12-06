@@ -1,0 +1,17 @@
+{
+  "about": "F6 of the rules observation (INFRA-7889): GitHub's refusal of a rules read, captured on 2026-12-05 with gh's installation token, read only: `gh api 'repos/cybermonklabs/no-such-repository/rules/branches/main' --include`.",
+  "command": [
+    "gh",
+    "api",
+    "repos/cybermonklabs/no-such-repository/rules/branches/main",
+    "--include"
+  ],
+  "request": null,
+  "status": 404,
+  "headers": {},
+  "response": {
+    "message": "Not Found",
+    "documentation_url": "https://docs.github.com/rest/repos/rules#get-rules-for-a-branch",
+    "status": "404"
+  }
+}

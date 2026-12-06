@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    A root or child architect writes a merge-only wait (the issue must merge after another but
+    needs nothing from it to start) as `merge_after` first, and as `blocked_by` only after
+    Dispatch refuses the order with 409 MERGE_ORDER_UNAVAILABLE; a start prerequisite stays
+    `blocked_by`.
+time: 2026-12-06T00:24:28Z
+custom:
+    Issue: INFRA-7889

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -195,8 +196,8 @@ func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id 
 }
 
 // openAsk opens the question ask input asks on owner, once the route has read its body: the ask's
-// row, its author's follow, its references and parts and its ask.opened event, and after the
-// write commits the related-item check, whose result rides the write's advice. POST
+// row, its author's follow, its references and parts and its ask.opened event (storeAsk), and
+// after the write commits the related-item check, whose result rides the write's advice. POST
 // /api/v1/issues/{key}/asks and /api/v1/artifacts/{id}/asks (createAskFor) and POST
 // /api/v2/issues/{key}/asks and /api/v2/artifacts/{id}/asks (createIssueAskV2,
 // createArtifactAskV2) each answer what it opened in their own shape, the /api/v2 routes reading
@@ -208,25 +209,64 @@ func (s *server) openAsk(
 	if !ok {
 		return model.Ask{}, nil, nil, false
 	}
-	kind, err := normalizeAskKind(input.Kind)
+	ask, advice, err := s.storeAsk(r.Context(), owner, input, askWrite{actor: actor, readBack: readBack, advise: true})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
+	// The related-item check. An ask on an issue searches that issue's project and, normally, rides its check's
+	// result on the issue's own advice; one on an unlinked project document searches the
+	// document's and has no issue state to report, so its advice carries the result alone, as does
+	// an issue ask whose write-advice read failed. The check resolves the project itself under its
+	// own deadline, so that lookup cannot hold this response past relatedAllowance.
+	source := suggestionSource{kind: "ask", askID: ask.ID, actor: actor}
+	if owner.IssueKey != nil {
+		source.issueKey = *owner.IssueKey
+	} else if owner.ArtifactID != nil {
+		source.artifactID = *owner.ArtifactID
+	}
+	suggestions := s.relatedCheck(r.Context(), relatedInput{
+		text: ask.Question, title: ask.Question, source: source, question: true, record: true,
+	})
+	return ask, advice, suggestions, true
+}
+
+// askWrite is what storeAsk takes beside the ask's owner and input: the actor the ask is opened
+// as; chosenID, the id it is stored under, empty for a request's ask, which takes a fresh id, and
+// the id a caller inside this process reserved for an ask it may open again (the merge order
+// notice sweep, noticeMergeOrder); readBack, the /api/v2 read of the answer on the write's
+// transaction (askReadBack), nil for any other caller; advise, whether the write reads its advice,
+// which only a route answers; and requirePerson, which refuses, before any write, an ask that
+// would wait on no person.
+type askWrite struct {
+	actor         model.Actor
+	chosenID      string
+	readBack      askReadBack
+	advise        bool
+	requirePerson bool
+}
+
+// storeAsk opens the question input asks on owner as write.actor, in one transaction: the ask's
+// row, its author's follow, its references and parts and its ask.opened event, published once it
+// commits. It answers the ask, with the person it waits on where write.readBack is nil, and the
+// write's advice where write.advise asks for it; any refusal or failure is the error.
+func (s *server) storeAsk(ctx context.Context, owner owner, input createAskInput, write askWrite) (model.Ask, *writeAdvice, error) {
+	actor, readBack := write.actor, write.readBack
+	kind, err := normalizeAskKind(input.Kind)
+	if err != nil {
+		return model.Ask{}, nil, err
+	}
 	if err := validateAskQuestion(input.Question); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, err
 	}
 	if input.Options == nil {
 		input.Options = []model.AskOption{}
 	}
 	if err := validateAskOptions(input.Options); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, err
 	}
 	if err := validateAskWording(input.Question, input.Options); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, err
 	}
 	multiple := false
 	if input.Multiple != nil {
@@ -234,31 +274,28 @@ func (s *server) openAsk(
 	}
 	urgency, err := normalizeAskUrgency(input.Urgency)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, err
 	}
 
-	tx, err := s.begin(r.Context())
+	tx, err := s.begin(ctx)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, err
 	}
-	defer tx.Rollback(r.Context())
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	defer tx.Rollback(ctx)
+	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	status, err := s.requireOpenOwnerStatus(r.Context(), tx, owner)
+	status, err := s.requireOpenOwnerStatus(ctx, tx, owner)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, err
 	}
-	// The ask's id and its created_at, drawn before anything is written: the node goes in before
-	// the row, and each relation it states is dated as graph_edges' old arm dates the row, by the
+	// The ask's id and its created_at, set before anything is written: the id is the caller's
+	// chosen one where it gives one (write.chosenID), else a fresh one. The node goes in before the
+	// row, and each relation it states is dated as graph_edges' old arm dates the row, by the
 	// transaction's now(), its column default, which the insert below writes explicitly, so the
-	// ask this route answers and its event carry the time the row will hold.
+	// ask the write answers and its event carry the time the row will hold.
 	var ask model.Ask
-	if err := tx.QueryRow(r.Context(), `select gen_random_uuid()::text, now()`).Scan(&ask.ID, &ask.CreatedAt); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+	if err := tx.QueryRow(ctx, `select coalesce(nullif($1, ''), gen_random_uuid()::text), now()`, write.chosenID).Scan(&ask.ID, &ask.CreatedAt); err != nil {
+		return model.Ask{}, nil, err
 	}
 	rowID := ask.ID
 	// The person this question reaches, read here in the read phase, under the owner's lock
@@ -269,11 +306,13 @@ func (s *server) openAsk(
 	// (askWaitingOnPerson): the row itself is only queued below.
 	var waitingOnPerson string
 	if readBack == nil {
-		waitingOnPerson, err = askWaitingOnPerson(r.Context(), tx, owner, nil)
+		waitingOnPerson, err = askWaitingOnPerson(ctx, tx, owner, nil)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
+			return model.Ask{}, nil, err
 		}
+	}
+	if write.requirePerson && waitingOnPerson == "" {
+		return model.Ask{}, nil, errors.New("the ask would wait on no person: its issue has no assignee and its project no default assignee")
 	}
 	// Everything up to Commit is the read phase (Docs.Join): the document operations and this
 	// route queue their writes on the ledger, in the order made, and Commit sends them as one
@@ -282,33 +321,29 @@ func (s *server) openAsk(
 	// a question, so it hears about the asks of this issue a person declined to answer, and the
 	// same question is not put to them again.
 	var advice *writeAdvice
-	if owner.IssueKey != nil && status != nil {
+	if write.advise && owner.IssueKey != nil && status != nil {
 		advice = s.writeAdvice(
-			r.Context(), tx, routeName(r.Context()), *owner.IssueKey, actor, adviceAsks{excluded: []string{rowID}}, *status, "ask.opened", true,
+			ctx, tx, routeName(ctx), *owner.IssueKey, actor, adviceAsks{excluded: []string{rowID}}, *status, "ask.opened", true,
 		)
 	}
 	anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, docs.MarkAsk, rowID, actor)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, err
 	}
 
 	options, err := encodeJSON(input.Options)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, err
 	}
 	author, err := encodeJSON(actor)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, err
 	}
 	var anchorJSON any
 	if anchor != nil {
 		anchorJSON, err = encodeJSON(anchor)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
+			return model.Ask{}, nil, err
 		}
 	}
 	// The ask's node goes in before its row, in the project of the issue or the document it is
@@ -316,19 +351,17 @@ func (s *server) openAsk(
 	// (graphstore.AskFacts), read here in the read phase; its write is a step of the write phase,
 	// queued before the row's insert, which names the node, and what it states waits for the
 	// ask.opened event below (graphstore.QueueCaused).
-	project, parties, err := graphstore.ScopeOf(r.Context(), tx, owner.IssueKey, owner.ArtifactID)
+	project, parties, err := graphstore.ScopeOf(ctx, tx, owner.IssueKey, owner.ArtifactID)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, err
 	}
 	var anchorArtifact *string
 	if anchor != nil {
 		anchorArtifact = &anchor.ArtifactID
 	}
-	places, err := graphstore.ReadAskPlaces(r.Context(), tx, anchorArtifact, owner.ArtifactID, nil)
+	places, err := graphstore.ReadAskPlaces(ctx, tx, anchorArtifact, owner.ArtifactID, nil)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, err
 	}
 	nodes, facts, marked := graphstore.AskFacts(rowID, project, parties, actor, ask.CreatedAt, graphstore.NoEvent, places)
 	askNode := graphstore.PlanUncaused(nodes, facts)
@@ -336,16 +369,14 @@ func (s *server) openAsk(
 		graphstore.QueueNodes(b, askNode)
 		return nil
 	}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, err
 	}
 	nodeKind, nodeAddress := graphstore.AskRowNode(rowID, marked)
 	if err := queueExec(ledger, `
 		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, created_at, node_kind, node_address)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 	`, rowID, owner.IssueKey, owner.ArtifactID, author, input.Question, options, multiple, urgency, anchorJSON, kind, ask.CreatedAt, nodeKind, nodeAddress); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, err
 	}
 	// The asker follows the ask it opened, and a session asker is a node of the store from this
 	// write on; its node learns the ask.opened event below, right after that event's insert. The
@@ -360,8 +391,7 @@ func (s *server) openAsk(
 		followed, err = follow.Queue(b, graphstore.NoEvent)
 		return err
 	}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, err
 	}
 	ask.IssueKey = owner.IssueKey
 	ask.ArtifactID = owner.ArtifactID
@@ -374,27 +404,24 @@ func (s *server) openAsk(
 	ask.State = "open"
 	ask.Kind = kind
 	if anchor != nil {
-		ask.AnchorArtifact, err = s.loadAskAnchorArtifact(r.Context(), tx, anchor.ArtifactID)
+		ask.AnchorArtifact, err = s.loadAskAnchorArtifact(ctx, tx, anchor.ArtifactID)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
+			return model.Ask{}, nil, err
 		}
 	}
 	// The question and the parts are read with the whole grammar (refs.Reader.Mentions), so the
 	// bare keys, `#id`s and short ids they write are stored as the ask's edges, and the index's
 	// statements follow the row's insert, queued above, which the rows of a part reference. The
 	// event below names what the question and the parts moved between them.
-	askChanges, err := s.queueNewAskReferences(r.Context(), tx, ledger, ask)
+	askChanges, err := s.queueNewAskReferences(ctx, tx, ledger, ask)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, err
 	}
 	appended := []*model.Event{}
 	if snapshot != nil {
 		snapshotEvent, err := s.commitArtifactVersionEvent(ledger, owner, actor, anchor.ArtifactID, artifactName, *snapshot, nil)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
+			return model.Ask{}, nil, err
 		}
 		appended = append(appended, snapshotEvent)
 	}
@@ -404,8 +431,7 @@ func (s *server) openAsk(
 		"ask.opened", actor, model.NewAskEventPayload(ask, askChanges),
 	), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, err
 	}
 	// The ask's node and the asker's follow learn the ask.opened event the step before appended.
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
@@ -413,8 +439,7 @@ func (s *server) openAsk(
 		graphstore.QueueCaused(b, followed, graphstore.LatestEvent)
 		return nil
 	}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+		return model.Ask{}, nil, err
 	}
 	// The person read in the read phase above for a /api/v1 caller is set only now, after the
 	// payload is built:
@@ -433,33 +458,18 @@ func (s *server) openAsk(
 	// report no review.
 	if advice != nil && owner.IssueKey != nil {
 		advice.StandingReview = s.standingReviewAdvice(
-			r.Context(), tx, ledger, routeName(r.Context()), *owner.IssueKey,
+			ctx, tx, ledger, routeName(ctx), *owner.IssueKey,
 		)
 	}
 	// A /api/v2 route reads its answer between the write phase, which writes the rows it reads,
 	// and the commit (askReadBack).
-	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
+	if err := readBack.commit(ctx, ledger, ask.ID); err != nil {
+		return model.Ask{}, nil, err
 	}
 	ask.OpenedEventID = &event.ID
-	s.publish(r.Context(), appendedEvents(appended...)...)
-	s.storeDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(nil, ask.Question, ask.Options)...)
-	// The related-item check. An ask on an issue searches that issue's project and, normally, rides its check's
-	// result on the issue's own advice; one on an unlinked project document searches the
-	// document's and has no issue state to report, so its advice carries the result alone, as does
-	// an issue ask whose write-advice read failed. The check resolves the project itself under its
-	// own deadline, so that lookup cannot hold this response past relatedAllowance.
-	source := suggestionSource{kind: "ask", askID: ask.ID, actor: actor}
-	if owner.IssueKey != nil {
-		source.issueKey = *owner.IssueKey
-	} else if owner.ArtifactID != nil {
-		source.artifactID = *owner.ArtifactID
-	}
-	suggestions := s.relatedCheck(r.Context(), relatedInput{
-		text: ask.Question, title: ask.Question, source: source, question: true, record: true,
-	})
-	return ask, advice, suggestions, true
+	s.publish(ctx, appendedEvents(appended...)...)
+	s.storeDisplayTrees(ctx, ask.ID, texttrees.AskWrittenTexts(nil, ask.Question, ask.Options)...)
+	return ask, advice, nil
 }
 
 // editAskInput is the body of PATCH /api/v1/asks/{id}, and the reword half of PATCH

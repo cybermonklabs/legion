@@ -45,6 +45,12 @@ export const CIRCLED_DOT = icon(
   </>
 );
 
+/** ⤓, an arrow down to a bar: Merges after, whose merge comes after that of the issues above. */
+export const ARROW_DOWN_TO_BAR = icon(<path d="M6 1.8v6.6M3.6 6 6 8.4 8.4 6M2.4 10.2h7.2" />);
+
+/** ⤒, an arrow up to a bar: Merges before, whose merge comes before that of the issues below. */
+export const ARROW_UP_TO_BAR = icon(<path d="M6 10.2V3.6M3.6 6 6 3.6 8.4 6M2.4 1.8h7.2" />);
+
 /** ⌂, a house: Repository. */
 export const HOUSE = icon(<path d="M2 10.4V5.6L6 1.8l4 3.8v4.8z" />);
 

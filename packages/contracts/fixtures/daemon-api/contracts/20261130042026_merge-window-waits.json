@@ -1,0 +1,47 @@
+{
+  "answers": [
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "mergeWaits",
+        "mergeWaits.*",
+        "mergeWaits.*.checkRunId",
+        "mergeWaits.*.headSha",
+        "mergeWaits.*.inheritedRank",
+        "mergeWaits.*.inheritedRank.lentBy",
+        "mergeWaits.*.inheritedRank.lentBy.*",
+        "mergeWaits.*.inheritedRank.ranks",
+        "mergeWaits.*.inheritedRank.ranks.*",
+        "mergeWaits.*.issue",
+        "mergeWaits.*.postedAt",
+        "mergeWaits.*.receiptSeq",
+        "mergeWaits.*.repo",
+        "mergeWaits.*.state",
+        "mergeWaits.*.unknown",
+        "mergeWaits.*.waits",
+        "mergeWaits.*.waits.*",
+        "mergeWaits.*.waits.*.predecessor",
+        "mergeWaits.*.waits.*.reason",
+        "mergeWaitsUnread"
+      ],
+      "addValues": {
+        "mergeWaits.*.state": [
+          "current",
+          "unknown"
+        ]
+      }
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": [
+    {
+      "answer": "state",
+      "keyPath": "mergeWaits.*.state",
+      "values": [
+        "current",
+        "unknown"
+      ]
+    }
+  ]
+}

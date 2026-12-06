@@ -2176,6 +2176,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "option.label",
   },
   {
+    file: `${FEATURES}/activity/activity-model.ts`,
+    holds:
+      "the merge window's reason code for one merge wait (`MergeWaitSchema.reason`), one of five words `delivery.RecordIssueMergeReceipts` alone writes and refuses any other",
+    written: "wait.reason",
+  },
+  {
     file: `${FEATURES}/agents/AgentsPage.tsx`,
     holds: "a count of the sessions the reader selected",
     written: "selectionSummary(selection)",
@@ -2265,6 +2271,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "LEGION.heading",
   },
   {
+    file: `${FEATURES}/issue-page/LegionBlock.tsx`,
+    holds:
+      "the merge window's reason code for one merge wait (`MergeWaitSchema.reason`), one of five words `delivery.RecordIssueMergeReceipts` alone writes and refuses any other",
+    written: "wait.reason",
+  },
+  {
     file: `${FEATURES}/issue-page/NodeRow.tsx`,
     holds: "whether the reader picked this option: a boolean, drawn nowhere",
     written: "picks.includes(option.label)",
@@ -2299,6 +2311,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     file: `${FEATURES}/issue/event-description.ts`,
     holds: "the server's own words for why it refused a check block or what is malformed in one",
     written: "payload.reason",
+  },
+  {
+    file: `${FEATURES}/issue/event-description.ts`,
+    holds:
+      "the merge window's reason code for one merge wait (`MergeWaitSchema.reason`), one of five words `delivery.RecordIssueMergeReceipts` alone writes and refuses any other",
+    written: "wait.reason",
   },
   {
     file: `${FEATURES}/machines/MachinePage.tsx`,

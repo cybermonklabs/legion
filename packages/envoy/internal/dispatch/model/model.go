@@ -979,6 +979,12 @@ type Issue struct {
 	Labels           []string `json:"labels"`
 	Parent           *string  `json:"parent"`
 	BlockedBy        []string `json:"blocked_by"`
+	// MergeAfter is the keys of the issues whose merge must complete before this issue's merge
+	// enters the queue, of any project, sorted: issue_links of kind merge_after. It holds no start,
+	// which BlockedBy alone holds, and a write of either list leaves the other.
+	// Every read answers the list, [] for none; omitzero leaves it optional in the schema, as a
+	// Dispatch older than merge order sends none and its clients' records carry none.
+	MergeAfter []string `json:"merge_after,omitzero"`
 	// Advances is the priorities this issue advances, its own relations and the ones it
 	// inherits, and AdvancesRevision the seq of the newest tuple the store holds for its own
 	// `advances` relations, 0 when it holds none. A whole-set write carries the revision the
@@ -1093,6 +1099,8 @@ type IssueSummary struct {
 	Labels           []string `json:"labels"`
 	Parent           *string  `json:"parent"`
 	BlockedBy        []string `json:"blocked_by"`
+	// MergeAfter is Issue's.
+	MergeAfter []string `json:"merge_after,omitzero"`
 	// Advances and AdvancesRevision are Issue's: every listing row answers the same entries and
 	// the same revision the issue's own read answers.
 	Advances         []IssueAdvance `json:"advances"`
@@ -1539,9 +1547,10 @@ type NearCopyChecksPage struct {
 
 // IssueChild is a child item embedded in an issue detail response. The subtree counts
 // include the child itself, every status (icebox included); done is `status = 'done'`.
-// ActiveAt is the newest updated_at anywhere in the child's subtree. Needs and Claim are the
-// child's own, each left out when it has none: Needs the sorted keys of the issues it waits on,
-// the elements of Issue's blocked_by, and Claim the claim holding it, in Issue's shape.
+// ActiveAt is the newest updated_at anywhere in the child's subtree. Needs, MergeAfter and Claim
+// are the child's own, each left out when it has none: Needs the sorted keys of the issues it
+// waits on, the elements of Issue's blocked_by, MergeAfter those of Issue's merge_after, and Claim
+// the claim holding it, in Issue's shape.
 type IssueChild struct {
 	Key           string         `json:"key"`
 	Title         string         `json:"title"`
@@ -1551,6 +1560,7 @@ type IssueChild struct {
 	ActiveAt      time.Time      `json:"active_at"`
 	ExternalLinks []ExternalLink `json:"external_links"`
 	Needs         []string       `json:"needs,omitempty"`
+	MergeAfter    []string       `json:"merge_after,omitempty"`
 	Claim         *IssueClaim    `json:"claim,omitempty"`
 }
 
@@ -4779,7 +4789,7 @@ type GraphExcerpt struct {
 // GraphEdgeKinds is every structural edge kind graph_edges emits. A typed block's `block[]`
 // attribute makes edges of a kind named by the attribute (pmdoc.LinkKinds), which is never one of
 // these: a schema name equal to one would merge silently with it in every reader.
-var GraphEdgeKinds = []string{"mentions", "child_of", "blocked_by", "attached_to", "anchored_to", "owned_by", "replies_to", "answers", "followed_by", "part_of", "depends_on", "affects"}
+var GraphEdgeKinds = []string{"mentions", "child_of", "blocked_by", "merge_after", "attached_to", "anchored_to", "owned_by", "replies_to", "answers", "followed_by", "part_of", "depends_on", "affects"}
 
 // GraphEdge is one typed, timestamped edge of graph_edges seen from the queried node: Node is
 // the other end, Direction is "in" for edges pointing at the queried node and "out" for edges

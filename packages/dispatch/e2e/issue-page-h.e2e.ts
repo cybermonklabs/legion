@@ -93,7 +93,8 @@ import { assertWhole } from "./unclipped";
 
 /** Development's rows, in the order the section is to draw them, as ONE holds them: ONE's spec
  *  holds a task list, so its last row is `PROPERTY_LABELS.tasks`. Due date is drawn whether the
- *  issue has a day or none, directly before Blocked by. */
+ *  issue has a day or none, directly before Blocked by, and Merges after whether the issue
+ *  merges after other issues or none, directly after Blocks. */
 const ONE_DEVELOPMENT_ROWS = [
   PROPERTY_LABELS.status,
   PROPERTY_LABELS.priority,
@@ -104,6 +105,7 @@ const ONE_DEVELOPMENT_ROWS = [
   PROPERTY_LABELS.due_date,
   PROPERTY_LABELS.blocked_by,
   PROPERTY_LABELS.blocks,
+  PROPERTY_LABELS.merge_after,
   PROPERTY_LABELS.repository,
   PROPERTY_LABELS.pull_request,
   PROPERTY_LABELS.external_links,
@@ -838,8 +840,15 @@ test("every property with a value is visible in Details at every width @phone", 
           pullRequest,
         ]);
       }
-      // Each of ONE's nine properties the add control would list has a value.
-      await expect(addControl(page), `ONE draws the add control at ${width} px`).toHaveCount(0);
+      // Each of ONE's ten properties the add control lists has a value but Merges after: this
+      // Dispatch runs no merge window that enforces merge order, so ONE can hold no merge order.
+      await addControl(page).click();
+      await expect(
+        openMenu(page).getByRole("menuitem"),
+        `the Add menu lists other than ONE's one empty field at ${width} px`
+      ).toHaveText([PROPERTY_LABELS.merge_after]);
+      await page.keyboard.press("Escape");
+      await expect(openMenu(page), `Escape left the Add menu open at ${width} px`).toHaveCount(0);
       await closeDetails(page);
     }
 
@@ -1274,6 +1283,7 @@ test("each control in Details saves and reads back", async ({ browser }) => {
       PROPERTY_LABELS.route,
       PROPERTY_LABELS.due_date,
       PROPERTY_LABELS.blocked_by,
+      PROPERTY_LABELS.merge_after,
       PROPERTY_LABELS.repository,
       PROPERTY_LABELS.components,
       PROPERTY_LABELS.advances,

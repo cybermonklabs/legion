@@ -129,6 +129,12 @@ var readRowDrives = map[string]rowDrive{
 		statement: statementOf(`\bfrom\s+spec_check_results\s+where\s+project_key\b`)},
 	"GET /api/v1/projects/{key}/plans": {target: "/api/v1/projects/$project/plans",
 		statement: statementOf(`\bwith\s+finished\s+as\b`)},
+	// A project's merge waits, the merge window's receipts of its issues.
+	"GET /api/v1/projects/{key}/merge-window/issue-waits": {target: "/api/v1/projects/$project/merge-window/issue-waits",
+		statement: statementOf(`\bexists\s+\(select\s+1\s+from\s+merge_window_issue_receipts\s+r\b`)},
+	// The merge window's rules observation of each repository it names.
+	"GET /api/v1/merge-window/rules": {target: "/api/v1/merge-window/rules",
+		statement: statementOf(`\bfrom\s+merge_window_rules_observations\s+where\s+repo\b`)},
 	"GET /api/v1/settings/project-default-assignees": {target: "/api/v1/settings/project-default-assignees",
 		statement: statementOf(`\bselect\s+key,\s*default_assignee\s+from\s+projects\b`)},
 	"GET /api/v1/settings/new-issue":           {target: "/api/v1/settings/new-issue", fromMemory: "the new-issue settings are the deployment's configuration, held in memory"},

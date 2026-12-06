@@ -1,0 +1,15 @@
+{
+  "about": "F2 of the rules observation (INFRA-7889): GitHub's answer to the rules read of a branch no ruleset targets (cybermonklabs/legion's rulesets target its default branch and claude-plugin alone), captured on 2026-12-05 with gh's installation token, read only: `gh api 'repos/cybermonklabs/legion/rules/branches/INFRA-6597?per_page=100&page=1' --include`.",
+  "command": [
+    "gh",
+    "api",
+    "repos/cybermonklabs/legion/rules/branches/INFRA-6597?per_page=100&page=1",
+    "--include"
+  ],
+  "request": null,
+  "status": 200,
+  "headers": {
+    "ETag": "\"0e6cbb02f046f78a07edd3f6fc81a163fd866036361bb37a88028838d35a8820\""
+  },
+  "response": []
+}

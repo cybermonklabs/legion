@@ -1,0 +1,23 @@
+{
+  "about": "F4 of the rules observation (INFRA-7889): the first page of a rules answer of more than one page, whose Link header names rel=\"next\", captured on 2026-12-05 with gh's installation token, read only: `gh api 'repos/cybermonklabs/legion/rules/branches/main?per_page=1&page=1' --include`.",
+  "command": [
+    "gh",
+    "api",
+    "repos/cybermonklabs/legion/rules/branches/main?per_page=1&page=1",
+    "--include"
+  ],
+  "request": null,
+  "status": 200,
+  "headers": {
+    "ETag": "W/\"77c3f80bf2c37bf01edb0b652acaa1eadda30ba83e11e0b8f230f8e1dbdbc480\"",
+    "Link": "<https://api.github.com/repositories/1146927990/rules/branches/main?per_page=1&page=2>; rel=\"next\", <https://api.github.com/repositories/1146927990/rules/branches/main?per_page=1&page=7>; rel=\"last\""
+  },
+  "response": [
+    {
+      "type": "deletion",
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "cybermonklabs/legion",
+      "ruleset_id": 12331919
+    }
+  ]
+}

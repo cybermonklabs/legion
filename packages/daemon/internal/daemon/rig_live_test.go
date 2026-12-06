@@ -115,6 +115,14 @@ type rigOptions struct {
 	// stand-in unless the proof points it there before it boots (cfg.DispatchURL,
 	// cfg.DispatchTokenFile).
 	dispatch bool
+	// scratch is what the scratch Dispatch runs with beyond the rig's NATS and this checkout, which
+	// the rig sets: a binary its caller built, the GitHub its App calls, its log and settings of the
+	// proof's own (scratchDispatchOptions). It is read only where dispatch is set.
+	scratch scratchDispatchOptions
+	// githubAPI, when set, is the GitHub REST root the daemon's workflow reads and writes
+	// (overrides.githubAPI): a stand-in of the proof's own, which the scratch Dispatch's App may read
+	// too. Empty leaves the daemon's GitHub as the rig's other proofs have it.
+	githubAPI string
 }
 
 // rig is one run of the rig.
@@ -234,7 +242,9 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	if opts.dispatch {
 		// The driver runs from a temporary directory, so the checkout is named rather than found
 		// from the working directory.
-		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.nats.dispatchURL, root: root})
+		options := opts.scratch
+		options.natsURL, options.root = r.nats.dispatchURL, root
+		r.scratch = startScratchDispatchOn(t, options)
 	}
 
 	work := t.TempDir()
@@ -503,8 +513,8 @@ func (r *rig) restartDaemon() (stopped, serving time.Time) {
 // overrides is the daemon the rig boots: the local runtime's own wiring (daemonOverrides) over the
 // rig's runtime, whose factory also records what the daemon handed it (built), points every shim's
 // worker-shim command at the relay (localRuntime.stream, which agentCommand reads) and hands the
-// daemon's own stream address to the relay; the API listener on the socket the rig holds; and the
-// workflow's App tokens stood in for.
+// daemon's own stream address to the relay; the API listener on the socket the rig holds; the
+// workflow's App tokens stood in for; and the GitHub the proof names (rigOptions.githubAPI).
 func (r *rig) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
 	build := o.runtime
@@ -523,6 +533,9 @@ func (r *rig) overrides() overrides {
 	}
 	o.listen = heldSocketListen(r.apiSocket, r.cfg.Port)
 	o.workflowTokens = &workflowTokenRecorder{}
+	if r.opts.githubAPI != "" {
+		o.githubAPI = r.opts.githubAPI
+	}
 	return o
 }
 

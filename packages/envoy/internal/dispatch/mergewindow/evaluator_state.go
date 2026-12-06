@@ -24,18 +24,24 @@ type passState struct {
 	retryAt            time.Time
 	failures           int
 	observe            bool
+	// watched is the row's watched_at, and stored whether the repository has a row.
+	watched time.Time
+	stored  bool
 }
 
 func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo string, heads []string, now time.Time) (passState, error) {
 	var s passState
 	var retry *time.Time
-	err := lease.QueryRow(ctx, `select completed, pending, retry_at, failures,
+	// watched_at is when the window began reading repo. For a repository never read whole the
+	// window counts GitHubReadBound from this stored time, so every replica posts one verdict.
+	err := lease.QueryRow(ctx, `select completed, pending, retry_at, failures, watched_at,
 		exists (select 1 from merge_window_post_attempts a where a.repo=$1 and a.head_sha=any($2::text[])
 			and a.unresolved and (a.observe_after is null or a.observe_after<=$3))
-		from merge_window_passes where repo=$1`, repo, heads, now).Scan(&s.completed, &s.pending, &retry, &s.failures, &s.observe)
+		from merge_window_passes where repo=$1`, repo, heads, now).Scan(&s.completed, &s.pending, &retry, &s.failures, &s.watched, &s.observe)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s, nil
 	}
+	s.stored = err == nil
 	if retry != nil {
 		s.retryAt = *retry
 	}
@@ -208,7 +214,11 @@ func refusePublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, 
 	return tx.Commit(ctx)
 }
 
-func confirmPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo string, v HeadVerdict, id int64, summary string, at time.Time, confirmed bool) error {
+// confirmPublication records, in one transaction, check run id as head v.Head's posted verdict and
+// attempt as resolved, and, through receipts where it is not nil (Evaluator.Receipts), what the
+// post says of the merge order. Once that transaction commits, it calls what receipts answered.
+func confirmPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo string, v HeadVerdict, id int64, summary string, at time.Time, confirmed bool,
+	receipts func(pgx.Tx) (func(), error)) error {
 	tx, err := lease.Begin(ctx)
 	if err != nil {
 		return err
@@ -225,7 +235,19 @@ func confirmPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64,
 	if _, err = tx.Exec(ctx, `update merge_window_post_attempts set unresolved=false where id=$1`, attempt); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	var committed func()
+	if receipts != nil {
+		if committed, err = receipts(tx); err != nil {
+			return err
+		}
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return err
+	}
+	if committed != nil {
+		committed()
+	}
+	return nil
 }
 
 // A result from a lost session can record its own receipt and request observation, but cannot
@@ -322,16 +344,7 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 	readCtx, cancel := e.clock().WithTimeout(ctx, max(0, now.Add(askTimeout).Sub(e.clock().Now())))
 	defer cancel()
 	appBefore := reads.remaining
-	appID, appErr := reads.appID, error(nil)
-	if appID == 0 {
-		appErr = reads.take()
-		if appErr == nil {
-			appID, _, appErr = e.GitHub.AppIdentity(readCtx)
-			if appErr == nil {
-				reads.appID = appID
-			}
-		}
-	}
+	appID, appErr := e.appIdentity(readCtx, reads)
 	appAttempted := reads.remaining < appBefore
 	all := true
 	for _, o := range pending {

@@ -110,7 +110,7 @@ var settings = []setting{
 	{Name: "DISPATCH_NATS_DISABLED", Required: "no",
 		Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay and webhook redelivery are off."},
 	{Name: "DISPATCH_MERGE_WINDOW_REPOS", Required: "no",
-		Description: "Comma-separated owner/name repositories whose merge-window facts Dispatch records and reconciles; empty turns the window off. Requires NATS; an invalid repository or DISPATCH_NATS_DISABLED=1 refuses startup."},
+		Description: "Comma-separated owner/name repositories whose merge-window facts Dispatch records and reconciles; empty turns the window off. Dispatch also writes a nonempty `merge_after` only for an issue whose repository is listed here and whose window's rules observation, which the window's reconcile and evaluator record, shows the order enforced, and refuses it elsewhere with 409 MERGE_ORDER_UNAVAILABLE. Requires NATS; an invalid repository or DISPATCH_NATS_DISABLED=1 refuses startup."},
 	{Name: "DISPATCH_MERGE_WINDOW_WORKER_URL", Required: "when DISPATCH_MERGE_WINDOW_REPOS is set",
 		Description: "Base URL of the merge window's conflict worker (`cmd/merge-window`), an absolute http(s) URL. Required when DISPATCH_MERGE_WINDOW_REPOS names a repository. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 	{Name: "DISPATCH_CLOSE_PULL_REQUESTS", Default: "no pull request is closed", Required: "no",
@@ -428,7 +428,8 @@ func writeSettings(w io.Writer) error {
 // mergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS as the boot takes it: each `owner/name`
 // lowercased, once, in the order given, and none when the value is empty. A name
 // the conflict worker refuses, or a list beside DISPATCH_NATS_DISABLED=1, refuses the start:
-// the window's facts come through NATS.
+// the window's facts come through NATS. The API's merge-order check reads the same list
+// (api.Deps.MergeWindowRepos).
 func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
 	raw := strings.TrimSpace(env.get("DISPATCH_MERGE_WINDOW_REPOS"))
 	if raw == "" {

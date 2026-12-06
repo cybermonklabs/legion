@@ -294,6 +294,11 @@ const GoingRequestTTL = 3600000 * time.Millisecond
 // MAX_ISSUE_BLOCKERS in packages/contracts so the server and tool schemas share the limit.
 const MaxIssueBlockers = 20
 
+// MaxIssueMergeAfter bounds merge_after input before deduplication, apart from blocked_by's.
+// Generated from MAX_ISSUE_MERGE_AFTER in packages/contracts so the server and tool schemas
+// share the limit.
+const MaxIssueMergeAfter = 20
+
 // MaxIssueAdvances bounds the `advances` input of an issue write before deduplication: the most
 // priorities one issue states it advances, its own relations alone. Generated from
 // MAX_ISSUE_ADVANCES in packages/contracts so the server's refusal and every client's bound are
@@ -422,6 +427,7 @@ var DispatchEventTypes = []string{
 	"issue.closed",
 	"issue.created",
 	"issue.deployed",
+	"issue.merge_wait_changed",
 	"issue.pull_request_attribution_changed",
 	"issue.pull_request_closed",
 	"issue.released",
