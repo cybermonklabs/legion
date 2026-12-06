@@ -37,3 +37,18 @@ the body written earlier may not cover every path the pull request now changes, 
    ```
 
 When the write is refused, or the check it feeds fails, report it to the architect with the command and its output.
+
+## Completing the retro
+
+1. Call the `legion` tool's `handoff_complete`, with a two-sentence summary for the architect.
+
+2. In the same call, rate the plan the issue ran: its steps and their roles, not the planner's `plan.md`.
+   Send both `plan_rating` and `plan_reason`, or neither where the tool takes neither field.
+   `plan_rating` is a whole number from 1 (the plan cost the work) to 5 (the plan fit the work).
+   `plan_reason` is one sentence from step 1's evidence that explains the rating.
+
+3. A refusal records nothing: complete again.
+   The daemon refuses a completion without the rating fields (`PLAN_RATING_REQUIRED`).
+   One field alone, an invalid rating, or a blank reason or one over 2,000 characters gives `PLAN_RATING_INPUT`.
+   Both fields on any other completion give `PLAN_RATING_UNEXPECTED`.
+

@@ -86,21 +86,26 @@ A parent's own first phase waits while Dispatch shows an open child under it (`c
 
 ## 5. Retro
 
-Where your acceptance is the task's last step, your `sign_off` starts retro; otherwise the pass of the task's last step starts it, or holds a parent before it.
+Your `sign_off`, where your acceptance is the last step, else that step's pass, starts the merger and the retro together, or holds a parent before both.
 Never message the implementer to start retro.
-A retro or a merger reports a defect with `report_defect` and goes on: answer its `defect-reported` notice as your role prompt says.
+The retro moves no work back, holds neither merge nor close, and waits for no answer.
+For an open issue, retro and merger call `report_defect` and continue.
+Follow your role prompt's `defect-reported` rule.
+A run started before this release keeps its retro before the merge.
 A retro that cannot write the body: `skill://legion-architect/references/acceptance.md`, "Retro's result".
 
 ## 6. Acceptance and the merge
 
-In `accepting`, which only a task naming `acceptance:owner` enters, no worker holds the phase:
-read, against the goal, every check and requirement in `skill://legion-architect/references/acceptance.md`, "Accepting".
+In `accepting`, read each check and requirement against the goal (`skill://legion-architect/references/acceptance.md`, "Accepting").
+No worker holds that phase.
 
 Run `task(agent="goal-red-team")` as your role prompt says, then `wait` for its report.
-Accept only when a pass stands for every `before_merge` check at the head the step before your acceptance passed, every requirement has a check (with no `before_merge` check, your comment says how each is proven), and none is unmet or read narrower than written:
-post a `dispatch comment` naming each check and its result, then `legion({ op: "sign_off", issue: "<KEY>" })`.
+Require each `before_merge` check to pass at the preceding step's head and a check for each requirement.
+With no `before_merge` check, explain how each requirement is proven.
+Accept none unmet or read narrower than written.
+Comment with each check's result, then `legion({ op: "sign_off", issue: "<KEY>" })`.
 Wait for a `ci_check` run still going; a name no run answers is yours to correct in the check, unless it names a held-back job with no label, a `CONTRIBUTING.md` need: no pass stands until the implementer adds the label and names the need in the body.
-Finding asks, refusals and what follows: `skill://legion-architect/references/acceptance.md`.
+Finding asks and refusals: `skill://legion-architect/references/acceptance.md`.
 
 ## 7. Close
 

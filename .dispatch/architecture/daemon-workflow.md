@@ -13,7 +13,12 @@ An architect's plan, where the run takes one, sets the steps of each task that n
 The role that runs the issue's phase can send the issue back to an earlier phase of its line (`request_backward_move`), and the workflow refuses a target that no backward row of that line serves.
 A step that reports a fail can name an earlier step of its task to return to (`returnTo`).
 A task that names no steps and no sub-owner walks the project's default steps (`plan.StepsOf`).
-The line of each task ends with Legion's own retro and merging phases, which no plan names (`plan.Line`).
+The line ends in merging, and the pass of its last step opens the retro beside the merger as a task of no phase (`RunRetro.RetroBesideMerge`, `giveRetroBesideMerge`).
+A recorded run with `retro_beside_merge` false keeps the legacy retro phase before merging.
+For an open issue, `mayReportDefect` allows the agent named by the open retro of the current generation to report during merging, a hold from it, or verifying.
+The agent can be a worker of another role assigned to the implementer's step.
+A completed retro, a stale generation or another agent grants no such permission.
+After the issue closes, `defectReport` refuses `DEFECT_ISSUE_CLOSED`, and the retro's task routes findings to the root architect instead.
 A run that takes no plan from an architect walks the project's default steps (`defaultRows`), for example where its owner gave none or where its experiment group takes none from its owner.
 The exception is a run with no plan rows at all, which walks today's line (`todaysWalk`).
 
@@ -33,6 +38,27 @@ The engine logs each read of a pull request's merge state that the record takes,
 It also holds the legal limit of each signal (`signals.CheckLimit`) and the pure decision of admission by signals (`signals.Decide`), over plain values that a caller supplies, and it imports the standard library alone.
 An admission pass reads the signals once through the reader that `Admission.UseSignals` registers (`admit/signal_gate.go`), and `SlotRule.SignalsLet` decides each start below P0 that takes a slot of the cap.
 The daemon registers no reader, so admission by signals is off and the pass admits below P0 under the cap.
+
+The admission cap counts an issue from its start until the merge moves it out of `merging` or it leaves the workflow, and in `accepting`, `retro` and `merging` only from the effective review approval of its head; the approval gives one slot to an approved issue that holds none.
+A parent in `awaiting_children` gives its slot back even after approval because `record.MainRule.KeepsSlotIn` omits that phase.
+It keeps its binding and returns through the line; a parent held before its retro holds no slot until its retro starts.
+`record.MainRule.KeepsSlotIn` lists those three phases and `record.MainRule.BindsPastReview` is set, and `record.SlotRule.KeepsSlotAt` is the one predicate that the release (`record.LineFacts.NeedsSlot`, admit's `releaseSlots`), the grant (admit's `slotFor`, `record.Waiting`) and the start's slot mark (`workflow.startOrOwe`) read: under `BindsPastReview` it asks in those three phases for a live binding (`record.Issue.LiveSlotBinding`), and it keeps no slot for a parent held before its retro (`record.HeldForChildren`).
+The binding is a set of nullable columns on `issues` that migration `20261201135504_slot_binding` adds, all set or all null (`issues_slot_binding_shape`): the tree, the generation, the task, the pull request, the reviewer's entry, the approved head, the time and whether a slot is owed (`record.SlotBinding`).
+It is live while it names the issue's own tree and generation, and `PutIssue` never writes it.
+In the `review_approved` transition, the engine calls `oweSlot` to write the binding with its slot owed, only under a rule with `BindsPastReview`.
+After the releases and `childrenWaits`, but before promotion, admission's `restoreOwedSlots` checks issues whose live bindings owe a slot.
+It gives a slot to each issue that needs one and holds none, then clears the owed mark.
+The grant can exceed the cap but counts against it.
+`Admission.SettleFact` also restores owed slots after the engine settles, before the outbox can claim a start that needs one.
+`StartHeldRetro` marks a bound parent's slot owed again when its retro starts.
+The binding ends when an issue leaves the workflow (`leave`), gets a different pull request (`putPullRequest`), or takes the merge that moves it out of `merging` into `verifying`, where no slot is kept (`closeMerged` in a lingering tree, `enterVerifying` otherwise).
+It also ends when the task restarts (`startAtFirstStep`), a plan version changes or removes it (`writeVersion`), or the issue or tree starts a new generation (`ClearGeneration`, `ClearTreeGeneration`).
+Each clear removes the slot mark from the affected issue's queued starts in `accepting`, `retro` and `merging`.
+When re-admission carries an orphan's task, `readmit` uses `BindSlot` to write the same approval for its new tree and generation.
+Other moves leave any binding to the old tree inactive.
+Under `BindsPastReview`, `blockers.waitsOf` frees no slot for a wait of an issue that stands in one of those three phases.
+Work that stood past its review when the release started has no binding, so it runs under the rule it started with.
+A rollback runs the migration's way back first, for the project that rolls back and with its daemon stopped: it takes the slot mark off that project's queued starts of those phases and clears its bindings, and drops nothing (`docs/kubernetes.md`, "Rolling back the release that binds an admission slot to a review approval").
 
 `message.withdrawn` stays in Dispatch's event log and browser feed, not on an Envoy issue topic.
 The daemon's catch-up read of the log does not turn a withdrawal into a workflow fact.

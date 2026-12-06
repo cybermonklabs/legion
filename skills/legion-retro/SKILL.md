@@ -1,12 +1,14 @@
 ---
 name: legion-retro
-description: "Use when the Legion daemon starts you, the implementer, on `Phase: retro` after the task's last step passed."
+description: "Use when the Legion daemon gives you, the implementer, an issue's retro: before or beside its merge, or after its close."
 ---
 
 # Legion retro
 
-Retro runs after the task's last step, between that step and the merger's merge.
-The architect's acceptance precedes it only where the task names `acceptance:owner`.
+The task's last step (the architect's acceptance only where the task names `acceptance:owner`) starts the merger and the retro together: the retro is your task with no phase, in your own session.
+The retro moves no work back and holds neither the merge nor the close.
+A run that started before this release keeps the retro before the merge: its `Steps:` line ends `then Legion's retro and merge.`, and its task never says `This issue is not closed`.
+Every step below holds there too, and after a close.
 `<issue>` is your `LEGION_ISSUE`.
 Run every step, even on a mechanical change.
 
@@ -18,11 +20,6 @@ In the workspace it changes nothing; outside it, it writes only step 4's `mktemp
 It sets no GitHub or Dispatch label: Legion keeps phase state in the daemon.
 What the work taught is a `dispatch comment` for the skill librarian; no role writes to `docs/solutions/`.
 
-## When retro stops
-
-When a step fails (the body cannot be computed, read or written, Dispatch refuses a write, or `report_defect` is refused), do not call `handoff_complete`:
-send the command and its output to the architect's topic on your `Legion addressing` line.
-
 ## Defects
 
 Retro returns no task, for any cause: no `request_backward_move`, no wait for an answer.
@@ -30,10 +27,18 @@ A defect in the change goes to the issue's next change: call `report_defect` wit
 So do an unmet requirement, a check that step 1 sends here (its block id in `check`), and work that a news task's approved version makes stale.
 Then finish and complete.
 After your issue's close each goes instead to the tree's root architect with your other findings, as your task says, and `DEFECT_ISSUE_CLOSED` from `report_defect` is no failed step.
+Name each defect in step 5's message.
+
+## When retro stops
+
+When a step fails, do not call `handoff_complete`.
+A failure includes a body you cannot compute, read or write, a refused Dispatch write, or a refused `report_defect`.
+The exception is `DEFECT_ISSUE_CLOSED`, handled under *Defects*.
+Send the command and its output to the architect's topic on your `Legion addressing` line.
 
 ## Steps
 
-1. **Read the evidence**: the issue, the results recorded against its checks (`dispatch results --issue <issue>`), the pull request, and the thread of each plan task in `plan.md`.
+1. **Read the evidence**: the issue, `dispatch results --issue <issue>`, the pull request, and each plan task's thread in `plan.md`.
    Also read the tester's handoff (`dispatch handoff-read --issue <issue> --phase test`) where it has a tester step.
    Read the GitHub review of the last worker step's head where it has a reviewer step.
    A pass must stand at the last worker step's head for every `before_merge` check, and the body's `Checks` block carries each.
@@ -49,6 +54,9 @@ After your issue's close each goes instead to the tree's root architect with you
 
    - Any other check with no pass standing, or a check with no `ci_check` whose only evidence is a unit suite:
      `report_defect` with the check's block id in `check`, as *Defects* says.
+     Name the result that stands.
+
+   - With no acceptance step, read each requirement of the spec against the pull request.
 
    - With no reviewer step, list the unresolved bot threads and answer the ones you find, as `skill://legion-worker/references/review-threads.md` says.
      For a thread that needs a fix, call `report_defect` with the thread's URL in its `defect`.
@@ -82,6 +90,8 @@ After your issue's close each goes instead to the tree's root architect with you
 
    **Runs still going:** <each run whose check had not concluded when you read the results in step 1, by its name with the time you read it, and that it may open more bot threads; or none>
 
+   **Defects reported:** <each defect you sent, and to whom; or none>
+
    **Production check:** <the command or user action that will show the change working in production>
    **Carried by:** <the deploy or restart that carries the merge there>
    **Run by:** <the agent or role your system prompt's deployment instructions name; when none, the person to ask>
@@ -90,11 +100,7 @@ After your issue's close each goes instead to the tree's root architect with you
 
    A Dispatch comment or message never carries the `<!-- legion: … -->` footer. Dispatch records the session that wrote it, and only a pull-request comment or review needs the footer.
 
-6. **Complete** with the `legion` tool's `handoff_complete`, its summary two sentences for the architect.
-   In the same call, rate the plan the issue ran (its steps and the role that worked each, not the planner's `plan.md`):
-   send both `plan_rating`, a whole number from 1 (the plan cost the work) to 5 (the plan fit the work), and `plan_reason`, one sentence of why from step 1's evidence, or neither where your `legion` tool's `handoff_complete` takes neither field.
-   The daemon refuses a completion without them (`PLAN_RATING_REQUIRED`), with one alone, a rating off that scale or a reason blank or over 2,000 characters (`PLAN_RATING_INPUT`), and with both on any other completion (`PLAN_RATING_UNEXPECTED`).
-   A refusal records nothing: complete again.
+6. **Complete** as `skill://legion-retro/references/pr-body-content.md`, "Completing the retro", says.
 
 ## Before you complete
 

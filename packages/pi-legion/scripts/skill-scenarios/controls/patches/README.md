@@ -28,6 +28,10 @@ If a named subject is missing or duplicated, or a revert or another manifest lin
 ### Forward control manifests
 
 The drop and unpatch manifests use text from the merge of `main` `60db419008bc` into #6110's head `10f9503c12e4`, except the owner acceptance and merger return reason manifests, which use the text in this checkout.
+The forward merge of `4803fa09` keeps the parallel-retro lifecycle in each label.
+Its adapted hunks restore the selected finding route in the shared task builders, not the old lifecycle.
+The hunk numbers below describe the original selection.
+The skill hunks follow the merged sections, and the owner and take-back controls use the merged sentences.
 In `forward-forward-only.patch` and `forward-main-texts.patch`, the added side of the README proof hunk follows the corrected text in `scripts/e2e/README.md`.
 Each removed side still restores `main`'s control wording.
 Each `drop` takes out bytes from `controls/drops/` that occur once in the named file.
@@ -50,13 +54,14 @@ also take out string concatenation or format arguments where the deleted text us
 | | `packages/pi-shared/src/legion-phase-ops.ts` | `forward-accept-tool-move.txt` | The `request_backward_move` description's sentences on an architect's move from acceptance and its review count. |
 | | `skills/legion-architect/references/acceptance.md` | `forward-accept-last-round.txt` | Move a parent back to start its last round after its children close. |
 | `forward-return-names.txt` (`ctl-return-names`) | `packages/daemon/internal/prompts/roles/merger.md` | `forward-return-names.txt` | Remove only the sentence requiring the return reason to name the cause and every other defect the merger saw. |
-| `forward-retro-closed.txt` | `packages/daemon/internal/prompts/go/implementer.md` | `forward-retro-closed-start.txt` | The phase introduction that says the retro may start after the issue closes. |
+| `forward-retro-closed.txt` | `packages/daemon/internal/prompts/go/implementer.md` | `forward-retro-closed-start.txt` | Remove only the introduction's after-close clause, keeping its parallel and legacy retro ordering. |
 | | `packages/daemon/internal/prompts/go/implementer.md` and `packages/daemon/internal/prompts/roles/implementer.md` | `forward-retro-closed-work.txt` | The retro is the exception to the implementer's work ending at close. |
 | | `packages/daemon/internal/prompts/go/worker-common.md` | `forward-retro-closed-worker-session.txt` | The session can last past workflow exit for the retro. |
 | | `packages/daemon/internal/prompts/go/worker-common.md` | `forward-retro-closed-stop.txt` | Only an operator can stop the role during the retro after close. |
 | | `packages/daemon/internal/prompts/roles/mechanics/headless.md` | `forward-retro-closed-headless-session.txt` | The session is kept past close for the retro. |
 | | `skills/legion-retro/SKILL.md` | `forward-retro-closed-skill.txt` | Send defects to the tree's root architect after close, and treat `DEFECT_ISSUE_CLOSED` as no failed step. |
 | `forward-merged-task.txt` | `packages/daemon/internal/workflow/effects.go` | `forward-merged-task.patch` | Revert the change of `task` that sends unmet requirements in an open issue's already-merged retro to `report_defect` instead of to the tree's root architect. |
+| | `packages/daemon/internal/workflow/retro.go` | `forward-merged-task.patch` | Restore the root-architect route for an open issue's already-merged parallel retro, without changing its lifecycle or the closed-issue task. |
 | | `skills/legion-retro/SKILL.md` | `forward-merged-task-unmet.txt` | The sentence that sends an unmet requirement to `report_defect`. |
 | `forward-take-back.txt` | `packages/daemon/internal/prompts/go/architect-common.md` | `forward-take-back-release.txt` | The child-release instruction to ask the merger to take the accepted ancestor back. |
 | | `packages/daemon/internal/prompts/go/architect-common.md` | `forward-take-back-notice.txt` | The `child-status` notice instructions that tell the architect to ask the merger to take the accepted ancestor back. |
@@ -79,10 +84,9 @@ git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ \
   60db419008bc HEAD -- packages/daemon/internal/workflow/effects.go
 ```
 
-The patch leaves `retro.go` as the head has it: `findingsClause` and the constants the head's
-tests read stay, so the label tree's test binaries build, and `task` again writes the base's
-clause through `findingsClause`. It leaves `retroAfterCloseTask` and the text it produces
-unchanged. The closed-issue control leaves the daemon task intact too.
+The patch keeps `findingsClause`, the constants the tests read, and `retroAfterCloseTask` unchanged.
+The legacy task's `startReport` and the parallel `retroMergedTask` restore the root-architect route for an open, already-merged issue.
+The closed-issue control leaves the daemon task intact too.
 
 The five patches of the text controls are made at that merge too. The numbers in the table are
 hunks of `git diff -U0 60db419008bc HEAD -- <file>`, counted from 1: those that hold the label's

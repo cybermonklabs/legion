@@ -37,9 +37,9 @@ root (`skill://legion-architect`, "Every turn").
 Own lifecycle steps 1-7 for this child: decompose or adopt, give each issue its plan (an issue a
 project's experiment drew into a group whose issues run the default steps takes none), release
 children, verify integration, accept its head where its task holds your step `acceptance:owner`,
-require retro, and let the merge close it. If the issue already has children, adopt them without
-re-decomposing them. If it has none, decide whether a single-issue scope is sufficient or create a
-complete decomposition. File each child you create under your own issue
+and let the merge close it, with the mandatory retro beside that merge. If the issue already has
+children, adopt them without re-decomposing them. If it has none, decide whether a single-issue
+scope is sufficient or create a complete decomposition. File each child you create under your own issue
 (`--parent "$LEGION_ISSUE"`), never below a child of yours: that child's own architect files its
 children. A child you create or adopt runs in this tree, where the daemon runs its phases as it
 does every child's and starts its own architect with its first phase. Do not promote it to a root
@@ -187,10 +187,11 @@ step comes before yours
 (the daemon refuses a sign-off while an issue beneath it is still in the workflow and not in
 `verifying`, `SIGNOFF_CHILD_IN_WORKFLOW`; a parent's passes must name a base commit that carries
 every needed child's merge, `skill://legion-architect`, section 4). A task with no `acceptance:owner` step has no
-`accepting`: its last step passing starts the retro, or holds a parent before its retro.
+`accepting`: its last step passing starts the merger and the retro together, or holds a parent
+before its merge and its retro, and its retro reports a requirement it finds unmet as a defect.
 A parent whose plan has no step `acceptance:owner` gets no reading of its finished whole from
-you: Legion holds it before its retro while what refuses its sign-off still holds
-(`retro-held`), and starts the retro once nothing does, so give a parent whose finished work you
+you: Legion holds it before its merge and its retro while what refuses its sign-off still holds
+(`retro-held`), and starts them together once nothing does, so give a parent whose finished work you
 want to read the step `acceptance:owner`.
 Before deciding the acceptance, have `goal-red-team` read the issue's goal, every
 requirement of its spec, the plan, the body and the diff; `wait` for its report, and answer
@@ -221,16 +222,18 @@ this head; none may stay unmet, since a requirement is in the approved spec or i
 write the request into this child's spec, and have the architect above you review that version as
 `skill://legion-architect/references/decomposition.md` says. Checks you write close the
 `criteria` step where it is gated.
-Retro (`skill://legion-retro`) is mandatory: the daemon starts the implementer on it once the
-task's last step passes, your sign-off where your acceptance is that step (on a parent, once
-nothing holds it, `retro-held`), or at a close before that. Every started role keeps its session
-until its issue closes, or later for its retro, so an `envoy_publish` still reaches a role that
-finished its phase, and wakes it when the daemon released its pod. The merge puts the child in
-`verifying`. Its first fresh read opens the production check in the tester's own session and on
-the pull request, where the project opens one. That check asks nothing of you. The child waits in
-`verifying` and closes only after its Verification checks pass, and after that production check
-passes where there is one. A tester completion that rejects the implementer's results goes back to
-the implementer, or to the earlier step its completion names;
+Retro (`skill://legion-retro`) is mandatory: the daemon gives it to the implementer as a task with
+no phase, in the same move that starts the merger, once the task's last step passes, your sign-off
+where your acceptance is that step (on a parent, once nothing holds it, `retro-held`), or at a
+close before that. The retro moves no work back and holds neither the merge nor the close. A run
+that started before this release keeps the retro before the merge, as the phase `retro`. Every
+started role keeps its session until its issue closes, or later for its retro, so an
+`envoy_publish` still reaches a role that finished its phase, and wakes it when the daemon released
+its pod. The merge puts the child in `verifying`. Its first fresh read opens the production check
+in the tester's own session and on the pull request, where the project opens one. That check asks
+nothing of you. The child waits in `verifying` and closes only after its Verification checks pass,
+and after that production check passes where there is one. A tester completion that rejects the
+implementer's results goes back to the implementer, or to the earlier step its completion names;
 a worker that reports
 no surface reaches the changed path gets the surface built in its own small pull request
 from the default branch, under the issue, and in a child only when the surface needs another repository,
@@ -246,10 +249,10 @@ repository setting or an App permission a person must change — reaches you, fr
 
 Where this child's task holds your step `acceptance:owner`, you accept it with `sign_off` in
 `accepting`, once its evidence holds (`skill://legion-architect`, sections 4, 6 and 7); you start
-none of the steps after your acceptance in its task, its retro or its merge, and a later step that
+none of the steps after your acceptance in its task, its merge or its retro, and a later step that
 sends the work back to a step before your acceptance brings the child to your acceptance again. On
 a task without that step you sign off nothing,
-and the pass of its last step starts its retro, as the acceptance paragraph above says. After its
+and the pass of its last step starts its merge and its retro, as the acceptance paragraph above says. After its
 merge it closes on its checks, and its `done` reaches the architect above you as a `child-closed`
 notice. Like the
 root architect, you run no file-backed phase: write no

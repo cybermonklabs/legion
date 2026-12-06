@@ -66,7 +66,7 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 	}
 	if !allowed {
 		return intake.Result{Refusal: &intake.Refusal{Status: http.StatusForbidden, Code: "DEFECT_CALLER_NOT_ALLOWED", Message: fmt.Sprintf(
-			"the %s may not report a defect of %s while it stands in %s: the implementer reports in retro, the merger in merging and in verifying until its completion of the merged generation lands, and the owning architect from retro on. This report recorded nothing.",
+			"the %s may not report a defect of %s while it stands in %s: a worker reports during its retro, the merger in merging and in verifying until its completion of the merged generation lands, and the owning architect from retro on. This report recorded nothing.",
 			fact.Role, issue.Key, record.StandsAt(issue))}}, nil
 	}
 	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
@@ -213,19 +213,30 @@ func (e *Engine) defectIssue(ctx context.Context, tx pgx.Tx, key, did string) (r
 }
 
 // mayReportDefect says whether fact's caller may report a defect of issue, which stands past its
-// task's last step: the implementer in retro, the merger in merging and in verifying until its
-// completion of the merged generation lands (Issue.MergerCompletionOwed), and the architect that
-// owns the issue by the rule of sign_off from retro on, a hold included. No other role reports one.
+// task's last step: the worker of an open retro of this run, the implementer in the legacy retro
+// phase, the merger in merging and in verifying until its completion of the merged generation
+// lands (Issue.MergerCompletionOwed), and the architect that owns the issue by the rule of
+// sign_off from retro on, a hold included. The open retro names its actual agent, which may work
+// another role's step (retroAgent).
 func (e *Engine) mayReportDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DefectReport) (bool, error) {
 	switch fact.Role {
 	case claim.RoleImplementer:
-		return issue.Phase == phase.Retro, nil
+		if issue.Phase == phase.Retro {
+			return true, nil
+		}
 	case claim.RoleMerger:
 		return issue.Phase == phase.Merging || issue.Phase == phase.Verifying && issue.MergerCompletionOwed, nil
 	case claim.RoleArchitect:
 		return e.ownsBySignOff(ctx, tx, fact.By, issue)
 	}
-	return false, nil
+	if fact.By == "" {
+		return false, nil
+	}
+	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
+	if err != nil || open == nil {
+		return false, err
+	}
+	return open.Agent == fact.By && open.Generation == issue.Generation && record.RetroTaskHolds(issue, open.Generation), nil
 }
 
 // ownsBySignOff says whether architect owns issue by the rule of sign_off: an architect of the

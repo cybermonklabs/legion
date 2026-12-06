@@ -346,6 +346,7 @@ func (r *rigDaemon) start(o overrides, handed createdIssue, spec string) {
 	t := r.t
 	t.Helper()
 	r.seedAt(handed.Rank, handed.LastSeq, spec)
+	r.onTodaysLine(true)
 	opened := r.publishPull(r.number, "opened")
 	t.Logf("GitHub opened pull request #%d of %s from %s at %s: envelope %s", r.number, r.githubRepository, claim.IssueBranch(r.key), r.world.head, opened)
 	r.bootRig(o)
@@ -490,6 +491,13 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 			}
 		}
 		if err := r.records.PutIssue(ctx, tx, issue); err != nil {
+			return err
+		}
+		// Rebuilt cases keep their recorded retro-before-merge line rather than starting a new
+		// run on the current default. The rig's retro and child-in-retro moments belong to that
+		// line; the production default still starts the retro beside the merger.
+		if _, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_beside_merge)
+			values ($1, $2, $3, $4, false)`, issue.Key, int64(issue.Generation), issue.Tree, time.Now()); err != nil {
 			return err
 		}
 		if err := r.records.PutGate(ctx, tx, record.DesignGate{

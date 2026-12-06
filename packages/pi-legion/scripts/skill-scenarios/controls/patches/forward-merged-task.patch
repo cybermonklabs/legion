@@ -2,9 +2,7 @@ diff --git a/packages/daemon/internal/workflow/effects.go b/packages/daemon/inte
 index cd464274f..ecfd1923b 100644
 --- a/packages/daemon/internal/workflow/effects.go
 +++ b/packages/daemon/internal/workflow/effects.go
-@@ -1640,12 +1640,10 @@ const (
- // a held merging (retryPhase); each reads the pull request in its own transaction, so pr says what
- // the record holds.
+@@ -1642,10 +1642,8 @@
  //
 -// The retro of an issue whose own pull request merged before its retro sends its findings as the
 -// retro after a close does (findingsClause, R2 of dispatch://INFRA-5602): its work is on the base
@@ -30,3 +28,31 @@ index cd464274f..ecfd1923b 100644
  	}
  	if issue.Phase == phase.Merging && pr != nil && mergedForwardHead(*pr) {
  		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it needs no new review: merge head %s once the checks that the repository requires pass.",
+diff --git a/packages/daemon/internal/workflow/retro.go b/packages/daemon/internal/workflow/retro.go
+--- a/packages/daemon/internal/workflow/retro.go
++++ b/packages/daemon/internal/workflow/retro.go
+@@ -312,8 +312,8 @@
+-	topic, err := rootArchitectTopic(issue)
+-	if err != nil {
+-		return err
+-	}
+ 	var text string
+ 	switch {
+ 	case !plan.besideMerge:
++		topic, err := rootArchitectTopic(issue)
++		if err != nil {
++			return err
++		}
+ 		text = retroAfterCloseTask(stood, at, pr, topic)
+@@ -320,3 +320,3 @@
+ 	case mergeClosesAtMove(pr, phase.Merging):
+-		text = retroMergedTask(stood, at, pr, topic)
++		text = retroMergedTask(stood, at, pr)
+ 	// Past the case above, a merge made before merging is one mergeClosesAtMove does not take.
+@@ -479,4 +479,4 @@
+-func retroMergedTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
+-	return retroTask(stood, at, pr, findingsClause(topic), " This issue is not closed: its pull request merged before the merge's start, so no merger runs, "+
++func retroMergedTask(stood record.Issue, at Standing, pr *record.PullRequest) string {
++	return retroTask(stood, at, pr, openMergedFindingsClause, " This issue is not closed: its pull request merged before the merge's start, so no merger runs, "+
+ 		"and the issue waits in verifying until the terms of its close are met, its checks among them. The retro moves the issue nowhere and holds no close.")
+ }
