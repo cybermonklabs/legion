@@ -950,7 +950,7 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 	// The listing reads unconditionally (githubapp.Unconditional): its created window ends at
 	// until, this pass's own moment, so no later pass sends its URL again, and a kept answer would
 	// only push out answers that do repeat. visit reads each run's jobs under ctx, conditional still.
-	if listErr := ListWorkflowRuns(githubapp.Unconditional(ctx), r.github, owner, repo, workflowPath, since, until, runsWindow, visit); listErr != nil {
+	if listErr := ListWorkflowRuns(githubapp.Unconditional(ctx), r.github, owner, repo, workflowPath, since, until, runsWindow, nil, visit); listErr != nil {
 		return fmt.Errorf("list %s workflow runs: %w", kind, listErr)
 	}
 	if len(failures) > 0 {
