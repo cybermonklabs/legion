@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for list_corpus_census.py, which compares the census of the priority-list corpus that two
-# heads' Go tests logged (C5d of the db-cost plan of INFRA-7830, its S7.5 and its Trace table):
+# heads' Go tests logged (C5d of the db-cost plan of #7215, its S7.5 and its Trace table):
 # - over the go test -json events the pod captured of TestNoListingRequestReadsMoreOnTheGenericPlan
 #   at the head before C5 and at C5's head (testdata/list-corpus-census/, whose README says how):
 #   the two heads' census is equal in every field the before head logs, the counts only C5's

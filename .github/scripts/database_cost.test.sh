@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for database_cost.py, the reader of what the Go tests' databases cost in one CI run: the
-# rows M5 of the db-cost plan of INFRA-7830 (its S4 and its Trace table), and, as its last rows,
+# rows M5 of the db-cost plan of #7215 (its S4 and its Trace table), and, as its last rows,
 # M5ab, the harness of test_assertions.go (test_assertions.test.sh), and C5d, the harness of
 # list_corpus_census.py (list_corpus_census.test.sh), which this step runs too.
 #
@@ -1668,7 +1668,7 @@ tools synth "$work/m5j-after" "$work/m5j-after.json" "$repo"
 # Both sides of a cut are pull-request runs on one main tip, each with its changes job's log.
 for into in "$work/m5j" "$work/m5j-after"; do tools changes "$into" 50 "$tip_a"; done
 printf '%s\t%s\t%s\t%s\n' \
-  packages/envoy/cmd/dispatch "dispatch-multiprocess / dispatch-multiprocess" clones "carried by #6073 (INFRA-6363)" \
+  packages/envoy/cmd/dispatch "dispatch-multiprocess / dispatch-multiprocess" clones "carried by #6073 (ACME-6363)" \
   packages/envoy/cmd/dispatch "dispatch-multiprocess / dispatch-multiprocess" migrations "what the test checks: TestP2" \
   packages/envoy/cmd/cipherd "broker-multiprocess / broker-multiprocess" clones "cut here (C9)" >"$work/m5j-dispositions.tsv"
 printf 'packages/envoy/cmd/cipherd\tboth\npackages/envoy/cmd/dispatch\tboth\n' >"$work/users-m5j.txt"
@@ -1685,7 +1685,7 @@ check "the 485 s suite's one job over the bar lists its 10 s cost, with a dispos
 check "... which is the next to take" \
   "$(contains "$(cat "$work/m5j.md")" 'dispatch-memory / dispatch-memory: the time that decides is its chain in this run, 485.00 s. It passes 480 s, so the next cost to take is packages/envoy/cmd/dispatch clones')"
 check "the 600 s suite gives both its 30 s and its 20 s cost a disposition" \
-  "$(is "$(tools col "$work/m5j.md" "Database costs on dispatch-multiprocess / dispatch-multiprocess" disposition | tr '\n' '|')" "carried by #6073 (INFRA-6363)|what the test checks: TestP2|")"
+  "$(is "$(tools col "$work/m5j.md" "Database costs on dispatch-multiprocess / dispatch-multiprocess" disposition | tr '\n' '|')" "carried by #6073 (ACME-6363)|what the test checks: TestP2|")"
 check "... and, as other work holds it, says what the rest is: carried, the tests' subject and not database work" \
   "$(contains "$(cat "$work/m5j.md")" 'dispatch-multiprocess / dispatch-multiprocess: other work holds it over the bar: its run took 600.00 s here and no second attempt is given, so its time is 600.00 s; without all 50.00 s of its database wall share it would still take 550.00 s, over 480 s. Its line is not read: no second attempt given. With each cost it takes taken it would still take 600.00 s, over 480 s: 30.00 s carried, 20.00 s the tests. subject, 0.00 s whose line is not read and 550.00 s not database work.')"
 check "... and gives each of its costs the outcome of its disposition" \
@@ -1757,7 +1757,7 @@ tools synth "$work/m5j-held-after" "$work/m5j-held-after.json" "$repo"
 for into in "$work/m5j-held" "$work/m5j-held-after"; do tools changes "$into" 50 "$tip_a"; done
 printf '%s\t%s\t%s\t%s\n' \
   packages/envoy/cmd/cipherd "broker-multiprocess / broker-multiprocess" clones "cut here (C10)" \
-  packages/envoy/cmd/cipherd "broker-multiprocess / broker-multiprocess" migrations "carried by #6818 (INFRA-7309)" \
+  packages/envoy/cmd/cipherd "broker-multiprocess / broker-multiprocess" migrations "carried by #6818 (ACME-7309)" \
   >"$work/m5j-held-dispositions.tsv"
 REPORT_RUN=9000000009 report_of "$work/m5j-held" "$work/users-synth.txt" "$work/m5j-held.md" \
   --dispositions "$work/m5j-held-dispositions.tsv" \

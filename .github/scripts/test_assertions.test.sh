@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for test_assertions.go, which holds each failure call of a changed Go test file at a base
 # revision against the head, with its condition, its text and the cases that drive it (rows M5ab
-# of the db-cost plan of INFRA-7830, S9.3):
+# of the db-cost plan of #7215, S9.3):
 # - over the legionfacts plans_test.go of merge base f3f6e061 (a frozen copy), read through git
 #   with --base in a scratch repository: a head that removes only the surviving-rows check of
 #   TestEachDeletionOfStaleFactsReadsItsListOnce, while its query-plan checks stay, exits 1 naming

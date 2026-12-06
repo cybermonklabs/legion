@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for `database-users.sh`: the Go packages whose tests use a Postgres database, by its two
 # rules (a test binary that depends on a testdb package, and a test file that names one of the four
-# database variables), over the four modules, in the shape the measurement of dispatch://INFRA-7830
+# database variables), over the four modules, in the shape the database-cost measurement of #7215
 # reads, and refused when go cannot list all of them. Each case is a row of that plan's trace, U1 to
 # U8, and says which.
 #

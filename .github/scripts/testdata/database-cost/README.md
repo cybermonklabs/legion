@@ -1,6 +1,6 @@
 # The fixtures of database_cost.py and test_assertions.go
 
-These files are the inputs of the harness rows M5 of the db-cost plan of INFRA-7830 (its Appendix B, items 1 to 11), which `.github/scripts/database_cost.test.sh` holds, and of the rows M5ab of `.github/scripts/test_assertions.test.sh`.
+These files are the inputs of the harness rows M5 of the db-cost plan of #7215 (its Appendix B, items 1 to 11), which `.github/scripts/database_cost.test.sh` holds, and of the rows M5ab of `.github/scripts/test_assertions.test.sh`.
 They were captured, or cut from captures, on 2026-12-05.
 Each section below names a directory, where its files came from, the exact command that made them, and what was cut or changed.
 The last section lists every file.
@@ -12,6 +12,8 @@ The last section lists every file.
 - Scrubbed: no line holds a URL with userinfo, or the word password followed by an equals sign, but for the subtest names of TestCitedIssuesAgreesWithTheDefaultBranch (internal/dispatch/delivery) in run-47502597145/attempts.tar.gz, which hold the test's own made-up citations such as `https://user@github.com/acme/widgets/issues/7` and name no account. No kept line of a source held another; the build removed none.
 - Rewritten: the `cwd` of each wrapper row made in the pod (pod-b4, pod-b6, pod-b8) is written as `.github/scripts/go-cpu-exec.py` writes it on CI: relative to the repository root, which is GITHUB_WORKSPACE there, in place of the pod's workspace path (47 rows). The three rows of the `deleted` control of pod-b8, which ran in a temporary checkout that `mktemp -d` made, name that checkout under /tmp, where `mktemp -d` puts it on a GitHub runner, in place of the pod's /legion/scratch/tmp. Pod rows keep `job` and `step` null, as a run outside Actions writes them. Every pid, time and id is as captured.
 - Absolute pod paths remain in the text that test output, requests and answers hold, as the binaries printed them.
+- Redacted: the pod's workspace directory was named for a private issue key. In pod-b8's `timeout` control (database-skips-yk6Vgn.jsonl), the two output events whose stack frames name a file under that directory write that one path element as `acme-7830`. Only that deployment-key path text is redacted: every other byte of both events, their times, actions, package and test included, and every other event of the file are as captured.
+- Anonymized: each disposition of run-47502597145/dispositions.tsv that names the pull request carrying a cost named that pull request's issue too, whose key, of a private project, is written with the neutral project key `ACME` here: `carried by #7111 (ACME-7856)` and `carried by #6073 (ACME-6363)`. The pull request numbers, and every package, job, cost, part and line, are as proposed, but the file is not a byte-exact copy of the proposed dispositions. golden/database-cost-m5ak.md, which the reader writes with that file, holds the same two dispositions.
 
 ## run-47304795518
 
@@ -39,7 +41,7 @@ Downloaded on 2026-12-05 (GitHub keeps the artifacts 90 days from 2026-12-04).
 
 ## pr6868-skip-counter
 
-The skip counter's fixture of #6868 (dispatch://INFRA-6315, Appendix B item 5): go-test-events-143658482325/, captured from a real run of job 143658482325 by that pull request, with its wrapper rows, its `controls/database-skips.test.sh/` tree, backend-count-XYieQF.jsonl and route-adopter.jsonl. It is .github/scripts/testdata/go-cpu/go-test-events-143658482325 on that pull request's branch, legion/INFRA-6315, until it merges (`gh api 'repos/cybermonklabs/legion/contents/<path>?ref=legion/INFRA-6315'`); downloaded on 2026-12-05 and copied whole.
+The skip counter's fixture of #6868 (Appendix B item 5): go-test-events-143658482325/, captured from a real run of job 143658482325 by that pull request, with its wrapper rows, its `controls/database-skips.test.sh/` tree, backend-count-XYieQF.jsonl and route-adopter.jsonl. It is .github/scripts/testdata/go-cpu/go-test-events-143658482325 on that pull request's head branch until it merges (`gh api 'repos/cybermonklabs/legion/contents/<path>?ref=<branch>'`, `<branch>` the head branch of #6868); downloaded on 2026-12-05 and copied whole.
 
 ## pod-b3
 
@@ -159,11 +161,11 @@ It exited 0, printing that the harness passed, after 530 s.
 The two runs of the measured head H0″ (762c16fec856a42d052e5bb61207ac46e4c3af20): attempts 1 and 2 of pull-request run 47502597145 (Appendix B item 9), which row M5ak reads with attempt 2 as the document's run (`--into`) and attempt 1 as its second attempt (`--second`).
 
 - attempts.tar.gz: the two directories `attempt-1/` and `attempt-2/` packed in one file (453 files, 52 MB unpacked), which database_cost.test.sh unpacks into its own directory. They are packed because unpacked they pass 6 MB. The sources, both read on 2026-12-05:
-  - attempt 2: `.github/scripts/database_cost.py collect --run 47502597145 --attempt 2 --into <dir>`, which printed `collect: run 47502597145 attempt 2: 105 jobs, 40 go test events artifacts`; the same directory is packed on INFRA-7830 as h0pp-run-47502597145-attempt-2.tar.gz.
+  - attempt 2: `.github/scripts/database_cost.py collect --run 47502597145 --attempt 2 --into <dir>`, which printed `collect: run 47502597145 attempt 2: 105 jobs, 40 go test events artifacts`; the same directory is packed as h0pp-run-47502597145-attempt-2.tar.gz on the measurement's Dispatch issue.
   - attempt 1: its jobs pages alone, `gh api 'repos/cybermonklabs/legion/actions/runs/47502597145/attempts/1/jobs?per_page=30&page=<p>'` for each page 1 to 4, kept as jobs-a1-page-<p>.json. The reader takes only each job's run time from a second attempt.
 - What was cut: each jobs page keeps `total_count`, each job `id`, `run_id`, `run_attempt`, `name`, `head_sha`, `status`, `conclusion`, `started_at`, `completed_at` and `steps`, and each step `name`, `status`, `conclusion`, `number`, `started_at` and `completed_at`, as under run-47304795518. Attempt 2 keeps run.json, drops collected.json (so a job whose artifact is not kept is read as not collected), and keeps the artifacts of the jobs of S6's table in the plan, and of `envoy-go-race-docs (leg 3)`, which passes 480 s in attempt 2 alone, but for `daemon-go (leg 2)`, `envoy-go-race (leg 5)` and `envoy-go-race (leg 6)`: their span files (20.3, 11.5 and 14.5 MB, the stores' migrations) would take the packed file past 6 MB, and the document lists those jobs as not read. Each kept job keeps, of each of its event files, the events of the packages of users.txt below, or of every package where the file holds none of them (so each file and package its steps name is there), with no output event; the wrapper rows and span files of the packages it keeps; and, for pi-legion, its bun report's test.xml with the testcase of the reader's RIG_BATCHES alone. The skip counter's job (`envoy-go (skip counter)`) is kept whole with its log, since its steps name its control cases. Every kept event, row and span is as collected.
 - users.txt: the lines of the users.txt that the run's document was written with (102 packages, from `.github/scripts/database-users.sh --rule`) whose package a kept job ran: 43, in its order.
-- dispositions.tsv: the dispositions row M5ak gives, from the proposed dispositions of the cost candidates of database-cost.md version 1 (dispatch://INFRA-7830/artifact/cut-candidates-tsv): #7111 (dispatch://INFRA-7856) carries each cost of packages/daemon/internal/admit on `daemon-go (leg 3)`, in lines of four fields, which hold for every part; #6073 (dispatch://INFRA-6363) carries the `template` part of each cost of a packages/envoy package on `envoy-go (race-impossible)` and `envoy-go (alone)` (Open's template and the filled templates cloned from it, and not a corpus template that a storetest.OpenFrom callback builds), in lines of five fields.
+- dispositions.tsv: the dispositions row M5ak gives, from the proposed dispositions of the cost candidates of database-cost.md version 1 (the artifact cut-candidates-tsv of the measurement's Dispatch issue): #7111 carries each cost of packages/daemon/internal/admit on `daemon-go (leg 3)`, in lines of four fields, which hold for every part; #6073 carries the `template` part of each cost of a packages/envoy package on `envoy-go (race-impossible)` and `envoy-go (alone)` (Open's template and the filled templates cloned from it, and not a corpus template that a storetest.OpenFrom callback builds), in lines of five fields.
 
 The cut ran from the repository root as `python3 cut.py <attempt 2> <attempt 1's pages> <the run's users.txt> . <out>` followed by these job names: `daemon-go / daemon-go (leg 3)`, `daemon-go / daemon-go-race (leg 1)`, `daemon-go / daemon-go-race (leg 2)`, `daemon-go / daemon-go-race (leg 3)`, `envoy-go / envoy-go (alone)`, `envoy-go / envoy-go (leg 3)`, `envoy-go / envoy-go (race-impossible)`, `whole:envoy-go / envoy-go (skip counter)`, `envoy-go-race / envoy-go-race (leg 4)`, `envoy-go-race-api / envoy-go-race-api (leg 1)`, `envoy-go-race-api / envoy-go-race-api (leg 2)`, `envoy-go-race-api / envoy-go-race-api (leg 3)`, `envoy-go-race-docs / envoy-go-race-docs (leg 1)`, `envoy-go-race-docs / envoy-go-race-docs (leg 2)`, `envoy-go-race-docs / envoy-go-race-docs (leg 3)`, `dispatch-memory / dispatch-memory`, `pi-legion / pi-legion` and `dispatch-two-builds / dispatch-two-builds`. It printed `escapes: 0`. Then users.txt was taken as above, and the two directories packed with `tar -C <out> --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-12-05 00:00:00Z' -cf - attempt-1 attempt-2 | gzip -9n > attempts.tar.gz`. cut.py:
 
@@ -274,7 +276,7 @@ print(f"escapes: {escapes}")
 
 ## main-tip
 
-The main tip each run of a cut merged its head into, which the reader holds equal across the cut's four runs (the decision for db-cost, dispatch://INFRA-7830/comment/81e48588-0bde-4195-82f6-f71927b8236b, option B): two job logs in the form GitHub serves them, each line after a time, the first after the byte order mark such a log starts with.
+The main tip each run of a cut merged its head into, which the reader holds equal across the cut's four runs (option B of the decision for db-cost, a comment on the measurement's Dispatch issue): two job logs in the form GitHub serves them, each line after a time, the first after the byte order mark such a log starts with.
 Each holds the line `HEAD is now at <sha> Merge <head> into <base>` that actions/checkout prints when it checks out a pull request's merge commit, and the commit that `git log -1 --format=%H` prints after it.
 database_cost.test.sh puts each into its runs as the log of a `changes` job (tools.py changes): on a pull request ci.yaml's changes job checks out the same merge commit with actions/checkout and no ref, and prints the same lines.
 M5t serves the first to collect as the changes job's log.
@@ -295,7 +297,7 @@ The span file of a scratch Dispatch's first start (Appendix B item 11), which ro
 The input of the M5ab rows of `.github/scripts/test_assertions.test.sh`, which commits the first into a scratch git repository and writes the second, or a scratch copy of it, as the head:
 
 - plans_test.f3f6e061.go.txt: packages/envoy/internal/dispatch/legionfacts/plans_test.go at the merge base, `git show f3f6e061f920ef824361ed5f8a89dcd0a8d0f435:packages/envoy/internal/dispatch/legionfacts/plans_test.go`.
-- plans_test.seed-spans.go.txt: the same file at commit 1bc551a4be300810e9be52a76733701d20704421 of INFRA-7830, which only adds the seed spans.
+- plans_test.seed-spans.go.txt: the same file at commit 1bc551a4be300810e9be52a76733701d20704421 of #7215, which only adds the seed spans.
 
 ## golden
 
@@ -308,7 +310,7 @@ The size of each file in bytes.
 
 - c3a/database-cost/none-12954.jsonl (6030)
 - c6a/database-cost/none-44491.jsonl (2574)
-- golden/database-cost-m5ak.md (53212)
+- golden/database-cost-m5ak.md (53178)
 - golden/database-cost.md (59513)
 - main-tip/checkout-600918f7.txt (1622)
 - main-tip/checkout-other-tip.txt (1622)
@@ -343,7 +345,7 @@ The size of each file in bytes.
 - pod-b4/cipher-storetest-own-servers/cpu/1796436220199430205-34410.json (1518)
 - pod-b4/cipher-storetest-own-servers/database-cost/1796436220199430205-34410-34416.jsonl (53806)
 - pod-b4/cipher-storetest-own-servers/database-cost/1796436220199430205-34410-34475.jsonl (230)
-- pod-b4/commands.txt (9919)
+- pod-b4/commands.txt (9914)
 - pod-b4/daemon-store/cpu/1796436162916900621-33414.json (1433)
 - pod-b4/daemon-store/daemon-store.jsonl (2562)
 - pod-b4/daemon-store/database-cost/1796436162916900621-33414-33419.jsonl (87063)
@@ -455,7 +457,7 @@ The size of each file in bytes.
 - pod-b8/go-test-events/controls/database-skips.test.sh/table-skip/database-cost/1796435116139147860-25451-25457.jsonl (1236)
 - pod-b8/go-test-events/controls/database-skips.test.sh/table-skip/database-skips-m8o5jJ.jsonl (4052)
 - pod-b8/go-test-events/controls/database-skips.test.sh/timeout/database-cost/1796434967828544889-22815-22820.jsonl (218)
-- pod-b8/go-test-events/controls/database-skips.test.sh/timeout/database-skips-yk6Vgn.jsonl (9445)
+- pod-b8/go-test-events/controls/database-skips.test.sh/timeout/database-skips-yk6Vgn.jsonl (9443)
 - pod-b8/go-test-events/cpu/1796434686484091766-19262.json (1478)
 - pod-b8/go-test-events/cpu/1796434697169440000-19436.json (1477)
 - pod-b8/go-test-events/cpu/1796434794024728272-20541.json (1486)
@@ -616,7 +618,7 @@ The size of each file in bytes.
 - run-47304795518/jobs-page-4.json (69149)
 - run-47304795518/run.json (367)
 - run-47502597145/attempts.tar.gz (4701608)
-- run-47502597145/dispositions.tsv (3757)
+- run-47502597145/dispositions.tsv (3724)
 - run-47502597145/users.txt (1989)
 - test-assertions/plans_test.f3f6e061.go.txt (38842)
 - test-assertions/plans_test.seed-spans.go.txt (39448)

@@ -579,7 +579,7 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 	//     are with the six on. They are on again after the artifacts' insert and before
 	//     settleSpeedCorpus, so every clone holds each trigger the migrations made, on.
 	//
-	// hold holds the build to this: none of the six's rows (C5a of INFRA-7830), the computed
+	// hold holds the build to this: none of the six's rows (C5a of #7215), the computed
 	// columns (C5b) and no trigger of issues, artifacts or priority_tuples left off (C5c).
 	for _, stmt := range []string{
 		`alter table issues disable trigger issues_priority_members_insert`,
