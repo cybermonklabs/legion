@@ -5305,6 +5305,120 @@ test('B8 the "yours" index line pressed in Decisions\' sheet by touch or its pan
   }
 });
 
+/** How far, in px, the reader's row may stand from its place before the press once Back gives it
+ *  back (the architect's ruling, dispatch://INFRA-6968/comment/2b0f160d-63d1-4808-b34a-a9d08a398fa8). */
+const BACK_PLACE_PX = 4;
+
+/** For B9, each view's reader's row and press: where the page is put before the reader presses a
+ *  row's words, which rows the press may take, and the line of the sheet or the pane pressed. */
+const BACK_PLACES: readonly {
+  readonly view: "conversation" | "decisions" | "spec" | "verification";
+  readonly put: (page: Page, seed: ViewsSeed) => Promise<void>;
+  readonly rows: (seed: ViewsSeed) => readonly string[] | undefined;
+  readonly line: (scope: Locator, seed: ViewsSeed) => Locator;
+}[] = [
+  {
+    // At 390 px no statement's row stood wholly on the screen at the seed's middle (Job
+    // e2e-rows-bslnn), so a known statement's row is put 200 px below the view row.
+    view: "spec",
+    put: async (page, seed) => {
+      await scrollRowToTop(page, seed.statements[10] ?? "");
+      await page.evaluate(() => window.scrollBy(0, -200));
+    },
+    rows: (seed) => seed.statements,
+    line: (scope, seed) => indexEntry(scope, seed.statements[5] ?? ""),
+  },
+  {
+    // At the seed's middle no check's row stands on the screen, as B7 reads.
+    view: "verification",
+    put: async (page, seed) => {
+      await scrollRowToTop(page, seed.checks[25]?.id ?? "");
+      await page.evaluate(() => window.scrollBy(0, -200));
+    },
+    rows: (seed) => seed.checks.map((one) => one.id),
+    line: (scope) => scope.locator("[data-index-entry]").last(),
+  },
+  {
+    view: "decisions",
+    put: async (page) => scrollDocumentTo(page, (await scrollRoom(page)) / 2),
+    rows: () => undefined,
+    line: (scope) => indexEntry(scope, "yours"),
+  },
+  {
+    // At 390 px no row stood wholly on the screen at the seed's middle (Job e2e-rows-bh5cb), so
+    // the thread of one short line is put 200 px below the view row.
+    view: "conversation",
+    put: async (page, seed) => {
+      await scrollRowToTop(page, seed.comments.short);
+      await page.evaluate(() => window.scrollBy(0, -200));
+    },
+    rows: (seed) => [seed.comments.short],
+    line: (scope, seed) => contentsEntry(scope, seed.comments.nested),
+  },
+];
+
+// SLOW(>=2s): the views seed, then each of Spec, Verification, Decisions and Conversation loaded at
+// 390 px and at 1440 px, a row pressed by the reader near the column's middle, a line of the index
+// or a Contents entry pressed in the sheet or the pane, then Back, and Forward and Back twice more.
+// B6 to B8 read the focus and that the row is on the screen. The tester read, on the preview's
+// copies of INFRA-1196 and INFRA-481 at 1e1f1121, that in Decisions each Back moved the page by a
+// fixed amount, so the reader's row came back lower on the screen each time (INFRA-1196 at 390 px:
+// 109 px before the press, then 303, 497 and 691 px; INFRA-481 at 1440 px: 167 px, then 333, 499,
+// 665 and 831 px), while Spec, Verification and Conversation gave it back at the same place.
+test("B9 in Spec, Verification, Decisions and Conversation, by touch from the sheet and with a mouse from the pane: after each of three Backs the row the reader had has the focus and stands where it stood on the screen before the press @views", async ({
+  browser,
+}) => {
+  test.setTimeout(600_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of [PHONE, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      for (const place of BACK_PLACES) {
+        const where = `${place.view} at ${sizeName(size)}`;
+        await openView(page, seed, place.view);
+        await turnWheel(page);
+        await place.put(page, seed);
+        const had = await pressRowWords(page, size, place.rows(seed));
+        expect(had, `${where}: no row stands on the screen for the reader to press`).not.toBeNull();
+        await expect
+          .poll(() => focusedNodeId(page), {
+            message: `${where}: the reader's press on the row put no focus on it`,
+          })
+          .toBe(had);
+        const before = await settledTop(rowOf(page, had ?? ""));
+        const scope = size.touch ? await openSheet(page)() : contentsPane(page);
+        await settleAfter(page, async () => {
+          const line = place.line(scope, seed);
+          if (size.touch) await line.tap();
+          else await line.click();
+        });
+        const tops: (number | null)[] = [];
+        for (let back = 1; back <= 3; back += 1) {
+          if (back > 1) {
+            await settleAfter(page, async () => {
+              await page.goForward();
+            });
+          }
+          await settleAfter(page, async () => {
+            await page.goBack();
+          });
+          await expectRowHeld(page, size, had ?? "", `${where}, after Back ${back}`);
+          tops.push(await settledTop(rowOf(page, had ?? "")));
+        }
+        const moved = tops.findIndex(
+          (top) => top === null || before === null || Math.abs(top - before) > BACK_PLACE_PX
+        );
+        if (moved >= 0) {
+          failures.push(
+            `${where}: the reader's row stood at ${before} px before the press, and at ${tops.join(", ")} px after Backs 1 to 3; Back ${moved + 1} first moved it ${(tops[moved] ?? 0) - (before ?? 0)} px`
+          );
+        }
+      }
+    });
+  }
+  expect(failures, "a Back gave the reader's row back off the place it stood:").toEqual([]);
+});
+
 // SLOW(>=2s): the views seed, then Decisions loaded at 390 px, scrolled to its middle, the Outline
 // sheet tapped open and the "yours" index line tapped, and the browser's Back and Forward.
 test("B4 by touch, the \"yours\" index line tapped in Decisions' Outline sheet writes one history entry at #part-yours: Back keeps the reader on Decisions before it, Forward brings the part back to the column's top @views", async ({
