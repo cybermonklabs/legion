@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -168,6 +169,92 @@ func TestASettledTextReadSurvivesAFailedVersionRecordStore(t *testing.T) {
 	}
 	if log := lines.String(); !strings.Contains(log, "level=WARN") || !strings.Contains(log, artifactID) || !strings.Contains(log, "23514") {
 		t.Errorf("failed record store logged %q, want a warning naming the artifact and the check-constraint error", log)
+	}
+}
+
+func TestAVersionTheRestoreWritesStoresItsTreeAndSources(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = 24 * time.Hour
+	const text = "The restore keeps this version's text."
+	seedServiceText(t, service, artifactID, text+"\n")
+	ctx := t.Context()
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the restore's transaction: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := service.joinAtOnce(ctx, tx)
+	defer ledger.Discard()
+	written, err := service.snapshotVersion(joined, artifactID, DecisionStepActor, false, decisionStepCases{})
+	if err != nil || !written.Wrote {
+		t.Fatalf("snapshot the restore's text: wrote %t, error %v; want a new version", written.Wrote, err)
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatalf("commit the restore's version: %v", err)
+	}
+	var markdown string
+	if err := service.store.Pool.QueryRow(ctx, `
+		select markdown from artifact_versions where artifact_id = $1 and number = $2
+	`, artifactID, written.Version.Number).Scan(&markdown); err != nil {
+		t.Fatalf("read the restore's committed version: %v", err)
+	}
+	if strings.TrimSpace(markdown) != text {
+		t.Fatalf("committed markdown = %q, want the restore's text %q", markdown, text)
+	}
+	var record []byte
+	err = service.store.Pool.QueryRow(ctx, `
+		select sources from artifact_version_sources where artifact_id = $1 and number = $2
+	`, artifactID, written.Version.Number).Scan(&record)
+	if err != nil {
+		t.Errorf("read the restore's version sources: %v", err)
+	} else if sources, ok := decodeVersionSources(record, len(markdown)); !ok || len(sources.TopLevel) != 1 || sources.TopLevel[0].ID == "" {
+		t.Errorf("version sources = %#v, decoded %t; want the paragraph's range and live ID", sources, ok)
+	} else {
+		block := sources.TopLevel[0]
+		if block.Type != "paragraph" || block.From < 0 || block.To > len(markdown) || block.From > block.To ||
+			strings.TrimSpace(markdown[block.From:block.To]) != text {
+			t.Errorf("version source block = %#v; want the range of the restore's paragraph", block)
+		}
+	}
+	sum := pmdoc.TextSum(markdown)
+	var treeJSON, displayRecord []byte
+	if err := service.store.Pool.QueryRow(ctx, `
+		select tree from text_trees where sum = $1 and mode = $2 and version = $3
+	`, sum[:], pmdoc.DisplayLatest, pmdoc.DisplayTreeVersionNow()).Scan(&treeJSON); err != nil {
+		t.Fatalf("read the restore's display tree: %v", err)
+	}
+	var tree struct {
+		Type    string `json:"type"`
+		Content []struct {
+			Type    string `json:"type"`
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(treeJSON, &tree); err != nil {
+		t.Fatalf("decode the restore's display tree: %v", err)
+	}
+	if tree.Type != "doc" || len(tree.Content) != 1 {
+		t.Fatalf("stored display tree = %#v, want one paragraph", tree)
+	}
+	paragraph := tree.Content[0]
+	if paragraph.Type != "paragraph" || len(paragraph.Content) != 1 {
+		t.Fatalf("stored paragraph = %#v, want the restore's text", paragraph)
+	}
+	if leaf := paragraph.Content[0]; leaf.Type != "text" || leaf.Text != text {
+		t.Errorf("stored paragraph content = %#v, want %q", paragraph.Content, text)
+	}
+	if err := service.store.Pool.QueryRow(ctx, `
+		select sources from text_tree_sources where sum = $1 and mode = $2 and version = $3
+	`, sum[:], pmdoc.DisplayLatest, pmdoc.DisplayTreeVersionNow()).Scan(&displayRecord); err != nil {
+		t.Fatalf("read the restore's display sources: %v", err)
+	}
+	_, wantSources := pmdoc.ReadForDisplayWithSources(markdown, pmdoc.DisplayLatest)
+	if got, ok := pmdoc.ReadDisplaySources(displayRecord); !ok || !reflect.DeepEqual(got, wantSources) {
+		t.Errorf("stored display sources = %#v, decoded %t; want %#v", got, ok, wantSources)
 	}
 }
 

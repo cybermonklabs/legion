@@ -43,7 +43,7 @@ func TestTheTextReadsTreeNamesEachTopLevelBlocksLiveID(t *testing.T) {
 	id := issue.PrimaryArtifactID
 	peer := connectBrowserPeer(t, documents, id)
 	before := sourceLiveIDs(t, peer)
-	coldHandler, cold := newerBuildDocuments(t, database, xidFixtureSettlesNothing)
+	coldHandler, cold := newerBuildDocuments(t, database, pastTheRun)
 	t.Run("cold", func(t *testing.T) {
 		requireSourceIDs(t, readSourceText(t, coldHandler, id, true, false).Tree, before)
 		if rooms := cold.ResidentRooms(); len(rooms) != 0 {

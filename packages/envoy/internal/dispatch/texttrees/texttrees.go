@@ -273,8 +273,6 @@ func (t Table) StoreModeSources(ctx context.Context, sources []ModeSources) erro
 	return t.storeSourceBatch(ctx, batch)
 }
 
-// batchKeys is the key of each row of a write batch, in the order the rows were added: the sums
-// and the modes a statement unnests beside the rows' bytes.
 type batchKeys struct {
 	sums  [][]byte
 	modes []int16
@@ -292,8 +290,6 @@ func (k *batchKeys) addKey(key Key) {
 	k.modes = append(k.modes, int16(key.Mode))
 }
 
-// modeWriteBatch is a batch of display trees (StoreModeTrees): each row's key and, in encoded,
-// the bytes of its tree.
 type modeWriteBatch struct {
 	batchKeys
 	encoded [][]byte

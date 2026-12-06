@@ -301,10 +301,10 @@ func (s *Service) wakeEveryWatch(context.Context) {
 // that has gone (Service.documentRemoved) must not wait behind a catch-up reading another
 // document's stored history; it reads the rows of this process's rooms after each LISTEN too
 // (Service.recheckRemovedRooms), since a removal or a retirement notified while the hub had no
-// connection reached nobody and nothing announces it again, and it wakes the removed document's
-// watches (watchedNotice), whose reader learns there that the document has gone. The editors lane
-// wakes the watches its notices name, and every watch after each LISTEN, for the same reason
-// (wakeEveryWatch).
+// connection reached nobody and nothing announces it again, and it wakes the document's watches
+// (watchedNotice), whose reader learns there that a removed document has gone, or reads a retired
+// one's frozen text again. The editors lane wakes the watches its notices name, and every watch
+// after each LISTEN, for the same reason (wakeEveryWatch).
 func (r *roomSync) handlers() []roomSyncHandler {
 	catchUps := r.service.catchUps
 	return []roomSyncHandler{

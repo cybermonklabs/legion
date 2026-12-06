@@ -132,6 +132,10 @@ var (
 	SpecFormBroken = Condition{"text breaks the form of The Spec"}
 	// DocumentOpenInRoom is the rebuild of a document a room holds open.
 	DocumentOpenInRoom = Condition{"document open in a room"}
+	// DocumentIsRetired is new text written to a retired document other than an issue's decisions.
+	DocumentIsRetired = Condition{"document retired"}
+	// IssueDecisionsDocumentIsRetired is new text written to an issue's retired decisions document.
+	IssueDecisionsDocumentIsRetired = Condition{"issue decisions document retired"}
 	// DocumentHistoryLoads is the rebuild of a document whose history loads.
 	DocumentHistoryLoads = Condition{"document history loads"}
 	// ReviewedVersionMoved is a review naming the version its caller read, where the review would
