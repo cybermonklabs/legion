@@ -375,7 +375,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 				"issue", pr.Issue, "pullRequest", pr.Number, "head", pr.HeadSHA, "base", base, "phase", issue.Phase,
 				"required", required, "green", green)
 		}
-		if err := e.tellConfirmedConflict(ctx, tx, *issue, pr); err != nil {
+		if err := e.tellConfirmedConflict(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
 		}
 	}

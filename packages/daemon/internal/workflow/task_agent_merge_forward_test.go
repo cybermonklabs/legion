@@ -4,9 +4,12 @@ package workflow
 // agent the plan names for that role's step of that task, never the claim the role's phases row
 // names now, which runs whichever task's step entered last: the ask again at a launch (askAgain),
 // the ask again at the reopen (askAtReopen), the ask of a merge forward (mergeForward), the word
-// that an ask was withdrawn (withdrawUnowed) and the completion's fence (mergedForwardRefusalOf).
-// Each test stands on twoAgentTasks, where each role's row now names task a's agent, and acts for
-// task b.
+// that an ask was withdrawn (withdrawUnowed), the word that the merge landed (mergeForwardLanded),
+// the completion's fence (mergedForwardRefusalOf), the notice of a confirmed conflict of that pull
+// request (tellConfirmedConflict) and the word of a merge forward a wait on children dropped
+// (awaitChildren); and so does the task of an agent that runs no step now, whose pull request
+// those readers read (agentTask, through taskOfClaim). Each test stands on twoAgentTasks, where
+// each role's row now names task a's agent, and acts for task b.
 
 import (
 	"context"
@@ -259,5 +262,143 @@ func TestTheWithdrawalByMergingOfATasksAskReachesItsOwnAgent(t *testing.T) {
 	}}
 	if got := mergeForwardMessagesOf(t, pool, record.MergeForwardWithdrawn); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the merger's merge forward told the withdrawals %+v, want %+v: task c's implementer impl-c", got, want)
+	}
+}
+
+// A read of GitHub's merge state that finds b's #45 conflicting at the head the record holds
+// confirmed while b stands at its tester's step (mergeability, which asks no merge forward in the
+// tester's round, classify.ConflictDefersForRound) tells the conflict to b's tester agent test-b
+// (tellConfirmedConflict), and b's #45 records test-b as the notice's owner, the claim a later
+// launch of b's tester is matched against (conflictNoticesAtLaunch). a's #42 holds no notice.
+//
+// The fault it catches is the notice's recipient read from the role's row (its control:
+// tellConfirmedConflict's recipient carrying no claim, which addressRoles then reads from the
+// tester's row now, a's test-a, so the notice goes to test-a and names it the owner).
+func TestTheConflictNoticeOfATasksPullRequestReachesItsOwnAgent(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := twoAgentTasks(t, pool, phase.Testing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
+
+	applyRefusingNothing(t, pool, engine, intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 45, Base: "main", HeadSHA: ownTaskHeadB,
+		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty})
+
+	testB := agentClaim(t, "LEGION-208", "test-b")
+	b := ownTaskPullRequest(t, pool, "b")
+	notice := record.ConflictDelivery{Generation: 1, Phase: phase.Testing, Repo: "sjawhar/legion", Number: 45, Head: ownTaskHeadB}
+	want := []record.RoleMessage{{Role: string(testB), Body: record.ConflictNotice(&b), Conflict: &notice}}
+	if got := childrenRoleMessageRecords(t, pool); !reflect.DeepEqual(got, want) {
+		t.Errorf("the confirmed conflict of b's #45 told %+v, want %+v: b's tester test-b", got, want)
+	}
+	if got := b.ConflictNotice; got == nil || got.Owner != testB || got.Phase != phase.Testing || got.Head != ownTaskHeadB || got.Generation != 1 {
+		t.Errorf("b's #45 holds the notice %+v, want one of %s in testing owned by b's tester %s", got, ownTaskHeadB, testB)
+	}
+	if got := ownTaskPullRequest(t, pool, "a").ConflictNotice; got != nil {
+		t.Errorf("a's #42 holds the notice %+v, want none: the conflict read is b's", got)
+	}
+}
+
+// A wait on children that ends b's tester's phase while b's #45 holds the implementer's open ask
+// (awaitChildren, with the hold the admission pass's stop builds: the tester ended, at the claim of
+// b's tester step, StopForChildren) tells the dropped merge forward to b's implementer agent k, who
+// works b's tester step too: one agent on both of b's steps, so the phase-ended message, whose row
+// names k, carries no dropped merge forward and tells k to commit and push what it has.
+//
+// The fault it catches is the dropped merge forward's recipient read from the role's row (its
+// control: awaitChildren's recipient carrying no claim, which addressRoles then reads from the
+// implementer's row now, a's impl-a, so the role message reaches impl-a and the phase-ended message
+// to k names the drop and tells it to write nothing while the implementer may be merging).
+func TestTheDroppedMergeForwardOfATasksStepReachesItsOwnAgent(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	ask := ownTaskAsk(phase.Testing)
+	engine := twoAgentTasks(t, pool, phase.Testing, []claim.Agent{"k", "k", "rev-b"}, &ask)
+	k := agentClaim(t, "LEGION-208", "k")
+
+	onTaskB(t, pool, engine, func(ctx context.Context, tx pgx.Tx, s TaskScope, _ *record.PullRequest) error {
+		ended, err := engine.stepWorker(ctx, tx, s.issue, s.plan, claim.RoleTester, nil)
+		if err != nil {
+			return err
+		}
+		if ended != k {
+			t.Errorf("the claim of b's tester step is %q, want k's %q", ended, k)
+		}
+		return engine.awaitChildren(ctx, tx, s, childrenHold{Start: phase.Testing, Task: "Test b.", Cause: "the admission pass stopped the tester's testing phase",
+			Open: []record.OpenChild{{Key: "LEGION-209", Status: "todo"}}, Ended: claim.RoleTester, EndedClaim: ended})
+	})
+
+	dropped := record.DroppedMergeForward{Head: ownTaskHeadB, Base: "main", Role: claim.RoleImplementer}
+	if got, want := childrenRoleMessageRecords(t, pool), []record.RoleMessage{{Role: string(k), Body: dropped.RoleMessageBody("LEGION-208")}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the wait told %+v, want %+v: b's implementer k told of the merge forward it dropped", got, want)
+	}
+	if ended := cwPhaseEnded(t, pool, "LEGION-208"); len(ended) != 1 || ended[0].Role != claim.RoleTester || ended[0].Claim != k || ended[0].MergeForward != nil {
+		t.Errorf("the wait's phase-ended messages are %+v, want one to the tester in a row naming k and no dropped merge forward: k asked and ended both", ended)
+	}
+}
+
+// The merge forward of b's head asked of b's implementer in testing lands: GitHub synchronizes b's
+// #45 off the head it was asked of (pullRequestSynchronized, mergeForwardLanded), and b's tester
+// agent test-b, the worker of the phase b stands in, is told the head the merge left, while b's
+// #45 records the ask landed at it.
+//
+// The fault it catches is the landed message's recipient read from the role's row (its control:
+// mergeForwardLanded's recipient carrying no claim, which addressRoles then reads from the tester's
+// row now, a's test-a).
+func TestTheLandingOfATasksMergeForwardReachesItsOwnAgent(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	ask := ownTaskAsk(phase.Testing)
+	engine := twoAgentTasks(t, pool, phase.Testing, []claim.Agent{"impl-b", "test-b", "rev-b"}, &ask)
+	const landed = "head-b2"
+
+	applyRefusingNothing(t, pool, engine, intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 45, Branch: "legion/LEGION-208.b",
+		Base: "main", HeadSHA: landed, Before: ownTaskHeadB, Sender: "legion-implementer[bot]"})
+
+	told := ownTaskMessage(t, claim.RoleTester, "test-b", record.MergeForwardLanded)
+	told.Landed = landed
+	if got, want := mergeForwardMessagesOf(t, pool, record.MergeForwardLanded), []record.MergeForwardMessage{told}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the landing on b's #45 told %+v, want %+v: b's tester test-b", got, want)
+	}
+	if asked := ownTaskPullRequest(t, pool, "b").MergeForward; asked == nil || asked.Landed != landed {
+		t.Errorf("b's #45 holds the ask %+v, want it landed at %s", asked, landed)
+	}
+}
+
+// Tasks a and b each stand at their tester's step, so neither implementer agent, impl-a nor
+// impl-b, holds a running step: the task of each, the one whose pull request a merge forward owed
+// to it or a conflict notice it owns is read on (agentTask), is the task whose implementer step
+// the plan names it for (taskOfClaim), b for impl-b and a for impl-a, whatever the implementer's
+// row now names, a's impl-a. This test acts for a too.
+//
+// The fault it catches is the task read from the role's row (its control: taskOfClaim reading
+// taskWorker with no plan, so it names no task's agent and agentTask reads the implementer's row
+// now, which names impl-a: impl-a still reads a, and impl-b reads c, the task that merges).
+func TestTheTaskOfAnAgentThatRunsNoStepIsTheTaskThePlanNamesItFor(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := twoAgentTasks(t, pool, phase.Testing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
+
+	for _, tc := range []struct {
+		agent claim.Agent
+		want  string
+	}{{"impl-b", "b"}, {"impl-a", "a"}} {
+		var task string
+		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+			issue, err := engine.store.Issue(ctx, tx, "LEGION-208")
+			if err != nil {
+				return err
+			}
+			if step, runs := issue.StepOfAgent(tc.agent); runs {
+				t.Errorf("%s runs the step %+v, want no running step", tc.agent, step)
+			}
+			stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
+			if err != nil {
+				return err
+			}
+			task, err = agentTask(ctx, engine.store, tx, *issue, stored, claim.RoleImplementer, agentClaim(t, issue.Key, tc.agent), nil)
+			return err
+		})
+		if task != tc.want {
+			t.Errorf("the task of %s, which runs no step, is %q, want %q: the task whose implementer step the plan names it for", tc.agent, task, tc.want)
+		}
 	}
 }

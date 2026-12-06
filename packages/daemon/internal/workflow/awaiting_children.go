@@ -134,14 +134,15 @@ type childrenHold struct {
 //     its head and its base, and of what to do with a merge of it begun or not (R10): in the
 //     phase-ended message where the phase the move ends is that role's, and otherwise in one role
 //     message on that role's topic (record.DroppedMergeForward.RoleMessageBody), addressed as
-//     mergeForward addresses its ask
-//     (addressRoles). The phase-ended message of any other worker carries it too, and tells that
-//     worker to write and push nothing more, since the role asked may be merging in the
-//     workspace they share (record.PhaseEnded.Message). Where that worker's claim is the claim
-//     the role message reaches (childrenHold.EndedClaim), one agent on both steps as the steps of
-//     one key make it, the role message tells it the dropped merge forward, and its phase-ended
-//     message carries none, so it tells that agent to commit and push what it has, as the role
-//     message does of a merge it has begun: the merging is its own. A
+//     mergeForward addresses its ask: at the claim of that role's step of s's task (taskWorker,
+//     the agent the plan names for it where the plan holds several tasks), else at the claim the
+//     role's phases row names (addressRoles). The phase-ended message of any other worker carries
+//     it too, and tells that worker to write and push nothing more, since the role asked may be
+//     merging in the workspace they share (record.PhaseEnded.Message). Where that worker's claim
+//     is the claim the role message reaches (childrenHold.EndedClaim), one agent on both steps as
+//     the steps of one key make it, the role message tells it the dropped merge forward, and its
+//     phase-ended message carries none, so it tells that agent to commit and push what it has, as
+//     the role message does of a merge it has begun: the merging is its own. A
 //     merge forward that landed, one on a pull request that closed, and one withdrawn are dropped
 //     with no word of it: a role told to merge nothing for the head, or a pull request that takes
 //     no push, leaves no merge to finish.
@@ -247,14 +248,23 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, hold
 	if err := e.notice(ctx, tx, issue.Key, awaitingChildrenNotice(issue.Key, from, hold)); err != nil {
 		return err
 	}
-	// oneAgent is whether the claim the dropped merge forward was asked of is the claim whose phase
-	// the move ends (hold.EndedClaim), one agent on both steps as the steps of one key make it, so
-	// that agent is told the dropped merge forward by the role message alone, and its phase-ended
-	// message tells it to commit and push what it has, as to a worker no merge forward was asked of:
-	// the other form would tell it to write nothing because the role asked, itself, may be merging.
+	// The role the dropped merge forward was asked of is told at the claim of its step of s's task,
+	// whose pull request held the ask (taskWorker: the agent the plan names for that step where the
+	// plan holds several tasks), as mergeForward asked it, and at the claim its role's phases row
+	// names for a plan of one task, a run with no plan rows and the merger, whose merge no plan step
+	// names (addressRoles). oneAgent is whether that claim is the claim whose phase the move ends
+	// (hold.EndedClaim, the agent of the ended step of s's task), one agent on both steps as the
+	// steps of one key make it, so that agent is told the dropped merge forward by the role message
+	// alone, and its phase-ended message tells it to commit and push what it has, as to a worker no
+	// merge forward was asked of: the other form would tell it to write nothing because the role
+	// asked, itself, may be merging.
 	oneAgent := false
 	if dropped != nil && hold.Ended != dropped.Role {
-		addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{{issue: issue.Key, role: dropped.Role, row: issue.Key}}, nil, nil)
+		to := roleRecipient{issue: issue.Key, role: dropped.Role, row: issue.Key}
+		if to.claim, _, err = taskWorker(issue, s.plan, dropped.Role); err != nil {
+			return err
+		}
+		addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{to}, nil, nil)
 		if err != nil {
 			return err
 		}

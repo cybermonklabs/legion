@@ -154,14 +154,14 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope
 		if err := e.dropMergeForward(ctx, tx, pr); err != nil {
 			return err
 		}
-		return e.tellConfirmedConflict(ctx, tx, issue, pr)
+		return e.tellConfirmedConflict(ctx, tx, s, pr)
 	}
 	if classify.ConflictDefersForRound(issue) {
 		if err := e.withdrawUnowed(ctx, tx, s, pr); err != nil {
 			return err
 		}
 		if classify.ConflictRound(*pr) {
-			return e.tellConfirmedConflict(ctx, tx, issue, pr)
+			return e.tellConfirmedConflict(ctx, tx, s, pr)
 		}
 		return nil
 	}
@@ -184,7 +184,7 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope
 	if err := e.withdrawUnowed(ctx, tx, s, pr); err != nil {
 		return err
 	}
-	return e.tellConfirmedConflict(ctx, tx, issue, pr)
+	return e.tellConfirmedConflict(ctx, tx, s, pr)
 }
 
 // heldWorker is the worker of the phase issue stands at that the merge owed at the head pr stands

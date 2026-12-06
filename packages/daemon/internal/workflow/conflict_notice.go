@@ -34,9 +34,20 @@ func conflictNoticeOwed(issue record.Issue, pr *record.PullRequest) bool {
 	return !asked
 }
 
-// tellConfirmedConflict assigns the notice and queues its first row in one transaction.
-// A notice that reached its owner does not move to a different phase.
-func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
+// tellConfirmedConflict assigns the notice of the confirmed conflict of pr, the pull request of s's
+// task, and queues its first row in one transaction. A notice that reached its owner does not move
+// to a different phase. The notice goes to the role of the phase s's copy stands at, at the claim
+// of that role's step of s's task (taskWorker: the agent the plan names for that step where the
+// plan holds several tasks), as mergeForward addresses its ask of the same pull request, and at the
+// claim the role's phases row names for a plan of one task, a run with no plan rows and a role no
+// task has a step of (addressRoles). A phase that is the architect's, or that no role works, tells
+// the architect that owns the issue. The claim told is the notice's owner
+// (record.ConflictNoticeState.Owner), which a later launch of that agent is matched against
+// (conflictNoticesAtLaunch). s's task is the pull request's own (record.PullRequest.Task): its
+// callers read s on that pull request (mergeability, through issueOfPullRequest) or the pull
+// request on s (mergeForwardOnEntry).
+func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
+	issue := s.issue
 	if !conflictNoticeOwed(issue, pr) {
 		return nil
 	}
@@ -48,30 +59,34 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, issue rec
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	role, owner := RoleFor(at), issue.Key
-	if role == "" || role == claim.RoleArchitect {
-		var err error
-		owner, err = e.owningArchitect(ctx, tx, issue)
+	unnamable := e.logUnnamable(ctx, "workflow: could not address a conflict notice", "pullRequest", pr.Number)
+	to := roleRecipient{issue: issue.Key, role: RoleFor(at), row: issue.Key}
+	if to.role == "" || to.role == claim.RoleArchitect {
+		owner, err := e.owningArchitect(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
-		role = claim.RoleArchitect
+		to.issue, to.role = owner, claim.RoleArchitect
+	} else {
+		var err error
+		if to.claim, _, err = taskWorker(issue, s.plan, to.role); err != nil {
+			return unnamable(to, err)
+		}
 	}
-	addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{{issue: owner, role: role, row: issue.Key}},
-		e.logUnnamable(ctx, "workflow: could not address a conflict notice", "pullRequest", pr.Number), nil)
+	addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{to}, unnamable, nil)
 	if err != nil || len(addressed) == 0 {
 		return err
 	}
-	to := addressed[0]
+	owner := addressed[0]
 	notice := conflictNoticePayload(issue, pr)
-	pr.ConflictNotice = &record.ConflictNoticeState{Generation: notice.Generation, Head: notice.Head, Phase: at, Owner: to.token}
+	pr.ConflictNotice = &record.ConflictNoticeState{Generation: notice.Generation, Head: notice.Head, Phase: at, Owner: owner.token}
 	if err := e.store.PutConflictNotice(ctx, tx, issue.Key, pr.Number, *pr.ConflictNotice); err != nil {
 		return err
 	}
-	if queued, err := e.store.QueuedConflictNotice(ctx, tx, to.issue, to.token, notice); err != nil || queued {
+	if queued, err := e.store.QueuedConflictNotice(ctx, tx, owner.issue, owner.token, notice); err != nil || queued {
 		return err
 	}
-	return e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: record.ConflictNotice(pr), Conflict: &notice})
+	return e.enqueue(ctx, tx, owner.issue, record.RoleMessage{Role: string(owner.token), Body: record.ConflictNotice(pr), Conflict: &notice})
 }
 
 func matchesConflictNotice(pr *record.PullRequest, notice record.ConflictDelivery, token claim.Token) bool {
