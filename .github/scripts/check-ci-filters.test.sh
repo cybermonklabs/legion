@@ -229,9 +229,7 @@ def check_merge_group_base(repo):
     # router's filters are measured against (.github/scripts/edited-migrations-base.sh), and not
     # against the entry ahead of it: main's queue merges every entry ahead of a group on that
     # group's green (its grouping strategy is HEADGREEN), so a group whose own entry changes no
-    # model still runs the model an entry ahead of it changed. The job's own step runs the real
-    # models command in a queue fixture: main M, then entry A changing the fixture model, then
-    # this group's entry B changing only README.md.
+    # model still runs the model an entry ahead of it changed.
     select = next(s for s in yaml.safe_load((repo / ".github/workflows/ci-job-formal-models.yaml").read_text())
                   ["jobs"]["formal-models"]["steps"] if s.get("id") == "select")
 
