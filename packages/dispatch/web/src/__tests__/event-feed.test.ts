@@ -856,7 +856,7 @@ const rules: Record<string, Rule> = {
     refreshes: ["detail", "log"],
     spares: ["steps", "collaborators"],
   },
-  "a change of the role holders refreshes the issue's log and no step or collaborator": {
+  "a change of the role holders refreshes the issue's log and its collaborators, and no step": {
     event: event("issue.role_holders_changed", {
       holders: [{ recorded_at: "2026-11-25T18:06:17Z", role: "architect", session: "session-b" }],
       key: "CORE-1",
@@ -864,8 +864,8 @@ const rules: Record<string, Rule> = {
         { recorded_at: "2026-11-25T00:34:14Z", role: "architect", session: "session-a" },
       ],
     }),
-    refreshes: ["detail", "log", "projectList"],
-    spares: ["steps", "collaborators", "summary", "pinned", "inbox", "projects"],
+    refreshes: ["collaborators", "detail", "log", "projectList"],
+    spares: ["steps", "summary", "pinned", "inbox", "projects"],
   },
   "a person's edit notice refreshes the issue's log only, since each edit's version refreshed the rest":
     {
@@ -2039,9 +2039,10 @@ test("a document version refreshes the issue's coverage and its recorded results
 // The Collaborators tab's read, and the "Not running" options the composer draws from it, hang
 // under the issue's key, and every issue target is `exact`, so the key needs a rule of its own
 // (`changesCollaborators`). The rule is the server's own list of what makes a collaborator
-// (`collaboratorEventReasons`), plus an assignee move, which makes one with no write of its own.
-// Several branches return before the end of the target list - the claim's among them, and a claim
-// is how a Legion agent arrives on an issue - so the rule sits ahead of them.
+// (`collaboratorEventReasons`), plus a change of the role holders, which the server's view reads
+// its Legion agents from (`issueCollaboratorsOf`), and an assignee move, which makes one with no
+// write of its own. Several branches return before the end of the target list - the claim's among
+// them, and a claim is how a Legion agent arrives on an issue - so the rule sits ahead of them.
 test("an event that makes a collaborator refreshes the issue's collaborators", () => {
   const refreshesCollaborators = (incoming: DispatchEvent): boolean =>
     eventRefreshTargets(incoming, "alice").some(
@@ -2057,6 +2058,8 @@ test("an event that makes a collaborator refreshes the issue's collaborators", (
   const reassigned = event("issue.updated", issue({ changed: ["assignee"] }));
   expect(refreshesCollaborators(reassigned)).toBe(true);
   expect(refreshesCollaborators(event("issue.claimed", { key: "CORE-1" }))).toBe(true);
+  // The server's view lists every session a set of the issue's role holders named.
+  expect(refreshesCollaborators(eventsByType["issue.role_holders_changed"])).toBe(true);
   // A write that makes nobody a collaborator: the priority moved, and the issue's people did not.
   const reprioritised = event("issue.updated", issue({ changed: ["priority"] }));
   expect(refreshesCollaborators(reprioritised)).toBe(false);
