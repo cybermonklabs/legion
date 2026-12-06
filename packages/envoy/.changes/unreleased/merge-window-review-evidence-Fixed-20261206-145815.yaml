@@ -5,7 +5,8 @@ body: |-
     Stale approvals retain historical reads, dismissal revokes its named read, and later change
     requests affect standing readiness without erasing earlier reads. Missing actor links on those
     required merges refuse readiness, while failed evidence reads remain unread. Clean base merges
-    need no new review.
+    need no new review. A pull request ready on an approval of an earlier head that they carry says
+    so in the window's check run: `approved at <sha7>, carried across merges of <base>`.
 
     When completed attribution names no issue, the window can use the issue whose external link
     names the pull request. Attribution still wins, and an owed link read remains unread.

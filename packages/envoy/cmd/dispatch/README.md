@@ -1063,7 +1063,7 @@ Every verdict is `completed`:
 
 A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a holder's readiness, or the queue place, which a read did not answer, of a pull request of any rank that may land on the default branch (`the state of #<q>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`), a conflict the worker did not answer (`the conflict of #<x> with #<q>`), a merge queue not read (`the merge queue of <repo>`), or GitHub itself, and none of them justifies a new success.
 A stale stack says `the stack of #<n>, not up to date`.
-The summary has a line per pull request at the head, with its rank and its readiness (`approved at <sha7>` or `queued`), and a held line names each holder, its rank, its readiness and the files git names; it holds 60,000 bytes at most.
+The summary has a line per pull request at the head, with its rank and its readiness (`approved at <sha7>`, `approved at <sha7>, carried across merges of <base>` for an approval of an earlier head that the head carries, or `queued`), and a held line names each holder, its rank, its readiness and the files git names; it holds 60,000 bytes at most.
 A line of a pull request that waits for the queue cap names the queue's length, the cap and how many pull requests, ready or not, wait above it.
 That count holds each pull request that waits for the cap before it, and each layer that waits for layers below it that each wait for the cap or are so counted, since that layer takes a place right after them.
 A layer that waits for a layer below it that cannot be freed in the pass, one with no approval for instance, or that is Not judged, takes no next place and is left out of the count.

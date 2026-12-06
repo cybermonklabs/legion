@@ -113,13 +113,14 @@ type PullRequest struct {
 	Conflicting                       bool
 }
 
-// Readiness is Ready's answer: whether the pull request is ready, on what Basis ("queued" or
-// "approved at <sha7>"), or, when a fact Ready needs was not read, which one. Reason explains a
-// settled refusal: a conflict with the base, a resolution with no independent read when no
-// approval makes the pull request ready, or a required check that failed, still runs or has no
-// run at the head. Basis is for ready only. Since is when a pull request ready on its approval
-// became ready: the time of the earliest standing approval whose proof makes it ready, zero on
-// the queued basis or where no such approval's time is recorded.
+// Readiness is Ready's answer: whether the pull request is ready, on what Basis ("queued",
+// "approved at <sha7>", or "approved at <sha7>, carried across merges of <base>" for an approval
+// of an earlier head that Head carries), or, when a fact Ready needs was not read, which one.
+// Reason explains a settled refusal: a conflict with the base, a resolution with no independent
+// read when no approval makes the pull request ready, or a required check that failed, still runs
+// or has no run at the head. Basis is for ready only. Since is when a pull request ready on its
+// approval became ready: the time of the earliest standing approval whose proof makes it ready,
+// zero on the queued basis or where no such approval's time is recorded.
 type Readiness struct {
 	Ready                 bool
 	Basis, Unread, Reason string

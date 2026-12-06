@@ -15,10 +15,13 @@ import (
 // required check's own result at the head (failed, still running, with no passing run, or
 // passed), missing reads, GitHub's conflict answer, and the queue exception are independent
 // inputs. The repository requires the window's own check run too, which never counts, and a check
-// it does not require holds nothing, failed or running.
+// it does not require holds nothing, failed or running. A ready row's basis names the head where
+// an approval at the head stands, whatever its place among the approvals, else the commit of its
+// first standing approval, and an approval of an earlier head that the head carries says it
+// carries across merges of the base, which BaseRef names, or "the base" where it names none.
 func TestReadyPullRequest(t *testing.T) {
 	t.Parallel()
-	const head = "abcdef0123456789"
+	const head, older = "abcdef0123456789", "fedcba9876543210"
 	required := []string{"ci-ok", CheckRunName, "pr-title", "CodeQL"}
 	// passedBut is every required check but the window's own and name, passed at the head.
 	passedBut := func(name string) []string {
@@ -52,7 +55,8 @@ func TestReadyPullRequest(t *testing.T) {
 			p.Queued = true
 			p.PassedChecks, p.RunningChecks, p.FailedChecks = nil, []string{"ci-ok"}, []string{"CodeQL"}
 		}, true, ""},
-		{"forward merge carries", func(p *PullRequest) { p.Approvals[0].Commit = "old" }, true, ""},
+		{"forward merge carries", func(p *PullRequest) { p.Approvals[0].Commit = older }, true, ""},
+		{"forward merge carries, base not named", func(p *PullRequest) { p.Approvals[0].Commit, p.BaseRef = older, "" }, true, ""},
 		{"changes requested replaces approval", func(p *PullRequest) { p.Approvals = nil }, false, ""},
 		{"historical reads do not grant readiness", func(p *PullRequest) {
 			read := p.Approvals[0]
@@ -85,7 +89,10 @@ func TestReadyPullRequest(t *testing.T) {
 		}, true, ""},
 		{"conflict merge carried approval counts", func(p *PullRequest) {
 			madeBy(p, "alice", "carol", false)
-			p.Approvals = append(p.Approvals, Approval{Reviewer: "bob", Commit: "old", Proof: Readiness{Ready: true}})
+			p.Approvals = append(p.Approvals, Approval{Reviewer: "bob", Commit: older, Proof: Readiness{Ready: true}})
+		}, true, ""},
+		{"carried approval listed before a head approval", func(p *PullRequest) {
+			p.Approvals = append([]Approval{{Reviewer: "bob", Commit: older, Proof: Readiness{Ready: true}}}, p.Approvals...)
 		}, true, ""},
 		{"unread head proof with carried approval", func(p *PullRequest) {
 			p.Approvals[0].Proof = Readiness{Unread: "the approval carry of #7"}
@@ -112,6 +119,16 @@ func TestReadyPullRequest(t *testing.T) {
 		"required running":     "the required check ci-ok is still running at abcdef0",
 		"required has no run":  "the required check ci-ok has no passing run at abcdef0",
 	}
+	// The exact basis of an approval at the head, of one of an earlier head that the head carries,
+	// with its base named and not, of a carried one standing behind a refused head approval, and
+	// of a head approval listed after a carried one, which names the head.
+	bases := map[string]string{
+		"approved at head":                               "approved at abcdef0",
+		"forward merge carries":                          "approved at fedcba9, carried across merges of main",
+		"forward merge carries, base not named":          "approved at fedcba9, carried across merges of the base",
+		"conflict merge carried approval counts":         "approved at fedcba9, carried across merges of main",
+		"carried approval listed before a head approval": "approved at abcdef0",
+	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			p := approved
@@ -123,6 +140,9 @@ func TestReadyPullRequest(t *testing.T) {
 			}
 			if want, named := reasons[row.name]; named && got.Reason != want {
 				t.Fatalf("Ready = %+v, want the refusal %q", got, want)
+			}
+			if want, named := bases[row.name]; named && got.Basis != want {
+				t.Fatalf("Ready = %+v, want the basis %q", got, want)
 			}
 			if got.Ready && got.Basis == "" {
 				t.Fatal("ready without a basis")

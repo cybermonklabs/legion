@@ -1,6 +1,7 @@
 package mergewindow
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -47,7 +48,10 @@ func Ready(pr PullRequest, required []string) Readiness {
 	return readiness
 }
 
-// approvalReadiness is Ready's rule for a pull request that is not ready by its queue place.
+// approvalReadiness is Ready's rule for a pull request that is not ready by its queue place. Its
+// basis names Head where an approval at Head stands, else the commit of the first standing
+// approval and that it carries across merges of the base (BaseRef, "the base" where it is not
+// known), so a line says why an approval of an earlier head counts.
 func approvalReadiness(pr PullRequest, required []string) Readiness {
 	short := pr.Head[:min(7, len(pr.Head))]
 	if pr.FactsHead != pr.Head || slices.Contains(pr.Unread, UnreadState) {
@@ -71,7 +75,7 @@ func approvalReadiness(pr PullRequest, required []string) Readiness {
 			}
 			continue
 		}
-		if approved == "" {
+		if approved == "" || a.Commit == pr.Head {
 			approved = a.Commit
 		}
 		if !a.At.IsZero() && (since.IsZero() || a.At.Before(since)) {
@@ -90,7 +94,11 @@ func approvalReadiness(pr PullRequest, required []string) Readiness {
 	if refusal := requiredChecksRefusal(pr, required); refusal != "" {
 		return Readiness{Reason: refusal + " at " + short}
 	}
-	return Readiness{Ready: true, Basis: "approved at " + approved[:min(7, len(approved))], Since: since}
+	basis := "approved at " + approved[:min(7, len(approved))]
+	if approved != pr.Head {
+		basis += ", carried across merges of " + cmp.Or(pr.BaseRef, "the base")
+	}
+	return Readiness{Ready: true, Basis: basis, Since: since}
 }
 
 // requiredChecksRefusal names the first name of required, in its order, that has not passed at

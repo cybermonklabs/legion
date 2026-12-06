@@ -63,7 +63,7 @@ func TestApprovalCarry(t *testing.T) {
 		{"an independent earlier approval is a checkpoint after an edit", afterEdit, "alice", "bill", []mergewindow.Approval{approve("alice", afterEdit), approve("bob", resolved)}, afterEdit, ""},
 		{"a later invalid approval does not erase source conflicts", suffix, "alice", "bill", []mergewindow.Approval{approve("bill", suffix), approve("alice", resolved)}, "", resolved},
 		{"an unrelated valid approval does not erase source conflicts", suffix, "alice", "bill", []mergewindow.Approval{approve("bob", unrelated), approve("alice", resolved)}, "", resolved},
-		{"an independent head read validates an eligible earlier approval", suffix, "alice", "bill", []mergewindow.Approval{approve("alice", resolved), approve("bob", suffix)}, resolved, ""},
+		{"an independent head read validates an eligible earlier approval", suffix, "alice", "bill", []mergewindow.Approval{approve("alice", resolved), approve("bob", suffix)}, suffix, ""},
 		{"a fresh independent head approval survives an ineligible source", afterEdit, "alice", "bill", []mergewindow.Approval{approve("alice", resolved), approve("bob", afterEdit)}, afterEdit, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -97,8 +97,14 @@ func TestApprovalCarry(t *testing.T) {
 				t.Fatalf("the evaluator posted %+v, want a settled verdict at %s", posted, row.head)
 			}
 			if row.readyAt != "" {
-				if !strings.Contains(posted.Summary, "approved at "+row.readyAt[:7]) || strings.Contains(posted.Summary, "not ready") {
-					t.Fatalf("valid approval did not establish readiness: %s", posted.Summary)
+				// The line's basis names the approval's commit, and an approval of an earlier head
+				// says it carries across merges of main, the pull request's base.
+				basis := "approved at " + row.readyAt[:7]
+				if row.readyAt != row.head {
+					basis += ", carried across merges of main"
+				}
+				if !strings.Contains(posted.Summary, "; "+basis+")") || strings.Contains(posted.Summary, "not ready") {
+					t.Fatalf("valid approval did not establish readiness on the basis %q: %s", basis, posted.Summary)
 				}
 			} else if !strings.Contains(posted.Summary, "not ready") || strings.Contains(posted.Summary, " not read)") {
 				t.Fatalf("refused approval was accepted or left unread: %s", posted.Summary)
@@ -129,6 +135,19 @@ func TestApprovalCarry(t *testing.T) {
 				if !strings.Contains(got.Summary, "not ready: ") || !strings.Contains(got.Summary, "merge "+resolved[:7]) ||
 					strings.Contains(got.Summary, " not read)") || h.GitHub.CommitAccountReads() != reads+1 {
 					t.Fatalf("the maker's head approval waived M: %s (account reads %d -> %d)", got.Summary, reads, h.GitHub.CommitAccountReads())
+				}
+			}
+			if row.head == suffix && row.readyAt == suffix {
+				// Bob's approval of the head names the basis while it stands. Once it no longer
+				// stands, his read of the head still covers merge M, so Alice's earlier approval
+				// stands alone, carried across the clean merge of main.
+				s.PullRequests[0].Approvals = row.approvals[:1]
+				h.Pass()
+				posts := h.Posted()
+				got := posts[len(posts)-1]
+				if want := "; approved at " + resolved[:7] + ", carried across merges of main)"; !strings.Contains(got.Summary, want) ||
+					strings.Contains(got.Summary, "not ready") {
+					t.Fatalf("Bob's read of the head no longer validates Alice's approval of M: %s", got.Summary)
 				}
 			}
 		})
