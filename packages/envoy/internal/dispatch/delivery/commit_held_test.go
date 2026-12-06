@@ -106,11 +106,10 @@ func TestAStoredNameGitHubDoesNotAllowMakesNoGitHubRequest(t *testing.T) {
 		}
 	}
 	attributor := NewAttributor(renamesOf(t, ctx, pool))
-	now := time.Now()
 	for old, renamedTo := range renamed {
-		err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, old, 7, now)
+		err := attributor.RefreshPullRequestHead(ctx, pool, client, nil, old, 7, time.Now())
 		refused("RefreshPullRequestHead", renamedTo, err)
-		_, _, err = attributor.ReadThroughCommitPulls(ctx, pool, client, nil, old, sha, now)
+		_, _, err = attributor.ReadThroughCommitPulls(ctx, pool, client, nil, old, sha, time.Now())
 		refused("ReadThroughCommitPulls", renamedTo, err)
 	}
 

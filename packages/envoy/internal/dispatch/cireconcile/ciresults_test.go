@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -479,7 +478,7 @@ func (h *harness) clearLimits() {
 func TestASecondPassListsCIResultsRunsFromTheWatermark(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	start := harnessStart
+	start := time.Now().UTC().Truncate(time.Second)
 	advance := h.clockAt(start)
 	runs := newCIResultsRuns(t, h)
 	for k := int64(1); k <= 25; k++ {
@@ -542,7 +541,7 @@ func TestARunTheListingDidNotFinishIsListedAndReadInTheNextPass(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, verdictAppID)
-			start := harnessStart
+			start := time.Now().UTC().Truncate(time.Second)
 			advance := h.clockAt(start)
 			runs := newCIResultsRuns(t, h)
 			runs.addAt(8001, "completed", start.Add(-3*time.Hour))
@@ -584,7 +583,7 @@ func TestARunTheListingDidNotFinishIsListedAndReadInTheNextPass(t *testing.T) {
 func TestAPassCutShortGoesOnFromWhereItStopped(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	start := harnessStart
+	start := time.Now().UTC().Truncate(time.Second)
 	advance := h.clockAt(start)
 	runs := newCIResultsRuns(t, h)
 	created := func(id int64) time.Time { return start.Add(-time.Duration(8041-id) * 4 * time.Hour) }
@@ -631,7 +630,7 @@ func TestAPassCutShortGoesOnFromWhereItStopped(t *testing.T) {
 func TestTheCIResultsListingNeverReachesPastItsFloors(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	start := harnessStart
+	start := time.Now().UTC().Truncate(time.Second)
 	advance := h.clockAt(start)
 	runs := newCIResultsRuns(t, h)
 	runs.addAt(8001, "completed", start.Add(-CIResultsSweepReach-time.Hour))
@@ -668,7 +667,7 @@ func TestTheCIResultsListingNeverReachesPastItsFloors(t *testing.T) {
 func TestAResumedSweepNeverReachesPastCIResultsSweepReach(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	start := harnessStart
+	start := time.Now().UTC().Truncate(time.Second)
 	advance := h.clockAt(start)
 	runs := newCIResultsRuns(t, h)
 	runs.addAt(8001, "in_progress", start.Add(-CIResultsSweepReach+time.Hour))
@@ -695,7 +694,7 @@ func TestAResumedSweepNeverReachesPastCIResultsSweepReach(t *testing.T) {
 func TestAPassReadsAtMostCIResultsReadsPerPassRuns(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	start := harnessStart
+	start := time.Now().UTC().Truncate(time.Second)
 	advance := h.clockAt(start)
 	runs := newCIResultsRuns(t, h)
 	created := func(k int64) time.Time { return start.Add(-time.Duration(k) * time.Hour) }
@@ -751,7 +750,7 @@ func TestTheDailySweepReadsAReRunOfARunOlderThanTheWatermark(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, verdictAppID)
-			start := harnessStart
+			start := time.Now().UTC().Truncate(time.Second)
 			advance := h.clockAt(start)
 			runs := newCIResultsRuns(t, h)
 			for k := int64(1); k <= 25; k++ {
@@ -840,7 +839,7 @@ func TestTheDailySweepReadsAReRunOfARunOlderThanTheWatermark(t *testing.T) {
 func TestTheDailySweepReadsAReRunOfARunCreatedMoreThanSevenDaysAgo(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	start := harnessStart
+	start := time.Now().UTC().Truncate(time.Second)
 	advance := h.clockAt(start)
 	runs := newCIResultsRuns(t, h)
 	const rerun = 8001
@@ -911,7 +910,7 @@ func TestTheSweepReadsAReRunThatCompletedPastTheRerunLimit(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, verdictAppID)
-			start := harnessStart
+			start := time.Now().UTC().Truncate(time.Second)
 			advance := h.clockAt(start)
 			now := start
 			moveTo := func(when time.Time) { advance(when.Sub(now)); now = when }
@@ -989,20 +988,16 @@ func TestAPassRecordsACIResultsRunTheIntakeAcknowledgedWithoutARead(t *testing.T
 	for _, row := range []struct {
 		name    string
 		pending bool
-		// waits and asks are how many times the intake's read of run 8002 waits between its tries
-		// and asks GitHub for the run: a read GitHub answers 502 asks again after each wait until
-		// it gives up, and one GitHub answers at once asks once and waits on nothing.
-		waits, asks int
-		unread      func(*harness, *ciResultsRuns)
-		mend        func(*harness, *ciResultsRuns)
+		unread  func(*harness, *ciResultsRuns)
+		mend    func(*harness, *ciResultsRuns)
 	}{
 		{
-			name: "a failed read", waits: 2, asks: 3,
+			name:   "a failed read",
 			unread: func(h *harness, _ *ciResultsRuns) { h.github.answerStatus(runRead(8002), http.StatusBadGateway) },
 			mend:   func(h *harness, _ *ciResultsRuns) { h.github.answerStatus(runRead(8002), 0) },
 		},
 		{
-			name: "a pending read", pending: true, asks: 1,
+			name: "a pending read", pending: true,
 			unread: func(_ *harness, runs *ciResultsRuns) { runs.setStatus(8002, "in_progress") },
 			mend:   func(_ *harness, runs *ciResultsRuns) { runs.setStatus(8002, "completed") },
 		},
@@ -1010,7 +1005,7 @@ func TestAPassRecordsACIResultsRunTheIntakeAcknowledgedWithoutARead(t *testing.T
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, verdictAppID)
-			start := harnessStart
+			start := time.Now().UTC().Truncate(time.Second)
 			advance := h.clockAt(start)
 			runs := newCIResultsRuns(t, h)
 			runs.addAt(8001, "completed", start.Add(-time.Hour))
@@ -1018,42 +1013,9 @@ func TestAPassRecordsACIResultsRunTheIntakeAcknowledgedWithoutARead(t *testing.T
 
 			runs.addAt(8002, "completed", start.Add(time.Minute))
 			row.unread(h, runs)
-			// The intake's reader, as newIntake builds it: on the same pool and App client. It
-			// waits between the tries of a page read on pageWaits, a fake of the row's own that
-			// moves nothing else of the harness (delivery.WithPageClock), where on the real clock
-			// a read GitHub answers 502 would hold the row for each wait. The read runs on a
-			// goroutine of its own, and the row moves pageWaits past each wait the read arms.
-			pageWaits := clocktest.New(harnessStart)
-			intake := delivery.NewCIResults(h.pool, h.reconciler.GitHub, refs.Renames{},
-				delivery.WithPageClock(pageWaits))
-			key := specresults.RunKey{Repository: rowRepository, RunID: 8002, Attempt: 1}
-			type intakeRead struct {
-				read delivery.CIRunRead
-				err  error
-			}
-			// Buffered, so the goroutine ends once the read does, though the row failed before it.
-			returned := make(chan intakeRead, 1)
-			asked := h.github.count()
-			go func() {
-				read, err := intake.Read(h.ctx, "CIR1", key)
-				returned <- intakeRead{read: read, err: err}
-			}()
-			var done intakeRead
-			spans := pageWaits.MovePastWaits(t, "the intake's read of run 8002", func() (string, bool) {
-				select {
-				case done = <-returned:
-					return "the read returned", true
-				default:
-					return "the read has not returned", false
-				}
-			})
-			// A read that returns before its last try waits fewer times than the row expects and
-			// fails here at once, as does one whose waits ran on a clock other than pageWaits.
-			if again := len(h.github.sincePath(asked, runRead(8002))); len(spans) != row.waits || again != row.asks {
-				t.Fatalf("the intake's read of run 8002 waited %d times on the row's clock and asked GitHub %d times; want %d waits and %d asks",
-					len(spans), again, row.waits, row.asks)
-			}
-			read, err := done.read, done.err
+			// The intake's reader, as newIntake builds it: on the same pool and App client.
+			intake := delivery.NewCIResults(h.pool, h.reconciler.GitHub, refs.Renames{})
+			read, err := intake.Read(h.ctx, "CIR1", specresults.RunKey{Repository: rowRepository, RunID: 8002, Attempt: 1})
 			if row.pending && (err != nil || read.Outcome != delivery.CIRunPending) || !row.pending && err == nil {
 				t.Fatalf("the intake's read of run 8002 = %+v, %v; want %s", read, err, row.name)
 			}
@@ -1108,7 +1070,7 @@ func TestADailySweepCutShortGoesOnFromItsOwnPosition(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, verdictAppID)
-			start := harnessStart
+			start := time.Now().UTC().Truncate(time.Second)
 			advance := h.clockAt(start)
 			runs := newCIResultsRuns(t, h)
 			created := func(k int64) time.Time { return start.Add(-8*24*time.Hour - time.Duration(k)*4*time.Hour) }

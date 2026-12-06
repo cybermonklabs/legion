@@ -14,7 +14,7 @@ import (
 // as it was: two rows of one pull request disagreeing for good. The envelope now marks the
 // delivery row's inputs stale, and the backfill reads them again from GitHub.
 func TestAnEditAfterTheMergeMovesTheDeliveryRowWithTheHeadRow(t *testing.T) {
-	t.Parallel()
+	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
 	issues := seedFirstSourceIssues(t, ctx, pool)
 	const number = 502
@@ -62,9 +62,8 @@ func TestAnEditAfterTheMergeMovesTheDeliveryRowWithTheHeadRow(t *testing.T) {
 // fetched and stored its row under the old name. Both now key the delivery row by the canonical
 // name (handlePullRequestEnvelope).
 func TestAnEnvelopeUnderARenamedRepositorysOldNameReachesItsDeliveryRow(t *testing.T) {
-	t.Parallel()
+	fastPageRetries(t)
 	t.Run("an edit after the merge", func(t *testing.T) {
-		t.Parallel()
 		pool, ctx := deliveryTestPool(t)
 		issues := seedFirstSourceIssues(t, ctx, pool)
 		seedRenamedGadgets(t, ctx, pool)
@@ -113,7 +112,6 @@ func TestAnEnvelopeUnderARenamedRepositorysOldNameReachesItsDeliveryRow(t *testi
 	})
 
 	t.Run("a merge", func(t *testing.T) {
-		t.Parallel()
 		pool, ctx := deliveryTestPool(t)
 		issues := seedFirstSourceIssues(t, ctx, pool)
 		seedRenamedGadgets(t, ctx, pool)

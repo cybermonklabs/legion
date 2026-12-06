@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -21,9 +20,9 @@ import (
 const SettingsChannel = "dispatch_delivery_settings"
 
 // settingsRetryInterval is how soon a SettingsCache reads delivery_settings again after a read
-// that failed, on the cache's clock (SettingsCache.clock). Only a failure arms it: a cache whose
-// last read succeeded reads again on its wake alone. It is the period the intake polled the row at
-// before the cache, so no path reads it more often than that did.
+// that failed. Only a failure arms it: a cache whose last read succeeded reads again on its wake
+// alone. It is the period the intake polled the row at before the cache, so no path reads it more
+// often than that did.
 const settingsRetryInterval = 30 * time.Second
 
 // SettingsCache holds the delivery settings both intakes route by, read from delivery_settings at
@@ -40,15 +39,6 @@ type SettingsCache struct {
 	// log is where the cache writes a read that failed and a malformed deploy repository: the
 	// intakes' logger (intakeTuning.log), given at construction.
 	log *slog.Logger
-	// waiting is the intakes' settingsWaiting hook (intakeTuning.settingsWaiting), given at
-	// construction with the logger, which Run runs as it blocks in its wait; nil for a cache built
-	// with no tuning.
-	waiting *atomic.Pointer[func(retrying bool)]
-	// clock is the time Run's retry of a read that failed runs on (settingsRetryInterval): the
-	// intakes' clock (intakeTuning.clock), given at construction with the logger, which is
-	// clock.Real in production and may be a test's clocktest.Fake; clock.Real for a cache built with
-	// no tuning.
-	clock intakeClock
 
 	current atomic.Pointer[DeliverySettings]
 
@@ -58,16 +48,10 @@ type SettingsCache struct {
 }
 
 // newSettingsCache builds a cache over pool's delivery_settings that reads again on each signal on
-// wake, logs to tuning's logger, arms its retry on tuning's clock and runs tuning's settingsWaiting
-// hook as it waits (startIntakes passes the intakes' tuning, intakeTuning.log, intakeTuning.clock
-// and intakeTuning.settingsWaiting); a nil tuning logs to the default logger as it is now, retries
-// on the real clock and runs no hook. It holds nothing until Run (or reload) has read the row.
-func newSettingsCache(pool *store.Pool, wake <-chan struct{}, tuning *intakeTuning) *SettingsCache {
-	cache := &SettingsCache{pool: pool, wake: wake, log: slog.Default(), clock: clock.Real(), read: make(chan struct{})}
-	if tuning != nil {
-		cache.log, cache.waiting, cache.clock = cmp.Or(tuning.log, cache.log), &tuning.settingsWaiting, tuning.clock
-	}
-	return cache
+// wake and logs to logger, the intakes' (startIntakes passes intakeTuning.log); a nil logger is the
+// default logger as it is now. It holds nothing until Run (or reload) has read the row.
+func newSettingsCache(pool *store.Pool, wake <-chan struct{}, logger *slog.Logger) *SettingsCache {
+	return &SettingsCache{pool: pool, wake: wake, log: cmp.Or(logger, slog.Default()), read: make(chan struct{})}
 }
 
 // Read returns a channel closed once the cache's first read of delivery_settings has answered,
@@ -86,21 +70,14 @@ func (c *SettingsCache) Load() *DeliverySettings {
 }
 
 // Run reads delivery_settings at once, then each time the wake is signalled, until ctx ends. A read
-// that fails is made again after settingsRetryInterval on the cache's clock unless a wake comes
-// first. Each time it blocks in that wait it runs its settingsWaiting hook first, when a test set
-// one, told whether the retry is armed.
+// that fails is made again after settingsRetryInterval unless a wake comes first.
 func (c *SettingsCache) Run(ctx context.Context) {
 	for {
 		var retry <-chan time.Time
-		var timer clock.Timer
+		var timer *time.Timer
 		if !c.reload(ctx) {
-			timer = c.clock.NewTimer(settingsRetryInterval)
-			retry = timer.C()
-		}
-		if c.waiting != nil {
-			if hook := c.waiting.Load(); hook != nil {
-				(*hook)(timer != nil)
-			}
+			timer = time.NewTimer(settingsRetryInterval)
+			retry = timer.C
 		}
 		select {
 		case <-ctx.Done():

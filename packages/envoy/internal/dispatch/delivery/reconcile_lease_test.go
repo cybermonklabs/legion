@@ -3,14 +3,12 @@ package delivery
 import (
 	"context"
 	"net/http"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Every reconcile pass searches and lists GitHub against one installation's rate limit, so one
@@ -30,21 +28,19 @@ func TestAReconcilePassWhoseLeaseIsHeldElsewhereAsksGitHubNothing(t *testing.T) 
 	// lease's doing alone and not the reconcile interval's.
 	taken, release := make(chan struct{}), make(chan struct{})
 	held := make(chan bool, 1)
-	// Registered before any wait or check below, so a failure there still lets the holder go.
-	releaseHolder := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(releaseHolder)
 	go func() {
 		held <- duty.Exclusive(ctx, nil, leases, deliveryReconcileLease, time.Time{}, 0, func(context.Context) {
 			close(taken)
 			<-release
 		})
 	}()
-	testwait.Receive(t, "the other caller to take the delivery-reconcile lease", taken)
+	select {
+	case <-taken:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the other caller never took the delivery-reconcile lease")
+	}
 
-	// Both passes below are ticks due at one moment, read once: the skipped pass serves no period,
-	// so the next pass at that moment is the lease's to refuse or run, and no period's.
-	due := time.Now()
-	reconcile.leasedPass(ctx, leases, due)
+	reconcile.leasedPass(ctx, leases, time.Now())
 	if mints := fake.tokenMints.Load(); mints != 0 {
 		t.Fatalf("the pass minted %d installation tokens under a lease held elsewhere; want none", mints)
 	}
@@ -56,13 +52,13 @@ func TestAReconcilePassWhoseLeaseIsHeldElsewhereAsksGitHubNothing(t *testing.T) 
 		t.Fatalf("the skipped pass recorded last_reconcile_at=%v last_error=%v; want neither",
 			settings.LastReconcileAt, settings.LastError)
 	}
-	releaseHolder()
-	if !testwait.Receive(t, "the other caller's pass to return", held) {
+	close(release)
+	if !<-held {
 		t.Fatal("the other caller never held the lease, so the pass was free to reconcile")
 	}
 
 	// The lease is the pass's, not the process's: the next pass takes it and reconciles.
-	reconcile.leasedPass(ctx, leases, due)
+	reconcile.leasedPass(ctx, leases, time.Now())
 	settings, err = GetSettings(ctx, pool)
 	if err != nil {
 		t.Fatalf("read the settings after the pass that ran: %v", err)

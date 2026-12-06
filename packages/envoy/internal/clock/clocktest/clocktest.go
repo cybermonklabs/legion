@@ -36,23 +36,19 @@
 //
 // Armed is the deadlines pending on the fake, in order: every timer armed and neither fired nor
 // stopped, a Sleep in progress and a deadline context not yet ended among them. AwaitArmed waits for
-// a count of them, AwaitArmedAt for one deadline among them, AwaitArmedCountAt for a count of
-// timers at one deadline and AwaitArmedWhere for any other condition on them, as clockwork's
-// BlockUntilContext does, so a test moves the fake past a deadline only once the code has armed it.
-// The fake signals each change of what is armed (an arm, a Stop or Reset, a firing, a move), and a
-// wait reads the pending deadlines again at that signal (testwait.UntilChanged), not at a pace, so
-// it returns at the arm itself. It gives up where the wait the tests share does, and a failure
-// names what the test expected, the deadlines it saw and the fake's moment.
+// a count of them, AwaitArmedAt for one deadline among them and AwaitArmedCountAt for a count of
+// timers at one deadline, as clockwork's BlockUntilContext does, so a test moves the fake past a
+// deadline only once the code has armed it. The fake signals each change of what is armed (an arm,
+// a Stop or Reset, a firing, a move), and a wait reads the pending deadlines again at that signal
+// (testwait.UntilChanged), not at a pace, so it returns at the arm itself. It gives up where the
+// wait the tests share does, and a failure names what the test expected, the deadlines it saw and
+// the fake's moment.
 //
 // SetWhen reads the fake's present and its pending deadlines, asks a question of them and makes
 // the move the answer names, under one hold of the fake's lock. A test that reads Armed and then
 // calls Set leaves a gap between the two: a timer the code arms in it is pending when the move
 // begins, though the reading that decided the move never saw it. SetWhen leaves no such gap: a
 // timer the code arms while it runs is armed after the question, at the moment the move reached.
-//
-// MovePastWaits moves the fake past each wait that code on a goroutine of its own arms on it, the
-// earliest first and one at a time, until the code reports it has finished, and returns the span of
-// each wait it moved past.
 //
 // # Deadline contexts
 //
@@ -344,86 +340,6 @@ func (m *startedMove) reading() string {
 	return "the move waits for " + m.waiting
 }
 
-// MovePastWaits moves the fake to the deadline of each wait armed on it, the earliest first and
-// one at a time, until done reports true, and returns the span of each wait it moved past, in
-// the order it moved them: from the fake's moment to that deadline. Each move reads what is armed
-// and moves under one hold of the fake's lock (SetWhen), so no timer is armed between the reading
-// and the move. It is for a row whose code waits on the fake between tries on a goroutine of its
-// own and then finishes, such as a read asked again after an answer it retries: the row starts
-// the code, calls MovePastWaits with a done that reports whether the code has finished, with a
-// reading of it for the failure text, and checks the spans or their count. Every deadline armed
-// on the fake is moved past, so nothing but the code's waits may be armed on it. Call it on the
-// test goroutine.
-//
-// Each wait, for the next arm or for done, is one testwait.Until over both facts, done read first
-// so that code which has finished is never moved past a deadline it left armed. Its failure names
-// what, done's reading, that no wait is armed, where the fake stands, and how many waits it moved
-// past so far with the first few of their spans (someSpans). The loop ends a second before the
-// shared wait gives up: at the earlier of testwait.GiveUpAt and testwait.MainGiveUpAt, where the
-// wait a move makes for a fired function gives up (sharedWait), less movePastSlack. Before each
-// move, once that end has passed on the clock the waits read (testwait.Now), it fails t by name,
-// naming what, how many waits it moved past and the first few of their spans. So code that never
-// stops arming waits ends the row with a named failure, as code that neither arms a wait nor
-// finishes does at testwait.Until's give-up, and a fired function that never returns ends it with
-// the shared wait's panic, as on every other move of the fake.
-func (c *Fake) MovePastWaits(t testing.TB, what string, done func() (string, bool)) []time.Duration {
-	t.Helper()
-	end, bounded := testwait.GiveUpAt(t)
-	if shared, sharedBounded := testwait.MainGiveUpAt(); sharedBounded && (!bounded || shared.Before(end)) {
-		end, bounded = shared, true
-	}
-	end = end.Add(-movePastSlack)
-	var spans []time.Duration
-	for {
-		finished, last := false, ""
-		testwait.Until(t, what+" to finish, or to arm a wait on the fake clock", func() (string, bool) {
-			reading, ok := done()
-			finished, last = ok, reading
-			if ok {
-				return reading, true
-			}
-			armed, armedText, _ := c.armedReading()
-			if len(armed) > 0 {
-				return armedText, true
-			}
-			return fmt.Sprintf("%s; %s; moved past %d waits so far: %s", reading, armedText, len(spans), someSpans(spans)), false
-		})
-		if finished {
-			return spans
-		}
-		if bounded && !testwait.Now().Before(end) {
-			t.Fatalf("clocktest: %s: %s had not finished a second before the shared wait gives up (%s), after the fake was moved past %d of its waits: %s; last read: %s",
-				t.Name(), what, end.Format(time.RFC3339Nano), len(spans), someSpans(spans), last)
-		}
-		c.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-			if len(armed) == 0 {
-				// A wait the code stopped since the reading above leaves nothing to move past.
-				return now, false
-			}
-			spans = append(spans, armed[0].Sub(now))
-			return armed[0], true
-		})
-	}
-}
-
-// movePastSlack is how long before the shared wait gives up MovePastWaits ends its loop. A move
-// waits for each function it fires through the shared wait (sharedWait), which panics at its
-// give-up: a move the loop begins before its end has this second to fire its timer and see the
-// fired function return before the shared wait could give up on it, so code that never stops
-// arming waits ends at the loop's own failure by name rather than at that panic.
-const movePastSlack = time.Second
-
-// someSpans is spans as a failure prints them: all of them when there are a few, and otherwise the
-// first few and an ellipsis, since code that never stops arming waits is moved past very many.
-func someSpans(spans []time.Duration) string {
-	const shown = 3
-	if len(spans) <= shown {
-		return fmt.Sprint(spans)
-	}
-	first := fmt.Sprint(spans[:shown])
-	return first[:len(first)-1] + " …]"
-}
-
 // dueLocked is the pending timer due earliest by target, the earliest armed among those due
 // together, or nil.
 func (c *Fake) dueLocked(target time.Time) *timer {
@@ -512,21 +428,10 @@ func (c *Fake) AwaitArmedCountAt(t testing.TB, what string, at time.Time, n int)
 	})
 }
 
-// AwaitArmedWhere waits until holds reports true of the deadline of every pending timer, earliest
-// first, and returns the reading that held. It is for a row whose condition no count or deadline
-// names alone. It reads again at each change of what is armed and at each move of the fake, as
-// AwaitArmed does, so it returns at the change that makes holds true. holds runs outside the
-// fake's lock, so it may read the fake (Now, Armed). what names what the test waits for; a failure
-// prints it with what the last reading saw (armedReading).
-func (c *Fake) AwaitArmedWhere(t testing.TB, what string, holds func(armed []time.Time) bool) []time.Time {
-	t.Helper()
-	return c.awaitArmed(t, what, holds)
-}
-
-// awaitArmed is the wait of AwaitArmed, AwaitArmedAt, AwaitArmedCountAt and AwaitArmedWhere: it
-// waits until holds reports true of the deadline of every pending timer, earliest first, and
-// returns the reading that held. It reads them again at each change of what is armed
-// (testwait.UntilChanged), and a failure prints what with what the last reading saw (armedReading).
+// awaitArmed is the wait of AwaitArmed, AwaitArmedAt and AwaitArmedCountAt: it waits until holds
+// reports true of the deadline of every pending timer, earliest first, and returns the reading
+// that held. It reads them again at each change of what is armed (testwait.UntilChanged), and a
+// failure prints what with what the last reading saw (armedReading).
 func (c *Fake) awaitArmed(t testing.TB, what string, holds func(armed []time.Time) bool) []time.Time {
 	t.Helper()
 	var held []time.Time

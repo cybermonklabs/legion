@@ -1,3 +1,4 @@
+import { isPendingPictureAddress } from "@legion/contracts";
 import { $prose } from "@milkdown/kit/utils";
 import { isHistoryTransaction } from "@milkdown/prose/history";
 import type { ResolvedPos } from "@milkdown/prose/model";
@@ -5,6 +6,7 @@ import { type EditorState, Plugin, TextSelection, type Transaction } from "@milk
 import { dropPoint } from "@milkdown/prose/transform";
 import type { EditorProps, EditorView } from "@milkdown/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
+import { PENDING_PICTURE_SETTLE_META } from "./file-insertion";
 
 /** Whether `$pos` lies inside an ask whose content its own content rule refuses. */
 function inBrokenAsk($pos: ResolvedPos): boolean {
@@ -32,7 +34,7 @@ function guardBrokenAskKeys(view: EditorView, event: KeyboardEvent): boolean {
   try {
     return (
       view.someProp("handleKeyDown", (handleKeyDown) =>
-        handleKeyDown === guardBrokenAskKeys ? undefined : handleKeyDown(view, event)
+        handleKeyDown === view.props.handleKeyDown ? undefined : handleKeyDown(view, event)
       ) ?? false
     );
   } catch {
@@ -85,9 +87,9 @@ function deletionThrows(view: EditorView): boolean {
 /**
  * The view props that keep user input inside an ask its content rule refuses from throwing, and
  * from letting the browser apply its own edit: `guardBrokenAskKeys` and `guardBrokenAskTextInput`
- * above, and the handlers below. Installed as direct view props (`view.setProps`), which
- * ProseMirror consults before every plugin's; the editor sets no other direct `handleKeyDown`,
- * `handleTextInput`, `handleDrop` or `handleDOMEvents`, so none is replaced.
+ * above, and the handlers below. `lib.ts` installs `handleTextInput`, `handleDrop` and the other
+ * DOM-event guards as direct view props. Its combined `handleKeyDown` and `beforeinput` handlers
+ * call their guards last. ProseMirror checks direct props before plugin props.
  *
  * - `cut`: ProseMirror's cut handler fills the clipboard, then dispatches the selection's
  *   deletion, which across blocks of such an ask throws; when it would, the cut is cancelled
@@ -201,12 +203,16 @@ function dropsUnselectedAskBlock(tr: Transaction, state: EditorState, askPos: nu
     contentTo = map.map(contentTo, 1);
   }
   const { from, to } = state.selection;
+  const address: unknown = tr.getMeta(PENDING_PICTURE_SETTLE_META);
+  const pending = typeof address === "string" && isPendingPictureAddress(address) ? address : null;
   let dropped = false;
   ask.forEach((block, offset) => {
     const start = askPos + 1 + offset;
     if (dropped || (start + block.nodeSize > from && start < to)) return;
     state.doc.nodesBetween(start, start + block.nodeSize, (node, pos) => {
       if (dropped || !node.isLeaf) return !dropped;
+      if (pending !== null && node.type.name === "image" && node.attrs.src === pending)
+        return false;
       // A leaf unit `[at, at + 1]` is deleted when a step's deleted range ends at or spans its
       // end (`deletedBefore`, the end mapped to the left); an insertion at either side, which
       // `deletedAfter` also reports at the insertion point, deletes nothing.

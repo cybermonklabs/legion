@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+	"unicode"
 )
 
 // windowWritersOnly is nodes, a page of reviews, as GitHub answers it to query: with
@@ -31,14 +33,26 @@ func windowWritersOnly(query string, nodes []any, readers map[string]bool) []any
 	return kept
 }
 
-// windowWritersPull is pull as GitHub answers it to query (windowWritersOnly of its reviews).
+// windowWritersPull applies windowWritersOnly to the reviews in a copy of pull.
+// It omits mergeable when query does not select that field.
+// It never changes the fixture map.
 func windowWritersPull(query string, pull map[string]any, readers map[string]bool) map[string]any {
+	answered := maps.Clone(pull)
+	asked := false
+	for word := range strings.FieldsFuncSeq(query, func(r rune) bool { return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+		if word == "mergeable" {
+			asked = true
+			break
+		}
+	}
+	if !asked {
+		delete(answered, "mergeable")
+	}
 	reviews, ok := pull["latestOpinionatedReviews"].(map[string]any)
 	if !ok {
-		return pull
+		return answered
 	}
 	nodes, _ := reviews["nodes"].([]any)
-	answered := maps.Clone(pull)
 	answered["latestOpinionatedReviews"] = map[string]any{"pageInfo": reviews["pageInfo"], "nodes": windowWritersOnly(query, nodes, readers)}
 	return answered
 }
@@ -141,7 +155,9 @@ func TestAReviewEventsApprovalCountsOnceAWritersOnlyReadReturnsIt(t *testing.T) 
 	refresh := listenConn(t, t.Context(), r.pool, MergeWindowRefreshChannel)
 	recordWindowApproval(t, r, "alice", 7, 1)
 	recordWindowApproval(t, r, "mallory", 7, 2)
-	nextNotification(t, refresh, "the refresh an unconfirmed approval wakes")
+	if nextNotification(t, t.Context(), refresh, 2*time.Second) == nil {
+		t.Fatal("an approval no writers-only read returned woke no refresh")
+	}
 	if got := windowReviewLines(t, r); len(got) != 0 {
 		t.Fatalf("ReadWindow's reviews after the review events = %q, want none before a writers-only read", got)
 	}
