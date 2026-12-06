@@ -1,7 +1,7 @@
 {
-  "commit": "7f9ecd98664bbae42dc9f2f110adf32756da541f",
-  "recordedAtHead": "7f9ecd98664bbae42dc9f2f110adf32756da541f",
-  "recordedAt": "2026-12-06T05:35:01.556Z",
+  "commit": "0b8d586f9ea30a216ca00f29d2a7c1418cae5e60",
+  "recordedAtHead": "0b8d586f9ea30a216ca00f29d2a7c1418cae5e60",
+  "recordedAt": "2026-12-06T18:01:00.512Z",
   "open-1440": [
     {
       "name": "1 references on block",
@@ -61,10 +61,6 @@
     },
     {
       "name": "Copy reference dispatch://LAY-2/artifact/background-md",
-      "role": "button"
-    },
-    {
-      "name": "Copy reference dispatch://LAY-2/artifact/decisions-md",
       "role": "button"
     },
     {
@@ -196,11 +192,11 @@
       "role": "button"
     },
     {
-      "name": "Referenced by (1)",
+      "name": "Referenced by (13)",
       "role": "button"
     },
     {
-      "name": "Referenced by (14)",
+      "name": "Referenced by (2)",
       "role": "button"
     },
     {
@@ -340,10 +336,6 @@
       "role": "link"
     },
     {
-      "name": "decisions.md",
-      "role": "link"
-    },
-    {
       "name": "Delivery Deploys, merges, and pipeline failures",
       "role": "link"
     },
@@ -357,6 +349,10 @@
     },
     {
       "name": "Download version 2",
+      "role": "link"
+    },
+    {
+      "name": "Download version 3",
       "role": "link"
     },
     {
@@ -380,11 +376,19 @@
       "role": "link"
     },
     {
+      "name": "Fold to the frontier and not to a depth",
+      "role": "link"
+    },
+    {
       "name": "Inbox 1",
       "role": "link"
     },
     {
       "name": "Keep every address the old page answered",
+      "role": "link"
+    },
+    {
+      "name": "Keep the metadata rail behind a sideways scroll",
       "role": "link"
     },
     {
@@ -440,6 +444,10 @@
       "role": "link"
     },
     {
+      "name": "Name every state with a word and a shape",
+      "role": "link"
+    },
+    {
       "name": "notes.md",
       "role": "link"
     },
@@ -485,6 +493,10 @@
     },
     {
       "name": "Requirement 3 of the redesign stands on a row of its own.",
+      "role": "link"
+    },
+    {
+      "name": "Requirement 3 of the redesign…",
       "role": "link"
     },
     {
@@ -581,6 +593,10 @@
     },
     {
       "name": "View in document",
+      "role": "link"
+    },
+    {
+      "name": "Which addresses must the new page still answer?",
       "role": "link"
     },
     {
@@ -688,7 +704,7 @@
       "role": "tab"
     },
     {
-      "name": "Artifacts 7",
+      "name": "Artifacts 6",
       "role": "tab"
     },
     {
@@ -818,10 +834,6 @@
       "role": "button"
     },
     {
-      "name": "Copy reference dispatch://LAY-2/artifact/decisions-md",
-      "role": "button"
-    },
-    {
       "name": "Copy reference dispatch://LAY-2/artifact/notes-md",
       "role": "button"
     },
@@ -942,11 +954,11 @@
       "role": "button"
     },
     {
-      "name": "Referenced by (1)",
+      "name": "Referenced by (13)",
       "role": "button"
     },
     {
-      "name": "Referenced by (14)",
+      "name": "Referenced by (2)",
       "role": "button"
     },
     {
@@ -1062,10 +1074,6 @@
       "role": "link"
     },
     {
-      "name": "decisions.md",
-      "role": "link"
-    },
-    {
       "name": "Dispatch",
       "role": "link"
     },
@@ -1075,6 +1083,18 @@
     },
     {
       "name": "Download version 2",
+      "role": "link"
+    },
+    {
+      "name": "Download version 3",
+      "role": "link"
+    },
+    {
+      "name": "Draw a document under the block that cites it",
+      "role": "link"
+    },
+    {
+      "name": "Draw the tree from one read",
       "role": "link"
     },
     {
@@ -1090,7 +1110,19 @@
       "role": "link"
     },
     {
+      "name": "Fold to the frontier and not to a depth",
+      "role": "link"
+    },
+    {
       "name": "Inbox 1",
+      "role": "link"
+    },
+    {
+      "name": "Keep every address the old page answered",
+      "role": "link"
+    },
+    {
+      "name": "Keep the metadata rail behind a sideways scroll",
       "role": "link"
     },
     {
@@ -1138,6 +1170,10 @@
       "role": "link"
     },
     {
+      "name": "Name every state with a word and a shape",
+      "role": "link"
+    },
+    {
       "name": "notes.md",
       "role": "link"
     },
@@ -1158,6 +1194,10 @@
       "role": "link"
     },
     {
+      "name": "Put every remaining property in one panel",
+      "role": "link"
+    },
+    {
       "name": "Recorder (issue layout)",
       "role": "link"
     },
@@ -1171,6 +1211,10 @@
     },
     {
       "name": "Requirement 3 of the redesign stands on a row of its own.",
+      "role": "link"
+    },
+    {
+      "name": "Requirement 3 of the redesign…",
       "role": "link"
     },
     {
@@ -1266,6 +1310,10 @@
       "role": "link"
     },
     {
+      "name": "Which addresses must the new page still answer?",
+      "role": "link"
+    },
+    {
       "name": "",
       "role": "main"
     },
@@ -1350,7 +1398,7 @@
       "role": "tab"
     },
     {
-      "name": "Artifacts 7",
+      "name": "Artifacts 6",
       "role": "tab"
     },
     {
@@ -1445,10 +1493,6 @@
     },
     {
       "name": "Copy reference dispatch://LAY-2/artifact/background-md",
-      "role": "button"
-    },
-    {
-      "name": "Copy reference dispatch://LAY-2/artifact/decisions-md",
       "role": "button"
     },
     {
@@ -1560,11 +1604,11 @@
       "role": "button"
     },
     {
-      "name": "Referenced by (1)",
+      "name": "Referenced by (13)",
       "role": "button"
     },
     {
-      "name": "Referenced by (14)",
+      "name": "Referenced by (2)",
       "role": "button"
     },
     {
@@ -1696,10 +1740,6 @@
       "role": "link"
     },
     {
-      "name": "decisions.md",
-      "role": "link"
-    },
-    {
       "name": "Delivery Deploys, merges, and pipeline failures",
       "role": "link"
     },
@@ -1716,7 +1756,7 @@
       "role": "link"
     },
     {
-      "name": "Download version 3",
+      "name": "Download version 4",
       "role": "link"
     },
     {
@@ -1740,11 +1780,19 @@
       "role": "link"
     },
     {
+      "name": "Fold to the frontier and not to a depth",
+      "role": "link"
+    },
+    {
       "name": "Inbox",
       "role": "link"
     },
     {
       "name": "Keep every address the old page answered",
+      "role": "link"
+    },
+    {
+      "name": "Keep the metadata rail behind a sideways scroll",
       "role": "link"
     },
     {
@@ -1800,6 +1848,10 @@
       "role": "link"
     },
     {
+      "name": "Name every state with a word and a shape",
+      "role": "link"
+    },
+    {
       "name": "notes.md",
       "role": "link"
     },
@@ -1841,6 +1893,10 @@
     },
     {
       "name": "Requirement 3 of the redesign stands on a row of its own.",
+      "role": "link"
+    },
+    {
+      "name": "Requirement 3 of the redesign…",
       "role": "link"
     },
     {
@@ -1940,6 +1996,10 @@
       "role": "link"
     },
     {
+      "name": "Which addresses must the new page still answer?",
+      "role": "link"
+    },
+    {
       "name": "",
       "role": "main"
     },
@@ -2016,7 +2076,7 @@
       "role": "tab"
     },
     {
-      "name": "Artifacts 7",
+      "name": "Artifacts 6",
       "role": "tab"
     },
     {
@@ -2122,10 +2182,6 @@
       "role": "button"
     },
     {
-      "name": "Copy reference dispatch://LAY-2/artifact/decisions-md",
-      "role": "button"
-    },
-    {
       "name": "Copy reference dispatch://LAY-2/artifact/notes-md",
       "role": "button"
     },
@@ -2226,11 +2282,11 @@
       "role": "button"
     },
     {
-      "name": "Referenced by (1)",
+      "name": "Referenced by (13)",
       "role": "button"
     },
     {
-      "name": "Referenced by (14)",
+      "name": "Referenced by (2)",
       "role": "button"
     },
     {
@@ -2338,10 +2394,6 @@
       "role": "link"
     },
     {
-      "name": "decisions.md",
-      "role": "link"
-    },
-    {
       "name": "Dispatch",
       "role": "link"
     },
@@ -2354,7 +2406,15 @@
       "role": "link"
     },
     {
-      "name": "Download version 3",
+      "name": "Download version 4",
+      "role": "link"
+    },
+    {
+      "name": "Draw a document under the block that cites it",
+      "role": "link"
+    },
+    {
+      "name": "Draw the tree from one read",
       "role": "link"
     },
     {
@@ -2370,7 +2430,19 @@
       "role": "link"
     },
     {
+      "name": "Fold to the frontier and not to a depth",
+      "role": "link"
+    },
+    {
       "name": "Inbox",
+      "role": "link"
+    },
+    {
+      "name": "Keep every address the old page answered",
+      "role": "link"
+    },
+    {
+      "name": "Keep the metadata rail behind a sideways scroll",
       "role": "link"
     },
     {
@@ -2418,6 +2490,10 @@
       "role": "link"
     },
     {
+      "name": "Name every state with a word and a shape",
+      "role": "link"
+    },
+    {
       "name": "notes.md",
       "role": "link"
     },
@@ -2434,6 +2510,10 @@
       "role": "link"
     },
     {
+      "name": "Put every remaining property in one panel",
+      "role": "link"
+    },
+    {
       "name": "Recorder (issue layout)",
       "role": "link"
     },
@@ -2447,6 +2527,10 @@
     },
     {
       "name": "Requirement 3 of the redesign stands on a row of its own.",
+      "role": "link"
+    },
+    {
+      "name": "Requirement 3 of the redesign…",
       "role": "link"
     },
     {
@@ -2542,6 +2626,10 @@
       "role": "link"
     },
     {
+      "name": "Which addresses must the new page still answer?",
+      "role": "link"
+    },
+    {
       "name": "",
       "role": "main"
     },
@@ -2602,7 +2690,7 @@
       "role": "tab"
     },
     {
-      "name": "Artifacts 7",
+      "name": "Artifacts 6",
       "role": "tab"
     },
     {
