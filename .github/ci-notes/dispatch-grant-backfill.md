@@ -9,14 +9,21 @@ the value or the step it is about. In the text here, "this workflow" refers to
 
 ## What this workflow fills, and why a person runs it
 
-Every legion-envoy-v* release that release-envoy-listener.yaml publishes since its dispatch_grant
-job carries dispatch-grant.json, the NATS grant of Dispatch's user at the release's commit
+Every legion-envoy-v* release that release-envoy-listener.yaml publishes from a run that started
+after its dispatch_grant job was added carries dispatch-grant.json, the NATS grant of Dispatch's
+user at the release's commit
 (.github/ci-notes/release-envoy-listener.md#what-dispatch_grant-renders-and-why-it-is-a-build-job-of-its-own).
-The releases before that carry none, and the deployment repository reads the document before it
-moves Dispatch to a release. This workflow gives those releases theirs: a person runs it on main,
-naming the oldest release to fill (`first`, a legion-envoy-vX.Y.Z tag), and each published release
-from that one to the newest that lacks the document gets it, rendered at the release's own commit,
-so each document says what that release's code grants, not what main's does.
+A run keeps the workflow it started with, so a run already in flight when that job was added, or a
+re-run of such a run, can still publish a release without it, and the releases before carry none;
+the deployment repository is to read the document before it moves Dispatch to a release. This
+workflow gives those releases theirs: a person runs it on main, naming the oldest release to fill
+(`first`, a legion-envoy-vX.Y.Z tag), and each published release from that one to the newest that
+lacks the document gets it, rendered at the release's own commit, so each document says what that
+release's code grants, not what main's does. A draft gets nothing until it is published.
+
+The workflow is kept. A person runs it once the first release that carries dispatch-grant.json is
+published, with `first` set to legion-envoy-v35.126.0, and again whenever a published release lacks
+the file.
 
 It runs by hand because which releases can be filled is a person's choice: the renderer
 (packages/envoy/cmd/dispatch-grant/main.go) compiles against a release whose natsgrant exports
@@ -52,13 +59,15 @@ workflows, so it refuses this shape's undoing.
 For each release the list step names (below), render checks the release's commit out in a worktree
 of its own: the commit its tag names, since the release's target_commitish names main. It renders
 the document there with `go run ./cmd/dispatch-grant`, in packages/envoy, whose own go.work uses
-that module alone. A release made before packages/envoy/cmd/dispatch-grant/main.go existed gets
-main's copy of that file put beside its natsgrant, and a release that holds the file renders with
-its own. The renderer reads nothing of the module but natsgrant.Dispatch and natsgrant.Permissions,
-so main's copy compiles against those releases, and the grant it writes is the release's own: the
-subjects come from the release's natsgrant and from the names that natsgrant imports from
-internal/bus, internal/contracts and legiontasks. Rendered so on 2026-12-06, legion-envoy-v35.123.0,
-v35.126.0, v35.128.0 and v35.131.0 each wrote the same 6,024 bytes (sha256
+that module alone from legion-envoy-v35.111.0 on; an earlier release builds in the root go.work,
+which uses packages/daemon too, and v35.100.0 rendered the same bytes there (2026-12-06). A
+release made before packages/envoy/cmd/dispatch-grant/main.go existed gets main's copy of that file
+put beside its natsgrant, and a release that holds the file renders with its own. The renderer
+reads nothing of the module but natsgrant.Dispatch and natsgrant.Permissions, so main's copy
+compiles against those releases, and the grant it writes is the release's own: the subjects come
+from the release's natsgrant and from the names that natsgrant imports from internal/bus,
+internal/contracts and legiontasks. Rendered so on 2026-12-06, legion-envoy-v35.123.0, v35.126.0,
+v35.128.0 and v35.131.0 each wrote the same 6,024 bytes (sha256
 6a35724116f2546eeffbfd4993a9559e0a64f016d0559610319fd4da3f950dee), as main at 5106334ce2 does.
 
 setup-go installs the Go version main's packages/envoy/go.mod names, which those releases' go.mod
@@ -83,31 +92,44 @@ were 9.
 
 A run renders at most 50 releases. On a dev box each render took 11 to 13 s once the first had
 filled the build cache, and the first two took 52 s from a cold one (2026-12-06), so 50 take about
-11 minutes, less than half of the job's 30. A list of more than 50 ends the step, naming the count:
-the person runs the workflow again naming a later first release, then the earlier one, whose list
-then passes over the releases the first run filled.
+11 minutes, less than half of the job's 30. The step ends at the 51st release that lacks the
+document, naming it, inside the loop, so it asks about no tag after that one: an early `first` costs
+one call a tag up to there, not one for each of the more than 1,200 legion-envoy-vX.Y.Z tags of
+2026-12-06. The person runs the workflow again naming a later first release, then the earlier one,
+whose list then passes over the releases the first run filled.
 
 ## What upload checks and writes
 
 render ran the module's code, so upload acts on nothing render handed over before it has checked
-all of it. The artifact must hold at least one directory, and each must be named for a
-legion-envoy-vX.Y.Z tag from `first` on and hold one regular file, dispatch-grant.json, whose JSON
-has the document's shape: publish and subscribe, each with allow and deny lists of strings (the
-step's SHAPE). One entry that is not so refuses the whole hand-over, and nothing is put on any
-release. render chooses the documents' bytes, as release-envoy-listener.yaml's build jobs choose
-the archives' bytes.
+all of it. The artifact must hold at least one entry, and each is checked by `release-push.sh
+handed`, the check release-envoy-listener.yaml's release_publish runs on what its build jobs hand
+over: the entry must be a directory, not a symlink, that holds dispatch-grant.json, a regular file,
+and nothing else, and its name's version must be X.Y.Z; the tag handed prints must be the entry's
+name, so the name is legion-envoy-vX.Y.Z. That tag must also be `first` or a later release
+(`sort -V`). The file must be at most 65,536 bytes, about ten times the 6,024 of 2026-12-06, before
+jq or the leak guard reads it, and hold one JSON document of the document's shape: publish and
+subscribe, each with allow and deny lists of strings (the step's SHAPE). jq reads the file slurped
+(`jq -s`), as the list of every JSON value it holds, which must hold one: `jq -e` alone takes its
+status from the last value, so a file holding `[1]` and then a valid document would pass. One entry
+that is not so refuses the whole hand-over, and nothing is put on any release. render chooses the
+documents' bytes, as release-envoy-listener.yaml's build jobs choose the archives' bytes.
 
 For each release, upload then asks GitHub's tag route again, since a release can have changed after
-render listed it. A release that is no longer published gets nothing and fails the step. A release
-that now carries dispatch-grant.json has that file compared with the rendered one byte for byte
-(`gh release download`, `cmp`): the same bytes are passed over, and other bytes fail the step and are
-left as they are, never overwritten. A release that lacks it gets it through `release-push.sh
-release --upload-to-published`, which puts it on the published release once the leak guard has
-checked its bytes against this repository's private-name rules, as every asset a release workflow
-writes is checked. That upload replaces an asset of the same name (`--clobber`), so the comparison
-just before it is what keeps a differing document in place. A release refused for either reason
-holds back no other release's document, and the step fails once every release has been tried; a
-failed upload ends the step at once.
+render listed it. A 404 there is a release that is no longer published, which gets nothing and
+fails the step; any other failed read, a rate limit or a 5xx, fails the step as a failed lookup,
+with what gh said. A release that carries dispatch-grant.json has that file compared with the
+rendered one byte for byte (`gh release download`, `cmp`): the same bytes are passed over, and other
+bytes fail the step and are left as they are. A release that lacks it gets it through
+`release-push.sh add-asset`, which reads the release through the tag route once more, refuses it
+unless it is published, runs the leak guard over the document, as every asset a release workflow
+writes is checked against this repository's private-name rules, and uploads it without
+`--clobber`. So the write itself replaces no asset: gh refuses a name the release holds, GitHub
+refuses one an upload took since gh read the release (already_exists), and add-asset then exits 3,
+for the step to compare the bytes as above. It creates no release and publishes no draft. Its read
+and its upload are two requests, so a release made a draft between them can still get the
+document, and stays a draft. A release refused for any of these reasons holds back no other
+release's document, and the step fails once every release has been tried; a failed upload ends the
+step at once.
 
 An asset can be added to a published release because this repository's releases are not immutable
 (`immutable: false` on each of the 9 from legion-envoy-v35.126.0 through v35.131.0, read on

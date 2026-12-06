@@ -165,7 +165,8 @@ restore less, and `skip_attest` skips an attestation.
 and checks nothing out, so it runs no code of this repository, and its `timeout-minutes` of 5
 bounds a lost runner only. It is a job of its own in each workflow, never a step of a job that
 runs code of the checkout: a job's outputs are read when the job ends, after every step of it.
-release-envoy-listener.yaml, release-envoy-infra.yaml and docs-pages.yaml carry copies of it.
+release-envoy-listener.yaml, release-envoy-infra.yaml, docs-pages.yaml and
+dispatch-grant-backfill.yaml carry copies of it.
 
 ## What legion_build releases and why it holds no credential
 

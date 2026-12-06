@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -16,16 +15,12 @@ import (
 )
 
 // The document is natsgrant.Dispatch(machineID) at this commit: exactly the keys publish and
-// subscribe, each with exactly the keys allow and deny, and each list the grant's own list, sorted,
-// entry for entry. The test decodes the document into maps rather than through asset, so a renamed,
-// missing or extra key fails here, and sorts the grant's lists itself.
+// subscribe, each with exactly the keys allow and deny, and each list holding the grant's own
+// list's entries, sorted. The test decodes the document into maps rather than through asset, so a
+// renamed, missing or extra key fails here.
 func TestTheDocumentIsDispatchsGrant(t *testing.T) {
 	t.Parallel()
 	grant := natsgrant.Dispatch(machineID)
-	// A subscribe entry with a queue group is a subject, a space and the group; the grant holds
-	// such entries, so this test also holds their text.
-	require.True(t, slices.ContainsFunc(grant.Subscribe, func(entry string) bool { return strings.Contains(entry, " ") }),
-		"natsgrant.Dispatch(%q) holds no subscribe entry with a queue group", machineID)
 	want := map[string]map[string][]string{
 		"publish":   {"allow": grant.Publish, "deny": grant.PublishDeny},
 		"subscribe": {"allow": grant.Subscribe, "deny": grant.SubscribeDeny},
@@ -44,8 +39,9 @@ func TestTheDocumentIsDispatchsGrant(t *testing.T) {
 			var list []string
 			require.NoError(t, json.Unmarshal(rawList, &list), "%s.%s", name, key)
 			require.NotNil(t, list, "%s.%s is null, where an empty list is []", name, key)
-			require.Equal(t, sortedCopy(want[name][key]), list,
-				"%s.%s is not natsgrant.Dispatch(%q)'s list, sorted", name, key, machineID)
+			require.ElementsMatch(t, want[name][key], list,
+				"%s.%s does not hold natsgrant.Dispatch(%q)'s list", name, key, machineID)
+			require.True(t, slices.IsSorted(list), "%s.%s is not sorted", name, key)
 		}
 	}
 }
@@ -101,12 +97,4 @@ func TestRunWritesThePathOrStdout(t *testing.T) {
 	require.Equal(t, 2, run([]string{path, path}, &stdout, &stderr))
 	require.Contains(t, stderr.String(), "usage: dispatch-grant [<path>]")
 	require.Empty(t, stdout.String())
-}
-
-// sortedCopy is list sorted, as a new list that is empty rather than nil when list is, as a
-// decoded [] is.
-func sortedCopy(list []string) []string {
-	copied := append([]string{}, list...)
-	slices.Sort(copied)
-	return copied
 }

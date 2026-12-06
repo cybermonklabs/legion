@@ -662,11 +662,11 @@ jobs:
       - name: Render the Dispatch grant
         run: go run -buildvcs=false ./cmd/dispatch-grant "$RUNNER_TEMP/dispatch-grant.json"
         working-directory: packages/envoy
-      # The document as rendered, for release_publish. Not named legion-envoy-*, for the reason the
-      # docker legs' digest artifact is not.
+      # The document as rendered, for release_publish, whose `pattern: legion-envoy-*` download puts
+      # it among the release's assets beside the archives.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: dispatch-grant
+          name: legion-envoy-dispatch-grant
           path: ${{ runner.temp }}/dispatch-grant.json
           if-no-files-found: error
       - name: Check this job holds no credential (tripwire)
@@ -908,8 +908,8 @@ jobs:
         with:
           # legion-envoy-* alone: the *.dockerbuild build record hung in Azure blob downloads and
           # failed releases #607 and #608, and DOCKER_BUILD_SUMMARY=false no longer uploads it. The
-          # agent-secrets binaries come from release_build and the Dispatch grant from
-          # dispatch_grant, below.
+          # Dispatch grant comes from dispatch_grant as legion-envoy-dispatch-grant, and the
+          # agent-secrets binaries from release_build, below.
           pattern: legion-envoy-*
           merge-multiple: true
           path: assets
@@ -917,11 +917,6 @@ jobs:
         if: steps.confirm.outputs.release == 'true'
         with:
           name: agent-secrets-assets
-          path: assets
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: steps.confirm.outputs.release == 'true'
-        with:
-          name: dispatch-grant
           path: assets
       # Names the archives from the version and the target lists, and the Dispatch grant's document,
       # checks the hand-over, and writes SHA256SUMS over all of them.

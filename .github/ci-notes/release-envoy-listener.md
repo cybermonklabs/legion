@@ -200,10 +200,11 @@ The index job adds the tag only after the push and the digest check succeed.
 
 No artifact of the image legs may have a name that starts with `legion-envoy-`: release_publish
 downloads `pattern: legion-envoy-*` into the release's assets, and release-push.sh handed refuses
-anything there but the archives. So the digests go as `envoy-image-digest-<arch>` and
-`merge-window-image-digest-<arch>`, and the archives as `envoy-image-oci-<arch>` and
-`merge-window-image-oci-<arch>`. The repository's default retention applies to all of them, so a
-re-run of a failed push job, of an index job or of one failed leg still finds both legs'
+anything there but the files the release ships. So the digests go as
+`envoy-image-digest-<arch>` and `merge-window-image-digest-<arch>`, and the archives as
+`envoy-image-oci-<arch>` and `merge-window-image-oci-<arch>`. The repository's default retention
+applies to all of them, so a re-run of a failed push job, of an index job or of one failed leg
+still finds both legs'
 artifacts (docs/solutions/github/an-artifact-a-later-job-reads-keeps-the-default-retention-so-a-re-run-of-failed-jobs-still-finds-it-pr2297.md);
 the digest files are empty.
 
@@ -300,19 +301,23 @@ one cannot be determined.
 
 dispatch_grant renders dispatch-grant.json, the NATS grant of Dispatch's user at this commit:
 natsgrant.Dispatch for the machine id `dispatch`, as packages/envoy/cmd/dispatch-grant/main.go
-writes it, whose package comment gives the document's shape. release_publish puts it on the release
-with the archives: the hand-over check names it, SHA256SUMS sums it and the release step uploads
-it, all before the release is published, and its release steps run only once dispatch_grant
-succeeded ("Confirm the version"), so no release is published without it. The deployment
-repository reads it to check, before it moves Dispatch to a release, that the grant Dispatch's
-user needs there is inside the grant its broker gives that user.
+writes it, whose package comment gives the document's shape. It hands the document over as the
+artifact `legion-envoy-dispatch-grant`, which release_publish's `pattern: legion-envoy-*` download
+puts among the release's assets beside the archives, and release_publish puts it on the release
+with them: the hand-over check names it, SHA256SUMS sums it and the release step uploads it, all
+before the release is published, and its release steps run only once dispatch_grant succeeded
+("Confirm the version"). So a run that started after this job was added publishes no release
+without it. A run keeps the workflow it started with, so a run already in flight when the job was
+added, or a re-run of one, can still publish a release without it. The deployment repository is to
+read it to check, before it moves Dispatch to a release, that the grant Dispatch's user needs there
+is inside the grant its broker gives that user.
 
 The document is the module's own code run, so dispatch_grant is a build job: contents: read alone,
 no secret, and the tripwire last. It is a job of its own rather than a step of release_build,
 whose 10-minute limit it would share: release_build took 2 min 6 s, 2 min 23 s and 6 min 56 s in
 main's runs 47651135877, 47642134779 and 47635154283 (2026-12-06), and dispatch_grant runs beside
-it. The releases made before it get their document from
-.github/workflows/dispatch-grant-backfill.yaml, each rendered at its own commit
+it. A published release that lacks the document gets it from
+.github/workflows/dispatch-grant-backfill.yaml, rendered at its own commit
 (.github/ci-notes/dispatch-grant-backfill.md).
 
 ## What release_names checks

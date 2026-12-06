@@ -1,6 +1,7 @@
 // Command dispatch-grant writes the NATS grant of Dispatch's user, natsgrant.Dispatch for the
-// machine id machineID names, as the JSON document dispatch-grant.json that every
-// legion-envoy-v* release carries beside its archives:
+// machine id machineID names, as the JSON document dispatch-grant.json that each legion-envoy-v*
+// release carries beside its archives from the release that added this command on, and that
+// .github/workflows/dispatch-grant-backfill.yaml puts on earlier ones:
 //
 //	dispatch-grant [<path>]
 //
