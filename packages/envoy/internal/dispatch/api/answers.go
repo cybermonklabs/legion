@@ -41,12 +41,12 @@ func parseMyAnswersPage(r *http.Request) (limit, offset int, err error) {
 }
 
 // listMyAnswers returns the caller's real answer transitions (answerEventsQuery) and their replies
-// on asks, newest first. A reply the caller edited carries the time of the edit (edited_at), and
-// one the caller deleted carries its mark (deleted_at, deleted_by) and the empty body the delete
-// left, so the page says that the post is edited or deleted. Each row's ask state, and whether its
-// answer is the one the ask holds now (current), are the ask's node's (askAnswerRead), as every
-// read of an answer reads them (R3): an answer is current while the ask is answered and its answer
-// was given at that answer's time.
+// on asks, newest first. Each row's ask state, and whether its answer is the one the ask holds now
+// (current), are the ask's node's (asks.ReadAnswer), as every read of an answer reads them (R3): an
+// answer is current while the ask is answered and its answer was given at that answer's time. A
+// reply the caller edited carries the time of the edit (edited_at), and one the caller deleted
+// carries its mark (deleted_at, deleted_by) and the empty body the delete left, so the page says
+// that the post is edited or deleted.
 func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -93,7 +93,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		)
 		select m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, m.act,
 		       `+askItemRefExpression+` as ref,
-		       a.question, a.kind, a.state, a.answer, `+askNodeAnswerColumn+`, a.edited_at,
+		       a.question, a.kind, a.state, a.answer, `+asks.NodeAnswerColumn("a")+`, a.edited_at,
 		       i.key, i.title, ar.project_key, ar.slug, ar.name, `+askedOfPersonExpression+` as waiting_on_person,
 		       count(*) over () as total
 		from mine m
@@ -185,7 +185,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 				ID: *replyID, Body: *body, EditedAt: replyEditedAt, DeletedAt: deletedAt, DeletedBy: deletedBy,
 			}
 		}
-		ask, err := askAnswerRead(row.AskID, askState, askAnswer, nodeAnswer)
+		ask, err := asks.ReadAnswer(row.AskID, askState, askAnswer, nodeAnswer)
 		if err != nil {
 			return model.MyAnswersResponse{}, err
 		}
@@ -224,7 +224,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 // answerIsCurrent reports whether the answer given at answeredAt is the one ask holds now, the
 // rule every read of a person's answers decides `current` by (R3), and every agree mark too: the
 // ask is answered and its answer was given at that time. ask is the ask's state and answer as its
-// node holds them (askAnswerRead).
+// node holds them (asks.ReadAnswer).
 func answerIsCurrent(answeredAt time.Time, ask model.Ask) bool {
 	return ask.State == asks.StateAnswered && ask.Answer != nil && ask.Answer.At.Equal(answeredAt)
 }

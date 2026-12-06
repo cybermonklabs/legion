@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -136,7 +137,7 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 	var markedAt *string
 	var markedAnswer, askAnswer, nodeAnswer []byte
 	err = store.LockOwnerAndRead(ctx, tx, *owner, `
-		select x.answer, x.answer->>'at', a.state, a.answer, `+askNodeAnswerColumn+`
+		select x.answer, x.answer->>'at', a.state, a.answer, `+asks.NodeAnswerColumn("a")+`
 		from asks a
 		left join (
 			`+answerEventsQuery(`e.id as event_id, e.payload->'answer' as answer`, `events e`, `e.payload->>'id' = $2`)+`
@@ -157,7 +158,7 @@ func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *mo
 	if err := json.Unmarshal(markedAnswer, &marked); err != nil {
 		return answerAgreement{}, fmt.Errorf("decode the answer event %d records: %w", eventID, err)
 	}
-	ask, err := askAnswerRead(askID, askState, askAnswer, nodeAnswer)
+	ask, err := asks.ReadAnswer(askID, askState, askAnswer, nodeAnswer)
 	if err != nil {
 		return answerAgreement{}, err
 	}
@@ -288,7 +289,7 @@ func parseMyAgreementsAsks(r *http.Request) ([]string, error) {
 	if len(items) > myAgreementsMaxAsks {
 		return nil, errorf(apicode.InvalidQuery, "ask names %d asks, and a read names at most %d", len(items), myAgreementsMaxAsks)
 	}
-	asks := make([]string, 0, len(items))
+	askIDs := make([]string, 0, len(items))
 	seen := make(map[string]bool, len(items))
 	for _, item := range items {
 		parsed, err := uuid.Parse(strings.TrimSpace(item))
@@ -297,10 +298,10 @@ func parseMyAgreementsAsks(r *http.Request) ([]string, error) {
 		}
 		if id := parsed.String(); !seen[id] {
 			seen[id] = true
-			asks = append(asks, id)
+			askIDs = append(askIDs, id)
 		}
 	}
-	return asks, nil
+	return askIDs, nil
 }
 
 // GET /api/v1/me/agreements
@@ -314,12 +315,12 @@ func (s *server) listMyAgreements(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	asks, err := parseMyAgreementsAsks(r)
+	askIDs, err := parseMyAgreementsAsks(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	response, err := s.readMyAgreements(r.Context(), model.CanonicalLogin(caller.ID), asks, limit, offset)
+	response, err := s.readMyAgreements(r.Context(), model.CanonicalLogin(caller.ID), askIDs, limit, offset)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -327,14 +328,14 @@ func (s *server) listMyAgreements(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, response)
 }
 
-// readMyAgreements reads limit of login's marks from offset, newest mark first, on the asks asks
-// names (every ask where it is nil). Each row says whether its answer is still its ask's current
-// one (answerIsCurrent), carries the first answer the ask took after it: of the ask's answers
-// (answerEventsQuery), the earliest whose `at` is after the marked one's, and names the personal
-// token or signed-in session that made the mark (agreementToken), with the name the token's row of
-// agent_tokens holds. Total counts every mark the filter keeps, which the page is cut from before
-// each row's ask is read.
-func (s *server) readMyAgreements(ctx context.Context, login string, asks []string, limit, offset int) (model.MyAgreementsResponse, error) {
+// readMyAgreements reads limit of login's marks from offset, newest mark first, on the asks
+// askIDs names (every ask where it is nil). Each row says whether its answer is still its ask's
+// current one (answerIsCurrent), carries the first answer the ask took after it: of the ask's
+// answers (answerEventsQuery), the earliest whose `at` is after the marked one's, and names the
+// personal token or signed-in session that made the mark (agreementToken), with the name the
+// token's row of agent_tokens holds. Total counts every mark the filter keeps, which the page is
+// cut from before each row's ask is read.
+func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []string, limit, offset int) (model.MyAgreementsResponse, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		with page as (
 			select g.ask_id, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session, count(*) over () as total
@@ -344,7 +345,7 @@ func (s *server) readMyAgreements(ctx context.Context, login string, asks []stri
 			limit $3 offset $4
 		)
 		select g.ask_id::text, g.answer_event_id, g.answer_at, g.agreed_at, marked.payload->'answer',
-		       a.state, a.answer, `+askNodeAnswerColumn+`,
+		       a.state, a.answer, `+asks.NodeAnswerColumn("a")+`,
 		       change.event_id, change.at, change.actor, g.token_id, g.session, token.name, g.total
 		from page g
 		join asks a on a.id = g.ask_id
@@ -361,7 +362,7 @@ func (s *server) readMyAgreements(ctx context.Context, login string, asks []stri
 			limit 1
 		) change on true
 		order by g.agreed_at desc, g.answer_event_id desc
-	`, login, asks, limit, offset)
+	`, login, askIDs, limit, offset)
 	if err != nil {
 		return model.MyAgreementsResponse{}, fmt.Errorf("list my agreements: %w", err)
 	}
@@ -390,7 +391,7 @@ func (s *server) readMyAgreements(ctx context.Context, login string, asks []stri
 			}
 			markedAt = marked.At
 		}
-		ask, err := askAnswerRead(row.AskID, askState, askAnswer, nodeAnswer)
+		ask, err := asks.ReadAnswer(row.AskID, askState, askAnswer, nodeAnswer)
 		if err != nil {
 			return model.MyAgreementsResponse{}, err
 		}
