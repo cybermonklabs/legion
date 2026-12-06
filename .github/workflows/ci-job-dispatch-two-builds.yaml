@@ -188,8 +188,8 @@ jobs:
       - name: Install gotestsum
         if: inputs.dispatch_two_builds_go == 'true'
         uses: ./.github/actions/install-gotestsum
-      # why: .github/ci-notes/ci.md#why-the-two-builds-jobs-restore-go-envoy-test
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci.md#why-the-two-builds-jobs-restore-go-envoy-test
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -221,7 +221,7 @@ jobs:
       # and a pull request's only by that pull request, so such entries filled the repository's
       # cache (25 entries, 12.2 GB on 2026-11-23) and evicted entries other jobs read. A run whose
       # release main has not built yet (a release tagged since the last push to main) builds it below.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - name: Restore the previous build
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -253,7 +253,7 @@ jobs:
           fi
           echo "commit=$FIRST_ROLLOUT_COMMIT" >> "$GITHUB_OUTPUT"
       # Restored only, as the previous build is: ci-caches.yaml's dispatch-builds job fills it on main.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - name: Restore the first-rollout build
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -419,7 +419,7 @@ jobs:
   # would, and the daily scheduled run, which audits the queue's selection. A pull-request or
   # dispatched run does not run it, even if it selects every job. The `if:` reads the caller's
   # event: a called workflow's `github` context is its caller's.
-  # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
+  # why: ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   dispatch-two-builds-same:
     if: (github.event_name == 'merge_group' || github.event_name == 'pull_request_review' || github.event_name == 'schedule' || inputs.request != '') && inputs.dispatch_two_builds_go == 'true'
     runs-on: ubuntu-24.04
@@ -500,8 +500,8 @@ jobs:
           cache: false
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
-      # why: .github/ci-notes/ci.md#why-the-two-builds-jobs-restore-go-envoy-test
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      # why: ci.md#why-the-two-builds-jobs-restore-go-envoy-test
+      # why: ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
