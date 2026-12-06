@@ -1751,6 +1751,20 @@ type SuperviseRequest struct {
 	// (DisallowUnknownFields), so a rollback strips it from each queued start first
 	// (docs/kubernetes.md, "Rolling back idle release").
 	WakeDetail string `json:"wakeDetail,omitempty"`
+	// ExitWake marks the start of a wake of a tree root's architect that its own exit suspended
+	// (workflow's listenerWakeExited, the one writer that sets it). Its task says that the
+	// architect's own exit stopped its session and that this wake starts it again (workflow.WakeTask,
+	// StoppedByExit), so the start executor finishes it without acting once the claim is no longer
+	// suspended by its exit: another start or the daemon's exitWake resumed it, or another holder
+	// took it over, and those words would then be false. It is a start of the architect with a wake
+	// kind and no phase, no entry, no look and no retro run, for neither news nor a slot nor a
+	// retro's finding (RetroWake), and the validation refuses any other row that carries it. The
+	// field is decoded strictly, as every field is (DecodeOutboxPayload), so a daemon of an earlier
+	// release refuses a row this one wrote and retries it on its backoff until this release runs
+	// again; a rollback deletes such rows first (docs/rollbacks/20261203120000_child_architect_silent.md,
+	// "Rolling back the release that reports a silent child architect"). Every other request carries
+	// none.
+	ExitWake bool `json:"exitWake,omitempty"`
 }
 
 // StartAt is where a next change's working copy starts (SuperviseRequest.StartAt): Bookmark, the
@@ -2241,13 +2255,14 @@ func (StateChange) OutboxKind() OutboxKind { return OutboxKindStateChange }
 // StateField names one field of an issue that a state change can move (stateevent.Field).
 type StateField = stateevent.Field
 
-// The six fields Dispatch observes of an issue, named as the state route serves them.
+// The seven fields Dispatch observes of an issue, named as the state route serves them.
 const (
 	StateFieldPhase     = stateevent.FieldPhase
 	StateFieldTree      = stateevent.FieldTree
 	StateFieldSlot      = stateevent.FieldSlot
 	StateFieldWaitingOn = stateevent.FieldWaitingOn
 	StateFieldClaim     = stateevent.FieldClaim
+	StateFieldHold      = stateevent.FieldHold
 	StateFieldStepRole  = stateevent.FieldStepRole
 )
 
@@ -3951,9 +3966,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			value.CheckLook != 0 || value.News || value.NeedsSlot || value.RetroWake) {
 			return fmt.Errorf("a supervise retro run names a start of a role of the issue with no phase, no entry and no look, for neither news nor a slot nor a wake of the root architect")
 		}
-		if value.RetroWake && (value.Op != "start" || value.Role != claim.RoleArchitect || value.WakeKind == "" || value.Phase != "" ||
-			value.Entry != 0 || value.CheckLook != 0 || value.News || value.NeedsSlot) {
+		if value.RetroWake && !plainArchitectWake(value) {
 			return fmt.Errorf("a supervise retro wake names a start of the architect with a wake kind and no phase, no entry, no look and no retro run, for neither news nor a slot")
+		}
+		if value.ExitWake && (!plainArchitectWake(value) || value.RetroRun != 0 || value.RetroWake) {
+			return fmt.Errorf("a supervise exit wake names a start of the architect with a wake kind and no phase, no entry, no look and no retro run, for neither news nor a slot nor a retro's finding")
 		}
 		if value.Awaiting != nil && (value.Op != "start" || value.Role != claim.RoleArchitect || value.Task != "" || value.Phase != "" || value.Kept != nil) {
 			return fmt.Errorf("a supervise start that carries an answered wait is an architect's start with no task, no phase and no kept decisions")
@@ -4522,6 +4539,12 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // stacked pull request's base only when the merged branch is deleted. It moves no phase, slot or
 // hold. No earlier release decodes it, so a rollback deletes its unsent rows first
 // (docs/kubernetes.md, "Rolling back the release that tells an architect its base merged").
+//
+// `child-architect-silent` tells the architect above a child issue, or the project's controller
+// where no architect above the child holds its role, that the child's own architect claim has
+// started no turn past `worker_silence_minutes` after the daemon owed it a notice, a message or
+// a task (workflow's childArchitectSilent). While the report stands, the routing of the child's
+// notices treats the claim as not holding its role until the claim starts a turn.
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
 	"pr-blocked", "pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
@@ -4537,7 +4560,7 @@ var validNoticeKinds = []NoticeKind{
 	"close-wait-standing", "checks-unapproved", "next-change-count",
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	HookPromptUndeliveredNotice, BranchRefusedNotice,
-	OwnerStepNotice, BaseMergedNotice,
+	OwnerStepNotice, BaseMergedNotice, ChildArchitectSilentNotice,
 }
 
 // PRMergedIntoBaseNotice is the architect's notice of a merge into a non-default branch
@@ -4553,6 +4576,11 @@ const OwnerStepNotice NoticeKind = "owner-step"
 // BaseMergedNotice is the architect's notice that the pull request its issue's open pull request
 // is based on merged (validNoticeKinds says when it is written).
 const BaseMergedNotice NoticeKind = "base-merged"
+
+// ChildArchitectSilentNotice reports a child issue's own architect claim that started no turn past
+// worker_silence_minutes after the daemon owed it a notice, a message or a task (validNoticeKinds
+// says when it is written).
+const ChildArchitectSilentNotice NoticeKind = "child-architect-silent"
 
 // HookPromptUndeliveredNotice is the architect's notice of a hook's prompt that ended undelivered
 // (validNoticeKinds says when it is written).
@@ -4582,7 +4610,7 @@ const VolumeNearFullNotice NoticeKind = "volume-near-full"
 // the architect's because no live role of the issue is there to push the work, and the architect
 // is who can bring one back. Where the owning architect will not hold its role again, the notice
 // reaches the project's controller instead, as a ControllerNotice of the same kind and words
-// (internal/daemon's tellControllerOfKeptPod), since the pod counts as told once its notice is
+// (internal/daemon's tellController), since the pod counts as told once its notice is
 // queued. No earlier release decodes it, so a rollback deletes its unsent rows, the controller's
 // among them, first (docs/kubernetes.md, "Rolling back the release that keeps no saved workspace").
 //
@@ -4762,4 +4790,12 @@ func validWakeKind(kind string) bool {
 // `production_check` setting takes (tester). An architect's look is refused.
 func worksCheck(role claim.Role) bool {
 	return role == claim.RoleImplementer || role == claim.RoleTester
+}
+
+// plainArchitectWake says whether value is a start of the architect with a wake kind and no phase,
+// no entry and no look, for neither news nor a slot: the shape a retro's wake
+// (SuperviseRequest.RetroWake) and an exit's wake (SuperviseRequest.ExitWake) each take.
+func plainArchitectWake(value SuperviseRequest) bool {
+	return value.Op == "start" && value.Role == claim.RoleArchitect && value.WakeKind != "" && value.Phase == "" &&
+		value.Entry == 0 && value.CheckLook == 0 && !value.News && !value.NeedsSlot
 }

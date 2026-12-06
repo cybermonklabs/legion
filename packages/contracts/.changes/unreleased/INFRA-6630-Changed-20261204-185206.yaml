@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  `KEPT_FORWARD_UNCONFIRMED_CAUSE` (`contracts.KeptForwardUnconfirmedCause` in Go) is now the last
+  sentence, `The holder may already have the message.`, of the failure Dispatch records when a
+  copy the listener deferred for a role ended after its forward to the role's holder was not
+  confirmed: `The listener deferred the message, and its forward to the holder of role:<token>
+  was not confirmed. The holder may already have the message.` A reader that compared a whole
+  cause with it compares the cause's end instead. `POSSIBLY_DELIVERED_CAUSES` holds it and the
+  earlier release's whole sentence, which attempts that release stored still carry, and the
+  dashboard warns of a second delivery for a cause that equals one of the list or ends in it.
+time: 2026-12-04T18:52:06Z
+custom:
+  Issue: INFRA-6630

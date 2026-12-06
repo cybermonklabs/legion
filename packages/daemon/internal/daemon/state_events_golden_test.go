@@ -475,6 +475,14 @@ func TestStateEventsGolden(t *testing.T) {
 					Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry([]string{"LEGION-8", "LEGION-9"})})
 			})
 		}},
+		// An operator's suspension moves both the claim's state and its hold ("operator"), which
+		// the state route and its observed view then carry on that claim view.
+		{"the operator suspends the root's architect claim", func(t *testing.T) {
+			architect.State, architect.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByOperator
+			if err := r.claims.PutClaim(ctx, architect); err != nil {
+				t.Fatalf("suspend the architect's claim: %v", err)
+			}
+		}},
 	}
 	var golden stateEventsGolden
 	for i, step := range steps {

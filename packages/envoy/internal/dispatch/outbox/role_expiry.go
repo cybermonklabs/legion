@@ -51,16 +51,16 @@ const (
 	expiryUndelivered = "undelivered"
 )
 
-// passKeptExpiries is the outbox's work on the copies it kept for roles whose hour ended with no
-// session taking them: it reads the listeners' expiry notices into outbox_role_copy_expiries
-// (readKeptExpiries), keeps each event again whose expiry owes it a keep, or forwards it to the
-// session that holds the role by now (keepExpiredCopiesAgain), posts the message about each
-// window of events recorded undelivered that has ended (postUndeliveredNotes), and deletes the
-// records of ended kept deliveries past their retention (pruneKeptDeliveryExpiries). It runs on
-// the publisher hold's holder, after the fallback pass of each scan and every keptExpiryReadEvery
-// besides (Outbox.serve), and reports what the holder does next as that pass does: full, there is
-// more to read, keep or post now; failed, a read, a claim or a prune failed and the holder backs
-// off.
+// passKeptExpiries is the outbox's work on the copies it and the listener kept for roles: it reads
+// the listeners' expiry notices into outbox_role_copy_expiries (readKeptExpiries), reads their
+// forward notices, which settle a kept delivery's attempts delivered (readKeptForwards), keeps each
+// event again whose expiry owes it a keep, or forwards it to the session that holds the role by
+// now (keepExpiredCopiesAgain), posts the message about each window of events recorded undelivered
+// that has ended (postUndeliveredNotes), and deletes the records of ended and forwarded kept
+// deliveries past their retention (pruneKeptDeliveryRecords). It runs on the publisher hold's
+// holder, after the fallback pass of each scan and every keptExpiryReadEvery besides
+// (Outbox.serve), and reports what the holder does next as that pass does: full, there is more to
+// read, keep or post now; failed, a read, a claim or a prune failed and the holder backs off.
 //
 // A Deps with no kept-lane reader reads no notice and keeps nothing again: the outbox has no
 // stream to read the notices or the copies from, as it makes no keep's handover then
@@ -68,23 +68,24 @@ const (
 // read of it, the scan's batches' handovers among them (boundedKeptLanes).
 func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed bool) {
 	readFull, readFailed := o.readKeptExpiries(ctx, hold)
+	forwardFull, forwardFailed := o.readKeptForwards(ctx, hold)
 	keepFull, keepFailed := o.keepExpiredCopiesAgain(ctx, hold)
 	postFull, postFailed := o.postUndeliveredNotes(ctx, hold)
-	pruneFailed := o.pruneKeptDeliveryExpiries(ctx, hold)
-	return readFull || keepFull || postFull, readFailed || keepFailed || postFailed || pruneFailed
+	pruneFailed := o.pruneKeptDeliveryRecords(ctx, hold)
+	return readFull || forwardFull || keepFull || postFull, readFailed || forwardFailed || keepFailed || postFailed || pruneFailed
 }
 
-// pruneKeptDeliveryExpiries deletes the kept_delivery_expiries rows the outbox recorded more than
-// store.KeptDeliveryExpiryRetention ago: 73 hours, the copy's hour on the role's kept lane plus a
-// margin of 72 hours for a Dispatch outage, which that constant explains. It prunes on the pass's
-// first run and then at most once every keptExpiryReadEvery, so a row goes within half a minute of
-// its bound and the holder prunes once each half minute, however often it scans. It runs where the
-// notices' read runs - a Deps with a kept-lane reader, before the hold's deadline - as one
-// statement under recordTimeout (store.PruneKeptDeliveryExpiries), fenced on the publisher hold in
-// its own SQL as expiryRecordQuery is: it deletes nothing while the hold's row does not name this
-// process live on the database's clock. It reports failed when the prune failed, which the next
-// pass makes again.
-func (o *Outbox) pruneKeptDeliveryExpiries(ctx context.Context, hold fence) (failed bool) {
+// pruneKeptDeliveryRecords deletes the kept_delivery_expiries and kept_delivery_forwards rows the
+// outbox recorded more than store.KeptDeliveryExpiryRetention ago: 73 hours, the copy's hour on the
+// role's kept lane plus a margin of 72 hours for a Dispatch outage, which that constant explains.
+// It prunes on the pass's first run and then at most once every keptExpiryReadEvery, so a row goes
+// within half a minute of its bound and the holder prunes once each half minute, however often it
+// scans. It runs where the notices' read runs - a Deps with a kept-lane reader, before the hold's
+// deadline - as one statement for each table under recordTimeout (store.PruneKeptDeliveryExpiries,
+// store.PruneKeptDeliveryForwards), each fenced on the publisher hold in its own SQL as
+// expiryRecordQuery is: it deletes nothing while the hold's row does not name this process live on
+// the database's clock. It reports failed when a prune failed, which the next pass makes again.
+func (o *Outbox) pruneKeptDeliveryRecords(ctx context.Context, hold fence) (failed bool) {
 	if o.deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
 		return false
 	}
@@ -93,17 +94,24 @@ func (o *Outbox) pruneKeptDeliveryExpiries(ctx context.Context, hold fence) (fai
 	}
 	prune, cancel := context.WithTimeout(ctx, recordTimeout)
 	defer cancel()
-	pruned, err := store.PruneKeptDeliveryExpiries(prune, o.deps.Store.Pool, publisherHold, o.instance)
+	expired, err := store.PruneKeptDeliveryExpiries(prune, o.deps.Store.Pool, publisherHold, o.instance)
 	if err != nil {
 		if !lostToContextEnd(ctx, err) {
 			slog.Error("dispatch outbox: prune the records of ended kept deliveries", "error", err)
 		}
 		return true
 	}
+	forwarded, err := store.PruneKeptDeliveryForwards(prune, o.deps.Store.Pool, publisherHold, o.instance)
+	if err != nil {
+		if !lostToContextEnd(ctx, err) {
+			slog.Error("dispatch outbox: prune the records of forwarded kept deliveries", "error", err)
+		}
+		return true
+	}
 	o.keptDeliveriesPrunedAt = time.Now()
-	if pruned > 0 {
-		slog.Info("dispatch outbox: pruned the records of ended kept deliveries past their retention",
-			"pruned", pruned, "retention", store.KeptDeliveryExpiryRetention)
+	if expired > 0 || forwarded > 0 {
+		slog.Info("dispatch outbox: pruned the records of ended and forwarded kept deliveries past their retention",
+			"ended", expired, "forwarded", forwarded, "retention", store.KeptDeliveryExpiryRetention)
 	}
 	return false
 }

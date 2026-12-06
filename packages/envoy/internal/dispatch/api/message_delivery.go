@@ -328,7 +328,8 @@ type pendingMessageDelivery struct {
 	// earlier release stored has rows with no flag, which a resume claims as they stand, and the
 	// rule's verdict for a Send must not pass to a Use BTW instead, which changes no model. Every
 	// other message - an issue message, a broadcast copy, a BTW, a session's message - is queued
-	// for a stopped session, and a role-routed one for the first holder of a role with no entry.
+	// for a stopped session, and a role-routed one kept for the next holder of a Legion role no
+	// live session holds that no answering session of the registry takes (unheldRoleTarget).
 	connectedOnly bool
 	frame         []byte
 	// message is the message this attempt is sent with, carrying the text its row held under the
@@ -751,10 +752,12 @@ func messageDeliveryReceipt(
 // completeMessageDelivery is the settle transaction of a targeted delivery: it records what the
 // send did and appends the message.delivery receipt, holding no listener call. The attempt's
 // session is written back with the outcome, which changes it only for a send the listener
-// refused to a session the registry named (deliverMessageResuming). A send that reported the copy
-// the listener kept for a role queued settles failed instead when the outbox has read the
-// listener's notice that the copy ended before this settle (settleDeliveryAttempt,
-// keptDeliveryExpired), so the attempt ends settled whichever came first.
+// refused to a session the registry named, and for a publish for a role the listener handed to the
+// role's stopped newest agent (deliverMessageResuming). A send that reported the copy the
+// listener kept for a role queued settles failed instead when the outbox has read the listener's
+// notice that the copy ended before this settle, and sent to the role's session when it has read
+// the notice that the copy reached that session (settleDeliveryAttempt, keptDeliveryEnded), so the
+// attempt ends settled whichever came first.
 func (s *server) completeMessageDelivery(
 	ctx context.Context,
 	message model.Message,
@@ -772,17 +775,21 @@ func (s *server) completeMessageDelivery(
 	return s.settleMessageDelivery(ctx, message, actor, pending, reported,
 		func(ctx context.Context, tx pgx.Tx) (model.MessageDelivery, error) {
 			post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: message.ID}
-			written, writtenFailure, envelopeID, err := keptDeliveryExpired(ctx, tx, post, messageTarget(message.Target),
+			ended, err := keptDeliveryEnded(ctx, tx, post, messageTarget(message.Target), reported.Delivery,
 				reported.State, reported.Error, reported.EnvelopeID)
 			if err != nil {
 				return model.MessageDelivery{}, err
+			}
+			session := reported.SessionID
+			if ended.session != "" {
+				session = ended.session
 			}
 			return scanMessageDelivery(tx.QueryRow(ctx, `
 				update message_deliveries set envelope_id = $4, state = $5, error = $6, duplicate = $7, session_id = $8
 				where message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3
 				returning `+messageDeliveryColumns,
-				message.ID, pending.attempt, pending.claimedAt, envelopeID, written, writtenFailure, reported.Duplicate,
-				reported.SessionID,
+				message.ID, pending.attempt, pending.claimedAt, ended.envelopeID, ended.state, ended.failure, reported.Duplicate,
+				session,
 			))
 		},
 		// The session this attempt reached, in the transaction that records that it did and
@@ -882,7 +889,7 @@ func (s *server) deliverMessageResuming(
 			if err != nil {
 				return ResolvedMention{}, err
 			}
-			return s.resolveMentionTarget(ctx, route, delivery, 0), nil
+			return s.resolveMentionTarget(ctx, messageWriter(message), route, delivery, 0), nil
 		},
 		func(ctx context.Context, resolved ResolvedMention) (pendingMessageDelivery, error) {
 			return s.recordPendingMessageDelivery(ctx, message, actor, resolved, replyThread, resumeAttempt)
@@ -946,6 +953,11 @@ func (s *server) deliverMessageResuming(
 			return waiting, nil
 		}
 	}
+	// The listener handed the publish for the role to the daemon of the role's stopped newest
+	// agent, so the attempt records that agent's session, as a send to it the registry named does.
+	if outcome.recipient != "" {
+		pending.resolved.attemptSessionID = outcome.recipient
+	}
 	// The listener refused the session the registry named, or only stored the send for it with no
 	// daemon taking it (state stopped), or this connected-only send met a role the registry would
 	// have it kept for, which no such send is, so the attempt records the session and title the
@@ -1006,7 +1018,7 @@ func (s *server) renewMessageDeliveryClaim(
 	// Unbounded, as the message's own resolution above is: only a comment's creation bounds its
 	// lookups at mentionLookupTimeout, because it answers without them. A read cut short here
 	// would leave the attempt unanswered with no resolve error, and this sender settles it.
-	renewed.resolved = s.resolveMentionTarget(ctx, route, pending.resolved.Delivery, 0)
+	renewed.resolved = s.resolveMentionTarget(ctx, messageWriter(message), route, pending.resolved.Delivery, 0)
 	return s.holdMessageDeliveryClaim(ctx, message, pending, renewed)
 }
 

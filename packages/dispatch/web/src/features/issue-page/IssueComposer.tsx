@@ -131,9 +131,10 @@ const TARGET_STATE_WORDS: AgentStateWords = {
 /** The words the reference picker in the box draws, in the page's kind words: its names
  *  (`BOX_PICKER_NAMES`), its lines (`BOX_PICKER_LINES`), the page's own words of a list of
  *  references still loading and one that could not be read, the state mark before the agent a
- *  party's row names, as the target line names it (`TARGET_STATE_WORDS`), and that agent named by
- *  the words the row draws for it, the page's word for a session nobody titled among them, never
- *  its short form (`sessionNames`, decision 548). */
+ *  party's row names, as the target line names it (`TARGET_STATE_WORDS`), the claim's word for a
+ *  role no running session holds, which that mark says of a stopped agent too (`not_running`), and
+ *  that agent named by the words the row draws for it, the page's word for a session nobody titled
+ *  among them, never its short form (`sessionNames`, decision 548). */
 const PICKER: RefPickerWords = {
   instruction: BOX_PICKER_LINES.instruction,
   kinds: BOX_PICKER_NAMES.kinds,
@@ -153,7 +154,7 @@ const PICKER: RefPickerWords = {
     loading: ANSWER_LINES.references_loading,
     unreachable: ANSWER_LINES.references_unreadable,
   },
-  stoppedRole: BOX_PICKER_LINES.stopped_role,
+  stoppedRole: CONTROL_LABELS.not_running,
 };
 
 /** The names a screen reader reads the write line by, and its field's description, which says

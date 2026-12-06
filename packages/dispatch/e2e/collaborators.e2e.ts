@@ -2,6 +2,7 @@
 import { type LegionRole, roleToken } from "@legion/contracts";
 
 import {
+  getPublishedMessages,
   legionAgentEntry,
   setLegionAgents,
   setLegionRegistryState,
@@ -288,12 +289,15 @@ test("the mention picker offers the issue's stopped roles and sends one as a rol
   }
 });
 
-// What a stopped role's mention does once it is sent, as main does it. The
-// reader links the role, because the issue's collaborators record it (`role-holders.ts`).
-// Delivery reads the holder alone (the Go API's `resolveDeliveryTarget`, through the Envoy
-// client's `Role`), and a stopped session holds no role, so the mention fails at once and is
-// kept for no later holder. The comment's card says so and offers Retry.
-test("a stopped role's mention is stored as a link to the role and fails at once, with Retry", async ({
+// What a stopped role's mention does once it is sent. The reader links the role, because the
+// issue's collaborators record it (`role-holders.ts`). No live session holds the implementer, and
+// its newest registry entry is of a project whose daemon does not answer (the fake's answering
+// flag is false), so the Go API queues the mention for the role (`unheldRoleTarget`): it
+// publishes it on the role's topic, where the listener defers it for the role's next holder and
+// reports the role's wake to Legion, and records the attempt queued, naming no session. The
+// comment's card says it is queued for the role, with no Retry: the listener stored it, and a
+// second copy would add nothing.
+test("a stopped role's mention is stored as a link to the role and queued for the role, with no Retry", async ({
   browser,
 }) => {
   const { issueKey, tokens } = await seed();
@@ -305,9 +309,10 @@ test("a stopped role's mention is stored as a link to the role and fails at once
     const form = page.getByRole("form", { name: "Comment composer" });
     const field = form.getByLabel("Comment");
     const list = await openRefPicker(field, "@");
-    // The row says what a send to it does: nobody is told.
+    // The row says the role's state, and nothing of what a send to it does.
     const implementer = list.getByRole("option", { name: tokens.implementer });
-    await expect(implementer).toContainText("implementer · not running, not told");
+    await expect(implementer).toContainText("implementer · not running");
+    await expect(implementer).not.toContainText("told");
     await implementer.click();
     await expect(field).toHaveValue(
       `[@${tokens.implementer}](dispatch://role/${tokens.implementer})`
@@ -327,17 +332,29 @@ test("a stopped role's mention is stored as a link to the role and fails at once
     await expect(role).toHaveText(`@${tokens.implementer}`);
     await expect(card.locator("[data-dispatch-missing]")).toHaveCount(0);
 
-    // The mention reached nobody: the role has no holder, and its card says so beside Retry.
+    // The mention is queued for the role: its card says the listener defers it for the role's
+    // next holder, offers no Retry, and does not read as failed.
     const deliveries = card.getByRole("list", { name: "Mention deliveries" });
-    await expect(deliveries).toContainText(`role:${tokens.implementer} · failed`);
-    await expect(deliveries).toContainText(`no holder for role ${tokens.implementer}`);
-    await expect(deliveries.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+    await expect(deliveries).toContainText(
+      `Queued for role:${tokens.implementer}. No live session is its holder. The listener defers the message for its next holder, for one hour.`
+    );
+    await expect(deliveries).not.toContainText("failed");
+    await expect(deliveries).not.toContainText("no holder");
+    await expect(deliveries.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
     const stored = (await listComments(issueKey)).find((comment) =>
       comment.body.endsWith("please take the fix")
     );
     expect(stored?.deliveries).toMatchObject([
-      { error: `no holder for role ${tokens.implementer}`, state: "failed" },
+      { error: null, session_id: null, state: "queued", target: `role:${tokens.implementer}` },
     ]);
+    const published = await getPublishedMessages();
+    expect(published).toHaveLength(1);
+    expect(published[0]).toMatchObject({
+      dispatch_post: { id: stored?.id, kind: "comment" },
+      keep: true,
+      source: "dispatch",
+      topic: `notifications.role.${tokens.implementer}`,
+    });
   } finally {
     await alice.close();
   }

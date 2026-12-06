@@ -3,6 +3,7 @@ import {
   DELIVERY_DUPLICATE_WINDOW_MS,
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
   RECEIPT_TIMEOUT_CAUSE,
+  SENT_NOTHING_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
 } from "@legion/contracts/dispatch-api-constants";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
@@ -10,12 +11,13 @@ import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import {
   broadcastDelivery,
   type DeliveryOutcome,
+  deferredForRole,
+  deferredForRoleParts,
   deliveryModesOf,
   deliveryOutcomeState,
   duplicateText,
+  failureGuidance,
   isSafeRetry,
-  keptForRole,
-  keptForRoleParts,
   noDeliveryLine,
   plainDelivery,
   queuedParts,
@@ -65,31 +67,31 @@ test("a delivered attempt has no failure to retry", () => {
 // INFRA-626. The listener took a queued attempt and stored it for a session that is not running,
 // so there is nothing to retry: a repeat would store a second copy for the same session to read
 // when it comes back.
-test("a queued attempt is never offered a retry, and reads as stored for a stopped session", () => {
+test("a queued attempt is never offered a retry, and reads as queued for a session whose agent is not running", () => {
   expect(isSafeRetry(attempt({ state: "queued" }), now)).toBe(false);
   expect(queuedParts({ sessionId: "s1", storedTitle: undefined })).toEqual([
-    "Queued: ",
+    "Queued for ",
     { sessionId: "s1", storedTitle: undefined },
-    " is stopped; it gets the message if it runs again within 72 hours",
+    ". Its agent is not running. The listener delivers the message if the agent starts within 72 hours.",
   ]);
 });
 
-// A queued attempt that names no session was kept by the listener for a role's first holder: the
-// role it was addressed to, which no live session holds and the Legion agent registry holds no
-// entry for while its project answers (publishForRole). It waits on the role's kept lane for one
-// hour, for the role's next session. A queued attempt that names a session was stored for that
-// session, a role's holder included, and keeps the session wording.
-test("a queued role attempt with no session reads as kept for the role's next session", () => {
+// A queued attempt that names no session was deferred by the listener for a role's next holder:
+// the role it was addressed to, which no live session holds and which no answering session of the
+// agent registry takes (unheldRoleTarget). It waits on the role's lane for one hour, for the
+// role's next holder. A queued attempt that names a session was stored for that session, a role's
+// holder included, and reads the session wording.
+test("a queued role attempt with no session reads as deferred for the role's next holder", () => {
   const role = "role:legion-infra-infra-204-planner";
-  expect(keptForRole(role, "")).toBe(true);
-  expect(keptForRole(role, null)).toBe(true);
-  expect(keptForRole(role, "s1")).toBe(false);
-  expect(keptForRole("session:s1", "")).toBe(false);
-  expect(keptForRole(null, "")).toBe(false);
-  expect(keptForRoleParts(role)).toEqual([
-    "Kept for ",
+  expect(deferredForRole(role, "")).toBe(true);
+  expect(deferredForRole(role, null)).toBe(true);
+  expect(deferredForRole(role, "s1")).toBe(false);
+  expect(deferredForRole("session:s1", "")).toBe(false);
+  expect(deferredForRole(null, "")).toBe(false);
+  expect(deferredForRoleParts(role)).toEqual([
+    "Queued for ",
     role,
-    ": the role's next session gets it if one takes the role within one hour",
+    ". No live session is its holder. The listener defers the message for its next holder, for one hour.",
   ]);
 });
 
@@ -175,14 +177,43 @@ test("the guidance is separated from a cause that has no trailing punctuation", 
 // "again"; and the mention surface has no mode-change button to name at all.
 test("the mode-change clause is offered only for a send that may have landed, and never on a mention", () => {
   const modeChange = "sending in a different mode delivers it again";
+  const forwardUnconfirmed = `The listener deferred the message, and its forward to the holder of role:legion-acme-acme-1-reviewer was not confirmed. ${KEPT_FORWARD_UNCONFIRMED_CAUSE}`;
+  const earlierReleaseForwardUnconfirmed =
+    "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered.";
+  const hourEnded =
+    "The listener deferred the message for one hour, and no live session was the holder of role:legion-acme-acme-1-reviewer in that time.";
   expect(safeRetryGuidance("card", RECEIPT_TIMEOUT_CAUSE)).toContain(modeChange);
   expect(safeRetryGuidance("card", STORE_UNCONFIRMED_CAUSE)).toContain(modeChange);
-  expect(safeRetryGuidance("card", KEPT_FORWARD_UNCONFIRMED_CAUSE)).toContain(modeChange);
+  expect(safeRetryGuidance("card", forwardUnconfirmed)).toContain(modeChange);
+  expect(safeRetryGuidance("card", earlierReleaseForwardUnconfirmed)).toContain(modeChange);
+  expect(safeRetryGuidance("card", hourEnded)).not.toContain(modeChange);
   expect(safeRetryGuidance("card", `${NO_LIVE_SESSION} s1`)).not.toContain(modeChange);
   expect(safeRetryGuidance("card", null)).not.toContain(modeChange);
   expect(safeRetryGuidance("mention", RECEIPT_TIMEOUT_CAUSE)).not.toContain(modeChange);
   expect(safeRetryGuidance("mention", STORE_UNCONFIRMED_CAUSE)).not.toContain(modeChange);
-  expect(safeRetryGuidance("mention", KEPT_FORWARD_UNCONFIRMED_CAUSE)).not.toContain(modeChange);
+  expect(safeRetryGuidance("mention", forwardUnconfirmed)).not.toContain(modeChange);
+  expect(safeRetryGuidance("mention", earlierReleaseForwardUnconfirmed)).not.toContain(modeChange);
+  expect(safeRetryGuidance("mention", hourEnded)).not.toContain(modeChange);
+});
+
+// A send to a Legion role whose agent the daemon suspended at a person's or at the controller's
+// request fails with a cause that ends in `SENT_NOTHING_CAUSE`: the server published nothing, so
+// no copy of the message is anywhere. Its retry row says nothing about a second delivery, on a
+// card or a mention, and the attempt keeps its Retry, which delivers once the daemon resumes the
+// agent. The control is the same attempt with a cause that does not end in it.
+test("a failure the server sent nothing for gets no guidance and keeps its Retry", () => {
+  const sentNothing = {
+    ...attempt(),
+    error: `The daemon suspended the agent of role:legion-acme-acme-1-reviewer at a person's request, and resumes it only at a person's request. ${SENT_NOTHING_CAUSE}`,
+  };
+  expect(isSafeRetry(sentNothing, now)).toBe(true);
+  expect(failureGuidance(sentNothing, "card", now)).toBeUndefined();
+  expect(failureGuidance(sentNothing, "mention", now)).toBeUndefined();
+  const control = { ...attempt(), error: `${NO_LIVE_SESSION} s1` };
+  expect(failureGuidance(control, "card", now)).toBe(safeRetryGuidance("card", control.error));
+  expect(failureGuidance(control, "mention", now)).toBe(
+    safeRetryGuidance("mention", control.error)
+  );
 });
 
 // A host holds the keys it was handed in memory, so a session that restarted after the first

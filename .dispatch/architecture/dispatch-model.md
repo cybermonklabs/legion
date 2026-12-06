@@ -22,6 +22,8 @@ It reads `write_suggestions`, not `related_checks`.
 `model.Issue` and `model.IssueSummary` each carry `DueDate *string` (`due_date`, after `ResolvedRepo`), never omitted, holding a calendar day as `YYYY-MM-DD` or `null` when none is set.
 `model.IssueEventPayload` embeds `model.Issue` and carries `due_date` on `issue.created`, `issue.updated` and `issue.closed` events.
 
+`model/kept_delivery.go` words the failure of an attempt whose copy kept for a role ended with no session taking it, from the cause the listener's expiry notice names (`expired`, `delivery_mode` with the mode, or `key_conflict`, and the end of the hour for a notice with no cause), with the role's address in the sentence; a copy whose forward was not confirmed ends its failure with `contracts.KeptForwardUnconfirmedCause`. An attempt whose copy a listener forwarded settles `sent` with no new model type.
+
 `model.MessageDelivery.WithdrawnAt` records when a stop removed a message from that attempt's session queue.
 The database column `message_deliveries.withdrawn_at` is nullable. SQL `NULL` means no withdrawal.
 HTTP responses omit `withdrawn_at` when the model pointer is nil and include the timestamp otherwise.

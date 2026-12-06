@@ -31,10 +31,12 @@ import (
 // route answers. crashed is a session whose registry entry still stands while its plugin has gone:
 // the registry reads it live, and the send's probe finds nobody, so the send answers it stopped.
 // hold, where set, keeps every send to the session unanswered until the test releases it, so the
-// attempt that send carries stays pending for as long as the test reads it.
+// attempt that send carries stays pending for as long as the test reads it. roles is every role
+// token the registry answers the session holds; none where unset.
 type fakeSession struct {
 	title        string
 	capabilities []string
+	roles        []string
 	stopped      bool
 	crashed      bool
 	hold         *sendHold
@@ -105,7 +107,7 @@ func newQueueingListener(t *testing.T, sessions map[string]fakeSession) *queuein
 func liveRow(id string, session fakeSession) map[string]any {
 	return map[string]any{
 		"session_id": id, "title": session.title, "machine_id": "m1", "host": "m1",
-		"capabilities": session.capabilities, "topics": []string{}, "roles": []string{},
+		"capabilities": session.capabilities, "topics": []string{}, "roles": append([]string{}, session.roles...),
 		"last_seen": stoppedLastSeen, "state": envoy.StateLive,
 	}
 }
@@ -1047,7 +1049,7 @@ func TestTheClaimHoldersLivenessReadNeverAsksForStoppedSessions(t *testing.T) {
 
 	// The same session, resolved for a delivery, is found: the two reads differ only in what
 	// they ask for.
-	found := direct.resolveDeliveryTarget(ctx, model.Route{Kind: "session", ID: "s1"}, "steer")
+	found := direct.resolveDeliveryTarget(ctx, postWriter{author: model.Actor{Kind: "user", ID: "alice"}}, model.Route{Kind: "session", ID: "s1"}, "steer")
 	if found.sessionID != "s1" || found.resolveError != "" {
 		t.Fatalf("a delivery resolved s1 as (%q, %q), want it resolved with no error", found.sessionID, found.resolveError)
 	}

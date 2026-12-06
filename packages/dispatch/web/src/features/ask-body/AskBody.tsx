@@ -38,7 +38,6 @@ import { askTurnHolder } from "../inbox/ask-turn";
 import { askUrgency } from "../inbox/ask-urgency";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, clarificationFailure } from "../inbox/useAskAnswerForm";
-import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
@@ -456,7 +455,6 @@ export function AskBody({
                 : ASK_FORM_WORDS.your_answer
           }
           labelHidden={!reasonRequired}
-          pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
           placeholder={answerPlaceholder}
           project={askDocumentProject(displayedAsk, askOwner)}
           writing={dispatchWritingBox("ask-answer", "ask-answer")}

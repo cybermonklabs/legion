@@ -36,6 +36,10 @@ The root's architect ran out of launches or prompts; it comes only while the roo
 
 It comes only when the stall's replacement failed the architect's claim and the runtime did not confirm the stop of the stalled process. Open a finding ask for that stop, and answer the `worker-died` that comes with it.
 
+## `child-architect-silent`
+
+A child's own architect took no turn for `worker_silence_minutes` while owed work, and no architect above holds its role: `compact` it, or `fresh_session` it on `CLAIM_NOT_RUNNING`.
+
 ## `session-store-fault`
 
 The daemon could not ask the session store for a role's start. Open one finding ask for the operator that names the issue, the role and `reason`, however many notices the fault sends. Send no role a message, park nothing and write no status.

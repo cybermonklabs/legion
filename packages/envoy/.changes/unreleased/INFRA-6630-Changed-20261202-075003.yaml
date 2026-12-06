@@ -1,0 +1,42 @@
+kind: Changed
+body: |-
+    Dispatch keeps a comment mention or a message for a Legion role that no live session holds on
+    the role's topic, through the listener's role publish that keeps it for an hour and wakes the
+    role, where the role's project does not answer, where its newest registry entry's project does
+    not answer, where the registry read fails, and for a project controller's role. A role whose
+    project answers still goes to its newest session, and a publish the listener hands to the
+    role's stopped newest agent records that agent's session. A role of a project the post's
+    author may not reach (the author does not see the project, and the post is not in it) fails
+    at once with the listener's no-holder text: nothing of the role's registry, claim or hold is
+    read, and nothing is published. A role token that is no Legion role's (a role name that is
+    neither one of Legion's six roles nor one the daemon recorded a claim of on the issue, or an
+    issue, for a controller's role a project, that Dispatch does not hold) fails with that text
+    too in every project, as before, and nothing is published. A token's project part is checked
+    only against the token the daemon of the role's project reports, in a project whose settings
+    name a daemon, for a workflow role and a controller alike, and no project key stands in for
+    that token: a project part that is not the token, and any project part while the daemon has
+    reported none, fail the same way, and so does a controller's token of a project whose
+    settings name no daemon. Before
+    the keep, Dispatch reads the hold of the role's claim from the daemon's state: a role whose
+    agent the daemon suspended at a person's or the controller's request fails at once with a
+    reason that names who asked and ends `The Dispatch server sent nothing.`,
+    nothing is published, and the attempt keeps its Retry with no line about a second delivery.
+    When a listener forwards a kept copy of Dispatch's delivery to the role's session, or finds
+    that session took it already, it stores a notice on `notifications.envoy.kept.forwarded.<role>`,
+    and Dispatch's outbox settles each attempt the copy carried as sent to that session (store
+    migration `20261202061008_kept_delivery_forwards`). The listener's expiry notice of a kept copy
+    names its cause in the optional `cause` field, `expired`, `delivery_mode` (with the mode in
+    `mode`) or `key_conflict`, and Dispatch keeps it on its record of the copy's end (store
+    migration `20261202123931_kept_delivery_expiry_causes`) and words the attempt's failure by it;
+    a notice with no cause, from an earlier listener, reads as the end of the hour. An attempt whose
+    copy's forward to the holder may have reached it fails with `The listener deferred the
+    message, and its forward to the holder of role:<token> was not confirmed. The holder may
+    already have the message.` Before this,
+    such a delivery failed at the role lookup with no holder, a kept attempt that asked for no
+    reply stayed queued after the session had it, and every kept attempt that ended failed with
+    one text whatever the reason. A stop now also marks withdrawn the newest attempt of a message
+    queued for a role the stopping session holds, an attempt that names no session, as it marks an
+    attempt that names the session.
+time: 2026-12-02T07:50:03Z
+custom:
+    Issue: INFRA-6630

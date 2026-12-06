@@ -3846,13 +3846,13 @@ type CommentDelivery struct {
 	Duplicate bool `json:"duplicate"`
 	// State is "pending" before the send, then "sent" for a mention the listener handed to a
 	// running session, "queued" for one it stored for a session it knows that is not running
-	// and hands over when that session runs again, or kept for a role's first holder - a role no
-	// live session holds and the Legion agent registry holds no entry for while its project
-	// answers (api/comment_delivery.go publishForRole) - or "failed". A queued attempt kept for a
-	// role names no session; its reply is taken from the session the listener names as the
-	// role's holder when the reply comes, which the reply pins as SessionID (keptRoleReplier). A
-	// reader that asks whether the listener took the message counts "sent" and "queued" alike
-	// (api/envoy_resolve.go, deliveryOutcome).
+	// and hands over when that session runs again, or kept for a role's next holder - a Legion
+	// role no live session holds that the agent registry names no answering session for, or a
+	// project controller's role (api/envoy_resolve.go unheldRoleTarget, api/comment_delivery.go
+	// publishForRole) - or "failed". A queued attempt kept for a role names no session; its reply
+	// is taken from the session the listener names as the role's holder when the reply comes,
+	// which the reply pins as SessionID (keptRoleReplier). A reader that asks whether the listener
+	// took the message counts "sent" and "queued" alike (api/envoy_resolve.go, deliveryOutcome).
 	State        string    `json:"state"`
 	Error        *string   `json:"error"`
 	ResolveError *string   `json:"resolve_error"`
@@ -4268,13 +4268,13 @@ type MessageDelivery struct {
 	Duplicate bool `json:"duplicate"`
 	// State is "pending" before the send, then "sent" for a message the listener handed to a
 	// running session, "queued" for one it stored for a session it knows that is not running
-	// and hands over when that session runs again, or kept for a role's first holder - a role no
-	// live session holds and the Legion agent registry holds no entry for while its project
-	// answers (api/comment_delivery.go publishForRole) - or "failed". A queued attempt kept for a
-	// role names no session; its reply is taken from the session the listener names as the
-	// role's holder when the reply comes, which the reply pins as SessionID (keptRoleReplier). A
-	// reader that asks whether the listener took the message counts "sent" and "queued" alike
-	// (api/envoy_resolve.go, deliveryOutcome).
+	// and hands over when that session runs again, or kept for a role's next holder - a Legion
+	// role no live session holds that the agent registry names no answering session for, or a
+	// project controller's role (api/envoy_resolve.go unheldRoleTarget, api/comment_delivery.go
+	// publishForRole) - or "failed". A queued attempt kept for a role names no session; its reply
+	// is taken from the session the listener names as the role's holder when the reply comes,
+	// which the reply pins as SessionID (keptRoleReplier). A reader that asks whether the listener
+	// took the message counts "sent" and "queued" alike (api/envoy_resolve.go, deliveryOutcome).
 	State     string    `json:"state"`
 	Error     *string   `json:"error"`
 	ReplyID   *string   `json:"reply_id"`
@@ -4289,7 +4289,9 @@ type MessageDelivery struct {
 	// "user_turn", the session's own user turn. At most one attempt of a message is ever accepted.
 	AcceptedAt *time.Time `json:"accepted_at"`
 	AcceptedAs *string    `json:"accepted_as"`
-	// WithdrawnAt records that a stop removed this message from the attempt's session queue.
+	// WithdrawnAt is when a stop withdrew this message from the session it was handed to: the
+	// session the attempt names or, for an attempt that names no session, the holder of the role
+	// the message targets. Nil, which the JSON omits, means no stop withdrew it.
 	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
 }
 

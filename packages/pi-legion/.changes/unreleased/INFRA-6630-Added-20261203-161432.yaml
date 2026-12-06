@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+    The architect's wake routing (`skill://legion-architect/references/wake-routing.md`) and the
+    controller's wakes (`skill://legion-controller/references/wakes.md`) say what to do with the
+    daemon's `child-architect-silent` notice: a child issue's own architect claim started no turn
+    for `worker_silence_minutes` after the daemon owed it a notice, a role message or a task. The
+    report goes to the architect above the child, or to the controller where no architect above it
+    holds its role, and until the claim starts a turn the child's notices go above it.
+time: 2026-12-03T16:14:32Z
+custom:
+    Issue: INFRA-6630

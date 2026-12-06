@@ -5,7 +5,10 @@
 // /v1/registry/<session_id>, GET /v1/interests/, GET /v1/roles/<role>, the GET routes of
 // /v1/legion/agents and DELETE /v1/sessions/<session_id>, GET /healthz's answer, the hand-off the
 // listener publishes for a stopped Legion agent's daemon (LegionHandoff) and the subject it
-// publishes it on (LegionHandoffSubject), and the envelope and the states they carry. The
+// publishes it on (LegionHandoffSubject), the causes the listener's expiry notice of a kept copy
+// names, a bus body the listener writes and Dispatch reads (KeptExpiryCauseExpired,
+// KeptExpiryCauseDeliveryMode and KeptExpiryCauseKeyConflict), and the envelope and the states they
+// carry. The
 // listener (cmd/listener) writes and reads these types, and so does each of its Go clients: the
 // broker's wake (internal/cipher/wake), Dispatch's client (internal/dispatch/envoy), the load-test
 // harness's listener client (loadtest/listenerclient), the refill rig
@@ -929,10 +932,10 @@ type LegionAgentList struct {
 // role token's entries, newest first, the first being its current holder, and Answering, the flag
 // the role token's own project last stated in its answering record, false while the project has
 // stated none. It is written out whether the read holds entries or not, so a reader learns whether
-// a daemon answers for a role the registry holds no entry for: Dispatch keeps a message for such a
-// role for its first holder only while one does (unheldRoleTarget). An edge listener answers it
-// only for a role of one of its token's projects, and false for any other. A listener that
-// predates the field leaves it out, which decodes as false.
+// a daemon answers for a role the registry holds no entry for; Dispatch keeps a send for such a
+// role for its next holder whether or not its project answers (unheldRoleTarget). An edge listener
+// answers it only for a role of one of its token's projects, and false for any other. A listener
+// that predates the field leaves it out, which decodes as false.
 type LegionRoleAgentList struct {
 	LegionAgentList
 	Answering bool `json:"answering"`
@@ -991,6 +994,22 @@ type LegionHandoff struct {
 func LegionHandoffSubject(project, session string) string {
 	return "notifications.legion." + project + ".agents." + session
 }
+
+// The causes the listener's expiry notice of a kept copy names (bus.KeptCopyExpiry.Cause), which
+// the listener writes on the bus and Dispatch reads: the copy's hour ended with no live session
+// holding the role (KeptExpiryCauseExpired); the session that holds the role does not advertise
+// the copy's delivery mode (KeptExpiryCauseDeliveryMode, with bus.KeptCopyExpiry.Mode); or the
+// stream already holds a forward frame for another role under the copy's id
+// (KeptExpiryCauseKeyConflict). They are the reasons a walk drops a copy with a dead letter
+// (deadLetterReason in cmd/listener), spelled the same. They are declared here rather than beside
+// the notice in internal/bus so that Dispatch's model, which words the failure each one names
+// (internal/dispatch/model, KeptDeliveryFailure) and which the Legion daemon links, links nothing
+// of the bus.
+const (
+	KeptExpiryCauseExpired      = "expired"
+	KeptExpiryCauseDeliveryMode = "delivery_mode"
+	KeptExpiryCauseKeyConflict  = "key_conflict"
+)
 
 // The values of Health.Status.
 const (

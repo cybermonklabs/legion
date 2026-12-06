@@ -3675,9 +3675,22 @@ The row has one reader: Dispatch's write of `queued` after the listener's `202 k
 Dispatch can be down between the listener's notice and that write.
 The long bound keeps the row through such an outage.
 The rows are small.
-The outbox's expiry pass deletes a row past the bound (`pruneKeptDeliveryExpiries` in `internal/dispatch/outbox/role_expiry.go`, `store.KeptDeliveryExpiryRetention`), on its first pass and at most every 30 seconds after, on the publisher hold's holder.
+The outbox's expiry pass deletes a row past the bound (`pruneKeptDeliveryRecords` in `internal/dispatch/outbox/role_expiry.go`, `store.KeptDeliveryExpiryRetention`), on its first pass and at most every 30 seconds after, on the publisher hold's holder; the same prune deletes the `kept_delivery_forwards` rows past the same bound, one statement for each table (`store.PruneKeptDeliveryExpiries`, `store.PruneKeptDeliveryForwards`).
 The migration names no existing table, so a plain `create table` in the runner's transaction locks nothing a request takes, and the release before it neither reads nor writes the table, so that release runs over the new schema unchanged and the census answers `0`.
 That release passes a delivery's notice over with one Error line, since its source event id is no number, so it writes no row while it serves, and nothing needs draining before a rollback past `20261127073000`: a row is only the record of a notice, and the release before has no settle that would read it.
+
+Migration `20261202061008_kept_delivery_forwards` creates `kept_delivery_forwards`, one row for each copy of Dispatch's delivery of a post that a listener kept for a role and then forwarded to the session that holds the role, or found that session had taken already, as its forward notice names it (`recordKeptForward` and `settleKeptForward` in `internal/dispatch/outbox/role_forward_notices.go`), keyed as `kept_delivery_expiries` is and naming the session the copy reached; and `outbox_kept_forward_cursor`, the one row holding the stream sequence of the last forward notice the outbox read and the identity of the stream it counts in.
+The outbox settles the attempts that are `queued` under the copy's envelope `sent` to that session when it reads the notice, and records the row whether or not any is, and the API's settle reads the row under the same owner lock (`keptDeliveryEnded` in `internal/dispatch/api`) and records the attempt `sent` in place of `queued`, so the attempt ends settled in either order.
+A row is kept and pruned with the expiry rows, under the same bound.
+The migration names no existing table and changes no row (its census answers `0`), and the release before it neither reads nor writes the two tables, so that release runs over the new schema unchanged.
+That release reads no forward notice: an attempt kept for a role stays `queued` after the listener forwarded it, as it did before this release, and the notices the listeners store meanwhile wait in the stream, which this release reads past its cursor once it serves again, as long as the stream still holds them.
+Nothing needs draining before a rollback past `20261202061008`: a row is only the record of a notice.
+
+Migration `20261202123931_kept_delivery_expiry_causes` adds two nullable columns with no default to `kept_delivery_expiries`: `cause`, the cause the listener's expiry notice named (`expired`, `delivery_mode` or `key_conflict`, `bus.KeptCopyExpiry.Cause`), and `delivery_mode`, the mode the role's holder does not advertise, for a delivery mode cause.
+The outbox writes both when it records the end of a copy, and keeps those of the first record on a repeat (`store.RecordKeptDeliveryExpiry`), and the API's late settle reads them, so an attempt whose send reported after the notice was read names the same cause (`keptDeliveryEnded` in `internal/dispatch/api`, `model.KeptDeliveryFailure`).
+A row stored before the migration, or from a notice of an earlier listener, holds neither, and its attempt's error names the end of the copy's hour.
+The statement writes the catalog alone and takes `kept_delivery_expiries` `ACCESS EXCLUSIVE` for that write, which holds the outbox's record and the API's settle of a kept delivery for that moment; it refuses and rewrites no row, and its census answers `0`.
+The release before it names neither column, so it runs over the new schema unchanged, and nothing needs draining before a rollback past `20261202123931`.
 
 Migration `20261101144855_block_pointer_links` gives `block_refs` a nullable `to_types text[]`, the types a typed block's `block[]` pointer may point at (null:
 any), creates the function `block_ref_listed(to_types, to_id)`, true when `to_types` is null or no current `document_blocks` row of the target has a type outside it, and re-states `graph_edges` with `0142`'s arms, its `block_refs` arm listing a row only while `block_ref_listed` holds ("Reference graph" below states the typed block rules).
@@ -6393,9 +6406,9 @@ Stop and replay do not wait for the NATS connection lock or reply subscription c
 
 `200` echoes `turn_id` and the session's outcome.
 `stopped` always includes `withdrawn`, even when empty.
-The IDs name attempts to that session whose withdrawal is recorded, in the order reported by the session and without duplicates.
-Dispatch skips malformed IDs, unknown messages and messages with no attempt to that session.
-Each new withdrawal marks only the latest attempt to that session and appends one quiet `message.withdrawn` receipt.
+The IDs name the messages whose marked attempt has its withdrawal recorded, in the order reported by the session and without duplicates.
+Dispatch skips malformed IDs, unknown messages and messages with no attempt it may mark.
+Each new withdrawal marks only the message's latest attempt that names that session or, when the message's target is a role that session holds, names no session, never an attempt to another session, and appends one quiet `message.withdrawn` receipt.
 Dispatch commits these writes before replying `200`, including during graceful shutdown.
 The receipt reaches the browser feed but is not sent to Envoy.
 A previously marked attempt still appears in the answer but receives no new write.

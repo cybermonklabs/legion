@@ -11,7 +11,7 @@ import "maps"
 func StoreWriteCallSites() map[string]string { return maps.Clone(storeWriteCallSites) }
 
 // storeWriteCallSites is every function outside the tests that calls one of graphstore's writers
-// (graphstoretest.WriteFunctions), named as docs' register names a pass: the file, from
+// (graphstoretest.WriteFunctions), named as writerscan's register names a pass: the file, from
 // internal/dispatch where it lives under it, and the function, without its receiver. Beside each
 // site is the test that drives its lock steps against the order written on api/inbox_read.go's
 // markInboxReadThreads, as "<package dir>#<Test>": the package's directory, named as a site's
@@ -152,6 +152,10 @@ var storeWriteCallSites = map[string]string{
 	// its record of a fallback pass, which splices in what each published copy delivered.
 	"outbox/mentions.go#recordFallbackCopies": "outbox#TestAFallbackCopyThePassPublishedIsADelivery",
 	"outbox/publisher.go#recordBatch":         "outbox#TestRecordBatchTakesAPrefixOfTheStoreLockOrder",
+	// The expiry pass's settle of a forward notice, which records the session a kept delivery's
+	// copy reached under each receipt it appends, as the API's settle of a sent attempt does
+	// (graphstore.QueueReached): the receipt's owner lock, then the receipt, then the node.
+	"outbox/role_forward_notices.go#settleKeptForward": "outbox#TestAKeptDeliverysForwardSettleTakesTheStoreLockOrder",
 	// The block index: its nodes inside the revision fence, queued on the write phase of the
 	// writer that runs it (BlockIndexing.Queue), whose tuples and cause wait for the event that
 	// recorded the version (the sites of QueueCaused above), driven inside the tick and the

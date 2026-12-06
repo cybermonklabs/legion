@@ -6,6 +6,7 @@ import {
   DELIVERY_DUPLICATE_WINDOW_MS,
   type DeliveryAttemptState,
   POSSIBLY_DELIVERED_CAUSES,
+  SENT_NOTHING_CAUSE,
 } from "@legion/contracts/dispatch-api-constants";
 
 import type { AgentPart } from "../refs/AgentName";
@@ -266,59 +267,65 @@ export const duplicateText = `Delivered by an earlier attempt, so not delivered 
  *  mention list both say it in these words. */
 export const endedByDeleteText = "Ended by the post's delete";
 
-/** What a queued attempt's session is and when it gets the message, said after the session's
- *  name: the one wording of a queued attempt stored for a session, which `queuedParts` and the
- *  Activity tab's mention and message lines (`activityDescription`) read. The hours are the
- *  stream's retention, the same window in which a repeat is recognised
- *  (`DELIVERY_DUPLICATE_WINDOW_MS`). An attempt kept for a role reads `keptForRoleWait` instead. */
-export const queuedWait = `is stopped; it gets the message if it runs again within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours`;
+/** What a queued attempt's session is and when the listener delivers the message, said after the
+ *  line's first sentence: the one wording of a queued attempt the listener stored for a session,
+ *  which `queuedParts` and the Activity tab's mention and message lines (`activityDescription`)
+ *  read. The hours are the stream's retention, the same window in which a repeat is recognised
+ *  (`DELIVERY_DUPLICATE_WINDOW_MS`). An attempt deferred for a role reads `deferredForRoleWait`
+ *  instead. */
+export const queuedWait = `Its agent is not running. The listener delivers the message if the agent starts within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours.`;
 
 /** What a queued attempt reads as on the Agents page's card (`TargetedMessageCard`), the
  *  Conversation tab's delivery line (`ConversationTab`) and the search bar's send
- *  (`SendToAgentOffer`): the listener took the message for a session it knows and that is not
- *  running, and stores it until that session runs again. `session` is the recipient as the
- *  surface draws it, so a card names it through `AgentName` and a plain line names it as text. */
+ *  (`SendToAgentOffer`): the listener stored the message for a session it knows whose agent is
+ *  not running, and delivers it when that agent starts. `session` is the recipient as the surface
+ *  draws it, so a card names it through `AgentName` and a plain line names it as text. */
 export function queuedParts(session: AgentPart): AgentPart[] {
-  return ["Queued: ", session, ` ${queuedWait}`];
+  return ["Queued for ", session, `. ${queuedWait}`];
 }
 
-/** Who gets a message kept for a role, and until when, said after the role: the one wording of a
- *  queued attempt kept for a role (`keptForRole`), which `keptForRoleParts` and the Activity tab's
- *  mention and message lines read. The hour is how long the listener keeps a message for a role
- *  no live session holds, from the moment it stored it (`roleKeepWindow` in
- *  packages/envoy/cmd/listener/role_keep.go, answered as the publish's `kept_until`). No contract
- *  carries that window, so it is stated here. */
-export const keptForRoleWait =
-  "the role's next session gets it if one takes the role within one hour";
+/** Who the listener defers a message for, and for how long, said after the line's first
+ *  sentence: the one wording of a queued attempt deferred for a role (`deferredForRole`), which
+ *  `deferredForRoleParts` and the Activity tab's mention and message lines read. The hour is how
+ *  long the listener defers a message for a role no live session holds, from the moment it stored
+ *  it (`roleKeepWindow` in packages/envoy/cmd/listener/role_keep.go, `bus.KeptRoleWindow`,
+ *  answered as the publish's `kept_until`). No contract carries that window, so it is stated
+ *  here. */
+export const deferredForRoleWait =
+  "No live session is its holder. The listener defers the message for its next holder, for one hour.";
 
-/** Whether a queued attempt was kept for its role rather than stored for a session. Dispatch
- *  records a queued attempt that names no session for one target only: a role no live session
- *  holds and the Legion agent registry holds no entry for, whose project's daemon answers, so the
- *  listener keeps the message on the role's kept lane for the role's first session. A queued
- *  attempt stored for a session always names that session, a role's holder included. `target` is
- *  the delivery's address, and `sessionId` the session its attempt recorded, empty or null for
- *  none. */
-export function keptForRole(
+/** Whether a queued attempt was deferred for its role rather than stored for a session. Dispatch
+ *  records a queued attempt that names no session for one kind of target only: a Legion role no
+ *  live session holds that no answering session of the agent registry takes (`unheldRoleTarget`
+ *  in the Go API), so the listener defers the message on the role's lane for the role's next
+ *  holder and reports the role's wake to Legion. A queued attempt stored for a session always
+ *  names that session, a role's holder included. `target` is the delivery's address, and
+ *  `sessionId` the session its attempt recorded, empty or null for none. */
+export function deferredForRole(
   target: string | null | undefined,
   sessionId: string | null | undefined
 ): boolean {
   return (sessionId ?? "") === "" && target?.startsWith("role:") === true;
 }
 
-/** What a queued attempt kept for a role reads as on the targeted-message card
+/** What a queued attempt deferred for a role reads as on the targeted-message card
  *  (`TargetedMessageCard`), the Conversation tab's mention line (`ConversationTab`) and the issue
- *  page's delivery facts (`FocusedNodeFacts`): the listener holds the message for the role, and the
- *  role's next session gets it inside the keep window. `role` is the role's address as the surface
- *  draws it. */
-export function keptForRoleParts(role: AgentPart): AgentPart[] {
-  return ["Kept for ", role, `: ${keptForRoleWait}`];
+ *  page's delivery facts (`FocusedNodeFacts`): no live session holds the role, and the listener
+ *  defers the message for the role's next holder for the hour. `role` is the role's address as
+ *  the surface draws it. */
+export function deferredForRoleParts(role: AgentPart): AgentPart[] {
+  return ["Queued for ", role, `. ${deferredForRoleWait}`];
 }
 
-/** What a queued attempt reads as: kept for its role (`keptForRoleParts`) when `kept`, where
- *  `recipient` is the role's address as the surface draws it, else stored for a session
- *  (`queuedParts`), where `recipient` is that session. */
-export function queuedAttemptParts(recipient: AgentPart, kept: boolean): AgentPart[] {
-  return kept ? keptForRoleParts(recipient) : queuedParts(recipient);
+/** What a queued attempt reads as: deferred for its role (`deferredForRoleParts`) when
+ *  `deferred`, where `recipient` is the role's address as the surface draws it, else stored for a
+ *  session (`queuedParts`), where `recipient` is that session. */
+export function queuedAttemptParts(recipient: AgentPart, deferred: boolean): AgentPart[] {
+  return deferred ? deferredForRoleParts(recipient) : queuedParts(recipient);
+}
+
+function isPossiblyDeliveredCause(cause: string): boolean {
+  return POSSIBLY_DELIVERED_CAUSES.some((known) => cause === known || cause.endsWith(` ${known}`));
 }
 
 /**
@@ -328,13 +335,14 @@ export function queuedAttemptParts(recipient: AgentPart, kept: boolean): AgentPa
  * the send landed, its repeat is recognised and dropped, and if it never landed there is nothing
  * to duplicate. The second clause does not. "Sending in a different mode delivers it again" is
  * only true of a send that may already have reached the recipient — a receipt timeout, a send
- * whose store the listener could not confirm, or a copy kept for a role whose forward to the
+ * whose store the listener could not confirm, or a copy deferred for a role whose forward to the
  * role's holder was never confirmed (`POSSIBLY_DELIVERED_CAUSES`) — so it is keyed on those
- * causes. It is also withheld on the mention surface, which has no mode-change button to name.
+ * causes (by exact match or sentence-ending match). It is also withheld on the mention surface,
+ * which has no mode-change button to name.
  */
 export function safeRetryGuidance(surface: "card" | "mention", cause?: string | null): string {
   const safe = `Retry won't deliver it twice ${unlessRestarted}`;
-  if (surface === "mention" || cause == null || !POSSIBLY_DELIVERED_CAUSES.includes(cause)) {
+  if (surface === "mention" || cause == null || !isPossiblyDeliveredCause(cause)) {
     return `${safe}.`;
   }
   return `${safe}; sending in a different mode delivers it again.`;
@@ -357,12 +365,18 @@ export function answeredWithErrorGuidance(surface: "card" | "mention"): string {
  * that shows one: the promise to the same-mode Retry while `isSafeRetry` holds, the pointer at a
  * new key for an attempt its session answered with an error (which gets no Retry), and nothing
  * otherwise. Each sentence names a control in that row, so a surface asks only while it shows it.
+ *
+ * A cause that ends in `SENT_NOTHING_CAUSE` gets nothing either: the server published nothing for
+ * a Legion role whose agent the daemon suspended, so no copy of the message is anywhere and there
+ * is no second delivery to speak of. The attempt keeps its Retry (`isSafeRetry`), which delivers
+ * once the daemon resumes the agent.
  */
 export function failureGuidance(
   attempt: DeliveryOutcome & { readonly error?: string | null },
   surface: "card" | "mention",
   now: number = Date.now()
 ): string | undefined {
+  if (attempt.error?.endsWith(SENT_NOTHING_CAUSE) === true) return undefined;
   if (isSafeRetry(attempt, now)) return safeRetryGuidance(surface, attempt.error);
   if (attempt.answeredWithError === true) return answeredWithErrorGuidance(surface);
   return undefined;

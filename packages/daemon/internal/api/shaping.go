@@ -2405,6 +2405,15 @@ func withoutClaimLeft(issue Issue) (Issue, bool) {
 	return issue, moved
 }
 
+// withoutClaimHold is the issue with no claim view carrying `hold`, the one key
+// claimHoldContract added to each claim view.
+func withoutClaimHold(issue Issue) (Issue, bool) {
+	return withEachClaimView(issue, func(view ClaimView) ClaimView {
+		view.Hold = ""
+		return view
+	})
+}
+
 // withoutStartWaitsForPod is the issue with no `startWaitsForPod`, the one key
 // startWaitsForPodContract added to each issue. It is a list with `omitempty`, so nil takes the
 // key off, and the band reports a move only for an issue whose list holds a role. Issue is a

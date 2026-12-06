@@ -530,7 +530,7 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 	}
 }
 
-// A child's owner-step goes to the child's own architect (noticeArchitect's record.OwnerClaim),
+// A child's owner-step goes to the child's own architect (record.NoticeArchitect, record.OwnerClaim),
 // never to the architect above it. While the child's own architect holds no role (suspended by
 // the operator), and the root's architect is up, the publish goes to the child's own architect's
 // role topic, the listener answers that no session holds it, and the row waits for that claim

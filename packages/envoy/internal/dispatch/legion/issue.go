@@ -14,10 +14,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -281,4 +284,104 @@ func ReadIssue(ctx context.Context, db Queryer, project, key string) (IssueCurre
 		return IssueCurrent{}, fmt.Errorf("read the Legion state of %s: %w", key, err)
 	}
 	return current, nil
+}
+
+// ClaimRecord is what Dispatch holds of one role's claim on an issue (ReadClaimRecord).
+type ClaimRecord struct {
+	// IssueHeld is whether Dispatch holds the issue: an issues row of its key.
+	IssueHeld bool
+	// Claimed is whether the daemon's state lane recorded a claim of the role on the issue: a
+	// `claim.<role>` row of the issue in legion_current (ClaimFieldPrefix), whatever its newest
+	// value. A first `null` writes no row, so the row is there only once a claim was.
+	Claimed bool
+	// Hold is who holds the suspension of the role's claim (HoldFieldPrefix): HoldOperator,
+	// HoldController, or "" where nobody does - its newest row is `null`, or not a string, or the
+	// intake recorded none.
+	Hold string
+	// DaemonNamed is whether the issue's project names a Legion daemon (legion_settings). Dispatch
+	// reads the claim, the hold and the token only where it does: the rows an earlier daemon left in
+	// legion_current are no daemon's state now.
+	DaemonNamed bool
+	// DaemonToken is the Legion project token the daemon of the issue's project reports, the token
+	// it spells each of its claims' role tokens with: the `project` member of the settings it
+	// reports (FieldSettings, under AdmissionKey) through the daemon's token rule (daemonTokenSQL).
+	// It is "" where the project names no daemon, and where its daemon has reported no such token:
+	// no other spelling, the project's key among them, stands in for the token the daemon reports.
+	DaemonToken string
+}
+
+// daemonTokenSQL is the Legion project token of the daemon whose reported settings the
+// legion_current row alias names: the settings' `project` lower-cased with every character outside
+// [a-z0-9] dropped, the daemon's own rule for the token of each of its role tokens (ProjectToken
+// in packages/daemon/internal/claim, legionProjectToken in packages/contracts). It is null where
+// the row is absent or names no project, and empty where the project holds no letter or digit.
+func daemonTokenSQL(alias string) string {
+	return `regexp_replace(lower(` + alias + `.value->>'project'), '[^a-z0-9]', '', 'g')`
+}
+
+// ReadClaimRecord reads what Dispatch holds of role's claim on issue key: whether it holds the
+// issue, whether the issue's project names a Legion daemon (legion_settings), whether that daemon
+// recorded a claim of the role on the issue, who holds that claim's suspension, and the Legion
+// project token the daemon reports (daemonTokenSQL). An issue Dispatch holds no row of reads as the
+// zero ClaimRecord. The claim, the hold and the token are read only where the issue's Dispatch
+// project (issues.project_key) names a Legion daemon: the rows an earlier daemon left in
+// legion_current are no daemon's state now, as one issue's own Legion read takes them
+// (api/legion_issue.go's readLegionIssue), so an issue of a project that names no daemon reads as
+// held, with no daemon, no claim, no hold and no token. It is one statement over the issue's row,
+// its project's setting, the issue's two legion_current rows of the role and the project's
+// settings row, so all of them answer one moment with no transaction of its own.
+func ReadClaimRecord(ctx context.Context, db RowQueryer, key, role string) (ClaimRecord, error) {
+	var record ClaimRecord
+	var hold []byte
+	var token *string
+	err := db.QueryRow(ctx, `
+		select s.project is not null, c.field is not null, h.value, `+daemonTokenSQL("st")+`
+		from issues i
+		left join legion_settings s on s.project = i.project_key
+		left join legion_current c on c.project = s.project and c.issue_key = i.key and c.field = $2
+		left join legion_current h on h.project = s.project and h.issue_key = i.key and h.field = $3
+		left join legion_current st on st.project = s.project and st.issue_key = $4 and st.field = $5
+		where i.key = $1
+	`, key, ClaimFieldPrefix+role, HoldFieldPrefix+role, AdmissionKey, FieldSettings).
+		Scan(&record.DaemonNamed, &record.Claimed, &hold, &token)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ClaimRecord{}, nil
+	}
+	if err != nil {
+		return ClaimRecord{}, fmt.Errorf("read the %s claim of %s: %w", role, key, err)
+	}
+	record.IssueHeld = true
+	if hold != nil {
+		record.Hold = JSONString(hold)
+	}
+	if token != nil {
+		record.DaemonToken = *token
+	}
+	return record, nil
+}
+
+// ControllerProject reads which Dispatch project the controller of the Legion project token
+// works for, the <project> of a controller's token (legion-<project>-controller), and whether
+// Dispatch holds one, by the one rule a workflow token's project part is held to (ClaimRecord's
+// DaemonToken): the project whose Legion daemon (legion_settings) reports that token
+// (daemonTokenSQL). No other spelling stands in for it: a project that names no daemon, and one
+// whose daemon has reported no token or another one, is no project of the token, whatever its
+// key spells. Two projects of one token are a misconfiguration: the one of the lowest key among
+// them is read, so each read answers the same.
+func ControllerProject(ctx context.Context, db RowQueryer, token string) (project string, held bool, err error) {
+	err = db.QueryRow(ctx, `
+		select p.key from projects p
+		join legion_settings s on s.project = p.key
+		join legion_current st on st.project = s.project and st.issue_key = $2 and st.field = $3
+		where `+daemonTokenSQL("st")+` = $1
+		order by p.key
+		limit 1
+	`, token, AdmissionKey, FieldSettings).Scan(&project)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read the project of the Legion project token %s: %w", token, err)
+	}
+	return project, true, nil
 }

@@ -165,6 +165,17 @@ func (s SuspendSource) Holds() bool {
 	return s == SuspendedByOperator || s == SuspendedByController
 }
 
+// StandingHold is the hold that stands over a claim in state with source by: by while the claim is
+// suspended and by holds (Holds), the empty source otherwise. It is the one rule of the claim view's
+// `hold` (api.ClaimViewOf) and of the state lane's hold change (store's queueClaimState), so the
+// route and the lane give one value.
+func StandingHold(state ClaimState, by SuspendSource) SuspendSource {
+	if state == StateSuspended && by.Holds() {
+		return by
+	}
+	return ""
+}
+
 // RetiresPhaseTask is whether a suspension by this source ends the claim's phase, so a task queued
 // for that phase goes with it (settle): a suspension of the daemon's own does — the workflow's (a
 // park, a linger, a close), a root's exit, and one recorded before sources existed (unknown, or
@@ -601,6 +612,17 @@ type Claim struct {
 	// message an hour and then drops it, and a wake that waited behind a restart's backlog woke
 	// its role to nothing (dispatch://INFRA-5682 R1).
 	MessageMarkAt time.Time
+	// SilentReportedAt is the store's claims.silent_reported_at as this claim was last read from
+	// the store, and the zero time where none was recorded then: when the daemon last reported a
+	// silent child issue's own architect claim. No write of this package's reaches the column: the
+	// silence handler writes it beside the report notice (store.MarkClaimSilentReportedTx), and the
+	// store's write of the claim clears it once the claim has started a turn at or after it, or
+	// retires (store.PutClaim). So a turn start leaves this copy as it stands, and the copy stays
+	// zero while a report made since the machine last read the claim stands. Only ReportedSilent
+	// (SilenceReportStands) says whether a report stands: one stands while no turn has started at
+	// or after it, and while it stands notice routing passes over the claim as one that holds no
+	// role.
+	SilentReportedAt time.Time
 	// AwaitsPod is the live pod this claim's launch waits on, and nil for none: the claim's last
 	// launch try was refused because that pod waits for its update round
 	// (runtime.AwaitingPodRound: a pod built before the exchange identity, or before the
@@ -971,6 +993,31 @@ func (c Claim) MessageMarked() bool {
 	return !c.MessageMarkAt.IsZero() && c.MessageMarkAt.After(c.LastTurnStart)
 }
 
+// LastTurnStarted is when a claim last started a turn: the later of lastTurnStart, the start its
+// machine dates (Claim.LastTurnStart), and stepTurnStarted, the start its step record holds
+// (StepRecord.TurnStartedAt).
+func LastTurnStarted(lastTurnStart, stepTurnStarted time.Time) time.Time {
+	if stepTurnStarted.After(lastTurnStart) {
+		return stepTurnStarted
+	}
+	return lastTurnStart
+}
+
+// SilenceReportStands is whether a silence report made at reported stands on a claim that last
+// started a turn at lastTurn (LastTurnStarted): a report was made, and the claim has started no
+// turn at or after it. It is the one statement of when a report stands: Claim.ReportedSilent and
+// record.RoleClaim.ReportedSilent read it, the daemon's notice routing reads it over the
+// machine's live turn start, and the store's clear and mark follow it in SQL (store.PutClaim,
+// store.MarkClaimSilentReportedTx).
+func SilenceReportStands(reported, lastTurn time.Time) bool {
+	return !reported.IsZero() && reported.After(lastTurn)
+}
+
+// ReportedSilent is whether a silence report stands on this claim (SilenceReportStands).
+func (c Claim) ReportedSilent() bool {
+	return SilenceReportStands(c.SilentReportedAt, LastTurnStarted(c.LastTurnStart, c.Step.TurnStartedAt))
+}
+
 // RuleMayResume says whether the rule may resume this suspended claim: every suspension but one
 // that holds (SuspendSource.Holds), which holds until a resume lifts it — the operator's, or for
 // the controller's suspension the controller's (HeldAgainst).
@@ -1015,6 +1062,15 @@ func (c Claim) PassedOverByRound() bool {
 // than spelling the pair out again.
 func (c Claim) Released() bool {
 	return c.State == StateSuspended && c.SuspendedBy == SuspendedByReleased
+}
+
+// ExitSuspended is whether the claim is one its agent's own exit suspended (SuspendedByExit): a
+// tree root's architect, the one role an exit suspends rather than retires, which a delivery, a
+// role message or a task resumes by rule. The outbox's wake for a delivery (internal/daemon's
+// claimWakeOf) and the workflow's wake on a listener's report (listenerWake) each read it here
+// rather than spelling the pair out again.
+func (c Claim) ExitSuspended() bool {
+	return c.State == StateSuspended && c.SuspendedBy == SuspendedByExit
 }
 
 // RuleHolds is whether a suspension that holds blocks a daemon rule: the claim is suspended by the

@@ -161,6 +161,18 @@ func claimMoved(role claim.Role, from, to supervise.ClaimState) string {
 	return fmt.Sprintf("claim/%s %s -> %s", role, served(from), served(to))
 }
 
+// holdMoved is the line of role's hold moving from one holder to another, each served as the
+// holder's word ("operator" or "controller"), or null when no hold stands.
+func holdMoved(role claim.Role, from, to supervise.SuspendSource) string {
+	served := func(by supervise.SuspendSource) string {
+		if by == "" {
+			return "null"
+		}
+		return strconv.Quote(string(by))
+	}
+	return fmt.Sprintf("hold/%s %s -> %s", role, served(from), served(to))
+}
+
 // phaseUnrecorded is the line of an issue's phase moving from null to unrecorded, where the state
 // route first lists an issue the daemon holds no record of (api.Unrecorded).
 const phaseUnrecorded = `phase null -> "unrecorded"`
@@ -239,6 +251,63 @@ func TestAClaimWriteThatChangesItsStateQueuesOneStateEvent(t *testing.T) {
 		} {
 			queues(t, s, wakes, step.name, step.write, issue, claimMoved(claim.RoleTester, step.from, step.to))
 		}
+	})
+	t.Run("a claim's hold moves when an operator or a controller suspends or resumes it", func(t *testing.T) {
+		s := migratedStore(t)
+		wakes := publishStates(t, s)
+		recordIssue(t, s, issue, stateProject)
+		openTree(t, s, issue)
+		suspended := func(t *testing.T, by supervise.SuspendSource) supervise.Claim {
+			c := tester(t, supervise.StateSuspended)
+			c.SuspendedBy = by
+			return c
+		}
+
+		queues(t, s, wakes, "the admission", admit(s, tester(t, supervise.StateIdle)), issue,
+			claimMoved(claim.RoleTester, "", supervise.StateIdle))
+		// Suspension by an operator queues a claim change and a hold change to "operator".
+		queues(t, s, wakes, "operator suspend", put(s, suspended(t, supervise.SuspendedByOperator)), issue,
+			claimMoved(claim.RoleTester, supervise.StateIdle, supervise.StateSuspended),
+			holdMoved(claim.RoleTester, "", supervise.SuspendedByOperator))
+		// Writing the same held suspension again queues nothing.
+		queues(t, s, wakes, "operator suspend again", put(s, suspended(t, supervise.SuspendedByOperator)), issue)
+		// Resuming a held claim moves the hold to null beside the claim change.
+		queues(t, s, wakes, "operator resume", put(s, tester(t, supervise.StateLaunching)), issue,
+			claimMoved(claim.RoleTester, supervise.StateSuspended, supervise.StateLaunching),
+			holdMoved(claim.RoleTester, supervise.SuspendedByOperator, ""))
+		// Suspension by the controller queues a claim change and a hold change to "controller".
+		queues(t, s, wakes, "controller suspend", put(s, suspended(t, supervise.SuspendedByController)), issue,
+			claimMoved(claim.RoleTester, supervise.StateLaunching, supervise.StateSuspended),
+			holdMoved(claim.RoleTester, "", supervise.SuspendedByController))
+		// An operator taking over a controller's suspension moves the hold alone.
+		queues(t, s, wakes, "operator takes over controller hold", put(s, suspended(t, supervise.SuspendedByOperator)), issue,
+			holdMoved(claim.RoleTester, supervise.SuspendedByController, supervise.SuspendedByOperator))
+		// Resuming lifts the operator's hold back to null.
+		queues(t, s, wakes, "resume after takeover", put(s, tester(t, supervise.StateIdle)), issue,
+			claimMoved(claim.RoleTester, supervise.StateSuspended, supervise.StateIdle),
+			holdMoved(claim.RoleTester, supervise.SuspendedByOperator, ""))
+		// Suspensions by exit, daemon or released hold nothing and queue no hold change.
+		for _, by := range []supervise.SuspendSource{
+			supervise.SuspendedByExit,
+			supervise.SuspendedByDaemon,
+			supervise.SuspendedByReleased,
+		} {
+			queues(t, s, wakes, "suspend by "+string(by), put(s, suspended(t, by)), issue,
+				claimMoved(claim.RoleTester, supervise.StateIdle, supervise.StateSuspended))
+			queues(t, s, wakes, "resume after "+string(by), put(s, tester(t, supervise.StateIdle)), issue,
+				claimMoved(claim.RoleTester, supervise.StateSuspended, supervise.StateIdle))
+		}
+		// An operator holding a claim that was already suspended by exit moves the hold alone.
+		queues(t, s, wakes, "exit suspend", put(s, suspended(t, supervise.SuspendedByExit)), issue,
+			claimMoved(claim.RoleTester, supervise.StateIdle, supervise.StateSuspended))
+		queues(t, s, wakes, "operator holds exit-suspended claim", put(s, suspended(t, supervise.SuspendedByOperator)), issue,
+			holdMoved(claim.RoleTester, "", supervise.SuspendedByOperator))
+		// A claim with SuspendedBy set outside state suspended carries no hold.
+		staleSource := tester(t, supervise.StateWorking)
+		staleSource.SuspendedBy = supervise.SuspendedByOperator
+		queues(t, s, wakes, "resume clears hold even if source stays set", put(s, staleSource), issue,
+			claimMoved(claim.RoleTester, supervise.StateSuspended, supervise.StateWorking),
+			holdMoved(claim.RoleTester, supervise.SuspendedByOperator, ""))
 	})
 
 	t.Run("a write of the state the row already holds queues none", func(t *testing.T) {
