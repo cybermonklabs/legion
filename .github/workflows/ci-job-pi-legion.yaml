@@ -57,8 +57,8 @@ jobs:
     # setup-bun (2), install-jj (3), install-omp (6), setup-go and the go-daemon cache restore (26),
     # the module cache's chmod and the go-envoy-test cache restore (22, from that family's slowest
     # restores on this runner in other jobs, until this job's runs time it:
-    # .github/ci-notes/ci.md#why-pi-legion-restores-go-envoy-test-after-go-daemon), the workspace
-    # install and contracts' build (14), the lint and the typecheck (16), an allowance
+    # .github/ci-notes/ci-job-pi-legion.md#why-pi-legion-restores-go-envoy-test-after-go-daemon),
+    # the workspace install and contracts' build (14), the lint and the typecheck (16), an allowance
     # for the test step (520: its two commands, below), the pack, the upload and the ci-ok report (4), the post
     # steps with the containers stopped (5), and the seconds the job's own clock holds over the
     # sum of its steps (5). That is 638 s, 10 m 38 s, with the typecheck and the pack. It is no
@@ -141,12 +141,12 @@ jobs:
       # replace a file in a read-only directory: without this step the go-envoy-test restore below
       # would log "Cannot open: File exists" for each file of a module both entries hold, and read
       # as a miss. It does nothing when the go-daemon restore missed and wrote no module cache.
-      # why: .github/ci-notes/ci.md#why-pi-legion-restores-go-envoy-test-after-go-daemon
+      # why: .github/ci-notes/ci-job-pi-legion.md#why-pi-legion-restores-go-envoy-test-after-go-daemon
       - name: Make the module cache writable for the go-envoy-test restore
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
       # go-envoy-test, for the builds of the envoy module in controller-p0-run.test.ts and in
       # rig.test.ts's row "a kept notice", second, after go-daemon and the step above.
-      # why: .github/ci-notes/ci.md#why-pi-legion-restores-go-envoy-test-after-go-daemon
+      # why: .github/ci-notes/ci-job-pi-legion.md#why-pi-legion-restores-go-envoy-test-after-go-daemon
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
