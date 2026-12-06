@@ -569,7 +569,7 @@ test("a decision's document is the one the read names, before the issue read lis
   const listed = nodesInOrder(root).find(
     (node) => node.reference === `dispatch://${KEY}/spec#b-listed`
   );
-  expect(listed?.source).toEqual({ id: spec.id, issue: KEY, kind: "artifact" });
+  expect(listed?.source).toEqual({ document: spec.id, id: spec.id, issue: KEY, kind: "artifact" });
 });
 
 // A `decision` block whose `decided_by` names a person is that person's own decision, which the
