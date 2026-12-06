@@ -74,6 +74,7 @@
   - TestAFreshAdmissionGivesItsArchitectItsStartTask  # 0.4 s
   - TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask  # 0.9 s
   - TestAHeldChildCloseHoldsTheArchitectsLaterNotices  # 0.2 s
+  - TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns  # 0.6 s
   - TestAHeldMergeForwardMessageWakesARoleReleasedBeforeThePauseWithThatPause  # 1.0 s
   - TestAHeldRoleMessageIsOwedUntilAnEndEventOfItsDebt  # 0.6 s
   - TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt  # 0.7 s
@@ -230,7 +231,7 @@
   - TestAStartOfARoleThePodLacksWaitsAndMakesNoClaim  # 0.6 s
   - TestAStartOnALingeringTreeResumesNothing  # 0.3 s
   - TestAStartResumesAClaimSuspendedBeforeItsSourceWasRecorded  # 0.1 s
-  - TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt  # 1.3 s
+  - TestAStartRowRetriesAClaimAnEarlierDaemonHeldForCyberPolicy  # 1.3 s
   - TestAStartRowWhoseClaimTheMachineFindsLeftEndsOnceWithoutARetry  # 1.4 s
   - TestAStartWhoseNoticeTheStoreRefusedStaysAWaitAndIsToldOnceTheStoreTakesIt  # 0.4 s
   - TestAStartWrittenOverAnOwedRowStillReachesTheWorker  # 0.3 s
@@ -467,7 +468,6 @@
   - TestTheLastTwoSentencesOfEachTaskTheReviewerIsSentAreTheDaemons  # 0.7 s
   - TestTheLeakCheckIsReadWithAReadLeaseOnItsOwner  # 0.2 s
   - TestTheLeakCheckTokenInTokenModeIsTheCommandsReadOnlyRelease  # 0.5 s
-  - TestTheLivenessSweepNamesTheOperatorsRetryForAHeldController  # 0.6 s
   - TestTheLoadProbeGivesUpOnAProbeCutOffEveryTime  # 2.1 s
   - TestTheLoadProbeHoldsTheEnvoyPluginToAManifestOfItsName  # 0.4 s
   - TestTheLoadProbePassesOnTheFirstAttemptEvenWhenALingeringChildHoldsTheOutputPipe  # 1.0 s
@@ -984,7 +984,7 @@
   - TestTheIdleTickDoesNothingWhenReleaseIsOff  # 0.4 s
   - TestTheImageProbeRequiresTheRolePromptsReferences  # 0.0 s
   - TestTheImageProbeResolvesARelativePluginRoot  # 0.0 s
-  - TestTheKeeperDoesNotRetryAControllerHeldForCyberPolicy  # 0.4 s
+  - TestTheKeeperRetriesAControllerAnEarlierDaemonHeldForCyberPolicy  # 0.4 s
   - TestTheLaterOfTwoOverlappingStopsHoldsThePodTheEarlierLeftIt  # 0.5 s
   - TestTheLingersSuspensionWaitsForTheArchitectsTurnToEnd  # 3.1 s
   - TestTheLoadProbeRefusesAPluginBesideTheOldPackage  # 0.0 s
