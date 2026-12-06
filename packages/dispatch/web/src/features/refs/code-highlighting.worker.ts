@@ -70,10 +70,14 @@ self.onmessage = async ({ data }: MessageEvent<HighlightRequest>) => {
       loading.set(data.language, ready);
     }
     await ready;
+    const themes = { light: "github-light-high-contrast", dark: "github-dark-default" } as const;
     const lines = highlighterReady.codeToTokensWithThemes(data.text, {
       lang: data.language,
-      themes: { light: "github-light-high-contrast", dark: "github-dark-default" },
+      themes,
     });
+    // A token its theme gives no colour takes that theme's own foreground.
+    const lightForeground = highlighterReady.getTheme(themes.light).fg;
+    const darkForeground = highlighterReady.getTheme(themes.dark).fg;
     const tokens: CodeToken[] = [];
     for (const line of lines) {
       for (const token of line) {
@@ -81,7 +85,9 @@ self.onmessage = async ({ data }: MessageEvent<HighlightRequest>) => {
         tokens.push({
           from: token.offset,
           to: token.offset + token.content.length,
-          style: `--code-light:${token.variants.light.color ?? "#0e1116"};--code-dark:${token.variants.dark.color ?? "#e6edf3"}`,
+          // A space follows each colon: theme/theme-tokens.test.ts reads `dark:` with no space
+          // after it as a Tailwind variant, and these are custom properties, not a variant.
+          style: `--code-light: ${token.variants.light.color ?? lightForeground}; --code-dark: ${token.variants.dark.color ?? darkForeground}`,
         });
       }
     }
