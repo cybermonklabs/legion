@@ -1,7 +1,9 @@
 /** The rows write an issue's status, priority, people, labels, parent, route, repository,
  *  claim, subscribers, approval, decisions, a comment, uploads and documents through the page
  *  and read each write back from the server, and a closed issue's rows wait for the settlement
- *  version the server writes of its spec. */
+ *  version the server writes of its spec.
+ *  @stack real the server stores each write the page makes and writes a closed issue's
+ *  settlement version */
 
 /*
  * Part N, R7 and c-inventory: the new page carries every element of the old one, read against

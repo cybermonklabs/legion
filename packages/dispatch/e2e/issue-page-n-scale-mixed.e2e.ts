@@ -1,5 +1,6 @@
 /** The row waits for the real block index to drain on a copy with documents, files, comments,
- *  questions and messages, then measures the server's API reads through the browser's session. */
+ *  questions and messages, then measures the server's API reads through the browser's session.
+ *  @stack real the server indexes a mixed copy's blocks and answers the timed API reads */
 
 import { runScaleCopy } from "./issue-page-n-scale";
 import { SCALE_COPIES } from "./scale-seed";

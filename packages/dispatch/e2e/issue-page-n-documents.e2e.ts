@@ -1,6 +1,7 @@
 /** the rows upload documents and files, name their versions, read the references the server
  *  indexes, and read back what the server stored; an opened document's live socket and the
- *  page's own carry the server's frames */
+ *  page's own carry the server's frames
+ *  @stack real the server stores uploads and versions, indexes references, sends live frames */
 
 /*
  * Piece 7 of part N: the rows of Documents and the document it opens, with its versions, its

@@ -1,6 +1,7 @@
 /** the rows upload documents and files, name their versions and read the references the server
  *  indexes, then read back what the server stored; the history's live feed and an opened
- *  document's live socket carry the server's own frames */
+ *  document's live socket carry the server's own frames
+ *  @stack real the server stores uploads and versions, indexes references, sends live frames */
 
 /*
  * Part N of the root issue: the rows that only the whole new issue page can pass, read with the

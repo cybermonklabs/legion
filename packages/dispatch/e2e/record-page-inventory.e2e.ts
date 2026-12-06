@@ -1,6 +1,7 @@
 /** it records today's issue page as the server draws it for an issue it seeds through Dispatch,
  *  open and then closed through the API, so the fixture the new page's inventory row reads is
- *  the real stack's */
+ *  the real stack's
+ *  @stack real the server stores a seeded issue, closes it and answers today's page's reads */
 
 import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";

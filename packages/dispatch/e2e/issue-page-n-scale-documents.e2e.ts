@@ -1,5 +1,6 @@
 /** The row waits for the server to index a copy with 45,738 document blocks and times the
- *  real API reads from its cold page loads. A recording would bypass indexing and server work. */
+ *  real API reads from its cold page loads. A recording would bypass indexing and server work.
+ *  @stack real the server indexes 45,738 document blocks and answers the timed API reads */
 
 import { runScaleCopy } from "./issue-page-n-scale";
 import { SCALE_COPIES } from "./scale-seed";

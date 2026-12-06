@@ -1,5 +1,6 @@
 /** The row needs the real server to index a copy with 9,252 comments written into Postgres
- *  and answer the API reads it times through the browser's session. */
+ *  and answer the API reads it times through the browser's session.
+ *  @stack real the server indexes 9,252 comments in Postgres and answers the timed API reads */
 
 import { runScaleCopy } from "./issue-page-n-scale";
 import { SCALE_COPIES } from "./scale-seed";

@@ -1,6 +1,7 @@
 /** The rows seed a whole issue through the API and read its views at their own addresses with
  *  the new issue page on: the server answers the views' reads, which one row holds and refuses
- *  with `page.route`, and the views and Details are drawn from those answers. */
+ *  with `page.route`, and the views and Details are drawn from those answers.
+ *  @stack real the server answers each view's reads of an issue seeded through the API */
 
 /*
  * Piece 6 of part N: the row of the views' loading line and the row of Details following the
