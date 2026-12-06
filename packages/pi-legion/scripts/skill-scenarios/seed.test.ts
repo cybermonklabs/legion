@@ -257,18 +257,21 @@ class FakeDispatch {
           if (issue !== undefined && typeof body?.priority === "number")
             issue.priority = issue.resolved_priority = body.priority;
           const artifact = this.artifacts.find((a) => a.id === spec);
-          if (artifact !== undefined && typeof body?.spec === "string") {
-            artifact.markdown = body.spec;
-            // A spec given at the create is its version 1, which approval-requests reads.
+          if (artifact !== undefined) {
+            // The create writes the primary document's version 1, which approval-requests reads:
+            // the spec given, or an empty document for an issue created without one
+            // (packages/envoy/internal/dispatch/api/issue_create.go).
+            const markdown = typeof body?.spec === "string" ? body.spec : "";
+            artifact.markdown = markdown;
             artifact.versions = [
               {
                 number: 1,
                 created_at: new Date().toISOString(),
                 authors: [actor()],
-                markdown: body.spec,
+                markdown,
               },
             ];
-            const blocks = askBlocks(body.spec);
+            const blocks = askBlocks(markdown);
             artifact.askBlocks = blocks.map((block) => block.block_id);
             if (blocks.length > 0) this.unsettled.set(key, blocks);
           }
@@ -1411,12 +1414,17 @@ describe("forward", () => {
     handoffs: [],
   };
   const second = { ...first, key: "FWD-2", title: "Second issue" };
-  type Issue = Omit<typeof first, "documents"> & {
+  type Issue = Omit<typeof first, "documents" | "spec"> & {
     parent?: string;
+    spec?: string;
     documents: { name: string; markdown: string }[];
   };
 
-  function forwardWorld(issues: Issue[], issue = first.key) {
+  function forwardWorld(
+    issues: Issue[],
+    issue = first.key,
+    ancestry: { parent?: string; rootIssue?: string } = {}
+  ) {
     const dir = freshDir("forward");
     const branch = `legion/${issue}`;
     const commit = "a".repeat(40);
@@ -1445,6 +1453,7 @@ describe("forward", () => {
           headBranch: branch,
           capturedStatus: "done",
         },
+        ...ancestry,
       })
     );
     writeFileSync(path.join(dir, "anchors.json"), JSON.stringify(["verify"]));
@@ -1526,6 +1535,52 @@ describe("forward", () => {
       ["/api/v1/issues", second.title],
     ]);
     expect(dispatch.issues.get(second.key)?.parent).toBe(first.key);
+  });
+
+  // Catches: a seed that approves only the issues whose captured record holds a spec, leaving an
+  // ancestor the label rig gates a draft in Dispatch, so the daemon never starts the first role;
+  // a walk that stops at the parent below the recorded root; and one that approves an issue the
+  // rig does not gate.
+  test("approves the spec of each ancestor up to the recorded root, a spec-less one too", async () => {
+    const root = first.key;
+    const parent = second.key;
+    const issue = "FWD-3";
+    const child = "FWD-4";
+    const { dir, file } = forwardWorld(
+      [
+        { ...first, spec: undefined },
+        { ...second, parent: root },
+        { ...first, key: issue, title: "Third issue", parent },
+        { ...first, key: child, title: "Fourth issue", parent: issue, spec: undefined },
+      ],
+      issue,
+      { parent, rootIssue: root }
+    );
+    await forwardSeed.forwardIssues(file, dir);
+
+    expect(
+      dispatch.asks
+        .filter((ask) => ask.kind === "approval")
+        .map((ask) => ({
+          issue: ask.issue_key,
+          document: ask.approval?.artifact_id,
+          author: ask.author,
+          state: ask.state,
+          answer: ask.answer && { user: ask.answer.user, selected: ask.answer.selected },
+        }))
+    ).toEqual(
+      [root, parent, issue].map((key) => ({
+        issue: key,
+        document: dispatch.issues.get(key)?.spec_artifact,
+        author: { kind: "session", id: "rig-forward-only-seed" },
+        state: "answered",
+        answer: { user: "alice@example.invalid", selected: ["Approve"] },
+      }))
+    );
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
+      issue,
+      spec: { artifact: dispatch.issues.get(issue)?.spec_artifact, seeded: 1 },
+    });
   });
 
   test("refuses a dependency cycle before writing to Dispatch", async () => {

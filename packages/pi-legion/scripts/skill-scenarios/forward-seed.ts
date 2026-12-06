@@ -3,7 +3,8 @@
 // case-world.ts stages the case files this module reads.
 //
 //   seed.ts forward <file> <world dir> [scratch database] (forwardIssues)
-//     The world's project and repository, its tree, its approved spec and Verification document.
+//     The world's project and repository, its tree, its approved spec and Verification document,
+//     and the approved spec of each ancestor the label rig gates (gatedAncestors).
 //     Each issue starts in its captured status: only a retro-closed issue is forced to
 //     in_progress, and a child-status world's child to backlog (case-world.ts). The issue the
 //     pane works, its parent and its root carry the legion label. Writes the fixture
@@ -35,6 +36,7 @@ import {
   CaseDispatch,
   ForwardCaptured,
   ForwardFixture,
+  type ForwardWorld,
   manualPassAt,
   readForwardWorld,
 } from "./forward-world";
@@ -117,6 +119,27 @@ function orderedSeedWrites(captured: CapturedDispatch): SeedWrite[] {
   return ordered;
 }
 
+/** The issues above the world's issue whose specs the label rig records approved
+ * (TestRigDaemonLive's ancestors, rig_daemon_live_test.go, and their design gates, seedAt in
+ * rig_daemon_test.go): its parent and, when the world names a root, each captured parent up to
+ * that root. The daemon starts the issue's first role only once Dispatch shows each one approved,
+ * an ancestor whose captured issue holds no spec too. */
+function gatedAncestors(world: ForwardWorld, captured: CapturedDispatch): Set<string> {
+  const parents = new Map(captured.issues.map((item) => [item.key, item.parent]));
+  const ancestors = new Set<string>();
+  let key = world.parent;
+  while (key !== undefined) {
+    ancestors.add(key);
+    if (world.rootIssue === undefined || key === world.rootIssue) break;
+    key = parents.get(key);
+    if (key === undefined || key === world.issue || ancestors.has(key))
+      throw new Error(
+        `the captured ancestors of ${world.issue} do not reach its recorded root ${world.rootIssue}`
+      );
+  }
+  return ancestors;
+}
+
 /** `forward <file> <world dir> [scratch database]`: the world's project, tree and documents. */
 export async function forwardIssues(
   file: string,
@@ -128,6 +151,7 @@ export async function forwardIssues(
     JSON.parse(readFileSync(path.join(worldDir, "dispatch.json"), "utf8"))
   );
   const writes = orderedSeedWrites(captured);
+  const ancestors = gatedAncestors(world, captured);
   const project = world.issue.replace(/-\d+$/, "");
   const person = { login: PERSON } as const;
   await createProject({
@@ -187,7 +211,7 @@ export async function forwardIssues(
   let spec: ForwardFixture["spec"] | undefined;
   for (const [{ key, handoffs, spec: recordedSpec }, artifact] of filed) {
     for (const handoff of handoffs) await createHandoff(key, handoff.phase, handoff.body);
-    if (recordedSpec !== undefined && artifact) {
+    if (artifact && (recordedSpec !== undefined || ancestors.has(key))) {
       const seeded = await approveSpec(artifact, world.scenario);
       if (key === world.issue) spec = { artifact, seeded };
     }
