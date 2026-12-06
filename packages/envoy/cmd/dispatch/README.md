@@ -5572,6 +5572,11 @@ The forms are read in Go rather than by a pattern inside the statement, because 
 A number alone is the one form that costs a read of its own (`searchOwnIssueKeys`), since only `issues` knows which projects hold that number.
 Each leg keeps its best `contracts.SearchKindDepth` (100) hits:
 the answer's `total` counts every match of every kind, and `reachable` the hits the pages can return, so an `offset` at or past `reachable` answers no hits with both counts.
+Meaning search can walk a vector index for each kind.
+For issues, asks and messages, a walk that stops before its candidate limit is replaced by an exact sort of the same qualifying rows.
+The candidate limit is 100 issues or 1,000 ask or message windows, before each window arm keeps an item's nearest window.
+A short walk does not reduce those arms' candidate count below the exact sort's count.
+The related-item check's cross-project ask read uses the same fallback.
 `?kind=`, repeated once per kind wanted (`issue`, `document`, `comment`, `ask`, `message`), ranks, counts and pages those kinds alone, so `results`, `total`, `reachable`, `limit` and `offset` are the named kinds' rows, in the keyword path and in the meaning one alike;
 a request naming no kind searches every kind, as the route always has.
 The filter runs in the one CTE both statements open with, before anything is ranked, counted or paged, so a kind left out takes no place in a page and is in no count.
