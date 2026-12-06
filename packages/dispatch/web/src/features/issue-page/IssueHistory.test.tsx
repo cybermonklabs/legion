@@ -54,7 +54,7 @@ import type {
 import { linkText, pageInkText } from "../../theme/shell-classes";
 import { dateKey, dayLabel } from "../activity/activity-model";
 import * as readersPlace from "../doc/readers-place";
-import { conversationItemId, pinnedItemMarker } from "../issue/pins";
+import { conversationItemId, eventItemId, pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
@@ -6228,5 +6228,101 @@ test("a read Details' opening sent that fails draws its line with Retry, which t
     page.unmount();
     queryClient.clear();
     restore();
+  }
+});
+
+/** Where `PinnedBeside` holds what pins more of the reader's lines. */
+interface HeldPins {
+  pin?: (dismissed: string[]) => void;
+}
+
+/** Pinned with the reader's pins in its own state, the history's line of event 1 to start with:
+ *  `held.pin` sets them, which draws Pinned again and nothing beside it. */
+function PinnedBeside({ held }: { readonly held: HeldPins }): ReactNode {
+  const [dismissed, setDismissed] = useState(() => [pinnedItemMarker(eventItemId({ id: 1 }))]);
+  held.pin = setDismissed;
+  return <IssuePins dismissed={dismissed} issueKey={KEY} />;
+}
+
+// Pinned subscribes to the history's cached pages without setting the shared query's options.
+// Its lines update when those pages arrive, with no read by id. While a refetch is out, a render
+// of Pinned alone must not replace the owner's query function or merge: an event newer than the
+// refetch's answer stays in both the history and Pinned.
+test("a pinned line the history's pages hold is drawn from them with no read of its own, and a refetch landing after Pinned drew again keeps an event its read predates", async () => {
+  let readLog = async (): Promise<DispatchEvent[]> => [claim(2), claim(1)];
+  const { restore: restoreReads } = stubHistoryReads(async (_key, options) =>
+    options?.ids === undefined ? readLog() : []
+  );
+  // The refetch is held out until the case lets it land.
+  const refetched = Promise.withResolvers<DispatchEvent[]>();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(["agents"], []);
+  const held: HeldPins = {};
+  const pinnedLine = (id: number) =>
+    document.querySelector(`[data-pin="${eventItemId({ id })}"] [data-node-words]`);
+  const page = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <PinnedBeside held={held} />
+        <HeldHistory
+          activityFollowing={undefined}
+          issue={{ artifacts: [], key: KEY } as unknown as IssueDetails}
+          item={undefined}
+          state={{ [KEY]: { dismissed: [], last_read_seq: 99, pinned: false, seq: 0 } }}
+          visitMark={99}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    await waitFor(() =>
+      expect(pinnedLine(1), "Pinned did not draw its line from the history's pages").not.toBeNull()
+    );
+    act(() => {
+      arriveInHistoryLog(queryClient, KEY, claim(3));
+    });
+    await waitFor(() => expect(document.querySelector('[data-event-seq="3"]')).not.toBeNull());
+
+    readLog = () => refetched.promise;
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: ["events", KEY] });
+    });
+    await waitFor(() =>
+      expect(queryClient.getQueryState(HISTORY_LOG)?.fetchStatus).toBe("fetching")
+    );
+    // While the refetch is out the reader pins the event that arrived: Pinned alone draws again.
+    act(() => {
+      held.pin?.([1, 3].map((id) => pinnedItemMarker(eventItemId({ id }))));
+    });
+    expect(
+      pinnedLine(3),
+      "Pinned did not draw the arrived event's line from the history's pages"
+    ).not.toBeNull();
+
+    await act(async () => refetched.resolve([claim(2), claim(1)]));
+    await waitFor(() => expect(queryClient.getQueryState(HISTORY_LOG)?.fetchStatus).toBe("idle"));
+    expect(
+      document.querySelector('[data-event-seq="3"]'),
+      "the refetch whose read predates the event took it back from the history"
+    ).not.toBeNull();
+    expect(
+      pinnedLine(3),
+      "the refetch took the pinned event's line back from Pinned"
+    ).not.toBeNull();
+    const firstPage = { exclude_types: HISTORY_EXCLUDED_TYPES, limit: 200, order: "desc" };
+    expect(
+      (api.getIssueEvents as unknown as Mock<typeof api.getIssueEvents>).mock.calls.map(
+        ([, options]) => options
+      ),
+      "the log was read other than by the history's first read and its refetch, or Pinned read a line by its id"
+    ).toEqual([firstPage, firstPage]);
+  } finally {
+    refetched.resolve([]);
+    page.unmount();
+    queryClient.clear();
+    restoreReads();
   }
 });

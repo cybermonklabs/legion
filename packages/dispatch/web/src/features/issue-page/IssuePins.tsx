@@ -1,5 +1,11 @@
-import { type InfiniteData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useLayoutEffect, useRef } from "react";
+import {
+  hashKey,
+  type InfiniteData,
+  notifyManager,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { type ReactNode, useCallback, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
@@ -91,20 +97,33 @@ export function IssuePins({
   const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH, enabled: reading });
   const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH, enabled: reading });
   const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH, enabled: reading });
-  // The history's own filtered log, under its key (`IssueHistory.tsx`), which the history under
-  // this list reads: watched here and never asked for, so a pinned line it holds is drawn from
-  // its pages with no extra read.
-  const log = useQuery<InfiniteData<DispatchEvent[]>>({
-    enabled: false,
-    queryKey: historyLogKey(issueKey),
-  });
-  const logEvents = eventPins.length === 0 ? [] : (log.data?.pages.flat() ?? []);
+  // Watch the history's cached pages without creating a query observer: Pins never fetches this
+  // log or changes its owner's query function and merge options (`IssueHistory.tsx`). Use the
+  // cache-only subscription of `useAddressFallback`, filtered by key as in `useInboxReads`.
+  // Observer notifications can run during another component's render; only cache changes matter.
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      const hash = hashKey(historyLogKey(issueKey));
+      const changed = notifyManager.batchCalls(onChange);
+      return queryClient.getQueryCache().subscribe((event) => {
+        if (event.query.queryHash !== hash) return;
+        if (event.type === "added" || event.type === "updated" || event.type === "removed") {
+          changed();
+        }
+      });
+    },
+    [issueKey, queryClient]
+  );
+  const log = useSyncExternalStore(subscribe, () =>
+    queryClient.getQueryData<InfiniteData<DispatchEvent[]>>(historyLogKey(issueKey))
+  );
+  const logEvents = eventPins.length === 0 ? [] : (log?.pages.flat() ?? []);
   // Any pinned event not in the history's pages - a post-write event pinned on the Activity tab,
   // which the history's filtered read leaves out, or an event older than the pages read so far -
   // is read by id once the history's pages are in, under the same shape the margin's Pinned tab
   // uses (`fetchPinnedEvents`), so every pinned line keeps its text and its post's marks.
   const missingEventPins =
-    log.data === undefined
+    log === undefined
       ? []
       : eventPins.filter((eventId) => !logEvents.some((one) => String(one.id) === eventId));
   const fetchedEventPins = useQuery({
