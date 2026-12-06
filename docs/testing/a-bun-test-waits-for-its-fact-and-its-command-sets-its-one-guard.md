@@ -8,7 +8,8 @@
 
 - The lint job reports these sleep forms written in a `*.test.ts`, `*.test.tsx` or `*.e2e.ts` file:
   `Bun.sleep`, `Bun.sleepSync`, `realTime`, `waitForTimeout` and promises that only wait for `setTimeout`.
-  It reports `realTime` from `@legion/test-fixtures/fake-clock`, including the fixture package's `./fake-clock` import.
+  It reports `realTime` from `@legion/test-fixtures/fake-clock` and a relative `./fake-clock` import in any package.
+  This is a choice to match the import by syntax alone.
   The matcher reads direct calls and one binding, not helper bodies.
   `span` and `quiet` of `@legion/test-fixtures/wait` use real time and remain outside this rule.
   The check requires nothing of `packages/dispatch/e2e` and `packages/dispatch/web/src`.

@@ -2983,12 +2983,19 @@ every skipped file: .github/scripts/check-biome-tree.test.sh's size cases are wh
 The whole-tree check runs .github/biome/no-test-sleep.grit, a Biome plugin that reports sleep forms written in a test file, with file and line.
 These forms are calls of `Bun.sleep`, `Bun.sleepSync`, `realTime` from `@legion/test-fixtures/fake-clock`, `waitForTimeout`, and promises that only wait for `setTimeout`.
 Such a promise is a `new Promise` whose executor only gives its resolver to `setTimeout`, a resolver of `Promise.withResolvers()` given to `setTimeout`, or a call of the `setTimeout` of `node:timers/promises`.
+The executor has one expression body, expression statement or `return` statement that is the `setTimeout` call.
+Parentheses, `void` and TypeScript wrappers may surround that call, nested in any order.
+That call's first argument is the resolver, or a callback whose body only calls it, with or without `void`.
+A resolver counts under parentheses and any nesting of `as`, `satisfies`, `<T>` and non-null `!`.
+This applies to the executor and to a `Promise.withResolvers()` resolver given to `setTimeout`.
+An executor with another statement, or a resolver passed through a variable first, is outside the rule.
 The matcher reads syntax only.
 It reports a call of `Bun.sleep`, `Bun.sleepSync` or the `setTimeout` of `node:timers/promises` that the file names directly, with or without optional chaining (`Bun?.sleep(1)`, `Bun.sleep?.(1)`), a string literal as the bracket key (`Bun["sleepSync"](1)`) or `globalThis` (`globalThis.Bun.sleep(1)`), and as a member of a `require(...)` or an `await import(...)` of its module (`require("node:timers/promises").setTimeout(10)`, `(await import("timers/promises")).setTimeout(10)`, `require("node:timers").promises.setTimeout(10)`).
 It reports such a call that the file reaches through one binding it makes of the function, of `Bun` or of its module (`bun`, `node:timers/promises`, `timers/promises`, or the `promises` of `node:timers`): a destructuring whose key is an identifier, a string literal or a computed string literal, in a `const`, `let` or `var` or in a later assignment (`const { sleep: nap } = Bun`, `const { ["sleep"]: c } = Bun`, `const { Bun: b } = globalThis`, `const { promises } = require("node:timers")`, `({ sleep: doze } = Bun)`), a `const`, `let` or `var` alias (`const clock = Bun`, `const doze = Bun.sleep`), a later assignment to a `let` or `var` (`let late; late = Bun.sleep`), an import (`import { sleep } from "bun"`, `import * as timers from "timers/promises"`, `import { promises } from "node:timers"`), and a `require(...)` or an `await import(...)` (`const later = require("node:timers/promises")`); the bound name is called itself or with the function as its member, optionally or not (`nap?.(1)`, `later["setTimeout"](10)`).
 It follows no value through a function argument, a return value, an object property, a second alias (`const other = clock`) or a computed key that is no string literal (`Bun[key]`).
 The matcher follows a bound name through the whole file, not its scope alone, and reports each call through it, so in a file that binds it so, a call of the same name bound to something else is reported too.
-The same direct and one-binding forms apply to `realTime` from `@legion/test-fixtures/fake-clock` and the fixture package's `./fake-clock` import.
+The same direct and one-binding forms apply to `realTime` from `@legion/test-fixtures/fake-clock` and a relative `./fake-clock` import in any package.
+This is a choice to match the import by syntax alone.
 The matcher does not read helper bodies.
 `span` and `quiet` of `@legion/test-fixtures/wait` use real time and remain outside this rule.
 It reads each `*.test.ts`, `*.test.tsx` and `*.e2e.ts` file outside packages/dispatch/e2e and packages/dispatch/web/src.
