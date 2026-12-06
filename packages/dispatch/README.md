@@ -419,11 +419,13 @@ The mark's request fields depend on how the run ends:
    answering attempt's `request_id`, `request_route` and `request_ms`, and `request_attempts`, the
    number of attempts the read took. Its whole step runs from the original press; its browser
    request and server part are those of the attempt that answered.
-3. An Inbox open whose result still waits at the bound for a read that is out sends its mark at
-   the bound with `request_pending: true` and that read's `request_route`. That read can be one
-   that was already out before the press, or the refetch of a list the cache held without the
-   thread's root. Only a read the result still needs can be pending: a refetch made after the
-   result had its data is not that read, even while it is still out at the bound.
+3. An Inbox open whose result still waits at the bound for its thread's own read, while that read
+   is out, sends its mark at the bound with `request_pending: true` and that read's
+   `request_route`. Its own read is the ask, the comment list, the message list or the session's
+   messages the open reads. That read can be one that was already out before the press, or the
+   refetch of a list the cache held without the thread's root. Only a read the result still needs
+   can be pending: a refetch made after the result had its data is not that read, even while it is
+   still out at the bound. A document read the result also waits on is never named.
 4. A measured Inbox open served by the cache or an untimed read names no request field. Untimed
    reads include one already out before the press and a refetch of a cached list. A measured open
    whose own read's first attempt answered with no timing ID also names no request field. It
@@ -479,12 +481,12 @@ and the Event Timing fields of a measured one.
 It carries no `press_view`: both senders send a bound mark only while the press's own view is shown.
 Its request fields are those of a measured press, without `request_attempts`, when the request
 answered before the bound; `request_route` with `request_pending: true` when it had not;
-and none for an Inbox open that can name no request of its own and whose result waits on no read
-still out.
-Only a read the open's result still needs can be pending: a read it waits on, such as one already
-out before the press, can answer before the bound while the result has not yet drawn, and a
-background refetch made after the result had its data is not that read, even while it is still
-out at the bound.
+and none for an Inbox open that can name no request of its own and whose result waits on no
+thread read still out (a document read is never named).
+Only a thread read the open's result still needs can be pending: a read it waits on, such as one
+already out before the press, can answer before the bound while the result has not yet drawn,
+and a background refetch made after the result had its data is not that read, even while it is
+still out at the bound.
 A mark that names the bound beside a draw field, or names another bound, gives no timing.
 
 The report counts each run over the bound as one event of its step, in the step's whole-step row.
@@ -493,10 +495,11 @@ and it ranks above every measured run.
 A p90 or maximum that falls on such a run reads `over 15 s`.
 A median reads `over 15 s` when its middle run is over the bound,
 and for an even count when both middle runs are.
-When only the upper middle run of an even count is over the bound, the median reads `over 15 s`
-if the measured lower middle run is at least 15 s.
-If that measured run is below 15 s, the median is unknown but at least the mean of that run and 15 s.
-It then reads `at least <n> ms`, where n is that mean,
+When only the upper middle run of an even count is over the bound, the median is unknown but at
+least the mean of the measured lower middle run and 15 s.
+It reads `over 15 s` when that mean is at least 15 s: the lower middle run is at least 15 s,
+or so close below it that the mean rounds to 15 s.
+Otherwise it reads `at least <n> ms`, where n is that mean,
 and the row's source counts the runs over the bound, as it does for a maximum over the bound.
 So no figure reads lower than what people waited.
 A p90 over the bound is above every target, so it needs a reviewed cause,

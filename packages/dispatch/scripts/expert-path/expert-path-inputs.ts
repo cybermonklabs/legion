@@ -62,8 +62,9 @@ function isWritePressName(name: TimingMarkName): name is WritePressName {
 }
 
 // The fields with which a named press's mark names its request. An Inbox open's mark with none of
-// them names no request: the cache or an earlier read drew its result, or its own read's first
-// attempt answered with no timing ID.
+// them names no request: its result came from the cache or an untimed read, its own read's first
+// attempt answered with no timing ID, or at the bound its result waited on no thread read
+// still out.
 const pressRequestFields = Object.keys(PRESS_REQUEST_FIELDS);
 
 export interface Window {

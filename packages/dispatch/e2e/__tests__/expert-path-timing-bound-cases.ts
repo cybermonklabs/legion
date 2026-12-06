@@ -180,7 +180,7 @@ test("a run over the bound counts toward the 20 events a row needs for figures",
   expect(reportRow(rows, "inbox-first", "configured").overBound).toBe(1);
 });
 
-test("a median whose upper middle run alone is over the bound and whose measured lower middle run is below it reads at least their mean", () => {
+test("a median whose upper middle run alone is over the bound reads at least the mean of its lower middle run and the bound while that mean stays below the bound", () => {
   const summary = halfOverBound();
   const { rows } = summary;
   // Measured 20 to 29, then the ten runs over the bound: the lower middle run is 29.
@@ -205,8 +205,14 @@ test("a median whose upper middle run alone is over the bound and whose measured
   checkRecord(markdown);
 });
 
-test("a median with only its upper middle run over the bound reads over 15 s when the measured lower middle run reaches the bound", () => {
-  for (const lowerMiddleMs of [15_010, PRESS_LIMIT_MS]) {
+test("a median with only its upper middle run over the bound reads over 15 s when the mean of the measured lower middle run and the bound reaches the bound", () => {
+  // The run just below the bound whose mean with the bound rounds to the bound.
+  const justBelow = PRESS_LIMIT_MS - 2 ** -39;
+  expect([justBelow < PRESS_LIMIT_MS, (justBelow + PRESS_LIMIT_MS) / 2]).toEqual([
+    true,
+    PRESS_LIMIT_MS,
+  ]);
+  for (const lowerMiddleMs of [15_010, PRESS_LIMIT_MS, justBelow]) {
     const input = inboxFirstOverBound([1, 2, 3, 4, 5, 6, 7, 8, 9, 20]);
     const summary = makeReport({
       ...input,

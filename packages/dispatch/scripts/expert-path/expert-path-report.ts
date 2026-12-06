@@ -122,17 +122,20 @@ function summaryRow(
   if (lo === undefined || hi === undefined || max === undefined || ranked === undefined) {
     throw new TimingError("Cannot rank timing samples.");
   }
+  const meanWithBound = (lo.ms + PRESS_LIMIT_MS) / 2;
   return {
     row: {
       ...row,
       // A lower middle run over the bound makes the median over it. When only the upper middle
-      // run is over the bound, a measured lower middle run at or above it does too; below it,
-      // the median is at least the mean of that run and the bound.
+      // run is over the bound, the median is at least the mean of the measured lower middle run
+      // and the bound, and it reads over the bound when that mean, as computed, is at least the
+      // bound: a lower middle run at or above the bound, or one so close below it that the mean
+      // rounds to the bound.
       median:
-        lo.overBound || (hi.overBound && lo.ms >= PRESS_LIMIT_MS)
+        lo.overBound || (hi.overBound && meanWithBound >= PRESS_LIMIT_MS)
           ? OVER_BOUND
           : hi.overBound
-            ? { atLeast: (lo.ms + PRESS_LIMIT_MS) / 2 }
+            ? { atLeast: meanWithBound }
             : lo.ms + (hi.ms - lo.ms) / 2,
       p90: ranked.overBound ? OVER_BOUND : ranked.ms,
       max: max.overBound ? OVER_BOUND : max.ms,

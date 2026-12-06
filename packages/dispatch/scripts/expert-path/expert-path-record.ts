@@ -208,8 +208,9 @@ function partAllowed(step: Step, part: string): boolean {
   );
 }
 
-// A median at least a value is the mean of a measured lower middle run below the bound and the
-// bound, so it lies from half the bound to below the bound. No other figure is one.
+// A median at least a value is the mean of a measured lower middle run and the bound, read so only
+// while that mean stays below the bound, so it lies from half the bound to below the bound. No
+// other figure is one.
 function validFigure(figure: Figure, median: boolean): boolean {
   if (figure === OVER_BOUND) return true;
   if (typeof figure === "number") return Number.isFinite(figure);
@@ -385,7 +386,7 @@ export function renderReport(
     "",
     ...context,
     "",
-    `The median averages the two middle values for an even count. The p90 is the value at rank ceil(0.9 × count). A run over the ${BOUND} bound is an event of its step and ranks above every measured run. A figure on such a run reads "${OVER_BOUND_CELL}". The median reads "${OVER_BOUND_CELL}" when its middle run is over the bound, and for an even count when both middle runs are. When only the upper middle run of an even count is over the bound, the median reads "${OVER_BOUND_CELL}" if the measured lower middle run is at least ${BOUND}. If that measured run is below ${BOUND}, the median is unknown but at least the mean of that run and ${BOUND}. It then reads "at least N ms", where N is that mean. A count below 20 gives no timing figures. An endpoint timing without a browser join is not first-screen or press-to-result time. Draw estimates stay separate from native paints and can fall before or after paint. Draw estimate width is the interval between animation callbacks. It does not bound the paint time or measure the estimate's error. Browser request, server and Event Timing intervals can overlap. Do not add them.`,
+    `The median averages the two middle values for an even count. The p90 is the value at rank ceil(0.9 × count). A run over the ${BOUND} bound is an event of its step and ranks above every measured run. A figure on such a run reads "${OVER_BOUND_CELL}". The median reads "${OVER_BOUND_CELL}" when its middle run is over the bound, and for an even count when both middle runs are. When only the upper middle run of an even count is over the bound, the median is unknown but at least the mean of the measured lower middle run and ${BOUND}. It reads "${OVER_BOUND_CELL}" when that mean is at least ${BOUND}, and otherwise "at least N ms", where N is that mean. A count below 20 gives no timing figures. An endpoint timing without a browser join is not first-screen or press-to-result time. Draw estimates stay separate from native paints and can fall before or after paint. Draw estimate width is the interval between animation callbacks. It does not bound the paint time or measure the estimate's error. Browser request, server and Event Timing intervals can overlap. Do not add them.`,
     "",
     HEADER,
     `|${" --- |".repeat(11)}`,
