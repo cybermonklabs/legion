@@ -19,12 +19,17 @@ const GUIDES = [
 ];
 const TESTING = "docs/testing";
 
+/** Every Markdown file of `directory`, as a path from the repository root, in sorted order. */
+function markdownFiles(directory: string) {
+  return readdirSync(resolve(REPO_ROOT, directory), { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
+    .map((entry) => `${directory}/${entry.name}`)
+    .sort();
+}
+
 /** Every testing rule lives in its own Markdown file beside the testing index. */
 function testingGuideFiles() {
-  const files = readdirSync(resolve(REPO_ROOT, TESTING), { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
-    .map((entry) => `${TESTING}/${entry.name}`)
-    .sort();
+  const files = markdownFiles(TESTING);
   if (files.length === 0) throw new Error(`${TESTING} has no Markdown rules`);
   return files;
 }
@@ -41,10 +46,7 @@ const ROLLBACKS = "docs/rollbacks";
 
 /** Every Markdown file of ROLLBACKS, the README among them, read from the directory as it stands. */
 function rollbackFiles() {
-  return readdirSync(resolve(REPO_ROOT, ROLLBACKS), { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
-    .map((entry) => `${ROLLBACKS}/${entry.name}`)
-    .sort();
+  return markdownFiles(ROLLBACKS);
 }
 
 /** Runs the script as a contributor does: `bun scripts/semantic-line-breaks.ts [--write] <files>`. */
