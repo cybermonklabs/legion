@@ -1371,20 +1371,20 @@ not rise for them, so the job's limit no longer holds the sum of its steps' own.
 
 ## Why the two-process job fetches main's history and the release tags
 
-The dispatch-two-builds job's step of the same name
-(.github/workflows/ci-job-dispatch-two-builds.yaml), copied as it is, for the reason the comment
+The step runs .github/scripts/fetch-main-history.sh, as the dispatch-two-builds job's step of the
+same name (.github/workflows/ci-job-dispatch-two-builds.yaml) does, for the reason the comment
 above that job's checkout gives: packages/envoy/scripts/build-dispatch-build.sh reads origin/main,
 the legion-envoy-v* tags and the history that joins them to HEAD, and the checkout takes this
-commit alone. The step fetches main and the release tags with their history but no file contents
-(--filter=blob:none, and --unshallow on the one-commit checkout), and git archive fetches a
-release's files only when a build reads them, which a restored build does not. The repository is
-public, so the fetch needs no token and the checkout keeps none. Each attempt carries 30 s, and
+commit alone. The script fetches main and the release tags with their history but no file
+contents (--filter=blob:none, and --unshallow on the one-commit checkout), and git archive fetches
+a release's files only when a build reads them, which a restored build does not. The repository
+is public, so the fetch needs no token and the checkout keeps none. Each attempt carries 30 s, and
 .github/scripts/gh-read.sh's gh_read tries the fetch again only after a fault of the network and
-only within the step's own limit, and stops at once on an answer a retry cannot change
-(dispatch://INFRA-7846). Before each attempt it ends every git process and deletes the locks a
-killed git can leave, as that job's does. e2e/tools/retention-pair.ts reads the same history and tags
-(`git merge-base HEAD origin/main`). The fetch took at most 5 s in the dispatch-two-builds jobs
-the job budget's section counts.
+only within the step's own limit, which the step passes as STEP_TIMEOUT_MINUTES, and stops at once
+on an answer a retry cannot change (dispatch://INFRA-7846). Before each attempt the script ends
+every git process and deletes the locks a killed git can leave. e2e/tools/retention-pair.ts reads
+the same history and tags (`git merge-base HEAD origin/main`). The fetch took at most 5 s in the
+dispatch-two-builds jobs the job budget's section counts.
 
 ## Why the two-process job restores go-envoy-test
 

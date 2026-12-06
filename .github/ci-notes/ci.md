@@ -4090,10 +4090,12 @@ each, and the earlier builds are built here first. Most rows run the previous bu
 legion-envoy-v* release in the history of origin/main, or the commit a dispatch names
 (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone); build-dispatch-build.sh resolves it,
 which needs main's history and the release tags, and builds it from `git archive`. The job checks
-out its own commit alone and then fetches main and the release tags with their history but none
-of their files (`--filter=blob:none`), which `git archive` fetches for a commit when it builds it:
-the whole repository, 3,242 branches and 3,710 tags on 2026-11-23, took the checkout to its
-2-minute budget in three merge groups that day (the workflow's comment has the numbers).
+out its own commit alone, and then its step "Fetch main's history and the release tags, without
+their files" runs .github/scripts/fetch-main-history.sh, which fetches main and the release tags
+with their history but none of their files (`--filter=blob:none`), which `git archive` fetches
+for a commit when it builds it: the whole repository, 3,242 branches and 3,710 tags on
+2026-11-23, took the checkout to its 2-minute budget in three merge groups that day (the
+workflow's comment has the numbers).
 The first-rollout row runs the first-rollout build instead, the newest release before the first
 that registers its schema numbers: the job pins it by its commit (FIRST_ROLLOUT_COMMIT), the
 resolve step fails when its tag, legion-envoy-v30.20.2, names another commit, and the job builds

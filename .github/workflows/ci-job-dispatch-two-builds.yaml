@@ -139,12 +139,12 @@ jobs:
       # directory: it deletes index.lock and shallow.lock alone (src/git-directory-helper.ts). So
       # the step before the second attempt ends every git process on the runner, which runs this
       # one job, and then empties the workspace, and the second attempt is a fresh clone; both run
-      # on the cut alone. The history step fetches through gh-read.sh's gh_read, each of whose
-      # attempts does the same first, asks for --unshallow only while .git/shallow is there (an
-      # attempt cut after git deepened the tree leaves none), and is bounded at 30 s; it stops at
-      # once on a permanent answer. With the checkout this small, the job's last step finds
-      # ./.github/actions/ci-ok-report in it even when the history fetch fails, so a failing
-      # merge group is reported at once.
+      # on the cut alone. The history step runs .github/scripts/fetch-main-history.sh, whose fetch
+      # goes through gh-read.sh's gh_read and each of whose attempts does the same first, asks for
+      # --unshallow only while .git/shallow is there (an attempt cut after git deepened the tree
+      # leaves none), and is bounded at 30 s; it stops at once on a permanent answer. With the
+      # checkout this small, the job's last step finds ./.github/actions/ci-ok-report in it even
+      # when the history fetch fails, so a failing merge group is reported at once.
       - id: checkout
         name: Check out the change, first try
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -191,13 +191,7 @@ jobs:
         timeout-minutes: 2 # 1.5 × 20 s
         env:
           STEP_TIMEOUT_MINUTES: 2 # this step's timeout-minutes, for gh-read.sh's ladder
-        run: |
-          source .github/scripts/gh-read.sh
-          # The brackets keep pkill and pgrep from matching the command line of this attempt's own bash.
-          gh_read bash -c 'pkill -KILL -x git || true; pkill -KILL -f "git-remote-htt[p]" || true; while pgrep -x git > /dev/null || pgrep -f "git-remote-htt[p]" > /dev/null; do sleep 1; done; find .git -name "*.lock" -delete; if [ -f .git/shallow ]; then set -- --unshallow "$@"; fi; timeout -k 5 30 git fetch "$@"' \
-            _ --no-tags --filter=blob:none origin "$(git rev-parse HEAD)" '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*' ||
-            { echo "::error::main's history and the release tags were not fetched: gh-read.sh's gh_read met a permanent answer or ran out of the step's limit."; exit 1; }
-          echo "$(git rev-list --count HEAD) commits in the history of HEAD, $(git tag --list 'legion-envoy-v*' | wc -l) release tags"
+        run: .github/scripts/fetch-main-history.sh
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         timeout-minutes: 3 # 1.5 × 105 s
@@ -529,13 +523,7 @@ jobs:
         timeout-minutes: 2 # 1.5 × 16 s
         env:
           STEP_TIMEOUT_MINUTES: 2 # this step's timeout-minutes, for gh-read.sh's ladder
-        run: |
-          source .github/scripts/gh-read.sh
-          # The brackets keep pkill and pgrep from matching the command line of this attempt's own bash.
-          gh_read bash -c 'pkill -KILL -x git || true; pkill -KILL -f "git-remote-htt[p]" || true; while pgrep -x git > /dev/null || pgrep -f "git-remote-htt[p]" > /dev/null; do sleep 1; done; find .git -name "*.lock" -delete; if [ -f .git/shallow ]; then set -- --unshallow "$@"; fi; timeout -k 5 30 git fetch "$@"' \
-            _ --no-tags --filter=blob:none origin "$(git rev-parse HEAD)" '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*' ||
-            { echo "::error::main's history and the release tags were not fetched: gh-read.sh's gh_read met a permanent answer or ran out of the step's limit."; exit 1; }
-          echo "$(git rev-list --count HEAD) commits in the history of HEAD, $(git tag --list 'legion-envoy-v*' | wc -l) release tags"
+        run: .github/scripts/fetch-main-history.sh
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         timeout-minutes: 2 # 1.5 × 35 s

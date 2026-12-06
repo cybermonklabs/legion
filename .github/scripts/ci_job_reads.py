@@ -821,7 +821,10 @@ pattern=$(../../{TAGGED_TESTS} twobuild ./cmd/dispatch)
 # TAG_RUNS entry are the Go step's.
 TWO_BUILDS_SAME_JOB = "dispatch-two-builds-same"
 TWO_BUILDS_SAME_STEP = "Two-build tests of the Dispatch server against its own build"
+# The step both jobs fetch main's history and the release tags in, before any build, and the script
+# it runs; dispatch-browser.yaml's multiprocess job runs the same script in its step of that name.
 TWO_BUILDS_HISTORY_STEP = "Fetch main's history and the release tags, without their files"
+MAIN_HISTORY_FETCH = ".github/scripts/fetch-main-history.sh"
 BROKER_MP_STEP = "Two-process tests of the secrets broker"
 BROKER_MP_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} multiprocess ./cmd/cipherd)
@@ -1021,8 +1024,9 @@ def two_builds_same_step():
 def two_builds_go_reads():
     """What the two-build job's Go step reads beyond its closure and the //ci:reads lines of the
     twobuild files: the script its -run comes from, the script that wrote the previous build it
-    runs against, the gh_read its history step fetches main through, the checks of the Postgres it
-    runs on, and the Go and the Bun install its CLI test runs this tree's dispatch command with."""
+    runs against, the script its history step runs and the gh_read that script fetches main
+    through, the checks of the Postgres it runs on, and the Go and the Bun install its CLI test runs
+    this tree's dispatch command with."""
     event_reads = (
         install_gotestsum(TWO_BUILDS_JOB) + go_test_events(TWO_BUILDS_JOB)
         + install_gotestsum(TWO_BUILDS_SAME_JOB, job_file(TWO_BUILDS_JOB))
@@ -1040,10 +1044,13 @@ def two_builds_go_reads():
          "`packages/envoy/scripts/build-dispatch-build.sh#install-frozen-bun.sh` runs it in the archive of each build "
          f"{at(TWO_BUILDS_JOB, 'Build the previous build')} and "
          f"{at(TWO_BUILDS_SAME_JOB, 'Build this tree as the previous build', job_file(TWO_BUILDS_JOB))} make"),
-        (GH_READ,
+        (MAIN_HISTORY_FETCH,
          f"{at(TWO_BUILDS_JOB, TWO_BUILDS_HISTORY_STEP)} and "
-         f"{at(TWO_BUILDS_SAME_JOB, TWO_BUILDS_HISTORY_STEP, job_file(TWO_BUILDS_JOB))} source it and fetch "
-         "main's history through its gh_read"),
+         f"{at(TWO_BUILDS_SAME_JOB, TWO_BUILDS_HISTORY_STEP, job_file(TWO_BUILDS_JOB))} run it, which fetches "
+         "main's history and the release tags the previous build is resolved from"),
+        (GH_READ,
+         "`.github/scripts/fetch-main-history.sh#gh-read.sh` sources it, and fetches main's history through its "
+         "gh_read"),
     ) + ceiling_reads(TWO_BUILDS_JOB) + service_settings_reads(TWO_BUILDS_JOB) + setup_go(TWO_BUILDS_JOB, f"{ENVOY}/go.mod") + bun_job(TWO_BUILDS_JOB) + event_reads
 
 
@@ -2770,6 +2777,9 @@ BROWSER_MP_TWO_BUILDS = "Browser-test the two-builds rows against the previous r
 BROWSER_MP_RESOLVE = "Resolve the previous build's commit"
 BROWSER_MP_PREVIOUS = "Build the previous build"
 BROWSER_MP_RETENTION = "Find the retention pair the roll rows need"
+# The step before them that fetches main's history and the release tags they read, by the name and
+# the script of the two-builds jobs' own.
+BROWSER_MP_HISTORY = TWO_BUILDS_HISTORY_STEP
 BROWSER_EMBEDDER_SPECS = "Browser-test the bar's two tiers against a counting embedder"
 BROWSER_MP_BUILD = "Build the Dispatch server"
 BROWSER_EMBEDDER_BUILD = "Build the Dispatch server for the embedder lane"
@@ -3135,9 +3145,13 @@ def browser_gate(filter, job):
          f"{at_browser(BROWSER_VERDICT_STEP, BROWSER_MERGE)} runs it to fail the job on an "
          "upstream result that is neither success nor skipped and on a failed row in the "
          "merged report"),
+        (MAIN_HISTORY_FETCH,
+         f"{at_browser(BROWSER_MP_HISTORY, BROWSER_MP)} runs it, which fetches main's history and the release "
+         f"tags {at_browser(BROWSER_MP_RESOLVE, BROWSER_MP)} resolves the previous release from"),
         (".github/scripts/gh-read.sh",
          "`.github/scripts/dispatch-browser-run-reads.sh#$script_dir/gh-read.sh` sources it, so the merge job's read of its own attempt's "
-         "jobs takes its retry ladder, and the blobs-refused mode makes no request"),
+         "jobs takes its retry ladder, and the blobs-refused mode makes no request; "
+         "`.github/scripts/fetch-main-history.sh#gh-read.sh` sources it too, and fetches main's history through its gh_read"),
         (f"{ENVOY}/internal/tests3/one-collection.sh",
          f"`.github/scripts/dispatch-browser-wait-for-store.sh#packages/envoy/internal/tests3/one-collection.sh`, which {at_browser(BROWSER_WAIT_STORE_STEP)} runs, "
          f"and {at_browser(BROWSER_STORE_CHECK_STEP)} run it on the file store the shard job starts"),
