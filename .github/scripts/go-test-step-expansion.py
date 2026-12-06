@@ -163,7 +163,6 @@ from __future__ import annotations
 
 import hashlib
 import itertools
-import json
 import re
 import shlex
 import subprocess
@@ -173,7 +172,7 @@ from pathlib import Path
 
 import yaml
 from audited_scripts import Unreadable, names_audited, reading_of
-from ci_filter_coverage import as_go_test, called_workflows, script_lines, step_workdir
+from ci_filter_coverage import as_go_test, called_workflows, model_test_specs, script_lines, step_workdir
 from go_test_step_exceptions import EXCEPTIONS, MODELS_STEP, MODELS_WORKFLOW, Exception_
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -337,18 +336,21 @@ def documents() -> dict:
 
 
 def model_steps(path: str, job: str, name: str, script: str) -> list[Step]:
-    """The model command reads Go packages and test filters from its manifest."""
-    if not re.search(r"(?m)^\s*python3 tests/models/models\.py run --all\b", script):
-        raise Refused(f"{path}'s {job} / {name}: expected the command to run the model manifest")
+    """List the manifest's Go tests across all legs of each model."""
+    if not re.search(r'(?m)^\s*"\$RUNNER_TEMP/models" run "\$MODEL" \$\{MODEL_LEG:\+--leg "\$MODEL_LEG"\}'
+                     r' --depth "\$MODELS_DEPTH" --enforce-limit(?:\s|$)', script):
+        raise Refused(f"{path}'s {job} / {name}: expected the command to run the selected model "
+                      "with optional --leg and required --enforce-limit")
     try:
-        models = json.loads((ROOT / MODELS_MANIFEST).read_text())["models"]
-        return [
-            Step(path, job, name, test["module"],
-                 shlex.join(["go", "test", "-json", "-count=1", "-run", test["run"], test["package"]]))
-            for model in models for test in model.get("go_tests", [])
-            if test["module"] in MODULE_DIRS and test["name"] in {p.get("go_test") for p in model["properties"]}
-        ]
-    except (KeyError, OSError, ValueError, TypeError) as exc:
+        steps = []
+        for model, module, package, pattern, tags in model_test_specs(ROOT):
+            if module not in MODULE_DIRS:
+                continue
+            argv = ["go", "test", *(["-tags", ",".join(tags)] if tags else []),
+                    "-trimpath", "-count=1", "-json", "-run", pattern, package]
+            steps.append(Step(path, job, name, module, shlex.join(argv), row=model))
+        return steps
+    except (KeyError, OSError, ValueError, TypeError, AttributeError, RecursionError) as exc:
         raise Refused(f"{path}'s {job} / {name}: cannot read {MODELS_MANIFEST}: {exc}") from exc
 
 

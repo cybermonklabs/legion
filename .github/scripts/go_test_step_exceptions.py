@@ -151,7 +151,7 @@ EXCEPTIONS = (
         requirement=(
             "R4 (dispatch://INFRA-6551/spec): formal-models runs the airlock's seed comparisons "
             "and fuzzing with AIRLOCK_MODEL set. The ordinary Envoy legs list the same tests, "
-            "but they skip there without the model, as EXPECTED_SKIPS records."
+            "but the tests skip there without the model, as EXPECTED_SKIPS records."
         ),
     ),
     Exception_(

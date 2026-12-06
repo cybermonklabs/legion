@@ -1,47 +1,25 @@
-# The model manifest supplies the job's model inputs and Go test packages.
+# The formal_models filter's gate: what job formal-models reads.
 job = "formal-models"
-manifest = "tests/models/manifest.json"
-command = "tests/models/models.py"
-models = targets(manifest, "models")
-model_run = at(job, "Run the formal models")
-fixture_run = at(job, "Run the fixture simulation as in a pod")
-
-
-def tree_or_file(path):
-    return f"{path}/**" if Path(path).is_dir() else path
-
-
-GATE = gate("formal_models", job, runs=[
-    script_run(command, "argv = ['go', 'test', '-json', '-count=1', '-run', pattern]",
-               f"{model_run}; {fixture_run} uses the same command but skips the Go stage",
-               test["module"], [test["package"]], env={"GOWORK": "off", "GOOS": "linux", "GOARCH": "arm64"})
-    for model in models for test in model.get("go_tests", [])
+workflow = job_file(job)
+legs = "formal-models-legs"
+select = at(job, "Select models")
+build = 'go -C tools build -o "$RUNNER_TEMP/models" ./models/cmd/models'
+GATE = gate("formal_models", job, runs=formal_model_runs(workflow, legs), exact=[
+    pinned_step(inner, step, ".", build, [("tools", ["./models/cmd/models"], build, {"mode": "build"})], workflow)
+    for inner, step in ((job, "Build the models command for selection"), (legs, "Build the models command"))
 ], reads=reads(
-    (manifest, f"{model_run} reads the model manifest"),
-    (command, model_run),
-    ("tests/models/models_test.py", at(job, "Test the models command")),
-    (".github/actions/install-model-tools/**", at(job, "./.github/actions/install-model-tools")),
-    (".github/actions/install-elan/**", at(job, "./.github/actions/install-elan")),
-    (".github/scripts/edited-migrations-base.sh", f"{model_run} finds the router's base commit through it"),
-    (".github/scripts/fetch-depth-if-shallow.sh", "`.github/scripts/edited-migrations-base.sh` uses it to fetch the base commit"),
-    (".github/workflows/formal-models-deep.yaml", "the scheduled caller selects this job's deeper bounds"),
-    (".github/ci-tools.yaml",
-     "`.github/actions/install-model-tools/install.sh#ci_tools_fetch` reads the pinned model tool rows; "
-     "`.github/actions/install-elan/install.sh#ci_tools_fetch` reads elan or elan-aarch64"),
-    (".github/scripts/ci-tools.sh",
-     "`.github/actions/install-model-tools/install.sh#ci_tools_fetch` uses the shared fetch helper; "
-     "`.github/actions/install-elan/install.sh#source` sources it to fetch the pinned elan tarball"),
+    ("tests/models/**", at(job, "Validate the model manifest")),
+    ("tools/models/**", f"{select} and both depths run the Go command"),
+    (".github/scripts/edited-migrations-base.sh", f"{select} finds the base of a pull request or a merge group through it"),
+    (".github/scripts/fetch-depth-if-shallow.sh", "the base script fetches the base through it"),
+    (".github/actions/install-elan/**", at(legs, "./.github/actions/install-elan", workflow)),
+    (".github/ci-tools.yaml", "`.github/actions/install-elan/install.sh#ci_tools_fetch` installs the tarball of the elan row, or "
+                              "of elan-aarch64 on an arm64 runner"),
+    (".github/scripts/ci-tools.sh", "`.github/actions/install-elan/install.sh#source` sources it, and ci_tools_fetch "
+                                    "reads that row's two sources"),
     (f"{ENVOY}/internal/cipher/proxyrules/lean/lean-toolchain",
-     f"{at(job, 'elan-cache')}: the cache key hashes the Lean toolchain pin"),
-) + reads(*(
-    (tree_or_file(path), f"{model_run} reads model {model['id']}'s {kind} from the manifest")
-    for model in models
-    for kind, paths in (
-        ("directory", [model["dir"]]),
-        ("modelled code", model["code"]),
-        ("fault patch", [fault["patch"] for fault in model["faults"]]),
-        ("input", [item["path"] for item in model["inputs"]]),
-        ("axioms script", [model["lean"]["axioms_script"]] if model["kind"] == "lean" else []),
-    )
-    for path in paths
-)) + setup_go(job, f"{ENVOY}/go.mod") + go_test_events(job))
+     f"{at(legs, 'elan-cache', workflow)}: the elan fill and every Lean leg use this one toolchain's hash"),
+) + setup_go(job, "tools/go.mod") + setup_bun(legs, workflow)
+  + install_model_tools(legs, workflow, "Run the formal models")
+  + service_settings_reads(legs, workflow) + go_test_events(legs, workflow))
+GATE = with_reads(GATE, model_validation_reads("the generated inputs validated by the models command"))
