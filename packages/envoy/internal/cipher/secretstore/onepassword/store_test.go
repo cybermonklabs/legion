@@ -224,12 +224,8 @@ func TestADescribesReadIsWhatTheNextValueReadKeeps(t *testing.T) {
 	}
 }
 
-// TestAMissPathDescribeAnswersFromTheLastListWithinTheReadLag: a Describe with WithinReadLag, the
-// miss path's reread, makes no call within ReadLag of the store's last List: a title that List did
-// not answer is ErrNotFound, one an item took since among them, and one it answered with no value
-// is that listing. Past ReadLag it lists the vault again and answers what the vault holds. Control:
-// a Describe without it, the reread that follows a write, asks the vault and answers the new item
-// at once.
+// A miss-path Describe uses the last List even past ReadLag. A fresh Describe still
+// sees a write immediately, and the next List makes it visible to the miss path too.
 func TestAMissPathDescribeAnswersFromTheLastListWithinTheReadLag(t *testing.T) {
 	at := clocktest.New(time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC))
 	fake := &onepasswordtest.Fake{Now: at.Now}
@@ -264,8 +260,16 @@ func TestAMissPathDescribeAnswersFromTheLastListWithinTheReadLag(t *testing.T) {
 
 	later := fake.Hold(onepassword.Item{Title: testPrefix + "later-key", Credential: "v", Cipher: owned()})
 	at.Advance(onepassword.ReadLag)
+	lists, gets = client.mark()
+	if ls, err := store.Describe(ctx, later.Title, lagged); !errors.Is(err, secretstore.ErrNotFound) {
+		t.Fatalf("miss-path Describe past ReadLag = %+v, %v; want the last List's absence", ls, err)
+	}
+	if n, got := client.since(lists, gets); n != 0 || len(got) != 0 {
+		t.Fatalf("miss-path Describe past ReadLag made %d Lists and Gets %v", n, got)
+	}
+	list(t, store, secretstore.ReadOptions{})
 	if ls, err := store.Describe(ctx, later.Title, lagged); err != nil || !ls.HasCurrentValue {
-		t.Fatalf("Describe(%s) with WithinReadLag past ReadLag = %+v, %v; want the item the vault holds now", later.Title, ls, err)
+		t.Fatalf("miss-path Describe after the next List = %+v, %v; want the new item", ls, err)
 	}
 }
 

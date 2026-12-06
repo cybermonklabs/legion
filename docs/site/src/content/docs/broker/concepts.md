@@ -852,9 +852,10 @@ broker does not serve yet, which makes it reread that one name before refusing i
 rereads at once per session in each broker process, refilled one every ten seconds:
 `DefaultMissRereads` in `packages/envoy/internal/cipher/requests/machine_state.go`), so a secret
 created a moment ago is served on its first request. On a 1Password store, which keeps to a daily
-budget of requests, that request's reread answers the broker's last read of the vault, up to six
-minutes old, so a secret made since without `agent-secrets secret`, as in the 1Password app, is
-served from the next reload ([Operate](/legion/broker/operate/#what-to-run)).
+budget of requests, that request's reread answers the broker's last good read of the vault.
+It makes no call even if reloads fail and that read is older than six minutes. A secret made
+since without `agent-secrets secret`, as in the 1Password app, is served from the next successful
+reload ([Operate](/legion/broker/operate/#what-to-run)).
 
 The reread route tells a caller what the broker now serves only when an enrolled session signs
 the call. A call with no proof is answered `202` with `"accepted":true` and one fixed `reason` at

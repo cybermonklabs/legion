@@ -102,9 +102,10 @@ type ReadOptions struct {
 	IncludeDeleted bool
 	// Versions fills Listing.Versions, which may cost a call of its own per secret.
 	Versions bool
-	// WithinReadLag lets Describe answer what the store's last List kept, as current within the
-	// store's read lag (Reader.Read), rather than ask its service again. The broker sets it on the
-	// reread a session's request makes for a name the live policy does not serve
+	// WithinReadLag lets Describe answer what the store's last List kept instead of asking
+	// its service again. Freshness follows the last good reload, even when reloads fail;
+	// it does not extend the value read's lag. The broker sets it on the reread a session's
+	// request makes for a name the live policy does not serve
 	// (policy.Current.RefreshUnserved), which any session may make every few seconds, and never on
 	// the reread that follows a write, whose caller must see that write. A store with no read lag
 	// has nothing kept to answer from, and ignores it.

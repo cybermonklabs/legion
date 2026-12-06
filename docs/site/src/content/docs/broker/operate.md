@@ -286,11 +286,13 @@ The broker counts each call of 1Password as one request. A reload lists the vaul
 full only the items that changed since the replica last read them, and a value read answers the
 item the replica keeps for up to six minutes after its last list, one reload and a minute: an item
 changed or archived in that time is released as it was until the next reload, which drops or
-refreshes its grants. A session's request for a name the broker does not serve, which makes the
-broker reread that name, is answered from the replica's last list in those six minutes too, with
-no request, however many sessions ask: a secret made since is served from the next reload rather
-than on its first request. The reread `agent-secrets secret` asks for after each write asks the
-vault, so a write it makes is served at once.
+refreshes its grants. A session's request for a name the broker does not serve rereads the
+replica's last list with no call, whatever that list's age. A secret made since is served from
+the next successful reload, not its first request. Failed reloads keep the last good policy
+and report `agent secret policy load failed; previous policy kept`. Failed vault lists are retried at most once
+a minute per replica; value reads past six minutes fail during that backoff rather than
+serve an older kept value. The reread `agent-secrets secret` asks for after a write asks the
+vault, subject to the reread budget below.
 Revoking a leaked secret on this store, by archiving or deleting its item, works like this.
 
 - Its value stops flowing within six minutes, held budget or not: a value read is never held, so once the replica's kept copy is older than that, the read asks the vault, which no longer holds the item, and fails.
