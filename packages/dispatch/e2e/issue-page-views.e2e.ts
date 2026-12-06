@@ -212,7 +212,6 @@ import {
   requestApproval,
   reviewArtifact,
 } from "./api";
-import { blockId } from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import { asPlanner } from "./issue-layout-seed-support";
 import { planTaskBlockId, requirementBlockId, specBlockRef } from "./issue-layout-seed-text";
@@ -1491,8 +1490,8 @@ function headingPlaces(
       return [
         middle,
         ["an open question", seed.asks.open],
-        ["the reader's answer", seed.decisionAsks.answered],
-        ["bob's answer", seed.decisionAsks.chose],
+        ["the reader's answer", seed.decisions.answered],
+        ["bob's answer", seed.decisions.chose],
       ];
   }
 }
@@ -3516,10 +3515,7 @@ test("A21 each decision has one place: its line in Spec holds its parts, its who
         `the ${kind} decision's link did not open Decisions: ${page.url()}`
       ).toBe(true);
       // A person's decision is their answered question's entry.
-      const entry = rowOf(
-        page,
-        kind === "answered" ? seed.decisionAsks.answered : seed.decisions[kind]
-      );
+      const entry = rowOf(page, seed.decisions[kind]);
       await expect(entry, `the ${kind} decision's entry does not hold the focus`).toBeFocused();
       await expect(entry, `the ${kind} decision's entry is not in view`).toBeInViewport();
       // Whole under all that stays at the top: the view row, and the heading line under it, which
@@ -4488,15 +4484,11 @@ test("F3 a decision another session deletes leaves the focus on the body, the pa
     await expect(row, "the decision took no focus").toBeFocused();
     const before = await focusNow(page);
     const at = issue.decisions.indexOf(focused);
-    const paragraph = await blockId(issue.decisionsArtifactId, issue.paragraphs[at] ?? "");
     await settleAfter(page, async () => {
       await editArtifact(
-        issue.decisionsArtifactId,
+        issue.specArtifactId,
         {
-          ops: [
-            { block: issue.headings[at] ?? "", op: "delete" },
-            { block: paragraph, op: "delete" },
-          ],
+          ops: [{ block: issue.decisionBlocks[at] ?? "", op: "delete" }],
         },
         asPlanner
       );

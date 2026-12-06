@@ -27,8 +27,8 @@
  *   nests its entry under that question's (`contents-entries.ts`); a comment's anchor places
  *   nothing (`tree-drafts.ts`'s `addTurns`), so a quoted thread stands at the first level.
  * - **Decisions** in each part of root R2's Decisions (open questions, waiting for review, the
- *   reader's, others', the agents' that no statement rests on), and decisions of `decisions.md`
- *   tied to statements in each kind the design's part 5.2 names (`DECISIONS`).
+ *   reader's, others', the agents' that no statement rests on): answered asks and `decision`
+ *   blocks of the spec tied to statements in the kinds the design's part 5.2 names (`DECISIONS`).
  * - **600 comments**, three pages of 200: 200 threads the reader began, 78 of them six levels
  *   deep and two five, and one first-level comment of an agent's, longer than any screen, with a
  *   reply of the reader's under it: the outline draws no thread of agents' alone, which is the
@@ -90,9 +90,15 @@ import {
   retractCheckResult,
   userHeaders,
 } from "./api";
-import { blockId } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { asPlanner, HEAD_SHA, pause, recorderActor, STRAY_SHA } from "./issue-layout-seed-support";
+import {
+  asPlanner,
+  awaitBlockAsk,
+  HEAD_SHA,
+  pause,
+  recorderActor,
+  STRAY_SHA,
+} from "./issue-layout-seed-support";
 import {
   checkBlockId,
   planTaskBlockId,
@@ -245,8 +251,8 @@ export const HASH_OPENING =
 export const WORD_ENDS_OPENING =
   "theorem-labs/agent-infra#4693 adds a cut at a word, as thread 6 of the reader says.";
 
-/** The last word of the longest decision of `decisions.md`: an agent's that the reader kept, so it
- *  does not wait for review (A25). */
+/** The last word of the spec's longest decision: an agent's that the reader kept, so it does not
+ *  wait for review (A25). */
 const LONG_DECISION_WORDS = 600;
 export const LONG_DECISION_LAST_WORD = `rule${LONG_DECISION_WORDS}.`;
 
@@ -318,20 +324,20 @@ function checkPlans(): CheckPlan[] {
 
 const CHECK_PLANS = checkPlans();
 
-/** The words of the decisions `decisions.md` holds, each tied to statements in one kind of the
- *  design's part 5.2. */
+/** The words of the spec's answered asks and decision blocks, each tied to statements in one
+ *  kind of the design's part 5.2. */
 export const DECISIONS = {
   /** A person's, with a written answer: the reader's own. */
   answered: {
     answer:
       "All of them, the bookmarks included. A reader who saved an address still reaches the same place.",
-    heading: "Keep every address the old page answered",
+    block: "q-views-answered",
     question: "Which addresses must the new page still answer?",
     statements: [11, 18],
   },
   /** A person's, with an option alone: bob's, who wrote no answer. */
   chose: {
-    heading: "Draw the view row on one line",
+    block: "q-views-chose",
     option: "One line",
     options: ["One line", "Two lines"],
     question: "How many lines does the view row take?",
@@ -345,7 +351,7 @@ export const DECISIONS = {
     rest: "It reads the tree once and draws every row from it.",
     statements: [13, 18],
   },
-  /** An agent's the reader kept, the longest decision of the document. */
+  /** An agent's the reader kept, the longest decision of the spec. */
   kept: {
     heading: "Name every state with a word and a shape",
     /** The words after its first two sentences, which make it the longest decision. */
@@ -378,11 +384,10 @@ export const DECISIONS = {
   },
 } as const;
 
-/** A decision of `decisions.md` that cites two of the issue's questions and shapes no statement,
- *  so it stands under the first and, in Conversation, its one other parent is the second: a
- *  question, which has no number (A22). The two are the questions of the person's decisions
- *  `DECISIONS.answered` and `DECISIONS.chose`, which the page draws as their decisions, so it adds
- *  an entry to no part of Decisions. */
+/** A decision block that cites two of the issue's questions and shapes no statement (A22).
+ *  The two are the questions of `DECISIONS.answered` and `DECISIONS.chose`, which the page draws
+ *  as the person's own decisions. The current schema cannot place a decision under both:
+ *  `from_ask` names one ask, so the two citations stay in its words without a placement tie. */
 export const WEIGHED_DECISION = {
   heading: "Weigh each count against the two questions asked",
 } as const;
@@ -397,7 +402,6 @@ export interface ViewsSeed {
   readonly children: readonly string[];
   readonly repository: string;
   readonly slugs: {
-    readonly decisions: string;
     readonly plan: string;
     readonly spec: string;
     readonly verification: string;
@@ -456,12 +460,10 @@ export interface ViewsSeed {
     readonly open: string;
     readonly specQuestion: string;
   };
-  /** The node id of each decision of `decisions.md`, by its kind in `DECISIONS`. */
+  /** Each decision's drawn node: an answered ask's spec block, or a `decision` block. */
   readonly decisions: Readonly<Record<keyof typeof DECISIONS, string>>;
-  /** The id of each ask a person's decision answers. */
-  readonly decisionAsks: { readonly answered: string; readonly chose: string };
   /** The node id of the decision that cites both of those questions and shapes no statement
-   *  (`WEIGHED_DECISION`), whose one other parent has no number. */
+   *  (`WEIGHED_DECISION`); A22 still requires the two parents the schema cannot write. */
   readonly weighed: string;
   /** The statement whose words changed after its decision named it. */
   readonly changedSince: string;
@@ -596,22 +598,39 @@ function planDocument(key: string): string {
   return `How the views get built.\n\n${blocks.join("\n\n")}\n`;
 }
 
-function decisionsDocument(key: string, asks: { answered: string; chose: string }): string {
-  const shapes = (statements: readonly number[]) =>
-    statements.length === 0
-      ? ""
-      : ` Shapes ${statements.map((one) => specBlockRef(key, requirementBlockId(one))).join(" and ")}.`;
+function decisionsPart(key: string, asks: { answered: string; chose: string }): string {
+  const decision = (
+    one: { readonly heading: string; readonly statements: readonly number[] },
+    words: string,
+    attributes = "",
+    ending = ""
+  ) => {
+    const shaped = one.statements.map((index) => specBlockRef(key, requirementBlockId(index)));
+    const ties = shaped.length === 0 ? "" : ` shaped="${shaped.join(" ")}"`;
+    const named = shaped.length === 0 ? "" : ` Shapes ${shaped.join(" and ")}.`;
+    return `:::decision{#${crypto.randomUUID()}${ties}${attributes}}\n### ${one.heading}\n\n${words}${named}${ending}\n:::`;
+  };
   const d = DECISIONS;
-  return `${[
-    `## ${d.answered.heading}\n\nDecided in dispatch://${key}/ask/${asks.answered}.${shapes(d.answered.statements)}`,
-    `## ${d.chose.heading}\n\nDecided in dispatch://${key}/ask/${asks.chose}.${shapes(d.chose.statements)}`,
-    `## ${d.waiting.heading}\n\n${d.waiting.firstSentence} ${d.waiting.rest}${shapes(d.waiting.statements)}`,
-    `## ${d.kept.heading}\n\nA word and a shape carry every state. ${d.kept.rest}${shapes(d.kept.statements)}\n\n${d.kept.reasons}`,
-    `## ${d.changed.heading}\n\n${d.changed.words}${shapes(d.changed.statements)}`,
-    `## ${d.unsure.heading}\n\nThe reader folds what they choose to fold.\n\n${d.unsure.unsure}${shapes(d.unsure.statements)}`,
-    `## ${d.untied.heading}\n\nEvery word the page draws stands in one table.`,
-    `## ${WEIGHED_DECISION.heading}\n\nDecided in dispatch://${key}/ask/${asks.answered} and dispatch://${key}/ask/${asks.chose}.`,
-    `## Replaced\n\n### ${d.replaced.heading}\n\nReplaced by the tree above.${shapes(d.replaced.statements)}`,
+  return `## Decisions\n\n${[
+    decision(d.waiting, `${d.waiting.firstSentence} ${d.waiting.rest}`),
+    decision(
+      d.kept,
+      `A word and a shape carry every state. ${d.kept.rest}`,
+      "",
+      `\n\n${d.kept.reasons}`
+    ),
+    decision(d.changed, d.changed.words),
+    decision(
+      d.unsure,
+      `The reader folds what they choose to fold.\n\n${d.unsure.unsure}`,
+      ' uncertainty="high"'
+    ),
+    decision(d.untied, "Every word the page draws stands in one table."),
+    decision(
+      { ...WEIGHED_DECISION, statements: [] },
+      `Decided in dispatch://${key}/ask/${asks.answered} and dispatch://${key}/ask/${asks.chose}.`
+    ),
+    decision(d.replaced, "Replaced by the tree above.", ' replaced="true"'),
   ].join("\n\n")}\n`;
 }
 
@@ -737,24 +756,44 @@ async function seedResults(key: string, verificationId: string): Promise<void> {
 }
 
 /** The 135 asks, 47 of them answered, and every open one handed to bob, so none waits on the
- *  reader. Answers the ids of the two a person's decision names. */
-async function seedAsks(key: string): Promise<{ answered: string; chose: string; open: string }> {
-  const created = VIEWS_SIZES.asks - 1;
-  const asks = await inTens(created, async (at) => {
-    const d = DECISIONS;
-    const input =
-      at === 0
-        ? { question: d.answered.question, urgency: "high" }
-        : at === 1
-          ? {
-              options: d.chose.options.map((label) => ({ label })),
-              question: d.chose.question,
-              urgency: "med",
-            }
-          : { question: `Which way does part ${at + 1} of the views go?`, urgency: "med" };
+ *  reader. The two tied decisions are spec ask blocks: their `shaped` attributes belong to the
+ *  ask nodes, and their answers are the person's decisions rather than agent restatements. */
+async function seedAsks(
+  key: string,
+  specId: string
+): Promise<{ answered: string; chose: string; open: string }> {
+  const d = DECISIONS;
+  const answeredShapes = d.answered.statements
+    .map((index) => specBlockRef(key, requirementBlockId(index)))
+    .join(" ");
+  const choseShapes = d.chose.statements
+    .map((index) => specBlockRef(key, requirementBlockId(index)))
+    .join(" ");
+  await editArtifact(
+    specId,
+    {
+      ops: [
+        {
+          after: "end",
+          markdown:
+            `:::ask{#${d.answered.block} urgency="high" shaped="${answeredShapes}"}\n${d.answered.question}\n:::\n\n` +
+            `:::ask{#${d.chose.block} urgency="med" shaped="${choseShapes}"}\n${d.chose.question}\n\n` +
+            `${d.chose.options.map((label) => `- ${label}`).join("\n")}\n:::\n`,
+          op: "insert",
+        },
+      ],
+    },
+    asPlanner
+  );
+  const [answered, chose] = await Promise.all([
+    awaitBlockAsk(key, d.answered.block),
+    awaitBlockAsk(key, d.chose.block),
+  ]);
+  const otherAsks = await inTens(VIEWS_SIZES.asks - 3, async (at) => {
+    const input = { question: `Which way does part ${at + 3} of the views go?`, urgency: "med" };
     return (await createAsk(key, input, asPlanner)).id;
   });
-  const [answered = "", chose = ""] = asks;
+  const asks = [answered, chose, ...otherAsks];
   await answerAsk(answered, {
     expected_edited_at: null,
     selected: [],
@@ -795,22 +834,24 @@ async function seedAsks(key: string): Promise<{ answered: string; chose: string;
   return { answered, chose, open: open[0] ?? "" };
 }
 
-/** The decisions document, the Keep, the Change, and the statement rewritten after its tie. */
+/** The spec's decision blocks, their Keep, and the statement rewritten after its tie.
+ *  The shared agent token proves no author, preserving A21's unknown-author lines. */
 async function seedDecisions(
   key: string,
   specId: string,
   asks: { answered: string; chose: string }
-): Promise<string> {
-  const written = await createIssueArtifact(key, {
-    content: decisionsDocument(key, asks),
-    name: "decisions.md",
-  });
-  const decisionsId = written.artifact.id;
-  const keptBlock = await blockId(decisionsId, `## ${DECISIONS.kept.heading}`);
-  const kept = ((await getIssueDecisions(key)).decisions ?? []).find(
-    (one) => one.block_id === keptBlock
+): Promise<void> {
+  await editArtifact(
+    specId,
+    { ops: [{ after: "end", markdown: decisionsPart(key, asks), op: "insert" }] },
+    asPlanner
   );
-  await keepDecision(decisionsId, keptBlock, kept?.text_sha256 ?? "");
+  const kept = ((await getIssueDecisions(key)).entries ?? []).find(
+    (one) => one.kind === "agent" && one.text.includes(`### ${DECISIONS.kept.heading}\n`)
+  );
+  const keptBlock = kept?.document?.block_id ?? "";
+  held(keptBlock !== "", "the spec holds no decision to Keep");
+  await keepDecision(specId, keptBlock, kept?.text_sha256 ?? "");
   await editArtifact(specId, {
     ops: [
       {
@@ -820,19 +861,18 @@ async function seedDecisions(
       },
     ],
   });
-  return decisionsId;
 }
 
 /** The 600 comments: 200 threads of the reader's - one quoting the spec's question, one under an
  *  open question, and one that asks a change of a decision - 78 of them five replies deep and
  *  two four, and the agent's long comment at the first level with the reader's reply to it. */
-async function seedComments(key: string, decisionsId: string, question: string): Promise<void> {
+async function seedComments(key: string, question: string): Promise<void> {
   await createComment(key, {
     anchor: { artifact: "spec", quote: SPEC_QUESTION },
     body: "This note of the reader's hangs under the spec's question.",
   });
   await createComment(key, {
-    anchor: { artifact: decisionsId, quote: DECISIONS.changed.words },
+    anchor: { artifact: "spec", quote: DECISIONS.changed.words },
     body: DECISIONS.changed.change,
   });
   // Written before the reader's plain threads, so the last of those is still the outline's last
@@ -941,10 +981,11 @@ async function writeViewsSeed(): Promise<void> {
     name: "verification.md",
   });
   await createIssueArtifact(key, { content: planDocument(key), name: "plan.md" });
-  const asks = await seedAsks(key);
-  const decisionsId = await seedDecisions(key, parent.primary_artifact_id ?? "", asks);
+  const specId = parent.primary_artifact_id ?? "";
+  const asks = await seedAsks(key, specId);
+  await seedDecisions(key, specId, asks);
   await seedResults(key, verification.artifact.id);
-  await seedComments(key, decisionsId, asks.open);
+  await seedComments(key, asks.open);
   await seedLanding(key);
 }
 
@@ -973,7 +1014,6 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
     return found ?? "";
   };
   const slugs = {
-    decisions: slug("decisions", issue.decisions_artifact_id),
     plan: slug("plan", issue.plan_artifact_id),
     spec: slug("spec", issue.primary_artifact_id),
     verification: slug("Verification", issue.verification_artifact_id),
@@ -1066,18 +1106,31 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
     (ask) => ask.state === "open" && ask.waiting_on_person === VIEWS_READER
   ).length;
   held(waiting === 0, `${waiting} of ${key}'s open asks wait on the reader`);
-  const askOf = (question: string) => asks.find((ask) => ask.question === question)?.id ?? "";
   const specQuestion = asks.find((ask) => ask.block_id === SPEC_QUESTION_BLOCK)?.id ?? "";
   const open = asks.find((ask) => ask.state === "open" && ask.block_id == null)?.id ?? "";
 
-  const decided = decisionsRead.decisions ?? [];
+  const decided = decisionsRead.entries ?? [];
   const decisionOf = (heading: string) => {
-    const block = decided.find((one) => one.heading === heading)?.block_id ?? "";
-    held(block !== "", `decisions.md holds no decision headed "${heading}"`);
-    return blockNodeId(slugs.decisions, block);
+    const block =
+      decided.find((one) => one.kind === "agent" && one.text.includes(`### ${heading}\n`))?.document
+        ?.block_id ?? "";
+    held(block !== "", `the spec holds no decision headed "${heading}"`);
+    return blockNodeId(slugs.spec, block);
   };
   const decisions = Object.fromEntries(
-    Object.entries(DECISIONS).map(([kind, decision]) => [kind, decisionOf(decision.heading)])
+    Object.entries(DECISIONS).map(([kind, decision]) => {
+      if ("block" in decision) {
+        const ask = decided.find(
+          (one) =>
+            one.node.kind === "ask" &&
+            one.document?.block_id === decision.block &&
+            one.answer_state === "answered"
+        );
+        held(ask !== undefined, `the spec holds no answered ask ${decision.block}`);
+        return [kind, blockNodeId(slugs.spec, decision.block)];
+      }
+      return [kind, decisionOf(decision.heading)];
+    })
   ) as Record<keyof typeof DECISIONS, string>;
   const weighed = decisionOf(WEIGHED_DECISION.heading);
 
@@ -1116,10 +1169,6 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
       wordEnds: byBody(WORD_ENDS_OPENING),
     },
     covered: statement(COVERED_STATEMENT),
-    decisionAsks: {
-      answered: askOf(DECISIONS.answered.question),
-      chose: askOf(DECISIONS.chose.question),
-    },
     decisions,
     key,
     landing: { key: landing?.key ?? "", question: landingQuestion?.id ?? "" },
@@ -1172,28 +1221,29 @@ export function expectSeedRead(seed: ViewsSeed | undefined): ViewsSeed {
 export interface FocusIssue {
   readonly key: string;
   readonly specArtifactId: string;
-  readonly decisionsArtifactId: string;
-  /** The node id of each of its three agent decisions, in the document's order, each waiting for
-   *  the reader's review and tied to one statement. */
+  /** The node id of each of its three agent decisions, in spec order, each waiting for the
+   *  reader's review and tied to one statement. */
   readonly decisions: readonly string[];
-  /** The paragraph each decision holds, in the same order, which a delete of it takes away. */
-  readonly paragraphs: readonly string[];
-  /** The heading block of each decision, in the same order. */
-  readonly headings: readonly string[];
+  /** Each decision block's id, in the same order, which a delete takes away whole. */
+  readonly decisionBlocks: readonly string[];
 }
 
 /** The words of decision `index` of a focus issue, tied to its statement `index`. */
-function focusDecision(key: string, index: number): { heading: string; paragraph: string } {
+function focusDecision(key: string, index: number): { block: string; markdown: string } {
+  const block = crypto.randomUUID();
+  const shaped = specBlockRef(key, requirementBlockId(index));
   return {
-    heading: `## Decision ${index} of the focus rows`,
-    paragraph: `Decision ${index} of the focus rows holds its own place. Shapes ${specBlockRef(key, requirementBlockId(index))}.`,
+    block,
+    markdown:
+      `:::decision{#${block} shaped="${shaped}"}\n## Decision ${index} of the focus rows\n\n` +
+      `Decision ${index} of the focus rows holds its own place. Shapes ${shaped}.\n:::`,
   };
 }
 
 /**
  * A small issue of the reader's own for one focus row, written in the views' project beside the
- * seed: three statements, a Verification document of three checks, and a decisions document of
- * three agent decisions, each tied to one statement, so each waits for her review. Each focus row
+ * seed: a spec with three statements and three agent decisions, and a Verification document of
+ * three checks. Each decision ties one statement, so each waits for her review. Each focus row
  * writes its own, since each changes what it reads - an approval answered, a decision deleted or
  * kept, a document edited - and the rows and the seed must read the same counts on a second run
  * over the same database. Waits until the decisions read holds each decision tied and waiting.
@@ -1222,27 +1272,39 @@ export async function writeFocusIssue(title: string): Promise<FocusIssue> {
     name: "verification.md",
   });
   const words = [1, 2, 3].map((index) => focusDecision(key, index));
-  const decisions = await createIssueArtifact(key, {
-    content: `${words.map((one) => `${one.heading}\n\n${one.paragraph}`).join("\n\n")}\n`,
-    name: "decisions.md",
-  });
+  const specArtifactId = issue.primary_artifact_id ?? "";
+  await editArtifact(
+    specArtifactId,
+    {
+      ops: [
+        {
+          after: "end",
+          markdown: `${words.map((one) => one.markdown).join("\n\n")}\n`,
+          op: "insert",
+        },
+      ],
+    },
+    asPlanner
+  );
   const deadline = Date.now() + 20_000;
   for (;;) {
-    const read = (await getIssueDecisions(key)).decisions ?? [];
-    const waiting = read.filter((one) => one.waiting_review && (one.links ?? []).length > 0);
+    const read = (await getIssueDecisions(key)).entries ?? [];
+    const waiting = read.filter(
+      (one) =>
+        one.waiting_review &&
+        (one.shaped ?? []).length > 0 &&
+        words.some((word) => word.block === one.document?.block_id)
+    );
     if (waiting.length === words.length) break;
     held(Date.now() <= deadline, `${key}'s decisions are not all tied and waiting within 20 s`);
     await pause(100);
   }
-  const headings = await Promise.all(
-    words.map((one) => blockId(decisions.artifact.id, one.heading))
-  );
+  const spec = (await getIssue(key)).artifacts?.find((artifact) => artifact.id === specArtifactId);
+  held(spec !== undefined, `${key} holds no spec`);
   return {
-    decisions: headings.map((heading) => blockNodeId(decisions.artifact.slug, heading)),
-    decisionsArtifactId: decisions.artifact.id,
-    headings,
+    decisionBlocks: words.map((one) => one.block),
+    decisions: words.map((one) => blockNodeId(spec?.slug ?? "", one.block)),
     key,
-    paragraphs: words.map((one) => one.paragraph),
-    specArtifactId: issue.primary_artifact_id ?? "",
+    specArtifactId,
   };
 }

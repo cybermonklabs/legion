@@ -2191,13 +2191,13 @@ function said(recorded: Recorded): string {
 
 /** Where a link to a decision's own address goes now (design part 6, d.1 #23; the architect's
  *  ruling 5): a person's answer's `/asks/<id>` opens Decisions with `?ask=<id>` beside its
- *  address, the form `issue-address.ts` reads for an ask beside a view, and an agent's
- *  `decisions.md` block opens it at the block's `#b-` fragment (`blockPath`). Undefined for any
- *  other address. */
+ *  address, and an agent's spec block opens it at the block's `#b-` fragment (`blockPath`).
+ *  The recorded inventory still names the retired decisions document; it is read here, never
+ *  rewritten. Undefined for any other address. */
 function decisionsAddress(address: string): string | undefined {
   const ask = /^(\/issues\/[^/?#]+)\/asks\/([^/?#]+)$/.exec(address);
   if (ask !== null) return `${ask[1]}/decisions?ask=${ask[2]}`;
-  const block = /^(\/issues\/[^/?#]+)\/artifacts\/decisions-md(#b-.+)$/.exec(address);
+  const block = /^(\/issues\/[^/?#]+)\/(?:spec|artifacts\/decisions-md)(#b-.+)$/.exec(address);
   return block === null ? undefined : `${block[1]}/decisions${block[2]}`;
 }
 
