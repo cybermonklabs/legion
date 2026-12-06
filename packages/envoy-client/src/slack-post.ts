@@ -192,7 +192,7 @@ export interface SlackReply {
 /** Where the message was posted, and its ts. */
 export interface SlackPosted {
   readonly channel: string;
-  readonly threadTs?: string | undefined;
+  readonly threadTs?: string;
   readonly ts: string;
 }
 
@@ -204,7 +204,7 @@ interface PosterLine {
   readonly invalid?: string;
 }
 
-const MAY_HAVE_POSTED = "the reply may have been posted, and posting it again may post it twice";
+const MAY_HAVE_POSTED = "the message may have been posted, and posting it again may post it twice";
 
 /** The secrets client's final line before it execs the poster. Once this has appeared, the poster
  * owns every later stderr byte and a missing answer may follow a Slack post; never describe that
@@ -349,8 +349,9 @@ function insideCluster(host: string, dispatchHost: string | undefined, fromUrl: 
 /**
  * Posts the message once. Nothing retries it. A message whose answer was lost may already be posted.
  * A message linking an address inside the cluster (linkInsideCluster) is refused before anything
- * is asked. Nobody in Slack can open it. A broker that has not granted LEGION_SLACK_BOT_TOKEN posts
- * nothing. This includes pending approval, denied, or any other refusal.
+ * is asked. Nobody in Slack can open that address. A broker that has not granted
+ * LEGION_SLACK_BOT_TOKEN posts nothing. This includes pending approval, denied, or any other
+ * refusal.
  * The error names the state and quotes the client.
  */
 export async function postSlackReply(
@@ -391,11 +392,7 @@ export async function postSlackReply(
     {
       env,
       stdin: new Blob([
-        JSON.stringify({
-          channel: reply.channel,
-          ...(reply.threadTs === undefined ? {} : { thread_ts: reply.threadTs }),
-          text: reply.text,
-        }),
+        JSON.stringify({ channel: reply.channel, thread_ts: reply.threadTs, text: reply.text }),
       ]),
       stdout: "pipe",
       stderr: "pipe",

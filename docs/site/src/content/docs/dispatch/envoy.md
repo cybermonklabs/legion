@@ -163,8 +163,8 @@ once to every session enrolled with it: the Legion daemon's pods, its controller
 every agent session on a machine logged in to the broker. The app needs the
 `chat:write` bot scope and must be added to each channel it answers in. A request still waiting
 for approval, or denied, posts nothing, and the tool says which; Slack's own refusal comes back as
-Slack's error code, such as `not_in_channel`. A reply is at most 4,000 characters, and the tool
-sends each one once, since a post whose answer was lost may already be posted. A session
+Slack's error code, such as `not_in_channel`. A message is at most 4,000 characters, and the tool
+sends each one once, because a message whose answer was lost may already be in Slack. A session
 whose credential names no private Dispatch project posts into any channel the app has been added
 to: the tool does not know which project a channel belongs to. Once the token carries the tag
 `project-channels=slack`, a session whose credential names a private project gets it only behind

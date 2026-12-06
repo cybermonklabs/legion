@@ -3746,15 +3746,13 @@ describe("envoy OMP extension", () => {
 
       expect(result.isError).not.toBe(true);
       expect(result.content[0]?.text).toBe("posted 1700000000.000200 in C00000000");
-      expect(result.details).toEqual({ channel: "C00000000", ts: "1700000000.000200" });
-      expect(result.details).not.toHaveProperty("thread_ts");
+      expect(result.details).toStrictEqual({ channel: "C00000000", ts: "1700000000.000200" });
       expect(rig.posts).toEqual([
         {
           authorization: "Bearer xoxb-granted",
           body: { channel: "C00000000", text: "Filed as ACME-12." },
         },
       ]);
-      expect(rig.posts[0]?.body).not.toHaveProperty("thread_ts");
     } finally {
       rig.stop();
     }

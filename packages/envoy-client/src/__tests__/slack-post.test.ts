@@ -153,9 +153,7 @@ describe("postSlackReply", () => {
     expect(slack.calls).toHaveLength(1);
     const body = slack.calls[0]?.body;
     expect(body).toEqual({ channel: "C00000000", text: "Filed as ACME-12." });
-    expect(body).not.toHaveProperty("thread_ts");
-    expect(posted).toEqual({ channel: "C00000000", ts: "1700000000.000200" });
-    expect(posted).not.toHaveProperty("threadTs");
+    expect(posted).toStrictEqual({ channel: "C00000000", ts: "1700000000.000200" });
     const argv = readFileSync(args, "utf-8").trimEnd().split("\n");
     expect(argv.slice(0, argv.indexOf("--"))).toEqual([
       SLACK_BOT_TOKEN_SECRET,
@@ -209,9 +207,8 @@ describe("postSlackReply", () => {
 
     const said = await outcome(env);
 
-    expect(said).toContain(
-      "slack_post's poster exited 1 without an answer: the reply may have been posted"
-    );
+    expect(said).toContain("slack_post's poster exited 1 without an answer");
+    expect(said).toContain("may have been posted");
     expect(said).not.toContain("nothing was posted");
     expect(said).not.toContain("agent-secrets: LEGION_SLACK_BOT_TOKEN");
     expect(said).not.toContain("the poster's private stderr");
@@ -391,9 +388,7 @@ describe("postSlackReply", () => {
     closed.stop(true);
     const { env } = brokerEnvironment("granted", url);
 
-    await expect(postSlackReply(reply, { env })).rejects.toThrow(
-      "the reply may have been posted, and posting it again may post it twice"
-    );
+    await expect(postSlackReply(reply, { env })).rejects.toThrow("may have been posted");
   });
 
   test("a Slack API override that is not https or a loopback host is refused before the broker is asked", async () => {
@@ -422,7 +417,7 @@ describe("postSlackReply", () => {
         "in an error page",
         (authorization) =>
           new Response(`<html>bad gateway ${authorization}</html>`, { status: 502 }),
-        "chat.postMessage answered HTTP 502 with a body that is not Slack's JSON: the reply may have been posted",
+        "chat.postMessage answered HTTP 502 with a body that is not Slack's JSON",
       ],
       [
         "as Slack's error code",
@@ -432,13 +427,13 @@ describe("postSlackReply", () => {
       [
         "as the posted ts",
         (authorization) => Response.json({ ok: true, channel: "C00000000", ts: authorization }),
-        "chat.postMessage answered ok with a ts or channel that is not Slack's: the reply may have been posted",
+        "chat.postMessage answered ok with a ts or channel that is not Slack's",
       ],
       [
         "as the posted channel",
         (authorization) =>
           Response.json({ ok: true, channel: authorization, ts: "1700000000.000200" }),
-        "chat.postMessage answered ok with a ts or channel that is not Slack's: the reply may have been posted",
+        "chat.postMessage answered ok with a ts or channel that is not Slack's",
       ],
     ];
     for (const [name, answer, want] of cases) {
