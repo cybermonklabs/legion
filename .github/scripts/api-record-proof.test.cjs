@@ -120,3 +120,56 @@ test('draft deletion evidence names its release id only with an independent HTTP
   row[6] = '403'; fs.writeFileSync(traceFile, row.join('\t') + '\n');
   run = check(); assert.equal(run.status, 1); assert.match(run.stderr, /deletion answer/);
 });
+
+for (const [name, early, terminal] of [
+  ['early witness plus terminal row counts one request', true, true],
+  ['early witness alone counts one request with unknown response and charge', true, false],
+  ['terminal row alone still counts one request', false, true],
+  ['neither independent head witness nor terminal row fails', false, false],
+]) {
+  test(`cancel comparison: ${name}`, t => {
+    const x = rig(t);
+    const seq = x.recorder.start({ method: 'POST', url: 'https://api.github.com/markdown', client: 'gh' });
+    if (terminal) x.recorder.response(seq, { status: 200, headers: {
+      'x-ratelimit-limit': '5000', 'x-ratelimit-remaining': '4998', 'x-ratelimit-used': '2',
+      'x-ratelimit-reset': '1800000000', 'x-ratelimit-resource': 'core',
+    }, ...x.recorder.instant() });
+    const start = ['2026-12-06T10:00:00.000000Z', '', 'api', 'api.github.com', 'POST', '/markdown',
+      '', '', '', '', '', '', 'request_start'];
+    const answer = [start[0], '2026-12-06T10:00:01.000000Z', ...start.slice(2, 6),
+      '200', '5000', '4998', '2', '1800000000', 'core', ''];
+    const file = path.join(x.temp, 'cancel-step.log');
+    const write = (heads = early ? [start] : [], answers = terminal ? [answer] : [], prefix = 'api-trace: ') => {
+      const lines = [...x.recorder.rows().map(row => `api-record: ${JSON.stringify(row)}`),
+        ...heads.map(row => `api-trace-start: ${row.join('\t')}`),
+        ...answers.map(row => `${prefix}${row.join('\t')}`)];
+      fs.writeFileSync(file, lines.map(line => `2026-12-06T10:00:02.1234567Z ${line}\n`).join(''));
+    };
+    const check = () => spawnSync(process.execPath, [helper, 'cancel-trace', file], { env: x.env, encoding: 'utf8' });
+    write();
+    let run = check();
+    if (!early && !terminal) {
+      assert.equal(run.status, 1, run.stdout + run.stderr);
+      assert.match(run.stderr, /neither an independent head witness nor a terminal tap row/);
+      t.diagnostic(`expected failure: ${run.stderr.trim()}`);
+      return;
+    }
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /1 record starts match 1 independent requests/);
+    assert.match(run.stdout, terminal ? /answer=200/ : /answer=unknown/);
+    assert.match(run.stdout, early && terminal ? /1 start\+terminal, 0 start only/ :
+      early ? /0 start\+terminal, 1 start only \(answer and charge unknown\)/ : /1 terminal only/);
+    t.diagnostic(run.stdout.trim());
+    if (terminal) {
+      // The live tap keeps its unprefixed mode-1 terminal echo in events mode too.
+      write(undefined, undefined, '');
+      run = check(); assert.equal(run.status, 0, run.stderr);
+      answer[6] = '403'; write();
+      run = check(); assert.equal(run.status, 1); assert.match(run.stderr, /differs from its independent answer/);
+    }
+    if (early) {
+      write([start, start]);
+      run = check(); assert.equal(run.status, 1); assert.match(run.stderr, /independent request.*have no record start/);
+    }
+  });
+}

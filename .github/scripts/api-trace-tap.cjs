@@ -3,6 +3,11 @@
 // A bound socket is the readiness signal. SIGTERM/SIGINT stops and flushes pending requests.
 // Exit 0: stopped normally; 2: bad argv; 1: listen/trace-write failure. No diagnostics are
 // printed. API_TRACE_ECHO=1 also writes each completed TSV line to stderr, without a prefix.
+// API_TRACE_ECHO=events echoes everything mode 1 echoes, plus an early head witness: once a
+// request head is complete and before it is forwarded, one synchronous stderr line
+// `api-trace-start: ` with that request's TSV columns, response_at, status and rate fields
+// empty and note request_start plus any head diagnostic. It never enters the trace file, so a
+// SIGKILL that loses a held request's terminal line leaves its start line already written.
 // TSV (no header), shared with api-trace-preload.cjs:
 // request_started_at, response_at, kind, host, method, path, status,
 // limit, remaining, used, reset, resource, note. Times are UTC with six fractional digits.
@@ -20,8 +25,8 @@ const net = require('node:net');
 const RATE = ['limit', 'remaining', 'used', 'reset', 'resource'];
 const MAX_HEAD = 64 * 1024;
 const stamp = () => new Date().toISOString().replace(/(\.\d{3})Z$/, '$1000Z');
-const cell = value => String(value ?? '').replace(/[^\x20-\x7e]/g,
-  char => `%${char.charCodeAt(0).toString(16).padStart(2, '0')}`);
+const tsv = values => values.map(value => String(value ?? '').replace(/[^\x20-\x7e]/g,
+  char => `%${char.charCodeAt(0).toString(16).padStart(2, '0')}`)).join('\t');
 function pathname(target) {
   if (/^https?:\/\//i.test(target)) return new URL(target).pathname;
   return target.split(/[?#]/, 1)[0];
@@ -74,13 +79,13 @@ function main() {
   if (process.argv.length !== 5) { process.exitCode = 2; return; }
   const [listen, upstream, output] = process.argv.slice(2);
   const active = new Set();
+  const echo = process.env.API_TRACE_ECHO;
+  const write = line => { try { fs.writeSync(2, line); } catch { process.exitCode = 1; } };
   function append(values) {
-    const line = `${values.map(cell).join('\t')}\n`;
+    const line = `${tsv(values)}\n`;
     try { fs.appendFileSync(output, line, { mode: 0o600 }); }
     catch { process.exitCode = 1; }
-    if (process.env.API_TRACE_ECHO === '1') {
-      try { fs.writeSync(2, line); } catch { process.exitCode = 1; }
-    }
+    if (echo === '1' || echo === 'events') write(line);
   }
   const server = net.createServer(client => {
     const remote = net.connect(upstream);
@@ -88,13 +93,12 @@ function main() {
     let rate = Object.create(null), note = '', emitted = false, extra = false;
     let requestDone = false, remainingBody = null, chunked = false;
     const addNote = value => { note = note ? `${note},${value}` : value; };
+    const kind = () => !requestDone ? 'unparsed' :
+      ['api.github.com', 'uploads.github.com'].includes(host.toLowerCase().replace(/:\d+$/, '')) ? 'api' : 'non_api';
     function emit() {
       if (emitted || !started) return;
       emitted = true;
-      const hostname = host.toLowerCase().replace(/:\d+$/, '');
-      const kind = !requestDone ? 'unparsed' :
-        ['api.github.com', 'uploads.github.com'].includes(hostname) ? 'api' : 'non_api';
-      append([started, answered, kind, host, method, path, status,
+      append([started, answered, kind(), host, method, path, status,
         ...RATE.map(name => rate[`x-ratelimit-${name}`] || ''), note]);
     }
     function unparsed() {
@@ -117,6 +121,12 @@ function main() {
       if (!chunked) remainingBody = /^\d+$/.test(head['content-length'] || '0') ?
         Number(head['content-length'] || '0') : null;
       requestDone = true;
+      // This 'data' listener precedes pipe()'s, so the line is out before the chunk that
+      // completes the head is forwarded.
+      if (echo === 'events') {
+        write(`api-trace-start: ${tsv([started, '', kind(), host, method, path, '', ...RATE.map(() => ''),
+          note ? `request_start,${note}` : 'request_start'])}\n`);
+      }
       return true;
     }, () => addNote('request_head_too_long'));
     const response = new Head(text => {

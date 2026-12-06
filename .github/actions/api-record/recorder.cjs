@@ -869,8 +869,10 @@ async function startGhTrace(recorder, work, forward, env) {
   const listen = path.join(work, 'trace');
   const childEnv = { ...env };
   delete childEnv.NODE_OPTIONS;
+  // API_TRACE_ECHO 1 or events reaches only this child, whose echo goes to the step's stderr;
+  // runGh removes the flag from gh's own environment.
   const child = spawn(process.execPath, [recorder.file('api-trace-tap.cjs'), listen, forward,
-    path.join(env.RUNNER_TEMP, 'api-trace.tsv')], { env: childEnv, stdio: ['ignore', 'ignore', env.API_TRACE_ECHO === '1' ? 'inherit' : 'ignore'] });
+    path.join(env.RUNNER_TEMP, 'api-trace.tsv')], { env: childEnv, stdio: ['ignore', 'ignore', ['1', 'events'].includes(env.API_TRACE_ECHO) ? 'inherit' : 'ignore'] });
   const ended = new Promise(resolve => { child.once('error', () => resolve(false)); child.once('exit', code => resolve(code === 0)); });
   let watcher, timer;
   try {

@@ -182,7 +182,9 @@ function awaitStart(route, after, held) {
 async function cancel() {
   assert(/^\d+$/.test(process.env.GITHUB_RUN_ID || ''), 'self-cancel has no numeric proof run id');
   const gh = path.join(root, 'bin', 'gh');
-  const env = { ...process.env, API_TRACE_ECHO: '1' };
+  // events: the tap writes each request's api-trace-start head line before forwarding the head,
+  // so the held request keeps an independent witness even when the cancel kills the tap.
+  const env = { ...process.env, API_TRACE_ECHO: 'events' };
   const first = journal().filter(row => row.kind === 'request_start').length;
   // Keep the child's stdin open without sending a byte. gh's unknown-length upload is held;
   // its request head must reach the recorder before the one permitted force-cancel is sent.
@@ -201,6 +203,80 @@ async function cancel() {
     held.kill('SIGTERM');
     held.stdin.destroy();
   }
+}
+
+// After the cancelled run: the force-cancel job's own step files from the run's log archive, each
+// line optionally behind GitHub's timestamp. An `api-trace-start:` head and the terminal tap row
+// (its bare echo, or an `api-trace: ` line) of the same start, kind, host, method and path are one
+// request; either alone is one request too. A head alone keeps its answer and charge unknown. A
+// record start with neither, or an independent request with no record start, fails: missing
+// evidence never matches. A tap row printed twice counts twice and fails, never passes.
+function cancelTrace() {
+  const files = process.argv.slice(3);
+  assert(files.length, 'name the force-cancel job\'s step files');
+  const { normalizeRoute } = require(path.join(__dirname, '..', 'actions', 'api-record', 'recorder.cjs'));
+  const columns = (text, what) => {
+    const row = text.split('\t');
+    assert(row.length === 13 && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(row[0]), `an unreadable ${what} line`);
+    return row;
+  };
+  const records = new Map(), heads = [], terminals = [];
+  for (const file of files) {
+    for (const raw of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+      const line = raw.replace(/^\uFEFF?(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?/, '');
+      if (line.startsWith('api-record: ')) {
+        let row = null;
+        try { row = JSON.parse(line.slice('api-record: '.length)); } catch { /* Refused below. */ }
+        assert(row?.observation_id, 'an unreadable api-record line');
+        records.set(row.observation_id, row);
+      } else if (line.startsWith('api-trace-start: ')) {
+        const row = columns(line.slice('api-trace-start: '.length), 'api-trace-start');
+        assert(row[1] === '' && row.slice(6, 12).every(value => value === '') &&
+          row[12].split(',')[0] === 'request_start', 'an early head witness carries response data or lacks request_start');
+        heads.push(row);
+      } else if (line.startsWith('api-trace: ')) terminals.push(columns(line.slice('api-trace: '.length), 'api-trace'));
+      else if (/^\d{4}-\d\d-\d\dT[^\t ]*\t/.test(line)) terminals.push(columns(line, 'echoed tap'));
+    }
+  }
+  const requests = [], open = [...heads];
+  for (const terminal of terminals) {
+    assert(terminal[2] !== 'unparsed', 'the independent tap has an unparsed request, which it cannot count');
+    const at = open.findIndex(head => head[0] === terminal[0] && head.slice(2, 6).join('\t') === terminal.slice(2, 6).join('\t'));
+    requests.push({ head: at < 0 ? null : open.splice(at, 1)[0], terminal });
+  }
+  for (const head of open) requests.push({ head, terminal: null });
+  const key = (method, host, route) => `${method} ${host} ${route}`;
+  const add = (map, name, value) => map.set(name, [...(map.get(name) || []), value]);
+  const witnessed = new Map(), recorded = new Map();
+  for (const item of requests) {
+    const row = item.terminal || item.head;
+    if (row[2] === 'api') add(witnessed, key(row[4], row[3].toLowerCase().replace(/:\d+$/, ''), normalizeRoute(row[5])), item);
+  }
+  const rows = [...records.values()];
+  const responses = new Map(rows.filter(row => row.kind === 'response').map(row => [row.request_seq, row]));
+  const starts = rows.filter(row => row.kind === 'request_start').sort((a, b) => Number(a.request_seq) - Number(b.request_seq));
+  assert(starts.length, 'the step files hold no record start');
+  for (const row of starts) add(recorded, key(row.method, row.api_host, row.route), row);
+  const kinds = { 'start+terminal': 0, start: 0, terminal: 0 };
+  for (const name of new Set([...recorded.keys(), ...witnessed.keys()])) {
+    const made = recorded.get(name) || [];
+    const seen = (witnessed.get(name) || []).sort((a, b) => (a.terminal || a.head)[0].localeCompare((b.terminal || b.head)[0]));
+    assert(made.length <= seen.length, `${made.length - seen.length} record start(s) of ${name} have neither an independent head witness nor a terminal tap row`);
+    assert(seen.length <= made.length, `${seen.length - made.length} independent request(s) of ${name} have no record start`);
+    made.forEach((start, index) => {
+      const { head, terminal } = seen[index], response = responses.get(start.request_seq);
+      if (terminal?.[6]) {
+        assert(response?.status === terminal[6] && ['limit', 'remaining', 'used', 'reset', 'resource']
+          .every((rate, column) => (response[`rate_${rate}`] ?? '') === terminal[7 + column]),
+        `record ${start.request_seq} differs from its independent answer`);
+      } else if (terminal) assert(response?.status == null, `record ${start.request_seq} has an answer the tap never saw`);
+      const witness = head && terminal ? 'start+terminal' : head ? 'start' : 'terminal';
+      kinds[witness]++;
+      console.log(`proof-cancel-trace: seq=${start.request_seq} ${name} witness=${witness} answer=${terminal ? terminal[6] || 'none' : 'unknown'}`);
+    });
+  }
+  console.log(`proof-cancel-trace: ${starts.length} record starts match ${starts.length} independent requests; ` +
+    `${kinds['start+terminal']} start+terminal, ${kinds.start} start only (answer and charge unknown), ${kinds.terminal} terminal only`);
 }
 
 // The step process the recorder's own walk writes to, with fd 1's type: pid and type alone.
@@ -245,6 +321,7 @@ function draftDeletion() {
     case 'curl-trace': return curlTrace();
     case 'evidence': return requestEvidence();
     case 'cancel': return cancel();
+    case 'cancel-trace': return cancelTrace();
     case 'channel': return channel();
     case 'acknowledged': return acknowledged();
     case 'draft-deletion': return draftDeletion();

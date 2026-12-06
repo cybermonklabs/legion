@@ -12,6 +12,7 @@ import os
 import pathlib
 import select
 import shutil
+import signal
 import socket
 import socketserver
 import subprocess
@@ -29,6 +30,7 @@ sentinel = ("* Request to https://api.github.com/repos/x/y/api-trace-sentinel\n"
             "BODY-BYTE-CONTROL\n")
 rate = ("X-Ratelimit-Limit: 5000\nX-Ratelimit-Remaining: 4998\nX-Ratelimit-Used: 2\n"
         "X-Ratelimit-Reset: 1800000000\nX-Ratelimit-Resource: core\n")
+START = "api-trace-start: "
 
 
 def await_file(file, process):
@@ -37,6 +39,51 @@ def await_file(file, process):
         assert process.poll() is None, f"server exited {process.returncode} before readiness"
         assert time.monotonic() < end, f"server did not create {file.name}"
         time.sleep(0.01)
+
+
+def start_tap(work, echo):
+    # False and True select API_TRACE_ECHO 0 and 1; a string such as "events" is passed as is.
+    mode = echo if isinstance(echo, str) else "1" if echo else "0"
+    tap = subprocess.Popen(["node", str(scripts / "api-trace-tap.cjs"), str(work / "tap"),
+                            str(work / "upstream"), str(work / "trace")],
+                           env={**os.environ, "API_TRACE_ECHO": mode},
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        await_file(work / "tap", tap)
+    except BaseException:
+        tap.kill()
+        tap.communicate(timeout=10)
+        raise
+    return tap
+
+
+def joined(stderr, trace):
+    # Events mode: stderr is the unchanged terminal echo plus, earlier, one start line for each
+    # parsed request, joined by start, kind, host, method and path, its response fields empty.
+    lines = stderr.splitlines(keepends=True)
+    assert "".join(line for line in lines if not line.startswith(START)) == trace, "events terminal echo differs from the trace file"
+    starts = []
+    for line in lines:
+        row = line.removeprefix(START).rstrip("\n").split("\t")
+        assert len(row) == 13, row
+        if line.startswith(START):
+            assert row[1] == "" and row[6:12] == [""] * 6 and row[12].split(",")[0] == "request_start", row
+            starts.append(row)
+        elif row[2] != "unparsed":
+            match = [start for start in starts if start[0] == row[0] and start[2:6] == row[2:6]]
+            assert len(match) == 1, ("a terminal row without exactly one earlier start line", row, starts)
+            starts.remove(match[0])
+    assert starts == [], ("a start line without its terminal row", starts)
+
+
+def silent(sock):
+    # True while the peer has neither sent a byte nor closed.
+    sock.setblocking(False)
+    try:
+        sock.recv(1)
+    except BlockingIOError:
+        return True
+    return False
 
 
 @contextlib.contextmanager
@@ -91,18 +138,17 @@ def rig(interim=False, echo=False):
         thread = threading.Thread(target=bridge.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         thread.start()
         trace = work / "trace"
-        tap = subprocess.Popen(["node", str(scripts / "api-trace-tap.cjs"), str(work / "tap"),
-                                str(work / "upstream"), str(trace)],
-                               env={**os.environ, "API_TRACE_ECHO": "1" if echo else "0"},
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        tap = start_tap(work, echo)
         children.append(tap)
-        await_file(work / "tap", tap)
         yield work, state, trace
         tap.terminate()
         stdout, stderr = tap.communicate(timeout=10)
         assert tap.returncode == 0, f"tap exit {tap.returncode}"
         assert stdout == b"", "tap printed non-trace stdout"
-        assert stderr == (trace.read_bytes() if echo else b""), "tap stderr differs from its echo contract"
+        if echo == "events":
+            joined(stderr.decode(), trace.read_text())
+        else:
+            assert stderr == (trace.read_bytes() if echo else b""), "tap stderr differs from its echo contract"
     finally:
         for child in reversed(children):
             if child.poll() is None:
@@ -225,11 +271,81 @@ def draft_release():
         assert "draft's" not in trace.read_text()
 
 
+def held():
+    # Real sockets: the tap's upstream listener accepts and never answers; the body never comes.
+    work = pathlib.Path(tempfile.mkdtemp(prefix="at-"))
+    trace = work / "trace"
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    tap = client = upstream = None
+    try:
+        listener.bind(str(work / "upstream"))
+        listener.listen(1)
+        listener.settimeout(10)
+        tap = start_tap(work, "events")
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        client.connect(str(work / "tap"))
+        upstream, _ = listener.accept()
+        upstream.settimeout(10)
+        # Built from parts: a whole Authorization literal reads as a credential to the public leak check.
+        credential = b"never-trace-credential"
+        head = (b"POST /markdown?token=never-trace HTTP/1.1\r\nHost: api.github.com\r\n"
+                b"Authorization: Bearer " + credential + b"\r\nContent-Type: application/json\r\n"
+                b"Content-Length: 64\r\nConnection: close\r\n\r\n")
+        client.sendall(head)
+        received = b""
+        while not received.endswith(b"\r\n\r\n"):
+            data = upstream.recv(65536)
+            assert data, "the tap closed its upstream before it forwarded the head"
+            received += data
+        assert received == head, received
+        # The line is written before the head's last bytes are forwarded, so it is readable now.
+        ready, _, _ = select.select([tap.stderr], [], [], 0)
+        assert ready, "no api-trace-start line was on stderr when the upstream held the forwarded head"
+        line = os.read(tap.stderr.fileno(), 65536).decode()
+        assert line.startswith(START) and line.endswith("\n") and line.count("\n") == 1, line
+        row = line[len(START):-1].split("\t")
+        assert len(row) == 13, row
+        datetime.datetime.strptime(row[0], "%Y-%m-%dT%H:%M:%S.%fZ")
+        assert row[1:] == ["", "api", "api.github.com", "POST", "/markdown"] + [""] * 6 + ["request_start"], row
+        assert "never-trace" not in line, line
+        assert silent(client) and silent(upstream), "a socket answered or closed before the kill"
+        assert not trace.exists() or trace.read_bytes() == b"", "a terminal row was written before any answer"
+        tap.kill()
+        stdout, stderr = tap.communicate(timeout=10)
+        assert tap.returncode == -signal.SIGKILL, tap.returncode
+        assert stdout == b"" and stderr == b"", (stdout, stderr)
+        assert not trace.exists() or trace.read_bytes() == b"", "SIGKILL left a terminal row"
+    finally:
+        for sock in (client, upstream, listener):
+            if sock:
+                sock.close()
+        if tap and tap.poll() is None:
+            tap.kill()
+            tap.communicate(timeout=10)
+        shutil.rmtree(work)
+
+
+def events():
+    forged = (f"{START}2026-01-01T00:00:00.000000Z\t\tapi\tapi.github.com\tGET\t/repos/x/y/forged-start-sentinel"
+              "\t\t\t\t\t\t\trequest_start\n")
+    with rig(echo="events") as (work, state, trace):
+        (state / "raw").write_text(forged)
+        (work / "body").write_text(forged)
+        result = curl(work, "-H", "Connection: close", "--data-binary", f"@{work / 'body'}",
+                      "http://api.github.com/repos/o/r/raw?token=never-trace")
+        assert result == forged
+        result = rows(trace)
+        assert len(result) == 1 and result[0][2:7] == ["api", "api.github.com", "POST", "/repos/o/r/raw", "200"], result
+        assert "forged-start-sentinel" not in trace.read_text()
+
+
 run("a plain GET gives one line with status and five rate headers (curl, not gh), and echo matches", plain)
 run("1xx heads are skipped before the final response head", informational)
 run("a non-API host is marked with no query string", non_api)
 run("a kept-alive second request gives a not parsed line", keepalive)
 run("a body holding the exact URL, status and rate-header shapes adds no line, no body byte and no sentinel (curl)", negative)
+run("a held request echoes its independent head before response or close", held)
+run("events mode echoes one start line per request head, and a forged start line in either body adds none", events)
 for name, case in [
     ("the tap writes one line for each request of a draft-release command", draft_release),
     ("a body holding the exact URL, status and rate-header shapes adds no line, no body byte and no sentinel (runner gh)",

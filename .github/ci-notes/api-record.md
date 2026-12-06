@@ -383,19 +383,39 @@ The body-forgery case prints a returned forged record under the job's own identi
 The masked-value case masks an invented step-key value: the stored record lines must no longer match the close digest, and the reader must mark that job invalid or incomplete.
 The release-push job is the sole attestation proof job and keeps the scopes actions/attest needs; none serves a record writer.
 The host force-cancel job depends on every other job and runs last, with a known response and an unanswered request before it cancels only its own run.
+Its direct recorder-gh calls use `API_TRACE_ECHO=events`, scoped to the tap and removed from the real gh child's environment.
+Events mode echoes everything mode 1 echoes, plus an early `api-trace-start: ` head witness.
+Mode 0 remains silent, mode 1 still echoes only terminal TSV rows, and the terminal TSV file is unchanged.
+The tap writes the early line synchronously after parsing a complete request head and before forwarding its completing bytes upstream.
+The witness uses the existing 13-column TSV order, with response time, status and rate fields empty and the note `request_start` followed by any head diagnostic.
+It contains only the observed request time, kind, host, method, query-free path and note, never a body byte, header value or credential.
+The existing `awaitStart` producer-journal gate remains the condition for sending the cancel, not a substitute for the independent witness.
 
 `.github/workflows/api-record-container-probe.yaml` is a separate push-only, own-path-only run on that branch.
 Push its trigger file separately only after the host proof has ended, so the two proofs never run together and its self-cancel cannot skip the host case.
 It uses dispatch-browser's existing public image and options.
 The image's declared tools include Node and curl, not gh; the probe uses the production `gh_read_curl` helper without installing a client.
 Its two jobs exercise command-substituted curl with redirected stderr, an echoed forged body line, and a known response followed by an own-run-only force-cancel.
+Every container probe `run:` step explicitly selects `shell: bash`, including the Node acknowledgement step.
 The process diagnostic prints only pid, ppid, comm and fd type.
 The parent reads the real logs with the final reader, reports a failed container case to INFRA-8063 and does not infer permission for end-of-job-only output.
 No live outcome of these new workflows is claimed here.
 
 After each run, `.github/scripts/api-record-proof-read.sh <absolute reader path> <reader options>` invokes that exact reader with `--api-logs --api-inventory all`.
 It prints the candidate's SHA-256 and leaves inventory, run-attempt archive reads, per-job fallback, identity, pacing, log validation and coverage verdicts to the reader.
-Its independent head-only traces are read from the trace step's own archive member, not from a combined job log that a previous caller could forge.
+Independent head-only traces are read from the trace step's own archive member, not from a combined job log that a previous caller could forge.
+For the host force-cancel job, collect its own known-response and held-request step files from that same archive instead, since cancellation can skip terminal trace printing.
+Run `node .github/scripts/api-record-proof.cjs cancel-trace <known-response-step-file> <held-request-step-file>` to compare those files' independent tap evidence with their recorder rows.
+The comparison joins an `api-trace-start:` witness and its terminal row by request time, kind, host, method and path, counting one request.
+It accepts the tap's unchanged bare terminal stderr echo and trusted `api-trace: ` terminal lines.
+An early witness without a terminal row still counts one client attempt, with response and charge unknown.
+A terminal row without an early witness still counts one request.
+A recorder start with neither kind of independent evidence fails the comparison; an independent request without a recorder start fails too.
+The comparison does not create a response or a close, and it does not replace the final reader's required incomplete verdict for the cancelled job.
+`bash .github/scripts/api-trace-tap.test.sh` checks a real unfinished-body head whose early witness is captured before SIGKILL and whose terminal row is never written.
+The recorder's gh integration test also holds a request through `bin/gh`, requires its early witness before any answer or close, then releases the body and requires exactly one matching terminal echo.
+The tap tests retain the mode-0/1 cases and reject forged start-prefix lines in request and response bodies.
+`node --test .github/scripts/api-record-proof.test.cjs` checks joined, early-only, terminal-only and missing-evidence comparisons.
 A named diagnostic reading kept under 20% of that identity's primary limit can satisfy this child's `c-reading` under Verification v10.
 The parent's final budget check requires the separate reader App; a diagnostic does not satisfy that check.
 The existing PR workflows supply CodeQL and ordinary container observations; no duplicate security workflow is added.
