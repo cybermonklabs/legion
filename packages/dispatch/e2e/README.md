@@ -117,6 +117,18 @@ when the run ends, a Ctrl-C included, and exits with its own status.
 For a spec you add or change, the applicable [browser CI checks](../../../.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane)
 must pass at the head to prove the change.
 
+`admissionClaims` (`e2e/background-read-fixture.ts`) reuses one native Web Worker per document.
+Repeated observations use `Worker.evaluate` to avoid page DOM snapshots while reading fresh native held and pending admission claims.
+The parity row in `e2e/background-read-observer.e2e.ts` compares worker and page lock lists,
+including client IDs and queued claims, across two pages and checks disposal, reload and close.
+
+In `e2e/question-map-load.e2e.ts`, `openWindow` delegates to `pauseAfterInterval`,
+which leaves the installed clock held at least `SETTLE_MS` past fetches before its entry reading.
+If the target passes between protocol calls, pinned Playwright 1.64.1 pauses before refusing it;
+the helper rereads that already-held clock and makes one fresh `pauseAt(held + SETTLE_MS)` call.
+Only that past-target error permits the reattempt; other errors and a failed second pause propagate.
+Timers fired during the advance can start new fetches, which `settleReads` accounts for afterward.
+
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
 SIGINT and leaves running on a SIGTERM: measured on playwright 1.64.1, a signalled mixed run

@@ -442,12 +442,11 @@ test("question-map requests for each event, by event class, and the entry chunk 
     const events = recordFeedEvents(page);
     const assets = recordAssets(page);
 
-    /** Opens a window: the page clock moves `SETTLE_MS` on, past the interval of every fetch
-     *  before it, and then stands still, so every event that reaches the page until the close
-     *  runs the clock lands in one batch (the head comment). */
+    /** Opens a window with pauseAfterInterval's `SETTLE_MS` lead past its entry reading,
+     *  then holds the clock, so every event that reaches the page until the close runs
+     *  the clock lands in one batch (the head comment). */
     const openWindow = async () => {
-      const pageNow = await page.evaluate(() => Date.now());
-      await page.clock.pauseAt(pageNow + SETTLE_MS);
+      await pauseAfterInterval(page);
     };
     let closings = 0;
     const closeWindow = async (when: string) => {
@@ -1186,10 +1185,24 @@ async function framesDelivered(
   return true;
 }
 
-/** Moves the page clock past the interval of every fetch so far, and holds it there. */
+/** Holds the installed page clock at least `SETTLE_MS` past fetches before its entry reading.
+ *  Timers fired by pauseAt can start new fetches; settleReads accounts for those afterward. */
 async function pauseAfterInterval(page: Page): Promise<void> {
   const pageNow = await page.evaluate(() => Date.now());
-  await page.clock.pauseAt(pageNow + SETTLE_MS);
+  try {
+    await page.clock.pauseAt(pageNow + SETTLE_MS);
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.includes("Cannot fast-forward to the past")) {
+      throw error;
+    }
+    // Pinned Playwright 1.64.1: ClockController.pauseAt awaits _innerPause before
+    // _innerFastForwardTo rejects a past target, before clamping or firing timers:
+    // https://github.com/microsoft/playwright/blob/v1.64.1/packages/injected/src/clock.ts
+    // The public page.clock.pauseAt call has therefore already held the clock on this
+    // refusal. One fresh SETTLE_MS lead cannot go stale between these protocol calls.
+    const held = await page.evaluate(() => Date.now());
+    await page.clock.pauseAt(held + SETTLE_MS);
+  }
 }
 
 async function everyReadAnswered(
