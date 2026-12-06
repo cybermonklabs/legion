@@ -30,6 +30,10 @@
       "reference": "activity"
     },
     {
+      "page": "decisions",
+      "reference": "decisions"
+    },
+    {
       "page": "collaborators",
       "reference": "collaborators"
     }
@@ -52,11 +56,6 @@
     ],
     "plan": [
       "/issues/{key}/plan",
-      "/issues/{key}/artifacts/{slug}",
-      "/issues/{key}/artifact/{slug}"
-    ],
-    "decisions": [
-      "/issues/{key}/decisions",
       "/issues/{key}/artifacts/{slug}",
       "/issues/{key}/artifact/{slug}"
     ],
@@ -99,6 +98,10 @@
     {
       "href": "/issues/CORE-1/activity",
       "ref": "dispatch://CORE-1/activity"
+    },
+    {
+      "href": "/issues/CORE-1/decisions",
+      "ref": "dispatch://CORE-1/decisions"
     },
     {
       "href": "/issues/CORE-1/collaborators",
