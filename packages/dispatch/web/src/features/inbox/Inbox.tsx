@@ -2136,6 +2136,18 @@ function InboxBody({
   /** The control `selector` names in whichever of the two that is, or null for none: every
    *  `when` below tests this against `null`, so the accessor never answers `undefined`. */
   const inHand = (selector: string) => hand()?.querySelector<HTMLElement>(selector) ?? null;
+  /** Where a hand-off puts a focus that went with what held it: `undefined` while the commit
+   *  draws no column and the list holds a row to hand the selection to, so the caller waits for
+   *  the commit the selection's settling makes, which draws it; else the column's own focus stop
+   *  while the focus is lost (`focusLost`), else null. */
+  const lostFocusStop = (): HTMLElement | null | undefined => {
+    const stop = paneScroller();
+    const lost = focusLost();
+    if (stop === null && lost && mode === "columns" && presented.current.length > 0) {
+      return undefined;
+    }
+    return lost ? stop : null;
+  };
   // The column's own hand-off, for the focus its question took with it. A press in the head that
   // takes away the question the column shows - its Snooze, Assign to me under the Unassigned
   // filter, a thread's Dismiss - and a question the server takes away under the reader's focus
@@ -2153,13 +2165,10 @@ function InboxBody({
   useLayoutEffect(() => {
     const noted = paneFocus.current;
     if (noted === null || noted.element.isConnected) return;
-    const stop = paneScroller();
-    const lost = focusLost();
-    // The commit that takes the question off the list draws no column; while the list holds a
-    // row to hand the selection to, the commit the selection's settling makes draws it.
-    if (stop === null && lost && mode === "columns" && presented.current.length > 0) return;
+    const stop = lostFocusStop();
+    if (stop === undefined) return;
     paneFocus.current = null;
-    if (stop !== null && lost && paneSelection.id !== noted.question) {
+    if (stop !== null && paneSelection.id !== noted.question) {
       stop.focus({ preventScroll: true });
     }
   });
@@ -2176,15 +2185,14 @@ function InboxBody({
   useLayoutEffect(() => {
     const noted = pastReadFocus.current;
     if (noted !== null && !noted.isConnected) {
-      const stop = paneScroller();
-      const lost = focusLost();
-      if (stop === null && lost && mode === "columns" && presented.current.length > 0) return;
+      const stop = lostFocusStop();
+      if (stop === undefined) return;
       pastReadFocus.current = null;
-      if (stop !== null && lost) stop.focus({ preventScroll: true });
+      stop?.focus({ preventScroll: true });
       return;
     }
-    const row = document.activeElement?.closest(ROW_SELECTOR) ?? null;
-    const id = row?.getAttribute(ROW_ATTRIBUTE);
+    const row = rowAround(document.activeElement);
+    const id = row?.dataset.inboxRow;
     pastReadFocus.current =
       mode === "columns" && id != null && ownSend.keptPastRead(id) ? row : null;
   });
@@ -2962,10 +2970,11 @@ function InboxBody({
   // and the reader's hand does not hold it (`leavingNow`). A row whose Assign to me, hand-on,
   // answer, decline, question back, reply or review from the column's head is out is held as the
   // row under the hand is. An own Send follows the live read only while its pane or view keeps
-  // that row's form, and only until this hold has kept its row past a read that left it out: from
-  // then on the row stays until the write answers, whichever row the reader picks, that row again
-  // included (`ownSend.holdPastRead`). A form in the row itself keeps this hold until the write
-  // answers.
+  // that row's form, and only until this hold has kept its row past a read that left it out
+  // (`ownSend.holdPastRead`): from then on the row's own Send no longer lets it follow a read
+  // until the write answers. An ask's Answer or Reply keeps the row whichever row the reader
+  // picks (`written`); a thread's composer Send keeps it only while it is the row under the
+  // reader's hand. A form in the row itself keeps this hold until the write answers.
   // That band is a band of the layout the row was drawn under, so a snooze holds its row only
   // while the list is still drawn under it - the same grouping, and the same view. Under that
   // layout the band a write holds its row in is drawn again though no other row is left in it

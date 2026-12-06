@@ -2227,20 +2227,13 @@ test.each(["Answer", "Reply"] as const)(
       ref: "/issues/CORE-3/asks/ask-done",
       subject: "Which approach?",
     });
-    const threads = (rows: MyReplyRow[]) => ({
-      as_of: "2026-10-12T00:00:00Z",
-      limit: 200,
-      offset: 0,
-      rows,
-      total: rows.length,
-    });
     const sent = send === "Answer" ? asked.id : "reply:ask-done";
     let served = send === "Answer" ? [asked, next] : [next];
     const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
     const getAsk = mockAskReads([asked, next, settled]);
     const getIssue = mockIssueReads();
     const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue(
-      threads(send === "Reply" ? [thread] : [])
+      threadsAnswer(send === "Reply" ? [thread] : [])
     );
     const answer = Promise.withResolvers<InboxRow>();
     const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
@@ -2271,7 +2264,7 @@ test.each(["Answer", "Reply"] as const)(
       await user.click(shortRow("ask-b"));
       await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
       served = [{ ...next, question: "Which format after the commit?" }];
-      listMyReplies.mockResolvedValue(threads([]));
+      listMyReplies.mockResolvedValue(threadsAnswer([]));
       await act(async () => {
         await queryClient.invalidateQueries();
       });

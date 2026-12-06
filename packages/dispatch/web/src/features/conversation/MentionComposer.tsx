@@ -1405,6 +1405,8 @@ export function MentionComposer({
       formRef={trackForm}
       frame={frame}
       frameRef={frameRef}
+      // An Inbox reply keeps the captured press through the Inbox's read after its send, so it
+      // arms the form's hand-off on a press as a held send does.
       heldSend={heldSend || inInbox}
       outlined={outlined}
       submit={submit}

@@ -1075,7 +1075,8 @@ export function useHeldSendsTo(sessionId: string): readonly HeldSend[] {
   );
 }
 
-/** Calls `listener` each time a held send lands or is refused while the caller is mounted. */
+/** Calls `listener` each time a held send lands, is refused or is discarded while the caller is
+ *  mounted. */
 export function useHeldSendOutcomes(listener: (outcome: HeldSendOutcome) => void): void {
   const store = useHeldSends();
   const latest = useRef(listener);
