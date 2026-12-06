@@ -324,7 +324,8 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 // wait) among them, and the pause's two notices to the controller, which wait as every controller
 // notice does. The bound of a retro after a close (retro_bound) runs, as a pause lets it run: it
 // ends a retro nobody reported and starts no turn. The end of a parent's worker's phase
-// (phase_ended) waits, as a hook's prompt does: it tells a role and wakes a released one. So do
+// (phase_ended) waits, as a hook's prompt does: it tells a role and wakes a released one, and so
+// does the review round cap's prompt (cap_prompt), a kept role message as the other two are. So do
 // the architect's notice of a run of provider errors and the ask of the update round the
 // controller's pod update opens (`pod:<pod uid>`), as every round's ask but the release's own
 // does. The reconcile of a tree's news (design_changes), the two reads of Dispatch for a root's
@@ -383,6 +384,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindRoleMessage:       {{"a role message", record.RoleMessage{}, true}},
 		record.OutboxKindPhaseEnded:        {{"the end of a parent's worker's phase", record.PhaseEnded{}, true}},
 		record.OutboxKindHookPrompt:        {{"a hook's prompt", record.HookPrompt{}, true}},
+		record.OutboxKindCapPrompt:         {{"the review round cap's prompt", record.CapPrompt{}, true}},
 		record.OutboxKindMergeQueueRead:    {{"a merge-queue read", record.MergeQueueRead{}, true}},
 		record.OutboxKindMergeQueueRemoval: {{"a merge-queue removal", record.MergeQueueRemoval{}, true}},
 		record.OutboxKindConflictConfirm:   {{"a conflicting head's second read", record.ConflictConfirm{}, true}},

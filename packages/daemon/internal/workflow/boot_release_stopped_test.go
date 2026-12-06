@@ -579,7 +579,10 @@ func TestAMessageToARootArchitectTheProjectReleaseStoppedAndTheBootStartItOnce(t
 // stands in its retro and the implementer's two rows stand level on one entry, which the row now
 // tells apart by their step, the step's row first. The claim was given the entry before, so the
 // boot sends it the retro row's work at that row's entry, where the step's row would hand it the
-// implementation again.
+// implementation again. The run walks the line whose retro comes before the merge (its row of
+// run_retros holds retro_beside_merge false, as migration 20261201090000 left every run it found),
+// the one line on which the implementer owns a phase after its step: on the line a run of this
+// release walks, the retro runs beside the merge and the merger owns the phase.
 func TestTheBootStartsAClaimTheProjectReleaseStoppedFromTheRowWhereItsTaskStands(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -587,6 +590,7 @@ func TestTheBootStartsAClaimTheProjectReleaseStoppedFromTheRowWhereItsTaskStands
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	walksTodaysLine(t, pool, root.Key, root.Generation)
 	completes(t, pool, engine, claim.RoleImplementer, "implement", 1)
 	completes(t, pool, engine, claim.RoleReviewer, "review", 1)
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})

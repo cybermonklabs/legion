@@ -13,7 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -687,7 +689,8 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // the architect that owns the issue (owningArchitect) - each on its own role topic
 // (record.RoleMessage), the way the daemon reaches a role holder with a message. In merging the
 // implementer is not told: the merge and what breaks it are the merger's to decide, and the merger
-// asks the implementer when it needs it. A role named twice, the implementer holding the step, is
+// asks the implementer when it needs it. A held issue keeps the worker of each step at the phase it
+// stands at (record.StandsAt). A role named twice, the implementer holding the step, is
 // told once, and a task where no step works names no worker of a step (addressRoles). told is what
 // the settlement standing for the head said before this one (settledView), so a second settlement
 // of the same head that leaves the same conclusions tells nobody again, and so does a settlement
@@ -1930,21 +1933,22 @@ func taskSentence(w Walk) string {
 	return fmt.Sprintf(" %s: %s.", planTaskLabel, w.Task)
 }
 
-// recordRound counts w's task one more review round, which only a review that requested changes
-// ends, and tells the architect once for each value review_round_cap holds, its notice naming the
-// task before its reason (taskLabel). The counts are the task's, where recordPass keeps them. The
-// move's own pair and the deployment's hooks are counted where every backward move passes
-// (recordPass), so a round and a move are counted apart: this one is the cap's, and everything it
-// writes it writes in the move's own transaction. The cap's message on the issue keeps its fixed
-// start, which a reader of a fleet counts the cap by, and ends naming the task (taskSentence).
+// recordRound counts the task of w, the walk the move reads, one more review round, which only a
+// review that requested changes ends, and tells the architect and prompts the agents of the task
+// once for each value review_round_cap holds, its notice naming the task before its reason
+// (taskLabel). The counts are the task's, where recordPass keeps them. The move's own pair and the
+// deployment's hooks are counted where every backward move passes (recordPass), so a round and a
+// move are counted apart: this one is the cap's, and everything it writes it writes in the move's
+// own transaction. The cap's message on the issue keeps its fixed start, which a reader of a fleet
+// counts the cap by, and ends naming the task (taskSentence).
 //
 // The cap excludes rounds with an open, unwithdrawn merge request at the current head, the
 // same exception recordPass uses. A conflict without an open request does not excuse a
 // request for changes. Rounds still includes both kinds.
 //
-// A conflict round posts neither the cap's message nor its notice, whatever the counted rounds
-// stand at: it leaves that number as the round before it left it, and a notice is itself a way
-// of counting, waking the architect to decide a round nobody spent.
+// A conflict round posts neither the cap's message, nor its notice, nor its prompt, whatever the
+// counted rounds stand at: it leaves that number as the round before it left it, and a notice is
+// itself a way of counting, waking the architect to decide a round nobody spent.
 //
 // The cap's message and its pr-blocked notice go once for each value the cap holds, and not on
 // every counted round at or above it: the round that tells writes the cap it read into
@@ -1952,6 +1956,10 @@ func taskSentence(w Walk) string {
 // <, because a cap lowered under a row that already told a higher value must tell once at the new
 // value, which < would never do. A raised cap tells again at its new number, and a new
 // generation tells again from its own first crossing, because clearGeneration clears the mark.
+//
+// The round that tells also prompts the agents of the task (capAgents, capPrompt,
+// record.CapPrompt), under the same mark and in the same transaction as the notice, so a conflict
+// round prompts nobody, and neither does a later round at the same cap.
 //
 // Nothing here holds the move back: the transition starts the next role whatever the counts read. A write that fails is still an error of the move's transaction, as
 // every other write of that transaction is, and is returned rather than swallowed.
@@ -1961,7 +1969,8 @@ func taskSentence(w Walk) string {
 // and empty otherwise. The round counts as any other, and the cap's message names the issue as
 // waiting on those children rather than as started. Only the pr-blocked notice, which the
 // architect reads, then adds that a child of another project is not the architect's to release or
-// end (otherProjectChild); the post on the issue leaves that out.
+// end (otherProjectChild); the post on the issue leaves that out. The round that tells prompts the
+// agents of the task all the same, since the mark it writes tells that value of the cap once.
 func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, pr *record.PullRequest,
 	waitingOn []record.OpenChild,
 ) error {
@@ -1988,18 +1997,126 @@ func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if tell {
 		message := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, %d conflict rounds not counted.",
 			e.cfg.ReviewRoundCap, counted, counts.ConflictRounds)
-		reason := message
+		agents, err := e.capAgents(ctx, tx, issue, w)
+		if err != nil {
+			return err
+		}
+		architectOnly := ""
 		if len(waitingOn) > 0 {
 			message += fmt.Sprintf(" %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s.",
 				issue.Key, openChildNames(waitingOn))
-			reason = message + " " + otherProjectChild
+			architectOnly = " " + otherProjectChild
 		}
+		message += capPrompted(w, agents)
 		if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: message + taskSentence(w)}); err != nil {
 			return err
 		}
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: taskLabel(w) + reason}); err != nil {
+		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: taskLabel(w) + message + architectOnly}); err != nil {
 			return err
+		}
+		prompt := capPrompt(issue.Key, task, e.cfg.ReviewRoundCap, counted, agents)
+		for _, to := range agents {
+			if err := e.enqueue(ctx, tx, to.issue, record.CapPrompt{Role: to.role, Claim: to.token, Body: prompt}); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+// capAgent is one agent the review round cap prompts: the recipient addressRoles named, and the
+// type of its step's role, which says whether it writes the task's patch.
+type capAgent struct {
+	addressedRole
+	typ plan.Type
+}
+
+// capAgents is every agent the review round cap prompts on issue: the agent of each step of the
+// task of w, the walk of its run, whose role has the type implementation, testing or review, a
+// deployment's own role of one of those types included, as the plan's rows store each step's
+// type. They come in the order of the steps, once for each agent, each named by the claim of the
+// worker on its role's step (addressRoles) and carrying its step's type. The owner's acceptance is
+// a step of the type review whose agent is the owner, which the cap's pr-blocked notice tells, so
+// it is not prompted; a step of any other type is not, and neither is the merger, which works no
+// step of a task. An agent whose claim cannot be named is logged and left out, and the move goes on
+// (logUnnamable).
+func (e *Engine) capAgents(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) ([]capAgent, error) {
+	recipients := make([]roleRecipient, 0, len(w.Steps))
+	types := make(map[claim.Role]plan.Type, len(w.Steps))
+	for _, step := range w.Steps {
+		if !slices.Contains(capPromptTypes, step.Type) || step.PlanAgent().Owner() {
+			continue
+		}
+		role := claim.Role(step.Role)
+		recipients = append(recipients, roleRecipient{issue: issue.Key, role: role, row: issue.Key})
+		types[role] = step.Type
+	}
+	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients,
+		e.logUnnamable(ctx, "workflow: the review round cap's prompt could not name this agent, so it is not prompted", "task", w.Task), nil)
+	if err != nil {
+		return nil, err
+	}
+	agents := make([]capAgent, len(addressed))
+	for i, to := range addressed {
+		agents[i] = capAgent{addressedRole: to, typ: types[to.role]}
+	}
+	return agents, nil
+}
+
+// capPromptTypes are the types of the steps whose agents the review round cap prompts (capAgents).
+var capPromptTypes = []plan.Type{plan.TypeImplementation, plan.TypeTesting, plan.TypeReview}
+
+// capWriters names the agents of agents whose step has the type implementation, each by its role:
+// the agents that write the task's patch, a deployment's own role of that type included. A round
+// the cap counts returns the work to such a step (returnOf), so a task the cap prompts has one;
+// where its agent's claim could not be named (capAgents), the step is named by its type.
+func capWriters(agents []capAgent) string {
+	var writers []string
+	for _, to := range agents {
+		if to.typ == plan.TypeImplementation {
+			writers = append(writers, "the "+string(to.role))
+		}
+	}
+	if len(writers) == 0 {
+		return "the agent of the task's implementation step"
+	}
+	return listed(writers, "or")
+}
+
+// capPrompt is the prompt the review round cap sends each of agents (capAgents): the issue, the
+// task, the cap and the counted rounds, the role topic of each agent, and the ask. The agent of the
+// task's implementation step (capWriters) records the list and closes it with one final patch, and
+// every other agent reads that patch against the list.
+func capPrompt(issue, task string, value, counted int, agents []capAgent) string {
+	topics := make([]string, len(agents))
+	for i, to := range agents {
+		topics[i] = fmt.Sprintf("the %s at `%s%s`", to.role, notify.RoleTopicPrefix, to.token)
+	}
+	return fmt.Sprintf("Task %s of %s reached review_round_cap=%d with %d counted review rounds, so Legion prompts each agent of the task's implementation, testing and review steps: %s. "+
+		"Talk to each other directly on Envoy, on those role topics, and agree on one list of every finding still open, each with its file, its line and what closes it. "+
+		"Then %s records that list on %s and closes it with one final patch, and every other agent reads that patch against the list. "+
+		"An observation that is no correctness defect in the patch's own lines goes on the issue and starts no round. "+
+		"This prompt moves no phase and holds no step: the round ends as every review round ends, with an approval or a request for changes.",
+		task, issue, value, counted, listed(topics, "and"), capWriters(agents), issue)
+}
+
+// capPrompted is the sentence the cap's message adds for agents, the agents of w's task it
+// prompted (capPrompt), and "" where it prompted none. It names the task by the one rule the
+// message's own task sentence names it by (taskSentence): on a run with plan rows, which can hold
+// more than one task, and not on a run with none, which has no task to name. Each agent's prompt
+// names the task whatever the run (capPrompt).
+func capPrompted(w Walk, agents []capAgent) string {
+	if len(agents) == 0 {
+		return ""
+	}
+	named := make([]string, len(agents))
+	for i, to := range agents {
+		named[i] = "the " + string(to.role)
+	}
+	of := ""
+	if taskSentence(w) != "" {
+		of = " of task " + w.Task
+	}
+	return fmt.Sprintf(" Legion prompted %s%s to agree on one list of every finding still open, which %s records on the issue and closes with one final patch.",
+		listed(named, "and"), of, capWriters(agents))
 }

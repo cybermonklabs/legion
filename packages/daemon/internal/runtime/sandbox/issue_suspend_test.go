@@ -453,7 +453,7 @@ func TestAKeptVolumeOutlivesItsPodsAndItsRelease(t *testing.T) {
 			}
 			g.setHold(true)
 			var timedOut atomic.Bool
-			apply := k8stesting.ObjectReaction(g.dyn.Tracker())
+			apply := applySandboxPatches(g.dyn.Tracker())
 			g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 				patch := a.(k8stesting.PatchAction)
 				if patch.GetName() != name || !modePatched(t, string(patch.GetPatch()), modeRunning) || !timedOut.CompareAndSwap(false, true) {

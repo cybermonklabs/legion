@@ -69,7 +69,7 @@ func TestARelaunchTakesNoPodThatTheAPIServerDeletedAndThePodStoreStillHolds(t *t
 	spec := childSpec(t)
 	loc := g.spawn(spec)
 
-	apply := k8stesting.ObjectReaction(generationTracker{g.dyn.Tracker()})
+	apply := applySandboxPatches(generationTracker{g.dyn.Tracker()})
 	bound := testwait.Remaining(t)
 	g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 		patch := a.(k8stesting.PatchAction)

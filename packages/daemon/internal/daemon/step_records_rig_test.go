@@ -131,11 +131,15 @@ type heldAnswer struct {
 }
 
 // walkIssue is one issue of the run, the title Dispatch was given for it, and the number of its
-// pull request.
+// pull request. retroBefore says its run walks the line of the release before the retro beside the
+// merge: the pass of its task's last step, the owner's sign-off on the default steps, moves it into
+// its retro, whose completion moves it into merging. On every other run that pass moves it into
+// merging, and the implementer does the retro beside the merge as a task of no phase.
 type walkIssue struct {
-	key    string
-	title  string
-	number int
+	key         string
+	title       string
+	number      int
+	retroBefore bool
 }
 
 // newStepRecordsRig is newStepRecordsRigWith for a run of issues issues over the package's broker
@@ -450,30 +454,91 @@ func (r *stepRecordsRig) test() {
 	r.work(claim.RoleTester, "test", testCompletion, phase.Reviewing)
 }
 
-// retro is the implementer's retro rating the plan 4 (rate).
+// retro is the implementer's retro rating the plan 4 (rate, stepRecordsRating).
 func (r *stepRecordsRig) retro() {
 	r.t.Helper()
-	r.rate(&record.PlanRating{Rating: 4, Reason: "The plan fit the work."})
+	rating := stepRecordsRating
+	r.rate(&rating)
 }
 
-// rate is the implementer's retro, whose completion names no record, the head it leaves, as each
-// completion of the implementer's does, and the rating of the plan with its reason, which a pane
-// at api.PlanRatingContract or later must give (PLAN_RATING_REQUIRED). A nil rating is a retro
-// with none, a pane's of the plugin before that contract.
+// rate is the implementer's retro, whose completion (retroCompletion) gives the rating of the plan
+// with its reason, which a pane at api.PlanRatingContract or later must give
+// (PLAN_RATING_REQUIRED), and leaves the issue in merging: on the line of the release before
+// (walkIssue.retroBefore) the retro's completion moves it there, and the retro beside the merge,
+// a task of no phase, moves it nowhere. A nil rating is a retro with none, a pane's of the plugin
+// before that contract.
 func (r *stepRecordsRig) rate(rating *record.PlanRating) {
 	r.t.Helper()
 	r.work(claim.RoleImplementer, "", r.retroCompletion(rating), phase.Merging)
 }
 
-// retroCompletion is the implementer's completion of its retro with rating and its reason, and with
-// neither for a nil rating.
+// retroCompletion is the implementer's completion of the retro of the walk's issue, where the pass
+// of its task's last step moved it (lastStepInto), with rating and its reason (retroCompletionIn).
 func (r *stepRecordsRig) retroCompletion(rating *record.PlanRating) api.HandoffCompleteRequest {
-	req := api.HandoffCompleteRequest{Summary: "retro written", Commit: stepRecordsHead}
+	return retroCompletionIn(r.lastStepInto(), rating)
+}
+
+// retroCompletionIn is the implementer's completion of its retro while its issue stands in at,
+// with rating and its reason, and with neither for a nil rating. The completion of the retro phase
+// names no record and the head it leaves, as each completion of the implementer's does. In merging
+// it is the report of the retro beside the merge, which names no commit, as this release's plugin
+// reports a retro its claim serves.
+func retroCompletionIn(at phase.Phase, rating *record.PlanRating) api.HandoffCompleteRequest {
+	req := api.HandoffCompleteRequest{Summary: "retro written"}
+	if at == phase.Retro {
+		req.Commit = stepRecordsHead
+	}
 	if rating != nil {
 		score, reason := rating.Rating, rating.Reason
 		req.PlanRating, req.PlanReason = &score, &reason
 	}
 	return req
+}
+
+// lastStepInto is the phase the pass of the last step of the walk's issue's task moves it into:
+// its retro on the line of the release before (walkIssue.retroBefore), and merging on every other
+// run, with the retro beside the merge.
+func (r *stepRecordsRig) lastStepInto() phase.Phase {
+	if r.retroBefore {
+		return phase.Retro
+	}
+	return phase.Merging
+}
+
+// walkTodaysLine makes the run of the walk's issue one of the release before the retro beside the
+// merge (keepTodaysLine), and the walk's steps take that line from then on (onTodaysLine).
+func (r *stepRecordsRig) walkTodaysLine() {
+	r.t.Helper()
+	keepTodaysLine(r.t, r.st, r.key)
+	r.onTodaysLine(true)
+}
+
+// keepTodaysLine makes the run of issue, at the generation st holds it at, one of the release
+// before the retro beside the merge, as the migration that keeps the line on the run's record makes
+// each run it finds: once the run's start has written its row of run_retros, the row says the run
+// walks that release's line (record.RunRetro.RetroBesideMerge false), whose last step moves the
+// issue into its retro.
+func keepTodaysLine(t *testing.T, st *store.Store, issue string) {
+	t.Helper()
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the row of run_retros the start of "+issue+"'s run writes", func() bool {
+		tag, err := st.Pool().Exec(context.Background(), `update run_retros set retro_beside_merge = false
+			where issue = $1 and generation = (select generation from issues where key = $1)`, issue)
+		if err != nil {
+			t.Fatalf("mark the run of %s as one of the release before: %v", issue, err)
+		}
+		return tag.RowsAffected() == 1
+	})
+}
+
+// onTodaysLine says whether the run of the walk's issue walks the line of the release before the
+// retro beside the merge (walkIssue.retroBefore), which the walk's steps read from then on.
+func (r *stepRecordsRig) onTodaysLine(before bool) {
+	r.retroBefore = before
+	for place := range r.issues {
+		if r.issues[place].key == r.key {
+			r.issues[place].retroBefore = before
+		}
+	}
 }
 
 // work is one role's turn of the walk: it takes the task, its agent's model answering (c.model),
@@ -573,15 +638,19 @@ func (r *stepRecordsRig) publishReviewBy(number int, head, state, author, footer
 	r.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, r.reviews), string(payload))
 }
 
-// accept is the tree architect answering and signing off the walk's issue (signOff).
+// accept is the tree architect answering and signing off the walk's issue (signOff), which moves it
+// into the phase after its task's last step (lastStepInto).
 func (r *stepRecordsRig) accept() {
 	r.t.Helper()
-	r.signOff(r.key)
+	if into, want := r.signOff(r.key), r.lastStepInto(); into != want {
+		r.t.Fatalf("the architect's sign-off of %s moved it into %s, want %s", r.key, into, want)
+	}
 }
 
 // signOff is the tree architect answering in a turn of its own and signing off issue, a member of
-// its tree, through its own route; issue then reaches its retro.
-func (r *stepRecordsRig) signOff(issue string) {
+// its tree, through its own route, and answers the phase issue then stands in once it has left
+// accepting.
+func (r *stepRecordsRig) signOff(issue string) phase.Phase {
 	t := r.t
 	t.Helper()
 	c := r.worker(claim.RoleArchitect)
@@ -590,7 +659,12 @@ func (r *stepRecordsRig) signOff(issue string) {
 	if status != http.StatusOK {
 		t.Fatalf("the architect's sign-off of %s = %d %s, want 200", issue, status, body)
 	}
-	r.waitPhaseOf(issue, phase.Retro)
+	var into phase.Phase
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, issue+" to leave accepting at its sign-off", func() bool {
+		into = r.d.state().Issues[issue].Phase
+		return into != "" && into != phase.Accepting
+	})
+	return into
 }
 
 // merge waits for the merger's launch and publishes GitHub's merge of the pull request
@@ -968,6 +1042,10 @@ type stepRecordRead struct {
 	// Answers is each model that answered the record, with its calls. It is nil where the record
 	// does not know them, and empty for a step with no call.
 	Answers *[]stepAnswerRead `json:"answers"`
+	// Rating and RatingReason are the rating a retro's record gives the plan and its reason, nil
+	// where the record holds none.
+	Rating       *int    `json:"rating"`
+	RatingReason *string `json:"rating_reason"`
 }
 
 // stepAnswerRead is one model of a record's answers and the calls it answered.
@@ -1779,8 +1857,9 @@ func countingHello(bootToken string) shimwire.Hello2 {
 
 // stepRecordsGitHub is GitHub's REST API as the walk's daemon reads it: every repository with
 // default branch main, the pull request of each issue's branch at stepRecordsHead, clean until it
-// merges, the person of the reviews with write access, and a GraphQL root that knows no pull
-// request. Every other route is a 404, so nothing reaches github.com.
+// merges, whose list of state open leaves the merged ones out, the person of the reviews with
+// write access, and a GraphQL root that knows no pull request. Every other route is a 404, so
+// nothing reaches github.com.
 type stepRecordsGitHub struct {
 	// t is the walk's test, which a merge of a pull request the walk never opened fails (merged).
 	t   *testing.T
@@ -1790,13 +1869,19 @@ type stepRecordsGitHub struct {
 	pulls []stepRecordsPull
 }
 
-// stepRecordsPull is one pull request of the walk: its number, the branch it is open on, and
-// whether GitHub has merged it.
+// stepRecordsPull is one pull request of the walk: its number, the branch it is open on, whether
+// GitHub has merged it, and when GitHub last updated it, stepRecordsPullUpdated where the walk
+// names no time.
 type stepRecordsPull struct {
-	number int
-	branch string
-	merged bool
+	number  int
+	branch  string
+	merged  bool
+	updated time.Time
 }
+
+// stepRecordsPullUpdated is when GitHub last updated a pull request the walk opened with no time
+// of its own (open).
+var stepRecordsPullUpdated = time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)
 
 func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 	t.Helper()
@@ -1820,7 +1905,7 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{}`)
 		case r.Method == http.MethodGet && isRepository && rest == "/pulls":
-			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(g.pullRequests(), ","))
+			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(g.pullRequests(r.URL.Query().Get("state") == "open"), ","))
 		case r.Method == http.MethodGet && isRepository && known && !reviews:
 			_, _ = io.WriteString(w, answer)
 		case r.Method == http.MethodGet && isRepository && known && reviews:
@@ -1837,9 +1922,14 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 
 // open is the pull request number of branch, open at stepRecordsHead.
 func (g *stepRecordsGitHub) open(branch string, number int) {
+	g.openAt(branch, number, stepRecordsPullUpdated)
+}
+
+// openAt is open with GitHub's last update of the pull request at updated.
+func (g *stepRecordsGitHub) openAt(branch string, number int, updated time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch})
+	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch, updated: updated})
 }
 
 // opened says whether the walk opened pull request number (find).
@@ -1877,13 +1967,16 @@ func (g *stepRecordsGitHub) find(number int) *stepRecordsPull {
 	return nil
 }
 
-// pullRequests is each pull request as GitHub answers it now, in the order they were opened.
-func (g *stepRecordsGitHub) pullRequests() []string {
+// pullRequests is each pull request as GitHub answers it now, in the order they were opened: where
+// openOnly, only the ones not merged, as GitHub's list of state open answers.
+func (g *stepRecordsGitHub) pullRequests(openOnly bool) []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	answers := make([]string, len(g.pulls))
-	for place, pull := range g.pulls {
-		answers[place] = pull.answer()
+	var answers []string
+	for _, pull := range g.pulls {
+		if !openOnly || !pull.merged {
+			answers = append(answers, pull.answer())
+		}
 	}
 	return answers
 }
@@ -1906,6 +1999,6 @@ func (p stepRecordsPull) answer() string {
 	if p.merged {
 		state, merged, mergeable = "closed", true, "unknown"
 	}
-	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":"2026-11-17T00:00:00Z"}`,
-		p.number, state, merged, "merge-"+stepRecordsHead, mergeable, p.branch, stepRecordsHead, liveRepo, liveRepo)
+	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":%q}`,
+		p.number, state, merged, "merge-"+stepRecordsHead, mergeable, p.branch, stepRecordsHead, liveRepo, liveRepo, p.updated.UTC().Format(time.RFC3339))
 }

@@ -367,10 +367,11 @@ func (s *releaseStoppedClaims) settled(token claim.Token) {
 // in its turn, and for that start's session to hold the claim's role; nil when the delivery waits
 // for neither. Nothing here wakes such a claim: that start is its one start. The delivery waits
 // for it on its own row's retry rather than publishing to a role nobody holds yet. That publish
-// would end a role message undelivered, and a phase-ended message or a hook prompt would be kept
-// by a listener that keeps such a publish for one hour, which can end before the claim's session
-// holds the role, or, refused by a listener that keeps nothing for it, would end at the row's own
-// hour, which does not run while this wait stands (publishKeptToRole, wakeComing).
+// would end a role message undelivered, and a kept role message (a phase-ended message, a hook
+// prompt or the review round cap's prompt) would be kept by a listener that keeps such a publish
+// for one hour, which can end before the claim's session holds the role, or, refused by a listener
+// that keeps nothing for it, would end at the row's own hour, which does not run while this wait
+// stands (publishKeptToRole, wakeComing).
 // Which claims wait is bootStartComing's decision.
 //
 // A role message reads only this call (roleMessage), so the park of a claim coming back is read

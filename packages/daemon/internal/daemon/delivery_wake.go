@@ -18,14 +18,14 @@ import (
 
 // wakeForDelivery brings a released pod back for a delivery the daemon already has for one of its
 // roles and cannot hand over any other way: a notice whose owning architect is released, a
-// phase-ended message whose role is (phaseEnded), a hook prompt whose role is, the message that
-// tells a released merger its pull request left the merge queue (mergeQueueRemoval), and a message
-// of a merge forward whose role is released (mergeForwardMessage). Every other delivery is an
-// outbox `start` or a task, for which the supervise machine already resumes a suspended agent
-// (deliverResuming); these five publish to a live session instead, so the row's own retry is what
-// waits for the pod, and this is what makes the pod come back for it to find. The phase-ended
-// message and the hook prompt reach its body, deliveryWake, through publishKeptToRole, on the
-// claim's one read of their attempt (claimWakeOf).
+// phase-ended message whose role is (phaseEnded), a hook prompt whose role is (hookPrompt), the
+// review round cap's prompt whose agent's claim is (capPrompt), the message that tells a released
+// merger its pull request left the merge queue (mergeQueueRemoval), and a message of a merge
+// forward whose role is released (mergeForwardMessage). Every other delivery is an outbox `start`
+// or a task, for which the supervise machine already resumes a suspended agent (deliverResuming);
+// these publish to a live session instead, so the row's own retry is what waits for the pod, and
+// this is what makes the pod come back for it to find. The kept role messages reach its body,
+// deliveryWake, through publishKeptToRole, on the claim's one read of their attempt (claimWakeOf).
 //
 // It answers the wait the delivery makes for a launch of the claim, an error carrying its own
 // sentence, and nil when the delivery waits for nothing. The row waits for a released claim,
@@ -34,9 +34,9 @@ import (
 // pacing does not exempt the resume (supervise's exemptWake lets only an operator's requests
 // through), so over a wave it can wait more than an hour, the machine holding the claim launching
 // with no process and its view naming the waiting wake (supervise's waitOnMachine,
-// ClaimView.WakeWaiting). The row waits through that park because a phase-ended message or a
-// hook prompt published then would be kept for the listener's one hour from that publish, which
-// can end before the pod starts. So a waiting wake that starts a process
+// ClaimView.WakeWaiting). The row waits through that park because a kept role message published
+// then would be kept for the listener's one hour from that publish, which can end before the pod
+// starts. So a waiting wake that starts a process
 // (supervise.StartsProcess) over a claim that records no process holds the row until the launch
 // runs, whichever launch it is, the boot's start of a claim the project release stopped among
 // them. A relaunch parked over a process the claim still records holds nothing: the machine keeps
@@ -361,8 +361,8 @@ func (r *outbox) parkedWait(turn time.Time, text string) error {
 // role, a CI settlement or a backstop), each queue a start row, and the claim reads released until
 // that start runs. A queued start holds no delivery of a role with an open resume
 // (store.Store.TakeDeliveryWake), and the resume wakes every lane at once (projectPause.Resumed),
-// so a held notice, hook prompt, merge-queue removal or merge forward's message of the same role
-// can run before that start and find the role released under the held wake. The third is the wake
+// so a held delivery of the same role that wakeForDelivery wakes for can run before that start and
+// find the role released under the held wake. The third is the wake
 // an earlier delivery row of the role, which the pause held, took after the resume. That row
 // resumes the claim in process at once, and the claim reads launching, with no process, while its
 // launch waits for its turn in the wake pacing (supervise's parkWake). A later row finds that
