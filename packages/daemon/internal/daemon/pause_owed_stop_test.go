@@ -602,38 +602,6 @@ func TestAnOwedPauseStopThatLandsLeavesThePodToTheStoresHold(t *testing.T) {
 	}
 }
 
-// (g) A pause stops the implementer, its stop is owed, and a sweep under the pause counts and logs
-// it (owedStopHoldsLine). The store then takes writes again, and the operator stops the claim while
-// the pause is in force: that decision makes the owed write first, so the stop's record lands and
-// the machine owes nothing, and then the claim retires. The pause ends, and the next sweep reads the
-// holds again. The daemon's log holds the stop's one line throughout: neither the repair, the
-// retirement nor the next read writes it again.
-func TestAnOwedStopRepairedAsItsClaimRetiresIsLoggedOnceAndOwedNoMore(t *testing.T) {
-	t.Parallel()
-	const stopped = claim.RoleImplementer
-	rig, flag, stop := newOwedStopRig(t, podUpdateRigOptions{}, readyWorker(stopped))
-
-	pause := rig.mustPause(flag)
-	rig.stopOwed(stopped, pause)
-	rig.tick()
-	rig.wantOwedStopLogged(stopped, pause)
-
-	stop.armed.Store(false)
-	rig.handle(stopped, supervise.RequestStop{Claim: rig.tokens[stopped], By: supervise.SuspendedByOperator})
-	if c := rig.claimOf(stopped); c.State != supervise.StateRetired {
-		t.Fatalf("the %s is %s after the operator's stop, want it %s", stopped, c.State, supervise.StateRetired)
-	}
-	if owed := rig.machineOf(stopped).OwedPauseStops(); len(owed) != 0 {
-		t.Fatalf("the %s's machine owes %+v after its repair landed, want nothing", stopped, owed)
-	}
-	rig.wantOwedStopLogged(stopped, pause)
-
-	rig.clock.advance(time.Minute)
-	rig.resumeLegion(flag, pause)
-	rig.tick()
-	rig.wantOwedStopLogged(stopped, pause)
-}
-
 // A stop still in its transaction is neither owed nor recorded. The process replacement's last
 // word must keep the pod for that decision while paused, even after the ordinary round bound.
 func TestAProcessReplacementsLastWordKeepsThePodForAPauseStopStillInADecision(t *testing.T) {

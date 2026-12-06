@@ -264,7 +264,7 @@ func TestAMachineInADecisionAtTheTeardownsViewsKeepsThePod(t *testing.T) {
 			rig.w.releaseIdlePods(ctx)
 			var teardown record.IssueRelease
 			rig.queuedPayload(t, record.OutboxKindIssueRelease, &teardown)
-			if want := map[bool]string{false: shimwire.ReadScopeOrdinary, true: shimwire.ReadScopeAllHeads}[everyHead]; teardown.ReadScope != want {
+			if want := shimwire.ReadScope(everyHead); teardown.ReadScope != want {
 				t.Fatalf("the marked teardown = %+v, want the scope %s", teardown, want)
 			}
 			holdTeardownBack(t, rig)

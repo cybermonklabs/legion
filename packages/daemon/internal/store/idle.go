@@ -593,12 +593,13 @@ func (s *Store) DeclineLeftPodClose(ctx context.Context, project, issue string, 
 // moment, and the role told. The idle rule reads the same row as its own decline
 // (pods.IdleDecline). It answers whether the decline's message was queued.
 func (s *Store) DeclinePodReplacement(ctx context.Context, project, issue string, decline IdleReleaseDecline) (bool, error) {
-	return s.declinePodDelete(ctx, project, issue, decline, "record the update round's keep of")
+	return s.declinePodDelete(ctx, project, issue, decline, "record the keep of")
 }
 
 // declinePodDelete records decline (recordDecline) under the lifecycle serializer for a delete of
-// issue's pod that marked no release: a left pod's close or an update round's replacement. what
-// begins the error's words, which go on with the issue's pod.
+// issue's pod that marked no release: a left pod's close, an update round's replacement, or a
+// launch's own replacement or relabel of a pod a stop of a project's pause covers (internal/daemon's
+// recordPauseStopKept). what begins the error's words, which go on with the issue's pod.
 func (s *Store) declinePodDelete(ctx context.Context, project, issue string, decline IdleReleaseDecline, what string) (bool, error) {
 	if project == "" || issue == "" {
 		return false, errors.New("the decline of a pod's delete needs its project and its issue")

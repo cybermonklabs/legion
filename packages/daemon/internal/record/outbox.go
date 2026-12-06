@@ -2093,8 +2093,8 @@ func (IssueWorkspaceCheck) OutboxKind() OutboxKind { return OutboxKindIssueBundl
 // working copies and bookmarks. The teardown names it in its line, with the pod and what the read
 // found. "" is a release whose check read no disk (the release of a pod no claim owns whose Sandbox
 // keeps the volume), and on an idle release's row one the release before wrote, whose check made
-// the ordinary read. No row carries shimwire.ReadScopeUnrecorded, which is only a word of the
-// teardown's line. A release before this field refuses a row that carries it
+// the ordinary read. No row carries "unrecorded", which is only a word of the teardown's line
+// (internal/daemon's teardownScope). A release before this field refuses a row that carries it
 // (DisallowUnknownFields), so the way back of 20261205195710_pause_stop_pod takes the key off each
 // queued issue_release row; the release before then names no scope.
 type IssueRelease struct {

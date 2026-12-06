@@ -542,6 +542,11 @@ func (p PauseStopPods) Covers(pod string) bool {
 	return pod != "" && (p.Unbound || slices.Contains(p.Pods, pod))
 }
 
+// Empty is whether no stop is here: no pod is named and Unbound is false, so the stops cover no pod.
+func (p PauseStopPods) Empty() bool {
+	return len(p.Pods) == 0 && !p.Unbound
+}
+
 // Standing is where one issue stands in the plain fields the pod gate reads: its phase, its
 // Dispatch status, whether it lingers after a close, and whether a retro after its close holds its
 // pod.

@@ -867,15 +867,15 @@ func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *co
 // ask, and the launch, which made no read of every head, keeps the pod (pauseStopRecheck); the
 // daemon's record of the replacement read a stop that covers the pod, committed after the launch's
 // last reading, and the launch keeps the pod (pauseStopAtRecord); or the daemon keeps the pod now,
-// and the launch keeps it with no read (pauseStopKeptNow), a line at Debug alone, since a launch
-// that waits for the pod's update round asks again every minute and the wait's first refusal is
-// logged where the wait begins.
+// and the launch keeps it with no read of every head (pauseStopKeptNow), a line at Debug alone,
+// since a launch that waits for the pod's update round asks again every minute and the wait's
+// first refusal is logged where the wait begins.
 const (
 	pauseStopReadCleanLine  = "sandbox runtime: a project's pause stopped a role in this pod, and the read of every head of its disk found nothing that origin lacks; the launch goes on with its act"
 	pauseStopReadKeptLine   = "sandbox runtime: a project's pause stopped a role in this pod, and the read of every head of its disk found work that origin lacks or could not be made; the launch keeps the pod and waits for its update round"
 	pauseStopDuringReadLine = "sandbox runtime: a project's pause stopped a role in this pod during the launch's read, after its first reading of the stops found none; no read of every head of the pod's disk was made, so the launch keeps the pod and waits for its update round"
 	pauseStopAtRecordLine   = "sandbox runtime: a project's pause stopped a role in this pod after the launch's last reading of the stops, and the daemon's record of the replacement refused it; no read of every head of the pod's disk was made, so the launch keeps the pod and waits for its update round"
-	pauseStopKeptNowLine    = "sandbox runtime: the daemon keeps this pod for a stop of a project's pause without a read of its disk; the launch keeps the pod and waits for its update round"
+	pauseStopKeptNowLine    = "sandbox runtime: the daemon keeps this pod for a stop of a project's pause without a read of every head of its disk; the launch keeps the pod and waits for its update round"
 )
 
 // endsPod is whether pod, a pod of the Sandbox read as s, is one that an act of a launch's own
@@ -1012,7 +1012,7 @@ func (r *Runtime) pauseStopKeptNow(l launch, pod *corev1.Pod, act, why string, r
 	r.log.Debug(pauseStopKeptNowLine, append(l.stopAttrs(pod, act, read), "reason", why)...)
 	return &runtime.AwaitingPodRound{
 		Pod: r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
-		Reason: fmt.Sprintf("the daemon keeps pod %s for a stop of a project's pause: %s, so the launch does not %s and makes no read of its disk; the pod waits for its update round, which replaces it only over a clean read of every head",
+		Reason: fmt.Sprintf("the daemon keeps pod %s for a stop of a project's pause: %s, so the launch does not %s and makes no read of every head of its disk; the pod waits for its update round, which replaces it only over a clean read of every head",
 			pod.Name, why, act),
 	}
 }

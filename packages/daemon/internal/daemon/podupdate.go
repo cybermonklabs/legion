@@ -654,7 +654,7 @@ func (s *supervision) pauseStopPods(ctx context.Context, issues []string, owed m
 		}
 	}
 	for issue, of := range owed {
-		if len(of.owed.Pods) == 0 && !of.owed.Unbound {
+		if of.owed.Empty() {
 			continue
 		}
 		if stops == nil {
@@ -672,8 +672,12 @@ const owedStopHoldsLine = "supervise: a project's pause stopped a role of this i
 
 // owedStopHolds counts one standing hold for each pause stop a supervised machine owes while a
 // pause of the project is in force, including retired claims and stops of earlier pauses. owedBy
-// comes from claimStopViews, the same reading that supplies the pods those stops cover.
-// Each synthetic hold has no store ID, and is held from the stop's moment, or now if none is known.
+// comes from claimStopViews, the same reading that supplies the pods those stops cover. Each hold
+// is held from the stop's moment, or now for a stop that names none. Such a hold is no row of the
+// store's: its ID is zero, and so is each field only the store's reads fill (UnusedSince, LetOut,
+// Owed and the rest), so every reader of the holds reads it as a hold that stands and keeps the pod
+// (podHolds.held). It stands in for the store's own hold only until the machine's repair of the
+// stop lands, which opens that hold where the pause is still in force (projectPause.stopTx).
 //
 // A pause's stop writes the stopped claim and the pod's hold in one transaction
 // (supervise.Deps.PauseStopped), and the machine still publishes the claim stopped when that
@@ -688,8 +692,8 @@ const owedStopHoldsLine = "supervise: a project's pause stopped a role of this i
 // is in force it counts none: the rules after a resume read the pod from the store's holds alone.
 //
 // Each stop it counts is logged once, at the first read that counts it, naming the issue, the
-// claim, the pause and the pod the stop names (owedStopHoldsLine, noteOwedStops). A read made while
-// no pause is in force counts nothing, and forgets each logged stop whose machine no longer owes it
+// claim, the pause and the pod the stop names (owedStopHoldsLine, noteOwedStops). Every read first
+// forgets each logged stop whose machine no longer owes it, whether a pause is in force or not
 // (forgetRepairedOwedStops).
 func (s *supervision) owedStopHolds(owedBy map[claim.Token]owedClaimStops, now time.Time) map[string]podHolds {
 	s.forgetRepairedOwedStops(owedBy)
@@ -718,8 +722,9 @@ func (s *supervision) owedStopHolds(owedBy map[claim.Token]owedClaimStops, now t
 	return holds
 }
 
-// forgetRepairedOwedStops forgets each logged stop no longer owed in the same reading of the
-// machines that supplies the pause's holds. A stop still owed stays logged across later pauses.
+// forgetRepairedOwedStops forgets each logged stop no longer owed in owedBy, the same reading of
+// the machines that supplies the pause's holds, at every read of those holds, whether a pause is
+// in force or not. A stop still owed stays logged across later pauses.
 func (s *supervision) forgetRepairedOwedStops(owedBy map[claim.Token]owedClaimStops) {
 	s.owedStopsLoggedMu.Lock()
 	defer s.owedStopsLoggedMu.Unlock()
@@ -734,41 +739,36 @@ func (s *supervision) forgetRepairedOwedStops(owedBy map[claim.Token]owedClaimSt
 }
 
 // noteOwedStops records owed, the pause stops token's machine owes the store as one read made while
-// a pause is in force found them, against the stops of token already logged (owedStopsLogged): a
-// logged stop no longer owed is forgotten (stillOwed), and each owed stop not logged yet is
-// recorded as logged and answered, for its caller to log once. A read made while no pause is in
-// force records nothing (forgetRepairedOwedStops), so a stop that stays owed through a resume is not
-// logged again under the next pause.
+// a pause is in force found them, against the stops of token already logged (owedStopsLogged):
+// each owed stop not logged yet is recorded as logged and answered, for its caller to log once. It
+// forgets nothing: the same read forgot each logged stop no longer owed just before
+// (forgetRepairedOwedStops). A read made while no pause is in force records nothing, so a stop that
+// stays owed through a resume is not logged again under the next pause.
 func (s *supervision) noteOwedStops(token claim.Token, owed []supervise.PauseStop) []supervise.PauseStop {
 	s.owedStopsLoggedMu.Lock()
 	defer s.owedStopsLoggedMu.Unlock()
 	logged := s.owedStopsLogged[token]
-	if len(logged) == 0 && len(owed) == 0 {
-		return nil
-	}
-	kept := stillOwed(logged, owed)
 	var newly []supervise.PauseStop
 	for _, stop := range owed {
-		if !slices.Contains(kept, stop.Pause) {
-			kept = append(kept, stop.Pause)
+		if !slices.Contains(logged, stop.Pause) {
+			logged = append(logged, stop.Pause)
 			newly = append(newly, stop)
 		}
 	}
-	if len(kept) == 0 {
-		delete(s.owedStopsLogged, token)
-		return newly
+	if len(newly) == 0 {
+		return nil
 	}
 	if s.owedStopsLogged == nil {
 		s.owedStopsLogged = map[claim.Token][]int64{}
 	}
-	s.owedStopsLogged[token] = kept
+	s.owedStopsLogged[token] = logged
 	return newly
 }
 
 // stillOwed is logged, the pauses whose stop of one claim is logged (owedStopsLogged), without each
 // pause whose stop is not among owed, the stops the claim's machine owes the store as one read found
-// them. It reuses logged's array: the caller holds owedStopsLoggedMu and puts the answer in the
-// map in logged's place, or deletes the claim's entry.
+// them. It reuses logged's array: forgetRepairedOwedStops holds owedStopsLoggedMu and puts the
+// answer in the map in logged's place, or deletes the claim's entry.
 func stillOwed(logged []int64, owed []supervise.PauseStop) []int64 {
 	return slices.DeleteFunc(logged, func(pause int64) bool {
 		return !slices.ContainsFunc(owed, func(stop supervise.PauseStop) bool { return stop.Pause == pause })
@@ -1972,8 +1972,8 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 	// the stopped claim is published all the same, and no hold of it stands in the store until a
 	// later decision of the machine repairs the write, so the holds read here count the stop the
 	// machine owes as a hold of the pod while a pause of the project is in force (podPauseHolds,
-	// owedStopHolds). The shared machine reader also retains a decision in flight, including one
-	// on a retired claim, whose stop may not be owed or recorded yet.
+	// owedStopHolds). The one reading of the machines above (issueStopViews) also finds a decision
+	// in flight, including one on a retired claim, whose stop may not be owed or recorded yet.
 	clock, err := s.clockWithHoldsNow(ctx, issue, live)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -2723,10 +2723,11 @@ var errReplacementNotDue = errors.New("the pod replacement is no longer due")
 // the pod that the pause keeps for the role's work. A read of the holds that fails refuses the
 // replacement.
 //
-// While the project is paused, the shared reader of every supervised machine also keeps the pod
-// for a decision in flight, including one on a retired claim (issueStopViews). It runs before the
-// holds read, so a stop whose decision has ended is found owed or recorded instead. This check is
-// independent of the ordinary answer mask and the round's bound.
+// While the project is paused, a decision in flight on any supervised machine of the issue, a
+// retired claim's included, keeps the pod too, as one reading of the machines finds it
+// (issueStopViews). That reading runs before the holds read, so a stop whose decision has ended is
+// found owed or recorded instead. This check is independent of the ordinary answer mask and the
+// round's bound.
 //
 // Which claims exist is read from the store, not from the group this sweep carries: a claim
 // created after the sweep's snapshot is a claim the group never held, and the next phase's role,
@@ -2761,8 +2762,7 @@ func (s *supervision) replacementDue(issue, round string, read workspaceRead, en
 			return fmt.Errorf("%w: a project's pause holds the pod of %s", errReplacementNotDue, issue)
 		}
 		if views.deciding != "" && s.pauseInForce() {
-			return fmt.Errorf("%w: a project's pause is in force and the machine of the %s is in a decision, which can be the pause's stop not yet published",
-				errReplacementNotDue, views.decidingRole)
+			return fmt.Errorf("%w: %s", errReplacementNotDue, decidingWhilePausedKeeps(views.decidingRole))
 		}
 		if err := allHeadsRefusal(issue, strings.TrimPrefix(round, supervise.PodRoundPrefix), clock, read); err != nil {
 			return err
@@ -2948,8 +2948,9 @@ func roundPodEnds(group []supervise.Claim, round string, clock roundClock) (bool
 
 // issuePodKept is why a replacement by issue may not be made at one read of the issue's claims,
 // wrapping errReplacementNotDue, or nil where it may. The replacement reads it before the pod's
-// launch turn and again under it (replaceIssuePodForRound, issueReplacementDue). group is the
-// issue's claims as their machines hold them, masked (masked), and clock is the moment of the
+// launch turn and again under it (replaceIssuePodForRound, issueReplacementDue). issue is the
+// issue whose pod the round would replace. group is the issue's claims as their machines hold
+// them, masked (masked), and serves only podProcess and roundPodEnds; clock is the moment of the
 // read.
 //
 // A claim whose machine is deciding (Machine.Deciding) keeps the pod for that read: the decision
@@ -2958,6 +2959,10 @@ func roundPodEnds(group []supervise.Claim, round string, clock roundClock) (bool
 // records a process in the round's pod, or whose launch waits on that pod (podProcess), keeps it
 // too: the round is then an ordinary round, replaced through that claim once it is over. Last
 // comes what holds the pod of a round with no process in it (roundPodEnds).
+//
+// The decision check reads every supervised machine of issue, retired claims included, in one
+// reading of the machines (issueStopViews), and not group: a machine whose claim retired can still
+// be in a decision, such as a pause's stop whose write has not answered.
 func (s *supervision) issuePodKept(issue string, group []supervise.Claim, round string, clock roundClock) error {
 	if views := s.issueStopViews(issue); views.deciding != "" {
 		return fmt.Errorf("%w: the machine of the %s is in a decision", errReplacementNotDue, views.decidingRole)
@@ -3339,7 +3344,7 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 func (s *supervision) pauseStopCovers(ctx context.Context, token claim.Token, issue, podUID string) (runtime.PauseStopAnswer, error) {
 	views, deciding := s.decidingSiblingWhilePaused(token, issue)
 	if deciding {
-		return runtime.PauseStopAnswer{Outcome: runtime.PauseStopKeepNow, Why: decidingSiblingKeeps(views.decidingRole)}, nil
+		return runtime.PauseStopAnswer{Outcome: runtime.PauseStopKeepNow, Why: decidingWhilePausedKeeps(views.decidingRole)}, nil
 	}
 	stops, err := s.pauseStopPods(ctx, []string{issue}, map[string]stopViews{issue: views})
 	if err != nil {
@@ -3425,7 +3430,7 @@ func (s *supervision) launchReadAgain(ctx context.Context, issue, round string, 
 		return group, roundClock{}, after + why, nil
 	}
 	if views, deciding := s.decidingSiblingWhilePaused(token, issue); deciding {
-		return group, roundClock{}, after + decidingSiblingKeeps(views.decidingRole), nil
+		return group, roundClock{}, after + decidingWhilePausedKeeps(views.decidingRole), nil
 	}
 	clock, err := s.clockWithHoldsNow(ctx, issue, group)
 	if err != nil {
@@ -3456,20 +3461,25 @@ func (s *supervision) launchReadAgain(ctx context.Context, issue, round string, 
 // (replacePodForRound). The launching claim's own machine is in this launch's decision and is never
 // read so, or no launch would replace the pod; and while no pause is in force a sibling's decision
 // keeps nothing here, since a sibling's launch waits for this launch turn and reads the pod itself
-// (launchSiblingKeeps says why it must not keep the pod). The pause is read before the machines, as
-// a pause's stop begins only once its pause is in force.
+// (launchSiblingKeeps says why it must not keep the pod). The machines are read before the pause,
+// as replacePodForRound and replacementDue read them: a pause's stop seen deciding began while its
+// pause was in force, so a pause read after the machines finds it in force unless it ended since,
+// the window docs/kubernetes.md names. In the other order, a pause that began between the two
+// reads would read as no pause while a sibling's stop of it was already deciding, and the relabel,
+// which reads the stops once, would never see that stop.
 func (s *supervision) decidingSiblingWhilePaused(token claim.Token, issue string) (stopViews, bool) {
 	if issue == "" {
 		return stopViews{}, false
 	}
-	paused := s.pauseInForce()
 	views := s.claimStopViews(issue, token).issues[issue]
-	return views, paused && views.deciding != ""
+	return views, views.deciding != "" && s.pauseInForce()
 }
 
-// decidingSiblingKeeps is why a launch keeps the pod for a sibling claim of role whose machine is in
-// a decision while a pause of the project is in force (decidingSiblingWhilePaused).
-func decidingSiblingKeeps(role claim.Role) string {
+// decidingWhilePausedKeeps is why a pod is kept for a claim of role whose machine is in a decision
+// while a pause of the project is in force, a decision that can be the pause's stop of that claim:
+// a launch's keep for a sibling of the launching claim (decidingSiblingWhilePaused), and the last
+// word of a replacement through a process under the pod's launch turn (replacementDue).
+func decidingWhilePausedKeeps(role claim.Role) string {
 	return fmt.Sprintf("a project's pause is in force and the machine of the %s is in a decision, which can be the pause's stop of it, not yet published", role)
 }
 

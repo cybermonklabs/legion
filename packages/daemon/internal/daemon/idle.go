@@ -173,7 +173,8 @@ type stopViews struct {
 	decidingRole claim.Role
 }
 
-// issueStopViews selects one issue from the shared reader used by the sweep and every removal.
+// issueStopViews is one reading of the machines for issue alone (claimStopViews, which the sweep
+// makes for every issue at once), and no reading for issue "".
 func (s *supervision) issueStopViews(issue string) stopViews {
 	if issue == "" {
 		return stopViews{}

@@ -45,6 +45,10 @@ func TestPauseStopPodsAddsAndMergesEachPodOnceInOrderAndKeepsEitherUnbound(t *te
 	if want := []string{"pod-a", "pod-b", "pod-c"}; !slices.Equal(stops.Pods, want) || stops.Unbound {
 		t.Fatalf("adding pods = %+v, want %q, bound", stops, want)
 	}
+	if !(PauseStopPods{}).Empty() || stops.Empty() || (PauseStopPods{}).With("").Empty() {
+		t.Errorf("Empty of no stops, of %+v and of a stop that names no pod = %t, %t and %t, want true, false and false: a stop of a pod or of no pod yet is a stop",
+			stops, (PauseStopPods{}).Empty(), stops.Empty(), (PauseStopPods{}).With("").Empty())
+	}
 	for _, unboundLeft := range []bool{false, true} {
 		for _, unboundRight := range []bool{false, true} {
 			left := (PauseStopPods{}).With("pod-c").With("pod-a")

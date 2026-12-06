@@ -5112,6 +5112,13 @@ func teardownRead(scope, podUID string) []any {
 	return []any{"workspaceRead", "found no work", "workspaceReadScope", scope, "workspaceReadPod", podUID}
 }
 
+// readScopeUnrecorded is no read's scope and no row's value: it is only the word a release's
+// teardown logs for the scope of a row that binds a pod and names no scope, which a release older
+// than the row's scope field wrote over its launcher's read (teardownScope). A row's validation
+// refuses it (internal/record's IssueRelease.ReadScope), and nothing reads it as the read of every
+// head.
+const readScopeUnrecorded = "unrecorded"
+
 // teardownScope is the scope of the read the release's workspace check made before payload's
 // teardown (record.IssueRelease.ReadScope), and "" where the check read no disk. The teardown
 // reads it once, for its stop fence and for each of its lines. idle is whether the release is an
@@ -5120,8 +5127,8 @@ func teardownRead(scope, podUID string) []any {
 // names no scope and binds no pod read no disk, as one whose Sandbox keeps the volume; one whose
 // row binds a pod but names no scope is one the release before wrote over its launcher's read,
 // whose scope that release did not record (it read every head where a pause's hold stood), and
-// its scope is shimwire.ReadScopeUnrecorded: a word of the teardown's lines alone, which the fence
-// does not read as the clean read of every head.
+// its scope is readScopeUnrecorded: a word of the teardown's lines alone, which the fence does not
+// read as the clean read of every head.
 func teardownScope(payload record.IssueRelease, idle bool) string {
 	switch {
 	case payload.ReadScope != "":
@@ -5129,7 +5136,7 @@ func teardownScope(payload record.IssueRelease, idle bool) string {
 	case idle:
 		return shimwire.ReadScopeOrdinary
 	case payload.PodUID != "":
-		return shimwire.ReadScopeUnrecorded
+		return readScopeUnrecorded
 	}
 	return ""
 }

@@ -26,19 +26,13 @@ const MaxAnswerErrorBytes = 4 << 10
 // read of every head of the disk (WorkspaceWork.AllHeads), and ReadScopeOrdinary for the read of
 // the work under working copies and bookmarks. ReadScope is the one step from AllHeads to the
 // scope.
-//
-// ReadScopeUnrecorded is no read's scope and no row's value: it is only the word a release's
-// teardown logs for the scope of a row that binds a pod and names no scope, which a release older
-// than the row's scope field wrote over its launcher's read (internal/daemon's teardownScope). A
-// row's validation refuses it, and nothing reads it as the read of every head.
 const (
-	ReadScopeAllHeads   = "allHeads"
-	ReadScopeOrdinary   = "ordinary"
-	ReadScopeUnrecorded = "unrecorded"
+	ReadScopeAllHeads = "allHeads"
+	ReadScopeOrdinary = "ordinary"
 )
 
 // ReadScope is the scope of a read of an issue's workspace: ReadScopeAllHeads where it read every
-// head of the disk (allHeads), else ReadScopeOrdinary. It never answers ReadScopeUnrecorded.
+// head of the disk (allHeads), else ReadScopeOrdinary.
 func ReadScope(allHeads bool) string {
 	if allHeads {
 		return ReadScopeAllHeads

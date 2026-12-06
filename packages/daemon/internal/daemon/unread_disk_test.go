@@ -506,7 +506,7 @@ func TestALauncherReadNamesAndTakesOnlyThePodItRead(t *testing.T) {
 // claim owns over pod-a, whose launcher reads it clean, and pod-b then takes its place
 // (afterPodRead). The teardown row is written back as a release before the row kept its scope wrote
 // it: it binds pod-a and names no scope. The teardown takes nothing, and its one line names pod-a
-// and the scope shimwire.ReadScopeUnrecorded, where the row's own scope is empty.
+// and the scope readScopeUnrecorded, where the row's own scope is empty.
 func TestAGonePodsCancelNamesTheTeardownsScopeForARowThatNamesNone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -532,9 +532,9 @@ func TestAGonePodsCancelNamesTheTeardownsScopeForARowThatNamesNone(t *testing.T)
 		t.Fatalf("the teardown took %d pods, want none: the clean read was of pod-a, and the runtime holds pod-b", suspended)
 	}
 	lines := loggedMessages(t, logs.String(), idleRigReadPodGone)
-	if len(lines) != 1 || lines[0]["readPod"] != "pod-a" || lines[0]["workspaceReadScope"] != shimwire.ReadScopeUnrecorded {
+	if len(lines) != 1 || lines[0]["readPod"] != "pod-a" || lines[0]["workspaceReadScope"] != readScopeUnrecorded {
 		t.Fatalf("the teardown logged %v, want one line %q naming pod-a and the scope %s: the row binds pod-a and names no scope",
-			lines, idleRigReadPodGone, shimwire.ReadScopeUnrecorded)
+			lines, idleRigReadPodGone, readScopeUnrecorded)
 	}
 }
 
