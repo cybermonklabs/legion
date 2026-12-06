@@ -86,9 +86,9 @@ func plantedAt(t *testing.T, source, path, marker string) string {
 // joinedLiteral the one text its literal joins. strings.ReplaceAll gives the text Go computes
 // (quotedOnce). A builder whose arguments the walk knows is run as Go runs it where the rule of
 // every value cannot read it (built): heldClause ranges over a package-level list of struct
-// literals and appends under a condition, as record's pauseFreeClause does, and standsAtStep is a
-// package-level function literal that fills a slice by index from an append of two package-level
-// lists, as record's issueStandsAtStepSQL does; the statement is the one text they give. A
+// literals and appends under a condition, as record's pauseFreeClause does. heldFree and
+// standsAtStep state their defined string type; standsAtStep fills a slice by index from an
+// append of two package-level lists, as record's issueStandsAtStepSQL does. Their text is listed.
 // fragment function that calls itself is run to its one text where its count is a literal
 // (nestedThrice); TestTheClaimsWalkFailsWhereItCannotRead holds the count the walk does not know.
 // A value-receiver method of a declared string type called on one of its constants takes that
@@ -694,7 +694,9 @@ func heldClause(holds []heldKind) string {
 
 func sqlQuoted(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
-var heldFree = heldClause(heldKinds)
+type builtSQL string
+
+var heldFree = builtSQL(heldClause(heldKinds))
 
 type walkStep string
 
@@ -702,16 +704,16 @@ var stepOrder = []walkStep{"plan", "review"}
 
 var walkSteps = append([]walkStep{"step"}, stepOrder...)
 
-var standsAtStep = func() string {
+var standsAtStep = builtSQL(func() string {
 	steps := make([]string, len(walkSteps))
 	for i, p := range walkSteps {
 		steps[i] = sqlQuoted(string(p))
 	}
 	return "phase in (" + strings.Join(steps, ", ") + ")"
-}()
+}())
 
 func built(ctx any, tx querier) {
-	tx.Query(ctx, "select token from claims where "+heldFree+" and "+standsAtStep)
+	tx.Query(ctx, "select token from claims where "+string(heldFree)+" and "+string(standsAtStep))
 }
 
 func quotedOnce(ctx any, tx querier) {
@@ -1673,7 +1675,7 @@ func packageSent(ctx any, tx querier) {
 `,
 			want: func(at func(string) string) []string {
 				return []string{"internal/store packageSent sends at " + at("tx.Exec(ctx, packageQuery)") +
-					" a text that holds no table text the walk can see, but holds {packageQuery}, a part it cannot read (a name the walk does not read)"}
+					" a text that reads the package-level variable internal/store.packageQuery declared at " + at("var packageQuery")}
 			},
 		},
 		{
@@ -2093,16 +2095,18 @@ type querier interface{ Query(any, string, ...any) (any, error) }
 
 var steps = append([]string{"step"}, order.Order...)
 
-var stands = func() string {
+type builtSQL string
+
+var stands = builtSQL(func() string {
 	quoted := make([]string, len(steps))
 	for i, step := range steps {
 		quoted[i] = "'" + step + "'"
 	}
 	return "phase in (" + strings.Join(quoted, ", ") + ")"
-}()
+}())
 
 func read(ctx any, tx querier) {
-	tx.Query(ctx, "select token from claims where "+stands)
+	tx.Query(ctx, "select token from claims where "+string(stands))
 }
 `
 	const shares = `
@@ -2290,7 +2294,7 @@ func packageCommaOK(ctx any, tx querier) {
 }
 `,
 			marker: "tx.Exec",
-			part:   "{packageClause}",
+			part:   "reads the package-level variable internal/store.packageClause declared at ",
 		},
 		{
 			name: "unbound string receiver suffix",
@@ -2397,9 +2401,10 @@ func quoted(names []string) string {
 	}
 	return strings.Join(out, ", ")
 }
-var clause = quoted(kinds)
+type builtSQL string
+var clause = builtSQL(quoted(kinds))
 func built(ctx any, tx querier) {
-	tx.Exec(ctx, "select token from claims where kind in ("+clause+")")
+	tx.Exec(ctx, "select token from claims where kind in ("+string(clause)+")")
 }
 `,
 			marker: "tx.Exec",
@@ -2475,7 +2480,7 @@ func matched(ctx any, tx querier, j job) {
 // beside a local of its name whose type has a value-receiver method of the call's name
 // (shadowedPair), which fails at that call and not at the := after it. A call of a value-receiver
 // method of its declared type (valueMethod) and a package-level function literal that only reads
-// it (readInLiteral) do not write it, but its constant initializer still permits linker -X.
+// it (readInLiteral) do not write it; their defined-string variables remain readable.
 //
 // A local takes each value an assignment gives it, in a function literal too (assignedLocal), and
 // each element a range gives it with = (rangedLocal). A send that reads it fails where the code
@@ -2624,16 +2629,12 @@ var Where clause = " where token = $1"
 func describe() string { return Where.String() }
 
 ` + manyClause,
-			want: func(store, _ func(string) string) []string {
-				return []string{"internal/store many sends at " + store("tx.Query"), "package-level string variable internal/store.Where declared at " + store("var Where"), "linker -X"}
-			},
+			texts: map[string][]string{"internal/store many 1": {"select token from claims where token = $1"}},
 		},
 		{
 			name:   "readInLiteral",
-			source: where + "var whereLength = func() int { return len(Where) }()\n\n" + many,
-			want: func(store, _ func(string) string) []string {
-				return []string{"internal/store many sends at " + store("tx.Query"), "package-level string variable internal/store.Where declared at " + store("var Where"), "linker -X"}
-			},
+			source: clause + "var Where clause = \" where token = $1\"\n\nvar whereLength = func() int { return len(Where) }()\n\n" + manyClause,
+			texts:  map[string][]string{"internal/store many 1": {"select token from claims where token = $1"}},
 		},
 		{
 			name: "assignedLocal",
@@ -2776,13 +2777,12 @@ func one(ctx any, tx querier) {
 }
 
 // Package string variables are not source-only text: embeddedString is filled by //go:embed,
-// constantInitializer can be set by linker -X despite its constant initializer, uninitialized
-// has no initializer, and namedString has a named type whose underlying type is string.
-// stringConversion and namedConversion are conversions of constants, not function calls that
-// put an initializer beyond -X. Unclassified initializers provide no such proof either.
-// namedNoInitializer and importedNamedString cover zero-valued named strings and an imported type
-// reached through aliases. variableInitializer and functionBuiltReadsReplaceable check recursive
-// inputs; unclassifiedInitializer and formattedInitializer prove no exemption for outside calls.
+// constantInitializer can be set by linker -X despite its constant initializer, and uninitialized
+// has no initializer. stringConversion is still plain string. namedNoInitializer has a safe type
+// but no initializer for the walk to read.
+// variableInitializer and functionBuiltReadsReplaceable check recursive inputs; the latter states
+// query's defined string type so that its replaceable input, not query, refuses the send.
+// unclassifiedInitializer and formattedInitializer refuse outside calls.
 // lengthOfString, numericFunction and numericDirective keep numeric placeholders from hiding
 // reads of a refused string variable or a non-string variable with a directive.
 // Each refuses the send, including a read through a fragment, helper, collection or builder.
@@ -2830,21 +2830,9 @@ var query string
 			body:        `func many(ctx any, tx querier) { tx.Query(ctx, query) }`,
 		},
 		{
-			name: "namedConversion",
-			declaration: `type sqlText string
-var query = sqlText("select token from claims")`,
-			body: `func many(ctx any, tx querier) { tx.Query(ctx, string(query)) }`,
-		},
-		{
 			name: "namedNoInitializer",
 			declaration: `type sqlText string
 var query sqlText`,
-			body: `func many(ctx any, tx querier) { tx.Query(ctx, string(query)) }`,
-		},
-		{
-			name: "importedNamedString",
-			declaration: `type sqlText kind.Text
-var query sqlText = "select token from claims"`,
 			body: `func many(ctx any, tx querier) { tx.Query(ctx, string(query)) }`,
 		},
 		{
@@ -2855,10 +2843,11 @@ var query = replaceable`,
 		},
 		{
 			name: "functionBuiltReadsReplaceable",
-			declaration: `var replaceable = "select token from claims"
+			declaration: `type sqlText string
+var replaceable = "select token from claims"
 func build() string { return replaceable }
-var query = build()`,
-			body: `func many(ctx any, tx querier) { tx.Query(ctx, query) }`,
+var query = sqlText(build())`,
+			body: `func many(ctx any, tx querier) { tx.Query(ctx, string(query)) }`,
 		},
 		{
 			name:        "unclassifiedInitializer",
@@ -2886,12 +2875,6 @@ func width() int { return len(query) }`,
 			declaration: `//go:linkname query example/elsewhere.limit
 var query int`,
 			body: `func many(ctx any, tx querier) { tx.Query(ctx, "select token from claims limit "+strconv.Itoa(query)) }`,
-		},
-		{
-			name: "namedString",
-			declaration: `type sqlText string
-var query sqlText = "select token from claims"`,
-			body: `func many(ctx any, tx querier) { tx.Query(ctx, string(query)) }`,
 		},
 		{
 			name:        "throughFragment",
@@ -3020,22 +3003,32 @@ func named(ctx any, tx querier) { tx.Query(ctx, string(namedConstant)) }
 	}
 }
 
-// A source function call, a function literal and a read of another function-built package
-// variable each prove an initializer beyond -X. Their cached SQL stays readable.
+// A defined string type, not the initializer's shape, makes cached SQL readable. sourceCall and
+// convertedCall cover a function call with an explicit type and a whole-initializer conversion;
+// literalCall covers a function literal. namedInput reads another safely typed variable.
+// namedString, namedConversion and importedNamedString keep literal and imported-underlying-type
+// controls readable too. Every case lists the complete text "select token from claims".
 func TestTheClaimsWalkReadsCachedFunctionBuiltStrings(t *testing.T) {
 	t.Parallel()
 	for _, declaration := range []string{
+		`func build() sqlText { return "select token from claims" }
+var query sqlText = build() // sourceCall`,
 		`func build() string { return "select token from claims" }
-var query = build()`,
-		`var query = func() string { return "select token from claims" }()`,
+var query = sqlText(build()) // convertedCall`,
+		`var query = sqlText(func() string { return "select token from claims" }()) // literalCall`,
 		`func build() string { return "select token from claims" }
-var built = build()
-var query = built`,
+var built = sqlText(build())
+var query sqlText = built // namedInput`,
+		`var query sqlText = "select token from claims" // namedString`,
+		`var query = sqlText("select token from claims") // namedConversion`,
+		`type importedText kind.Text
+var query importedText = "select token from claims" // importedNamedString`,
 	} {
 		t.Run(declaration, func(t *testing.T) {
 			t.Parallel()
-			root, _ := plantStore(t, "package store\n\ntype querier interface{ Query(any, string, ...any) (any, error) }\n\n"+
-				declaration+"\n\nfunc many(ctx any, tx querier) { tx.Query(ctx, query) }\n")
+			root, _ := plantStore(t, "package store\n\nimport kind \"example/internal/kinds\"\n\ntype querier interface{ Query(any, string, ...any) (any, error) }\ntype sqlText string\n\n"+
+				declaration+"\n\nfunc many(ctx any, tx querier) { tx.Query(ctx, string(query)) }\n")
+			plantFile(t, root, filepath.Join("internal", "kinds", "kinds.go"), "package kinds\n\ntype Text string\n")
 			result, err := claimwalk.Walk(root, "claims")
 			if err != nil {
 				t.Fatal(err)
@@ -3043,6 +3036,71 @@ var query = built`,
 			if len(result.Statements) != 1 || result.Statements[0].Key() != "internal/store many 1" ||
 				result.Statements[0].Text != "select token from claims" {
 				t.Errorf("the walk listed %v, want many's complete cached SQL", result.Statements)
+			}
+		})
+	}
+}
+
+// foldedSourceCall (H), foldedLiteralCall (K), foldedMultiAssign (M beside L) and variableRead
+// (I reading A) are the four forms the compiler can fold and the linker's -X can replace on
+// go1.27.3. Each plain-string variable refuses its send, regardless of its initializer.
+// unstatedType refuses even a call returning a defined string type: the declaration does not
+// state that type. outsideType refuses a type the input cannot read. aliasString, aliasChain and
+// aliasDefined refuse aliases, including an alias of a defined type. convertedReplaceable reads
+// x's safe initializer and refuses through the plain-string y it reads, naming y rather than x.
+// partialConversion refuses a defined-string conversion that is not the whole initializer.
+func TestTheClaimsWalkRefusesPackageValuesWithoutAStatedDefinedStringType(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, declaration, expression, refused string
+	}{
+		{"foldedSourceCall", `var H = mk()`, "H", "H"},
+		{"foldedLiteralCall", `var K = func() string { return "select token from claims" }()`, "K", "K"},
+		{"foldedMultiAssign", `var L, M = "l", mk()`, "M", "M"},
+		{"variableRead", `var A = mk()
+var I = A`, "I", "I"},
+		{"unstatedType", `func f() sqlText { return "select token from claims" }
+var x = f()`, "string(x)", "x"},
+		{"outsideType", `var x = otherpkg.F()`, "x", "x"},
+		{"aliasString", `type sqlAlias = string
+var x sqlAlias = mk()`, "x", "x"},
+		{"aliasChain", `type firstAlias = string
+type sqlAlias = firstAlias
+var x = sqlAlias(mk())`, "x", "x"},
+		{"aliasDefined", `type sqlAlias = sqlText
+var x sqlAlias = sqlAlias(mk())`, "string(x)", "x"},
+		{"convertedReplaceable", `var y = mk()
+var x sqlText = sqlText(y)`, "string(x)", "y"},
+		{"partialConversion", `var x = sqlText(mk()) + sqlText("")`, "string(x)", "x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := `package store
+
+import otherpkg "outside.example/text"
+
+type querier interface{ Query(any, string, ...any) (any, error) }
+type sqlText string
+
+func mk() string { return "select token from claims" }
+
+` + tc.declaration + "\n\nfunc many(ctx any, tx querier) { tx.Query(ctx, " + tc.expression + ") }\n"
+			root, path := plantStore(t, source)
+			result, err := claimwalk.Walk(root, "claims")
+			if err == nil {
+				t.Fatalf("the walk accepted %s and listed %v", tc.name, result.Statements)
+			}
+			for _, want := range []string{
+				"many sends at " + plantedAt(t, source, path, "tx.Query"),
+				"reads the package-level variable internal/store." + tc.refused + " declared at ",
+			} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the walk refused with %v, want %q", err, want)
+				}
+			}
+			var unread *claimwalk.UnreadUses
+			if errors.As(err, &unread) {
+				t.Errorf("the walk refused only an unread use, not the send: %v", err)
 			}
 		})
 	}

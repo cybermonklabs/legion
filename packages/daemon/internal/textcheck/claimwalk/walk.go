@@ -154,18 +154,19 @@
 // values of these forms that hold no text, the walk fails at a send that is a statement, whose texts
 // would write it two ways, and passes one that reads no table, since such a value holds no name.
 //
-// Package-level constants remain readable. A package-level string variable, including a named
-// type whose underlying type is string, is refused unless its initializer is proved beyond linker
-// -X (packageValueReason): it calls an actual function declared in the walked source, a function
-// literal included, or reads another package variable (beyondLinkerX). A conversion of a constant
-// is not such a call, and an unclassified initializer proves nothing. A variable with no
-// initializer is refused too. Every input of an allowed initializer is read under these same
-// rules, so a cached builder does not hide a replaceable string. A //go: line in either doc
-// comment group of a variable declaration refuses that variable whatever its type: //go:embed,
-// //go:linkname and other directives can give it a value outside the source. Collections with no
-// directive keep the finite, read-only rules above.
+// Package-level constants remain readable. A package-level string variable is readable only
+// where its declaration states a defined string type declared in the input: `var x sqlText = ...`
+// or `var x = sqlText(...)`, with the conversion as the whole initializer. The type declaration
+// must have no =: an alias, even one of a defined type, is not accepted. The linker's -X cannot set
+// a variable of a defined string type; it can set a string variable whose initializer the compiler
+// folds, and source alone cannot prove what it folds. Every input of an allowed initializer is
+// read under these same rules, so a named-string variable cannot hide a replaceable string.
+// A variable whose type the declaration does not state is refused too (packageValueReason).
+// Collections whose type is stated explicitly or in a composite literal keep the rules above;
+// append of such a literal states its collection type too. A //go: line in either doc comment
+// group refuses a variable whatever its type: directives can give it a value outside the source.
 //
-// Any other package-level variable is read only where nothing in the walk's input writes it (findWrites).
+// Every readable package-level variable also requires that nothing in the input writes it (findWrites).
 // The walk finds each write by its place in every function body and package-level value of every
 // file it reads, whatever holds it: a function declaration, an init function, a function literal at
 // any depth or a package-level initializer, of the variable's package or of another. It counts a
@@ -327,6 +328,7 @@ func Walk(root, table string, methods ...string) (Result, error) {
 		varDecls:        map[string]*ast.Ident{},
 		written:         map[string][]packageWrite{},
 		types:           map[string]ast.Expr{},
+		typeAliases:     map[string]bool{},
 		typeShort:       map[string]string{},
 		functions:       map[string]*function{},
 		funcShort:       map[string]*function{},
@@ -461,10 +463,12 @@ type walker struct {
 	// varDecls holds the identifier that declares each package variable.
 	directives map[string]*ast.Comment
 	varDecls   map[string]*ast.Ident
-	// types is each package-level type's declared type by package and name, and typeShort that key
-	// by the package's last path element and name (isStringType).
-	types     map[string]ast.Expr
-	typeShort map[string]string
+	// types is each package-level type's declared type by package and name, typeShort that key
+	// by the package's last path element and name (isStringType), and typeAliases the declarations
+	// that use = rather than define a type.
+	types       map[string]ast.Expr
+	typeShort   map[string]string
+	typeAliases map[string]bool
 	// functions keys each function that is no method by package and name, and funcShort by its
 	// package's last path element and name; methodsNamed is each method of a package by package
 	// and name, whatever its receiver type (callee), and methodsByName each method of any package
@@ -823,6 +827,7 @@ func (w *walker) declare(file sourceFile) {
 				switch spec := spec.(type) {
 				case *ast.TypeSpec:
 					w.types[pkg+"."+spec.Name.Name] = spec.Type
+					w.typeAliases[pkg+"."+spec.Name.Name] = spec.Assign.IsValid()
 					w.typeShort[last+"."+spec.Name.Name] = pkg + "." + spec.Name.Name
 					w.constImports[pkg+"."+spec.Name.Name] = file.imports
 				case *ast.ValueSpec:
@@ -1512,16 +1517,13 @@ func (w *walker) copiesReceiver(pkg string, imports map[string]string, decls *de
 	return len(found) > 0
 }
 
-// packageVarType is the type the declaration of the package-level variable key writes: the type
-// it declares, or the type of the composite literal that is its value; nil where it writes none.
+// packageVarType is the type the declaration of the package-level variable key states: its
+// explicit type or the type its initializer states (initializerType); nil where it states none.
 func (w *walker) packageVarType(key string) ast.Expr {
 	if t := w.varTypes[key]; t != nil {
 		return t
 	}
-	if lit, ok := ast.Unparen(w.constants[key]).(*ast.CompositeLit); ok {
-		return lit.Type
-	}
-	return nil
+	return w.initializerType(w.constScope(key), w.constants[key])
 }
 
 // pointerMethod is whether package pkg declares a method name whose receiver is a pointer to t, a
@@ -4397,34 +4399,73 @@ func (w *walker) writtenReason(name string, write packageWrite, why string) erro
 		name, write.fn.pkg, write.fn.name, position.Filename, position.Line, why))
 }
 
-// packageValueReason refuses any variable with a //go: directive, and a string variable whose
-// initializer is not proved beyond linker -X. Existing write diagnostics take precedence over -X.
+// packageValueReason refuses directives, plain strings and variables whose declarations do not
+// state a readable type. Existing write diagnostics take precedence over type diagnostics.
 func (w *walker) packageValueReason(key string) error {
 	if directive := w.directives[key]; directive != nil {
 		position := w.files.Position(directive.Pos())
 		return unreadable(fmt.Sprintf("that reads the package-level variable %s, whose declaration carries %s at %s:%d, so its value can come from outside the source",
 			key, directive.Text, position.Filename, position.Line))
 	}
-	if w.packageVars[key] && len(w.written[key]) == 0 && w.packageString(key, 0) &&
-		!w.beyondLinkerX(w.constScope(key), w.constants[key]) {
-		position := w.files.Position(w.varDecls[key].Pos())
-		return unreadable(fmt.Sprintf("that reads the package-level string variable %s declared at %s:%d, whose initializer is not proved beyond linker -X; use a constant for source-only text",
-			key, position.Filename, position.Line))
+	if !w.packageVars[key] || len(w.written[key]) > 0 {
+		return nil
+	}
+	s := w.constScope(key)
+	typ := w.packageVarType(key)
+	if w.definedStringType(s, typ) || w.nonTextType(s.fn.pkg, typ, 0) {
+		return nil
+	}
+	switch ast.Unparen(typ).(type) {
+	case *ast.ArrayType, *ast.MapType, *ast.StructType:
+		return nil
+	}
+	position := w.files.Position(w.varDecls[key].Pos())
+	return unreadable(fmt.Sprintf("that reads the package-level variable %s declared at %s:%d, whose declaration does not state a defined string type of the input or a readable non-string type; a plain string can be set by linker -X",
+		key, position.Filename, position.Line))
+}
+
+// initializerType reads only syntax that states a type: a composite literal, a whole conversion
+// to a defined string type, or append whose first argument states its collection type.
+func (w *walker) initializerType(s *scope, e ast.Expr) ast.Expr {
+	switch x := ast.Unparen(e).(type) {
+	case *ast.CompositeLit:
+		return x.Type
+	case *ast.CallExpr:
+		if len(x.Args) == 1 && w.definedStringType(s, x.Fun) {
+			return x.Fun
+		}
+		if w.isBuiltin(s, x, "append") && len(x.Args) > 0 {
+			return w.initializerType(s, x.Args[0])
+		}
 	}
 	return nil
 }
 
-// packageString identifies a string or named-string package value without evaluating its text.
-// An inferred type follows the initializer; an explicit type takes precedence over its value.
-func (w *walker) packageString(key string, depth int) bool {
-	if depth > maxDepth {
+// definedStringType requires the stated type itself to be defined in the input, never an alias.
+// Its underlying type is resolved with the imports of each declaration (stringTypeIn).
+func (w *walker) definedStringType(s *scope, typ ast.Expr) bool {
+	var key string
+	switch x := ast.Unparen(typ).(type) {
+	case *ast.Ident:
+		key = s.fn.pkg + "." + x.Name
+	case *ast.SelectorExpr:
+		p, ok := x.X.(*ast.Ident)
+		if !ok {
+			return false
+		}
+		path := s.fn.imports[p.Name]
+		switch {
+		case path == w.module:
+			key = ".." + x.Sel.Name
+		case strings.HasPrefix(path, w.module+"/"):
+			key = strings.TrimPrefix(path, w.module+"/") + "." + x.Sel.Name
+		default:
+			return false
+		}
+	default:
 		return false
 	}
-	s := w.constScope(key)
-	if typ := w.varTypes[key]; typ != nil {
-		return w.stringTypeIn(s, typ)
-	}
-	return w.stringValue(s, w.constants[key], depth+1)
+	return w.types[key] != nil && !w.typeAliases[key] && w.stringTypeIn(s, typ)
 }
 
 // stringTypeIn resolves a named string type using each declaration's imports, including aliases.
@@ -4459,94 +4500,6 @@ func (w *walker) stringTypeIn(s *scope, typ ast.Expr) bool {
 		typ, imports = w.types[key], w.constImports[key]
 	}
 	return false
-}
-
-// stringValue identifies the string-valued expressions the text readers can evaluate.
-func (w *walker) stringValue(s *scope, e ast.Expr, depth int) bool {
-	if depth > maxDepth {
-		return false
-	}
-	switch x := ast.Unparen(e).(type) {
-	case *ast.BasicLit:
-		return x.Kind == token.STRING
-	case *ast.Ident:
-		return w.packageString(s.fn.pkg+"."+x.Name, depth+1)
-	case *ast.SelectorExpr:
-		if key := w.externalConstant(s, x); key != "" {
-			return w.packageString(key, depth+1)
-		}
-		if key := w.packageVariable(s.fn, x); key != "" {
-			return w.packageString(key, depth+1)
-		}
-		if pkg, ok := x.X.(*ast.Ident); ok {
-			if _, ok := w.short[pkg.Name+"."+x.Sel.Name]; ok {
-				return w.packageString(w.constPkg[pkg.Name+"."+x.Sel.Name]+"."+x.Sel.Name, depth+1)
-			}
-		}
-	case *ast.BinaryExpr:
-		return x.Op == token.ADD && (w.stringValue(s, x.X, depth+1) || w.stringValue(s, x.Y, depth+1))
-	case *ast.TypeAssertExpr:
-		return w.stringTypeIn(s, x.Type)
-	case *ast.CallExpr:
-		if w.stringTypeIn(s, x.Fun) {
-			return true
-		}
-		if literal, ok := ast.Unparen(x.Fun).(*ast.FuncLit); ok {
-			fields := resultFields(literal.Type)
-			return len(fields) == 1 && w.isStringType(s.fn.pkg, fields[0].typ, 0)
-		}
-		if found := w.callees(s, x); len(found) == 1 {
-			fields := resultFields(found[0].decl.Type)
-			return len(fields) == 1 && w.isStringType(found[0].pkg, fields[0].typ, 0)
-		}
-		if sel, ok := x.Fun.(*ast.SelectorExpr); ok {
-			if p, ok := sel.X.(*ast.Ident); ok {
-				name := s.fn.imports[p.Name] + "." + sel.Sel.Name
-				return name == "fmt.Sprintf" || stdFunctions[name] &&
-					name != "strings.Contains" && name != "strings.HasPrefix" && name != "strings.HasSuffix"
-			}
-		}
-	case *resultOf:
-		if found := w.callees(s, x.CallExpr); len(found) == 1 {
-			fields := resultFields(found[0].decl.Type)
-			return x.index < len(fields) && w.isStringType(found[0].pkg, fields[x.index].typ, 0)
-		}
-	}
-	return false
-}
-
-// beyondLinkerX proves an initializer cannot be replaced by -X only from an actual function
-// call declared in the walked source (a literal included), or a read of another package variable.
-// Conversions and unclassified expressions prove nothing. Inputs remain subject to their own reads.
-func (w *walker) beyondLinkerX(s *scope, e ast.Expr) bool {
-	if e == nil {
-		return false
-	}
-	beyond := false
-	ast.Inspect(e, func(n ast.Node) bool {
-		if beyond {
-			return false
-		}
-		expr, ok := n.(ast.Expr)
-		if !ok {
-			return true
-		}
-		if w.packageVariable(s.fn, expr) != "" {
-			beyond = true
-			return false
-		}
-		switch x := expr.(type) {
-		case *ast.CallExpr:
-			_, literal := ast.Unparen(x.Fun).(*ast.FuncLit)
-			beyond = literal || len(w.callees(s, x)) > 0
-		case *ast.SelectorExpr:
-			// Sel is a field or imported name, not a bare name of the current package.
-			beyond = w.beyondLinkerX(s, x.X)
-			return false
-		}
-		return !beyond
-	})
-	return beyond
 }
 
 // packageInputs checks dependencies whose numeric or boolean text otherwise stays a placeholder.
@@ -6429,11 +6382,6 @@ func (in *interpreter) global(key string) ivalue {
 	in.giving = pkg
 	v := in.eval(&iframe{pkg: pkg, imports: w.constImports[key], vars: map[*ast.Ident]*islot{}}, value)
 	in.giving = reader
-	// A value the interpreter proves to be a string meets the same -X rule, even where its
-	// inferred type was not known to the source reader.
-	if v.kind == iText && w.packageVars[key] && !w.beyondLinkerX(w.constScope(key), value) {
-		in.stop()
-	}
 	if v.kind == iList && w.packageVars[key] && !w.heldAt(key, reader) {
 		in.stop()
 	}
