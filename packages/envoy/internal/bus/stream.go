@@ -1033,11 +1033,10 @@ func tokensOverlap(aTokens, bTokens []string) bool {
 
 // streamReconciliation is the subject list the stream carries once this build has ensured it, and
 // what that did to the deployed list: the list is the deployed one, then each of this build's
-// subjects the deployed list lacks. Every process of the listener and of Dispatch's server ensures
-// this one stream (bus.ConnectOwningStream), on each connect, and they deploy separately: during a
-// release two builds of each run at once. So a deployed subject this build does not know may be one
-// another live process still needs; the ensure keeps it and names it in foreign. Two kinds of
-// deployed subject go:
+// subjects the deployed list lacks. Each shared listener ensures this stream with
+// ConnectOwningStream, on each connect. During a listener release two builds may run at once, so
+// a deployed subject this build does not know may be one another live process still needs.
+// The ensure keeps it and names it in foreign. Two kinds of deployed subject go:
 //   - one that captures the role lanes, which travel over core NATS and must never be retained
 //     (migrateRoleLanesOffStream);
 //   - one that overlaps a subject of this build's (a widened, narrowed or split subject), because

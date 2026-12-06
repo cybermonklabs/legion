@@ -213,8 +213,9 @@ pass
 
 begin nats
 # The port is the kernel's pick (`-p -1`), read back from the line the server logs once it listens.
-start_process nats "$work/bin/natsd" -p -1 -store_dir "$work/nats-store"
-await_start nats "$nats_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$work/logs/nats.log"
+start_process nats "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$work/nats-store"
+await_start nats "$nats_pid" 60 "natsd to provision ENVOY_NOTIFICATIONS" \
+  grep -qF 'natsd: provisioned ENVOY_NOTIFICATIONS' "$work/logs/nats.log"
 nats_port=$(report_port "$work/logs/nats.log" 'Listening for client connections on [^ ]*:') ||
   fail "natsd logged no client port; see $work/logs/nats.log"
 nats_url=nats://127.0.0.1:$nats_port

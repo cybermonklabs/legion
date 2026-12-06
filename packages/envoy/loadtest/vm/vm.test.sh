@@ -466,6 +466,12 @@ case $url in
     fi
     ;;
   */healthz) print_file "$FAKE_DIR/healthz" ;;
+  */readyz)
+    if [ -f "$FAKE_DIR/listener-starting" ]; then
+      rm -- "$FAKE_DIR/listener-starting"
+      exit 22 # the first /readyz answers 503
+    fi
+    ;;
   *debug/pprof/*)
     # A read of the profiling port on Dispatch's own machine always answers. A read of any other
     # port is one through the step's tunnel, and answers only while the fake tunnel that forwards
@@ -1269,8 +1275,8 @@ line_at() {
 
 # actions: the ordered actions of the deployment, one word per line, from every fake's log: a
 # container stopped or started, the database dropped or made, the JetStream store emptied and
-# the wait on /healthz. It is how a test asserts the order of a reset, and its callers read what
-# it says whole, for the reason sudo_log's own comment gives.
+# the waits on /readyz and /healthz. It is how a test asserts the order of a reset, and its
+# callers read what it says whole, for the reason sudo_log's own comment gives.
 actions() {
   awk -F'\t' '
     $1 == "docker" && $3 ~ /^rm -f / { n = split($3, a, " "); print "stop " a[n]; next }
@@ -1282,6 +1288,7 @@ actions() {
     $1 == "psql" && $2 ~ /^create database/ { print "create"; next }
     $1 == "ssh" && $3 ~ /rm -rf --/ { print "wipe-jetstream"; next }
     $1 == "curl" && $2 ~ /healthz/ { print "healthz"; next }
+    $1 == "curl" && $2 == "http://127.0.0.1:9030/readyz" { print "hub-listener readyz"; next }
   ' "$fake/actions.log"
 }
 
@@ -1371,6 +1378,7 @@ pass "up refuses a --config that is not a readable JSON file, before it reaches 
 # ---- (b) up starts every container to the specification -------------------------------------------
 
 reset_fake
+: >"$fake/listener-starting"
 run_vm up --config "$config"
 ((RC == 0)) || fail "up failed: see the output above"
 
@@ -1415,6 +1423,10 @@ pass "up starts the nine containers of the specification, each by image digest"
 order=$(actions | grep '^start ' | sed 's/^start //')
 [ "$order" = "$(printf 'nats\nauth-proxy\nhub-listener\nload-listener-1\nload-listener-2\nload-listener-3\nload-listener-4\ndispatch-listener\ndispatch\n')" ] ||
   fail "up started the containers in the order: $order"
+readiness_order=$(actions | grep -E '^(start (hub-listener|dispatch)|hub-listener readyz)$')
+[ "$readiness_order" = "$(printf '%s\n' 'start hub-listener' 'hub-listener readyz' 'hub-listener readyz' 'start dispatch')" ] ||
+  fail "up did not retry hub-listener /readyz and wait for it before starting Dispatch: $readiness_order"
+pass "up waits for the hub listener's /readyz before starting Dispatch, even if the first request is refused"
 grep -q 'stub-embed' "$fake/loadgen.log" || fail "up did not start the stub embedder"
 stub_at=$(line_at 'loadgen	stub-embed')
 dispatch_at=$(line_at 'docker	.*run --name dispatch ')
@@ -1670,6 +1682,7 @@ pass "check exits non-zero when a VM's maxRunDuration is not 259200 s"
 restore_up
 seeded_run
 : >"$fake/actions.log"
+: >"$fake/listener-starting"
 run_vm reset --config "$config"
 ((RC == 0)) || fail "reset failed: see the output above"
 want=$(
@@ -1679,6 +1692,7 @@ want=$(
   printf 'stop hub-listener\nstart hub-listener\n'
   printf 'stop load-listener-%s\nstart load-listener-%s\n' 1 1 2 2 3 3 4 4
   printf 'stop dispatch-listener\nstart dispatch-listener\n'
+  printf 'hub-listener readyz\nhub-listener readyz\n'
   printf 'stop dispatch\nstart dispatch\n'
   printf 'healthz\n'
 )
@@ -1687,7 +1701,7 @@ got=$(actions)
 $got
 Want:
 $want"
-pass "reset stops Dispatch and the listeners, drops and makes the database from the template, restarts NATS on an emptied JetStream store, then the four load listeners, the Dispatch listener and Dispatch, and waits on /healthz, in that order"
+pass "reset stops Dispatch and the listeners, drops and makes the database from the template, restarts NATS on an emptied JetStream store, starts the listeners, waits for the hub listener's /readyz, starts Dispatch and waits on /healthz, in that order"
 
 record=$(ls "$(run_dir)"/logs/reset-*.json | tail -n1)
 [ "$(jq -r '.steps | length' "$record")" -ge 14 ] || fail "reset's record does not list its steps"

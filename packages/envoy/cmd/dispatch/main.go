@@ -196,11 +196,9 @@ type bootConfig struct {
 	SignInGroup        string
 	SignInDomain       string
 	NATSDisabled       bool
-	// NATSReplicas is ENVOY_NATS_REPLICAS, the deployment's replica count for the stream and the
-	// webhook redelivery bucket, and StreamMaxBytes is ENVOY_STREAM_MAX_BYTES, the stream's byte
-	// limit or 0 for none set (bus.ParseNATSReplicas, bus.ParseStreamMaxBytes).
+	// NATSReplicas is ENVOY_NATS_REPLICAS, the deployment's replica count for the webhook
+	// redelivery bucket (bus.ParseNATSReplicas).
 	NATSReplicas     int
-	StreamMaxBytes   int64
 	TestHooksEnabled bool
 	// SettleDelay is how long a document waits after a live change before it settles, zero for the
 	// document service's own default; only DISPATCH_TEST_SETTLE_DELAY, under the test hooks, sets it.
@@ -532,27 +530,38 @@ func main() {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	// The profiler binds first, before NATS, migrations and the rest of boot, so a slow or hung
-	// boot can be profiled and a port clash refuses the boot before anything connects.
-	if _, err := startPprof(ctx, boot.PprofAddr); err != nil {
-		slog.Error("dispatch: pprof", "error", err)
-		os.Exit(1)
-	}
-
-	// INFRA-555: every NATS client of the server connects in the background (serverBus), so a bus
-	// that is down or refuses the credential at boot leaves the process serving everything that
-	// does not need the bus, and connected once the bus answers; only a configuration error (an
-	// unusable seed or proxy setting, a server that is not this machine's) ends the boot here.
+	// NATS clients connect in the background (serverBus), so a bus that is down or
+	// refuses the credential at boot leaves the process serving everything that needs no bus.
+	// Only a configuration error ends boot in the constructor: for example, an unusable seed
+	// or proxy setting, or a server on another machine without ENVOY_ALLOW_REMOTE_NATS.
+	// The publisher's bounded start check refuses only a definitive answer that the
+	// notification stream does not exist.
 	var natsClient *bus.Client
+	var presence *streamPresence
 	if boot.NATSDisabled {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else {
-		natsClient, err = bus.ConnectOwningStream(envoyConfig.Envoy.NatsURLs, serverClient(dispatchStreamOptions(boot, env)...)...)
+		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))...)
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
 			os.Exit(1)
 		}
+		clk, logger := clock.Real(), slog.Default()
+		state := checkStreamAtStart(ctx, natsClient, clk, logger)
+		if state == streamMissing {
+			natsClient.Close()
+			os.Exit(1)
+		}
 		defer closeNATSOnExit("publisher", natsClient.Close)
+		presence = newStreamPresence(state)
+		go presence.follow(ctx, natsClient, clk, logger)
+	}
+
+	// The profiler binds after the publisher's start check, so a missing stream refuses the
+	// start before any port binds. It still binds before migrations and the rest of boot.
+	if _, err := startPprof(ctx, boot.PprofAddr); err != nil {
+		slog.Error("dispatch: pprof", "error", err)
+		os.Exit(1)
 	}
 
 	// The live agent conversation relay takes a connection of its own: a viewer's core
@@ -917,6 +926,7 @@ func main() {
 	// the outbox's counter at zero. The API adds the gauges of the mention sends it holds behind
 	// an earlier event to it (api.Deps.Metrics), and the outbox those of its fallback copies.
 	met := metrics.New()
+	registerStreamMetric(met, presence)
 	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
 		entries, _ := refs.DefaultQuestionBlocksCache().Stats()
 		return int64(entries)
@@ -1869,7 +1879,7 @@ func main() {
 			githubreads.CIReconcile:        reconciler != nil,
 		}}
 	}
-	handler := dispatchHandler(routesHandler, met, database, natsClient, outboxPublisher, fileStore, buildCommit, announcer,
+	handler := dispatchHandler(routesHandler, met, database, natsHealth{client: natsClient, presence: presence}, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
@@ -2055,24 +2065,6 @@ func loadAppCredentials(env settingValues, dataDir string) (*auth.AppConfig, app
 	return cfg, appCredentialSource{Path: path}, nil
 }
 
-// dispatchStreamOptions are the options the Dispatch server's publisher connects with, the
-// stream's other owner (bus.ConnectOwningStream): its name, the settings table's lookup for NATS's
-// reach and nkey, the deployment's replica count and byte limit from boot, and the webhook
-// redelivery bucket, the one bucket Dispatch opens at that count (webhookSweeper) and its NATS
-// grant covers, which the client's keeper raises back to it when a concurrent start or an
-// operator lowered it (bus.WithKeptBuckets). A server with no App key opens no such bucket, and
-// the keeper skips one that does not exist. main and the tests that start Dispatch's stream both
-// take them from here.
-func dispatchStreamOptions(boot bootConfig, env settingValues) []bus.ConnectOption {
-	return []bus.ConnectOption{
-		bus.WithEnvironment(env.lookup),
-		bus.WithName("dispatch"),
-		bus.WithReplicas(boot.NATSReplicas),
-		bus.WithStreamMaxBytes(boot.StreamMaxBytes),
-		bus.WithKeptBuckets(bus.WebhookRedeliveryBucket),
-	}
-}
-
 // credentialURLRefusal is why raw, the value of the setting named setting, is refused as a URL
 // that can carry a credential, or nil: one with a user name or a password, an "@" after its host
 // (natsurl.UserinfoPastHost: where a credential holding a "/", "?" or "#" written as the user
@@ -2144,10 +2136,12 @@ const oidcDiscoveryRetryBound = time.Second
 // (loadAppCredentials), the envoy.json overrides (loadEnvoyConfig) and NATS's reach and nkey (the
 // bus connects). A new setting goes wherever its reader takes it, and always into the table.
 // A variable a release removed (removedSettings) refuses startup before anything else is read.
+// A retired setting warns without refusing the start (retiredSettings).
 func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if err := refuseRemovedSettings(env); err != nil {
 		return bootConfig{}, err
 	}
+	warnRetiredSettings(env)
 	boot := bootConfig{
 		DatabaseURL:           strings.TrimSpace(env.get("DATABASE_URL")),
 		ProjectOwnerFallback:  strings.TrimSpace(env.get("DISPATCH_PROJECT_OWNER_FALLBACK")),
@@ -2221,9 +2215,6 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		return bootConfig{}, err
 	}
 	if boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar)); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.StreamMaxBytes, err = bus.ParseStreamMaxBytes(env.get(bus.StreamMaxBytesEnvVar)); err != nil {
 		return bootConfig{}, err
 	}
 	if boot.RoleHolderWindows, err = roleHolderWindows(env); err != nil {
@@ -3085,6 +3076,18 @@ func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 	return extra
 }
 
+// notificationStreamName is the stream the start check and the presence watcher read and log
+// (stream_presence.go). main.go names it because it holds the package's one import of
+// internal/bus that .golangci-boundaries.yml excludes.
+const notificationStreamName = bus.Stream
+
+// natsHealth is the connection and notification stream presence reported by /healthz.
+// Both are nil when NATS is disabled.
+type natsHealth struct {
+	client   *bus.Client
+	presence *streamPresence
+}
+
 // dispatchHandler mounts the three probes the process serves - /healthz, /livez and /metrics -
 // above every dashboard and API route, so each is answered whatever the router is doing. Go's
 // ServeMux prefers the longer pattern, so "GET /healthz", "GET /livez" and "GET /metrics" win
@@ -3096,12 +3099,12 @@ func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 //
 // The handler it returns is the server's root handler, so refuseContentSniffing around it holds
 // every answer the process writes.
-func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET /healthz", healthzHandler(database, natsClient, publisher, fileStore, commit, announcer,
+	mux.Handle("GET /healthz", healthzHandler(database, nats, publisher, fileStore, commit, announcer,
 		// kept for one release: decisions-step
 		decisions,
 		issuers, reads))
@@ -3109,6 +3112,26 @@ func dispatchHandler(handler http.Handler, registry *metrics.Registry, database 
 	mux.Handle("GET /metrics", registry.Handler())
 	mux.Handle("/", handler)
 	return refuseContentSniffing(mux)
+}
+
+// registerStreamMetric publishes a sample only when a read determined presence. With NATS
+// disabled, the metric family itself is absent.
+func registerStreamMetric(registry *metrics.Registry, presence *streamPresence) {
+	if presence == nil {
+		return
+	}
+	labels := [][2]string{{"stream", bus.Stream}}
+	samples := []metrics.GaugeSample{{Labels: labels}, {Labels: labels, Value: 1}}
+	registry.NewGaugeSetFunc("envoy_dispatch_nats_stream_missing", "Whether the last read found the NATS stream missing", func() []metrics.GaugeSample {
+		switch presence.state() {
+		case streamPresent:
+			return samples[:1]
+		case streamMissing:
+			return samples[1:]
+		default:
+			return nil
+		}
+	})
 }
 
 // refuseContentSniffing writes `X-Content-Type-Options: nosniff` on every answer, before the
@@ -3403,6 +3426,11 @@ func proofOrigins(serverURL string, added ...[]string) []string {
 // when no packet comes back to say so (bus.WithSilentCutDetection), so the field follows the bus
 // that closely. A check that needs the bus asserts `nats: true` itself, as the e2e scripts do.
 //
+// `missing_streams` is [] when the last accepted read found the notification stream,
+// ["ENVOY_NOTIFICATIONS"] when it found the stream missing, and null when presence is unknown
+// or NATS is disabled. It reads this process's cached answer, adds no bus request, and never
+// decides `ok` or the status.
+//
 // Where a file store is configured, `files` reports whether its bucket answered, and likewise
 // never decides `ok`: a bucket outage, a slow HeadBucket or a grant someone changed would
 // otherwise take documents, asks and comments down with the files. A deploy check that wants the
@@ -3461,7 +3489,7 @@ func proofOrigins(serverURL string, added ...[]string) []string {
 // has counted - the boot's pass counts nothing (docs.DecisionStep.Boot), and
 // DISPATCH_TEST_HOLD_DECISIONS_STEP holds the tick for as long as it is set - and it is read from
 // the step, so the probe adds no statement to the database. It never decides `ok`.
-func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+func healthzHandler(database *store.Store, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) http.HandlerFunc {
@@ -3469,6 +3497,7 @@ func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *ou
 	if commit != "" {
 		reportedCommit = &commit
 	}
+	notificationStream := []string{bus.Stream}
 	return func(w http.ResponseWriter, req *http.Request) {
 		var filesOK *bool
 		filesProbed := make(chan struct{})
@@ -3501,8 +3530,8 @@ func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *ou
 			}
 		}
 		var natsOK *bool
-		if natsClient != nil {
-			connected := natsClient.Connected()
+		if nats.client != nil {
+			connected := nats.client.Connected()
 			natsOK = &connected
 		}
 		var signInOK, serviceTokensOK *bool
@@ -3520,12 +3549,20 @@ func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *ou
 		if !ok {
 			status = http.StatusServiceUnavailable
 		}
+		var missingStreams []string
+		switch nats.presence.state() {
+		case streamPresent:
+			missingStreams = []string{}
+		case streamMissing:
+			missingStreams = notificationStream
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(struct {
 			OK              bool               `json:"ok"`
 			DB              bool               `json:"db"`
 			NATS            *bool              `json:"nats"`
+			MissingStreams  []string           `json:"missing_streams"`
 			Files           *bool              `json:"files"`
 			SignIn          *bool              `json:"signin"`
 			ServiceTokens   *bool              `json:"service_tokens"`
@@ -3538,7 +3575,7 @@ func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *ou
 			// kept for one release: decisions-step
 			DecisionsStepOwed *int64 `json:"decisions_step_owed,omitempty"`
 		}{
-			OK: ok, DB: databaseOK, NATS: natsOK, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
+			OK: ok, DB: databaseOK, NATS: natsOK, MissingStreams: missingStreams, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
 			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
 			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,
 			// kept for one release: decisions-step

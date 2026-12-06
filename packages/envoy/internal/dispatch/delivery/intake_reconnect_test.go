@@ -45,10 +45,12 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // A process whose NATS connection drops and reconnects in place comes back to a durable the
@@ -268,6 +270,7 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	seedDeployRun(t, ctx, pool, 9777, merged.Add(time.Hour), merged.Add(70*time.Minute), DeliveryJobConclusionSuccess)
 
 	_, uri := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
 	proxy := testnats.StartProxy(t, uri)
 	holderClient := reconnectTestClient(t, proxy.URL())
 	keeperClient := reconnectTestClient(t, uri)
@@ -503,6 +506,7 @@ func startConnectionEventProcesses(t *testing.T, holderFake holderGitHubFake) *c
 	// row reads the server's monitoring endpoint for the subscribers on one deliver subject, and
 	// on the shared server that endpoint answers for every test running beside this one.
 	server, uri := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
 	proxy := testnats.StartProxy(t, uri)
 	holderClient := reconnectTestClient(t, proxy.URL())
 	keeperClient := reconnectTestClient(t, uri)
@@ -742,9 +746,10 @@ func countingGitHub(t *testing.T) (*atomic.Int64, *githubapp.Client) {
 // reconnectTestClient connects one NATS client at uri for one process of a row of this file, and
 // closes it with the test. intakeTestClient connects to the package's shared server, which no row
 // here can cut a link to.
+// The caller provisions the stream once on the server's direct URL, before connecting.
 func reconnectTestClient(t *testing.T, uri string) *bus.Client {
 	t.Helper()
-	natsClient, err := bus.ConnectOwningStream([]string{uri})
+	natsClient, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect NATS at %s: %v", uri, err)
 	}
