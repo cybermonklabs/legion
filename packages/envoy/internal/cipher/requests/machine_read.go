@@ -1538,9 +1538,6 @@ type pendingRequestRow struct {
 	ID       string
 	Lifetime *int
 	Names    []string
-	// Legacy is a request written before migration 0013 (writtenBeforeMigration13), which asked
-	// for no lifetime and recorded the release's fixed one.
-	Legacy bool
 	// RecordBody and RecordCreatedAt are the request's credential-request record: its canonical
 	// body and when it was written, which is what signedForAnotherBroker verifies it against.
 	// They are pointers because the left join reads NULL in both for a request with no record,
@@ -1576,7 +1573,7 @@ type pendingRequestRow struct {
 // the same transaction, and a pgx transaction runs no statement while rows of its connection are
 // open.
 func pendingRequests(ctx context.Context, q querier, enrollmentID string, sorted []string) ([]pendingRequestRow, error) {
-	rows, err := q.Query(ctx, `select req.id, req.lifetime_seconds, array_agg(s.name order by s.name), `+writtenBeforeMigration13("req")+`,
+	rows, err := q.Query(ctx, `select req.id, req.lifetime_seconds, array_agg(s.name order by s.name),
 			cr.body, cr.created_at
 		from requests req join request_secrets s on s.request_id=req.id
 		left join credential_requests cr on cr.id = req.record_id
@@ -1588,18 +1585,13 @@ func pendingRequests(ctx context.Context, q querier, enrollmentID string, sorted
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (pendingRequestRow, error) {
 		var p pendingRequestRow
-		err := row.Scan(&p.ID, &p.Lifetime, &p.Names, &p.Legacy, &p.RecordBody, &p.RecordCreatedAt)
+		err := row.Scan(&p.ID, &p.Lifetime, &p.Names, &p.RecordBody, &p.RecordCreatedAt)
 		return p, err
 	})
 }
 
-// joins answers whether a request asking for lifetime joins this pending request: the same
-// lifetime, or, for a request asking for none, one written before migration 0013, which asked for
-// none and recorded the release's fixed lifetime.
-func (p pendingRequestRow) joins(lifetime *int) bool {
-	return sameLifetime(p.Lifetime, lifetime) || (lifetime == nil && p.Legacy)
-}
-
+// sameLifetime answers whether a and b are the same lifetime, nil (until the session ends) only
+// beside nil.
 func sameLifetime(a, b *int) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -1636,18 +1628,19 @@ type liveMatch struct {
 }
 
 // matchingRequests runs query (whose rows are a request id, that request's own live grant's id
-// and that request's secret names, with $1 bound to enrollmentID and $2 to lifetime, the lifetime
-// the request must have asked for) and answers every request whose names are exactly sorted, each
-// with the grant its row named, in the query's own order, or none. Names are compared as sets of
-// whole strings, never as one joined string, so a name containing a separator cannot pass for
-// two names. The grant's id is read beside the request's rather than looked up again because
-// reuseLiveGrant ends exactly the grant this row matched when the policy no longer allows it.
+// and that request's secret names, with $1 bound to enrollmentID, $2 to lifetime, the asked
+// lifetime, and $3 to named, whether the signed request names that lifetime) and answers every
+// request whose names are exactly sorted, each with the grant its row named, in the query's own
+// order, or none. Names are compared as sets of whole strings, never as one joined string, so a
+// name containing a separator cannot pass for two names. The grant's id is read beside the
+// request's rather than looked up again because reuseLiveGrant ends exactly the grant this row
+// matched when the policy no longer allows it.
 // It reads every row and closes them before it returns, so no connection is held open while the
 // caller checks each match, which reads and writes on connections of its own.
 // Which column $1 is compared against is the query's own; reuseLookupQuery names both the grants
 // row's and the requests row's own enrollment_id, the columns an adoption rewrites.
-func matchingRequests(ctx context.Context, q querier, query, enrollmentID string, lifetime *int, sorted []string) ([]liveMatch, error) {
-	rows, err := q.Query(ctx, query, enrollmentID, lifetime)
+func matchingRequests(ctx context.Context, q querier, query, enrollmentID string, lifetime *int, named bool, sorted []string) ([]liveMatch, error) {
+	rows, err := q.Query(ctx, query, enrollmentID, lifetime, named)
 	if err != nil {
 		return nil, err
 	}
@@ -1667,28 +1660,23 @@ func matchingRequests(ctx context.Context, q querier, query, enrollmentID string
 	return matches, rows.Err()
 }
 
-// writtenBeforeMigration13 is the SQL predicate that request alias was written before migration
-// 0013 (grants until the session ends) was applied, recording that release's fixed 43200-second
-// lifetime although it asked for none. A request without a lifetime takes such a request's live
-// grant, keeping its expiry, and joins it while it is pending, so a session running across the
-// deploy neither asks its approver again nor is refused. The request's own time decides, since it
-// is the row that recorded the old default: a request pending at the deploy and approved after it
-// is covered too. No request written after the deploy matches, so a later --ttl 12h request is
-// never taken for one, and the bridge ends on its own, with nothing to remove: such a request
-// waits at most 12 hours and its grant lasts 12 more, so none matches a day after the deploy.
-func writtenBeforeMigration13(alias string) string {
-	return "(" + alias + ".lifetime_seconds = 43200 and " + alias +
-		".created_at < (select applied_at from broker_schema_migrations where version = 13))"
-}
-
 // reuseLookupQuery is the statement reuseLiveGrant hands matchingRequests: the live grants (not
 // revoked, not expired) of enrollment $1, newest first, each with its request, where that request
-// is $1's too, is granted and asked for the lifetime $2 (or, asking for none, was written before
-// migration 0013: writtenBeforeMigration13), and with that request's secret names. It reads the
-// live grants alone (grantUnexpiredIndexed), then each grant's request by requests' primary key,
-// and that request's names by request_secrets'. A request with no request_secrets row answers no
-// row (n.names is not null), as a join of request_secrets would. It is built once, rather than on
-// each call, since writtenBeforeMigration13 is spliced into it.
+// is $1's too and is granted, and the grant answers the asked lifetime $2, and with that request's
+// secret names. A grant answers $2 when its request asked for that very lifetime, as a reuse
+// always answered, however little of it is left. When the signed request names no lifetime ($3
+// false, so $2 is Create's default), a grant that covers $2 answers it too: one with no expiry,
+// lasting until its session ends, or, where $2 is a lifetime, one that lasts at least that long
+// from now. So an ask for no lifetime (until the session ends) is covered only by a grant with no
+// expiry or by one whose request asked for no lifetime either. An ask whose signed request names
+// a lifetime (agent-secrets --ttl) is answered by the equal lifetime alone: the answer is the
+// grant's own request, whose lifetime the deployed client compares with its --ttl, and it ends a
+// grant whose lifetime differs, or refuses a reused one (cmd/cipher's grantedLifetime), so a grant
+// that covered such an ask would be ended or refused rather than used. It reads the live grants
+// alone (grantUnexpiredIndexed), then each grant's request by requests' primary key, and that
+// request's names by request_secrets'. A request with no request_secrets row answers no row
+// (n.names is not null), as a join of request_secrets would. It is built once, rather than on each
+// call, since grantUnexpiredIndexed is spliced into it.
 //
 // The lateral over requests ends in `offset 0`, which keeps the planner from pulling it up into a
 // plain join of the statement. Pulled up, the generic plan a prepared statement settles on reads
@@ -1698,7 +1686,7 @@ var reuseLookupQuery = `select r.id, g.id::text, n.names from grants g
 	cross join lateral (
 		select r.id from requests r
 		where r.id=g.request_id and r.enrollment_id=$1 and r.state='granted' and (
-			r.lifetime_seconds is not distinct from $2 or ($2::int is null and ` + writtenBeforeMigration13("r") + `)
+			r.lifetime_seconds is not distinct from $2 or (not $3 and (g.expires_at is null or ($2::int is not null and g.expires_at >= now() + make_interval(secs => $2))))
 		)
 		offset 0
 	) r
@@ -1710,9 +1698,11 @@ var reuseLookupQuery = `select r.id, g.id::text, n.names from grants g
 // name-set match (never a subset or superset — the same matching rule coalescing uses for pending
 // requests) of the same target (the zero record.Target for none: a grant
 // releases its own request's scope, so a grant of another target, or of none, is no candidate,
-// sameTarget), asking for the same lifetime (or, asking for none, a request written before
-// migration 0013: writtenBeforeMigration13), against a still-live grant (not revoked, not expired)
-// under this enrollment is returned as-is, with no new request row and no new record, as long as
+// sameTarget), whose grant answers the asked lifetime (reuseLookupQuery: the lifetime Create would
+// write on a new request, after its default, which the grant's own request asked for, or, where
+// the signed request names no lifetime, named false, which the grant covers), against a still-live
+// grant (not revoked, not expired) under this enrollment is returned as-is, with its own expiry,
+// with no new request row and no new record, as long as
 // the policy it was decided under is still current, no granted name is a service's
 // (anyServiceOwned: the policy's version does not cover which service BROKER_SERVICES' accounts
 // prove), no granted name carries a requesters tag (anyListed: an entry naming a service
@@ -1722,8 +1712,8 @@ var reuseLookupQuery = `select r.id, g.id::text, n.names from grants g
 // is no person's pod's (personPodGrant: the policy's version does not cover which person
 // BROKER_POD_OPERATORS maps the pod's account to), or the current policy still allows it to the
 // session (stillAllowed, the check Values makes, which holds a judged grant to the judge its
-// name's tags still give it, over the lifetime this reuse matched it on, the grant's own, and refuses
-// one whose secret the policy now tags as an administrator's), and its whole approval chain still
+// name's tags still give it, over the grant's own lifetime, and refuses one whose secret the
+// policy now tags as an administrator's), and its whole approval chain still
 // verifies (verifyChainForRelease, the same check Values makes, read first). A caller that already
 // holds a live grant for these exact names never re-asks a human who already approved it, a policy
 // tightened since then is never bypassed by reuse, and neither is a chain that no longer verifies.
@@ -1758,6 +1748,10 @@ var reuseLookupQuery = `select r.id, g.id::text, n.names from grants g
 // again when the entry comes back. The exception is a grant whose secret's requesters tag names
 // the person: the secret no longer lists the requester, so the grant is ended for good, as the
 // paragraph above says (errRequesterNotListed).
+// A grant whose own lifetime is over a max-grant added or lowered since its request was decided
+// is ended for good here too, as its release ends it (checkRelease, overMaxGrant): an ask that
+// names no lifetime can take a default shorter than the grant holds, and so pass Create's
+// max-grant check, which reads the asked lifetime alone.
 // A grant of which a granted name's profile is not the one its request recorded is ended for
 // good here too, whatever the policy's version, as its release ends it, in the release's order:
 // after that name's re-check, so a name the policy merely stops serving still only pauses the
@@ -1775,8 +1769,8 @@ var reuseLookupQuery = `select r.id, g.id::text, n.names from grants g
 // ApplyDecision, whose attempt is abandoned when the request moved under it), and a grant whose own
 // row names another enrollment than the caller's is one its release refuses the caller anyway
 // (checkRelease, ErrNotYours).
-func (m *Machine) reuseLiveGrant(ctx context.Context, enr enrollmentRow, sorted []string, lifetime *int, set *policy.Set, target record.Target, facts projectFacts, narrowing *GitHubAppNarrowing) (Request, bool, error) {
-	matches, err := matchingRequests(ctx, m.Store.Pool, reuseLookupQuery, enr.ID, lifetime, sorted)
+func (m *Machine) reuseLiveGrant(ctx context.Context, enr enrollmentRow, sorted []string, lifetime *int, named bool, set *policy.Set, target record.Target, facts projectFacts, narrowing *GitHubAppNarrowing) (Request, bool, error) {
+	matches, err := matchingRequests(ctx, m.Store.Pool, reuseLookupQuery, enr.ID, lifetime, named, sorted)
 	if err != nil {
 		return Request{}, false, err
 	}
@@ -1795,8 +1789,11 @@ candidates:
 		if !sameTarget(granted, target) || !sameGitHubAppField(granted, narrowing) {
 			continue
 		}
+		// The grant's own lifetime is its request's, the one every re-check below holds it to, as
+		// its release does (checkRelease): the asked lifetime is only what the grant covers.
 		var rulesVersion, decidedBy string
-		if err := m.Store.Pool.QueryRow(ctx, `select rules_version, coalesce(decided_by, '') from requests where id=$1`, match.requestID).Scan(&rulesVersion, &decidedBy); err != nil {
+		var grantLifetime *int
+		if err := m.Store.Pool.QueryRow(ctx, `select rules_version, coalesce(decided_by, ''), lifetime_seconds from requests where id=$1`, match.requestID).Scan(&rulesVersion, &decidedBy, &grantLifetime); err != nil {
 			return Request{}, false, err
 		}
 		// The chain first, as a release checks it: one that fails, or a group approval that has
@@ -1818,7 +1815,7 @@ candidates:
 		}
 		for _, g := range granted {
 			if recheck {
-				err := stillAllowed(set, m.sourceRule(), g.name, g.source, g.decision, decidedBy, lifetime, requester)
+				err := stillAllowed(set, m.sourceRule(), g.name, g.source, g.decision, decidedBy, grantLifetime, requester)
 				switch {
 				case errors.Is(err, errRequesterNotListed) || errors.Is(err, errJudgedAdminSecret) || errors.Is(err, errProjectNotNamed):
 					// The list dropped this requester while the grant was live, the secret
@@ -1835,6 +1832,17 @@ candidates:
 					return Request{}, false, nil
 				case err != nil:
 					return Request{}, false, err
+				}
+				// A max-grant added or lowered under the grant's own lifetime since its request
+				// was decided ends the grant for good at its next release (checkRelease): end it
+				// here, as that release would, and answer no reusable grant. An ask that names no
+				// lifetime takes a default the grant may only cover, shorter than the grant holds,
+				// which passed Create's own max-grant check, which reads the asked lifetime alone.
+				if limit, over := overMaxGrant(set, g.name, grantLifetime); over {
+					if ended := m.endGrant(ctx, match.grantID, fmt.Errorf("%w: %w: %s now allows grants of at most %s", ErrGrantNotLive, ErrGrantRequiresLifetime, g.name, limit)); !errors.Is(ended, ErrGrantNotLive) {
+						return Request{}, false, ended
+					}
+					return Request{}, false, nil
 				}
 			}
 			// The entry this name was granted under is not the one served now, or its kind has

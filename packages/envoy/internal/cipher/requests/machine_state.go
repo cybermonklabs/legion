@@ -735,7 +735,10 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 // name their own approver — that's the policy's job) and, on a broker that holds a project-access
 // client, a reason naming the issue keys of no more than record.MaxReasonProjects projects
 // (record.CheckReasonProjects), rereads each name the live policy does not serve (rereadMissing),
-// and hands back a live grant for exactly these names when one may be reused (reuseLiveGrant).
+// and hands back a live grant for exactly these names when one answers the asked lifetime, the one
+// a new request would be written with after its default (the grant's own when the signed request
+// names a lifetime, and one the grant covers when it names none), and may be reused
+// (reuseLiveGrant).
 // Otherwise it decides and writes the request in one transaction: it takes the advisory locks that
 // serialize pending requests for each requested name in one enrollment (lockPendingNames), then
 // locks the enrollment live (lockLiveEnrollment), so no request or grant lands on an enrollment
@@ -989,7 +992,13 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		}
 	}
 	sorted := sortedCopy(names)
-	if existing, ok, err := m.reuseLiveGrant(ctx, enr, sorted, lifetime, set, target, facts, narrowing); err != nil {
+	// lifetime is the asked lifetime: the one the new request below is written with, after its
+	// default and the judge's bound. A live grant answers it when its own request asked for it;
+	// when the signed request names no lifetime, so lifetime is Create's default, a grant that
+	// covers it answers it too. One that names a lifetime (agent-secrets --ttl) takes the equal
+	// lifetime alone, since the deployed client ends or refuses a granted answer whose lifetime is
+	// not its --ttl (cmd/cipher's grantedLifetime).
+	if existing, ok, err := m.reuseLiveGrant(ctx, enr, sorted, lifetime, obj.LifetimeSeconds != nil, set, target, facts, narrowing); err != nil {
 		return Request{}, err
 	} else if ok {
 		if err := m.endBesideReusedGrant(ctx, enrollmentID, sorted, existing.ID); err != nil {
@@ -1066,7 +1075,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		return Request{}, err
 	}
 	if e.state == "pending" && kept.ID != "" {
-		joins := slices.Equal(kept.Names, sorted) && (kept.joins(lifetime) || (obj.LifetimeSeconds == nil && kept.Lifetime == nil))
+		joins := slices.Equal(kept.Names, sorted) && (sameLifetime(kept.Lifetime, lifetime) || (obj.LifetimeSeconds == nil && kept.Lifetime == nil))
 		if joins {
 			// A pending request of another target is no request of this one: the grant its
 			// approval makes releases that target's scope (sameTarget).
