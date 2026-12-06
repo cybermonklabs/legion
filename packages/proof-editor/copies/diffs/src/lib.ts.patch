@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -21,83 +21,186 @@
+@@ -21,83 +21,187 @@
   * any app-shell singleton.
   */
  
@@ -186,6 +186,7 @@
 +  resolvePendingPicture,
 +  setEditorInsertHost,
 +} from "./file-insertion";
++import { foldAnchor } from "./fold-anchor";
 +import { insertMenuPlugin } from "./insert-menu";
 +import { configureListTab, listTabPlugin } from "./list-tab";
 +import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
@@ -249,7 +250,7 @@
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +208,80 @@ export type {
+@@ -105,22 +209,81 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
@@ -284,6 +285,7 @@
 +  PendingPicture,
 +  RetryPlace,
 +} from "./file-insertion";
++export { foldAnchor, OUTLINE_HIDDEN_ATTR } from "./fold-anchor";
 +export { createProofDoc } from "./proof-doc";
 +export type {
 +  RemarkOutcome,
@@ -334,7 +336,7 @@
  
  export interface ProofEditorUser {
    name: string;
-@@ -137,11 +298,19 @@ export interface CreateProofEditorOptions {
+@@ -137,11 +300,19 @@ export interface CreateProofEditorOptions {
    awareness?: Awareness | null;
    /** Local user identity for cursor labels. */
    user: ProofEditorUser;
@@ -357,7 +359,7 @@
     *  Reply/Resolve/Unresolve/Accept/Reject/Delete on the mark popover (no
     *  local mutation is applied for these — the host's server is expected to
     *  mutate and the change arrives back through the shared Y.Doc). */
-@@ -157,18 +326,89 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +328,89 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -450,7 +452,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +417,91 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +419,91 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -546,7 +548,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +517,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +519,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -560,7 +562,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +548,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +550,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -577,7 +579,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,40 +562,261 @@ function installCollabCursorsWhenReady(
+@@ -244,40 +564,261 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -852,7 +854,7 @@
      .use(blockIdPlugins)
      .use(history)
      .use(listener)
-@@ -285,16 +824,13 @@ export async function createProofEditor(
+@@ -285,16 +826,13 @@ export async function createProofEditor(
      .use(cursor)
      .use(clipboard)
      // Register proof mark schemas, plus this library's own dispatchAsk mark
@@ -872,7 +874,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,24 +840,45 @@ export async function createProofEditor(
+@@ -304,24 +842,45 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -924,7 +926,7 @@
      .config((ctx) => {
        ctx.update(remarkStringifyOptionsCtx, (prev) => ({
          ...prev,
-@@ -336,17 +893,37 @@ export async function createProofEditor(
+@@ -336,17 +895,37 @@ export async function createProofEditor(
      .create();
  
    editor.action((ctx) => {
@@ -967,7 +969,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,53 +931,100 @@ export async function createProofEditor(
+@@ -354,91 +933,203 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1095,7 +1097,12 @@
      },
      markOffsets(): Map<string, number> {
        const offsets = new Map<string, number>();
-@@ -411,34 +1035,98 @@ export async function createProofEditor(
+       const rootTop = root.getBoundingClientRect().top;
+       for (const span of view.dom.querySelectorAll<HTMLElement>("[data-id]")) {
+         const id = span.dataset.id;
+-        if (id && !offsets.has(id)) offsets.set(id, span.getBoundingClientRect().top - rootTop);
++        if (id && !offsets.has(id))
++          offsets.set(id, foldAnchor(span).getBoundingClientRect().top - rootTop);
        }
        return offsets;
      },
@@ -1205,7 +1212,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1136,147 @@ export async function createProofEditor(
+@@ -448,16 +1139,147 @@ export async function createProofEditor(
        }
        return null;
      },

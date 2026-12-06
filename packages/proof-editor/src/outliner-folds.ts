@@ -11,6 +11,7 @@ import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/
 import { $prose } from "@milkdown/kit/utils";
 import { ySyncPluginKey } from "y-prosemirror";
 import { blockIdOf } from "./editor/schema/block-ids";
+import { OUTLINE_HIDDEN_ATTR } from "./fold-anchor";
 import {
   hasSection,
   itemAt,
@@ -146,7 +147,7 @@ function changedInside(before: Node, was: number, after: Node, pos: number): boo
 /** The attributes of every hidden block, one object for all. The view compares a block's outer
  *  decorations by their attributes (`NodeType.eq`, through `sameOuterDeco`), so a hidden block
  *  that only moves keeps its drawn element untouched. Nothing reads the attribute's value. */
-const hiddenAttrs = { hidden: "until-found", "data-outline-hidden": "" };
+const hiddenAttrs = { hidden: "until-found", [OUTLINE_HIDDEN_ATTR]: "" };
 
 /** prosemirror-view's own `DecorationSet` constructor, `new DecorationSet(local, children)`
  *  (`dist/index.js:4134` in prosemirror-view 1.42.3), which its typings leave out as
@@ -579,7 +580,7 @@ export const outlinerFoldsPlugin = $prose(
         handleDOMEvents: {
           beforematch(view, event) {
             const target = event.target as HTMLElement | null;
-            const hidden = target?.closest?.("[data-outline-hidden]");
+            const hidden = target?.closest?.(`[${OUTLINE_HIDDEN_ATTR}]`);
             if (!hidden) return false;
             const pos = view.posAtDOM(hidden, 0);
             view.dispatch(

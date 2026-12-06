@@ -2,6 +2,7 @@ import type { ResolvedPos } from "@milkdown/kit/prose/model";
 import { type EditorState, NodeSelection, Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import { OUTLINE_HIDDEN_ATTR } from "./fold-anchor";
 import { canFold, outlineFoldsKey, toggleFold, visibleSiblings } from "./outliner-folds";
 import { moveDirection } from "./outliner-keys";
 import {
@@ -167,7 +168,7 @@ export const outlinerControlsPlugin = $prose(
           frame = undefined;
           if (destroyed || view.isDestroyed || !active || control.hidden) return;
           const dom = view.nodeDOM(active.pos);
-          if (!(dom instanceof HTMLElement) || dom.closest("[data-outline-hidden]")) {
+          if (!(dom instanceof HTMLElement) || dom.closest(`[${OUTLINE_HIDDEN_ATTR}]`)) {
             if (!wrapper.hidden) wrapper.hidden = true;
             return;
           }

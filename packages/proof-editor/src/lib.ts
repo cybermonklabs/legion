@@ -142,6 +142,7 @@ import {
   resolvePendingPicture,
   setEditorInsertHost,
 } from "./file-insertion";
+import { foldAnchor } from "./fold-anchor";
 import { insertMenuPlugin } from "./insert-menu";
 import { configureListTab, listTabPlugin } from "./list-tab";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
@@ -235,6 +236,7 @@ export type {
   PendingPicture,
   RetryPlace,
 } from "./file-insertion";
+export { foldAnchor, OUTLINE_HIDDEN_ATTR } from "./fold-anchor";
 export { createProofDoc } from "./proof-doc";
 export type {
   RemarkOutcome,
@@ -1031,7 +1033,8 @@ async function theConstruction(
       const rootTop = root.getBoundingClientRect().top;
       for (const span of view.dom.querySelectorAll<HTMLElement>("[data-id]")) {
         const id = span.dataset.id;
-        if (id && !offsets.has(id)) offsets.set(id, span.getBoundingClientRect().top - rootTop);
+        if (id && !offsets.has(id))
+          offsets.set(id, foldAnchor(span).getBoundingClientRect().top - rootTop);
       }
       return offsets;
     },

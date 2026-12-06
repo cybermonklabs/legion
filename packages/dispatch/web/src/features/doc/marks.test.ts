@@ -1,7 +1,7 @@
-import { beforeAll, expect, test } from "bun:test";
-import { Schema } from "@legion/proof-editor/display";
+import { beforeAll, expect, mock, test } from "bun:test";
+import { OUTLINE_HIDDEN_ATTR, Schema } from "@legion/proof-editor/display";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { blockPlacements, composerKindFor, markPlacements } from "./marks";
+import { blockOffsets, blockPlacements, composerKindFor, markPlacements } from "./marks";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -93,6 +93,33 @@ test("blockPlacements reports each stable block's position and offset", () => {
     ["block-1", { pos: 0, top: 40 }],
     ["block-2", { pos: 7, top: 72 }],
   ]);
+});
+
+// happy-dom lays nothing out, so each box is the one stated, every top a different one.
+test("blockOffsets gives a block inside a fold its hidden block's top, without reading its own box", () => {
+  const root = document.createElement("div");
+  root.getBoundingClientRect = () => ({ top: 100 }) as DOMRect;
+  const visible = document.createElement("p");
+  visible.setAttribute("data-block-id", "visible");
+  visible.getBoundingClientRect = () => ({ top: 140 }) as DOMRect;
+  const hidden = document.createElement("ul");
+  hidden.setAttribute("data-block-id", "hidden");
+  hidden.setAttribute(OUTLINE_HIDDEN_ATTR, "");
+  hidden.setAttribute("hidden", "until-found");
+  hidden.getBoundingClientRect = () => ({ top: 172 }) as DOMRect;
+  const inside = document.createElement("li");
+  inside.setAttribute("data-block-id", "inside");
+  const insideBox = mock(() => ({ top: 900 }) as DOMRect);
+  inside.getBoundingClientRect = insideBox;
+  hidden.append(inside);
+  root.append(visible, hidden);
+
+  expect([...blockOffsets(root)]).toEqual([
+    ["visible", 40],
+    ["hidden", 72],
+    ["inside", 72],
+  ]);
+  expect(insideBox).not.toHaveBeenCalled();
 });
 
 test("composerKindFor maps every selection-bar composer action", () => {

@@ -212,6 +212,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 67. `src/lib.ts` installs `outlinerFoldsPlugin` from `./outliner-folds`, `outlinerActionsPlugin` from `./outliner-actions` and `outlinerControlsPlugin` from `./outliner-controls` after `listTabPlugin`.
     It builds `gfmPreset` from `outlinerGfm` of `./outliner-actions` in place of `@milkdown/preset-gfm`'s `gfm`, which it no longer imports, so the `gfm` that 58, 59 and 60 name is `outlinerGfm`.
+    It imports `foldAnchor` from `./fold-anchor`, re-exports it with `OUTLINE_HIDDEN_ATTR`, and the handle's `markOffsets` measures each span's fold anchor (`foldAnchor(span)`) in place of the span itself, so a mark inside a fold takes its fold's place and the read lays out none of what the fold hides.
     `src/lib.css` imports `./outliner.css`.
 
 ## The two micromark copies
