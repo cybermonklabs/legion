@@ -114,11 +114,10 @@ jobs:
       - name: Check dispatch dashboard asset sizes
         run: bun run check:asset-sizes
         working-directory: packages/dispatch
-      # `!cancelled()` runs it after an earlier step failed, so it reports beside that failure. The
-      # scan takes about 2 s (runs 47562911358 and 47562844991); on a merge group the gate's ratchet
-      # also runs edited-migrations-base.sh's fetch, allowed 3 minutes as ci.yaml's base step is, so
-      # the step's 4 minutes cover both. The job's 17 cover the step beside the 407 s and 433 s
-      # those two runs' jobs took.
+      # `!cancelled()` runs it after an earlier step failed, so it reports beside that failure. Its
+      # 4 minutes are a scan of seconds plus, on a merge group, the 3 minutes the fetch of
+      # edited-migrations-base.sh is allowed, as ci.yaml's base step's is: the gate's ratchet runs
+      # that script there.
       - name: Check the dashboard and the proof editor for new copies of code
         if: ${{ !cancelled() }}
         timeout-minutes: 4

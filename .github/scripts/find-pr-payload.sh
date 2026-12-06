@@ -9,26 +9,24 @@
 # A payload that is not a merge group's carries the pull request already, so for any other event
 # the script prints GITHUB_EVENT_PATH and reads nothing. A merge_group payload carries no pull
 # request, only the queue branch the group runs on,
-# refs/heads/gh-readonly-queue/<base>/pr-<number>-<head sha>. The group lands every pull request
-# whose squash commit lies between main's commit under the group and the group's head: its own and
-# each entry ahead of it that has not merged yet, which the queue lands with this group when this
-# group passes (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). So the script
-# finds main's commit under the group with .github/scripts/edited-migrations-base.sh, which
-# fetches it into the checkout with every commit above it, reads each commit of that range by the
-# ` (#<number>)` its subject ends with, as main's queue squashes each pull request, and for each
-# pull request writes a payload under RUNNER_TEMP in the shape check-pr-text.sh reads,
+# refs/heads/gh-readonly-queue/<base>/pr-<number>-<head sha>. The group lands its own pull request
+# and each entry ahead of it that has not merged yet, which .github/scripts/merge-group-entries.sh
+# lists from the squash commits between main's commit under the group and the group's head (its
+# header says how, and which ranges it refuses). For each of those pull requests, oldest first,
+# the script writes a payload under RUNNER_TEMP in the shape check-pr-text.sh reads,
 # {pull_request: {number, base: {sha}, head: {sha}}, number: <its number>}, the three things that
-# script reads of a payload. A branch that names no pull request, a commit of the range whose
-# subject names none, and a range that does not hold the pull request the branch names are each
-# refused rather than guessed at, since a group checked against the wrong pull requests would
-# report a `pr-title` about somebody else's text. It reads each pull request once, through GitHub's
-# GraphQL API, whose budget is its own, as check-pr-text.sh reads the rest (that script's header
-# says why); an answer that names no base and head sha is refused.
+# script reads of a payload. A branch that names no pull request is refused before any read, and
+# so is each range merge-group-entries.sh refuses, rather than guessed at, since a group checked
+# against the wrong pull requests would report a `pr-title` about somebody else's text. It reads
+# each pull request once, through GitHub's GraphQL API, whose budget is its own, as
+# check-pr-text.sh reads the rest (that script's header says why); an answer that names no base
+# and head sha is refused.
 #
 # Its inputs, from the step's env:
 #   GITHUB_EVENT_NAME  the event, as Actions sets it.
 #   GITHUB_EVENT_PATH  the payload Actions wrote for that event.
-#   GITHUB_SHA         merge_group only: the group's head, the commit the run checked out.
+#   GITHUB_SHA         merge_group only: the group's head, the commit the run checked out, which
+#                      merge-group-entries.sh reads.
 #   GH_TOKEN           the job's github.token. merge_group only: it reads each pull request,
 #                      through gh-read.sh's gh_wait_reset, which waits out a spent API budget
 #                      (GraphQL's here) within the job's JOB_TIMEOUT_MINUTES and fails by name
@@ -38,7 +36,10 @@
 #
 # Every message goes to stderr, so stdout holds the paths and nothing else; a refusal is an
 # ::error:: line there, which the runner annotates from either stream. A commit is named by its
-# sha alone, never its subject.
+# sha alone, never its subject. It exits 0 with the paths; 1 for a branch that names no pull
+# request, for each range merge-group-entries.sh refuses or cannot read, and for an answer that
+# names no base and head sha; and with gh_wait_reset's status when GitHub refused a read of a pull
+# request (gh-read.sh's header lists those).
 #
 # Run from the checkout: .github/scripts/find-pr-payload.sh
 # Its tests are in find-pr-payload.test.sh, which ci.yaml's test job runs.
@@ -61,33 +62,15 @@ if ! [[ $head_ref =~ ^(refs/heads/)?gh-readonly-queue/.+/pr-([0-9]+)-[0-9a-f]{40
   exit 1
 fi
 number=${BASH_REMATCH[2]}
-head=${GITHUB_SHA:?GITHUB_SHA must name the head of the group}
 repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as owner/repo}
 temp=${RUNNER_TEMP:?RUNNER_TEMP must name the temporary directory of the runner}
 
-# The base script's lines go to stderr as they come, and its exit, a refusal's among them, is this
-# script's under set -e.
-base=$(GITHUB_EVENT_NAME=merge_group GITHUB_SHA="$head" "$script_dir/edited-migrations-base.sh")
-log=$(git log --reverse --format='%H %s' "$base..$head")
-if [ -z "$log" ]; then
-  echo "::error::the merge group of #$number holds no commit between main's commit under it, $base, and its head $head" >&2
-  exit 1
-fi
-squash='\(#([0-9]+)\)$'
-numbers=()
-while read -r sha subject; do
-  if ! [[ $subject =~ $squash ]]; then
-    echo "::error::commit $sha of the merge group of #$number names no pull request: main's queue squashes each pull request into a commit whose subject ends with (#<number>), so this check cannot tell which pull requests the group lands" >&2
-    exit 1
-  fi
-  numbers+=("${BASH_REMATCH[1]}")
-done <<<"$log"
-if [[ " ${numbers[*]} " != *" $number "* ]]; then
-  echo "::error::the commits of the merge group of #$number name ${numbers[*]/#/#} and not #$number, the pull request its branch $head_ref names" >&2
-  exit 1
-fi
+# Each pull request the group lands, oldest first, as `<sha> <number>`. merge-group-entries.sh's
+# lines go to stderr as they come; on a refusal it exits 1, and so does this script, under set -e.
+entries=$("$script_dir/merge-group-entries.sh" "$number")
 
-for pull in "${numbers[@]}"; do
+# The lines come on fd 3, so no command inside the loop can take them as its stdin.
+while read -r -u 3 _ pull; do
   payload="$temp/pull-request-event-$pull.json"
   answer="$temp/pull-request-$pull.json"
   request="$temp/pull-request-request-$pull.json"
@@ -105,4 +88,4 @@ for pull in "${numbers[@]}"; do
     exit 1
   fi
   echo "$payload"
-done
+done 3<<<"$entries"

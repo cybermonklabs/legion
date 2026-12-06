@@ -30,9 +30,8 @@ case of this job a reading of an install rather than of the Actions cache.
 
 The budget, added up from the slowest run this job can have, the way the
 tool-fallback-arm job of .github/workflows/ci-job-tool-fallback-arm.yaml adds up its own:
-the job's set-up, the two checkouts and the runner's download of the actions (1), the step that
-finds a merge group's base for the second checkout, whose fetch is bounded at 3 minutes as
-ci.yaml's base step's is (3), the two
+the job's set-up, the two checkouts, the runner's download of the actions and, on a merge group,
+the step that finds the base for the second checkout (1), the two
 steps that read the package and the manifest, and `stage`, which fetches about 323 MB over
 the real sources while the network is whole and so keeps the pinned ladder (2), the
 jj-primary case, which runs before the fault (1), the fault and its probe, whose two
@@ -49,8 +48,17 @@ which took more than a second (1), the bytes the installs and the twenty cases m
 over npm, PyPI, get.pulumi.com, the package and loopback, the two 107 MB Bun tarballs
 among them (3), and the readings, the `ladder-report` step, the stop-fault step and the
 report (1).
-That is 15, and a job its own limit cuts off reports `cancelled`, which ci-ok fails, so the
+That is 12, and a job its own limit cuts off reports `cancelled`, which ci-ok fails, so the
 limit carries ten minutes over the sum.
+The first item's minute holds the base step. The set-up and the two checkouts took 13 s in job
+129885098900, and the base step's fetch, the first pass of edited-migrations-base.sh's, took 9 s
+to 18 s in the changes job of five dispatches of a branch on 2026-12-06 (runs 47588402660,
+47589741153, 47589869011, 47590201530 and 47590546202), and 20 s in the text-checks job of one of
+them (job 145897711804), whose checkout, like this job's, restores no cache of `.git`. A merge
+group's base needs that one pass, since the group is a few commits above main, so the item's
+work takes about half a minute. The step's own bound is one minute, three times the slowest of
+those passes, and a fetch that bound ends fails the step and the job there, rather than run on
+into the job's limit.
 This budget replaces 65 minutes with a limit of 75, and 45 of those 65 were the twenty-one
 steps whose primary the fault holds, allowed at 126 s each. That 126 s is what a negative
 control costs, because it drives two ladders; the other fourteen of those steps drive one

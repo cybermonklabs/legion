@@ -1769,7 +1769,8 @@ merge base for its negative control, the ratchet of dispatch-ui's clone gate
 priority-conflicts, which holds every pull request of the range to the approved and queued
 priority pull requests (#why-a-change-that-conflicts-with-a-priority-pull-request-fails), and
 pr-title, whose find-pr-payload.sh hands check-pr-text.sh every pull request of the range
-(#the-pr-title-job-what-it-checks-and-why-it-posts-nothing). Each job finds it for itself: lint,
+(#the-pr-title-job-what-it-checks-and-why-it-posts-nothing); those two read the range through
+.github/scripts/merge-group-entries.sh, its one reader. Each job finds it for itself: lint,
 text-checks, priority-conflicts and pr-title run when the changes job failed too, and a changes
 output carries only filter verdicts and `ref_is_main` (`.github/scripts/check-ci-filters.sh`).
 The ci-ok job's hold and ci-ok's report keep the event's `base_sha`: they are the queue's
@@ -1959,10 +1960,17 @@ holding every other pull request to a head that may not merge would block work f
 change whose every pull request is labelled `priority` is not held to the others; a priority pull
 request in a merge group with other pull requests is judged with them. In a merge group the change
 is every squash commit from main's commit under the group to its head
-(#the-commit-a-change-is-measured-against): the group's own pull request and each entry ahead of
-it, which the queue lands with the group. So a group behind an entry that conflicts with a
-priority pull request fails too, and a priority pull request that is itself an entry of that
-range is passed over as one of the change's own, since it lands with the group.
+(#the-commit-a-change-is-measured-against), which .github/scripts/merge-group-entries.sh lists:
+the group's own pull request and each entry ahead of it, which the queue lands with the group. So
+a group behind an entry that conflicts with a priority pull request fails too, and a priority
+pull request that is itself an entry of that range is passed over as one of the change's own,
+since it lands with the group. Where the group conflicts with a priority pull request, the script
+judges each commit of the range on the commit before it, and the failure names the pull requests
+whose own commits add the conflict, each to merge main. A priority entry is never one of them:
+priority pull requests are not held to each other, so a conflict that only a priority entry's
+commit adds, such as an entry ahead that conflicts with another approved priority pull request,
+fails neither that entry's group nor the groups behind it. Where no one commit adds the conflict
+alone, the failure names every pull request of the group that is not labelled `priority`.
 
 A priority pull request that has fallen behind main does not fail every other change in the
 conflicts it already has with main. The plain merge of a change with such a head carries every one
@@ -4463,8 +4471,9 @@ that script, and the job holds no `checks: write`.
 
 A merge group carries no pull request, only the queue branch it runs on, so find-pr-payload.sh
 reads every pull request the group lands, the squash commits from main's commit under the group to
-its head (#the-commit-a-change-is-measured-against): the one that branch names and each entry ahead
-of it, which the queue lands with the group. It writes each in the shape check-pr-text.sh wants;
+its head (#the-commit-a-change-is-measured-against), which .github/scripts/merge-group-entries.sh
+lists: the one that branch names and each entry ahead of it, which the queue lands with the group.
+It writes each in the shape check-pr-text.sh wants;
 the check step's .github/scripts/pr-title-check.sh runs check-pr-text.sh over each, names each
 whose text fails, and fails when any fails, so a group behind an entry whose title is no
 conventional commit subject fails too. pr-title.yaml runs on an
@@ -4513,9 +4522,10 @@ once it has failed.
 ## What the pr-title job checks out
 
 The job reads nothing of the tree but pr-title-check.sh, the find-pr-payload.sh and
-check-pr-text.sh it runs, the check-private-names.sh that one runs, and the edited-migrations-base.sh
-and its fetch helper that find-pr-payload.sh runs on a merge group, so the .github cone is the whole
-checkout it needs.
+check-pr-text.sh it runs, the gh-read.sh both of those source, the check-private-names.sh that
+check-pr-text.sh runs, and, on a merge group, the merge-group-entries.sh that find-pr-payload.sh
+runs, with the edited-migrations-base.sh that one runs and its fetch helper, so the .github cone
+is the whole checkout it needs.
 
 ## What the pr-title check step maps, and how it runs its scripts
 

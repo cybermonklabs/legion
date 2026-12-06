@@ -3,18 +3,20 @@
 # to check-pr-text.sh, which is the event's own payload at every event that carries a pull request
 # and, on a merge group, one payload for each pull request the group lands: every squash commit
 # from main's commit under the group to the group's head, the entries ahead of the group's own pull
-# request among them.
+# request among them. And for `merge-group-entries.sh`, the reader of that range which
+# find-pr-payload.sh and priority-conflicts.sh both call, run here on its own over the same
+# checkouts: its lines, oldest first, and each refusal it makes.
 #
 # Each case writes the payload Actions would write and runs the script in a checkout of a fixture
 # origin, made as actions/checkout makes one, one commit deep at the group's head, with a stand-in
 # `gh` first on PATH: it answers the script's GraphQL read of each pull request
 # (`gh api graphql --input <file>`) with a fixture in GraphQL's own shape and records each read, its
 # operation and variables, so a case can show which pull requests were read and that a refused
-# head_ref reads nothing. The scripts under test are the files CI runs, the base script among them,
-# and the fixture carries the real shapes: a main of one line of commits, merge groups of squash
-# commits whose subjects end with ` (#<number>)`, each entry's on the one ahead of it, on
-# `gh-readonly-queue/<base>/pr-<n>-<40 hex>` branches, and pull requests whose heads are their own,
-# not the group's commit.
+# head_ref reads nothing. The scripts under test are the files CI runs, the reader and the base
+# script among them, and the fixture carries the real shapes: a main of one line of commits, merge
+# groups of squash commits whose subjects end with ` (#<number>)`, each entry's on the one ahead of
+# it, on `gh-readonly-queue/<base>/pr-<n>-<40 hex>` branches, and pull requests whose heads are
+# their own, not the group's commit.
 #
 # Run from anywhere: .github/scripts/find-pr-payload.test.sh
 # CI runs it in ci.yaml's test job.
@@ -221,4 +223,62 @@ check "it names the ref" \
   "$(contains "$err" "^::error::merge_group.head_ref 'refs/heads/gh-readonly-queue/main/pr-2847-$short' names no queued pull request ")"
 check "it reads no route" "$(is "$(gh_calls)" "")"
 
-summary "the pull request payloads the pr-title job checks the text of"
+# entries_of <event name> <group head> <GITHUB_SHA> <argument>...: runs merge-group-entries.sh with
+# the arguments in a checkout of the group's head; sets out (stdout, the lines), err (stderr) and
+# status.
+entries_of() {
+  local dir
+  dir=$(checkout "$2")
+  set +e
+  out=$(cd "$dir" && GITHUB_EVENT_NAME="$1" GITHUB_SHA="$3" GIT_CONFIG_GLOBAL=/dev/null \
+    GIT_CONFIG_NOSYSTEM=1 timeout 60 "$script_dir/merge-group-entries.sh" "${@:4}" 2> "$work/err")
+  status=$?
+  set -e
+  err=$(cat "$work/err")
+}
+
+echo "case: the reader lists each pull request of a group behind another, oldest first, with its commit"
+entries_of merge_group "$behind" "$behind" 2847
+check "it answers" "$(is "$status" 0)"
+check "the lines are #2846's commit, the entry ahead, then #2847's" "$(is "$out" "$ahead 2846"$'\n'"$behind 2847")"
+check "it found main's tip as the range's base" \
+  "$(contains "$err" "^edited-migrations base: $main, the merge base of HEAD $behind with main $main: ")"
+
+echo "case: the reader refuses a commit that names no pull request, naming the commit and not its subject"
+entries_of merge_group "$unnamed" "$unnamed" 2849
+check "it refuses" "$(is "$status" 1)"
+check "it names the commit" \
+  "$(contains "$err" "^::error::commit $unnamed of the merge group of #2849 names no pull request: ")"
+check "it prints no subject" "$(is "$(contains "$err" 'a commit that names no pull request')" false)"
+check "it prints no line" "$(is "$out" "")"
+
+echo "case: the reader refuses a range that does not hold the pull request it is given"
+entries_of merge_group "$other" "$other" 2850
+check "it refuses" "$(is "$status" 1)"
+check "it names both" "$(contains "$err" "^::error::the commits of the merge group of #2850 name #2848 and not #2850, the pull request its branch names\$")"
+check "it prints no line" "$(is "$out" "")"
+
+echo "case: the reader refuses a range that holds no commit"
+entries_of merge_group "$main" "$main" 2847
+check "it refuses" "$(is "$status" 1)"
+check "it names the base and the head" \
+  "$(contains "$err" "^::error::the merge group of #2847 holds no commit between main's commit under it, $main, and its head $main\$")"
+
+echo "case: the reader fails by name when the base script cannot find main's commit under the group"
+entries_of merge_group "$alone" 1111111111111111111111111111111111111111 2847
+check "it fails" "$(is "$status" 1)"
+check "it names the base script and its status" \
+  "$(contains "$err" "^::error::edited-migrations-base.sh exited [0-9]*, so main's commit under the merge group of #2847, and which pull requests the group lands, is unknown; its lines are above\$")"
+check "it prints no line" "$(is "$out" "")"
+
+echo "case: the reader refuses an event that is no merge group, and a call that names no number"
+entries_of pull_request "$alone" "$alone" 2847
+check "another event: it refuses" "$(is "$status" 1)"
+check "another event: it says why" \
+  "$(contains "$err" "^::error::merge-group-entries.sh reads a merge group's range, and a pull_request run has none\$")"
+entries_of merge_group "$alone" "$alone"
+check "no number: it refuses as a usage error" "$(is "$status" 2)"
+entries_of merge_group "$alone" "$alone" pr-2847
+check "a number that is no number: it refuses as a usage error" "$(is "$status" 2)"
+
+summary "the pull request payloads the pr-title job checks the text of, and the merge group's pull requests they come from"

@@ -3,6 +3,7 @@ GATE = harness("priority_conflicts_test", "Test the priority pull request confli
         f"{SCRIPTS}/priority-conflicts.test.sh", [
     (f"{SCRIPTS}/priority-conflicts.sh", "the script under test"),
     (f"{SCRIPTS}/gh-read.sh", "`.github/scripts/priority-conflicts.sh#$script_dir/gh-read.sh` sources it for its label read and its fetch"),
-    (EDITED_MIGRATIONS_BASE, "the script under test runs it for a merge group's base"),
+    (f"{SCRIPTS}/merge-group-entries.sh", "`.github/scripts/priority-conflicts.sh#$script_dir/merge-group-entries.sh` runs it for a merge group's pull requests"),
+    (EDITED_MIGRATIONS_BASE, "`.github/scripts/merge-group-entries.sh#$script_dir/edited-migrations-base.sh` runs it for a merge group's range"),
     (f"{SCRIPTS}/fetch-depth-if-shallow.sh", "the base script fetches main through it"),
 ])

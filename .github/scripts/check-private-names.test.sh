@@ -3,8 +3,9 @@
 # identifiers and the English word it must pass, what it skips, its two modes (the repository, and
 # named paths such as the built site), file names, and a pull request's title, body, branch name,
 # commits (message, author and committer), issue comments, reviews and review comments; and
-# `pr-title-check.sh`, the pr-title step, on a merge group behind an entry whose title fails. The
-# deployment's own term list, the script's fifth rule, has a harness of its own,
+# `pr-title-check.sh`, the pr-title step, on a merge group behind an entry whose title fails, and
+# beside a check of a text that reads stdin. The deployment's own term list, the script's fifth
+# rule, has a harness of its own,
 # check-private-names-terms.test.sh, and so does the issue-key rule,
 # check-private-names-keys.test.sh; the fixtures, the name pieces and the stand-in GitHub API they
 # read are check-private-names-test-lib.sh's.
@@ -1129,6 +1130,38 @@ check "it read each pull request once to find it, and each one's text" \
   "$(is "$(sed -E 's/^graphql ([A-Za-z]+) .*"number":([0-9]+).*/\1 \2/' "$work/calls")" $'QueuedPull 6\nQueuedPull 7\nPrText 6\nPrText 7')"
 check "it does not print the title" "$(is "$(contains "$out" 'Keep the inbox order')" false)"
 rm -rf "$work/pr.6"
+
+# pr-title-check.sh reads its list of payloads on fd 3, so a check of one pull request's text that
+# reads stdin cannot take the rest of the list. The case runs a copy of the script beside two
+# stand-ins: a find-pr-payload.sh that prints #6's payload and #7's, and a check-pr-text.sh that
+# reads all of stdin and records the pull request of the payload it is handed. The step's stdin is
+# empty, so a stand-in that reads it ends at once.
+echo "case: the pr-title step checks every pull request, though the check of one reads stdin"
+stdin_dir="$work/pr-title-stdin"
+mkdir "$stdin_dir"
+cp "$script_dir/pr-title-check.sh" "$stdin_dir/"
+for pull in 6 7; do
+  jq -n --argjson number "$pull" '{pull_request: {number: $number}}' > "$stdin_dir/payload-$pull.json"
+done
+cat > "$stdin_dir/find-pr-payload.sh" <<STANDIN
+#!/usr/bin/env bash
+printf '%s\n' "$stdin_dir/payload-6.json" "$stdin_dir/payload-7.json"
+STANDIN
+cat > "$stdin_dir/check-pr-text.sh" <<'STANDIN'
+#!/usr/bin/env bash
+cat > /dev/null
+jq -r '.pull_request.number' "$GITHUB_EVENT_PATH" >> "$(dirname "$0")/checked"
+STANDIN
+chmod +x "$stdin_dir/pr-title-check.sh" "$stdin_dir/find-pr-payload.sh" "$stdin_dir/check-pr-text.sh"
+set +e
+out=$("$stdin_dir/pr-title-check.sh" 2>&1 < /dev/null)
+status=$?
+set -e
+check "the step passes" "$(is "$status" 0)"
+check "it handed check-pr-text.sh both payloads" "$(is "$(cat "$stdin_dir/checked" 2> /dev/null)" $'6\n7')"
+check "it names both pull requests" \
+  "$(is "$(grep '^pr-title: the text of #' <<<"$out")" $'pr-title: the text of #6\npr-title: the text of #7')"
+rm -rf "$stdin_dir"
 
 finish_self_log
 summary "check-private-names.sh"
