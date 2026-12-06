@@ -1099,68 +1099,89 @@ test("a resumed Codex Send its hook cannot take is refused on Dispatch with its 
 })
 
 // Dispatch keeps the write receipt apart from the reply or host error that settled an attempt: a
-// redelivered frame of a Send Codex already wrote, whose receipt was lost, posts that write when
-// Dispatch answers the attempt as settled, so the turn shows as written and is not sent again.
-test("a redelivered Codex frame Dispatch answers as settled still posts the native write it holds", async () => {
-  const stateFile = userTurnStateFile(directory, "settled-native-frame")
-  const state = userTurnState(stateFile, await readUserTurnState(stateFile))
-  const key = `${MESSAGE}#1`
-  await state.handle(key)
-  await expect(
-    state.settleNativeWrite(key, async () => {
-      throw new Error("the first receipt was lost")
-    }),
-  ).rejects.toThrow("the first receipt was lost")
-  const requests: string[] = []
-  const stored = {
-    body: "stored words",
-    delivery: "steer",
-    message_id: MESSAGE,
-    write_receipt: "pending",
-    answered: true,
+// Send Codex already wrote, whose receipt never reached Dispatch, is posted as written when
+// Dispatch answers its attempt as settled, by a redelivered frame and by a recovery pass alike, so
+// the turn shows as written and is not sent again. The plugin's record of the write is one
+// evidence of it; the transcript's marked row is the other, and the only one a process that ended
+// before recording the write leaves.
+for (const entry of ["redelivered frame", "recovery pass"] as const) {
+  for (const evidence of ["recorded write", "transcript row"] as const) {
+    test(`a ${entry} of a Codex Send Dispatch answers as settled posts the native write once (${evidence})`, async () => {
+      const stateFile = userTurnStateFile(directory, `settled-native-${entry}-${evidence}`)
+      const state = userTurnState(stateFile, await readUserTurnState(stateFile))
+      const key = `${MESSAGE}#1`
+      await state.handle(key)
+      if (evidence === "recorded write") {
+        await expect(
+          state.settleNativeWrite(key, async () => {
+            throw new Error("the first receipt was lost")
+          }),
+        ).rejects.toThrow("the first receipt was lost")
+      }
+      const requests: string[] = []
+      const warnings: string[] = []
+      const stored = {
+        body: "stored words",
+        delivery: "steer",
+        message_id: MESSAGE,
+        write_receipt: "pending",
+        answered: true,
+      }
+      const router = createCodexUserTurnRouter({
+        nativeAdmission: { ready: () => true, held: () => false },
+        sessionId: () => "s1",
+        state,
+        wasWritten: (id) => evidence === "transcript row" && id === MESSAGE,
+        dispatch: async () =>
+          ({
+            acceptMessageDelivery: async () => {
+              requests.push("accept")
+              throw new Error("a reserved attempt takes no fresh accept")
+            },
+            recoverMessageDelivery: async () => {
+              requests.push("recover")
+              return stored
+            },
+            confirmMessageDeliveryWritten: async () => {
+              requests.push("written")
+              return { ...stored, write_receipt: "written" }
+            },
+          }) as unknown as DispatchClient,
+        deliver: async () => {
+          throw new Error("a written Send was queued again")
+        },
+        expect: () => {
+          throw new Error("a written Send expects no native row")
+        },
+        reply: async () => {
+          throw new Error("a written Send has no reply")
+        },
+        ask: async () => {
+          throw new Error("a plain Send has no side question")
+        },
+        warn: (text) => {
+          warnings.push(text)
+        },
+      })
+      const settle = async (): Promise<void> => {
+        if (entry === "recovery pass") return router.recover()
+        const prepared = await router.prepare(
+          frame("steer", "frame"),
+          () => undefined,
+          () => undefined,
+        )
+        await prepared?.handoff()
+      }
+      await settle()
+      expect(requests).toEqual(["recover", "written"])
+      expect(state.receiptAttempts()).toEqual([])
+      // Dispatch holds the write now: the next frame or pass asks it nothing.
+      await settle()
+      expect(requests).toEqual(["recover", "written"])
+      expect(warnings).toEqual([])
+    })
   }
-  const router = createCodexUserTurnRouter({
-    nativeAdmission: { ready: () => true, held: () => false },
-    sessionId: () => "s1",
-    state,
-    dispatch: async () =>
-      ({
-        acceptMessageDelivery: async () => {
-          requests.push("accept")
-          throw new Error("a reserved attempt takes no fresh accept")
-        },
-        recoverMessageDelivery: async () => {
-          requests.push("recover")
-          return stored
-        },
-        confirmMessageDeliveryWritten: async () => {
-          requests.push("written")
-          return { ...stored, write_receipt: "written" }
-        },
-      }) as unknown as DispatchClient,
-    deliver: async () => {
-      throw new Error("a written Send was queued again")
-    },
-    expect: () => {
-      throw new Error("a written Send expects no native row")
-    },
-    reply: async () => {
-      throw new Error("a written Send has no reply")
-    },
-    ask: async () => {
-      throw new Error("a plain Send has no side question")
-    },
-    warn: () => undefined,
-  })
-  const prepared = await router.prepare(
-    frame("steer", "frame"),
-    () => undefined,
-    () => undefined,
-  )
-  await prepared?.handoff()
-  expect(requests).toEqual(["recover", "written"])
-  expect(state.receiptAttempts()).toEqual([])
-})
+}
 
 test("equal untagged text never confirms a receipt-aware Codex Send", async () => {
   const { connection } = fakeConnection()

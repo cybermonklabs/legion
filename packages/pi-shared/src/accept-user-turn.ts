@@ -173,7 +173,7 @@ function turnFromAccept(accepted: unknown): AcceptedUserTurn | undefined {
 }
 
 /** A server outcome takes precedence over independent receipt evidence, including legacy replies. */
-export function classifyUserTurnReceipt(
+function classifyUserTurnReceipt(
   answer: AcceptedMessageDelivery
 ): AcceptedUserTurnDelivery["receipt"] {
   if (answer.answered === true || answer.reply_id != null) return "settled";
@@ -199,7 +199,7 @@ export async function confirmWrite(
  *  Recovery's `RECOVER_NO_ACCEPTANCE` is none of them (`isNoAcceptance`). `operation` is the
  *  request Dispatch refused: a frame's first accept of an attempt (`fresh-accept`), the
  *  unaccepted path's accept (`accept`), or a recovery (`recover`). */
-export function isFinalUserTurnRefusal(
+function isFinalUserTurnRefusal(
   error: unknown,
   operation: "fresh-accept" | "accept" | "recover"
 ): boolean {

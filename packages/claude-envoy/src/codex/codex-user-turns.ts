@@ -8,8 +8,13 @@ import {
   isUserTurnCandidate,
   recoverReservations,
   settleReservation,
+  type UserTurnReservations,
 } from "@legion/pi-shared/accept-user-turn"
-import { handledAttemptKey, typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
+import {
+  handledAttemptKey,
+  parseAttemptKey,
+  typedInputReply,
+} from "@legion/pi-shared/dispatch-user-turn"
 import {
   acceptLanded,
   answerBtw,
@@ -77,6 +82,24 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
   const submitted = new Set<string>()
   let recovering: Promise<void> | undefined
 
+  /** Whether Codex wrote the Send the attempt `key` names: the write this session's state
+   *  recorded, or the Send's marked row in the session's transcript, which is all a process that
+   *  ended before recording the write leaves. */
+  const hostWrote = (key: string): boolean => {
+    if (state.nativeWritten(key)) return true
+    const attempt = parseAttemptKey(key)
+    return attempt !== undefined && options.wasWritten?.(attempt.messageId) === true
+  }
+  /** The session's reservations as the shared accept step reads them, whose native evidence is
+   *  `hostWrote`: a settled answer and a recovery pass post the write Codex made. */
+  const reservations: UserTurnReservations = {
+    receiptAttempts: state.receiptAttempts,
+    retireReservation: state.retireReservation,
+    confirmReceipt: state.confirmReceipt,
+    nativeWritten: hostWrote,
+    settleNativeWrite: state.settleNativeWrite,
+  }
+
   const checkActor = (actorId: string): void => {
     if (options.sessionId() !== actorId) throw new Error("the Codex session changed before handoff")
   }
@@ -116,10 +139,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
     check()
     const { delivery, turn } = accepted
     const key = handledAttemptKey(delivery.id, delivery.attempt)
-    if (
-      accepted.receipt === "unwritten" &&
-      (state.nativeWritten(key) || options.wasWritten?.(turn.messageId) === true)
-    ) {
+    if (accepted.receipt === "unwritten" && hostWrote(key)) {
       await state.settleNativeWrite(key, accepted.confirmWrite)
       return
     }
@@ -179,7 +199,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         checkActor(actorId)
         return client
       },
-      state,
+      state: reservations,
       recovery: {
         kind: "handoff",
         async handoff(accepted) {
@@ -237,8 +257,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         if (state.handled(key) && state.receiptConfirmed(key)) return { handoff: startHandoff }
         // The admission gate is for a new turn. A Send the host already wrote goes on to the
         // accept, whose recovery settles its receipt.
-        const written = state.nativeWritten(key) || options.wasWritten?.(delivery.id) === true
-        const reason = written ? undefined : await unavailable()
+        const reason = hostWrote(key) ? undefined : await unavailable()
         check()
         if (reason !== undefined) {
           // No reservation: a recovery pass must never accept a Send this frame refuses.
@@ -278,7 +297,11 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       if (accepted === undefined) return undefined
       const { delivery, turn } = accepted
       if (accepted.receipt === "settled" || accepted.receipt === "written") {
-        await settleReservation(state, handledAttemptKey(delivery.id, delivery.attempt), accepted)
+        await settleReservation(
+          reservations,
+          handledAttemptKey(delivery.id, delivery.attempt),
+          accepted,
+        )
         return { handoff: startHandoff }
       }
       if (turn.body.startsWith("/")) {

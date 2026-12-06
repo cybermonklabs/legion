@@ -190,9 +190,8 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     return run
   }
   const write = (): Promise<void> => afterWrites(() => writeAtomicStateFile(file, snapshot()))
-  const confirm = async (key: string, unreserved: boolean): Promise<void> => {
+  const confirm = async (key: string): Promise<void> => {
     const previous = receipts.get(key)
-    if (previous === undefined && !unreserved) return writing
     receipts.set(key, "confirmed")
     if (previous === undefined) pruneSettled(receipts, "confirmed")
     try {
@@ -203,6 +202,10 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       throw error
     }
   }
+  // Confirms the reservation of `key`. An attempt that holds none, such as one retired while its
+  // native write was being posted, stays as it is.
+  const confirmReceipt = (key: string): Promise<void> =>
+    receipts.has(key) ? confirm(key) : writing
 
   return {
     handled: (key) => handled.has(key),
@@ -228,8 +231,8 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     },
     receiptAttempts: () =>
       [...receipts].filter(([, status]) => status !== "confirmed").map(([key]) => key),
-    confirmReceipt: (key) => confirm(key, false),
-    confirmRefusal: (key) => confirm(key, true),
+    confirmReceipt,
+    confirmRefusal: confirm,
     receiptConfirmed: (key) => receipts.get(key) === "confirmed",
     nativeWritten: (key) => receipts.get(key) === "written",
     settleNativeWrite(key, receipt) {
@@ -241,7 +244,7 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
         // Write again after a failed persistence attempt, even when the evidence is in memory.
         await write()
         await receipt()
-        await confirm(key, false)
+        await confirmReceipt(key)
       })().finally(() => confirmingNative.delete(key))
       confirmingNative.set(key, confirmation)
       return confirmation
