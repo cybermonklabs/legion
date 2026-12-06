@@ -2128,7 +2128,10 @@ legion tree-waits WIDGETS-12 WIDGETS-13 \
 
 The command prints JSON with source links and read times.
 It uses the worker's existing Dispatch and GitHub clients and writes nothing to either service.
-It reports open direct prerequisites, a confirmed merge conflict, or an App-bound required check pending on the inspected pull request head.
+It reports open direct prerequisites recorded in Dispatch.
+If none is open and you pass `--pr https://github.com/OWNER/REPO/pull/NUMBER`, it checks that pull request for a merge conflict or an App-bound required check pending on its current head.
+Select the pull request that delivers the result, not a newer pull request for the same issue.
+Without `--pr`, the command does not read GitHub.
 Use `--compare <issue>` to check recorded direct links to another issue in the same tree.
 `unknown` means the sources did not establish a wait, not that the issue is clear.
 The command does not infer indirect waits or verify production delivery.

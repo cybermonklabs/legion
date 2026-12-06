@@ -23,7 +23,7 @@ import (
 var (
 	treeIssueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
 	treeComment  = regexp.MustCompile(`^dispatch://([^/]+)/comment/([a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12})$`)
-	treeRepo     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$`)
+	treePRURL    = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9][A-Za-z0-9-]*/([A-Za-z0-9_.-]+))/pull/([1-9][0-9]*)$`)
 	treeHead     = regexp.MustCompile(`^[a-f0-9]{40}$`)
 	treeReadTime = 15 * time.Second
 	treeRunTime  = 45 * time.Second
@@ -32,11 +32,11 @@ var (
 func init() { programbound.Register(&treeReadTime, &treeRunTime) }
 
 func newTreeWaitsCommand(stdout io.Writer) *cobra.Command {
-	var compare string
+	var compare, prURL string
 	cmd := &cobra.Command{
 		Use:   "tree-waits <tree> <delivery> <dispatch-comment>",
 		Short: "read evidence of waits on a selected delivery issue using your existing access",
-		Long: "Read a tree's recorded direct prerequisites and linked pull request. " +
+		Long: "Read a tree's recorded direct prerequisites and the pull request you select with --pr. " +
 			"Missing evidence is unknown, not clear. This command does not infer a critical path or verify production delivery.",
 		Args: exactWords(3, "a tree, a delivery issue, and a Dispatch comment reference"),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -51,15 +51,23 @@ func newTreeWaitsCommand(stdout io.Writer) *cobra.Command {
 			if parts == nil || parts[1] != root && parts[1] != delivery {
 				return usageError{errors.New("use a full dispatch://KEY/comment/UUID reference on the tree or delivery issue")}
 			}
+			var pr *treePull
+			if cmd.Flags().Changed("pr") {
+				pr = parseTreePull(prURL)
+				if pr == nil {
+					return usageError{errors.New("--pr needs a full GitHub pull request URL")}
+				}
+			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), programbound.Of(&treeRunTime))
 			defer cancel()
 			q := treeWaitQuery{ctx: ctx, issues: make(map[string]*treeIssue), sources: make(map[string]treeSource)}
 			encoder := json.NewEncoder(stdout)
 			encoder.SetIndent("", "  ")
-			return encoder.Encode(q.report(root, delivery, ref, parts[1], parts[2], compare))
+			return encoder.Encode(q.report(root, delivery, ref, parts[1], parts[2], compare, pr))
 		},
 	}
 	cmd.Flags().StringVar(&compare, "compare", "", "check recorded direct links to another issue in the tree")
+	cmd.Flags().StringVar(&prURL, "pr", "", "read GitHub waits on this pull request, not the issue's latest pull request")
 	return cmd
 }
 
@@ -71,15 +79,28 @@ type treeSource struct {
 }
 
 type treeIssue struct {
-	Key         string          `json:"key"`
-	Parent      json.RawMessage `json:"parent"`
-	Status      string          `json:"status"`
-	Title       string          `json:"title"`
-	BlockedBy   []string        `json:"blocked_by"`
-	PullRequest *struct {
-		Repo   string `json:"repo"`
-		Number int    `json:"number"`
-	} `json:"pull_request"`
+	Key       string          `json:"key"`
+	Parent    json.RawMessage `json:"parent"`
+	Status    string          `json:"status"`
+	Title     string          `json:"title"`
+	BlockedBy []string        `json:"blocked_by"`
+}
+
+type treePull struct {
+	repo, url string
+	number    int
+}
+
+func parseTreePull(ref string) *treePull {
+	m := treePRURL.FindStringSubmatch(ref)
+	if m == nil || m[2] == "." || m[2] == ".." {
+		return nil
+	}
+	n, err := strconv.Atoi(m[3])
+	if err != nil {
+		return nil
+	}
+	return &treePull{repo: m[1], url: ref, number: n}
 }
 
 type treeFinding struct {
@@ -191,7 +212,7 @@ func (q *treeWaitQuery) membership(root, key string) string {
 	return "unknown"
 }
 
-func (q *treeWaitQuery) report(root, delivery, ref, noteIssue, noteID, compare string) treeWaitReport {
+func (q *treeWaitQuery) report(root, delivery, ref, noteIssue, noteID, compare string, pr *treePull) treeWaitReport {
 	out := treeWaitReport{Tree: root, Delivery: delivery, ResultSource: ref, Sources: q.sources, Dependencies: []treeDependency{},
 		Wait: treeFinding{State: "unknown", Sources: []string{treeWaitLink(delivery), ref}}}
 	out.Membership = q.membership(root, delivery)
@@ -259,7 +280,11 @@ func (q *treeWaitQuery) report(root, delivery, ref, noteIssue, noteID, compare s
 		out.Wait.Reason = "one or more prerequisite records could not be read"
 		return out
 	}
-	q.pullWait(target, &out)
+	if pr == nil {
+		out.Wait.Reason = "no open direct prerequisite found and no pull request selected"
+		return out
+	}
+	q.pullWait(pr, &out)
 	return out
 }
 
@@ -300,19 +325,9 @@ func (q *treeWaitQuery) github(name, link, endpoint string, dst any, valid func(
 	return q.read(name, link, dst, valid, "gh", args...)
 }
 
-func (q *treeWaitQuery) pullWait(i *treeIssue, out *treeWaitReport) {
+func (q *treeWaitQuery) pullWait(link *treePull, out *treeWaitReport) {
 	out.Wait.Reason = "no verified wait in the sources read; this does not mean the result is clear"
-	link := i.PullRequest
-	if link == nil {
-		return
-	}
-	_, repoName, _ := strings.Cut(link.Repo, "/")
-	if !treeRepo.MatchString(link.Repo) || repoName == "." || repoName == ".." || link.Number < 1 {
-		out.Wait.Reason = "invalid pull request link on the delivery issue"
-		return
-	}
-	repo, number := link.Repo, strconv.Itoa(link.Number)
-	prURL := "https://github.com/" + repo + "/pull/" + number
+	repo, prURL := link.repo, link.url
 	endpoint := "repos/" + repo
 	var pr struct {
 		Number         int                  `json:"number"`
@@ -329,11 +344,11 @@ func (q *treeWaitQuery) pullWait(i *treeIssue, out *treeWaitReport) {
 			} `json:"repo"`
 		} `json:"base"`
 	}
-	if !q.github("pull_request", prURL, endpoint+"/pulls/"+number, &pr, func() bool {
-		return pr.Number == link.Number && strings.EqualFold(pr.URL, prURL) && pr.Merged != nil &&
+	if !q.github("pull_request", prURL, endpoint+"/pulls/"+strconv.Itoa(link.number), &pr, func() bool {
+		return pr.Number == link.number && strings.EqualFold(pr.URL, prURL) && pr.Merged != nil &&
 			(pr.State == "open" || pr.State == "closed") && treeHead.MatchString(pr.Head.SHA)
 	}, false) {
-		out.Wait.Reason = "the linked pull request could not be verified"
+		out.Wait.Reason = "the selected pull request could not be verified"
 		return
 	}
 	out.Head = pr.Head.SHA
