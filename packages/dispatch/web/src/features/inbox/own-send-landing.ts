@@ -145,6 +145,11 @@ export function useInboxOwnSend({
 }) {
   const pendingAsks = useRef(new Map<string, { ask: AskSendMark; rows: readonly string[] }>());
   const sentHere = useRef(new Map<string, SendMark>());
+  /** The rows of the reader's own Send still out that the list has held past a live read that
+   *  left them out (`holdPastRead`). Such a row stays held until its write answers, whichever row
+   *  the pane shows meanwhile: picking it again does not let that read take it from under the
+   *  reader's hand (`leaving`). */
+  const heldPastRead = useRef(new Set<string>());
   const composerSends = useHeldSendsUnder([INBOX_THREAD_SEND]);
   const thisRender = renders.current;
   // The Inbox's writes of the reader's own presses of an ask (`InboxAskWrites`): its answers,
@@ -222,26 +227,37 @@ export function useInboxOwnSend({
     if (askThread(subject) || threads.some(askThread)) rows.push(`reply:${id}`);
     if (rows.length === 0) return;
     pendingAsks.current.set(id, { ask: markAsk(id, press), rows });
-    for (const row of rows) sentHere.current.delete(row);
+    for (const row of rows) {
+      sentHere.current.delete(row);
+      heldPastRead.current.delete(row);
+    }
   };
   const onAskSendRefused = (press: AskPress) => {
-    if (pendingAsks.current.get(press.ask.id)?.ask.press !== press) return;
+    const pending = pendingAsks.current.get(press.ask.id);
+    if (pending?.ask.press !== press) return;
     pendingAsks.current.delete(press.ask.id);
+    for (const row of pending.rows) heldPastRead.current.delete(row);
     release();
   };
   const onAskSendLanded = (press: AskPress, readBack: Promise<void>) => {
     const pending = pendingAsks.current.get(press.ask.id);
     if (pending?.ask.press !== press) return;
     pendingAsks.current.delete(press.ask.id);
-    for (const row of pending.rows) markSent(row, readBack, pending.ask);
+    for (const row of pending.rows) {
+      heldPastRead.current.delete(row);
+      markSent(row, readBack, pending.ask);
+    }
     release();
   };
 
   useHeldSendOutcomes((outcome) => {
-    if (outcome.kind !== "landed" || outcome.readBack === undefined) return;
-    const { readBack, send } = outcome;
-    const id = inboxThreadSentBy(send.mutationKey);
-    if (id === undefined) return;
+    const id = inboxThreadSentBy(outcome.send.mutationKey);
+    if (id !== undefined) {
+      heldPastRead.current.delete(`reply:${id}`);
+      heldPastRead.current.delete(`agent:${id}`);
+    }
+    if (outcome.kind !== "landed" || outcome.readBack === undefined || id === undefined) return;
+    const { readBack } = outcome;
     const subject = retained();
     const matches = (row: InboxListRow | undefined) =>
       row?.kind === "thread" && row.thread.kind !== "ask" && row.thread.thread_id === id;
@@ -253,12 +269,20 @@ export function useInboxOwnSend({
     release();
   });
 
-  const leaving = (id: string): boolean => {
+  /** Whether the reader's own Answer or Reply on an ask is out for row `id`, and no newer press of
+   *  the ask has overtaken it. */
+  const askSendOut = (id: string): boolean => {
     const askId = id.startsWith("reply:") ? id.slice("reply:".length) : id;
     const pending = pendingAsks.current.get(askId);
-    if (pending?.rows.includes(id) === true && noNewerPress(pending.ask)) return shownId === id;
+    return pending?.rows.includes(id) === true && noNewerPress(pending.ask);
+  };
+  const leaving = (id: string): boolean => {
+    const keptPastRead = heldPastRead.current.has(id);
+    if (askSendOut(id)) return !keptPastRead && shownId === id;
     const composer = activeComposer(id);
-    if (composer !== undefined) return composer.status !== "refused" && shownId === id;
+    if (composer !== undefined) {
+      return composer.status !== "refused" && !keptPastRead && shownId === id;
+    }
     const mark = sentHere.current.get(id);
     return mark !== undefined && noNewerPress(mark.ask);
   };
@@ -279,8 +303,19 @@ export function useInboxOwnSend({
       const askId = id.startsWith("reply:") ? id.slice("reply:".length) : id;
       return !noNewerPress(pendingAsks.current.get(askId)?.ask ?? sentHere.current.get(id)?.ask);
     },
-    /** During a write, only the pane or view keeping its form lets the list row follow a live read. */
+    /** During a write, only the pane or view keeping its form lets the list row follow a live
+     *  read, and only while the list has not held that row past a read (`heldPastRead`). */
     leaving,
+    /** The list holds row `id` though the read no longer lists it. A row whose own Send is still
+     *  out stays held until that write answers (`heldPastRead`). */
+    holdPastRead: (id: string) => {
+      const composer = activeComposer(id);
+      if (askSendOut(id) || (composer !== undefined && composer.status !== "refused")) {
+        heldPastRead.current.add(id);
+      }
+    },
+    /** Whether the list holds row `id` past a read for the reader's own Send still out. */
+    keptPastRead: (id: string): boolean => heldPastRead.current.has(id),
     contextFor: (subject: InboxListRow | undefined): InboxOwnSend => {
       const paneId = subject === undefined ? undefined : rowId(subject);
       return {

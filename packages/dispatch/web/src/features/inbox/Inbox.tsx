@@ -2163,6 +2163,31 @@ function InboxBody({
       stop.focus({ preventScroll: true });
     }
   });
+  /** The list row that holds the reader's focus beside the column while the list holds it past a
+   *  live read for their own Send still out (`ownSend.keptPastRead`), noted after each commit;
+   *  null while no such row holds it. */
+  const pastReadFocus = useRef<Element | null>(null);
+  // That row's hand-off. Once the write answers, the row follows the read and takes the focus
+  // with it to the body, and the column's own hand-off above reads no focus in the column. So the
+  // focus goes to the column's own focus stop, with no scroll, as the focus an own Send from the
+  // column took does, and the column's hand-off carries it from there to the next question's
+  // stop. A commit that draws no column waits for the one the selection's settling makes, as the
+  // column's hand-off does. A focus the reader has placed somewhere else by then is left there.
+  useLayoutEffect(() => {
+    const noted = pastReadFocus.current;
+    if (noted !== null && !noted.isConnected) {
+      const stop = paneScroller();
+      const lost = focusLost();
+      if (stop === null && lost && mode === "columns" && presented.current.length > 0) return;
+      pastReadFocus.current = null;
+      if (stop !== null && lost) stop.focus({ preventScroll: true });
+      return;
+    }
+    const row = document.activeElement?.closest(ROW_SELECTOR) ?? null;
+    const id = row?.getAttribute(ROW_ATTRIBUTE);
+    pastReadFocus.current =
+      mode === "columns" && id != null && ownSend.keptPastRead(id) ? row : null;
+  });
   // A bar replacement can remove or hide its focused control without a focus event. Remember
   // the origin before the commit, then land only if no other control took focus in the meantime.
   useLayoutEffect(() => {
@@ -2937,7 +2962,10 @@ function InboxBody({
   // and the reader's hand does not hold it (`leavingNow`). A row whose Assign to me, hand-on,
   // answer, decline, question back, reply or review from the column's head is out is held as the
   // row under the hand is. An own Send follows the live read only while its pane or view keeps
-  // that row's form. A form in the row itself keeps this hold until the write answers.
+  // that row's form, and only until this hold has kept its row past a read that left it out: from
+  // then on the row stays until the write answers, whichever row the reader picks, that row again
+  // included (`ownSend.holdPastRead`). A form in the row itself keeps this hold until the write
+  // answers.
   // That band is a band of the layout the row was drawn under, so a snooze holds its row only
   // while the list is still drawn under it - the same grouping, and the same view. Under that
   // layout the band a write holds its row in is drawn again though no other row is left in it
@@ -2984,6 +3012,7 @@ function InboxBody({
     );
     if (kept === undefined) continue;
     held.push(kept);
+    if (listed === undefined) ownSend.holdPastRead(id);
     if (sameLayout && ((inHand && listed !== undefined) || out || written)) {
       keptBands.add(kept.group);
     }

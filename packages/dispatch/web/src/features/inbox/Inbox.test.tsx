@@ -2199,6 +2199,122 @@ test.each([
   }
 });
 
+// An own Answer, or an own Reply on an ask's thread, sent from the column, whose row the list holds
+// past a live read once the reader has picked another row, keeps that row when the reader picks it
+// again: the write is still out, so the row stays where they saw it, with the focus the click gave
+// it, until the write lands. It then follows the read, and the focus goes to the column's own focus
+// stop rather than to the body.
+test.each(["Answer", "Reply"] as const)(
+  "an own %s's row the list held past a live read stays listed when the reader picks it again, until its write lands",
+  async (send) => {
+    const user = userEvent.setup();
+    const narrow = widenToReadingPane();
+    const asked = inboxIssue("ask-a", "CORE-1", "Which approach?", {
+      options: [{ label: "Ship" }],
+    });
+    const next = inboxIssue("ask-b", "CORE-2", "Which format?");
+    const settled = issueAsk({
+      answer: { at: "2026-09-11T03:00:00Z", selected: [], text: "Ship it.", user: "bob" },
+      id: "ask-done",
+      issue: { assignee: "bob", key: "CORE-3", title: "Bob's issue" },
+      issue_key: "CORE-3",
+      question: "Which approach?",
+      state: "answered",
+    });
+    const thread = replyRow("ask-done", {
+      issue: { key: "CORE-3", title: "Bob's issue" },
+      kind: "ask",
+      ref: "/issues/CORE-3/asks/ask-done",
+      subject: "Which approach?",
+    });
+    const threads = (rows: MyReplyRow[]) => ({
+      as_of: "2026-10-12T00:00:00Z",
+      limit: 200,
+      offset: 0,
+      rows,
+      total: rows.length,
+    });
+    const sent = send === "Answer" ? asked.id : "reply:ask-done";
+    let served = send === "Answer" ? [asked, next] : [next];
+    const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+    const getAsk = mockAskReads([asked, next, settled]);
+    const getIssue = mockIssueReads();
+    const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue(
+      threads(send === "Reply" ? [thread] : [])
+    );
+    const answer = Promise.withResolvers<InboxRow>();
+    const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+    const reply = Promise.withResolvers<Comment>();
+    const createComment = spyOn(api, "createComment").mockReturnValue(reply.promise);
+    const { queryClient, unmount } = renderInbox();
+    try {
+      await screen.findByTestId("inbox-pane");
+      await waitFor(() => {
+        expect(rowIds()).toContain(sent);
+        expect(rowIds()).toContain("ask-b");
+      });
+      const listed = rowIds();
+      await user.click(shortRow(sent));
+      await waitFor(() => expect(selectedIds()).toEqual([sent]));
+      const pane = within(screen.getByTestId("inbox-pane"));
+      if (send === "Answer") {
+        await user.click(await pane.findByRole("radio", { name: "Ship" }));
+        await user.click(pane.getByRole("button", { name: "Answer" }));
+        await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+      } else {
+        await user.click(await pane.findByRole("textbox", { name: "Reply" }));
+        await user.paste("Thanks, shipping it.");
+        await user.click(pane.getByRole("button", { name: "Reply" }));
+        await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+      }
+
+      await user.click(shortRow("ask-b"));
+      await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+      served = [{ ...next, question: "Which format after the commit?" }];
+      listMyReplies.mockResolvedValue(threads([]));
+      await act(async () => {
+        await queryClient.invalidateQueries();
+      });
+      await within(shortRow("ask-b")).findByText("Which format after the commit?");
+      expect(rowIds()).toEqual(listed);
+
+      await user.click(shortRow(sent));
+      await afterFrameAndTasks();
+      expect(rowIds()).toEqual(listed);
+      expect(selectedIds()).toEqual([sent]);
+      expect(shortRow(sent)).toHaveFocus();
+
+      await act(async () => {
+        if (send === "Answer") {
+          answer.resolve({
+            ...asked,
+            answer: { at: "2026-09-11T03:00:00Z", selected: ["Ship"], text: "", user: "alice" },
+            state: "answered",
+          });
+          await answer.promise;
+        } else {
+          reply.resolve(postedComment("CORE-3", "ask-done", "Thanks, shipping it."));
+          await reply.promise;
+        }
+      });
+      await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+      await afterFrameAndTasks();
+      expect(rowIds()).toEqual(["ask-b"]);
+      expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
+      expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
+    } finally {
+      unmount();
+      narrow();
+      createComment.mockRestore();
+      answerAsk.mockRestore();
+      listMyReplies.mockRestore();
+      getIssue.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
+
 /** What the priority list named `Priority of <issueKey>` inside `scope`, a CSS selector, draws
  *  (`drawnPick`), or `(none)` while none is drawn there. Its trigger is named by the list's name
  *  first (`MultiSelect`). */
