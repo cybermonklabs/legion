@@ -1,7 +1,7 @@
 /**
  * c-chunk of dispatch://INFRA-5702 (R14 and R22, amending dispatch://INFRA-3946 R12): which
  * chunks today's pages fetch, which chunks Dashboard fetches, and which of the new page's modules
- * each holds. It also says which chunks hold ECharts.
+ * each holds. It also says which chunks hold ECharts, and which chunk holds each route's page.
  *
  * `bun web/scripts/today-chunks.ts <outDir>` reads a build made with `--manifest`, its `<outDir>`
  * read as Vite reads `--outDir`: a relative path is below `web/`, Vite's root. It reads
@@ -12,8 +12,8 @@
  * tree-shaken away is left out). It finds the chunks by the manifest's `src` keys and
  * `isEntry`/`isDynamicEntry`, never by a hashed file name.
  *
- * It prints two sets, each chunk with its size in bytes, and the ECharts chunks of rule (4) in the
- * same form:
+ * It prints two sets, each chunk with its size in bytes, the ECharts chunks of rule (4) in the
+ * same form, and a line for each route of rule (5):
  *
  * (1) Today's pages: every chunk the entry chunk reaches through its static and its dynamic
  *     imports, transitively, following no import into the new page's chunk (`IssueOutlinePage`)
@@ -41,16 +41,25 @@
  *     one chunk holds ECharts, since the Delivery page draws its timeline with it, so a build in
  *     which none does means the rule read nothing. This rule holds in every run.
  *
+ * (5) Every route of `ROUTES` (`web/src/route-data.ts`) loads as its entry says
+ *     (dispatch://INFRA-7749/spec#b-same-routes): a `lazy` route's `src/<module>` is a dynamic
+ *     entry of the manifest (its page is a chunk of its own), and an `eager` route's
+ *     `src/<module>` is no dynamic entry and is in the source map of a chunk the entry chunks
+ *     import statically, transitively, the entry chunks included (its page is there at the first
+ *     load). It prints one line for each route, with the chunk that holds its page, and a run
+ *     that reads no route breaks. This rule holds in every run.
+ *
  * `bun web/scripts/today-chunks.ts --modules <outDir>` (c-today-files of dispatch://INFRA-5704)
  * prints the same sets, and under each chunk every module its source map lists, by its path below
  * the repository's root where it is under that root, as `git diff --numstat` names a file. A run
  * with no option prints the sets alone.
  *
- * It exits 1 naming the module and the chunk where a rule breaks, and for rule (4) the chunk and
- * its bytes.
+ * It exits 1 naming the module and the chunk where a rule breaks, for rule (4) the chunk and its
+ * bytes, and for rule (5) the route.
  */
 import { readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { ROUTES, type RouteEntry } from "../src/route-data";
 
 /** Vite's root, which a relative `--outDir` is below. */
 const WEB_DIR = resolve(import.meta.dir, "..");
@@ -93,6 +102,10 @@ const ECHARTS_DIRS: readonly string[] = ["/node_modules/echarts/", "/node_module
 /** Rule (4): the most raw bytes the ECharts chunks hold together. */
 const ECHARTS_MAX_BYTES = 600_000;
 
+/** Rule (5): `web/src/` below the repository's root, as `repoPath` prints a source, since a
+ *  route's `module` is a path below `web/src/`. */
+const ROUTE_MODULE_DIR = "packages/dispatch/web/src/";
+
 /** The option, before the out dir, that prints under each chunk every module its map lists. */
 const MODULES_OPTION = "--modules";
 
@@ -103,7 +116,7 @@ const LISTS_MODULES = import.meta.main && process.argv[2] === MODULES_OPTION;
 const REPO_DIR = resolve(WEB_DIR, "..", "..", "..");
 
 /** The fields of a manifest chunk this script reads. */
-interface ManifestChunk {
+export interface ManifestChunk {
   file: string;
   src: string | null;
   isEntry: boolean;
@@ -192,7 +205,7 @@ function mapSources(outDir: string, file: string): string[] {
 }
 
 /** The key of the dynamic entry whose `src` is `src`, or null where the build has none. */
-function dynamicEntryKey(manifest: Map<string, ManifestChunk>, src: string): string | null {
+function dynamicEntryKey(manifest: ReadonlyMap<string, ManifestChunk>, src: string): string | null {
   for (const [key, entry] of manifest) {
     if (entry.src === src && entry.isDynamicEntry) return key;
   }
@@ -206,7 +219,7 @@ function allImports(entry: ManifestChunk): string[] {
 
 /** `roots` and every chunk they reach through `follow`, never entering a key of `stopAt`. */
 function closure(
-  manifest: Map<string, ManifestChunk>,
+  manifest: ReadonlyMap<string, ManifestChunk>,
   roots: string[],
   follow: (entry: ManifestChunk) => string[],
   stopAt: ReadonlySet<string>
@@ -270,6 +283,67 @@ function printSet(title: string, chunks: Chunk[]): void {
       for (const module of chunk.modules) console.log(`  ${" ".repeat(width)}    ${module}`);
     }
   }
+}
+
+/**
+ * Rule (5): whether each route of `routes` loads as its entry says in `manifest`, the parsed
+ * manifest, where `sourcesOf` gives the sources of a chunk's file as `mapSources` reads them. A
+ * `lazy` route's `src/<module>` is a dynamic entry; an `eager` route's is no dynamic entry, and its
+ * module is in the sources of a chunk of the static closure of the entry chunks, the entry chunks
+ * included. It gives a line for each route that loads so, with the chunk that holds its page, and
+ * a break naming each route that does not. A list of no route breaks: the rule then reads nothing.
+ */
+export function routeChunkRule(
+  manifest: ReadonlyMap<string, ManifestChunk>,
+  routes: readonly RouteEntry[],
+  sourcesOf: (file: string) => readonly string[]
+): { breaks: string[]; lines: string[] } {
+  const breaks: string[] = [];
+  const lines: string[] = [];
+  if (routes.length === 0) breaks.push("the route list holds no route, so the rule reads nothing");
+
+  // Each module of the chunks the entry chunks import statically, never following a dynamic
+  // import, with the file of the first chunk, in the closure's order, whose sources hold it.
+  const entries = [...manifest].filter(([, entry]) => entry.isEntry).map(([key]) => key);
+  const staticFiles = new Map<string, string>();
+  for (const key of closure(manifest, entries, (entry) => entry.imports, new Set())) {
+    const entry = manifest.get(key);
+    if (entry === undefined) throw new Error(`the manifest holds no ${key}`);
+    for (const source of sourcesOf(entry.file)) {
+      const path = repoPath(source);
+      if (!staticFiles.has(path)) staticFiles.set(path, entry.file);
+    }
+  }
+
+  for (const { id, load, module } of routes) {
+    const src = `src/${module}`;
+    const dynamicEntry = dynamicEntryKey(manifest, src);
+    let file: string | undefined;
+    if (load === "lazy") {
+      file = dynamicEntry === null ? undefined : manifest.get(dynamicEntry)?.file;
+      if (file === undefined) {
+        breaks.push(
+          `route ${id} is lazy, but ${src} is no dynamic entry of the manifest, so its page has no chunk of its own`
+        );
+      }
+    } else {
+      if (dynamicEntry !== null) {
+        breaks.push(
+          `route ${id} is eager, but ${src} is a dynamic entry of the manifest, so its page is a chunk of its own`
+        );
+      }
+      file = staticFiles.get(`${ROUTE_MODULE_DIR}${module}`);
+      if (file === undefined) {
+        breaks.push(
+          `route ${id} is eager, but ${src} is in the source map of no chunk the entry chunks import statically, the entry chunks included`
+        );
+      }
+    }
+    if (file !== undefined && (load === "lazy" || dynamicEntry === null)) {
+      lines.push(`rule (5): route ${id} ${load} ${src} in ${file}`);
+    }
+  }
+  return { breaks, lines };
 }
 
 function main(outDir: string): number {
@@ -392,6 +466,11 @@ function main(outDir: string): number {
         .join("; ")}`
     );
   }
+
+  // Rule (5): every route of ROUTES loads as its entry says.
+  const routeRule = routeChunkRule(manifest, ROUTES, (file) => mapSources(outDir, file));
+  for (const line of routeRule.lines) console.log(line);
+  breaks.push(...routeRule.breaks.map((line) => `rule (5): ${line}`));
 
   for (const line of breaks) console.error(`today-chunks: ${line}`);
   return breaks.length === 0 ? 0 : 1;
