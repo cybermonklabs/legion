@@ -114,3 +114,10 @@ http_archive(
     strip_prefix = "linux-arm64",
     urls = ["https://get.helm.sh/helm-v3.20.2-linux-arm64.tar.gz"],
 )
+
+# The module files every build of packages/envoy/scripts/forced-order.sh reads, each fetched from
+# proxy.golang.org by its sha256, as one GOPROXY=file:// tree (bazel/go/proxy_tree.bzl; the list is
+# bazel/go/go_proxy_tree.bzl, which packages/envoy/scripts/forced-order-inputs.sh writes).
+go_proxy_tree = use_repo_rule("//bazel/go:proxy_tree.bzl", "go_proxy_tree")
+
+go_proxy_tree(name = "go_proxy_tree")

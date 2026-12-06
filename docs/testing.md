@@ -1447,6 +1447,22 @@ that wants a client of its own takes it from `testnats.Connect(t, url)`, which n
 test and closes it when the test ends. A test that dials the shared server itself leaves a
 connection nobody named.
 
+A test that needs a nats-server release other than the one the module links runs it in the
+process too, never in a container. When the test reads only the version a server reports (a
+refusal of an old server, a version gate), it takes a relay that writes that version into every
+`INFO` the server sends (`testnats.StartAnnouncing(t, "2.10.29")`; Envoy's
+`testnats.Announcing` option), and the server behind it is the linked v2.15.1, which is the
+control. When the test's subject is that release's own code, a harness target of
+`packages/envoy/scripts` builds its package against the release, from the pinned modules in its
+runfiles, and runs the selected tests (`forced-order.sh -run`, `packages/envoy/scripts/README.md`);
+each binary prints the version its server reports (`ConnectedServerVersion`). Such a target runs
+under `block-network`, so the modules and checksums it reads are the lists
+`packages/envoy/scripts/forced-order-inputs.sh` writes, with the network, from its line of
+`selections.txt`; `bazel/services-inventory.sh` fails a target with no line, and the
+`forced_order_offline_<version>_test` targets fail a list that misses a file. Only a test whose
+subject is the NATS image itself starts a container, from `bazel/go/services-r10-exceptions.txt`
+(INFRA-7799 spec v22).
+
 The fixture reads the server's client connections when a test takes it and again when that test
 ends, so a connection that was not there at the start and is still there at the end fails the
 test that left it, naming each one by the id the server gave it and the name its client carries
@@ -1733,12 +1749,8 @@ that other work shares.
   library's package init reads every process on the machine, which cost 7.6 to 11.5 s and 600 to
   910 MB of allocation at each start of `internal/daemon`'s test binary on a box that ran 13,000 to
   20,000 processes, and the binary pays it at each of its starts. Such a test drives its container
-  through the docker CLI, with `--cpus` and `--memory` on `docker create`, as
-  `packages/daemon/internal/testnats/image.go` does for the two daemon tests that still start a
-  NATS image of another version, whose reaper removes the containers of a
-  test binary that is killed before it removes them. It publishes and dials on the machine of the
-  daemon the docker CLI itself resolves (`docker context inspect`), so the order in which
-  `DOCKER_HOST`, `DOCKER_CONTEXT` and the current context win is the CLI's, not a copy of it.
+  through the docker CLI, with `--cpus` and `--memory` on the command that starts it, as
+  `packages/daemon/internal/ompsessions` does for the PostgreSQL 16 and PgBouncer it starts.
   `TestThisTestBinaryLinksNoTestcontainers` in the daemon's `cmd/legion`, `internal/daemon` and
   `internal/testnats` calls `internal/testbinary`'s `LinksNoTestcontainers`, which fails when the
   library is linked again; `.github/scripts/testcontainers_links.py` holds every command and every

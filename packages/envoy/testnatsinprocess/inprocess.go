@@ -42,6 +42,20 @@ func StartNkeyUsers(t testing.TB, users ...NkeyUser) (*Server, string) {
 	return internal.StartNkeyUsers(t, users...)
 }
 
+// StartAnnouncing is internal/testnats.StartAnnouncing: a NATS server with JetStream whose
+// clients read version as the server's own in every INFO it sends them, shut down when the test
+// ends, with its client URL. The server is the linked release, for a test whose subject is only
+// the version a server reports.
+func StartAnnouncing(t testing.TB, version string) (*Server, string) {
+	t.Helper()
+	return internal.StartAnnouncing(t, version)
+}
+
+// ServerVersion is internal/testnats.ServerVersion: the version of the nats-server this test
+// binary links, v2.15.1, or the release packages/envoy/scripts/forced-order.sh built the binary
+// against (-server).
+func ServerVersion() string { return internal.ServerVersion() }
+
 // ServerAt is internal/testnats.ServerAt: the server of this process whose URL is uri, or nil.
 func ServerAt(uri string) *Server {
 	return internal.ServerAt(uri)

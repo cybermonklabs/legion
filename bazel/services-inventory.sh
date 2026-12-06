@@ -33,7 +33,12 @@
 #    exceptions file. A go_test_part copies the deps of its `of`, so a part is a member too.
 # 2. Each NATS member runs its server in the process. The kept file holds only Postgres targets
 #    (rule 7), so no file takes a NATS member out of rule 4 but the exceptions file.
-# 3. The version-harness and runfiles-binary members own their servers.
+# 3. The version-harness and runfiles-binary members own their servers. Where SELECTIONS below is
+#    in the tree, each version harness whose args run forced-order.sh (SCRIPT below) holds those
+#    args, less the script, on a line of SELECTIONS after its version and any NAME=VALUE: the
+#    offline row (packages/envoy/scripts/forced-order-offline.test.sh) builds every line from the
+#    module lists packages/envoy/scripts/forced-order-inputs.sh wrote, so a target with no line
+#    would run on lists that never read its build.
 # 4. An owner is a member of rules 1 to 3 that is no line of the kept file or of the exceptions
 #    file and, for a Postgres member, is wrapped. The target that Bazel runs for it (for a wrapped
 #    member, its service_test) carries block-network and none of no-sandbox, local and
@@ -100,6 +105,10 @@ APPROVED=dispatch://INFRA-7799/spec@v22
 NATS_URLS='LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL'
 PG_URLS='LEGION_TEST_PG_DSN DISPATCH_TEST_DATABASE_URL BROKER_TEST_DATABASE_URL'
 PG_STAT_URL=DISPATCH_PG_STAT_DATABASE_URL
+# The builds of forced-order.sh, which forced-order-inputs.sh writes from the args of the version
+# harnesses (rule 3).
+SELECTIONS=packages/envoy/internal/testnats/testdata/hooked/selections.txt
+SCRIPT=packages/envoy/scripts/forced-order.sh
 
 Q_PG="kind(\"go_test rule\", rdeps(//..., set($PG_HELPERS)))"
 Q_NATS="kind(\"go_test rule\", rdeps(//..., set($NATS_HELPERS)))"
@@ -187,8 +196,10 @@ if $members_only; then
 fi
 
 # The attributes the rules read, of each member, each service_test and each itest_service under
-# //bazel/..., one target a line of streamed_jsonproto. data is read only for the declaration file.
+# //bazel/..., one target a line of streamed_jsonproto. args is read only for SELECTIONS, data only
+# for the declaration file.
 attributes=tags,env,services,test,so_reuseport_aware
+[ ! -f "$SELECTIONS" ] || attributes+=,args
 declaration_label=
 if [ -f "$DECLARATION" ]; then
   attributes+=,data
@@ -197,7 +208,9 @@ fi
 targets="($Q_PG) + ($Q_NATS) + ($Q_HARNESS)${Q_BIN:+ + ($Q_BIN)} + kind(\"service_test rule\", //...) + kind(\"itest_service rule\", //bazel/...)"
 query streamed_jsonproto "$targets" "--proto:output_rule_attrs=$attributes" \
   --noproto:rule_inputs_and_outputs --noproto:locations > "$scratch/rules.jsonl"
-# One line for each fact: <label> <field> <value>, tab-separated.
+# One line for each fact: <label> <field> <value>, tab-separated. @tsv escapes a backslash, tab or
+# newline of a value; args go through it as base64, which it leaves alone, so the comparison with
+# SELECTIONS (rule 3) reads the argument bytes Bazel holds, a regexp's backslashes included.
 jq -r '
   def canonical: sub("^@@?//"; "//");
   select(.type == "RULE") | .rule | (.name | canonical) as $label
@@ -209,10 +222,11 @@ jq -r '
       elif .name == "services" then (.stringListValue // [])[] | [$label, "service", canonical]
       elif .name == "test" and .stringValue then [$label, "test", (.stringValue | canonical)]
       elif .name == "so_reuseport_aware" and (.booleanValue == true or .intValue == 1) then [$label, "reuseport", "True"]
+      elif .name == "args" then [$label, "args", ((.stringListValue // []) | map(gsub("\\$\\$"; "$")) | join(" ") | @base64)]
       else empty end))
   | @tsv' "$scratch/rules.jsonl" > "$scratch/rules.tsv"
 
-declare -A kind=() tags=() envs=() data=() services=() test_of=() reuseport=()
+declare -A kind=() tags=() envs=() data=() services=() test_of=() reuseport=() args=()
 while IFS=$'\t' read -r label field value; do
   case $field in
     kind) kind[$label]=$value ;;
@@ -222,6 +236,11 @@ while IFS=$'\t' read -r label field value; do
     service) services[$label]+=" $value " ;;
     test) test_of[$label]=$value ;;
     reuseport) reuseport[$label]=$value ;;
+    args)
+      # The x keeps a trailing newline of the bytes from the substitution's strip.
+      decoded=$(printf '%s' "$value" | base64 -d && printf x)
+      args[$label]=${decoded%x}
+      ;;
   esac
 done < "$scratch/rules.tsv"
 
@@ -327,6 +346,28 @@ while IFS= read -r member; do
   ! has_tag "$member" block-network ||
     fail '' "$member is a line of $KEPT, but it carries block-network: it reads the job's Postgres, which is outside the network namespace block-network gives it, so drop the tag until the target moves (rule 4)"
 done < <(printf '%s\n' "${!kept[@]}" | LC_ALL=C sort)
+
+# Rule 3: each version harness that runs forced-order.sh holds a line of SELECTIONS. A line is
+# `<version> [NAME=VALUE]... <args less the script>`.
+if [ -f "$SELECTIONS" ]; then
+  declare -A selection=()
+  while IFS= read -r line; do
+    [[ $line != \#* ]] && [ -n "$line" ] || continue
+    read -ra words <<< "$line"
+    arguments=("${words[@]:1}")
+    while [ "${#arguments[@]}" -gt 0 ] && [[ ${arguments[0]} =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; do
+      arguments=("${arguments[@]:1}")
+    done
+    selection["${arguments[*]}"]=1
+  done < "$SELECTIONS"
+  while IFS= read -r member; do
+    [ -n "$member" ] || continue
+    run=${args[$member]:-}
+    [[ $run == "$SCRIPT "* ]] || continue
+    [ -n "${selection["${run#"$SCRIPT "}"]:-}" ] ||
+      fail '' "$member runs $SCRIPT with \"${run#"$SCRIPT "}\", which is no line of $SELECTIONS: run packages/envoy/scripts/forced-order-inputs.sh, which writes its line and the module lists its build reads, so the offline row builds it (rule 3)"
+  done < "$scratch/version-harness"
+fi
 
 # Rule 5.
 while IFS= read -r service; do

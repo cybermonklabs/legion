@@ -24,3 +24,22 @@ func StartInProcess(t testing.TB) (*InProcessServer, string) {
 	t.Helper()
 	return testnatsinprocess.Start(t)
 }
+
+// StartAnnouncing runs a nats-server with JetStream and no users of t's own inside the test
+// process, as StartInProcess does, whose clients read version as the server's own: its relay
+// writes version into every INFO the server sends them (testnatsinprocess.StartAnnouncing). It is
+// for a test whose subject is only the version a server reports, such as one the daemon refuses
+// (natsversion.Refusal of nats-server 2.10.29): the server is the linked v2.15.1 and serves
+// everything else as that release does. A test whose subject is how another release behaves runs
+// in a target of packages/envoy/scripts/forced-order.sh, built against that release. The server is
+// the test's alone, as StartInProcess's is.
+func StartAnnouncing(t testing.TB, version string) (*InProcessServer, string) {
+	t.Helper()
+	return testnatsinprocess.StartAnnouncing(t, version)
+}
+
+// ServerVersion is the version of the nats-server this test binary links, which every server of
+// this package runs: v2.15.1, as the module requires, or the release
+// packages/envoy/scripts/forced-order.sh built the binary against (-server 2.15.3). A test whose
+// rows differ by release names each row by it (testnatsinprocess.ServerVersion).
+func ServerVersion() string { return testnatsinprocess.ServerVersion() }

@@ -217,11 +217,14 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":bus"],
-    # Under --config=natslive its live tests start NATS containers through testcontainers.
+    # Its tests run every NATS server in the test process; the target keeps these tags until it
+    # takes block-network (INFRA-8065, task move).
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # The forced-order runs of this package compile its tests (go_srcs of //packages/envoy/scripts).
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/config",

@@ -225,9 +225,11 @@ duration changes by minutes, from CI's runner: `bun test --parallel=4 --timings=
 --update-timings` writes each file's duration into the copy.
 
 Envoy's and the daemon's Go tests run their NATS servers in the test process, on the nats-server
-the modules link, so they need neither Docker nor a running nats-server, but for Envoy's
-`natslive` rows and two daemon tests that start a NATS image of another version
-(`packages/daemon/internal/testnats/image.go`); the tests that need a
+the modules link. A test that needs another release runs that release in the process too: a
+relay that announces its version (`StartAnnouncing`), or a harness target of
+`packages/envoy/scripts` that builds the package against it (`forced-order.sh`). So they need
+neither Docker nor a running nats-server, but for the two health checks of the NATS image itself
+in `packages/envoy/infra/core` and the smoke and host stacks; the tests that need a
 Postgres read its address from the environment (`LEGION_TEST_PG_DSN` for the daemon's). That
 Postgres is CI's: the pgvector row of `.github/ci-images.yaml` (`pgvector-2358fcba`, PostgreSQL
 18.6), started as [docs/testing.md](docs/testing.md#the-server-legion_test_pg_dsn-names) shows; a

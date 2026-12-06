@@ -9,7 +9,10 @@
 // in-process server. Each listens on a random port of a loopback address of its own in
 // 127.0.0.0/8, reached through a relay that holds that port for the server's life, and keeps its
 // store under the test's TEST_TMPDIR when Bazel sets one. So a test binary reaches no server
-// outside itself, and needs no container runtime.
+// outside itself, and needs no container runtime. A test of another release runs in the process
+// too: one whose subject is only the version a server reports takes StartAnnouncing, whose relay
+// announces that version, and one whose subject is how that release behaves runs in a target of
+// packages/envoy/scripts/forced-order.sh, which builds the test binary against that release.
 //
 // The pool holds as many servers as the binary runs tests at once (-test.parallel), each started
 // only when every server already started is held: a binary whose tests run one at a time starts
@@ -23,14 +26,11 @@
 // server is drained, reset and leak-checked before another test takes it, so reuse shares no
 // streams, consumers, messages or connections. Main owns the pool's servers and shuts them down at
 // the end of the binary; a test-owned server (StartNkeyAuthorized, StartNkeyAuthorizedUsers,
-// StartInProcess) is shut down at that test's end. On each server each test also empties it again
-// when it ends (leaveEmpty). The reset holds a server for one test at a time, waits for every
-// client connection to it to end, and deletes each stream's consumers and empties the stream
-// before it deletes it. The leak check at the end of each test depends on that hold: with one test
-// on a server, one that appeared while a test held the server is that test's own.
-//
-// image.go keeps the container half the package had before, for the two tests that still start a
-// NATS image of another version until task nats-versions of INFRA-8065 moves them.
+// StartInProcess, StartAnnouncing) is shut down at that test's end. On each server each test also
+// empties it again when it ends (leaveEmpty). The reset holds a server for one test at a time,
+// waits for every client connection to it to end, and deletes each stream's consumers and empties
+// the stream before it deletes it. The leak check at the end of each test depends on that hold:
+// with one test on a server, one that appeared while a test held the server is that test's own.
 package testnats
 
 import (
@@ -103,9 +103,9 @@ func init() {
 	}
 }
 
-// Main runs the package's tests, then shuts down every server of the package's pool, ends the
-// reaper of the containers image.go starts, and returns the exit code. A package whose tests use
-// URL or JetStream calls it from TestMain: os.Exit(testnats.Main(m)).
+// Main runs the package's tests, then shuts down every server of the package's pool, and returns
+// the exit code. A package whose tests use URL or JetStream calls it from TestMain:
+// os.Exit(testnats.Main(m)).
 func Main(m *testing.M) int {
 	mainRuns = true
 	code := m.Run()
@@ -115,12 +115,6 @@ func Main(m *testing.M) int {
 			if code == 0 {
 				code = 1
 			}
-		}
-	}
-	if err := endReaper(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		if code == 0 {
-			code = 1
 		}
 	}
 	return code

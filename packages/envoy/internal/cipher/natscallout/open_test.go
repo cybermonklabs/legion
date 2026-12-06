@@ -106,7 +106,9 @@ func TestAGrantWithAnEmptyDirectionIsRefused(t *testing.T) {
 // first: a stand-in service holding the service's keys answers with exactly that user, and a
 // message the user publishes on a subject no grant of natsgrant names reaches a subscriber. Then
 // the real service, its decision replaced by one answering that grant, refuses it in admit, the
-// guard every answer passes.
+// guard every answer passes. It runs on the linked nats-server v2.15.1, the VM hub's, and on the
+// clustered hub's v2.15.3, whose server lets such a user publish anywhere too, in
+// //packages/envoy/scripts:forced_order_natscallout_v2_15_3_test.
 func TestAnEmptyAllowListIsRefused(t *testing.T) {
 	t.Parallel()
 	requireAnEmptyPublishListRefused(t, func(keys testnats.CalloutKeys, static ...testnats.StaticUser) string {

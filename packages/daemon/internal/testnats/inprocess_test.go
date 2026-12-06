@@ -18,13 +18,14 @@ import (
 
 // Every NATS server this package starts runs inside the test process, one row for each of its
 // exported starts: URL and JetStream, which take a server of the pool, StartNkeyAuthorized and
-// StartNkeyAuthorizedUsers, a test's own, and StartInProcess. The server the start's URL names is
-// one this process runs (testnatsinprocess.ServerAt), on an address of 127.0.0.0/8 and a port that
-// is neither NATS's default, 4222, nor the port of a second start of the same kind, and it keeps
-// its store under the test's TEST_TMPDIR, the directory Bazel gives each test action. Each pool row
-// runs on a pool of its own (aPoolOfItsOwn), so its take starts a server under the row's
-// TEST_TMPDIR rather than handing over one an earlier test started, and its second start is the
-// pool's own (newServer), the start a take makes when every server is held.
+// StartNkeyAuthorizedUsers, a test's own, StartInProcess, and StartAnnouncing, whose relay
+// announces another release's version. The server the start's URL names is one this process runs
+// (testnatsinprocess.ServerAt), on an address of 127.0.0.0/8 and a port that is neither NATS's
+// default, 4222, nor the port of a second start of the same kind, and it keeps its store under the
+// test's TEST_TMPDIR, the directory Bazel gives each test action. Each pool row runs on a pool of
+// its own (aPoolOfItsOwn), so its take starts a server under the row's TEST_TMPDIR rather than
+// handing over one an earlier test started, and its second start is the pool's own (newServer),
+// the start a take makes when every server is held.
 func TestEveryStartRunsInTheProcess(t *testing.T) {
 	// Not parallel: it sets the environment and sets the package's pool aside.
 	_, public := testnkeys.User(t)
@@ -46,6 +47,10 @@ func TestEveryStartRunsInTheProcess(t *testing.T) {
 		_, url := StartInProcess(t)
 		return url
 	}
+	announcing := func(t *testing.T) string {
+		_, url := StartAnnouncing(t, "2.10.29")
+		return url
+	}
 	for _, row := range []struct {
 		name          string
 		start, second func(t *testing.T) string
@@ -55,6 +60,7 @@ func TestEveryStartRunsInTheProcess(t *testing.T) {
 		{"StartNkeyAuthorized", nkeyAuthorized, nkeyAuthorized},
 		{"StartNkeyAuthorizedUsers", nkeyUsers, nkeyUsers},
 		{"StartInProcess", inProcess, inProcess},
+		{"StartAnnouncing", announcing, announcing},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			tmpdir := t.TempDir()

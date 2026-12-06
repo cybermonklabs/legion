@@ -335,7 +335,6 @@ REACH = (
     "packages/envoy/docker/Dockerfile",
     "packages/envoy/infra/host/heldportwrapper/Dockerfile",
     "packages/daemon/docker/worker.Dockerfile",
-    "packages/daemon/internal/testnats/image.go",
     "packages/daemon/internal/ompsessions/searchpath_test.go",
     "packages/envoy/internal/testnats/nats.go",
     "packages/envoy/internal/testpg/testpg.go",
@@ -360,7 +359,7 @@ REACH = (
 IMAGE_FROM = {
     (".github/actions/pull-test-images/action.yml", "image"): (
         "each image is read from a Go string constant the caller's `consts:` input names "
-        "(packages/daemon/internal/testnats/image.go, packages/daemon/internal/ompsessions/searchpath_test.go, "
+        "(packages/daemon/internal/ompsessions/searchpath_test.go, "
         "packages/envoy/internal/testnats/nats.go, packages/envoy/internal/testpg/testpg.go, "
         "packages/envoy/internal/tests3/seaweedfs.go), "
         "or comes from the `images:` input, which this check reads in the calling step."

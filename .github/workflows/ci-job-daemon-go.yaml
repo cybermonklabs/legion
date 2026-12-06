@@ -164,6 +164,7 @@ jobs:
         //packages/daemon/...
         //packages/envoy/scripts:forced_order_daemon_test
         //packages/envoy/scripts:forced_order_daemon_v2_15_3_test
+        //packages/envoy/scripts:forced_order_daemon_permissions_v2_15_3_test
         //scripts:stage1_skeleton_test
         //bazel/postgres:server_test
         //bazel/postgres:part_test
@@ -226,10 +227,9 @@ jobs:
       - uses: ./.github/actions/install-uv
 
       # internal/ompsessions' TestEveryPoolPinsItsSearchPath starts PoolImage, PgBouncer 1.25.2,
-      # with docker; it is pulled first for the reason the action gives. The plain step's NATS
-      # tests run their servers in the test process (packages/daemon/internal/testnats), so no NATS
-      # image is pulled here; the two NATS images the module's tests still start are the race
-      # packages' (daemon-go-race-legs and daemon-go-race-rest below).
+      # with docker; it is pulled first for the reason the action gives. The module's NATS tests
+      # run their servers in the test process (packages/daemon/internal/testnats), the one this
+      # module links or another release forced-order.sh builds in, so no NATS image is pulled.
       # internal/ompsessions' TestTheClientHoldsUnderEveryLeftSetting starts PostgreSQL 16
       # (Postgres16Image) directly and behind PoolImage; Bazel's split of the reached targets
       # decides which leg runs it, so every leg pulls it.
@@ -396,18 +396,6 @@ jobs:
       # (testbin.OMP), and refuses on GitHub Actions without one.
       - uses: ./.github/actions/install-omp
 
-      # internal/daemon's NATS tests run their servers in the test process, but its grant test
-      # starts Envoy's Image and HubImage (packages/envoy/testnatsimages) until INFRA-8065's task
-      # nats-versions moves it: they are pulled first for the reason the action gives.
-      # SkippingImage (nats:2.10) is not pulled here: internal/intake's refusal test alone starts
-      # it, and daemon-go-race-rest runs that test.
-      - name: Pull the NATS test container images
-        uses: ./.github/actions/pull-test-images
-        with:
-          consts: |
-            packages/envoy/internal/testnats/nats.go HubImage
-            packages/envoy/internal/testnats/nats.go Image
-
       # internal/daemon's tests run in parallel, its scratch-Dispatch tests each with a Dispatch
       # process and a database of their own, so this samples the service's client connections
       # every 2 s while the next step runs and the step after it prints the peak against
@@ -560,15 +548,6 @@ jobs:
         uses: ./.github/actions/install-jj
       - if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         uses: ./.github/actions/install-omp
-      # internal/intake's refusal test starts SkippingImage (nats:2.10) until INFRA-8065's task
-      # nats-versions moves it into the test process (packages/daemon/internal/testnats/image.go).
-      - name: Pull the NATS test container images
-        if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
-        uses: ./.github/actions/pull-test-images
-        with:
-          consts: |
-            packages/daemon/internal/testnats/image.go SkippingImage
-            packages/envoy/internal/testnats/nats.go HubImage
       - name: Allow unprivileged user namespaces (the launcher's role-namespace tests)
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         run: |

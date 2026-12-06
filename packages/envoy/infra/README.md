@@ -4883,8 +4883,8 @@ the host, holds the whole grant above, host sessions included, since sessions ru
 that already reads the host's seed. This repository's listener and a session, connected as one
 user holding `HostPermissions`, and connected as a user holding `ListenerPermissions` beside a
 credential-free session user holding `SessionPermissions`, are checked against real nats-server
-2.10 and 2.15.1 servers, the session user's refusal of the stream's stored-message get included,
-as are a
+2.15.1 and 2.15.3 servers in the test process, the session user's refusal of the stream's
+stored-message get included, as are a
 session consumer the listener's user creates, pulls, acks, restarts and deletes, both of its role
 lane queue groups, and the session user's refusal of a consumer create, in
 `core/permissions_live_test.go` under the `natslive` tag; "Changing the module", below, gives the
@@ -5070,8 +5070,9 @@ projects the entry lists, and the deployment repository's hub user for an edge l
 entry for entry from `packages/envoy/natsgrant/testdata/edge.golden.json`, rendered for machine `m`
 and project `PRIV`.
 
-Under the `natslive` tag, against the clustered hub's image (`testnats.HubImage`, nats-server
-2.15.3), `natsgrant/natsgrant_live_test.go` publishes on each subject of the list and on the kept
+Under the `natslive` tag, on the linked nats-server 2.15.1 and, through
+`//packages/envoy/scripts:forced_order_natsgrant_v2_15_3_test`, on the clustered hub's 2.15.3,
+`natsgrant/natsgrant_live_test.go` publishes on each subject of the list and on the kept
 lane, another project's role, a role that names no project, the Legion wake topic, a Slack topic
 and a GitHub exception lane, and the server refuses exactly the second group.
 `TestAnEdgeMachineAnswersAnotherMachinesFrameAndReadsOnlyItsOwnReceipts` there has one edge
@@ -5083,8 +5084,9 @@ event, a deliver subject the stream carries is refused as a cycle, the edge upda
 another listener's durable, and a subscription under `deliver.>` is delivered a two-token subject.
 
 `natsgrant/natsgrant_jsapi_live_test.go` holds five rows that aim a server's own answer at the
-JetStream API, each run on nats-server 2.15.1 (`testnats.VMHubImage`) and on 2.15.3
-(`testnats.HubImage`). `TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI` pins the
+JetStream API, each run on nats-server 2.15.1, which this module links, and on 2.15.3, in
+`//packages/envoy/scripts:forced_order_natsgrant_v2_15_3_test`, which builds the package against
+that release. `TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI` pins the
 JetStream API and capture outcomes on scratch streams and buckets of the edge's account, and the
 stream subject a delivery is received under, and
 `TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt` the heartbeat's.
@@ -5103,8 +5105,8 @@ each row with a control that the same route works to a plain subject. The deploy
 edge set on the clustered hub alone, which runs 2.15.3, so no deployed edge has these reaches, and
 day one's acceptance of the edge's stream delete, until the hub that renders the set ran 2.15.3,
 is met. Of the users these rows run, only the listener's is one the VM hub renders, on 2.15.1: its
-direct get still reaches the API there. The rows keep their 2.15.1 half, and
-`testnats.VMHubImage`, until the VM hub is removed.
+direct get still reaches the API there. The rows keep their 2.15.1 half until the VM hub is
+removed.
 `cmd/listener/edge_live_test.go` runs the listener under the set: it starts, relays a send, is
 reached by a role message through a shared listener, takes a role another session holds and is
 relayed a role message of a role another session holds, with no refusal, and its start ends,
@@ -5702,7 +5704,8 @@ gofmt -l .
 go vet -tags pulumilive,natslive ./...
 go test ./...                                   # unit tests
 go test -count=1 -run '<name>' ./gcp/           # one test
-go test -count=1 -timeout 30m -tags natslive ./core/ ./seed/
+go test -count=1 -timeout 30m -tags natslive ./core/ ./seed/      # on the linked nats-server 2.15.1
+bazel test //packages/envoy/scripts:forced_order_core_v2_15_3_test //packages/envoy/scripts:forced_order_seed_v2_15_3_test   # on 2.15.3
 bazel test --config=natslive //packages/envoy/infra/gcp:gcp_test   # from the repository root
 go test -count=1 -tags pulumilive -v -timeout 15m ./host/
 ```
@@ -5711,8 +5714,11 @@ The unit tests need no Pulumi CLI and no Docker. The `gcp` ones run the rendered
 under `/bin/sh` (`ENVOY_TEST_SHELL=bash` runs them under bash) and need `curl`, `jq`, `openssl`,
 `blkid`, `mkfs.ext4` and GNU `cmp` on the machine; without one they fail, they do not skip.
 
-The `natslive` tests run a real nats-server: those of `core` and `seed` from the published NATS
-images, on Docker, and those of `gcp` from the programs Bazel builds or fetches into `gcp_test`'s
+The `natslive` tests run a real nats-server: those of `core` and `seed` in the test process, on the
+release the module links and, in the harness targets above, on the clustered hub's 2.15.3, which
+`packages/envoy/scripts/forced-order.sh` builds each package against; the two of `core` whose
+subject is the NATS image itself (`core_image_health_test`) on Docker; and those of `gcp` from
+the programs Bazel builds or fetches into `gcp_test`'s
 runfiles: nats-server, the config reloader and the exporter from the modules `go.mod`'s `tool`
 block pins, and helm from the release archive `MODULE.bazel` checks by its sha256. So they run
 under `bazel test` and fetch nothing; under a plain `go test` each one that runs a program fails,

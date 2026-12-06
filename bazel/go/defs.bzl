@@ -29,36 +29,13 @@ load(
 )
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/go:services.bzl", "SANDBOX_EXITS", "SERVICES", "service_env", "without")
 load("//bazel/sh:defs.bzl", "step_test")
 
-# The URL of a server of //bazel/postgres as CI's job services gave it: superuser postgres with
-# password ci, on the port svcinit assigned the service (`$${<label>}`), with no TLS.
-_POSTGRES_URL = "postgres://postgres:ci@127.0.0.1:$${@@%s}/postgres?sslmode=disable"
-
-# The services a go_test may name: each one's itest_service, and the variables it gives the test,
-# the names the repository's tests already read for that server (docs/testing.md, "The server
-# `LEGION_TEST_PG_DSN` names").
-_SERVICES = {
-    "postgres": struct(
-        label = "//bazel/postgres:server",
-        env = {
-            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server",
-            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server",
-            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server",
-        },
-    ),
-    "postgres_pg_stat": struct(
-        label = "//bazel/postgres:server_pg_stat",
-        env = {
-            "DISPATCH_PG_STAT_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_pg_stat",
-        },
-    ),
-}
-
-# The tags that take a test out of the sandbox or let it reach the network. A target with services
-# runs in the sandbox under block-network: linux-sandbox gives it a network namespace of its own,
-# so no other test takes the port svcinit assigned, and its servers answer on its own loopback.
-_SANDBOX_EXITS = ["no-sandbox", "requires-network", "local"]
+# The services a go_test may name (bazel/go/services.bzl, which harness_test reads too), and the
+# tags that take a test out of the sandbox.
+_SERVICES = SERVICES
+_SANDBOX_EXITS = SANDBOX_EXITS
 
 # How long and how a test runs, which the service_test takes from the inner test: Bazel times and
 # shards the service_test, and svcinit passes TEST_SHARD_* on to the test it runs.
@@ -67,13 +44,7 @@ _RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
 def _label(name):
     return "//%s:%s" % (native.package_name(), name)
 
-def _without(tags, dropped):
-    """tags, each once, less those of dropped."""
-    kept = []
-    for tag in tags:
-        if tag not in dropped and tag not in kept:
-            kept.append(tag)
-    return kept
+_without = without
 
 def _services_of(test):
     """The names _SERVICES gives the services of the service_test `test`, an existing_rule."""
@@ -131,22 +102,7 @@ def _test(name, data, env = {}, services = [], tags = [], args = [], env_inherit
             **kwargs
         )
         return
-    given = {}
-    for service in services:
-        if service not in _SERVICES:
-            fail("go_test %s: services names %s, and bazel/go/defs.bzl knows only %s" % (
-                _label(name),
-                repr(service),
-                ", ".join(sorted(_SERVICES)),
-            ))
-        for key, value in _SERVICES[service].env.items():
-            if key in env:
-                fail("go_test %s: env gives %s, which its service %s gives the test as the URL of the server it starts" % (
-                    _label(name),
-                    key,
-                    service,
-                ))
-            given[key] = value
+    given = service_env("go_test " + _label(name), services, env)
     _go_test(
         name = name + "_inner",
         data = data,

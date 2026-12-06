@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "testnats",
     srcs = [
-        "image.go",
         "inprocess.go",
         "leakcheck.go",
         "nats.go",
@@ -11,7 +10,6 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/testnats",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
-        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/testnatsinprocess",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -45,18 +43,5 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nkeys//:nkeys",
-    ],
-)
-
-# The NATS image pin the daemon-go job's pull-test-images step reads (its consts input,
-# SkippingImage), for its step target (//.github/ci/jobs), and the file CI's image check reads
-# that pin out of (.github/scripts/check-ci-images.sh).
-# keep
-exports_files(
-    [
-        "image.go",
-    ],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
     ],
 )

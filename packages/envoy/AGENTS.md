@@ -33,6 +33,9 @@ Start with `docs/architecture.md`; `.dispatch/architecture/` at the repository r
 - `infra/` imports packages of this module (`internal/bus` and `internal/contracts` among them) but builds apart from it:
   check a change to one of them in `infra/` too.
 
+- A test of another nats-server release, the clustered hub's v2.15.3 or v2.10.29, runs in the process: through `testnats.Announcing` when it reads only the reported version, else in a `forced_order_*` harness target of `scripts/BUILD.bazel` that builds its package against that release (`scripts/README.md`, `forced-order.sh`).
+  A new target needs its line of `internal/testnats/testdata/hooked/selections.txt` and the module lists `scripts/forced-order-inputs.sh` writes.
+
 - Compare a topic through `contracts.TopicForms`, never as one string: issue, agent and role subjects have an old and a project form.
 
 - In Dispatch, call the listener before a transaction opens, never inside one (`internal/dispatch/api/envoy_resolve.go`).

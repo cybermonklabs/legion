@@ -22,8 +22,8 @@ import (
 // and the hold's own relay between that proxy and the server (StartHandshakeHold), a gate
 // (StartGate), and a relay that leaves one subject's requests unanswered (StartUnansweredRelayOn).
 // Each listens on a loopback address of its own (testport.LoopbackIP). A container's
-// published port (StartImageConfig) is chosen by testport.LoopbackPorts and is no row here: this
-// package's untagged tests start no container. The stray client dials as a leftover bus client
+// published port (StartImageReady) is chosen by testport.LoopbackPorts and is no row here: this
+// package's tests start no container. The stray client dials as a leftover bus client
 // does, every 200 ms; each listener's control is the same client at the listener's own address,
 // which reaches the server.
 func TestAClientDialingThisServersPortOnTheSharedLoopbackDoesNotReachIt(t *testing.T) {

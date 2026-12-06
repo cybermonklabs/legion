@@ -93,7 +93,7 @@ func startCluster(t testing.TB, n int, config string) *Cluster {
 				return "", errors.New("the NATS server has not started")
 			}
 			return server.clusterAddress()
-		}, false)
+		}, false, "")
 		t.Cleanup(func() { routeRelay.Close(t) })
 		relays[i] = routeRelay
 	}

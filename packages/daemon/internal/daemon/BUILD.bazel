@@ -802,6 +802,9 @@ go_test(
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # The forced-order run of TestDaemonPermissionsOnRealServers on v2.15.3 compiles its tests
+    # (go_srcs of //packages/envoy/scripts).
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/api",
@@ -898,7 +901,6 @@ go_test(
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatscallout",
-        "//packages/envoy/testnatsimages",
         "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "//packages/envoy/tlstimeout",

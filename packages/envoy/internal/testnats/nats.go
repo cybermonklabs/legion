@@ -30,8 +30,11 @@
 package testnats
 
 import (
+	"bufio"
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -55,43 +58,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Image is one of the NATS server images Envoy's test containers run, beside HubImage,
-// VMHubImage and LegacyImage: ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.1
-// (.github/ci-images.yaml), the release the VM hub runs. The envoy-go CI job reads this
-// declaration and pulls the image before its first test step, so no test reaches the registry
-// mid-run; keep it a single-line string constant.
-const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a"
-
 // HubImage is the NATS server image the clustered hub runs: ghcr.io/cybermonklabs/legion/ci, the
-// copy of nats:2.15.3-alpine (.github/ci-images.yaml). The envoy-go and envoy-infra-go CI jobs read
-// this declaration and pull the image before their tests run; keep it a single-line string
-// constant.
+// copy of nats:2.15.3-alpine (.github/ci-images.yaml). No server of this package's own runs it:
+// the two tests whose subject is the image itself (infra/core's task health checks, StartImageReady)
+// start it, the envoy-smoke job's stack runs it, and scripts/e2e/lib/nats-image.sh reads it for the
+// live proofs. The envoy-infra-go and envoy-smoke CI jobs read this declaration and pull the image
+// before their tests run; keep it a single-line string constant.
 const HubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a"
-
-// VMHubImage is the NATS server image the VM hub runs: ghcr.io/cybermonklabs/legion/ci, the copy of
-// nats:2.15.1-alpine (.github/ci-images.yaml). That server answers a JetStream reply aimed at
-// $JS.API., which nats-server 2.15.3 refuses, so the natsgrant rows that pin those reaches run on
-// it as well as on HubImage; it and those rows' 2.15.1 half go when the VM hub is removed. The
-// envoy-go CI job reads this declaration and pulls the image before its tests run; keep it a
-// single-line string constant.
-const VMHubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:2ae57dfba3063d5e25fecb75256118c0882a1a2d2cf7d0fba17a7c701df956f6"
-
-// LegacyImage is the copy of nats:2.10 (.github/ci-images.yaml), whose server, v2.10.29, Envoy
-// refuses to run its session consumers on (natsversion.Refusal), and the one server older than the
-// v2.15.0 the listener requires that a test can still start. A test names it only for a behaviour
-// of that server itself: the listener's refusal of it and that refusal's control
-// (session_consumer_scan_live_test.go), and internal/bus's natslive rows that read the
-// consumer-cap behaviour of a server that caps no stream which sets none, and that refuses a
-// change of MaxConsumers on a stream it already holds. The envoy-go CI job reads this declaration
-// and pulls the image before its first test step; keep it a single-line string constant.
-const LegacyImage = "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f"
-
-// Images are the two NATS server images the real-server tests run Envoy on, Image and HubImage,
-// each with the short name its subtest takes: nats:2.15.1 and the clustered hub's
-// nats:2.15.3-alpine, two official variants that take their configuration by different default
-// commands and paths. No nats:2.10 is among them: Envoy requires a server whose scan of a
-// consumer's stored messages reads every filter (natsversion), which nats:2.10 is not.
-var Images = []struct{ Name, Ref string }{{"2.15.1", Image}, {"hub", HubImage}}
 
 var (
 	mainRuns      bool
@@ -350,9 +323,11 @@ type Server struct {
 	// host is the server's own loopback address (testport.LoopbackIP): the relay listens there,
 	// and so do the server's own client and monitoring listeners, which a client that knows their
 	// port could reach as well as the relay's. keepMonitorHost moves the monitoring listener to
-	// the host its configuration names instead (KeepMonitorHost).
-	host            string
-	keepMonitorHost bool
+	// the host its configuration names instead (KeepMonitorHost), and keepShortFirstPing keeps the
+	// short first PING of a server with an auth callout on (KeepShortFirstPing).
+	host               string
+	keepMonitorHost    bool
+	keepShortFirstPing bool
 	// name is the server_name StartCluster gives a member, "" for a lone server.
 	name string
 
@@ -564,7 +539,7 @@ func (s *Server) Reload(t testing.TB, config string) error {
 		t.Fatalf("write the new configuration: %v", err)
 	}
 	defer func() { _ = os.Remove(pending) }()
-	opts, err := serverOptions(pending, s.args, s.store, s.host, s.keepMonitorHost)
+	opts, err := serverOptions(pending, s.args, s.store, s.host, s.keepMonitorHost, s.keepShortFirstPing)
 	if err != nil {
 		return err
 	}
@@ -766,18 +741,20 @@ const hostOnlyConfig = "host: 127.0.0.1\n"
 // (os.TempDir).
 func start(t testing.TB, config string, serverArgs []string) *Server {
 	t.Helper()
-	return startIn(t, "", config, serverArgs, false)
+	return startIn(t, "", config, serverArgs, startSettings{})
 }
 
 // startIn is start with the server's directory made in parent, or, when parent is "", under
 // TEST_TMPDIR when that is set and in the default directory for temporary files otherwise, and
-// with the monitoring listener on the configuration's host when keepMonitorHost is set
-// (KeepMonitorHost). Bazel gives each test action a TEST_TMPDIR of its own, inside its sandbox and
-// removed after it, where os.TempDir is a directory the machine's other test actions share; a
-// plain go test sets no TEST_TMPDIR. It is the one place a server of this package is made: every
-// helper here is a call on it, through start but for StartOnMemoryFilesystem and StartConfig. It
-// writes the server's timing lines (writeTiming) once its first launch has returned.
-func startIn(t testing.TB, parent, config string, serverArgs []string, keepMonitorHost bool) *Server {
+// with settings' listener host, short first PING and announced version (KeepMonitorHost,
+// KeepShortFirstPing, Announcing). Bazel gives each test action a TEST_TMPDIR of its own, inside
+// its sandbox and removed after it, where os.TempDir is a directory the machine's other test
+// actions share; a plain go test sets no TEST_TMPDIR. It is the one place a server of this package
+// is made: every helper here is a call on it, through start but for StartOnMemoryFilesystem,
+// StartConfig and StartAnnouncing. It writes the server's timing lines (writeTiming) once its
+// first launch has returned, and the version it reports where TESTNATS_PRINT_VERSION asks
+// (printVersion).
+func startIn(t testing.TB, parent, config string, serverArgs []string, settings startSettings) *Server {
 	t.Helper()
 	if config == "" {
 		config = hostOnlyConfig
@@ -802,15 +779,16 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, keepMonit
 	}
 	address := listener.Addr().String()
 	server := &Server{
-		store:           filepath.Join(dir, "store"),
-		configPath:      filepath.Join(dir, "nats.conf"),
-		args:            serverArgs,
-		log:             &logCapture{},
-		url:             "nats://" + address,
-		host:            listener.Addr().(*net.TCPAddr).IP.String(),
-		keepMonitorHost: keepMonitorHost,
+		store:              filepath.Join(dir, "store"),
+		configPath:         filepath.Join(dir, "nats.conf"),
+		args:               serverArgs,
+		log:                &logCapture{},
+		url:                "nats://" + address,
+		host:               listener.Addr().(*net.TCPAddr).IP.String(),
+		keepMonitorHost:    settings.keepMonitorHost,
+		keepShortFirstPing: settings.keepShortFirstPing,
 	}
-	server.relay = newRelay(tcpListener, server.address, true)
+	server.relay = newRelay(tcpListener, server.address, true, settings.announce)
 	registerServer(address, server)
 	t.Cleanup(func() {
 		unregisterServer(address)
@@ -824,7 +802,68 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, keepMonit
 		t.Fatalf("write the server's configuration: %v", err)
 	}
 	server.launch(t).write(t)
+	server.printVersion()
 	return server
+}
+
+// printVersionVariable names the environment variable that has the first server a test binary
+// starts print the version it reports (printVersion). packages/envoy/scripts/forced-order.sh sets
+// it for each test binary it runs, so the run's log says which nats-server the binary linked:
+// the hooked v2.15.3 or v2.10.29 the script built it against, or the linked one.
+const printVersionVariable = "TESTNATS_PRINT_VERSION"
+
+// printedVersion makes printVersion print once per test binary.
+var printedVersion sync.Once
+
+// printVersion writes to standard output, once per test binary and only where
+// TESTNATS_PRINT_VERSION is set, `testnats: the NATS server reports version <v>`: the version
+// field of the INFO the server sends a client of its own port, which nats.go's
+// ConnectedServerVersion reads, before any relay announces another (Announcing). A server whose
+// INFO cannot be read is printed as UNKNOWN, with the reason.
+func (s *Server) printVersion() {
+	if os.Getenv(printVersionVariable) == "" {
+		return
+	}
+	printedVersion.Do(func() {
+		version, err := s.reportedVersion()
+		if err != nil {
+			fmt.Printf("testnats: the NATS server reports version UNKNOWN: %v\n", err)
+			return
+		}
+		fmt.Printf("testnats: the NATS server reports version %s\n", version)
+	})
+}
+
+// reportedVersion is the version field of the first INFO the server sends a client that dials its
+// own client port, which every server sends before it reads anything from the client.
+func (s *Server) reportedVersion() (string, error) {
+	address, err := s.address()
+	if err != nil {
+		return "", err
+	}
+	conn, err := net.DialTimeout("tcp", address, 5*time.Second)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return "", err
+	}
+	line, err := bufio.NewReaderSize(conn, 64<<10).ReadBytes('\n')
+	if err != nil {
+		return "", fmt.Errorf("read the server's INFO: %w", err)
+	}
+	body, found := bytes.CutPrefix(bytes.TrimSpace(line), []byte("INFO "))
+	if !found {
+		return "", fmt.Errorf("the server's first line is no INFO: %q", line)
+	}
+	var info struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(body, &info); err != nil {
+		return "", fmt.Errorf("decode the server's INFO: %w", err)
+	}
+	return info.Version, nil
 }
 
 // unbounded is no span a test can reach: the bound of a call that takes a span under -timeout 0,
@@ -973,7 +1012,7 @@ func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 func (s *Server) launch(t testing.TB) startTimes {
 	t.Helper()
 	began := time.Now()
-	opts, err := serverOptions(s.configPath, s.args, s.store, s.host, s.keepMonitorHost)
+	opts, err := serverOptions(s.configPath, s.args, s.store, s.host, s.keepMonitorHost, s.keepShortFirstPing)
 	if err != nil {
 		t.Fatalf("read the NATS configuration: %v", err)
 	}
@@ -1086,8 +1125,9 @@ const (
 // listener keeps the host the configuration and serverArgs name (KeepMonitorHost), and where they
 // name none, the one nats-server binds it to for them (setBaselineOptions, server/opts.go in
 // v2.15.1): their client host, or every address (natsserver.DEFAULT_HOST) when they name none
-// either.
-func serverOptions(path string, serverArgs []string, store, host string, keepMonitorHost bool) (*natsserver.Options, error) {
+// either. With keepShortFirstPing a server with an auth callout keeps its short first PING
+// (KeepShortFirstPing), which the rig otherwise turns off on such a server.
+func serverOptions(path string, serverArgs []string, store, host string, keepMonitorHost, keepShortFirstPing bool) (*natsserver.Options, error) {
 	flags := flag.NewFlagSet("nats-server", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	silent := func() {}
@@ -1124,8 +1164,9 @@ func serverOptions(path string, serverArgs []string, store, host string, keepMon
 	// service never answers is now and then sent a PING before its refusal, and nats.go fails the
 	// connect with "expected 'PONG', got 'PING'" rather than nats.ErrAuthorization, which a test
 	// that waits out the hub's timeout for the refusal reads as a failure. The rig turns the short
-	// first PING off on such a server, so its first PING waits for the ping interval, two minutes.
-	if opts.AuthCallout != nil {
+	// first PING off on such a server, so its first PING waits for the ping interval, two minutes,
+	// unless the test keeps it on because that PING racing the callout is what it checks.
+	if opts.AuthCallout != nil && !keepShortFirstPing {
 		opts.DisableShortFirstPing = true
 	}
 	return opts, nil
@@ -1372,15 +1413,16 @@ func startNkeyConfig(t testing.TB, config string) (*Server, string) {
 // command line after it (so -js for JetStream), shut down when the test ends (even when its start
 // fails). It returns the server with its client URL once it answers a client with no credential
 // (awaitAuth): with anonymous false, by refusing it; with anonymous true, by admitting it, as a
-// configuration naming a no_auth_user makes it. options change that wait (AwaitSeed) and where the
-// monitoring listener binds (KeepMonitorHost).
+// configuration naming a no_auth_user makes it. options change that wait (AwaitSeed), where the
+// monitoring listener binds (KeepMonitorHost), the short first PING of a server with an auth
+// callout (KeepShortFirstPing) and the version its clients read (Announcing).
 func StartConfig(t testing.TB, config string, serverArgs []string, anonymous bool, options ...StartOption) (*Server, string) {
 	t.Helper()
 	var settings startSettings
 	for _, option := range options {
 		option(&settings)
 	}
-	server := startIn(t, "", config, serverArgs, settings.keepMonitorHost)
+	server := startIn(t, "", config, serverArgs, settings)
 	if settings.seed != "" {
 		awaitSeed(t, server.URL(), settings.seed)
 	} else {
@@ -1389,12 +1431,26 @@ func StartConfig(t testing.TB, config string, serverArgs []string, anonymous boo
 	return server, server.URL()
 }
 
+// StartAnnouncing runs a NATS server with JetStream, as Start does, whose clients read version as
+// the server's own (Announcing), and returns it with its client URL. It serves a test whose
+// subject is only the version a server reports, such as a refusal of a release this binary does
+// not link (natsversion.Refusal of nats-server 2.10.29): the server is the linked one, v2.15.1,
+// which serves everything else as v2.15.1 does. A test whose subject is how another release
+// behaves runs on that release instead, built in by packages/envoy/scripts/forced-order.sh.
+func StartAnnouncing(t testing.TB, version string) (*Server, string) {
+	t.Helper()
+	server := startIn(t, "", "", []string{"-js"}, startSettings{announce: version})
+	return server, server.URL()
+}
+
 // StartOption is a setting of StartConfig.
 type StartOption func(*startSettings)
 
 type startSettings struct {
-	keepMonitorHost bool
-	seed            string
+	keepMonitorHost    bool
+	keepShortFirstPing bool
+	announce           string
+	seed               string
 }
 
 // KeepMonitorHost binds the server's monitoring listener to the host its configuration and
@@ -1407,6 +1463,23 @@ func KeepMonitorHost() StartOption {
 	return func(settings *startSettings) { settings.keepMonitorHost = true }
 }
 
+// KeepShortFirstPing keeps the short first PING of a server with an auth callout on: nats-server
+// sends a client its first PING two seconds after the client connects, plus up to a fifth of
+// that, even while the callout service has not answered for the client yet. The rig turns it off
+// on such a server (serverOptions says why); a test of a callout answer that races that PING, as
+// the hub serves it, takes it.
+func KeepShortFirstPing() StartOption {
+	return func(settings *startSettings) { settings.keepShortFirstPing = true }
+}
+
+// Announcing has the relay of the server's client port write version into the version field of
+// every INFO the server sends a client (relay.go, announced), the first one and every one after it,
+// so a client reads version as the server's own (nats.go's ConnectedServerVersion). The server
+// itself is the one this binary links, and behaves as that release does.
+func Announcing(version string) StartOption {
+	return func(settings *startSettings) { settings.announce = version }
+}
+
 // AwaitSeed has StartConfig wait for the server to admit the nkey user whose seed is seed
 // (awaitSeed), in place of its probe with no credential, which it then does not make: a server
 // with an auth callout holds a client with no credential for its authorization timeout while it
@@ -1415,6 +1488,12 @@ func KeepMonitorHost() StartOption {
 func AwaitSeed(seed string) StartOption {
 	return func(settings *startSettings) { settings.seed = seed }
 }
+
+// ServerVersion is the version of the nats-server this test binary links, the one every server
+// of this package runs: v2.15.1, the VM hub's release, as packages/envoy/go.mod requires, or the
+// hooked release packages/envoy/scripts/forced-order.sh built the binary against (-server). A test
+// whose rows differ by release reads it to know which row it runs.
+func ServerVersion() string { return natsserver.VERSION }
 
 // awaitAuth waits for the server at uri to answer a connection with no credential the way its
 // configuration says: to admit it when admit is set, as a server with a no_auth_user does, and

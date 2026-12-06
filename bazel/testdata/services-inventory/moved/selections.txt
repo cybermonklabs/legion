@@ -1,0 +1,7 @@
+# Written by hand for bazel/services-inventory.test.sh, in the shape of
+# packages/envoy/internal/testnats/testdata/hooked/selections.txt: a line for each of the two
+# version harnesses that run forced-order.sh, and forced-order.test.sh's summary module, which no
+# target names.
+2.15.1 -C packages/daemon ./internal/testnats/
+2.15.1 GOWORK=off -C packages/envoy/scripts/testdata/forced-order-summary ./mixed ./pass
+2.15.3 -C packages/envoy -server 2.15.3 ./internal/testnats/hooktest/ ./cmd/listener/

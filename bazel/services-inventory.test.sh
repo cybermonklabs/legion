@@ -4,10 +4,12 @@
 # tree at #6877's head, where nothing is wrapped yet, so rules 1, 4 and 6 break.
 #
 # Each row builds a checkout of its own under $work from a fixture of
-# bazel/testdata/services-inventory/: its .bazelrc, its .github/workflows/ci-job-*.yaml, and its
+# bazel/testdata/services-inventory/: its .bazelrc, its .github/workflows/ci-job-*.yaml, its
 # bazel/go/services-kept.txt and bazel/go/services-r10-exceptions.txt where the fixture holds them
-# (the program reads a missing one as empty). Bazel is a stand-in that answers each query from the
-# fixture's queries/ file whose first line is that very command, and logs each query.
+# (the program reads a missing one as empty), and its selections.txt where it holds one, at
+# packages/envoy/internal/testnats/testdata/hooked/selections.txt. Bazel is a stand-in that answers
+# each query from the fixture's queries/ file whose first line is that very command, and logs each
+# query.
 #
 # head/ is the tree at 4ba204e8 (#6877's branch legion/INFRA-6699): bazelrc and the two workflows
 # are copies of .bazelrc, ci-job-daemon-go.yaml and ci-job-pi-envoy.yaml there; queries/ holds what
@@ -28,7 +30,9 @@
 # (<name>_inner, <name>_run and the service_test <name>), two kept ones, two excepted ones, a NATS
 # target, two version harnesses, tests3_test and the macro's own test, and the itest_services. Its
 # .bazelrc is head/'s without its two NATS lines; its kept file is not empty, so the three Postgres
-# lines stay. A row edits a copy of it to plant its fault.
+# lines stay. Its selections.txt holds the args of both version harnesses, which its rules.jsonl
+# gives them as the query of plan task nats-versions' tree answers them. A row edits a copy of it
+# to plant its fault.
 #
 # No case reaches the network or runs Bazel.
 #
@@ -73,6 +77,7 @@ STUB
 chmod +x "$work/bazel"
 
 tab=$'\t'
+selections=packages/envoy/internal/testnats/testdata/hooked/selections.txt
 kept_line() { printf '%s\t%s\t%s\n' "$@"; }
 
 # checkout <fixture> <name>: a checkout at $work/<name> from bazel/testdata/services-inventory/
@@ -90,6 +95,10 @@ checkout() {
   for file in services-kept.txt services-r10-exceptions.txt; do
     [ ! -f "$from/$file" ] || cp "$from/$file" "$root/bazel/go/$file"
   done
+  if [ -f "$from/selections.txt" ]; then
+    mkdir -p "$root/$(dirname "$selections")"
+    cp "$from/selections.txt" "$root/$selections"
+  fi
   cp -R "$from/queries" "$root.queries"
 }
 
@@ -260,6 +269,58 @@ run
 check "exits 1" "$(is "$status" 1)"
 check "names it" \
   "$(has "$out" "::error:://packages/envoy/scripts:forced_order_daemon_test carries no block-network tag, but it owns its servers (itself, in the version-harness class)")"
+
+echo "case: rule 3, a version harness whose args are no line of selections.txt"
+checkout moved r3-selections
+grep -v -- '-server 2.15.3 ' "$fixtures/moved/selections.txt" > "$root/$selections"
+run
+check "exits 1" "$(is "$status" 1)"
+check "names the target and its args" \
+  "$(has "$out" "::error:://packages/envoy/scripts:forced_order_v2_15_3_test runs packages/envoy/scripts/forced-order.sh with \"-C packages/envoy -server 2.15.3 ./internal/testnats/hooktest/ ./cmd/listener/\", which is no line of $selections: run packages/envoy/scripts/forced-order-inputs.sh")"
+check "and only it" "$(is "$(errors)" 2)"
+
+echo "case: rule 3, a version harness added with no line"
+checkout moved r3-added
+rules '(select(.rule.name == "//packages/envoy/scripts:forced_order_v2_15_3_test") | .rule.attribute[] | select(.name == "args") | .stringListValue) += ["./internal/bus/"]'
+run
+check "exits 1" "$(is "$status" 1)"
+check "names it" \
+  "$(has "$out" "::error:://packages/envoy/scripts:forced_order_v2_15_3_test runs packages/envoy/scripts/forced-order.sh with \"-C packages/envoy -server 2.15.3 ./internal/testnats/hooktest/ ./cmd/listener/ ./internal/bus/\", which is no line of")"
+
+echo "case: rule 3, a selections line's NAME=VALUE and \$\$ of Bazel's args match"
+checkout moved r3-dollar
+rules '(select(.rule.name == "//packages/envoy/scripts:forced_order_daemon_test") | .rule.attribute[] | select(.name == "args") | .stringListValue) |= .[0:3] + ["-run", "^(TestX)$$"] + .[3:]'
+sed -i 's#^2.15.1 -C packages/daemon ./internal/testnats/$#2.15.1 GOFLAGS=-p=1 -C packages/daemon -run ^(TestX)$ ./internal/testnats/#' "$root/$selections"
+run
+check "exits 0" "$(is "$status" 0)"
+
+# backslash_selection <fixture> <selections line>: the moved selections with daemon's line replaced
+# by the given one, written byte for byte; and the daemon harness's args given a -run regexp
+# whose backslash escapes a dot, as Bazel's query answers a BUILD string "^(TestA\\.B)$$".
+backslash_selection() {
+  checkout moved "$1"
+  rules '(select(.rule.name == "//packages/envoy/scripts:forced_order_daemon_test") | .rule.attribute[] | select(.name == "args") | .stringListValue) |= .[0:3] + ["-run", "^(TestA\\.B)$$"] + .[3:]'
+  {
+    grep -vxF '2.15.1 -C packages/daemon ./internal/testnats/' "$fixtures/moved/selections.txt"
+    printf '%s\n' "$2"
+  } > "$root/$selections"
+  run
+}
+
+echo "case: rule 3, a -run regexp with a backslash matches its selections line byte for byte"
+backslash_selection r3-backslash '2.15.1 -C packages/daemon -run ^(TestA\.B)$ ./internal/testnats/'
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: rule 3, a selections line whose regexp differs from the backslash one is refused"
+other=0
+for line in '2.15.1 -C packages/daemon -run ^(TestA\\.B)$ ./internal/testnats/' \
+  '2.15.1 -C packages/daemon -run ^(TestA.B)$ ./internal/testnats/'; do
+  other=$((other + 1))
+  backslash_selection "r3-backslash-other-$other" "$line"
+  check "${line#* -run }: exits 1" "$(is "$status" 1)"
+  check "${line#* -run }: names the target with its regexp's one backslash" \
+    "$(has "$out" '::error:://packages/envoy/scripts:forced_order_daemon_test runs packages/envoy/scripts/forced-order.sh with "-C packages/daemon -run ^(TestA\.B)$ ./internal/testnats/", which is no line of')"
+done
 
 echo "case: rule 3, tests3_test (a runfiles-binary target) without block-network"
 checkout moved r3-tests3
@@ -436,7 +497,7 @@ echo "case: rule 7, the declaration file in the tree: a kept target without it, 
 checkout moved r7-declaration
 mkdir -p "$root/.github/ci"
 echo "# INFRA-7803's service declaration file, as this row plants it" > "$root/.github/ci/service-containers.yaml"
-sed -i '1s#so_reuseport_aware --noproto#so_reuseport_aware,data --noproto#' "$root.queries/rules.jsonl"
+sed -i '1s#so_reuseport_aware,args --noproto#so_reuseport_aware,args,data --noproto#' "$root.queries/rules.jsonl"
 run
 check "exits 1" "$(is "$status" 1)"
 check "names each kept target" \

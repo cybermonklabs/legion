@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: nine cases for refusals, events and verdicts.
-# Each refusal case requires a non-zero exit and its own message, with nothing printed past the
-# refusal. A stand-in that fails earlier must fail each refusal case. The summary and
-# interleaved cases use a temporary Go module. Needs internal/testnats/hooktest/skiponly/.
+# packages/envoy/scripts/forced-order.test.sh: fourteen cases for refusals, events, verdicts and
+# the -run mode. Each refusal case requires a non-zero exit and its own message, with nothing
+# printed past the refusal. A stand-in that fails earlier must fail each refusal case. The summary
+# and interleaved cases use the committed module testdata/forced-order-summary/, a line of
+# internal/testnats/testdata/hooked/selections.txt. Needs internal/testnats/hooktest/skiponly/ and
+# internal/testnats's callout test, and, for the missing-archive case, nats-server v2.15.1's .info
+# and .mod from the module tree FORCED_ORDER_MODULE_TREE names (the Bazel target's
+# @go_proxy_tree) or else from the module cache.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 envoy="$(dirname "$here")"
 out="$(mktemp -d)"
 trap 'rm -rf -- "$out"' EXIT
 failed=0
+# A module cache a case makes under $out is written read-write, so the trap can remove it.
+export GOFLAGS="${GOFLAGS:+$GOFLAGS }-modcacherw"
 
 # The stand-in: a line forced-order.sh prints when go mod download fails, and its exit status.
 early="$out/early-failure.sh"
@@ -99,25 +105,8 @@ GOWORK="$out/replacing-workspace/go.work" refused workspace-directory-replace \
 
 # The failing fixture prints a line shaped like a package's `ok` line.
 # The log must show it once, alongside Go's verdict lines and without an appended summary.
-fixture="$out/summary-module"
-mkdir -p "$fixture/mixed" "$fixture/pass" "$out/summary-runner" "$out/local"
-printf 'module example.com/summary\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.1\n' >"$fixture/go.mod"
-cat >"$fixture/mixed/summary_test.go" <<'EOF'
-package mixed
-
-import (
-	"fmt"
-	"testing"
-)
-
-func TestForcedOrderPasses(t *testing.T) {}
-func TestForcedOrderFails(t *testing.T) {
-	fmt.Println("ok\tfixture-output")
-	t.Fatal("a fixture failure")
-}
-func TestForcedOrderSkips(t *testing.T) { t.Skip("a fixture skip") }
-EOF
-printf 'package pass\n\nimport "testing"\n\nfunc TestForcedOrderPasses(t *testing.T) {}\n' >"$fixture/pass/summary_test.go"
+fixture="$here/testdata/forced-order-summary"
+mkdir -p "$out/summary-runner" "$out/local"
 status=0
 RUNNER_TEMP="$out/summary-runner" GOWORK=off "$here/forced-order.sh" -C "$fixture" ./mixed \
   >"$out/summary.log" 2>&1 || status=$?
@@ -244,5 +233,69 @@ else
   failed=$((failed + 1))
 fi
 
-echo "forced-order.test.sh: $failed failed of 9"
+# The -run mode runs the tests its selection names, here one of internal/testnats on the linked
+# server, in place of every TestForcedOrder…, and each test binary prints the version its NATS
+# server reports, which the log must show.
+status=0
+(cd "$envoy" && env -u RUNNER_TEMP "$here/forced-order.sh" -run '^TestTheCalloutFixtureSendsUnknownClientsToTheService$' \
+  ./internal/testnats/) >"$out/run.log" 2>&1 || status=$?
+if [ "$status" -eq 0 ] &&
+  grep -q '^--- PASS: TestTheCalloutFixtureSendsUnknownClientsToTheService ' "$out/run.log" &&
+  ! grep -q '^=== RUN   TestForcedOrder' "$out/run.log"; then
+  echo "PASS run: the -run mode ran the test its selection names and no TestForcedOrder test"
+else
+  echo "FAIL run: exit $status"
+  cat "$out/run.log"
+  failed=$((failed + 1))
+fi
+if grep -qE '^testnats: the NATS server reports version 2\.15\.1$' "$out/run.log"; then
+  echo "PASS printed-version: $(grep -E '^testnats: the NATS server reports version' "$out/run.log" | head -n 1)"
+else
+  echo "FAIL printed-version: the log names no version the server reported"
+  grep -E 'testnats: the NATS server reports' "$out/run.log" || true
+  failed=$((failed + 1))
+fi
+
+# A -run selection that names no test of a package fails, naming the package, before any run.
+refused run-names-no-test 'forced-order.sh: no test matching -run ^TestNoSuchTest$ in: github.com/sjawhar/envoy/internal/testnats/hooktest/skiponly' \
+  '^=== RUN' -run '^TestNoSuchTest$' ./internal/testnats/hooktest/skiponly/
+
+# A module archive the tree lacks fails the run, naming the module, and no go command reaches the
+# network: the tree holds nats-server v2.15.1's .info and .mod and not its zip, the module cache is
+# empty, GOPROXY ends in off and the checksum database is a closed port of 127.0.0.1, which the
+# log must not name. The tree's not-found sends go on to off, so go's error for the module is
+# off's: no source past the tree was asked.
+partial="$out/partial-tree/github.com/nats-io/nats-server/v2/@v"
+mkdir -p "$partial" "$out/empty-cache"
+source="${FORCED_ORDER_MODULE_TREE:-}"
+if [ -n "$source" ]; then
+  case "$source" in /*) ;; *) [ -z "${TEST_SRCDIR:-}" ] || source="$TEST_SRCDIR/$source" ;; esac
+  [ ! -f "$source" ] || source="$(dirname "$source")"
+else
+  source="$(go env GOMODCACHE)/cache/download"
+fi
+copied=0
+for file in v2.15.1.info v2.15.1.mod; do
+  cp "$source/github.com/nats-io/nats-server/v2/@v/$file" "$partial/$file" 2>/dev/null && copied=$((copied + 1))
+done
+status=0
+env -u RUNNER_TEMP GOWORK=off GOMODCACHE="$out/empty-cache" GOSUMDB='sum.golang.org http://127.0.0.1:9' \
+  FORCED_ORDER_MODULE_TREE="$out/partial-tree" "$here/forced-order.sh" -C "$fixture" ./mixed \
+  >"$out/missing-archive.log" 2>&1 || status=$?
+if [ "$copied" -ne 2 ]; then
+  echo "FAIL missing-archive: UNKNOWN, $source holds no nats-server v2.15.1 .info and .mod to make the tree from"
+  failed=$((failed + 1))
+elif [ "$status" -ne 0 ] &&
+  grep -qF 'forced-order.sh: go mod download could not fetch github.com/nats-io/nats-server/v2@v2.15.1' "$out/missing-archive.log" &&
+  grep -qF '"Error": "module lookup disabled by GOPROXY=off"' "$out/missing-archive.log" &&
+  ! grep -qF '127.0.0.1:9' "$out/missing-archive.log" &&
+  ! grep -q '^=== RUN' "$out/missing-archive.log"; then
+  echo "PASS missing-archive: $(grep -F 'go mod download could not fetch' "$out/missing-archive.log" | head -n 1)"
+else
+  echo "FAIL missing-archive: exit $status"
+  cat "$out/missing-archive.log"
+  failed=$((failed + 1))
+fi
+
+echo "forced-order.test.sh: $failed failed of 14"
 [ "$failed" -eq 0 ]

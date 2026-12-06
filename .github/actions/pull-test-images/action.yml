@@ -11,7 +11,7 @@ inputs:
   consts:
     description: >-
       One per line: a Go file, relative to the repository root, and the name of the string
-      constant in it whose value is an image, as `packages/envoy/internal/testnats/nats.go Image`.
+      constant in it whose value is an image, as `packages/envoy/internal/testnats/nats.go HubImage`.
     required: false
     default: ""
   images:

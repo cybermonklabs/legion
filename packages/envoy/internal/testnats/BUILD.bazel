@@ -5,7 +5,6 @@ go_library(
     srcs = [
         "buckets.go",
         "callout.go",
-        "callout_image.go",
         "cluster.go",
         "cluster_reload.go",
         "connections.go",
@@ -150,7 +149,7 @@ go_library(
 go_test(
     name = "testnats_test",
     srcs = [
-        "callout_image_test.go",
+        "announce_test.go",
         "callout_test.go",
         "closed_address_test.go",
         "cluster_test.go",
@@ -160,8 +159,6 @@ go_test(
         "handshake_attempt_test.go",
         "handshake_hold_test.go",
         "handshake_stalled_test.go",
-        "image_test.go",
-        "image_url_test.go",
         "loopback_test.go",
         "nats_test.go",
         "past_give_up_test.go",
@@ -177,15 +174,16 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":testnats"],
-    # Under --config=natslive its tests start NATS containers through testcontainers (image.go).
+    # Its tests run every NATS server in the test process; the target keeps these tags until it
+    # takes block-network (INFRA-8065, task move).
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # The forced-order runs of this package compile its tests (go_srcs of //packages/envoy/scripts).
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/testwait",
-        "@com_github_docker_docker//api/types/container",
-        "@com_github_docker_go_connections//nat",
         "@com_github_nats_io_nats_go//:nats_go",
     ] + select({
         "@rules_go//go/platform:aix": [
