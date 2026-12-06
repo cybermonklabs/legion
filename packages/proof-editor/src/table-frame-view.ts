@@ -20,8 +20,9 @@
  * of, and the editor reads no page selection that has an end in its copied rows or its bar, so the
  * range the reader drew stays on the page. While the page's selection has an end there, a key
  * pressed reaches none of the editor's key handlers, which would act at the editor's own
- * selection, a copy or a cut is the page's to write, a paste or a drop writes nothing, and a host's
- * command on that selection does nothing (`selectionIsElsewhere`).
+ * selection, a copy or a cut is the page's to write, a paste writes nothing, no drag starts from
+ * the editor's text, a drop of a drag begun in the editor moves nothing, and a host's command on
+ * that selection, the selection bar's among them, does nothing (`selectionIsElsewhere`).
  */
 
 import { redoDepth, undoDepth } from "@milkdown/kit/prose/history";
@@ -299,7 +300,7 @@ class TableFrames {
    * the rows that take edits: in its copied rows or its bar. The editor reads no such selection
    * (the table view's `ignoreMutation`, the plugin's `createSelectionBetween`), so its own
    * selection stays where it was and is not the one the reader sees: a key command, a copy, a cut,
-   * a paste or a drop of the editor's would act there.
+   * a paste, a drag or a move of the editor's would act there.
    */
   outsideRows(view: EditorView): boolean {
     if (this.frozen.size === 0) return false;
@@ -687,15 +688,15 @@ const KEYS_FROM_COPIES = keydownHandler({
  * ProseMirror's own), the filter of transactions that refuses a local change to a frozen table and
  * a cell selection in one, the undo gate, and the hold of what the page's selection does while it
  * has an end in a frozen table's copied rows or its bar: the editor reads no such selection, and
- * takes none of the keys, copies, cuts, pastes and drops made with it. `./lib.ts` installs it with
- * the editor's other plugins before the document is built and before the Yjs binding. In local
- * undo mode the binding's keymap follows the editor's plugins; shared undo runs through the
+ * takes none of the keys, copies, cuts, pastes, drags and moves made with it. `./lib.ts` installs
+ * it with the editor's other plugins before the document is built and before the Yjs binding. In
+ * local undo mode the binding's keymap follows the editor's plugins; shared undo runs through the
  * direct props instead, where `consumesSharedUndo` guards it.
  */
 export function tableFramePlugin(options: TableFrameOptions) {
   return $prose(() => {
     const frames = new TableFrames(options);
-    /** Refuses `event`, which would write at the editor's own selection, while the page's
+    /** Refuses `event`, which would act at the editor's own selection, while the page's
      *  selection has an end in a frozen frame outside its rows (`outsideRows`). */
     const heldOutside = (view: EditorView, event: Event): boolean => {
       if (!frames.outsideRows(view)) return false;
@@ -751,12 +752,24 @@ export function tableFramePlugin(options: TableFrameOptions) {
           // With the page's selection's end outside the rows, the copy is the page's: its copy
           // handler for framed tables writes the rows that show, and else the browser copies the
           // range the reader sees; a cut deletes nothing, since what the browser would delete is
-          // held as input below. A paste or a drop would write at the editor's selection, and
-          // writes nothing.
+          // held as input below. A paste would write over the editor's selection, and writes
+          // nothing.
           copy: (view) => frames.outsideRows(view),
           cut: (view) => frames.outsideRows(view),
           paste: heldOutside,
-          drop: heldOutside,
+          // A press inside the range the reader drew, dragged on, starts a drag on the words where
+          // the press was, which no table view's `stopEvent` sees. ProseMirror's own `dragstart`
+          // would write the editor's selection as the drag's data, and the browser's own its
+          // range, the hidden rows with it: no drag starts.
+          dragstart: heldOutside,
+          // ProseMirror writes a drop at the drop point. A drop of a drag begun in the editor
+          // (`view.dragging`) moves unless the drop asks for a copy (its copy modifier), and a move
+          // also deletes the editor's selection, or the node it dragged. While the page's selection
+          // has an end outside a frozen frame's rows, the editor's selection is not the one the
+          // reader sees: such a drop, a move or a copy, writes nothing then. A drop from outside
+          // the editor writes at the drop point alone, where the filter refuses it in a frozen
+          // table.
+          drop: (view, event) => view.dragging !== null && heldOutside(view, event),
           // An undo or a redo is held only where it would reach Yjs's undo manager; any other
           // input the browser would write is held while it would land in a frozen table.
           beforeinput: (view, event) => {
@@ -813,7 +826,8 @@ export function tableFrameNodeViews(view: EditorView): TableFrameNodeViews {
  * Whether the page's selection has an end in a frozen table's copied rows or its bar, where the
  * editor reads none of it (`outsideRows`): the editor's own selection then stays where it was, and
  * is not the one the reader sees. A command that acts on the editor's selection does nothing while
- * this holds. False for an editor made without `tableFrame`.
+ * this holds, and the selection bar (`./dispatch-action-bar.ts`) hides and marks nothing. False
+ * for an editor made without `tableFrame`.
  */
 export function selectionIsElsewhere(view: EditorView): boolean {
   return registries.get(view)?.outsideRows(view) ?? false;

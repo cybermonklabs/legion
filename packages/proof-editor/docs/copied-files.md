@@ -40,7 +40,10 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 15. `src/dispatch-mark-events.ts` reads the mark a click or a hover names from `./record-mark-target` instead of taking the innermost mark span.
 
-16. `src/dispatch-action-bar.ts`'s Comment, Suggest and Ask buttons and its exported `commentOnSelection` take one path, `ActionBarController.act`, which marks nothing for an empty or stale range or a read-only view, and `src/lib.ts` exposes `commentOnSelection` on the handle.
+16. `src/dispatch-action-bar.ts`'s Comment, Suggest and Ask buttons and its exported `commentOnSelection` take one path, `ActionBarController.act`, and `src/lib.ts` exposes `commentOnSelection` on the handle.
+    `act` marks nothing for an empty or stale range or a read-only view. It also refuses actions while `selectionIsElsewhere` from `./table-frame-view` finds the page's selection in a frozen table's copied rows or its bar.
+    The bar's `selectionchange` handler, `update` and touch settle timer check that condition through `elsewhere` and keep the bar hidden. `wasElsewhere` records it so the bar returns when those same words are selected again: ProseMirror reads that return as no change and makes no view update.
+    The module's comment describes the refusal.
 
 17. Comments on a read-only document.
     `src/lib.ts`'s `readOnly` option and `setReadOnly` give way to the `access` option and `setAccess` (`'edit' | 'comment' | 'read'`), which make the view editable for `'edit'` alone and hand the mode to the bar's own `setAccess`.

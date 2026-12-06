@@ -23,7 +23,16 @@ import {
   publishAgentStreamFrame,
 } from "./api";
 import { runDispatch } from "./dispatch-cli";
-import { connectedDot, documentEditor, openFromSidebar, openSpec, placeCaret } from "./editor";
+import {
+  actionBar,
+  composer,
+  connectedDot,
+  documentEditor,
+  openFromSidebar,
+  openSpec,
+  placeCaret,
+  selectEditorText,
+} from "./editor";
 import { control } from "./filters";
 import { nextFrames } from "./frames";
 import {
@@ -35,6 +44,7 @@ import {
   rowWords,
 } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
+import { modKey } from "./keyboard-palette";
 import { frontLiveView } from "./live-views";
 import { POST_TABLE, visitTablePlaces } from "./markdown-table-places";
 import {
@@ -68,6 +78,7 @@ import { asUser } from "./users";
 declare global {
   interface Window {
     __heldPointerMoves?: number;
+    __selectionDragStarts?: boolean[];
   }
 }
 
@@ -2065,6 +2076,149 @@ test("copy visible rows after a mouse drag from the header or from the words bef
       .soft(codesOf(copied.text), `a drag from ${what}: text/plain holds the 7 rows shown`)
       .toEqual(sevenCodes);
   }
+});
+
+// SLOW(>=2s): a sorted and filtered spec, a selection dragged from its paragraph into copied rows,
+// a second drag from inside the highlight onto the table's search box, and stored text read back.
+test("takes no edits: a drag from words selected into copied rows writes no stale drag data", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ height: 3000, width: DESKTOP.width });
+  const { issue } = await seedTableSpecAndComment({ beforeTable: BEFORE_TABLE });
+  const table = (await openSpecTables(page, issue.key)).first();
+  await expect(connectedDot(page)).toHaveText("connected");
+  const stored = (await getArtifactText(issue.primary_artifact_id)).markdown;
+  const frame = frameOf(table);
+  await frame.getByRole("button", { name: "Sort by Mixed" }).click();
+  await frame.getByRole("button", { exact: true, name: "Search and filter" }).click();
+  const search = frame.getByRole("searchbox", { name: "Search this table" });
+  await search.fill("middle");
+  await filterTeam(page, frame, "Gamma", 8);
+  await expect(frame.locator("[data-markdown-table-bar]")).toContainText("7 of 30 rows");
+  // Leave a real page text box empty for the drag's drop; the column filter still freezes the table.
+  await search.fill("");
+  await expect(frame).toHaveAttribute("data-markdown-table-active", "true");
+  await expect(table.locator("tbody[data-markdown-table-projected] > tr")).toHaveCount(8);
+  const words = documentEditor(page).getByText(BEFORE_TABLE, { exact: true });
+  const last = table
+    .locator("tbody[data-markdown-table-projected] > tr")
+    .last()
+    .locator("td")
+    .first();
+  await mouseDrag(page, table, words, last);
+  expect(
+    await page.evaluate(() => {
+      const selection = document.getSelection();
+      return {
+        anchor: selection?.anchorNode?.textContent,
+        copied:
+          selection?.focusNode?.parentElement?.closest("tbody[data-markdown-table-projected]") !=
+          null,
+        range: selection?.isCollapsed === false,
+      };
+    }),
+    "the mouse selected the paragraph's words through a copied row"
+  ).toEqual({ anchor: BEFORE_TABLE, copied: true, range: true });
+  await page.evaluate(() => {
+    window.__selectionDragStarts = [];
+    document.addEventListener("dragstart", (event) => {
+      window.__selectionDragStarts?.push(event.defaultPrevented);
+    });
+  });
+  const start = await words.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const rect = range.getBoundingClientRect();
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  });
+  await expect(search).toBeVisible();
+  const end = await search.boundingBox();
+  if (end === null) throw new Error("The drop's text box is not drawn");
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2, { steps: 12 });
+  await page.mouse.up();
+  await nextFrames(page);
+  const starts = await page.evaluate(() => window.__selectionDragStarts);
+  expect(starts, "the press inside the highlight attempted exactly one drag").toHaveLength(1);
+  expect
+    .soft(starts, "the attempted drag is canceled, not left to browser serialization")
+    .toEqual([true]);
+  await expect(search, "the drop writes neither stale words nor row text").toHaveValue("");
+  await expect(words).toHaveText(BEFORE_TABLE);
+  await page.waitForTimeout(3_000);
+  expect((await getArtifactText(issue.primary_artifact_id)).markdown, "the stored document").toBe(
+    stored
+  );
+});
+
+// SLOW(>=2s): a sorted spec, selections moved into copied rows by a click and a mouse drag, all
+// three selection actions and the Comment chord refused, and the stored document read back.
+test("takes no edits: the selection bar hides and marks nothing when selection moves into copied rows", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ height: 3000, width: DESKTOP.width });
+  const { issue } = await seedTableSpecAndComment({ beforeTable: BEFORE_TABLE });
+  const table = (await openSpecTables(page, issue.key)).first();
+  await expect(connectedDot(page)).toHaveText("connected");
+  const stored = (await getArtifactText(issue.primary_artifact_id)).markdown;
+  const frame = frameOf(table);
+  await frame.getByRole("button", { name: "Sort by Mixed" }).click();
+  await expect(frame).toHaveAttribute("data-markdown-table-active", "true");
+  const copied = table
+    .locator("tbody[data-markdown-table-projected] > tr")
+    .first()
+    .locator("td")
+    .first();
+  const bar = actionBar(page);
+  await expect(bar).toHaveCount(1);
+  const marks = documentEditor(page).locator(
+    '[data-proof="comment"], [data-proof="suggestion"], [data-dispatch="ask"]'
+  );
+  await expect(marks).toHaveCount(0);
+  for (const gesture of ["click", "drag"] as const) {
+    await selectEditorText(page, "before the table");
+    await expect(bar, `${gesture}: the words first have a selection bar`).toBeVisible();
+    if (gesture === "click") await copied.click();
+    else {
+      await mouseDrag(
+        page,
+        table,
+        documentEditor(page).getByText(BEFORE_TABLE, { exact: true }),
+        copied
+      );
+    }
+    expect(
+      await page.evaluate(
+        () =>
+          document
+            .getSelection()
+            ?.focusNode?.parentElement?.closest("tbody[data-markdown-table-projected]") != null
+      ),
+      `${gesture}: the page's selection ends in copied rows`
+    ).toBe(true);
+    await expect.soft(bar, `${gesture}: the stale selection bar is hidden`).toBeHidden();
+    for (const label of ["Comment", "Suggest", "Ask"]) {
+      // A retained button reference can still call act after the bar hides. Exercise that guard
+      // independently of display:none, as well as the real chord below.
+      await bar
+        .getByRole("button", { exact: true, includeHidden: true, name: label })
+        .dispatchEvent("click");
+      await nextFrames(page);
+      await expect(composer(page), `${gesture}: ${label} opens no composer`).toHaveCount(0);
+      await expect(marks, `${gesture}: ${label} adds no mark`).toHaveCount(0);
+    }
+    await page.keyboard.press(`${await modKey(page)}+Alt+KeyM`);
+    await nextFrames(page);
+    await expect(composer(page), `${gesture}: the Comment chord opens no composer`).toHaveCount(0);
+    await expect(marks, `${gesture}: the Comment chord adds no mark`).toHaveCount(0);
+  }
+  await page.waitForTimeout(3_000);
+  expect((await getArtifactText(issue.primary_artifact_id)).markdown, "the stored document").toBe(
+    stored
+  );
 });
 
 // SLOW(>=2s): edits of a cell and a header stored, a row emptied and deleted, a copy through the

@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/dispatch-action-bar.ts
 +++ b/src/dispatch-action-bar.ts
-@@ -25,16 +25,22 @@
+@@ -25,16 +25,27 @@
   * host is expected to collect the actual comment/suggestion body through its
   * own UI, correlated by `markId`. If the hook's promise rejects, the local
   * mark is removed.
@@ -13,6 +13,10 @@
 + * alone, and only for a selection that holds text, which writes nothing and
 + * reports a `quote-comment` action with the selection's range, for a host
 + * whose server anchors the comment by the quote it reads there.
++ *
++ * While the page's selection has an end in a frozen table's copied rows or its
++ * bar (`selectionIsElsewhere`), the editor's own selection stays over words
++ * that no longer show as selected: the bar hides, and its actions mark nothing.
   */
  
 -import { $prose } from "@milkdown/kit/utils";
@@ -28,10 +32,11 @@
  import type { MarkAction, SelectionBarActionKind } from "./dispatch-marks";
 +import { createAskMark, removeAskMark } from "./dispatch-marks";
 +import { placementOf } from "./record-mark-retype";
++import { selectionIsElsewhere } from "./table-frame-view";
  
  const actionBarKey = new PluginKey("dispatch-action-bar");
  const MARGIN = 12;
-@@ -45,6 +51,9 @@ export interface ActionBarOptions {
+@@ -45,6 +56,9 @@ export interface ActionBarOptions {
    onMarkAction?: (action: MarkAction) => void | Promise<void>;
  }
  
@@ -41,7 +46,7 @@
  function getSelectionRange(view: EditorView): MarkRange | null {
    const { from, to } = view.state.selection;
    if (from === to) return null;
-@@ -107,6 +116,31 @@ export function positionBar(bar: HTMLElement, view: EditorView, range: MarkRange
+@@ -107,6 +121,31 @@ export function positionBar(bar: HTMLElement, view: EditorView, range: MarkRange
    }
  }
  
@@ -73,16 +78,32 @@
  class ActionBarController {
    private view: EditorView;
    private readonly bar: HTMLDivElement;
-@@ -118,6 +152,8 @@ class ActionBarController {
+@@ -118,11 +157,24 @@ class ActionBarController {
    private destroyed = false;
    private selectionChangedAt: number | null = null;
    private selectionSettleTimer: ReturnType<typeof setTimeout> | null = null;
 +  /** The buttons only an editable view offers. */
 +  private readonly editButtons: HTMLButtonElement[] = [];
++  /** Whether the bar was last hidden for a page selection away from the editor's own
++   *  (`elsewhere`): ProseMirror reads its return to the words the editor kept as no change, and
++   *  draws no update for it, so that return draws the bar again. */
++  private wasElsewhere = false;
  
    private readonly handleSelectionChange = () => {
++    if (this.elsewhere()) {
++      this.hideBar();
++      return;
++    }
++    const returned = this.wasElsewhere;
++    this.wasElsewhere = false;
      const range = getSelectionRange(this.view);
-@@ -186,6 +222,7 @@ class ActionBarController {
+     if (!this.isTouchSelection()) {
+       if (range) this.lastRange = range;
++      if (returned) this.update(this.view);
+       return;
+     }
+ 
+@@ -186,6 +238,7 @@ class ActionBarController {
  
      const container = view.dom.parentElement ?? document.body;
      container.appendChild(this.bar);
@@ -90,7 +111,7 @@
      this.buildButtons();
  
      document.addEventListener("selectionchange", this.handleSelectionChange);
-@@ -202,6 +239,7 @@ class ActionBarController {
+@@ -202,6 +255,7 @@ class ActionBarController {
  
    destroy(): void {
      this.destroyed = true;
@@ -98,7 +119,7 @@
      document.removeEventListener("selectionchange", this.handleSelectionChange);
      document.removeEventListener("pointerup", this.handlePointerUp);
      document.removeEventListener("touchend", this.handlePointerUp);
-@@ -218,8 +256,11 @@ class ActionBarController {
+@@ -218,8 +272,12 @@ class ActionBarController {
  
    update(view: EditorView): void {
      this.view = view;
@@ -106,12 +127,13 @@
      const range = getSelectionRange(view);
 -    if (!range || this.editorLostFocus) {
 +    // A read-only view offers Comment alone where it takes comments and the selection holds text
-+    // to quote, and nothing elsewhere.
-+    if (!range || this.lostFocus() || !offersActions(view, range)) {
++    // to quote, and nothing elsewhere; no view offers anything for a selection the page no longer
++    // shows (`elsewhere`).
++    if (!range || this.lostFocus() || this.elsewhere() || !offersActions(view, range)) {
        this.lastRange = range;
        this.hideBar();
        return;
-@@ -249,9 +290,18 @@ class ActionBarController {
+@@ -249,9 +307,27 @@ class ActionBarController {
      }
    }
  
@@ -124,6 +146,15 @@
 +    return this.editorLostFocus && this.view.editable;
 +  }
 +
++  /** Whether the page's selection has an end in a frozen table's copied rows or its bar
++   *  (`selectionIsElsewhere`), where the editor's own selection stays over words that no longer
++   *  show as selected, so the bar offers nothing for them. */
++  private elsewhere(): boolean {
++    if (!selectionIsElsewhere(this.view)) return false;
++    this.wasElsewhere = true;
++    return true;
++  }
++
    private scheduleTouchBar(): void {
      this.clearSelectionSettleTimer();
 -    if (this.pointerDown || !this.lastRange || this.editorLostFocus) return;
@@ -131,12 +162,13 @@
  
      const elapsed = this.selectionChangedAt === null ? 0 : Date.now() - this.selectionChangedAt;
      this.selectionSettleTimer = setTimeout(
-@@ -260,9 +310,10 @@ class ActionBarController {
+@@ -260,9 +336,11 @@ class ActionBarController {
          this.selectionSettleTimer = null;
          if (
            this.pointerDown ||
 -          this.editorLostFocus ||
 +          this.lostFocus() ||
++          this.elsewhere() ||
            !this.isTouchSelection() ||
 -          !isRangeValid(this.view, this.lastRange)
 +          !isRangeValid(this.view, this.lastRange) ||
@@ -144,17 +176,18 @@
          ) {
            return;
          }
-@@ -286,6 +337,33 @@ class ActionBarController {
+@@ -286,6 +364,34 @@ class ActionBarController {
      this.bar.style.display = "none";
    }
  
 +  /** The one path from a selection to an action, for the bar's buttons and `commentOnSelection`.
-+   *  It acts on nothing and answers false for an empty or stale range, or for a kind the view does
-+   *  not offer: on a read-only view, anything but Comment, and Comment too unless the view takes
-+   *  comments there and the range holds text to quote, where it writes no mark and reports a
-+   *  `quote-comment` instead. */
++   *  It acts on nothing and answers false for an empty or stale range, while the page's selection
++   *  stands in a frozen table's copied rows or its bar (`selectionIsElsewhere`), or for a kind the
++   *  view does not offer: on a read-only view, anything but Comment, and Comment too unless the
++   *  view takes comments there and the range holds text to quote, where it writes no mark and
++   *  reports a `quote-comment` instead. */
 +  act(kind: SelectionBarActionKind, range: MarkRange | null): boolean {
-+    if (!isRangeValid(this.view, range)) return false;
++    if (!isRangeValid(this.view, range) || selectionIsElsewhere(this.view)) return false;
 +    if (this.view.editable) {
 +      void this.runAction(kind, range);
 +      return true;
@@ -178,7 +211,7 @@
    private async runAction(kind: SelectionBarActionKind, range: MarkRange): Promise<void> {
      const quote = this.view.state.doc.textBetween(range.from, range.to, "\n", "\n");
      let markId: string;
-@@ -305,7 +383,17 @@ class ActionBarController {
+@@ -305,7 +411,17 @@ class ActionBarController {
      const onMarkAction = this.options.onMarkAction;
      if (!onMarkAction) return;
  
@@ -197,7 +230,7 @@
      try {
        await onMarkAction(action);
      } catch (error) {
-@@ -330,21 +418,37 @@ class ActionBarController {
+@@ -330,21 +446,37 @@ class ActionBarController {
          event.stopPropagation();
        });
        button.addEventListener("click", () => {

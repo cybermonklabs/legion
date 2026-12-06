@@ -29,11 +29,12 @@ declare global {
  * the time since the navigation started - in a `requestAnimationFrame` after a `MutationObserver`
  * sees the 20th table in the page and laid out, and, where a frame holds it, with the frame's line
  * drawn, so at the head a bare table painted before its frame's line does not end the reading. The
- * row prints the 7 times and their fastest. It asserts nothing of the
- * time itself: the tester runs this same row at the base, where no frame holds a table, with this
- * file and its entry in `clockSpecNames` checked out onto it, and holds the fastest of the head to
- * at most 1.1 times the fastest of the base. This spec runs in `chromium-alone`, which is out of
- * the default selection, so a command names that project: `bun run e2e --
+ * row prints the 7 times and their fastest. It asserts nothing of the time itself: `k-speed` in
+ * the issue's Verification document compares 7 alternated head/base pairs of this row, each
+ * pair's ratio the head's fastest of 7 loads over the base's fastest. The median of the 7 ratios
+ * must be at most 1.10; the 10 ms busy-loop control's median must exceed 1.10. The tester runs the
+ * base with this file and its entry in `clockSpecNames` checked out onto it. This spec runs in
+ * `chromium-alone`, out of the default selection: `bun run e2e --
  * --project=chromium-alone --workers=1 e2e/markdown-table-speed.e2e.ts`.
  */
 
