@@ -306,7 +306,6 @@ export const architecture: ArchitectureTree = {
 };
 
 export const SPEC_ID = "artifact-spec";
-export const DECISIONS_ID = "artifact-decisions";
 export const VERIFICATION_ID = "artifact-verification";
 
 /** An approval as a case writes it for `doc`, which gives it `carries_version` null: the latest

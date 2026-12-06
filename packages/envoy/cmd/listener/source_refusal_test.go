@@ -111,7 +111,7 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 				refused := publish(t, false, fields(contracts.RoleTopicPrefix+role, source))
 				requireRefusalNaming(t, fmt.Sprintf("a publish as source %s to role %s", source, role), refused.Code, refused.Body.String(), http.StatusBadRequest, "source")
 				assertNothingKept(t, client, role)
-				requireNoWake(t, wakes, wakeKindRole, role)
+				requireNoWake(t, d.wakes, wakes, wakeKindRole, role)
 			}
 		})
 
@@ -149,12 +149,24 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 		// Every publish above was refused, so the route has published nothing for any of them. A
 		// marker published after them on the connection the route publishes on reaches the probe
 		// after anything the route published there, so the probe must be handed the marker first.
+		// The one other thing it may hear before the marker is the agent wake report that
+		// requireNoWake publishes for each role row, which names a session of its own
+		// (ses_wake_marker_) on the wake topic: no refused publish writes one.
 		t.Run("no refused publish reached NATS", func(t *testing.T) {
 			marker := team + ".marker." + id.New()
 			if err := client.Conn.Publish(marker, []byte("marker")); err != nil {
 				t.Fatalf("publish the marker: %v", err)
 			}
-			if msg := testwait.Receive(t, "the marker published after the refused publishes", published); msg.Subject != marker {
+			for {
+				msg := testwait.Receive(t, "the marker published after the refused publishes", published)
+				if msg.Subject == marker {
+					return
+				}
+				if msg.Subject == bus.LegionWakeTopic {
+					if report := wakeReportIn(t, msg); report.Kind == wakeKindAgent && strings.HasPrefix(report.Session, "ses_wake_marker_") {
+						continue
+					}
+				}
 				t.Fatalf("a refused publish reached NATS on %s: %s", msg.Subject, msg.Data)
 			}
 		})
@@ -271,7 +283,7 @@ func TestTheSendRouteTakesDispatchsSourceFromDispatchAlone(t *testing.T) {
 				"msg": "listener send", "level": "WARN", "outcome": string(outcomeCapabilityRefused),
 				"status": float64(http.StatusForbidden), "source": "dispatch", "target_session": unknown,
 			})
-			requireNoWake(t, rig.wakes, wakeKindAgent, unknown)
+			requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, unknown)
 			if held := rig.storedOn(t, contracts.LegacyAgentSubject(unknown)); held != 0 {
 				t.Fatalf("the stream holds %d messages for %s after the refused send, want none", held, unknown)
 			}
@@ -342,7 +354,7 @@ func TestTheSendRouteTakesDispatchsSourceFromDispatchAlone(t *testing.T) {
 					t.Fatalf("the refusal of a send as source dispatch on %s reads %q, want it to name ENVOY_DISPATCH_PRINCIPAL", credential.name, refusal.Error)
 				}
 			}
-			requireNoWake(t, rig.wakes, wakeKindAgent, unknown)
+			requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, unknown)
 			if held := rig.storedOn(t, contracts.LegacyAgentSubject(unknown)); held != 0 {
 				t.Fatalf("the stream holds %d messages for %s after the refused sends, want none", held, unknown)
 			}
