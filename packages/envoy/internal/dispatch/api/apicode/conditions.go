@@ -147,6 +147,9 @@ var (
 var (
 	// ValuePastBound is a request value longer, or holding more items, than its bound.
 	ValuePastBound = Condition{"value past its bound"}
+	// DeliveryRankBodyInvalid is a delivery rank read missing an array, naming a non-key or a key
+	// twice, or naming a waiting key that is not a key of its line.
+	DeliveryRankBodyInvalid = Condition{"delivery rank body invalid"}
 	// BodyHoldsDecisionBlock is a post's body that holds a decision block.
 	BodyHoldsDecisionBlock = Condition{"decision block in a body"}
 	// CommentInvalid is a comment's body or thread members the write refuses: no body, a reply
@@ -392,6 +395,15 @@ var (
 	QuoteSpansBlocks = Condition{"quote spans blocks"}
 	// TableRowsTooWide is table rows an edit inserts that hold more cells than the table is wide.
 	TableRowsTooWide = Condition{"table rows too wide"}
+	// FindCrossesMarkedSpan is an edit's find that crosses a marked span's edge without spelling
+	// the span's markup, that would leave a bold or italic span ending or starting on a space beside
+	// the written text, or that spells a link with another URL or title where the edit removes the
+	// link whole.
+	FindCrossesMarkedSpan = Condition{"find crosses a marked span"}
+	// InsertParentCannotHold is an edit's insert whose markdown, or a move whose block, the content
+	// rule of its anchor's parent, the innermost typed block, list item or blockquote holding the
+	// anchor, cannot hold there.
+	InsertParentCannotHold = Condition{"insert its parent cannot hold"}
 	// EditPreconditionMalformed is an edit's precondition that names neither or both of document
 	// and blocks, a block without its id or token or twice, or no token for a block or a quote
 	// spanning blocks that its operations resolve.
@@ -719,6 +731,8 @@ var (
 	// project's write: PATCH /api/v2/projects/{key}'s default_repository. A row whose whole write
 	// belongs to the deployment is refused the same code in front of its handler, from its class.
 	DeploymentMemberScoped = Condition{"deployment member written under a project scope"}
+	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
+	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )
 
 // The conditions of who wrote what a request's path names.

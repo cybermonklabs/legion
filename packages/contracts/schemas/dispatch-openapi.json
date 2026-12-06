@@ -5326,7 +5326,7 @@
     },
     "/api/v1/delivery/timeline": {
       "get": {
-        "description": "The delivery timeline within [from, to) (default the last 7 days), the search q (title or PR id) and the given facets (repeatable repo, parent_agent, session, issue, priority (P0-P3, the priority the PR's issue resolves to: its own, else that of the nearest issue above it that has one), component (a parent includes its children), author, rework, deployed; __no_issue__, __no_priority__, __no_component__ and __no_session__ select by cause): merges with each PR's issue title, priority (that resolved priority's label) with priority_from (the key of the issue it comes from, null where it is the issue's own) and effective components, successful production deploys with every window PR they shipped first, pipeline failures with each run's production job and failing step, and merged work waiting to deploy, each PR's deployed_status (deployed, waiting, not_tracked) computed from stored facts; facet_counts (each facet counted with every other facet applied and its own ignored), color_counts (with none applied), the components and issue titles the window names, data freshness, and measures (what GET /api/v1/delivery/measures answers for the same window, search and facets); 404 DELIVERY_NOT_CONFIGURED without a delivery_settings row. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED. As a GET that writes, it refuses every read-only token with 403 READ_ONLY_TOKEN, a token that carries a cut too.",
+        "description": "The delivery timeline within [from, to) (default the last 7 days), the search q (title or PR id) and the given facets (repeatable repo, parent_agent, session, issue, priority (P0-P3, the priority the PR's issue resolves to: its own, else that of the nearest issue above it that has one), component (a parent includes its children), author, rework, deployed; __no_issue__, __no_priority__, __no_component__ and __no_session__ select by cause): merges with each PR's issue title, priority (that resolved priority's label) with priority_from (the key of the issue it comes from, null where it is the issue's own) and effective components, successful production deploys, each with every window PR attributed to its deploy, pipeline failures with each run's production job and failing step, and merged work waiting to deploy, each PR's deployed_status (deployed, waiting, not_tracked) computed from stored facts and lead_timed (whether the measures count its lead times to production: false for a PR merged before its repository's first recorded deploy, which reads deployed all the same, and for one with no deploy; a Dispatch of the release before sends none, which a reader takes as true); facet_counts (each facet counted with every other facet applied and its own ignored), color_counts (with none applied), the components and issue titles the window names, data freshness, and measures (what GET /api/v1/delivery/measures answers for the same window, search and facets); 404 DELIVERY_NOT_CONFIGURED without a delivery_settings row. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED. As a GET that writes, it refuses every read-only token with 403 READ_ONLY_TOKEN, a token that carries a cut too.",
         "operationId": "getApiV1DeliveryTimeline",
         "parameters": [
           {
@@ -5466,7 +5466,7 @@
     },
     "/api/v1/deploys": {
       "get": {
-        "description": "Read each program's current deploy in ?repo=owner/repo, ordered by program, with its source, writer and known or unknown workflow run attempt. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "Read each program's current deploy in ?repo=owner/repo, ordered by program, with its source, writer and known or unknown workflow run attempt, and the generation, image_digest and config_fingerprint its sender gave, each absent where it gave none. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV1Deploys",
         "parameters": [
           {
@@ -5510,7 +5510,7 @@
         "x-auth": "any"
       },
       "post": {
-        "description": "Record a program's deployed build {repo, program, commit, deployed_at?, url?}; 201 carries the new deploy and its credential-resolved writer, 200 the unchanged current build, 400 DEPLOY_INPUT or DEPLOY_COMMIT_UNKNOWN, 409 DEPLOY_NOT_NEWEST. A project-scoped credential cannot write a deployment-wide fact.",
+        "description": "Record a program's deployed build {repo, program, commit, deployed_at?, url?, generation?, image_digest?, config_fingerprint?}; 201 carries the new deploy and its credential-resolved writer, 200 the unchanged current build, or the stored deploy of a generation named again, 400 DEPLOY_INPUT or DEPLOY_COMMIT_UNKNOWN, 409 DEPLOY_NOT_NEWEST. A deploy that names a generation (1 or more) is keyed by its program and its generation: a new generation is a new deploy whatever its commit, and one below the program's newest, or deployed before the program's current deploy, is 409. image_digest is sha256: and 64 lowercase hexadecimal characters, config_fingerprint 1 to 128 characters. A project-scoped credential cannot write a deployment-wide fact.",
         "operationId": "postApiV1Deploys",
         "parameters": [
           {
@@ -10983,7 +10983,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ActorInput"
+                "$ref": "#/components/schemas/AcceptDeliveryInput"
               }
             }
           },
@@ -13056,6 +13056,88 @@
         },
         "x-auth": "any",
         "x-write-scope": "deployment"
+      }
+    },
+    "/api/v1/projects/{key}/delivery-rank": {
+      "post": {
+        "description": "Read the delivery rank of up to 2000 entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. Within a band, returned keys keep their request order and precede starting keys. first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. A private input outside the caller's scope can affect rank but appears only as hidden_inputs, not in read_set. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.",
+        "operationId": "postApiV1ProjectsByKeyDeliveryRank",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeliveryRankRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/DeliveryRankDecision"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DeliveryRankUnread"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-write-scope": "project"
       }
     },
     "/api/v1/projects/{key}/gated-steps": {
@@ -15268,6 +15350,32 @@
   },
   "components": {
     "schemas": {
+      "AcceptDeliveryInput": {
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "envoy_stored_at": {
+            "description": "an RFC3339 timestamp",
+            "format": "date-time",
+            "type": "string"
+          },
+          "plugin_receipt_to_accept_ms": {
+            "description": "Elapsed milliseconds on the plugin's monotonic clock, from relay receipt to accept",
+            "maximum": 60000,
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
       "AcceptSuggestionResponse": {
         "properties": {
           "anchor": {
@@ -18699,6 +18807,39 @@
         ],
         "type": "object"
       },
+      "BandEntries": {
+        "properties": {
+          "band": {
+            "enum": [
+              "P0",
+              "P1",
+              "P2",
+              "P3",
+              "none",
+              "all"
+            ],
+            "type": "string"
+          },
+          "returned": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "starting": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "band",
+          "returned",
+          "starting"
+        ],
+        "type": "object"
+      },
       "BasisLearnedAt": {
         "properties": {
           "at": {
@@ -21502,6 +21643,13 @@
           },
           "proven_sessions": {
             "type": "boolean"
+          },
+          "rank_order": {
+            "enum": [
+              "priority_first",
+              "board_rank_alone"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -22807,6 +22955,9 @@
               "string"
             ]
           },
+          "lead_timed": {
+            "type": "boolean"
+          },
           "merged_at": {
             "format": "date-time",
             "type": [
@@ -22990,6 +23141,112 @@
           "opened_to_merge",
           "targets",
           "freshness"
+        ],
+        "type": "object"
+      },
+      "DeliveryRankDecision": {
+        "properties": {
+          "bands": {
+            "items": {
+              "$ref": "#/components/schemas/BandEntries"
+            },
+            "type": "array"
+          },
+          "first": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "hidden_inputs": {
+            "type": "boolean"
+          },
+          "holders": {
+            "items": {
+              "$ref": "#/components/schemas/Holder"
+            },
+            "type": "array"
+          },
+          "project": {
+            "type": "string"
+          },
+          "rank_order": {
+            "enum": [
+              "priority_first",
+              "board_rank_alone"
+            ],
+            "type": "string"
+          },
+          "read_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "read_set": {
+            "$ref": "#/components/schemas/ReadSet"
+          }
+        },
+        "required": [
+          "project",
+          "rank_order",
+          "bands",
+          "first",
+          "holders",
+          "read_set",
+          "hidden_inputs",
+          "read_at"
+        ],
+        "type": "object"
+      },
+      "DeliveryRankRequest": {
+        "properties": {
+          "holding": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "returned": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "starting": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "waiting": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "returned",
+          "starting"
+        ],
+        "type": "object"
+      },
+      "DeliveryRankUnread": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "read_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "unread": {
+            "$ref": "#/components/schemas/Unread"
+          }
+        },
+        "required": [
+          "project",
+          "unread",
+          "read_at"
         ],
         "type": "object"
       },
@@ -23793,13 +24050,22 @@
           "commit": {
             "type": "string"
           },
+          "config_fingerprint": {
+            "type": "string"
+          },
           "deployed_at": {
             "format": "date-time",
             "type": "string"
           },
+          "generation": {
+            "type": "integer"
+          },
           "id": {
             "format": "int64",
             "type": "integer"
+          },
+          "image_digest": {
+            "type": "string"
           },
           "program": {
             "type": "string"
@@ -23878,8 +24144,26 @@
           "commit": {
             "type": "string"
           },
+          "config_fingerprint": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "deployed_at": {
             "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "generation": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "image_digest": {
             "type": [
               "null",
               "string"
@@ -24232,6 +24516,12 @@
               "null"
             ]
           },
+          "unguarded_blocks": {
+            "items": {
+              "$ref": "#/components/schemas/EditBlockPrecondition"
+            },
+            "type": "array"
+          },
           "version": {
             "anyOf": [
               {
@@ -24505,6 +24795,12 @@
               "array",
               "null"
             ]
+          },
+          "unguarded_blocks": {
+            "items": {
+              "$ref": "#/components/schemas/EditBlockPrecondition"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -25381,6 +25677,21 @@
         },
         "required": [
           "duration"
+        ],
+        "type": "object"
+      },
+      "Holder": {
+        "properties": {
+          "below_first": {
+            "type": "boolean"
+          },
+          "issue": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issue",
+          "below_first"
         ],
         "type": "object"
       },
@@ -31282,6 +31593,13 @@
           },
           "proven_sessions": {
             "type": "boolean"
+          },
+          "rank_order": {
+            "enum": [
+              "priority_first",
+              "board_rank_alone"
+            ],
+            "type": "string"
           }
         },
         "required": [
@@ -31650,6 +31968,29 @@
         },
         "required": [
           "queued"
+        ],
+        "type": "object"
+      },
+      "ReadSet": {
+        "properties": {
+          "issues": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "object"
+          },
+          "projects": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "issues",
+          "projects"
         ],
         "type": "object"
       },
@@ -35520,6 +35861,25 @@
         "required": [
           "count",
           "examples"
+        ],
+        "type": "object"
+      },
+      "Unread": {
+        "properties": {
+          "code": {
+            "enum": [
+              "RANK_BOUND",
+              "RANK_INPUT_MISSING"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "reason"
         ],
         "type": "object"
       },

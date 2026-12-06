@@ -35,7 +35,7 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 				if err != nil {
 					return err
 				}
-				return engine.mergeForward(ctx, tx, s, pr, record.ConflictCheckNotGreen)
+				return engine.mergeForward(ctx, tx, s, pr, record.ConflictCheckNotGreen, nil)
 			})
 			wantAsk := record.MergeForwardMessage{Role: claim.RoleImplementer, Claim: agentClaim(t, key, "impl-a"),
 				Step: record.MergeForwardAsk, Head: ownTaskHeadA, Base: "main", Phase: phase.Implementing,
@@ -105,7 +105,7 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 				if err != nil {
 					return err
 				}
-				return engine.mergeForward(ctx, tx, s, pr, record.ConflictCheckNotGreen)
+				return engine.mergeForward(ctx, tx, s, pr, record.ConflictCheckNotGreen, nil)
 			})
 			if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, []record.MergeForwardMessage{wantAsk, wantWithdrawn}) {
 				t.Fatalf("after another entry and a fresh-ask attempt the messages are %+v, want only a's original ask and its one withdrawal", got)

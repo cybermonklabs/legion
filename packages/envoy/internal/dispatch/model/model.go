@@ -523,8 +523,13 @@ type Project struct {
 	// another project's daemon on a broker token that names P
 	// (PUT and DELETE /api/v1/projects/{key}/proven-sessions). Off by default, and always
 	// present, so a reader never has to tell an absent setting from one that is off.
-	ProvenSessions bool      `json:"proven_sessions"`
-	CreatedAt      time.Time `json:"created_at"`
+	ProvenSessions bool `json:"proven_sessions"`
+	// RankOrder is the project's delivery-rank setting: priority_first uses an issue's
+	// resolved priority, then its board rank. board_rank_alone uses only its board rank.
+	// A project with no stored value reads priority_first. A reader treats an absent
+	// rank_order from an older release as priority_first.
+	RankOrder string    `json:"rank_order,omitempty" enum:"priority_first,board_rank_alone"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // The two visibilities a project has (projects.visibility). Every full member sees a public

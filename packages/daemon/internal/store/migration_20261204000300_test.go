@@ -67,8 +67,9 @@ func TestMigrationDeliveryBranchKeepsEachDeliveryAndItsWayBackTakesTheBranchOff(
 	}
 	// The claim is written as the release before writes it, in the columns claims has at that
 	// version: today's claim writer (PutClaim) names columns later migrations add, such as
-	// start_plan_task (20261204140411_claim_start_plan_task) and starting_since
-	// (20261205154717_claim_starting_since).
+	// start_plan_task (20261204140411_claim_start_plan_task), starting_since
+	// (20261205154717_claim_starting_since) and launch_failure_times
+	// (20261205212853_claim_launch_failure_times).
 	const token = "legion-LEGION-214-implementer"
 	if _, err := store.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)

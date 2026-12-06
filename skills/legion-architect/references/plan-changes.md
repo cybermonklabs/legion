@@ -29,6 +29,8 @@ Your role prompt says what `stop_task` does, what holds a stopped task and what 
 - A key keeps the name it held in an earlier version, and any other agent takes the name of its first step's role.
   An agent whose role's name another agent of the version took or a key held takes that name with a number, as `implementer-2`, so a name a key held stays that key's: over `implementer tester:a reviewer`, the version `implementer:a tester reviewer` keeps `tester` for key `a` and names its fresh tester `tester-2`.
 
+- When a later version adds a task or changes a task's text, follow the line on naming the guides the task's change matches in `skill://legion-architect/references/plan.md#the-task-block`.
+
 ## A decision for an agent
 
 Your role prompt holds the rules for a decision for an agent: where the decision goes, when you also send it by message, which block holds the text of the task `default`, and when a comment and a message take the place of the text.

@@ -18,7 +18,7 @@ import {
   type LegionDaemonClient,
   retryWhileDaemonRestarts,
 } from "./daemon-client";
-import { type HandoffReport, type StepCopy, stepCopy } from "./handoff-record";
+import { type HandoffReporter, type StepCopy, stepCopy } from "./handoff-record";
 
 /** The claim a session registered, as the phase ops need it, and as the claim boot
  * (`legion-claim-core`) records it: its own id, the daemon's answer for tree, issue and role (one
@@ -454,6 +454,7 @@ export function legionToolDescription(host: {
     "working copy stands on, `@-`, pushed to its task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch), so push the branch first; the merger's completion, the completion of the phase retro, which a run that started before this release keeps before the merge, and a phase you left with no record of yours, or with an implement record naming no head, report the commit the working copy stands on. It " +
     "refuses, posting nothing, a phase you work with no record of yours, a Dispatch that does not answer, and, in implementing, an implement record naming no head, an " +
     "implementer's `@-` not yet on that branch at origin, or an implement record whose head is not that pushed `@-`, each naming the remedy. " +
+    "Once the daemon records the task's pull request merged and GitHub deleted its branch, a completion whose `@-` is the merged head and whose record names it is not refused for that, and one whose `@-` is another commit is refused naming that head. " +
     "A production check report gives `check_opened_at` and `look_id`. " +
     "Copy both from the task of its look, the `Production check of <KEY>` task. " +
     "`check_opened_at` is the RFC 3339 opening time in that task. Keep its stored microseconds unchanged. " +
@@ -548,15 +549,16 @@ export interface PhaseOpRuntime {
    * copy. */
   readonly env?: NodeJS.ProcessEnv;
   /** What a completion by `role` reports beside its summary for the claim's step `step`
-   * (`stepCopy`), at the step's phase (`findHandoffReport` with the pane's environment and
-   * Dispatch): the newest record this session wrote of the phase the role works or, once the step
-   * has moved on, of the phase it left, or `@-` alone where this session wrote none of that left
-   * phase or the implementer's left record names no head. Throws naming the remedy when this
-   * session wrote no handoff record of the phase the role works, Dispatch does not answer, or,
-   * while the step stands in implementing, the implementer's record names no head, the commit its
-   * working copy stands on is not pushed to the step's branch, or its record's head is not that
-   * pushed commit. */
-  readonly handoffReport: (role: LegionStepRole, step: StepCopy) => Promise<HandoffReport>;
+   * (`stepCopy`), at the step's phase and with its pull request (`findHandoffReport` with the
+   * pane's environment and Dispatch): the newest record this session wrote of the phase the role
+   * works or, once the step has moved on, of the phase it left, or `@-` alone where this session
+   * wrote none of that left phase or the implementer's left record names no head. Throws naming
+   * the remedy when this session wrote no handoff record of the phase the role works, Dispatch
+   * does not answer, or, while the step stands in implementing, the implementer's record names no
+   * head, the commit its working copy stands on is not pushed to the step's branch (save at the
+   * merged head of a branch GitHub deleted, `HandoffReporter`), or its record's head is not that
+   * commit. */
+  readonly handoffReport: HandoffReporter;
   /** The head of the step's branch at origin the `ready_for_update` signal reports
    * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. A
    * throw, like a failure to read the issue's record or to find the step's working copy before it
@@ -1089,7 +1091,7 @@ async function completeHandoff(
       ...rating,
     });
   }
-  // Find the report of the delivered step before minting a grant.
+  // Find the report of the delivered step and its pull request before minting a grant.
   const step = claimStep(runtime, record);
   const report = await runtime.handoffReport(claim.role, step);
   return daemon.handoffComplete({
