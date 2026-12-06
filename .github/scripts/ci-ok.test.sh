@@ -14,7 +14,7 @@
 # another event than pull_request, which is what
 # PULL_REQUEST_ONLY turns on; the script takes the event as a string and knows no workflow's
 # triggers. docs also stands for one of the slow suites, whose output every pull-request push
-# holds false whatever the paths filter answered: six cases hand the run the filter's own
+# holds false whatever the paths filter answered: some cases hand the run the filter's own
 # verdicts beside the outputs (with_verdicts below) and hold the report to telling that skip from
 # a filter miss, and to naming such a job as not run at this head, with the request that runs it,
 # in its log and its job summary, only where the pull request held it back. The request cases
@@ -804,6 +804,34 @@ check "sends the author to the queue rather than to a re-run" \
   "$(contains "$out" "adding the pull request to the merge queue again is the whole of the remedy: ci.yaml's .Refuse a re-run attempt of a merge-group run. step fails ci-ok on every attempt above the first, so re-running this run cannot pass\$")"
 check "does not tell the author to re-run the job" \
   "$(is "$(contains "$out" 're-running the job is the whole of the remedy')" false)"
+
+echo "case: a selected held-back suite that failed of itself, on a merge-group run"
+# The merge group selects each held-back suite its paths select, with no label and no request, so
+# a real failure of one there must fail ci-ok, named as the job's own failure rather than a runner
+# shutdown or a cancellation; docs stands for such a suite. Its check run carries no annotation, so
+# runner-shutdown.sh reads nothing and the failure stands.
+check_runs changes lint typecheck envoy-client worker-image docs
+merge_group_docs_failed=$(needs success "$ran_selects" success typecheck=success envoy-client=skipped worker-image=skipped docs=failure)
+run_ci_ok "$merge_group_docs_failed" merge_group
+check "fails" "$(is "$status" 1)"
+check "keeps it a failure, selected by its output" \
+  "$(contains "$out" '^docs: failure (selected: needs.changes.outputs.docs is true)$')"
+check "names docs, its result and that changes selected it" \
+  "$(contains "$out" '^::error::docs ended failure, but changes selected it (needs.changes.outputs.docs is true)')"
+check "says the job failed" \
+  "$(contains "$out" '^::error::docs ended .*a selected job must succeed, and this one failed: its log says what broke$')"
+check "says nothing of a runner shutdown" "$(is "$(contains "$out" 'runner shutdown')" false)"
+check "nor of a cancellation" "$(is "$(contains "$out" 'cancel')" false)"
+check "names no job as not run at this head, since a merge group holds nothing back" \
+  "$(is "$(contains "$out" 'not run at this head')" false)"
+
+echo "case: control, a copy of ci-ok.sh that logs a selected job's error passes that merge-group run"
+control selected-merge-group ci-ok.sh '["error", "\($job) ended \($result), but changes selected it' \
+  '["info", "\($job) ended \($result), but changes selected it'
+run_ci_ok "$merge_group_docs_failed" merge_group
+check "passes" "$(is "$status" 0)"
+check "and names no error of docs" "$(is "$(contains "$out" '^::error::docs')" false)"
+ci_ok=$script_dir/ci-ok.sh
 
 echo "case: a selected job that failed of itself"
 check_runs changes lint typecheck envoy-client worker-image docs
