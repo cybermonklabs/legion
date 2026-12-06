@@ -237,9 +237,10 @@ const oldReviewStagingPrefix = ".review-"
 // review reads; git fetches any other tree or blob from the shared clone, its promisor remote,
 // when it is first read, and jj fetches none. A head the shared clone does not hold is fetched
 // from request.Origin straight into the new clone, whose configuration only this provision has
-// written so far, reading nothing of the shared clone (fetchFromOrigin), and so is each parent of
-// it that the shared clone lacks (walkGitHubFrontier). Then GitHub's remote beside origin
-// (ReviewGitHubRemote), the trees jj's reads of the review need, in one transfer
+// written so far, its git reading no configuration of the shared clone's, and of the shared
+// clone's objects only the delta bases origin's pack names (fetchFromOrigin), and so is each
+// parent of it that the shared clone lacks (walkGitHubFrontier). Then GitHub's remote beside
+// origin (ReviewGitHubRemote), the trees jj's reads of the review need, in one transfer
 // (fetchReviewTrees), a checkout of the head, detached, which fetches the head's blobs in one
 // transfer, and jj colocated with it, since the shim's adoption of the working copy and every
 // role's prompt run jj in the workspace; jj takes each shallow root as a root of the history. It
@@ -1414,40 +1415,47 @@ func lackingCommits(ctx context.Context, run Runner, dir string, commits []strin
 // (walkGitHubFrontier), alone (--depth=1) and straight into the review clone at dir, one this
 // provision has just made, from request.Origin.URL, the issue's recorded repository, with
 // request.Origin's credential, made for this fetch and removed after it, and answers why it could
-// not, "" where git fetched it. Nothing of the shared clone is read: neither the URL its
-// configuration names nor any other key of it, so no url.<base>.insteadOf, http.proxy or
-// credential helper another role planted there sees the fetch or its credential. The fetch reads
-// the new clone's configuration alone, which this provision made and nothing else has written, and
-// no global or system configuration, with the fsmonitor off and no hook (the runner's pins), every
-// credential helper configured before request.Origin's reset, and that URL's one transport alone:
-// https for GitHub, the file transport for a local repository, and nothing else, so a URL that
-// names a command (ext::) or any other transport is never fetched from. It writes no FETCH_HEAD
-// and starts no gc. The four pack settings are on its command line (isolatedGit), since its
-// credential carries GIT_CONFIG pairs of its own. origin sends the commit alone, as a shallow
+// not, "" where git fetched it. The fetch's own git reads no configuration of the shared clone's:
+// neither the URL it names nor any other key of it, so no url.<base>.insteadOf, http.proxy or
+// credential helper another role planted there sees the fetch or its credential. It reads the new
+// clone's configuration alone, which this provision made and nothing else has written, and no
+// global or system configuration, with the fsmonitor off and no hook (the runner's pins), every
+// credential helper configured before request.Origin's reset, and two transports alone. One is
+// that URL's own: https for GitHub, the file transport for a local repository, and nothing else,
+// so a URL that names a command (ext::) or any other transport is never fetched from. The other is
+// the file transport of the clone's promisor, the shared clone. Origin knows nothing of the partial
+// clone: it sends the commit as a pack thin against the commits the clone holds, whose deltas can
+// name a tree or blob of those commits that the clone lacks, and git reads each such base from the
+// shared clone, through the new clone's own origin and its upload-pack (reviewUploadPack), as it
+// takes the pack in. That upload-pack reads the shared clone's configuration, as every transfer
+// from the shared clone does, and runs no command it names (ProvisionReviewClone), and it fetches
+// no object the shared clone lacks from a promisor of the shared clone's own: git 2.45.1, and the
+// security releases from 2.39.4 that carry the same fix, run upload-pack with lazy fetching off
+// (the worker image's git is 2.47.3). The fetch recurses into no submodule
+// (--recurse-submodules=no), so the file transport reaches the shared clone alone. It writes no
+// FETCH_HEAD and starts no gc. The four pack settings are on its command line (isolatedGit), since
+// its credential carries GIT_CONFIG pairs of its own. origin sends the commit alone, as a shallow
 // root, since a fetch into a shallow clone of a commit whose history passes through no commit the
 // clone holds above its shallow roots sends that commit's whole history; and with it each object
 // of its tree that origin does not find the clone to hold, which holds commits alone
-// (--filter=tree:0), with no tree. So the fetch recurses into no submodule
-// (--recurse-submodules=no), whose configuration git would first read from the tree of the
-// clone's HEAD, which the clone lacks and which this fetch's one transport cannot fetch from the
-// shared clone. And it names a filter, blob:limit=1g, which makes git index origin's pack as a
-// promisor pack, so that its connectivity check takes each tree origin left out, as reachable
-// from the clone's commits, for a promisor's: fetchReviewTrees then fetches those from origin,
-// the shared clone, and the head's checkout its blobs. GitHub refuses a file over 100 MiB, so the
-// limit leaves out no blob; a local repository's upload-pack takes no filter, warns, and sends
-// every one. git records the URL as a promisor remote in the new clone's configuration
-// (remote.<url>.promisor and partialclonefilter; for a local repository's path it warns that a
-// remote's name cannot begin with '/', and fetches all the same): no fetch of a provision reads
-// it, each naming origin, and git's lazy fetch asks origin, the promisor its configuration names
-// first.
+// (--filter=tree:0), with no tree. The fetch names a filter, blob:limit=1g, which makes git index
+// origin's pack as a promisor pack, so that its connectivity check takes each tree origin left
+// out, as reachable from the clone's commits, for a promisor's: fetchReviewTrees then fetches
+// those from origin, the shared clone, and the head's checkout its blobs. GitHub refuses a file
+// over 100 MiB, so the limit leaves out no blob; a local repository's upload-pack takes no filter,
+// warns, and sends every one. git records the URL as a promisor remote in the new clone's
+// configuration (remote.<url>.promisor and partialclonefilter; for a local repository's path it
+// warns that a remote's name cannot begin with '/', and fetches all the same): no fetch of a
+// provision reads it, each naming origin, and git's lazy fetch asks origin, the promisor its
+// configuration names first.
 func fetchFromOrigin(ctx context.Context, run Runner, request ReviewRequest, dir, commit string) string {
 	url := request.Origin.URL
-	protocol := ""
+	protocols := ""
 	switch {
 	case strings.HasPrefix(url, "https://"):
-		protocol = "https"
+		protocols = "https:file"
 	case filepath.IsAbs(url):
-		protocol = "file"
+		protocols = "file"
 	default:
 		return fmt.Sprintf("origin %q is neither GitHub over https nor a local repository, so nothing was fetched from it", url)
 	}
@@ -1458,7 +1466,7 @@ func fetchFromOrigin(ctx context.Context, run Runner, request ReviewRequest, dir
 	defer func() { _ = credential.remove() }()
 	argv := slices.Concat(isolatedGit, []string{"-c", "core.fsmonitor=false", "--git-dir=" + filepath.Join(dir, ".git"), "fetch", "--quiet", "--no-tags",
 		"--no-write-fetch-head", "--no-auto-gc", "--recurse-submodules=no", "--filter=blob:limit=1g", "--depth=1", url, commit})
-	env := slices.Concat(isolatedGitConfig, []string{"GIT_ALLOW_PROTOCOL=" + protocol}, credential.env)
+	env := slices.Concat(isolatedGitConfig, []string{"GIT_ALLOW_PROTOCOL=" + protocols}, credential.env)
 	result, err := runCommandTimeout(ctx, run, argv, env, dir, CloneTimeout)
 	result.Stderr = credential.scrub(result.Stderr)
 	if err := answered(argv, result, err); err != nil {
