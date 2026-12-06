@@ -220,6 +220,13 @@ func (r *seedRun) serverStartPasses(ctx context.Context, documents *docs.Service
 func (r *seedRun) initialFills(ctx context.Context, documents *docs.Service) (int64, error) {
 	pool := r.database.Pool
 	var reindexed int64
+	formsPass := func(queue refs.OwedQueue) startPass {
+		return startPass{"docs.Service.ReconcileRefsForms(" + queue.Table() + ")", func(ctx context.Context) (int64, error) {
+			rows, err := drainRefsForms(ctx, queue, documents.ReconcileRefsForms)
+			reindexed += rows
+			return rows, err
+		}}
+	}
 	return r.runPasses(ctx, "initial fill", []startPass{
 		{"Store.FillEmbeddingProjectKeys", r.database.FillEmbeddingProjectKeys},
 		{"Store.FillSearchItems", r.database.FillSearchItems},
@@ -230,11 +237,9 @@ func (r *seedRun) initialFills(ctx context.Context, documents *docs.Service) (in
 			texts, err := texttreefill.FillThrough(ctx, pool, shapeTextTreeCursor)
 			return int64(texts), err
 		}},
-		{"docs.Service.ReconcileRefsForms", func(ctx context.Context) (int64, error) {
-			var err error
-			reindexed, err = drainRefsForms(ctx, documents.ReconcileRefsForms)
-			return reindexed, err
-		}},
+		formsPass(refs.RefsFormsOwed),
+		formsPass(refs.RefsDecisionsFormsOwed),
+		formsPass(refs.RefsDecisionsFormsSeedOwed),
 		{"docs.Service.ReconcileBlockIndex", func(ctx context.Context) (int64, error) {
 			return drainBlockIndexOf(ctx, documents, rowsBlockIndexBound(int(reindexed), 0))
 		}},
@@ -280,19 +285,19 @@ func (r *seedRun) initialFills(ctx context.Context, documents *docs.Service) (in
 }
 
 // drainRefsForms runs the reference forms drain (docs.Service.ReconcileRefsForms) pass after pass,
-// each from the cursor the last answered, until refs_forms_owed holds no row, and answers the rows
-// it settled. Each pass takes a memo of its own: the zero memo the drain makes one of, whose type
-// it does not export and the call infers (M). A pass that is not full and settles no row, with rows
+// each from the cursor the last answered, until queue holds no row, and answers the rows it
+// settled. Each pass takes a memo of its own: the zero memo the drain makes one of, whose type it
+// does not export and the call infers (M). A pass that is not full and settles no row, with rows
 // left, would leave them to every later pass alike, a document whose live text is ahead among them,
-// so it fails, naming them.
-func drainRefsForms[M any](ctx context.Context, reconcile func(context.Context, refs.Owed, M) (docs.RefsFormsTick, error)) (int64, error) {
+// so it fails, naming the queue and the rows.
+func drainRefsForms[M any](ctx context.Context, queue refs.OwedQueue, reconcile func(context.Context, refs.OwedQueue, refs.Owed, M) (docs.RefsFormsTick, error)) (int64, error) {
 	var memo M
 	var cursor refs.Owed
 	var settled int64
 	for {
-		tick, err := reconcile(ctx, cursor, memo)
+		tick, err := reconcile(ctx, queue, cursor, memo)
 		if err != nil {
-			return settled, err
+			return settled, fmt.Errorf("drain %s: %w", queue.Table(), err)
 		}
 		drained := int64(tick.Texts + tick.Documents + tick.Gone)
 		settled += drained
@@ -300,8 +305,8 @@ func drainRefsForms[M any](ctx context.Context, reconcile func(context.Context, 
 			return settled, nil
 		}
 		if !tick.Full && drained == 0 {
-			return settled, fmt.Errorf("refs_forms_owed holds %d rows the drain leaves owed, %d of them documents whose live text is ahead and %d it did not index",
-				tick.OwedTexts, tick.LiveAhead, tick.Unindexed)
+			return settled, fmt.Errorf("%s holds %d rows the drain leaves owed, %d of them documents whose live text is ahead and %d it did not index",
+				queue.Table(), tick.OwedTexts, tick.LiveAhead, tick.Unindexed)
 		}
 		cursor = tick.Cursor
 	}

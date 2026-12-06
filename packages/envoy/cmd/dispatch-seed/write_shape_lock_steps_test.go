@@ -185,6 +185,9 @@ func TestTheSeedsLiveDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 		{"the revision fence", "document_block_versions", "with head as (", holdTable("document_block_versions")},
 		{"the block nodes", "graph_nodes", seedNodeWrite, f.holdLiveBlockNode},
 		{"the block rows", "document_blocks", "insert into document_blocks (", holdTable("document_blocks")},
+		// The live queue is also locked by refs_forms_owed's relay trigger in the preceding
+		// statement. The bootstrap queue is touched only by the decisions-forms settlement itself.
+		{"the decisions-forms settlement", "refs_decisions_forms_seed_owed", "with seed as (delete from refs_decisions_forms_seed_owed", holdTable("refs_decisions_forms_seed_owed")},
 		{"the tuple append", "graph_tuples", seedTupleAppend, holdIndexTuple},
 	}, func(*testing.T) int { return f.nextLiveDocument() }, f.requireLiveDocumentWritten)
 
@@ -207,6 +210,7 @@ func TestTheSeedsLiveDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 		{"the revision fence", "document_block_versions", "with head as (", holdTable("document_block_versions")},
 		{"the block nodes", "graph_nodes", seedNodeWrite, f.holdLiveBlockNode},
 		{"the block rows", "document_blocks", "insert into document_blocks (", holdTable("document_blocks")},
+		{"the decisions-forms settlement", "refs_decisions_forms_seed_owed", "with seed as (delete from refs_decisions_forms_seed_owed", holdTable("refs_decisions_forms_seed_owed")},
 		// The issue's row, `for no key update`, comes first in the event's append
 		// (events.Broker's lockEventOwner), and the table is held at the insert after it.
 		{"the issue's issue.created", "events", "with appended as ( insert into events", holdTable("events")},

@@ -629,7 +629,6 @@ test("each route is the GET its operationId names in the contract, as its reads 
     issueAsks: "/api/v2/issues/{key}/asks",
     issueChecks: "/api/v2/issues/{key}/checks",
     issueComments: "/api/v2/issues/{key}/comments",
-    issueDecisions: "/api/v2/issues/{key}/decisions",
     issueMessages: "/api/v2/issues/{key}/messages",
     priorities: "/api/v2/priorities",
     projects: "/api/v2/projects",
@@ -669,7 +668,7 @@ const STAND_IN_KINDS: readonly [string, number][] = [
   ["priorities", 14],
   // issue-artifacts-0.json's spec, its one item with primary true: 4 requirement blocks.
   ["largest_issue.requirements", 4],
-  // No decision block in the spec, and no artifact of role decisions, so no decisions read.
+  // No decision block in the spec.
   ["largest_issue.decisions", 0],
   // No ask block in the spec.
   ["largest_issue.questions", 0],
@@ -725,23 +724,33 @@ test("the census reads each kind from the captured answers: projects", async () 
   ).toEqual(Array.from({ length: 24 }, () => [3_042, 2_746]));
 });
 
-test("the census reads each kind from the captured answers: decisions.md", async () => {
-  // A copy of the first artifacts page whose first plain document is the issue's decisions.md:
-  // its sections, issue-decisions.json's total 23, count as decisions beside the spec's 0
-  // decision blocks.
+test("the census counts only spec decision blocks, not a legacy document or answered asks", async () => {
+  // The Decisions route's captured total is 23. Neither it nor blocks in a non-primary document
+  // contribute: only the two decision blocks added to the spec count.
   const page = structuredClone(fixture("issue-artifacts-0")) as {
     items: Record<string, unknown>[];
   };
+  const spec = page.items.find((item) => item.kind === "doc" && item.primary);
+  expect(spec, "the first page holds the spec").toBeDefined();
+  if (spec !== undefined) {
+    spec.blocks = [...(spec.blocks as unknown[]), { type: "decision" }, { type: "decision" }];
+  }
   const plain = page.items.find(
     (item) => item.kind === "doc" && item.role === null && !item.primary
   );
   expect(plain, "the first page holds a plain document").toBeDefined();
-  if (plain !== undefined) plain.role = "decisions";
+  if (plain !== undefined) {
+    plain.role = "decisions";
+    plain.blocks = [{ type: "decision" }];
+  }
   const standIn = startStandIn({ "/api/v2/issues/{key}/artifacts?include=blocks&limit=20": page });
   try {
     const reader = dispatchReader({ baseUrl: standIn.url, token: STAND_IN_TOKEN });
     const census = await takeCensus(reader, STAND_IN_TAKEN_AT);
-    expect(census.largest_issue.decisions.count).toBe(23);
+    expect(census.largest_issue.decisions.count).toBe(2);
+    expect(
+      standIn.requests.filter((request) => request.pattern.endsWith("/decisions"))
+    ).toEqual([]);
   } finally {
     standIn.stop();
   }

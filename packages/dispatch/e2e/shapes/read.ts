@@ -165,7 +165,6 @@ export const ROUTES = {
   issueAsks: routePattern("getApiV2IssuesByKeyAsks"),
   issueChecks: routePattern("getApiV2IssuesByKeyChecks"),
   issueComments: routePattern("getApiV2IssuesByKeyComments"),
-  issueDecisions: routePattern("getApiV2IssuesByKeyDecisions"),
   issueMessages: routePattern("getApiV2IssuesByKeyMessages"),
   priorities: routePattern("getApiV2Priorities"),
   projects: routePattern("getApiV2Projects"),

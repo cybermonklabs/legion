@@ -307,18 +307,15 @@ async function readLargestIssue(
   if (plans.length > 1) throw new Error(`${key} holds ${plans.length} plans`);
   const spec = blockTypes(specs[0]);
   const plan = blockTypes(plans[0] ?? { blocks: [] });
-  // The sections of its decisions.md, where it holds one, are decisions beside the spec's
-  // decision blocks: every section the route lists, a replaced one included.
-  const decisionsMd = documents.some((document) => member(document, "role") === "decisions")
-    ? await totalOf(request, ROUTES.issueDecisions, { limit: 1 }, { key })
-    : 0;
+  // Count only the spec's decision blocks, as include=blocks lists them. The Decisions route's
+  // total also includes answered question asks and decision blocks in the issue's other documents.
   const { items: comments } = await pagedItems(request, ROUTES.issueComments, {}, LIST_PAGE, {
     key,
   });
   const { posts, replies, text_comments: textComments } = commentKinds(comments);
   return {
     requirements: spec.get("requirement") ?? 0,
-    decisions: (spec.get("decision") ?? 0) + decisionsMd,
+    decisions: spec.get("decision") ?? 0,
     questions: spec.get("ask") ?? 0,
     headings: spec.get("heading") ?? 0,
     paragraphs: spec.get("paragraph") ?? 0,
@@ -472,8 +469,7 @@ export async function takeCensus(reader: DispatchReader, takenAt: Date): Promise
 
   const largestSources: Record<LargestIssueKind, string> = {
     requirements: "the requirement blocks of its spec, the document with primary true",
-    decisions:
-      "the decision blocks of its spec, and the sections of GET /api/v2/issues/{key}/decisions?limit=1 (total) where it holds a decisions.md",
+    decisions: "the decision blocks of its spec alone, read with include=blocks",
     questions: "the ask blocks of its spec",
     headings: "the heading blocks of its spec",
     paragraphs: "the paragraph blocks of its spec",

@@ -302,6 +302,7 @@ function rowIds(context: ClassContext): Readonly<Record<string, unknown>> {
     login: context.readerLogin,
     project: context.projectKey,
     project_key: context.projectKey,
+    ref_key: `${context.subjectIssue}/${context.specSlug}`,
     session: context.rosterSession,
     session_id: context.rosterSession,
     target: `session:${context.rosterSession}`,
@@ -713,6 +714,13 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
     "project",
     ofA("deploy.recorded"),
     internal("delivery/deploys.go:130")
+  ),
+  "document.retired": hook(
+    "document.retired",
+    "subject",
+    // A's spec, which plays no role, so the payload names none.
+    (context) => templatedPayload("document.retired", { ...rowIds(context), role: undefined }),
+    `${internal("docs/retire.go:163")}: the server retires a document only in the decisions step (docs/decision_restore.go:515), once it has converted every section of an issue's decisions document, and no write makes a decisions document now (409 DECISIONS_ARE_NODES)`
   ),
   "handoff.recorded": hook(
     "handoff.recorded",

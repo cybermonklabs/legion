@@ -99,9 +99,9 @@ func assertSettledForServerStart(t *testing.T, database *store.Store) {
 }
 
 // settledRecords reads every owed-state and completion record a server's start reads, before any
-// pass or fill runs, and answers each that stands owed, naming the record: the four tables a pass
-// drains holding no row, the decisions step owing nothing (graphcensus.AsksOwed), no issue's task
-// count drifted (docs.TaskProgressDrift, an issue with no primary document among them), the five
+// pass or fill runs, and answers each that stands owed, naming the record: the tables a pass
+// drains holding no row, the decisions step owing no backfill, restore or conversion, no issue's
+// task count drifted (docs.TaskProgressDrift, an issue with no primary document among them), the five
 // fills' records done, the display tree fill done at this build's version, the keyword fill's
 // cursor at the newest event under this build's rules, and the coverage counts filled.
 func settledRecords(t *testing.T, database *store.Store) []string {
@@ -113,7 +113,10 @@ func settledRecords(t *testing.T, database *store.Store) []string {
 		{"session_titles_backfill", "its progress row, which Store.FillSessionTitles deletes once it has filled session_titles"},
 		{"issue_sessions_fill", "its progress row, which Store.FillIssueSessions deletes once it has filled issue_sessions"},
 		{"refs_forms_owed", "the texts docs.Service.ReconcileRefsForms indexes again with the reference forms"},
+		{"refs_decisions_forms_owed", "the texts docs.Service.ReconcileRefsForms indexes again with the Decisions page's reference forms"},
+		{"refs_decisions_forms_seed_owed", "the stored texts the migration owed an index with the Decisions page's reference forms"},
 		{"doc_compaction_owed", "the documents docs.Service.RunCompactionSweep folds at its start tick"},
+		{"artifact_retirements", "the documents the decisions step would retire after converting their decisions to spec blocks"},
 	} {
 		var rows int
 		if err := pool.QueryRow(ctx, `select count(*) from `+table.name).Scan(&rows); err != nil {
@@ -127,6 +130,27 @@ func settledRecords(t *testing.T, database *store.Store) []string {
 		t.Fatalf("graphcensus.AsksOwed: %v", err)
 	} else if asks {
 		owed = append(owed, "graphcensus.AsksOwed answers true: an asks or ask_followers row names no node, which docs.DecisionStep.Boot states before the server listens")
+	}
+	for _, record := range []struct{ name, query string }{
+		{"decisions_documents()", `select count(*) from decisions_documents()`},
+		{"projects.gated_steps containing decisions", `select count(*) from projects where 'decisions' = any(gated_steps)`},
+	} {
+		var rows int
+		if err := pool.QueryRow(ctx, record.query).Scan(&rows); err != nil {
+			t.Fatalf("count %s: %v", record.name, err)
+		}
+		if rows != 0 {
+			owed = append(owed, fmt.Sprintf("%s holds %d rows before any pass runs, want 0: the decisions step's restore and conversion would change them", record.name, rows))
+		}
+	}
+	restore, err := graphcensus.ReadRestoreWork(ctx, pool)
+	if err != nil {
+		t.Fatalf("graphcensus.ReadRestoreWork: %v", err)
+	}
+	for _, work := range restore {
+		if work.Shape == graphcensus.RestoreReturns {
+			owed = append(owed, fmt.Sprintf("graphcensus.ReadRestoreWork owes RestoreReturns for %s's ask %s at %s before any pass runs", work.Issue, work.Ask, work.Address))
+		}
 	}
 	var drifted int
 	if err := pool.QueryRow(ctx, `select count(*) from issues i where `+docs.TaskProgressDrift).Scan(&drifted); err != nil {

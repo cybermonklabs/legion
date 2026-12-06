@@ -251,11 +251,8 @@ async function readLargestIssue(
   if (plans.length > 1) throw new Error(`${key} holds ${plans.length} plans`);
   const spec = blockTypes(specs[0] ?? { blocks: [] });
   const plan = blockTypes(plans[0] ?? { blocks: [] });
-  // The sections of its decisions.md, read as the Decisions view reads them, beside the spec's
-  // decision blocks.
-  const decisionsMd = documents.some((document) => member(document, "role") === "decisions")
-    ? await reads.total(ROUTES.issueDecisions, { limit: 1 })
-    : 0;
+  // Count only the spec's decision blocks, as include=blocks lists them. The Decisions route's
+  // total also includes answered question asks and decision blocks in the issue's other documents.
   const { items: comments } = await reads.items(ROUTES.issueComments, {}, LIST_PAGE);
   const { posts, replies, text_comments: textComments } = commentKinds(comments);
   const asks = await reads.total(ROUTES.issueAsks, { limit: 1, state: "all" });
@@ -263,7 +260,7 @@ async function readLargestIssue(
   const resolved = await reads.total(ROUTES.issueAsks, { limit: 1, state: "resolved" });
   return {
     requirements: spec.get("requirement") ?? 0,
-    decisions: (spec.get("decision") ?? 0) + decisionsMd,
+    decisions: spec.get("decision") ?? 0,
     questions: spec.get("ask") ?? 0,
     headings: spec.get("heading") ?? 0,
     paragraphs: spec.get("paragraph") ?? 0,

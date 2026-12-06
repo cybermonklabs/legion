@@ -138,9 +138,11 @@ function eventsAnswer(log: readonly LoggedEvent[], query: URLSearchParams): Resp
  *  event log is the captured page of the day's events with `below` under it. */
 function startStandIn({
   below = [],
+  answers = {},
   empty: emptyAnswers = false,
 }: {
   readonly below?: readonly LoggedEvent[];
+  readonly answers?: Readonly<Record<string, unknown>>;
   readonly empty?: boolean;
 } = {}): StandIn {
   const requests: { sent: string; status: number }[] = [];
@@ -152,6 +154,7 @@ function startStandIn({
     const url = new URL(request.url);
     const sorted = [...url.searchParams].sort(([one], [other]) => one.localeCompare(other));
     const sent = `${url.pathname}?${sorted.map(([name, value]) => `${name}=${value}`).join("&")}`;
+    if (sent in answers) return Response.json(answers[sent]);
     if (emptyAnswers) {
       const limit = Number(url.searchParams.get("limit") ?? 50);
       const total = url.pathname === "/api/v2/events" ? null : 0;
@@ -235,8 +238,7 @@ const READ_KINDS: readonly [string, number][] = [
   ["priorities", 14],
   // SHAPE-4 reads INFRA-7690's artifacts, issue-artifacts-0, -20 and -40.json: its spec, its one
   // item with primary true, holds 4 requirement blocks, no decision block, no ask block, 8 heading
-  // blocks, 31 paragraph blocks and no table block; no artifact has the role decisions, so no
-  // decisions are read; the item of role plan holds 1 plan_task block.
+  // blocks, 31 paragraph blocks and no table block; the item of role plan holds 1 plan_task block.
   ["largest_issue.requirements", 4],
   ["largest_issue.decisions", 0],
   ["largest_issue.questions", 0],
@@ -302,6 +304,36 @@ test.each(READ_KINDS)(
 test("verify reads each kind from the captured answers: no kind beyond the table", async () => {
   const { reading } = await sharedReading();
   expect(Object.keys(reading).sort()).toEqual(READ_KINDS.map(([kind]) => kind).sort());
+});
+
+test("verify counts spec decision blocks alone even while a legacy decisions document stands", async () => {
+  const page = structuredClone(fixture(censusFixtures, "issue-artifacts-0")) as {
+    items: Record<string, unknown>[];
+  };
+  const spec = page.items.find((item) => item.kind === "doc" && item.primary);
+  expect(spec, "the first page holds the spec").toBeDefined();
+  if (spec !== undefined) {
+    spec.blocks = [...(spec.blocks as unknown[]), { type: "decision" }, { type: "decision" }];
+  }
+  const plain = page.items.find(
+    (item) => item.kind === "doc" && item.role === null && !item.primary
+  );
+  expect(plain, "the first page holds a plain document").toBeDefined();
+  if (plain !== undefined) {
+    plain.role = "decisions";
+    plain.blocks = [{ type: "decision" }];
+  }
+  const standIn = startStandIn({
+    answers: { [`/api/v2/issues/${subjects.largest_issue}/artifacts?include=blocks&limit=20`]: page },
+  });
+  try {
+    const reader = dispatchReader({ baseUrl: standIn.url, token: harnessAgentToken });
+    const reading = await readShape(reader.request, subjects);
+    expect(reading["largest_issue.decisions"]).toBe(2);
+    expect(standIn.requests.filter((request) => request.sent.includes("/decisions?"))).toEqual([]);
+  } finally {
+    standIn.stop();
+  }
 });
 
 test("the day's events stop at the first event that is not the roster's in the day", async () => {

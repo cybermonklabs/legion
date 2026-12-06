@@ -286,7 +286,7 @@ func TestSeedAtTheCiCounts(t *testing.T) {
 			found, count int
 		}{
 			{"requirements", blocksOf(spec, "requirement"), largest.Requirements},
-			{"decisions", blocksOf(spec, "decision") + blocksOf(role(model.ArtifactRoleDecisions), "heading"), largest.Decisions},
+			{"decisions", blocksOf(spec, "decision"), largest.Decisions},
 			{"questions", blocksOf(spec, "ask"), largest.Questions},
 			{"headings", blocksOf(spec, "heading"), largest.Headings},
 			{"paragraphs", blocksOf(spec, "paragraph"), largest.Paragraphs},
@@ -981,6 +981,8 @@ var leftOut = []leftOutValue{
 	{table: "block_refs", column: "created_at", rows: ofLiveDocument("artifact_id"),
 		writer: "the document service's block index, at its statement's now() (docs.Service.IndexDocumentReferences)"},
 	{table: "comment_blocks", column: "created_at", writer: "the column's default, now()"},
+	{table: "doc_ask_block_authors", column: "recorded_at", rows: ofLiveDocument("artifact_id"),
+		writer: "the credited decision block's durable author record, whose recorded_at column defaults to now() (docs.askAuthorsStatement, migration 20261101181501); the seed supplies its block id and actor, which remain compared"},
 	{table: "doc_updates", column: "update", part: "its client id and clock, but in a grown document's editing-room updates",
 		writer: "the document service's ygo update: compared in its decoded content (decoded_content), left out in its client id and clock, which the service's own CRDT documents draw (crdt.New in docs' encodeDocumentTree for SeedText, and in ygo's provider/websocket server.go for the room a settlement writes into; docs.decodeStoredState). An editing-room update of a document grown past the new-document limit is the seed's (growLiveDocument): it is compared struct by struct as well (editing_room_update), its client id and clocks included, but for the client id of the document's creation, which an origin of its first update names"},
 	{table: "doc_updates", column: "created_at", writer: "the column's default, now()"},

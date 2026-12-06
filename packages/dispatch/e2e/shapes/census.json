@@ -751,7 +751,7 @@
     "decisions": {
       "count": 0,
       "date": "2026-12-06T02:14:52Z",
-      "source": "Of INFRA-1196: the decision blocks of its spec, and the sections of GET /api/v2/issues/{key}/decisions?limit=1 (total) where it holds a decisions.md; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
+      "source": "Of INFRA-1196: the decision blocks of its spec alone, read with include=blocks; the count is unchanged from the recorded census, with no new production read; read at 2026-12-06T02:14:52Z with Dispatch serving 7db24532eaa3c8c4a61b0e116f3ee6e60ffbc83f, the commit of the program dispatch in GET /api/v2/deploys?repo=cybermonklabs/legion."
     },
     "questions": {
       "count": 11,

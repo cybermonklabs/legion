@@ -114,6 +114,9 @@ bun run census:data --group reads --against origin/main
 `bun run measure:tab-work` measures what five tabs of one reader cost the real server, for each event type of `DISPATCH_EVENT_TYPES`, and prints one `tab-work` line for each page.
 The tabs are A's issue page, the Inbox with its reading pane on one of A's asks, the board of project P, the agents page with one agent's view, and A's spec opened to read.
 Each window holds one event of its class, made by the product write that makes it or by the test hook that publishes an event of a given type, and a closing event on project M, which no tab shows.
+A window opens only once the measure's own subscription has received every event at or below the `event_head` that `GET /auth/whoami` answers just before it, and the tabs have flushed the work of each such event that reached that subscription after the clock last flushed, so that no earlier write's late event counts as the window's.
+A window that waits for this past 600 s is UNKNOWN, naming the first event the subscription did not receive or that the head could not be read.
+Every event above the head read just before the open was committed after that read, so it is in the window wherever the subscription received it, and a second event among them makes the window UNKNOWN.
 The reads an event changed are judged by the server's answers before and after the window, as the tab's viewer.
 
 ```bash

@@ -64,6 +64,23 @@
  * sockets holds the events view and was sent its `events_start`. A view of a kind that
  * `packages/contracts/src/dispatch-api-live.ts` does not name is UNKNOWN for the page: the measure
  * cannot tell which events reach it.
+ *
+ * THE OPEN. A window holds exactly one event of its class, so no event committed before it opens
+ * may reach the observer inside it: the frame of such an event still reaches the tabs inside the
+ * window, and every request it starts would count as the class's. Just before a window opens, the
+ * measure reads `event_head` from `GET /auth/whoami`, the id at or below which every event is
+ * final, and opens the window only once the observer has received every event at or below it
+ * (`windowOpen`). An event at or below the head that the observer received after the clock last
+ * flushed may have reached a tab after the clock ran, and the clock stands paused, so its refreshes
+ * would start inside the window: the measure first runs the flush for it, places the window again
+ * and reads the head again, at most `MAX_OPEN_FLUSHES` times. The wait is bounded by the marker's
+ * (`SILENCE_WAITS.marker`, `e2e/tab-work/bounds.ts`), and a bound that passes makes the window
+ * UNKNOWN, naming the first event the observer did not receive, or that the head could not be read.
+ * The window's events begin at the observer's first event above the head read just before the
+ * open (`observedFromHead`): each such event was committed after that read, so it is in the window
+ * and is judged as the window's events are, even where the observer received it before the clock
+ * step that opens the window. Where the head could not be read or the wait passed its bound, the
+ * window's events begin where the observer stands once that clock step is done.
  */
 
 import type { EventType, LiveView } from "@legion/contracts";
@@ -655,6 +672,64 @@ export function accountSpan(
 }
 
 // ---------------------------------------------------------------------------------------------
+// The open
+
+/** The most flushes the measure runs before one window opens, for events that reached the
+ *  observer after the clock last flushed (`windowOpen`): a late event's refreshes can start a tab's
+ *  own write, whose event can come late in turn, and the refreshes of that one start no write. The
+ *  bound leaves one round past that; a window that needs more is UNKNOWN. */
+export const MAX_OPEN_FLUSHES = 3;
+
+/** What the observer holds as a window is about to open: the id its events view first started
+ *  after, every event it has received since, in id order (`e2e/tab-work/observer.ts`), and how
+ *  many of those it had received as the clock last flushed. */
+export interface ObserverHolding {
+  readonly startedAfter: bigint;
+  readonly events: readonly EventReading[];
+  readonly flushedThrough: number;
+}
+
+/** What the measure does before a window opens. */
+export type WindowOpen =
+  /** Every event at or below the head reached the observer before the clock last flushed: open. */
+  | { readonly open: "ready" }
+  /** The observer has not received the event `eventId`, at or below the head: wait for it. */
+  | { readonly open: "wait"; readonly eventId: string }
+  /** Each event of `late` is at or below the head and reached the observer after the clock last
+   *  flushed, so the tabs may not have done its work: flush, place the window again, read the head
+   *  again and ask again. */
+  | { readonly open: "flush"; readonly late: readonly EventReading[] };
+
+/** Whether a window may open over `head`, the `event_head` that `GET /auth/whoami` answered just
+ *  before it (every event at or below it is final), and what the observer holds (`held`). The
+ *  events view sends every event in id order, so the observer has received every event at or
+ *  below the head once it holds one at or above it, or where the head is at or below the id it
+ *  started after; until then, the first id it has not received is the one after the newest it
+ *  holds. Ids compare as integers, never as text. */
+export function windowOpen(head: bigint, held: ObserverHolding): WindowOpen {
+  const newest = held.events.at(-1);
+  const through = newest === undefined ? held.startedAfter : BigInt(newest.eventId);
+  if (through < head) return { eventId: String(through + 1n), open: "wait" };
+  const late = held.events
+    .slice(held.flushedThrough)
+    .filter((event) => BigInt(event.eventId) <= head);
+  return late.length === 0 ? { open: "ready" } : { late, open: "flush" };
+}
+
+/** Where a window that opened over `head` begins in the observer's events `events`: at its first
+ *  event above the head, or at their end where it holds none. A window opens only once the
+ *  observer holds every event at or below the head (`windowOpen`), and the events view sends
+ *  events in id order, so every event from there on was committed after the head was read. */
+export function observedFromHead(events: readonly EventReading[], head: bigint): number {
+  let from = events.length;
+  for (; from > 0; from -= 1) {
+    const event = events[from - 1];
+    if (event === undefined || BigInt(event.eventId) <= head) break;
+  }
+  return from;
+}
+
+// ---------------------------------------------------------------------------------------------
 // The window
 
 export type WindowPhase =
@@ -743,7 +818,8 @@ function isMarker(state: WindowState, event: EventReading): boolean {
   return event.eventId === state.markerEventId && event.projectKey === state.markerProject;
 }
 
-function describeEvent(event: EventReading): string {
+/** An event as a window's UNKNOWN names it: its id, its type and its owner. */
+export function describeEvent(event: EventReading): string {
   const owner = event.issueKey ?? event.projectKey ?? "no owner";
   return `event ${event.eventId} (${event.eventType} on ${owner})`;
 }

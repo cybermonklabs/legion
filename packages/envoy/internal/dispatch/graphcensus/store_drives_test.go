@@ -527,6 +527,7 @@ func seedShapeDrive(t *testing.T) StoreDrive {
 			{refs.BlockNodeKind, refs.TupleInDocument}:                {"block"},
 			{refs.BlockNodeKind, graphstore.TuplePartOf}:              {"block"},
 			{refs.BlockNodeKind, "serves"}:                            {"block_ref"},
+			{refs.BlockNodeKind, graphstore.TupleDecidedBy}:           {"decision"},
 			{graphstore.KindAsk, graphstore.AttributeVisibility}:      {graphstore.KindAsk},
 			{graphstore.KindAsk, graphstore.AttributeState}:           {graphstore.KindAsk},
 			{graphstore.KindAsk, graphstore.AttributeProject}:         {graphstore.KindAsk},

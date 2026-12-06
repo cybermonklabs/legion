@@ -35,9 +35,9 @@ type ProjectCounts struct {
 
 // LargestIssueCounts are the INFRA-1196-shaped issue: each kind of #4259's LARGEST_SHAPE, as the
 // census reads it (e2e/shapes/census.ts's readLargestIssue), and its open asks. Its spec holds
-// the requirement, ask (Questions), heading, paragraph and table blocks, and its decisions.md the
-// sections its decisions are; its Verification document the check blocks; its plan the plan_task
-// blocks. Asks are its asks in every state, AnsweredAsks, ResolvedAsks and OpenAsks together, its
+// the requirement, decision, ask (Questions), heading, paragraph and table blocks; its Verification
+// document the check blocks; its plan the plan_task blocks. Asks are its asks in every state,
+// AnsweredAsks, ResolvedAsks and OpenAsks together, its
 // question blocks' asks among the answered ones. Posts are its comments with no reply_to and no
 // anchor, Replies those with a reply_to, and TextComments those with an anchor and no reply_to.
 type LargestIssueCounts struct {
@@ -319,6 +319,8 @@ func (c ShapeCounts) validate() error {
 	if largest.Replies > 0 && largest.Posts == 0 {
 		return fmt.Errorf("largest_issue.replies is %d and largest_issue.posts 0: a reply answers a post", largest.Replies)
 	}
+	// Only requirements and questions require a paragraph. Decisions hold a code block, so they
+	// consume none of the paragraph count, even at ci's floor of requirements plus questions.
 	if nested := largest.Requirements + largest.Questions; largest.Paragraphs < nested {
 		return fmt.Errorf("largest_issue.paragraphs is %d, below the %d paragraphs its largest_issue.requirements (%d) and largest_issue.questions (%d) hold: a requirement block holds its words as a paragraph, and a question block its question",
 			largest.Paragraphs, nested, largest.Requirements, largest.Questions)
@@ -542,10 +544,9 @@ type shapeFilePlan struct {
 // from baseTime to shapeEnd in plan order (shapeTimeAt), M last, at shapeEnd, and a done issue is
 // closed seedSpan/10 after it opens or at shapeEnd, whichever comes first.
 //
-// The documents are A's spec, the INFRA-1196-shaped issue's spec, Verification document, plan and,
-// where it holds a decision, decisions.md, and every document of each copy, all written through
-// the document service; and one primary document of each other issue, written as rows
-// (documentPlan.Small).
+// The documents are A's spec, the INFRA-1196-shaped issue's spec (its decisions included),
+// Verification document and plan, and every document of each copy, all written through the
+// document service; and one primary document of each other issue, written as rows (documentPlan.Small).
 //
 // The asks of A come first, open and waiting on the project's default assignee, bob. The other
 // open asks follow, round-robin over P's open issues from SHAPE-2 on, skipping the
@@ -671,7 +672,7 @@ func newShapePlan(counts ShapeCounts) (*shapePlan, error) {
 	shape.largestSpec = addDocument(largest, shapeSpecSlug, true, &liveSpecPlan{
 		Actor: shapeReaderActor, Markdown: largestSpecMarkdown(largestCounts, questions), Name: "spec.md",
 		Blocks: largestCounts.Requirements + largestCounts.Questions + largestCounts.Headings +
-			largestCounts.Paragraphs + largestCounts.Tables,
+			largestCounts.Paragraphs + largestCounts.Tables + 2*largestCounts.Decisions,
 	})
 	shape.liveDocuments = append(shape.liveDocuments, shape.largestSpec,
 		addDocument(largest, model.RoleDocumentSlugs[model.ArtifactRoleVerification], false, &liveSpecPlan{
@@ -682,13 +683,6 @@ func newShapePlan(counts ShapeCounts) (*shapePlan, error) {
 			Actor: shapeReaderActor, Markdown: largestPlanMarkdown(largestCounts),
 			Name: "plan.md", Role: model.ArtifactRolePlan, Blocks: 2 * largestCounts.PlanTasks,
 		}))
-	if largestCounts.Decisions > 0 {
-		shape.liveDocuments = append(shape.liveDocuments,
-			addDocument(largest, model.RoleDocumentSlugs[model.ArtifactRoleDecisions], false, &liveSpecPlan{
-				Actor: shapeReaderActor, Markdown: largestDecisionsMarkdown(largestCounts),
-				Name: "decisions.md", Role: model.ArtifactRoleDecisions, Blocks: 2 * largestCounts.Decisions,
-			}))
-	}
 	for position, copy := range counts.Copies.each() {
 		issue := copyIssues[position]
 		for number, blocks := range copyDocumentBlocks(copy.counts) {
@@ -973,23 +967,24 @@ func questionBlock(id, question string) string {
 }
 
 // largestSpecMarkdown is the INFRA-1196-shaped issue's spec: each of its headings opens a part,
-// and the parts share its plain paragraphs, its requirements (r1, r2, …), its tables and its
-// questions (the question blocks questions names, each a question that offers no option) as
-// evenly as they can, in that order within a part; with no heading, those blocks stand alone.
+// and the parts share its plain paragraphs, its requirements (r1, r2, …), its decisions (d1, d2, …),
+// its tables and its questions (the question blocks questions names, each a question that offers
+// no option) as evenly as they can, in that order within a part; with no heading, those blocks
+// stand alone.
 //
 // Its paragraphs are every paragraph block the document service reads in it (docs.Service.Blocks,
-// which `include=blocks` and the census read): a requirement block holds its words as a
-// paragraph, its content being `paragraph+`, and a question block holds its question as one, so
-// paragraphs less requirements and questions are plain paragraphs, which validate holds to 0 or
-// more. A heading and a table add no paragraph block, a table being one block however many rows
-// and cells it holds. Its decisions are no block of it but the sections of its decisions.md
-// (largestDecisionsMarkdown): this build reads a `decision` block and refuses to write one. The
-// text writes no `#` and no word shaped like an issue key, so the spec cites nothing.
+// which `include=blocks` and the census read): a requirement block holds its words as a paragraph,
+// its content being `paragraph+`, and a question block holds its question as one, so paragraphs less
+// requirements and questions are plain paragraphs, which validate holds to 0 or more. A decision
+// holds its wording in a code block: its content is `block+`, so it adds no paragraph, heading or
+// table to the counts, even at ci's paragraph floor. A heading and a table add no paragraph block,
+// a table being one block however many rows and cells it holds. The text writes no `#` and no word
+// shaped like an issue key, so the spec cites nothing.
 func largestSpecMarkdown(counts LargestIssueCounts, questions []string) string {
 	var blocks []string
 	parts := counts.Headings
 	plain := counts.Paragraphs - counts.Requirements - counts.Questions
-	requirement, paragraph, table, question := 0, 0, 0, 0
+	requirement, decision, paragraph, table, question := 0, 0, 0, 0, 0
 	for part := range max(parts, 1) {
 		if parts > 0 {
 			blocks = append(blocks, fmt.Sprintf("## Part %d\n", part+1))
@@ -1008,6 +1003,10 @@ func largestSpecMarkdown(counts LargestIssueCounts, questions []string) string {
 			requirement++
 			blocks = append(blocks, fmt.Sprintf(":::requirement{#r%d}\nRequirement %d: the reader sees the page within its bound.\n:::\n", requirement, requirement))
 		}
+		for range inPart(counts.Decisions) {
+			decision++
+			blocks = append(blocks, fmt.Sprintf(":::decision{#d%d}\n```\nDecision %d: the ledger keeps its own clock; the mirror reads it.\n```\n:::\n", decision, decision))
+		}
 		for range inPart(counts.Tables) {
 			table++
 			blocks = append(blocks, fmt.Sprintf("| Table %d | Value |\n| --- | --- |\n| ledger | mirror |\n", table))
@@ -1019,18 +1018,6 @@ func largestSpecMarkdown(counts LargestIssueCounts, questions []string) string {
 		}
 	}
 	return strings.Join(blocks, "\n")
-}
-
-// largestDecisionsMarkdown is the INFRA-1196-shaped issue's decisions.md: one `##` section for each
-// of its decisions, a heading naming the choice and a paragraph giving the reason, as the
-// Decisions view reads a decision (api/decisions.go). The census counts these sections among the
-// issue's decisions beside its spec's decision blocks (census.ts's readLargestIssue).
-func largestDecisionsMarkdown(counts LargestIssueCounts) string {
-	sections := make([]string, counts.Decisions)
-	for index := range sections {
-		sections[index] = fmt.Sprintf("## Decision %d: the ledger keeps its own clock\n\nThe mirror reads the ledger's clock, so the ledger keeps it.\n", index+1)
-	}
-	return strings.Join(sections, "\n")
 }
 
 // largestCheckServes is how many requirements check n (from 0) of the INFRA-1196-shaped issue
