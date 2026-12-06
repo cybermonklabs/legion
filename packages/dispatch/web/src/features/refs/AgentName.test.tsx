@@ -11,59 +11,26 @@ import type { Actor, Agent, AgentStateRow } from "../../api/types";
 import { liveDotBg, offlineDotBorder, unknownDotBorder } from "../../theme/shell-classes";
 import { AgentName, AskResolutionLine, askResolutionParts, useAgentText } from "./AgentName";
 import {
+  agentNode,
+  FullListReader,
+  LISTED_ID,
+  listed,
+  mark,
+  newClient,
+  renderWith,
+} from "./agent-name-fixture";
+import {
   AGENT_REGISTRY_POLL_MS,
   type AgentRegistry,
   AgentRegistryPoller,
   agentRegistryPollMs,
   namesValues,
   useAgentRegistry,
-  useAgentRows,
 } from "./agent-registry";
 
-/** One live session, as `GET /api/v1/agents` lists it. */
-function listed(sessionId: string, title: string, lastSeen = Date.now() - 3 * 60_000): Agent {
-  return {
-    session_id: sessionId,
-    state: "live",
-    title,
-    dir: "/w",
-    host: "host",
-    machine_id: "host",
-    roles: [],
-    capabilities: [],
-    last_seen: lastSeen,
-    open_asks: 0,
-    last_activity: null,
-  };
-}
-
-function newClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
-}
-
-/** The state of the page's one states read (a page of fewer than 101 names reads one chunk). */
 function statesState(client: QueryClient) {
   return client.getQueryCache().find({ exact: false, queryKey: ["agent-states"] })?.state;
 }
-
-function renderWith(node: ReactNode, client = newClient()) {
-  const view = render(
-    <MemoryRouter>
-      <QueryClientProvider client={client}>{node}</QueryClientProvider>
-    </MemoryRouter>
-  );
-  return { client, view };
-}
-
-function agentNode(container: HTMLElement, sessionId: string): HTMLElement {
-  const node = container.querySelector<HTMLElement>(`[data-agent-name="${sessionId}"]`);
-  if (node === null) {
-    throw new Error(`no AgentName for ${sessionId}`);
-  }
-  return node;
-}
-
-const LISTED_ID = "abcdef1234567890";
 
 test("a session is named by its live title, else its stored title, else its short id", async () => {
   const agents = spyOn(api, "listAgentStates").mockImplementation(
@@ -244,10 +211,6 @@ test("the control variant keeps the host control around a user or system actor's
   }
 });
 
-function mark(container: HTMLElement, sessionId: string): HTMLElement {
-  return within(agentNode(container, sessionId)).getByRole("img");
-}
-
 test("before any registry read lands, the state is unknown, never not running", async () => {
   const agents = spyOn(api, "listAgentStates").mockReturnValue(
     new Promise<AgentStateRow[]>(() => {})
@@ -287,10 +250,6 @@ test("a registry read that fails before any success leaves the state unknown", a
   }
 });
 
-// A page draws an agent's name in many places. With the states read of that name failed, the
-// first name costs one run of the dashboard's tries, and the names of it that mount after it read
-// the failure that is there rather than ask again: the shell's poller asks it again on its own
-// interval.
 test("names that mount on a failed registry read cost one run of tries, not one each", async () => {
   const agents = spyOn(api, "listAgentStates").mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "listener down" })
@@ -344,7 +303,6 @@ test("a listed session is running, an unlisted one not running, and a failed ref
     );
     const running = mark(view.container, LISTED_ID);
     expect(running.getAttribute("aria-label")).toBe("Running");
-    // The states read gives a live session no seen time (`state-mark` rows below).
     expect(running.getAttribute("title")).toBe("Running");
     expect(running.className).toContain(liveDotBg);
     expect(running.className).not.toContain("border");
@@ -548,7 +506,6 @@ test("the text API names agents by the titles the client holds and fetches nothi
   const emojiId = "fedcba0987654321";
   const flagId = "3456789abcdef012";
   const skinToneId = "456789abcdef0123";
-  // What an earlier states read of the page answered for these sessions.
   seedChunk(client, namesValues({ sessions: [LISTED_ID, emojiId, flagId, skinToneId] }), [
     listed(LISTED_ID, "Planner Bot"),
     listed(emojiId, "🚀 rocket planner"),
@@ -589,94 +546,6 @@ test("the text API names agents by the titles the client holds and fetches nothi
   }
 });
 
-// A session a page names only in text - a title, a dialog's sentence - is named in the page's
-// states read with the names the page draws, so its text says its current title.
-test("a session named only through useAgentText gets its current title from a states read that names it", async () => {
-  const textOnly = "0f0f0f0f0f0f0f0f";
-  const agents = spyOn(api, "listAgentStates").mockImplementation(
-    statesOf([listed(LISTED_ID, "Planner"), listed(textOnly, "Renamed since")])
-  );
-  function Sentence(): ReactNode {
-    return <p data-testid="sentence">{useAgentText(textOnly).sessionText(textOnly, "Stamped")}</p>;
-  }
-  const { view } = renderWith(
-    <>
-      <AgentRegistryPoller />
-      <AgentName actor={{ id: LISTED_ID, kind: "session" }} />
-      <Sentence />
-    </>
-  );
-  try {
-    expect(screen.getByTestId("sentence").textContent).toBe("Stamped");
-    await waitFor(() => expect(screen.getByTestId("sentence").textContent).toBe("Renamed since"));
-    expect(agents.mock.calls.some(([sessions]) => sessions.includes(textOnly))).toBe(true);
-  } finally {
-    view.unmount();
-    agents.mockRestore();
-  }
-});
-
-/** A reader of every session, while mounted: the Agents page, a picker that is open. */
-function FullListReader(): ReactNode {
-  useAgentRows();
-  return null;
-}
-
-// The state mark from either read (R6): a running session drawn from the states read shows no
-// seen time, since its row carries none; drawn while a reader of every session reads the full
-// list, it shows its seen time; an unresponsive one shows its seen time from either.
-test("the state mark: running shows no seen time from a states read and its seen time from the full list; unresponsive shows it from either", async () => {
-  const stalledId = "5a5a5a5a5a5a5a5a";
-  const rows: Agent[] = [
-    listed(LISTED_ID, "Planner"),
-    { ...listed(stalledId, "Stalled", Date.now() - 20 * 60_000), state: "unresponsive" },
-  ];
-  const states = spyOn(api, "listAgentStates").mockImplementation(statesOf(rows));
-  const full = spyOn(api, "listAgents").mockResolvedValue(rows);
-  const names = (
-    <>
-      <AgentName actor={{ id: LISTED_ID, kind: "session" }} />
-      <AgentName actor={{ id: stalledId, kind: "session" }} />
-    </>
-  );
-  const client = newClient();
-  const { view } = renderWith(names, client);
-  try {
-    await waitFor(() =>
-      expect(mark(view.container, LISTED_ID).getAttribute("title")).toBe("Running")
-    );
-    expect(mark(view.container, stalledId).getAttribute("title")).toStartWith(
-      "Unresponsive · seen 20 minutes ago"
-    );
-    expect(full).not.toHaveBeenCalled();
-
-    view.rerender(
-      <MemoryRouter>
-        <QueryClientProvider client={client}>
-          {names}
-          <FullListReader />
-        </QueryClientProvider>
-      </MemoryRouter>
-    );
-    await waitFor(() =>
-      expect(mark(view.container, LISTED_ID).getAttribute("title")).toBe(
-        "Running · seen 3 minutes ago"
-      )
-    );
-    expect(mark(view.container, stalledId).getAttribute("title")).toStartWith(
-      "Unresponsive · seen 20 minutes ago"
-    );
-  } finally {
-    view.unmount();
-    states.mockRestore();
-    full.mockRestore();
-  }
-});
-
-// However many names mount, and whenever they mount (including long after the last read, past
-// the query's 10 s staleTime), the shell's one poller is the only thing that refreshes a read the
-// page already sends: one request of its chunk per 15 s per tab, and, while a reader of every
-// session is open, one of the full list in its place.
 test("names mounted at staggered times plus a full-list reader fetch each read at most once per 15 s", async () => {
   // The test preload imports TanStack before it registers happy-dom, so TanStack takes the run
   // for a server and schedules no refetch interval at all; this test is about that interval.
@@ -698,8 +567,6 @@ test("names mounted at staggered times plus a full-list reader fetch each read a
     return rows;
   });
   const client = newClient();
-  // Mount offsets (ms) of the page's names, which a page draws in one commit, the same sessions
-  // drawn again in other places later, and a reader of every session.
   const mounts: Array<{ at: number; node: ReactNode }> = [
     {
       at: 0,
@@ -737,9 +604,6 @@ test("names mounted at staggered times plus a full-list reader fetch each read a
     }
     await tick(75_000 - elapsed);
 
-    // The poller kept refreshing the page's chunk until the reader of every session came, and no
-    // two requests of either read were closer than one poll apart, however many names mounted in
-    // between; no chunk was read once the full list was.
     expect(statesAt.length).toBeGreaterThanOrEqual(3);
     expect(fullAt.length).toBeGreaterThanOrEqual(3);
     for (const reads of [statesAt, fullAt]) {
@@ -819,14 +683,11 @@ test("the poller keeps its 15 s cadence unless the browser suite set one of its 
   }
 });
 
-/** The 503 Dispatch answers an agents read with while the Envoy listener refills its agent
- *  list. */
 const REFILLING = new ApiError(503, {
   code: "ENVOY_REFILLING",
   error: "The agent list is refilling. Try again in a moment.",
 });
 
-/** The 503 Dispatch answers an agents read with while the Envoy listener does not answer. */
 const UNREACHABLE = new ApiError(503, { error: "Envoy listener unreachable" });
 
 /** Plain label for one client's agent registry state. */
@@ -837,8 +698,6 @@ function registryLabel(registry: AgentRegistry): string {
   return "no answer yet";
 }
 
-/** What one client's registry says of the read its session's state comes from, for a reader of
- *  the cases below. */
 function RegistryReading({ name }: { name: string }): ReactNode {
   const registry = useAgentRegistry({ sessions: [LISTED_ID] });
   return <p data-testid={name}>{registryLabel(registry)}</p>;
@@ -857,12 +716,8 @@ function readings(client: QueryClient, names: readonly string[]): ReactNode {
   );
 }
 
-// INFRA-3135, round 29 (the architect's ruling of 2026-11-26 04:2xZ): the reason a failed agents
-// read gave is kept in its own client, never in one value the module holds for every client. The
-// query clears its own error while a later read is out, so a page that redraws in that window
-// reads the kept reason - and two pages of the app, each with its own client, must never read
-// each other's. Here the second client's read failed as unreachable and the first's as refilling
-// after it: with one value for both, the second would call its own failure a refilling list.
+// TanStack clears its own error during a later read. Retain the reason per client so one page's
+// refilling failure cannot replace another page's unreachable failure.
 test("the reason a failed agent list gave is its own client's", async () => {
   const listAgentStates = spyOn(api, "listAgentStates");
   const first = newClient();
@@ -900,14 +755,9 @@ test("the reason a failed agent list gave is its own client's", async () => {
   }
 });
 
-// INFRA-3135, the tester's browser row at 6bc4f99c (`e2e/table-controls.e2e.ts`: the List "still
-// says the list is refilling while a poll is out five minutes on"), by the architect's rule that
-// the reason stands, whatever time passes, until a read naming the session succeeds. A read that
-// has only ever failed clears its own error while each later read is out; a reason kept where the
-// query client collects it on its own clock - an entry no view observes goes five minutes after
-// it was made - left a view that drew in that window, five minutes on, naming the listener
-// unreachable. The test preload makes TanStack take the run for a server, whose cache collects
-// nothing, so this case runs as a browser does, on the fake clock.
+// Unobserved query entries can be collected after five minutes; a settled failure must outlive
+// that timer. The preload makes TanStack act as a server, which collects nothing, so use browser
+// mode and a fake clock here.
 test("a list that has only failed as refilling still says so while a read is out five minutes on", async () => {
   const wasServer = environmentManager.isServer();
   environmentManager.setIsServer(() => false);
@@ -979,10 +829,6 @@ test("once a read of the list succeeds, a later failure names its own reason, no
   }
 });
 
-// The reason kept is the latest failure of the read a view's states come from, whichever views
-// were mounted when it came. While a reader of every session is open, the shell's poller reads the
-// full list and every state comes from it; a registry view that mounts while a later read of it is
-// out names the failure that read followed, never the one the last registry view saw.
 test("a registry view that mounts while a read is out names the latest failure, which no registry view saw", async () => {
   const listAgents = spyOn(api, "listAgents").mockRejectedValue(UNREACHABLE);
   const client = newClient();
