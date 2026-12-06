@@ -6417,7 +6417,8 @@ A previously marked attempt still appears in the answer but receives no new writ
 `nothing_to_stop` changes nothing.
 `cannot_stop` includes the session's reason.
 No responder, a reply timeout or an invalid reply returns `409 AGENT_NO_ANSWER`, which does not trigger a keyed retry.
-A timeout warns that the turn may still stop.
+Its `cause` says which: `no_responder` when no session listened, so nothing stopped; `timeout` when the session did not answer in time; `unreadable` when the session answered with a frame the route cannot read.
+A timeout warns that the turn may still stop, and the live view says the same for `timeout` and `unreadable`.
 Dispatch cannot recall a publish already in progress.
 While serving, Dispatch accepts a valid late reply for up to one minute after the five-second wait without changing the HTTP reply.
 Dispatch skips late collection if shutdown is already in progress.
@@ -6437,7 +6438,8 @@ Each item below names a rule, then what a caller meets.
 
 - Refusals
 
-  Every refusal is `{code, error}`, the code a constant of one list (`internal/dispatch/api/apicode`), and one condition answers one code on every route: a loop through parents and one through dependencies are both `409 ISSUE_CYCLE`.
+  Every refusal carries at least `{code, error}`, the code a constant of one list (`internal/dispatch/api/apicode`), and one condition answers one code on every route: a loop through parents and one through dependencies are both `409 ISSUE_CYCLE`.
+  A refusal also carries the fields its route declares, such as `current` and `mismatches` on a stale edit (`editPreconditionError`) and `cause` on the stop route's `409 AGENT_NO_ANSWER`.
   `/api/v1` keeps its own codes, each rendered from the same constant under the name and status `/api/v1` gave it.
 
 - The query and the body
