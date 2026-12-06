@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // rowDrive is how a drive sends one GET row of the table on the seeded store (newDriveWorld) and
@@ -88,6 +89,22 @@ const searchRecorded = "the id of the search's own record, which each search mak
 const postHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+id,\s*body,\s*edited_by,\s*edited_at\s+from\s+post_body_history\b`
 
 var projectControllerReadStatement = statementOf(`\bfrom\s+projects\s+p\s+left\s+join\s+project_controllers\b`)
+
+// accessorVersionRead is a read of document versions through the versions accessor: a select of
+// artifact_versions v whose second column is the accessor's text (versions.TextOf) and whose list
+// ends at the column last, reading the artifact $1::uuid where v.number matches number. The
+// accessor's reads by number share that head and that where clause, so last tells them apart:
+// versions.Version's list ends at the v.sha256 a read of a version answers, versions.Text's and
+// versions.Texts' at v.renderer_version.
+func accessorVersionRead(last, number string) *regexp.Regexp {
+	return statementOf(`\bselect\s+v\.number,\s*` + regexp.QuoteMeta(versions.TextOf("v")) + `,.*\b` + last +
+		`\s+from\s+artifact_versions\s+v\s+where\s+v\.artifact_id\s*=\s*\$1::uuid\s+and\s+v\.number\s*=\s*` + number)
+}
+
+// versionRead is versions.Version's statement, the read of a document's version with the metadata
+// its answer carries, which each route that answers a version by its number runs on a document
+// (serveArtifactVersion).
+var versionRead = accessorVersionRead(`v\.sha256`, `\$2\b`)
 
 // readRowDrives is the drive of every read row of the table (readWritesNothing), keyed
 // "GET <pattern>", as a route names itself: the request that shows the row writes nothing a read may
@@ -248,25 +265,27 @@ var readRowDrives = map[string]rowDrive{
 		statement: statementOf(`\bselect\s+h\.version,\s*coalesce\(u\.xmin::text`)},
 	"GET /api/v1/artifacts/{id}/text": {target: "/api/v1/artifacts/$notes/text?blocks=true", statement: statementOf(`\bselect\s+max\(number\)\s+from\s+artifact_versions\b`)},
 	"GET /api/v1/artifacts/{id}/versions/{number}": {target: "/api/v1/artifacts/$notes/versions/1",
-		statement: statementOf(`\bfrom\s+artifact_versions\s+v\s+where\s+v\.artifact_id\s*=\s*\$1\s+and\s+v\.number\s*=\s*\$2\b`)},
+		statement: versionRead},
+	// versions.Texts, the one read of both versions the change set compares.
 	"GET /api/v1/artifacts/{id}/changes": {target: "/api/v1/artifacts/$notes/changes?from=1&to=2",
-		statement: statementOf(`\bfrom\s+artifact_versions\s+where\s+artifact_id\s*=\s*\$1::uuid\s+and\s+number\s*=\s*any\(\$2::int\[\]\)`)},
+		statement: accessorVersionRead(`v\.renderer_version`, `any\(\$2::int\[\]\)`)},
+	// versions.Text, the read of the version the spec form is shown of.
 	"GET /api/v1/artifacts/{id}/spec-form": {target: "/api/v1/artifacts/$notes/spec-form?version=1",
-		statement: statementOf(`\bselect\s+coalesce\(markdown,\s*''\)\s+from\s+artifact_versions\s+where\s+artifact_id\s*=\s*\$1\s+and\s+number\s*=\s*\$2\b`)},
+		statement: accessorVersionRead(`v\.renderer_version`, `\$2\b`)},
 	"GET /api/v1/issues/{key}/artifacts/{slug}": {target: "/api/v1/issues/$issue/artifacts/$notesSlug", statement: statementOf(`\bfrom\s+artifacts\s+where\s+ref_key\s*=\s*\$1\b`)},
 	"GET /api/v1/issues/{key}/artifacts/{slug}/text": {target: "/api/v1/issues/$issue/artifacts/$notesSlug/text",
 		statement: statementOf(`\bselect\s+max\(number\)\s+from\s+artifact_versions\b`)},
 	"GET /api/v1/issues/{key}/artifacts/{slug}/blocks": {target: "/api/v1/issues/$issue/artifacts/$notesSlug/blocks",
 		statement: statementOf(`\bselect\s+anchor_block_id,\s*count\(\*\)`)},
 	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}": {target: "/api/v1/issues/$issue/artifacts/$notesSlug/versions/2",
-		statement: statementOf(`\bfrom\s+artifact_versions\s+v\s+where\s+v\.artifact_id\s*=\s*\$1\s+and\s+v\.number\s*=\s*\$2\b`)},
+		statement: versionRead},
 	"GET /api/v1/projects/{key}/artifacts/{slug}": {target: "/api/v1/projects/$project/artifacts/$guideSlug", statement: statementOf(`\bfrom\s+artifacts\s+where\s+ref_key\s*=\s*\$1\b`)},
 	"GET /api/v1/projects/{key}/artifacts/{slug}/summary": {target: "/api/v1/projects/$project/artifacts/$guideSlug/summary",
 		statement: statementOf(`\bfrom\s+artifacts\s+a\s+where\s+a\.ref_key\b`)},
 	"GET /api/v1/projects/{key}/artifacts/{slug}/text": {target: "/api/v1/projects/$project/artifacts/$guideSlug/text",
 		statement: statementOf(`\bselect\s+max\(number\)\s+from\s+artifact_versions\b`)},
 	"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}": {target: "/api/v1/projects/$project/artifacts/$guideSlug/versions/1",
-		statement: statementOf(`\bfrom\s+artifact_versions\s+v\s+where\s+v\.artifact_id\s*=\s*\$1\s+and\s+v\.number\s*=\s*\$2\b`)},
+		statement: versionRead},
 	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks": {target: "/api/v1/projects/$project/artifacts/$guideSlug/blocks",
 		statement: statementOf(`\bselect\s+anchor_block_id,\s*count\(\*\)`)},
 	"GET /api/v1/me/state":                 {target: "/api/v1/me/state", statement: statementOf(`\bfrom\s+user_issue_state\s+where\s+login\b`)},
