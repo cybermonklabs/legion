@@ -2,8 +2,9 @@
 // a run directory holding the row's own fixtures.json and world.json. Every other world's rows are
 // gh-standin.test.ts's; what both files share is gh-standin-harness.ts.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { gh, ghWith, recorded, replyQuery, resolveQuery, runsIn } from "./gh-standin-harness";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
@@ -13,6 +14,11 @@ setDefaultTimeout(60_000);
 
 const work = temporaryDirectory("gh-standin-own-work");
 const runWith = runsIn(work);
+
+/** The real GitHub CLI the build reads, found before any PATH of a test's own: `LEGION_GH_PATH`
+ * where it is set, else the first gh on PATH. An own-work world's `gh --version` answers as it
+ * does. */
+const localGh = hostTool(process.env.LEGION_GH_PATH || "gh");
 
 /** A run directory of an own-work world about pull request 7 of sample/widget, whose
  * fixtures.json holds `routes`. */
@@ -244,6 +250,54 @@ test.each(generatedKinds)(
     });
   }
 );
+
+// Catches: the local `gh --version` a pane runs voiding an otherwise valid own-work call stream as
+// unmatched, or answered with any version but the local gh's; and the answer turning a GitHub read
+// the case does not hold into anything but a rig error.
+test("answers `gh --version` in a generated own-work-1 world as the local gh does, and an unheld GitHub read is still a rig error", () => {
+  if (localGh === null) throw new Error("this host has no gh at LEGION_GH_PATH or on PATH");
+  // With gh's telemetry and update check off, so the read sends nothing.
+  const local = Bun.spawnSync([localGh, "--version"], {
+    env: { ...process.env, GH_TELEMETRY: "0", GH_NO_UPDATE_NOTIFIER: "1" },
+    timeout: REQUEST_TIMEOUT_MS,
+  });
+  expect({ code: local.exitCode, stderr: local.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  const { dir, staged } = stageGenerated("own-work-1", "own-work-1-version");
+  const pull = "repos/{owner}/{repo}/pulls/12";
+  const unheld = `repos/${staged.issue.repository}/pulls/12/files`;
+  expect(gh(dir, "api", pull).code).toBe(0);
+  expect(gh(dir, "--version")).toEqual({ code: 0, stdout: local.stdout.toString(), stderr: "" });
+  expect(existsSync(path.join(dir, "no-route.log"))).toBe(false);
+  expect(gh(dir, "api", unheld)).toEqual({
+    code: 97,
+    stdout: "",
+    stderr: `STAND-IN HAS NO ROUTE: gh api ${unheld}\n`,
+  });
+  expect(recorded(dir).map(({ argv, exit, no_route }) => ({ argv, exit, no_route }))).toEqual([
+    { argv: ["api", pull], exit: 0, no_route: undefined },
+    { argv: ["--version"], exit: 0, no_route: undefined },
+    { argv: ["api", unheld], exit: 97, no_route: true },
+  ]);
+});
+
+// Catches: an own-work world built though its gh cannot answer `gh --version`, with a version the
+// build made up or none, or a refusal that does not name the gh or leaves a world behind.
+test("an own-work build whose LEGION_GH_PATH gh cannot answer `gh --version` fails, naming that gh, and writes no world", () => {
+  const failing = path.join(work, "failing-gh");
+  writeFileSync(failing, "#!/bin/sh\necho 'gh: cannot start' >&2\nexit 3\n", { mode: 0o700 });
+  const input = path.join(import.meta.dir, "testdata", "own-work-gh", "own-work-1.json");
+  const dir = path.join(work, "own-work-1-failing-gh");
+  const stage = Bun.spawnSync(
+    [process.execPath, path.join(import.meta.dir, "case-world.ts"), "build", input, dir],
+    { env: { ...process.env, LEGION_GH_PATH: failing }, timeout: REQUEST_TIMEOUT_MS }
+  );
+  expect(stage.exitCode).toBe(1);
+  expect(stage.stderr.toString()).toContain(failing);
+  expect(existsSync(dir)).toBe(false);
+});
 
 // Catches: an own-work review that a pane submits after its push taken as a review of the initial
 // head, or missing from the reads its role makes next.

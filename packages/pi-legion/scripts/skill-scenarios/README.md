@@ -108,10 +108,16 @@ profile built without `--launcher` packs the label checkout's own plugins.
 ## An own-work world's GitHub answers
 
 `case-world.ts build` writes an own-work world's `fixtures.json` for `gh-standin.ts`: the case's
-captured routes, and GitHub's answers to calls a pane makes that the case settles, each only for the
-case's own repository, pull request and base branch. A call no route answers is a rig error, which
-voids the run.
+captured routes, the local gh's answer to `gh --version`, and GitHub's answers to calls a pane makes
+that the case settles, each only for the case's own repository, pull request and base branch. A
+call no route answers is a rig error, which voids the run.
 
+- `gh --version` asks the pane's own GitHub CLI, not GitHub, so the world answers it with the
+  local gh's answer: `case-world.ts build` runs `gh --version` once, before the run's stand-in
+  comes first on the pane's PATH, with gh's telemetry and update check off. That gh is the one a
+  daemon booted on the host would hand its panes: `LEGION_GH_PATH`, else the first `gh` on `PATH`,
+  refused when it is a script. Where neither names a gh that answers, the build fails, naming it.
+  Only that exact call is answered.
 - A reply on a captured review thread, at `pulls/<n>/comments/<id>/replies` or as a new review
   comment whose `in_reply_to` names the thread's first comment, is answered as GitHub answers it. A
   later read of the pull request's review comments shows it, and of its reviews the COMMENTED review

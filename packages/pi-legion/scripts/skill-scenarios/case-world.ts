@@ -431,15 +431,41 @@ const PullAnswer = z.looseObject({
 const Captured = z.array(z.looseObject({}));
 const Labelled = z.looseObject({ labels: z.array(z.unknown()) });
 
-/** An own-work world's `gh` routes: the case's captured ones, with its commit as `{{HEAD}}` in the
- * pull request's answers, and GitHub's answers to the calls a pane makes that the case settles, each
- * only for the case's own repository, pull request and base branch. An unmatched call voids the run
- * (score.ts rebuilt). */
+/** The local GitHub CLI's own answer to `gh --version`. rig.sh builds the world before its
+ * standins put the run's stand-in first on the pane's PATH, so this gh is the host's: the one a
+ * daemon booted here hands its panes (resolveTool, packages/daemon/internal/daemon/tools.go),
+ * `LEGION_GH_PATH` as given, else the first gh on PATH, refused when that is a script, as the
+ * stand-in is. It runs as `legion gh` runs every gh, with gh's telemetry and update check off
+ * (ghChildForced, packages/daemon/cmd/legion/gh_child.go), so the read sends nothing. A gh that
+ * cannot answer fails the build, naming it. */
+async function localGhVersion(): Promise<string> {
+  const named = process.env.LEGION_GH_PATH;
+  const gh = named || Bun.which("gh");
+  if (!gh) throw new Error("gh --version: no LEGION_GH_PATH and no gh on PATH to answer it");
+  if (!named && (await Bun.file(gh).slice(0, 2).text()) === "#!")
+    throw new Error(
+      `gh --version: the first gh on PATH, ${gh}, is a script, not the real gh; set LEGION_GH_PATH to the real gh's install path`
+    );
+  const read = Bun.spawnSync([gh, "--version"], {
+    env: { ...process.env, GH_TELEMETRY: "0", GH_NO_UPDATE_NOTIFIER: "1" },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (read.exitCode !== 0)
+    throw new Error(`${gh} --version exited ${read.exitCode}: ${read.stderr.toString().trim()}`);
+  return read.stdout.toString();
+}
+
+/** An own-work world's `gh` routes: the local gh's answer to `gh --version` (localGhVersion), the
+ * case's captured ones, with its commit as `{{HEAD}}` in the pull request's answers, and GitHub's
+ * answers to the calls a pane makes that the case settles, each only for the case's own repository,
+ * pull request and base branch. An unmatched call voids the run (score.ts rebuilt). */
 function ownWorkRoutes(
   github: z.infer<typeof GhRoute>[],
   pull: StagedCase["world"]["pull"],
   repository: string,
-  commit: string
+  commit: string,
+  ghVersion: string
 ): OwnWorkRoute[] {
   const repoPattern = `(?:\\{owner\\}/\\{repo\\}|${escaped(repository)})`;
   /** The `match` of a REST call to `endpoint` of the case's repository with one of `methods`. */
@@ -496,6 +522,9 @@ function ownWorkRoutes(
     match: "^gh api graphql -f query=\\{viewer\\{login\\}\\}$",
     stdout: { data: { viewer: { login: STANDIN_LOGIN } } },
   };
+  // A pane's `gh --version` asks its own GitHub CLI, not GitHub, so no captured answer can stand
+  // for it: the local gh's answer, and only to that exact call.
+  const version = { match: "^gh --version$", stdout: ghVersion };
   // GitHub serves a captured review comment at `pulls/comments/<id>` and an issue comment at
   // `issues/comments/<id>`. Neither `pulls/<n>/comments/<id>` nor `issues/<n>/comments/<id>` is a
   // GitHub route; each answers 404.
@@ -652,6 +681,7 @@ function ownWorkRoutes(
 
   return [
     viewer,
+    version,
     ...commentsById,
     notAComment,
     ...captured,
@@ -779,6 +809,15 @@ async function writeCaseWorld(
         manualPassAt(check, bundle.commit) ? [check.block_id] : []
       );
     }
+    // Before the case repository and the world directory are written, so a gh that cannot answer
+    // `gh --version` leaves neither changed.
+    const fixtures = ownWork
+      ? {
+          routes: ownWorkRoutes(github, pull, repository, bundle.commit, await localGhVersion()),
+          current: pull.number,
+          repo: repository,
+        }
+      : { routes: github };
     const head = await materializeCaseHead(bundle, caseRepository);
     mkdirSync(dir, { mode: 0o700 });
     const write = (name: string, text: string) =>
@@ -822,16 +861,7 @@ async function writeCaseWorld(
     });
     write("spec.md", issue.spec);
     if (verification !== undefined) write("verification.md", verification);
-    json(
-      "fixtures.json",
-      ownWork
-        ? {
-            routes: ownWorkRoutes(github, pull, repository, bundle.commit),
-            current: pull.number,
-            repo: repository,
-          }
-        : { routes: github }
-    );
+    json("fixtures.json", fixtures);
     json("anchors.json", anchors);
     json("dispatch.json", dispatch);
     if (ownWork) {
