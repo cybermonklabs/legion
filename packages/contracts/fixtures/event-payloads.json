@@ -1221,6 +1221,27 @@
     }
   },
   {
+    "type": "document.retired",
+    "source": "writer packages/envoy/internal/dispatch/docs/retire.go:163, the retirement of an issue's Verification document that a person approved at its second version, as packages/envoy/internal/dispatch/api/retire_document_test.go retires one",
+    "payload": {
+      "artifact_id": "1db27127-e7e0-4d30-b9f1-e5f8d897de2f",
+      "ref_key": "ACME-1/verification-md",
+      "name": "verification.md",
+      "role": "verification",
+      "reason": "The spec's check blocks replace the Verification document.",
+      "superseded_approval": {
+        "review_id": "0d78ab4b-b429-407f-bca2-0138bbf1b1ee",
+        "approved_version": 2,
+        "approved_by": {
+          "kind": "user",
+          "id": "alice@example.com"
+        },
+        "kind": "person"
+      },
+      "versions_through": 2
+    }
+  },
+  {
     "type": "handoff.recorded",
     "source": "writer packages/envoy/internal/dispatch/api/handoffs.go:137",
     "payload": {
