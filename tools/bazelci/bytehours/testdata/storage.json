@@ -12,27 +12,97 @@
     "GB-months, each month's GiB-hours over the month's hours: 336/720 + 420/744 = 7/15 + 35/62 = 959/930 = 1.0311827956989247. At $0.023 a GB-month: $0.023717204301075.",
     "The wrong readings of c-replay's negative control: each object held for the whole window, (1 + 2 + 0.5 + 4 + 1 + 1 + 2) GiB x 168 h = 1,932 GiB-hours; the overwritten object's first size kept after the overwrite, 756 + (2 - 0.5) x 84 = 882 GiB-hours; the expired object held past its expiration to the window's end, 756 + 2 x (168 - 48) = 996 GiB-hours; its expiration not rounded up to midnight (39.5 h in place of 48), 756 - 2 x 8.5 = 739 GiB-hours."
   ],
-  "window": {"start": "2026-11-28T00:00:00Z", "end": "2026-12-05T00:00:00Z"},
+  "window": { "start": "2026-11-28T00:00:00Z", "end": "2026-12-05T00:00:00Z" },
   "price_per_gb_month": 0.023,
-  "start_listing": {"Contents": [
-    {"Key": "cas/dd/dddd", "LastModified": "2026-11-20T00:00:00.000Z", "Size": 1073741824, "StorageClass": "STANDARD", "TagSet": [{"Key": "legion-expire", "Value": "yes"}]},
-    {"Key": "ac/ee/eeee", "LastModified": "2026-10-30T15:30:00.000Z", "Size": 2147483648, "StorageClass": "STANDARD", "TagSet": [{"Key": "legion-expire", "Value": "yes"}]}
-  ]},
+  "start_listing": {
+    "Contents": [
+      {
+        "Key": "cas/dd/dddd",
+        "LastModified": "2026-11-20T00:00:00.000Z",
+        "Size": 1073741824,
+        "StorageClass": "STANDARD",
+        "TagSet": [{ "Key": "legion-expire", "Value": "yes" }]
+      },
+      {
+        "Key": "ac/ee/eeee",
+        "LastModified": "2026-10-30T15:30:00.000Z",
+        "Size": 2147483648,
+        "StorageClass": "STANDARD",
+        "TagSet": [{ "Key": "legion-expire", "Value": "yes" }]
+      }
+    ]
+  },
   "writes": [
-    {"op": "put", "key": "ac/bb/bbbb", "time": "2026-11-28T12:00:00Z", "size": 2147483648, "tags": {"legion-expire": "yes"}},
-    {"op": "put", "key": "cas/aa/aaaa", "time": "2026-11-29T00:00:00Z", "size": 1073741824, "tags": {"legion-expire": "yes"}},
-    {"op": "put", "key": "ac/bb/bbbb", "time": "2026-12-01T12:00:00Z", "size": 536870912},
-    {"op": "put", "key": "scratch/cas/ff/ffff", "time": "2026-12-02T06:00:00Z", "size": 1073741824, "tags": {"legion-expire": "yes"}},
-    {"op": "put", "key": "index/v1/cccc", "time": "2026-12-04T00:00:00Z", "size": 4294967296}
+    {
+      "op": "put",
+      "key": "ac/bb/bbbb",
+      "time": "2026-11-28T12:00:00Z",
+      "size": 2147483648,
+      "tags": { "legion-expire": "yes" }
+    },
+    {
+      "op": "put",
+      "key": "cas/aa/aaaa",
+      "time": "2026-11-29T00:00:00Z",
+      "size": 1073741824,
+      "tags": { "legion-expire": "yes" }
+    },
+    { "op": "put", "key": "ac/bb/bbbb", "time": "2026-12-01T12:00:00Z", "size": 536870912 },
+    {
+      "op": "put",
+      "key": "scratch/cas/ff/ffff",
+      "time": "2026-12-02T06:00:00Z",
+      "size": 1073741824,
+      "tags": { "legion-expire": "yes" }
+    },
+    { "op": "put", "key": "index/v1/cccc", "time": "2026-12-04T00:00:00Z", "size": 4294967296 }
   ],
-  "end_listing": {"Contents": [
-    {"Key": "ac/bb/bbbb", "LastModified": "2026-12-01T12:00:00.000Z", "Size": 536870912, "StorageClass": "STANDARD", "TagSet": []},
-    {"Key": "cas/aa/aaaa", "LastModified": "2026-11-29T00:00:00.000Z", "Size": 1073741824, "StorageClass": "STANDARD", "TagSet": [{"Key": "legion-expire", "Value": "yes"}]},
-    {"Key": "cas/dd/dddd", "LastModified": "2026-11-20T00:00:00.000Z", "Size": 1073741824, "StorageClass": "STANDARD", "TagSet": [{"Key": "legion-expire", "Value": "yes"}]},
-    {"Key": "index/v1/cccc", "LastModified": "2026-12-04T00:00:00.000Z", "Size": 4294967296, "StorageClass": "STANDARD", "TagSet": []},
-    {"Key": "scratch/cas/ff/ffff", "LastModified": "2026-12-02T06:00:00.000Z", "Size": 1073741824, "StorageClass": "STANDARD", "TagSet": [{"Key": "legion-expire", "Value": "yes"}]}
-  ]},
-  "want": {"byte_hours": 811748818944, "gb_months": 1.0311827956989247, "dollars": 0.023717204301075, "objects": 7, "expired": 1},
+  "end_listing": {
+    "Contents": [
+      {
+        "Key": "ac/bb/bbbb",
+        "LastModified": "2026-12-01T12:00:00.000Z",
+        "Size": 536870912,
+        "StorageClass": "STANDARD",
+        "TagSet": []
+      },
+      {
+        "Key": "cas/aa/aaaa",
+        "LastModified": "2026-11-29T00:00:00.000Z",
+        "Size": 1073741824,
+        "StorageClass": "STANDARD",
+        "TagSet": [{ "Key": "legion-expire", "Value": "yes" }]
+      },
+      {
+        "Key": "cas/dd/dddd",
+        "LastModified": "2026-11-20T00:00:00.000Z",
+        "Size": 1073741824,
+        "StorageClass": "STANDARD",
+        "TagSet": [{ "Key": "legion-expire", "Value": "yes" }]
+      },
+      {
+        "Key": "index/v1/cccc",
+        "LastModified": "2026-12-04T00:00:00.000Z",
+        "Size": 4294967296,
+        "StorageClass": "STANDARD",
+        "TagSet": []
+      },
+      {
+        "Key": "scratch/cas/ff/ffff",
+        "LastModified": "2026-12-02T06:00:00.000Z",
+        "Size": 1073741824,
+        "StorageClass": "STANDARD",
+        "TagSet": [{ "Key": "legion-expire", "Value": "yes" }]
+      }
+    ]
+  },
+  "want": {
+    "byte_hours": 811748818944,
+    "gb_months": 1.0311827956989247,
+    "dollars": 0.023717204301075,
+    "objects": 7,
+    "expired": 1
+  },
   "wrong": {
     "each object held for the whole window": 2074469203968,
     "the overwritten object's first size kept after the overwrite": 947040288768,

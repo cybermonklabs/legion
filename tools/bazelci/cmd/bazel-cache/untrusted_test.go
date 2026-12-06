@@ -296,6 +296,39 @@ func TestUploadLeavesABlobOverItsBoundOutOfTheRunsSum(t *testing.T) {
 	h.absent(bucket.Shared.CAS(blob))
 }
 
+// A cache artifact's invocation-id.txt holds a Bazel UUID and a newline, 37 bytes. One over 64
+// bytes, which a small archive holds compressed whatever its size, is neither written to the
+// runner's disk nor read into memory, and none of its text reaches the log: the pair supplies no
+// pass, the upload names it in a warning and succeeds, and the results' facts are still written.
+func TestUploadRefusesAnInvocationIDOverItsBound(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 824, event: "merge_group", branch: "gh-readonly-queue/main/pr-38-" + strings.Repeat("c", 40), attempts: oneAttempt("success")})
+	s := stage(t, artifacts, "executed", 824, 1)
+	file := filepath.Join(s.cache, "invocation-id.txt")
+	id, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	padding := strings.Repeat("0", 1<<20)
+	if err := os.WriteFile(file, append(id, padding...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.gh.addPair(824, s, t0.Add(10*time.Minute))
+	r := h.upload(824, 1, "workflow_run")
+	r.require(t, 0,
+		fmt.Sprintf("refused invocation-id.txt: %d bytes, over the 64 it may hold in %s", len(id)+len(padding), s.cacheName()),
+		"::warning::upload of run 824 attempt 1: the cache artifact "+s.cacheName()+" holds no invocation-id.txt of at most 64 bytes")
+	if strings.Contains(r.out, padding[:64]) {
+		t.Errorf("the upload printed the text of an invocation-id.txt over its bound")
+	}
+	pass := digestOf(t, artifacts, "executed", "//:pass_test")
+	h.absent(bucket.Shared.AC(pass))
+	if len(rowsOf(t, h, bucket.Shared, pass)) != 1 {
+		t.Errorf("the results' index row of %s was not written", pass)
+	}
+	h.requireNoWriteOf(bucket.KindPass, bucket.KindBlob)
+}
+
 // A results artifact that GitHub lists as an archive of more than 2 GiB is refused before it is
 // downloaded, and so is its cache artifact: nothing of the pair is written, and the upload names it
 // in a warning and succeeds.

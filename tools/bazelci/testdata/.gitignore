@@ -1,3 +1,2 @@
-# Every file here is a fixture, kept as the capture wrote it: the root .gitignore's *.log would
-# drop the test.log reports that the bep tests read.
+# The root .gitignore's *.log would drop the test.log reports that the bep tests read.
 !*.log

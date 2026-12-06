@@ -56,10 +56,12 @@ each named once in its log and left, and an attempt that has not ended is left f
 A refusal inside an upload (an orphan cache artifact, a pair of two invocations, an artifact
 outside its attempt's window, a run named for main whose head commit is no commit of main) ends
 that upload in success with a warning, so the sweep never sees it as one to bring again. A red
-upload then means a failure a new try can change: a read of GitHub, a write of the bucket, the
-sign-in or the runner's disk that failed. A red sweep means an upload it could not bring within its
-limit, or a failed upload run whose title names no run and attempt, which stays red until a person
-deletes that run (above).
+upload then means a read of GitHub, a read or a write of the bucket, the sign-in or the runner's
+disk that failed, which a new try can change, or a person's dispatch of an input the upload refuses
+whole, which no new try changes and which the sweep never makes (above). A red sweep means an
+upload it could not bring within its limit, a read of GitHub of its own that failed (a list of the
+upload's runs, or a source run, its attempt or its artifacts), or a failed upload run whose title
+names no run and attempt, which stays red until a person deletes that run (above).
 
 It brings a source while that attempt keeps an unexpired `bazel-results-*` artifact, since the
 upload writes the failure records from the results alone; it prints the state of the attempt's

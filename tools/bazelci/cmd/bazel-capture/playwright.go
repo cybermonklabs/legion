@@ -191,8 +191,8 @@ func requireRetriedPass(path string) error {
 
 // requireProjectsReport fails unless the report names the projects chromium and firefox and holds
 // one file suite with one describe suite inside it, whose tests are each of one of those projects,
-// and of which exactly one, in chromium, failed on its first try and passed on its retry, one
-// passed in firefox, and one was skipped.
+// and of which exactly one, in chromium, failed on its first try and passed on its retry, at least
+// one passed in firefox, and at least one was skipped.
 func requireProjectsReport(path string) error {
 	report, err := readReport(path)
 	if err != nil {

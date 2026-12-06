@@ -18,19 +18,22 @@ import (
 )
 
 // The upload's bounds on what a run's artifacts bring, each refused and named at its bound: a
-// blob over maxBlobBytes; every blob and pass of a run whose cache archives (as GitHub lists them)
-// or whose entries and blobs of up to maxBlobBytes each (as the archives' headers give them) pass
-// maxRunBlobBytes; and a results artifact whose archive, or whose files, pass maxResultsBytes, or
-// that holds more than maxResultsFiles files. The upload reads resultsAtOnce results artifacts at
-// once and removes each once judged, so the results take at most resultsAtOnce times twice
-// maxResultsBytes of the runner's disk, and the cache payloads at most maxRunBlobBytes beside one
-// archive.
+// blob over maxBlobBytes; a cache artifact's invocation-id.txt over maxInvocationIDBytes; every
+// blob and pass of a run whose cache archives (as GitHub lists them) or whose entries and blobs of
+// up to maxBlobBytes each (as the archives' headers give them) pass maxRunBlobBytes; and a results
+// artifact whose archive, or whose files, pass maxResultsBytes, or that holds more than
+// maxResultsFiles files. The upload reads resultsAtOnce results artifacts at once and removes each
+// once judged, so the results take at most resultsAtOnce times twice maxResultsBytes of the
+// runner's disk, and the cache payloads at most maxRunBlobBytes, and maxInvocationIDBytes for each
+// invocation, beside one archive.
 const (
 	maxBlobBytes    = 2 << 30
 	maxRunBlobBytes = 20 << 30
 	maxResultsBytes = 2 << 30
 	maxResultsFiles = 50_000
 	resultsAtOnce   = 4
+	// maxInvocationIDBytes bounds invocation-id.txt, a Bazel UUID and its newline: 37 bytes.
+	maxInvocationIDBytes = 64
 )
 
 // pair is one invocation's two artifacts of the selected attempt (github.ResultsPrefix and
@@ -207,10 +210,28 @@ func payloadMember(name string) bool {
 	return strings.HasPrefix(name, "bazel-new/ac/") || strings.HasPrefix(name, "bazel-new/cas/")
 }
 
+// payloadSkip says why the upload does not write the member of a cache artifact with this name,
+// cleaned, and the size its header gives, and is "" for one it writes: it writes the entries and
+// blobs (payloadMember) of up to maxBlobBytes each, and an invocation-id.txt of up to
+// maxInvocationIDBytes, which it reads whole.
+func payloadSkip(name string, size uint64) string {
+	switch {
+	case name == "invocation-id.txt":
+		if size > maxInvocationIDBytes {
+			return fmt.Sprintf("refused invocation-id.txt: %d bytes, over the %d it may hold", size, maxInvocationIDBytes)
+		}
+	case !payloadMember(name):
+		return "ignored " + name
+	case size > maxBlobBytes:
+		return fmt.Sprintf("refused the blob %s: %d bytes, over the %d one blob may hold", path.Base(name), size, maxBlobBytes)
+	}
+	return ""
+}
+
 // payloadBytes is the sum of the sizes the zip archive's headers give the action-cache entries and
-// the blobs a cache artifact holds (payloadMember), but for a member over maxBlobBytes, which the
-// upload skips and never writes. over says the sum passed room: it stops at the member that passed
-// it, so no header's size wraps the sum.
+// the blobs a cache artifact holds that the upload writes (payloadMember and payloadSkip). over
+// says the sum passed room: it stops at the member that passed it, so no header's size wraps the
+// sum.
 func payloadBytes(src string, room uint64) (sum uint64, over bool, err error) {
 	r, err := zip.OpenReader(src)
 	if err != nil {
@@ -218,8 +239,8 @@ func payloadBytes(src string, room uint64) (sum uint64, over bool, err error) {
 	}
 	defer r.Close()
 	for _, f := range r.File {
-		size := f.UncompressedSize64
-		if !payloadMember(path.Clean(f.Name)) || !f.Mode().IsRegular() || size > maxBlobBytes {
+		name, size := path.Clean(f.Name), f.UncompressedSize64
+		if !f.Mode().IsRegular() || !payloadMember(name) || payloadSkip(name, size) != "" {
 			continue
 		}
 		// sum stays within room, so room-sum does not wrap.

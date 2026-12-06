@@ -32,13 +32,9 @@ type Retry struct {
 
 // UploadRetry is the upload's tries: a backoff of 1 s doubling to 30 s, and 2 minutes for one try
 // beside the time its bytes take, which the upload sets as Rate. A write the bucket does not answer
-// is tried again, so a try needs a limit of its own, or one hung request would hold the whole
-// 15-minute deadline; 2 minutes covers a request with no body, and leaves the deadline room for
-// several tries. A large blob's try takes much of the deadline: at the upload's Rate, 50 MB/s
-// shared by 16 writers, a 1 GiB blob's try waits about 7.7 minutes and a 2 GiB blob's about 13.5.
-// So a write of a blob over about 1 GiB that S3 does not answer gets no second try of its whole
-// limit within the deadline, and one near 2 GiB a minute and a half at most: the upload then fails,
-// naming the run, and the sweep starts a new upload of the run, which writes the blob again.
+// is tried again, so a try needs a limit of its own, or one hung request would hold the upload's
+// whole deadline; 2 minutes covers a request with no body, and leaves the deadline room for several
+// tries.
 var UploadRetry = Retry{Initial: time.Second, Max: 30 * time.Second, TryTimeout: 2 * time.Minute}
 
 // WithRetry is b with each call tried as r says.
@@ -66,6 +62,8 @@ func final(err error) bool {
 	switch {
 	case errors.Is(err, ErrNotExist), errors.Is(err, ErrExists), errors.As(err, &local):
 		return true
+	case errors.Is(err, errRequestTimeout):
+		return false
 	case errors.As(err, &status):
 		return status.Code < 500 && status.Code != http.StatusTooManyRequests && status.Code != http.StatusRequestTimeout && status.Code != http.StatusConflict
 	}
