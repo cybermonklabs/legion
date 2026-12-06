@@ -7,7 +7,7 @@ import { drawnLine, firstLineOf } from "../first-line";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
 import { nodeWords, type TreeNode } from "../issue-tree";
 import { PLAN_WORDS } from "../page-words";
-import { type GanttDependency, type GanttRow, neededId } from "./plan-order";
+import { type GanttRow, neededId } from "./plan-order";
 
 /**
  * Pure adapters for the chart's rows. Plan tasks get estimates from their plan blocks and
@@ -32,12 +32,12 @@ export function estimateWords(minutes: number): string {
   return rest === 0 ? `${hours}h` : `${hours}h${rest}m`;
 }
 
-/** The issue fields this adapter reads. merge_after stays local until #7362 merges. */
+/** The issue fields this adapter reads: the key, the title, `closed_at` and `blocked_by`. Any
+ *  other field of the issue read gives no dependency. */
 export interface GanttIssue {
   readonly blocked_by: readonly string[] | null;
   readonly closed_at: string | null;
   readonly key: string;
-  readonly merge_after?: readonly string[];
   readonly title: string;
 }
 
@@ -53,10 +53,7 @@ export function issueRows(
   return issues.map((issue) => {
     const held = times.get(issue.key);
     return {
-      dependsOn: [
-        ...(issue.blocked_by ?? []).map((key): GanttDependency => ({ key, kind: "blocked_by" })),
-        ...(issue.merge_after ?? []).map((key): GanttDependency => ({ key, kind: "merge_after" })),
-      ],
+      dependsOn: issue.blocked_by ?? [],
       ...(issue.closed_at === null ? {} : { end: Date.parse(issue.closed_at) }),
       ...(held?.estimate === undefined ? {} : { estimate: held.estimate }),
       key: issue.key,
@@ -168,9 +165,7 @@ export function planTaskRows({ issue, blocks, steps, tasks }: PlanTaskReads): re
           }
         : timesOf(legion);
     return {
-      dependsOn: neededIds(task)
-        .filter((id) => !notTasks.has(id))
-        .map((key): GanttDependency => ({ key, kind: "blocked_by" })),
+      dependsOn: neededIds(task).filter((id) => !notTasks.has(id)),
       ...(estimate === undefined ? {} : { estimate }),
       key: task.id,
       label: drawnLine(firstLineOf(nodeWords(task))),

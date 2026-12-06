@@ -22,13 +22,6 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-export type GanttKind = "blocked_by" | "merge_after";
-
-export interface GanttDependency {
-  readonly key: string;
-  readonly kind: GanttKind;
-}
-
 /** A chart row. Estimates are whole minutes; times are epoch milliseconds. */
 export interface GanttRow {
   readonly key: string;
@@ -36,7 +29,8 @@ export interface GanttRow {
   readonly estimate?: number;
   readonly start?: number;
   readonly end?: number;
-  readonly dependsOn: readonly GanttDependency[];
+  /** The keys of the rows this row is blocked by. */
+  readonly dependsOn: readonly string[];
   /** The start to plan from when blocked by nothing; now when absent. */
   readonly plansFrom?: number;
   /** No longer open, even without an actual end. */
@@ -124,8 +118,8 @@ export function writtenOrder(
     .map((held) => held.task);
 }
 
-/** Rows in the chart's order, each once at its first place. Dependencies of both kinds take
- *  the same walk. A dependency on a key no row has gives no edge. */
+/** Rows in the chart's order, each once at its first place. A dependency on a key no row has
+ *  gives no edge. */
 export function planOrder(drawn: readonly GanttRow[]): readonly GanttEntry[] {
   const seen = new Set<string>();
   const nodes = drawn.filter((node) => {
@@ -137,8 +131,8 @@ export function planOrder(drawn: readonly GanttRow[]): readonly GanttEntry[] {
   // What each node needs, by index. A need naming a task this plan does not hold is no edge,
   // and puts the task under no order.
   const needs = nodes.map((node) =>
-    node.dependsOn.flatMap((dependency) => {
-      const index = at.get(dependency.key);
+    node.dependsOn.flatMap((key) => {
+      const index = at.get(key);
       return index === undefined ? [] : [index];
     })
   );
@@ -230,7 +224,6 @@ export interface GanttBars {
   readonly row: GanttRow;
   readonly actual?: GanttSpan;
   readonly planned?: GanttSpan;
-  readonly wait?: GanttSpan;
   readonly overrun?: GanttSpan;
   readonly end?: number;
   readonly reason?: GanttReason;
@@ -241,7 +234,6 @@ export type GanttLine = GanttBars | GanttCycle;
 export interface GanttArrow {
   readonly from: string;
   readonly fromAt: number;
-  readonly kind: GanttKind;
   readonly to: string;
   readonly toAt: number;
   readonly warning: boolean;
@@ -277,7 +269,6 @@ export interface GanttOptions {
 
 interface RowTimes {
   readonly end?: number;
-  readonly merged?: number;
   readonly open: boolean;
   readonly plannedEnd?: number;
   readonly start?: number;
@@ -305,13 +296,11 @@ export function planChart(entries: readonly GanttEntry[], options: GanttOptions)
     if (entry.kind === "cycle") for (const row of entry.rows) cycleOf.set(row.key, index);
   });
   // A missing row, the row itself or a member of its own cycle gives no dependency here.
-  const dependenciesOf = (row: GanttRow): readonly GanttDependency[] => {
+  const dependenciesOf = (row: GanttRow): readonly string[] => {
     const cycle = cycleOf.get(row.key);
     return row.dependsOn.filter(
-      (dependency) =>
-        dependency.key !== row.key &&
-        rowOf.has(dependency.key) &&
-        (cycle === undefined || cycleOf.get(dependency.key) !== cycle)
+      (key) =>
+        key !== row.key && rowOf.has(key) && (cycle === undefined || cycleOf.get(key) !== cycle)
     );
   };
   // Work out each row once, recursively, so entry order changes no time.
@@ -321,28 +310,22 @@ export function planChart(entries: readonly GanttEntry[], options: GanttOptions)
     const held = times.get(row.key);
     if (held !== undefined) return held;
     walking.add(row.key);
-    const dependencies = dependenciesOf(row);
-    const endsOf = (kind: GanttKind) =>
-      dependencies.flatMap((dependency) => {
-        const other = rowOf.get(dependency.key);
-        return dependency.kind !== kind || other === undefined || walking.has(other.key)
-          ? []
-          : [timesOf(other).end];
-      });
-    const blockers = endsOf("blocked_by");
-    const merged = latest(endsOf("merge_after"));
+    const blockers = dependenciesOf(row).flatMap((key) => {
+      const other = rowOf.get(key);
+      return other === undefined || walking.has(other.key) ? [] : [timesOf(other).end];
+    });
     const start = row.start ?? (blockers.length === 0 ? (row.plansFrom ?? now) : latest(blockers));
     const open = row.end === undefined && row.ended !== true;
     const plannedEnd =
       start === undefined || row.estimate === undefined ? undefined : start + row.estimate * MINUTE;
+    // The actual end, else the planned end, held at now while the row is open.
     let end = row.end;
-    if (end === undefined && plannedEnd !== undefined && merged !== undefined) {
-      end = Math.max(plannedEnd, merged, open ? now : Number.NEGATIVE_INFINITY);
+    if (end === undefined && plannedEnd !== undefined) {
+      end = open ? Math.max(plannedEnd, now) : plannedEnd;
     }
     walking.delete(row.key);
     const found: RowTimes = {
       ...(end === undefined ? {} : { end }),
-      ...(merged === undefined || merged === Number.NEGATIVE_INFINITY ? {} : { merged }),
       open,
       ...(plannedEnd === undefined ? {} : { plannedEnd }),
       ...(start === undefined ? {} : { start }),
@@ -353,7 +336,7 @@ export function planChart(entries: readonly GanttEntry[], options: GanttOptions)
   const lines = entries.map((entry): GanttLine => {
     if (entry.kind === "cycle") return entry;
     const { row } = entry;
-    const { end, merged, open, plannedEnd, start } = timesOf(row);
+    const { end, open, plannedEnd, start } = timesOf(row);
     const planned =
       start === undefined || plannedEnd === undefined || end === undefined
         ? undefined
@@ -361,29 +344,22 @@ export function planChart(entries: readonly GanttEntry[], options: GanttOptions)
     let reason: GanttReason | undefined;
     if (planned === undefined) {
       const waitsOn = dependenciesOf(row)
-        .filter((dependency) => {
-          const other = rowOf.get(dependency.key);
+        .filter((key) => {
+          const other = rowOf.get(key);
           return other !== undefined && timesOf(other).end === undefined;
         })
         .sort(
           (one, other) =>
-            (drawnAt.get(one.key) ?? Number.POSITIVE_INFINITY) -
-            (drawnAt.get(other.key) ?? Number.POSITIVE_INFINITY)
+            (drawnAt.get(one) ?? Number.POSITIVE_INFINITY) -
+            (drawnAt.get(other) ?? Number.POSITIVE_INFINITY)
         )[0];
-      reason =
-        waitsOn === undefined ? { kind: "no-estimate" } : { key: waitsOn.key, kind: "waits" };
+      reason = waitsOn === undefined ? { kind: "no-estimate" } : { key: waitsOn, kind: "waits" };
     }
     return {
       kind: "row",
       row,
       ...(row.start === undefined ? {} : { actual: { from: row.start, to: row.end ?? now } }),
       ...(planned === undefined ? {} : { planned }),
-      ...(planned === undefined ||
-      row.end !== undefined ||
-      merged === undefined ||
-      merged <= planned.to
-        ? {}
-        : { wait: { from: planned.to, to: merged } }),
       ...(planned === undefined || !open || now <= planned.to
         ? {}
         : { overrun: { from: planned.to, to: now } }),
@@ -395,30 +371,25 @@ export function planChart(entries: readonly GanttEntry[], options: GanttOptions)
     lines.flatMap((line) => (line.kind === "row" ? [[line.row.key, line] as const] : []))
   );
   const shapesOf = (bars: GanttBars): readonly GanttSpan[] =>
-    [bars.actual, bars.planned, bars.wait, bars.overrun].flatMap((shape) =>
+    [bars.actual, bars.planned, bars.overrun].flatMap((shape) =>
       shape === undefined ? [] : [shape]
     );
-  // An arrow needs a drawn shape at each end. Warning colours reflect actual times alone.
+  // An arrow needs a drawn shape at each end: it runs from the end of the row depended on to the
+  // dependent's actual start, else its planned start. Warning colours reflect actual times alone.
   const arrows = lines.flatMap((line): GanttArrow[] => {
     if (line.kind === "cycle") return [];
     const { row } = line;
     const dependent = timesOf(row);
-    return dependenciesOf(row).flatMap((dependency): GanttArrow[] => {
-      const before = barsOf.get(dependency.key);
+    return dependenciesOf(row).flatMap((key): GanttArrow[] => {
+      const before = barsOf.get(key);
       const fromAt = before?.end;
       if (before === undefined || fromAt === undefined) return [];
       if (!shapesOf(before).some((shape) => shape.to === fromAt)) return [];
+      const toAt = row.start ?? dependent.start;
+      if (toAt === undefined || !shapesOf(line).some((shape) => shape.from === toAt)) return [];
       const ended = before.row.end;
-      if (dependency.kind === "blocked_by") {
-        const toAt = row.start ?? dependent.start;
-        if (toAt === undefined || !shapesOf(line).some((shape) => shape.from === toAt)) return [];
-        const warning = row.start !== undefined && (ended === undefined || ended > row.start);
-        return [{ from: dependency.key, fromAt, kind: "blocked_by", to: row.key, toAt, warning }];
-      }
-      const toAt = row.end ?? line.wait?.to ?? dependent.end;
-      if (toAt === undefined || !shapesOf(line).some((shape) => shape.to === toAt)) return [];
-      const warning = row.end !== undefined && (ended === undefined || ended > row.end);
-      return [{ from: dependency.key, fromAt, kind: "merge_after", to: row.key, toAt, warning }];
+      const warning = row.start !== undefined && (ended === undefined || ended > row.start);
+      return [{ from: key, fromAt, to: row.key, toAt, warning }];
     });
   });
   const clock = wallClock(options.timeZone);

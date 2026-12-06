@@ -256,13 +256,13 @@ test("a plan with no tasks draws nothing", () => {
   expect(planOrder([])).toEqual([]);
 });
 
-test("both dependency kinds place each row after what it needs and group a cycle, and duplicate keys keep their first row", () => {
+test("dependencies place each row after what it needs and group a cycle, and duplicate keys keep their first row", () => {
   const rows = [
-    { dependsOn: [{ key: "b", kind: "merge_after" as const }], key: "c", label: "C" },
+    { dependsOn: ["b"], key: "c", label: "C" },
     { dependsOn: [], key: "free", label: "Free" },
     { dependsOn: [], key: "a", label: "A" },
-    { dependsOn: [{ key: "a", kind: "blocked_by" as const }], key: "b", label: "B" },
-    { dependsOn: [{ key: "missing", kind: "merge_after" as const }], key: "a", label: "Duplicate" },
+    { dependsOn: ["a"], key: "b", label: "B" },
+    { dependsOn: ["missing"], key: "a", label: "Duplicate" },
   ];
   const entries = planOrder(rows);
   expect(entries.map((entry) => (entry.kind === "row" ? entry.row.label : "cycle"))).toEqual([
@@ -273,15 +273,15 @@ test("both dependency kinds place each row after what it needs and group a cycle
   ]);
   expect(
     planOrder([
-      { dependsOn: [{ key: "b", kind: "merge_after" }], key: "a", label: "A" },
-      { dependsOn: [{ key: "a", kind: "blocked_by" }], key: "b", label: "B" },
+      { dependsOn: ["b"], key: "a", label: "A" },
+      { dependsOn: ["a"], key: "b", label: "B" },
     ])
   ).toEqual([
     {
       kind: "cycle",
       rows: [
-        { dependsOn: [{ key: "b", kind: "merge_after" }], key: "a", label: "A" },
-        { dependsOn: [{ key: "a", kind: "blocked_by" }], key: "b", label: "B" },
+        { dependsOn: ["b"], key: "a", label: "A" },
+        { dependsOn: ["a"], key: "b", label: "B" },
       ],
     },
   ]);
@@ -306,7 +306,7 @@ test("a bar starts where every task it needs has ended", () => {
   expect(chart.axis.to).toBe(NOW + 3 * HOUR);
   expect(
     chart.rows.map((row) =>
-      row.kind === "row" ? row.row.dependsOn.map((one) => blockOf(one.key)) : []
+      row.kind === "row" ? row.row.dependsOn.map((key) => blockOf(key)) : []
     )
   ).toEqual([[], ["t1"], ["t1"], ["t2", "t3"]]);
   const twice: TreeNode = {
@@ -316,7 +316,7 @@ test("a bar starts where every task it needs has ended", () => {
   const pinned = planChart(taskOrder([task("t1"), twice], true), OPTIONS);
   expect(
     pinned.rows.map((row) =>
-      row.kind === "row" ? row.row.dependsOn.map((one) => blockOf(one.key)) : []
+      row.kind === "row" ? row.row.dependsOn.map((key) => blockOf(key)) : []
     )
   ).toEqual([[], ["t1"]]);
   expect(pinned.arrows).toHaveLength(1);
@@ -339,9 +339,7 @@ test("a cycle is one row of the chart at its place, and what waits on it starts 
   ).toEqual([`t1@${NOW}`, "cycle t2 t3", `t4@${NOW + HOUR}`]);
   // Each cycle member plans from its own outside dependencies: t3 has none, so ends after 1h.
   const last = chart.rows.at(-1);
-  expect(last?.kind === "row" ? last.row.dependsOn.map((one) => blockOf(one.key)) : []).toEqual([
-    "t3",
-  ]);
+  expect(last?.kind === "row" ? last.row.dependsOn.map((key) => blockOf(key)) : []).toEqual(["t3"]);
 });
 
 test("a plan with no tasks is a chart with no rows", () => {

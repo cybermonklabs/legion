@@ -23,7 +23,6 @@ import {
   pageFocusedRow,
   pageGanttLink,
   pageGanttLinkWarning,
-  pageGanttWait,
   pageWaitingBg,
 } from "../../../theme/classes";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
@@ -471,9 +470,9 @@ const MINUTE = 60_000;
 /** The clock of the cases that fix one: the moment v-plan reads the chart at. */
 const NOW = Date.parse("2026-11-24T19:00:00Z");
 
-/** One shape of a row as the chart marks it (`selector`: `[data-plan-bar]`, `[data-plan-actual]`,
- *  `[data-plan-wait]` or `[data-plan-overrun]`), from and to in epoch milliseconds, or null where
- *  the row draws none. */
+/** One shape of a row as the chart marks it (`selector`: `[data-plan-bar]`, `[data-plan-actual]`
+ *  or `[data-plan-overrun]`), from and to in epoch milliseconds, or null where the row draws
+ *  none. */
 function shapeOf(row: Element, selector: string): { from: number; to: number } | null {
   const shape = row.querySelector(selector);
   if (shape === null) return null;
@@ -2164,8 +2163,8 @@ test("`axisTicksFor` allows 0 ticks at 47 px, 4 at 228 px, 12 at 624 px and 12 a
 });
 
 /** Draws `GanttChart` alone over `rows`, laid out at `now` with `due` and 12 ticks in the reader's
- *  zone, with no handler of the page's: for the shapes of rows the Plan view does not make, such
- *  as a row that merges after another, which only issues do. */
+ *  zone, with no handler of the page's: for the shapes of rows given as the chart's own type
+ *  rather than made from a plan. */
 function renderChart(
   rows: readonly GanttRow[],
   { due, now }: { due?: string; now: number }
@@ -2201,76 +2200,19 @@ function chartRow(view: RenderResult, key: string): HTMLElement {
   return row;
 }
 
-// R2: where a row it merges after ends later, a wait line in the neutral grey runs from its
-// planned end to the end of that row, and the merge-after arrow ends there. Only issues merge
-// after one another, so the case draws the chart alone over two rows of that kind.
-test("the wait line is drawn in the quiet colour, from the planned end to the end of the row merged after", () => {
-  const view = renderChart(
-    [
-      { dependsOn: [], estimate: 120, key: "Y", label: "Y", plansFrom: NOW },
-      {
-        dependsOn: [{ key: "Y", kind: "merge_after" }],
-        estimate: 30,
-        key: "X",
-        label: "X",
-        plansFrom: NOW,
-      },
-    ],
-    { now: NOW }
-  );
-  try {
-    const wait = chartRow(view, "X").querySelector("[data-plan-wait]");
-    expect([
-      shapeOf(chartRow(view, "X"), "[data-plan-bar]"),
-      shapeOf(chartRow(view, "X"), "[data-plan-wait]"),
-      wait?.getAttribute("class"),
-    ]).toEqual([
-      { from: NOW, to: NOW + 30 * MINUTE },
-      { from: NOW + 30 * MINUTE, to: NOW + 120 * MINUTE },
-      expect.stringContaining(pageGanttWait),
-    ]);
-    const arrow = view.container.querySelector('[data-plan-link="Y X"]');
-    expect([
-      arrow?.getAttribute("data-plan-link-kind"),
-      arrow?.getAttribute("data-to"),
-      arrow?.hasAttribute("data-plan-link-warning"),
-    ]).toEqual(["merge_after", new Date(NOW + 120 * MINUTE).toISOString(), false]);
-  } finally {
-    view.unmount();
-  }
-});
-
 // R2: while a row is open and now is past its planned end, the overrun runs from its planned end
-// to now in the page's orange, over the wait line it covers: drawn after it.
-test("the overrun is drawn after the wait line, in the page's orange", () => {
+// to now in the page's orange.
+test("the overrun is drawn from the planned end to now, in the page's orange", () => {
   const view = renderChart(
-    [
-      { dependsOn: [], estimate: 240, key: "Y", label: "Y", plansFrom: NOW - 60 * MINUTE },
-      {
-        dependsOn: [{ key: "Y", kind: "merge_after" }],
-        estimate: 30,
-        key: "X",
-        label: "X",
-        start: NOW - 120 * MINUTE,
-      },
-    ],
+    [{ dependsOn: [], estimate: 30, key: "X", label: "X", start: NOW - 120 * MINUTE }],
     { now: NOW }
   );
   try {
     const row = chartRow(view, "X");
-    const wait = row.querySelector("[data-plan-wait]");
-    const overrun = row.querySelector("[data-plan-overrun]");
-    expect([shapeOf(row, "[data-plan-wait]"), shapeOf(row, "[data-plan-overrun]")]).toEqual([
-      { from: NOW - 90 * MINUTE, to: NOW + 180 * MINUTE },
-      { from: NOW - 90 * MINUTE, to: NOW },
-    ]);
-    expect(overrun?.getAttribute("class")).toContain(pageWaitingBg);
-    expect(
-      wait !== null &&
-        overrun !== null &&
-        (wait.compareDocumentPosition(overrun) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
-      "the overrun is not drawn after the wait line"
-    ).toBe(true);
+    expect(shapeOf(row, "[data-plan-overrun]")).toEqual({ from: NOW - 90 * MINUTE, to: NOW });
+    expect(row.querySelector("[data-plan-overrun]")?.getAttribute("class")).toContain(
+      pageWaitingBg
+    );
   } finally {
     view.unmount();
   }
@@ -2291,13 +2233,13 @@ test("an arrow in the warning colour carries `data-plan-link-warning` and the pa
         start: NOW - 120 * MINUTE,
       },
       {
-        dependsOn: [{ key: "Y", kind: "blocked_by" }],
+        dependsOn: ["Y"],
         estimate: 30,
         key: "X",
         label: "X",
         start: NOW - 60 * MINUTE,
       },
-      { dependsOn: [{ key: "Y", kind: "blocked_by" }], estimate: 30, key: "Z", label: "Z" },
+      { dependsOn: ["Y"], estimate: 30, key: "Z", label: "Z" },
     ],
     { now: NOW }
   );

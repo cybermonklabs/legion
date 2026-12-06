@@ -36,8 +36,7 @@ import {
  * A case written once for both adapters (`Sketch`) is drawn from issue rows, whose start and
  * estimate the caller gives by key and whose end is the issue's close, and from plan tasks, whose
  * start and end come from Legion's step records: a running record for a start with no end, and a
- * passed merge record for an end. Both must draw the same shapes for the same times. A case of
- * merge after is drawn from issue rows alone, since a plan task depends on nothing by that kind.
+ * passed merge record for an end. Both must draw the same shapes for the same times.
  */
 
 const ZONE = "America/Los_Angeles";
@@ -165,8 +164,8 @@ const INFRA_3863_CLOSED = "2026-11-30T10:35:09.317635Z";
 /** The clock of the cases over the reads captured on 2026-11-30: after each of them. */
 const CAPTURED_NOW = Date.parse("2026-11-30T14:00:00Z");
 
-/** One issue as an issue listing row gives it to `issueRows`: open, blocked by nothing, and with
- *  no `merge_after` member, unless `extra` says otherwise. */
+/** One issue as an issue listing row gives it to `issueRows`: open and blocked by nothing, unless
+ *  `extra` says otherwise. */
 function issue(key: string, extra: Partial<GanttIssue> = {}): GanttIssue {
   return { blocked_by: [], closed_at: null, key, title: `Issue ${key}`, ...extra };
 }
@@ -193,7 +192,6 @@ interface Drawn {
   readonly overrun?: Times;
   readonly planned?: Times;
   readonly reason?: string;
-  readonly wait?: Times;
 }
 
 function times(span: GanttSpan | undefined): Times | undefined {
@@ -230,7 +228,6 @@ function drawing(layout: GanttLayout): Record<string, Drawn> {
       overrun: times(line.overrun),
       planned: times(line.planned),
       reason: line.reason === undefined ? undefined : reasonWords(line.reason, labels),
-      wait: times(line.wait),
     };
   }
   return drawn;
@@ -241,7 +238,6 @@ function links(layout: GanttLayout) {
   const labels = labelsOf(layout);
   return layout.arrows.map((arrow) => ({
     at: [iso(arrow.fromAt), iso(arrow.toAt)],
-    kind: arrow.kind,
     link: `${labels.get(arrow.from)} > ${labels.get(arrow.to)}`,
     warning: arrow.warning,
   }));
@@ -255,14 +251,12 @@ function order(layout: GanttLayout): string[] {
 }
 
 /** One row of a case written once for both adapters: its label, its estimate in minutes, its
- *  actual start and end as `hhmm` on 2026-11-24 UTC, and the labels of the rows it is blocked by
- *  and merges after. */
+ *  actual start and end as `hhmm` on 2026-11-24 UTC, and the labels of the rows it is blocked by. */
 interface Sketch {
   readonly blockedBy?: readonly string[];
   readonly end?: string;
   readonly estimate?: number;
   readonly label: string;
-  readonly mergesAfter?: readonly string[];
   readonly start?: string;
 }
 
@@ -277,7 +271,6 @@ function asIssues(sketches: readonly Sketch[]): readonly GanttRow[] {
       blocked_by: (one.blockedBy ?? []).map(issueKey),
       closed_at: one.end === undefined ? null : clock(one.end),
       key: issueKey(one.label),
-      ...(one.mergesAfter === undefined ? {} : { merge_after: one.mergesAfter.map(issueKey) }),
       title: one.label,
     })),
     new Map(
@@ -339,16 +332,14 @@ function bothCharts(sketches: readonly Sketch[]): readonly GanttLayout[] {
 }
 
 // R1: each adapter's rows carry the key, the label, the estimate, the actual times and the
-// dependencies; an issue's `blocked_by` and `merge_after` give one kind each, and a plan task's
-// needs are blocked-by dependencies.
-test("rows of both adapters carry their key, label, estimate, times and dependencies of both kinds", () => {
+// dependencies: an issue's `blocked_by` keys, and the tasks a plan task needs.
+test("rows of both adapters carry their key, label, estimate, times and dependencies", () => {
   expect(
     issueRows(
       [
         issue("CORE-5", {
           blocked_by: ["CORE-3"],
           closed_at: clock("18:00"),
-          merge_after: ["CORE-4"],
           title: "Ship the chart",
         }),
       ],
@@ -356,10 +347,7 @@ test("rows of both adapters carry their key, label, estimate, times and dependen
     )
   ).toEqual([
     {
-      dependsOn: [
-        { key: "CORE-3", kind: "blocked_by" },
-        { key: "CORE-4", kind: "merge_after" },
-      ],
+      dependsOn: ["CORE-3"],
       end: Date.parse(clock("18:00")),
       estimate: 90,
       key: "CORE-5",
@@ -387,7 +375,7 @@ test("rows of both adapters carry their key, label, estimate, times and dependen
   ).toEqual([
     { dependsOn: [], key: taskId("t1"), label: "Task t1." },
     {
-      dependsOn: [{ key: taskId("t1"), kind: "blocked_by" }],
+      dependsOn: [taskId("t1")],
       estimate: 45,
       key: taskId("t2"),
       label: "Draw the bars.",
@@ -468,13 +456,13 @@ test("each adapter given the same input twice answers equal rows", () => {
   }
 });
 
-test("issue rows that carry `blocked_by` and `merge_after`", () => {
+test("issue rows that carry `blocked_by`", () => {
   const layout = chartOf(
     issueRows(
       [
         issue("CORE-1", { title: "Y" }),
         issue("CORE-2", { blocked_by: ["CORE-1"], title: "X" }),
-        issue("CORE-3", { merge_after: ["CORE-1"], title: "W" }),
+        issue("CORE-3", { blocked_by: ["CORE-1"], title: "W" }),
       ],
       new Map([
         ["CORE-1", { estimate: 60 }],
@@ -484,28 +472,24 @@ test("issue rows that carry `blocked_by` and `merge_after`", () => {
     )
   );
   expect(links(layout)).toEqual([
-    { at: [t("20:00"), t("20:00")], kind: "blocked_by", link: "Y > X", warning: false },
-    { at: [t("20:00"), t("20:00")], kind: "merge_after", link: "Y > W", warning: false },
+    { at: [t("20:00"), t("20:00")], link: "Y > X", warning: false },
+    { at: [t("20:00"), t("20:00")], link: "Y > W", warning: false },
   ]);
 });
 
-// R1: an issue read with no `merge_after` member gives no merge-after dependency.
-test("one issue row that carries no `merge_after` member", () => {
-  const [row] = issueRows(
-    [issue("CORE-2", { blocked_by: ["CORE-1"] })],
-    new Map([["CORE-2", { estimate: 30 }]])
+// R1: an issue read's `merge_after` member, like any field of it but `blocked_by`, gives no
+// dependency, so the chart draws no arrow for it.
+test("one issue row that carries a `merge_after` member", () => {
+  const merging = { ...issue("CORE-2", { title: "X" }), merge_after: ["CORE-1"] };
+  const rows = issueRows(
+    [issue("CORE-1", { title: "Y" }), merging],
+    new Map([
+      ["CORE-1", { estimate: 60 }],
+      ["CORE-2", { estimate: 30 }],
+    ])
   );
-  expect(row?.dependsOn).toEqual([{ key: "CORE-1", kind: "blocked_by" }]);
-  const layout = chartOf(
-    issueRows(
-      [issue("CORE-1", { title: "Y" }), issue("CORE-2", { blocked_by: ["CORE-1"], title: "X" })],
-      new Map([
-        ["CORE-1", { estimate: 60 }],
-        ["CORE-2", { estimate: 30 }],
-      ])
-    )
-  );
-  expect(layout.arrows.map((arrow) => arrow.kind)).toEqual(["blocked_by"]);
+  expect(rows.find((row) => row.key === "CORE-2")?.dependsOn).toEqual([]);
+  expect(chartOf(rows).arrows).toEqual([]);
 });
 
 test("a closed issue row with an actual start and a close", () => {
@@ -526,17 +510,7 @@ test("a dependency on a key that no row has draws no arrow and plans as if absen
     expect(drawing(layout)).toEqual({ X: { end: t("19:30"), planned: [t("19:00"), t("19:30")] } });
     expect(layout.arrows).toEqual([]);
   }
-  const layout = chartOf([
-    {
-      dependsOn: [
-        { key: "nobody", kind: "blocked_by" },
-        { key: "nobody", kind: "merge_after" },
-      ],
-      estimate: 30,
-      key: "x",
-      label: "X",
-    },
-  ]);
+  const layout = chartOf([{ dependsOn: ["nobody"], estimate: 30, key: "x", label: "X" }]);
   expect(drawing(layout)).toEqual({ X: { end: t("19:30"), planned: [t("19:00"), t("19:30")] } });
   expect(layout.arrows).toEqual([]);
 });
@@ -552,32 +526,14 @@ test("X blocked by Y, open, with the planned end of Y after now", () => {
       Y: { actual: [t("18:30"), t("19:00")], end: t("19:30"), planned: [t("18:30"), t("19:30")] },
     });
     expect(links(layout)).toEqual([
-      { at: [t("19:30"), t("19:30")], kind: "blocked_by", link: "Y > X", warning: false },
+      { at: [t("19:30"), t("19:30")], link: "Y > X", warning: false },
     ]);
   }
 });
 
-// R2: merge after moves no start; a wait line runs from X's planned end to Y's end, and the arrow
-// ends there.
-test("X merges after Y, with Y's planned end after X's", () => {
-  const layout = chartOf(
-    asIssues([
-      { estimate: 120, label: "Y" },
-      { estimate: 30, label: "X", mergesAfter: ["Y"] },
-    ])
-  );
-  expect(drawing(layout)).toEqual({
-    X: { end: t("21:00"), planned: [t("19:00"), t("19:30")], wait: [t("19:30"), t("21:00")] },
-    Y: { end: t("21:00"), planned: [t("19:00"), t("21:00")] },
-  });
-  expect(links(layout)).toEqual([
-    { at: [t("21:00"), t("21:00")], kind: "merge_after", link: "Y > X", warning: false },
-  ]);
-});
-
 // R3: X started while Y was still to end: the arrow runs back to X's actual start, in the warning
 // colour.
-test("X started before Y ended (blocked by)", () => {
+test("X started before Y ended", () => {
   for (const layout of bothCharts([
     { end: "18:30", estimate: 60, label: "Y", start: "17:00" },
     { blockedBy: ["Y"], estimate: 60, label: "X", start: "18:00" },
@@ -586,47 +542,21 @@ test("X started before Y ended (blocked by)", () => {
       X: { actual: [t("18:00"), t("19:00")], end: t("19:00"), planned: [t("18:00"), t("19:00")] },
       Y: { actual: [t("17:00"), t("18:30")], end: t("18:30"), planned: [t("17:00"), t("18:00")] },
     });
-    expect(links(layout)).toEqual([
-      { at: [t("18:30"), t("18:00")], kind: "blocked_by", link: "Y > X", warning: true },
-    ]);
+    expect(links(layout)).toEqual([{ at: [t("18:30"), t("18:00")], link: "Y > X", warning: true }]);
   }
 });
 
-test("X ended before Y ended (merge after)", () => {
-  const layout = chartOf(
-    asIssues([
-      { end: "18:30", label: "Y", start: "17:00" },
-      { end: "18:00", label: "X", mergesAfter: ["Y"], start: "17:00" },
-    ])
-  );
-  expect(drawing(layout)).toEqual({
-    X: { actual: [t("17:00"), t("18:00")], end: t("18:00"), reason: "no-estimate" },
-    Y: { actual: [t("17:00"), t("18:30")], end: t("18:30"), reason: "no-estimate" },
-  });
-  expect(links(layout)).toEqual([
-    { at: [t("18:30"), t("18:00")], kind: "merge_after", link: "Y > X", warning: true },
-  ]);
-});
-
-test("X ended after Y ended (each kind)", () => {
-  const blocked: readonly Sketch[] = [
+// R3: X started once Y had ended: the arrow runs from Y's end to X's actual start, in the plain
+// colour.
+test("X started after Y ended", () => {
+  for (const layout of bothCharts([
     { end: "18:00", label: "Y", start: "17:00" },
     { blockedBy: ["Y"], end: "18:40", label: "X", start: "18:10" },
-  ];
-  for (const layout of bothCharts(blocked)) {
+  ])) {
     expect(links(layout)).toEqual([
-      { at: [t("18:00"), t("18:10")], kind: "blocked_by", link: "Y > X", warning: false },
+      { at: [t("18:00"), t("18:10")], link: "Y > X", warning: false },
     ]);
   }
-  const merging = chartOf(
-    asIssues([
-      { end: "18:00", label: "Y", start: "17:00" },
-      { end: "18:20", label: "X", mergesAfter: ["Y"], start: "17:30" },
-    ])
-  );
-  expect(links(merging)).toEqual([
-    { at: [t("18:00"), t("18:20")], kind: "merge_after", link: "Y > X", warning: false },
-  ]);
 });
 
 // R2: an open row past its planned end draws the overrun from that end to now, and its end is
@@ -658,7 +588,7 @@ test("Y with no estimate and X blocked by Y", () => {
   }
 });
 
-// An issue row with no known end holds up a blocked-by dependent.
+// An issue row with no known end holds up a row blocked by it.
 test("X blocked by an open issue row", () => {
   const layout = chartOf(
     issueRows(
@@ -679,6 +609,8 @@ test("X blocked by an open issue row", () => {
   ).toEqual({ reason: "waits on Y" });
 });
 
+// R3: X started while Y, which it is blocked by, is open: the arrow runs from Y's planned end
+// back to X's actual start, in the warning colour.
 test("X started, blocked by an open Y", () => {
   for (const layout of bothCharts([
     { estimate: 120, label: "Y", start: "18:00" },
@@ -688,99 +620,8 @@ test("X started, blocked by an open Y", () => {
       X: { actual: [t("18:30"), t("19:00")], end: t("19:00"), planned: [t("18:30"), t("19:00")] },
       Y: { actual: [t("18:00"), t("19:00")], end: t("20:00"), planned: [t("18:00"), t("20:00")] },
     });
-    expect(links(layout)).toEqual([
-      { at: [t("20:00"), t("18:30")], kind: "blocked_by", link: "Y > X", warning: true },
-    ]);
+    expect(links(layout)).toEqual([{ at: [t("20:00"), t("18:30")], link: "Y > X", warning: true }]);
   }
-});
-
-test("X ended, merging after an open Y", () => {
-  const layout = chartOf(
-    asIssues([
-      { estimate: 180, label: "Y", start: "17:00" },
-      { end: "18:00", estimate: 60, label: "X", mergesAfter: ["Y"], start: "17:00" },
-    ])
-  );
-  expect(drawing(layout)).toEqual({
-    X: { actual: [t("17:00"), t("18:00")], end: t("18:00"), planned: [t("17:00"), t("18:00")] },
-    Y: { actual: [t("17:00"), t("19:00")], end: t("20:00"), planned: [t("17:00"), t("20:00")] },
-  });
-  expect(links(layout)).toEqual([
-    { at: [t("20:00"), t("18:00")], kind: "merge_after", link: "Y > X", warning: true },
-  ]);
-});
-
-// R2: the overrun runs to now over the wait line it covers, and the arrow ends at the wait line's
-// end; X has no actual end, so the arrow is in no warning colour.
-test("X open past its planned end, merging after an open Y whose estimated end is after now", () => {
-  const layout = chartOf(
-    asIssues([
-      { estimate: 150, label: "Y", start: "18:00" },
-      { estimate: 60, label: "X", mergesAfter: ["Y"], start: "17:00" },
-    ])
-  );
-  expect(drawing(layout)).toEqual({
-    X: {
-      actual: [t("17:00"), t("19:00")],
-      end: t("20:30"),
-      overrun: [t("18:00"), t("19:00")],
-      planned: [t("17:00"), t("18:00")],
-      wait: [t("18:00"), t("20:30")],
-    },
-    Y: { actual: [t("18:00"), t("19:00")], end: t("20:30"), planned: [t("18:00"), t("20:30")] },
-  });
-  expect(links(layout)).toEqual([
-    { at: [t("20:30"), t("20:30")], kind: "merge_after", link: "Y > X", warning: false },
-  ]);
-});
-
-test("X open past its planned end, merging after a Y that has an actual end", () => {
-  const layout = chartOf(
-    asIssues([
-      { end: "17:30", label: "Y", start: "16:00" },
-      { estimate: 60, label: "X", mergesAfter: ["Y"], start: "17:00" },
-    ])
-  );
-  expect(drawing(layout).X).toEqual({
-    actual: [t("17:00"), t("19:00")],
-    end: t("19:00"),
-    overrun: [t("18:00"), t("19:00")],
-    planned: [t("17:00"), t("18:00")],
-  });
-  expect(links(layout)).toEqual([
-    { at: [t("17:30"), t("19:00")], kind: "merge_after", link: "Y > X", warning: false },
-  ]);
-});
-
-// R2: X's start is known and it has an estimate, but the end of the row it merges after is not,
-// so its end is not known: it draws no planned bar, and with it no overrun and no wait line,
-// though now is past its start and its estimate.
-test("X started, with an estimate, merging after an open issue row Y with no estimate", () => {
-  const layout = chartOf(
-    asIssues([{ label: "Y" }, { estimate: 30, label: "X", mergesAfter: ["Y"], start: "18:00" }])
-  );
-  expect(drawing(layout)).toEqual({
-    X: { actual: [t("18:00"), t("19:00")], reason: "waits on Y" },
-    Y: { reason: "no-estimate" },
-  });
-  expect(layout.arrows).toEqual([]);
-});
-
-test("a row that draws no planned bar draws no overrun and no wait line", () => {
-  const layout = chartOf([
-    { dependsOn: [], key: "y", label: "Y" },
-    {
-      dependsOn: [{ key: "y", kind: "merge_after" }],
-      estimate: 30,
-      key: "x",
-      label: "X",
-      start: Date.parse(clock("17:00")),
-    },
-  ]);
-  expect(drawing(layout)).toEqual({
-    X: { actual: [t("17:00"), t("19:00")], reason: "waits on Y" },
-    Y: { reason: "no-estimate" },
-  });
 });
 
 // R3: an arrow is drawn where a shape of each of its rows meets it.
@@ -791,7 +632,7 @@ test("an arrow is drawn only where both of its ends are drawn", () => {
       { blockedBy: ["Y"], label: "X" },
       { blockedBy: ["Y"], estimate: 30, label: "W" },
       { label: "V" },
-      { estimate: 30, label: "U", mergesAfter: ["V"] },
+      { blockedBy: ["V"], estimate: 30, label: "U" },
     ])
   );
   expect(drawing(layout)).toEqual({
@@ -1702,7 +1543,7 @@ test("plan-chart-fixture.json's INFRA-1253: 65 tasks whose latest planned end is
   const layout = chartOf(
     written.map(
       (one): GanttRow => ({
-        dependsOn: one.needs.map((id) => ({ key: taskId(id), kind: "blocked_by" })),
+        dependsOn: one.needs.map((id) => taskId(id)),
         estimate: Math.round(one.size_days * 39),
         key: taskId(one.id),
         label: one.id,

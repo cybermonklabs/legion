@@ -25,13 +25,11 @@ import { asUser } from "./users";
  * - each row `[data-plan-bar-row="<key>"]`, its known end `data-plan-end` and, where it draws no
  *   planned bar, `data-plan-reason`; its label `[data-node-words]`, its facts `[data-plan-facts]`,
  *   whose first part is its estimate in words, and its track `[data-plan-track]`, which draws its
- *   planned bar `[data-plan-bar]`, its actual bar `[data-plan-actual]`, its wait line
- *   `[data-plan-wait]` and its overrun `[data-plan-overrun]`, each with `data-from` and
- *   `data-to`, and the now line `[data-plan-now]` and the due mark `[data-plan-due]`, each with
- *   `data-at`;
- * - each arrow `svg[data-plan-links] path[data-plan-link="<from> <to>"]`, with
- *   `data-plan-link-kind`, `data-from`, `data-to` and `data-plan-link-warning` where it is in the
- *   warning colour;
+ *   planned bar `[data-plan-bar]`, its actual bar `[data-plan-actual]` and its overrun
+ *   `[data-plan-overrun]`, each with `data-from` and `data-to`, and the now line
+ *   `[data-plan-now]` and the due mark `[data-plan-due]`, each with `data-at`;
+ * - each arrow `svg[data-plan-links] path[data-plan-link="<from> <to>"]`, with `data-from`,
+ *   `data-to` and `data-plan-link-warning` where it is in the warning colour;
  * - the head row `[data-plan-head]`, from 761 px up, whose second cell is the axis column the
  *   chart measures, holding each tick's words `[data-plan-tick]`, "Due" and its date
  *   `[data-plan-due]` and "Now" `[data-plan-now]`, each with `data-at`.
@@ -218,7 +216,6 @@ interface RowMarks {
   readonly reason: string | null;
   /** What its track says, which is why it draws no planned bar where it draws none. */
   readonly says: string;
-  readonly wait: Span | null;
   /** Its label's words. */
   readonly words: string;
 }
@@ -254,7 +251,6 @@ function marksByKey(page: Page): Promise<Record<string, RowMarks>> {
               planned: span(row, "data-plan-bar"),
               reason: row.getAttribute("data-plan-reason"),
               says: text(track),
-              wait: span(row, "data-plan-wait"),
               words: text(row.querySelector("[data-node-words]")),
             },
           ];
@@ -267,7 +263,6 @@ function marksByKey(page: Page): Promise<Record<string, RowMarks>> {
 /** One arrow of the chart as its marks give it. */
 interface ArrowMarks {
   readonly from: string;
-  readonly kind: string;
   readonly link: string;
   readonly to: string;
   readonly warning: boolean;
@@ -283,7 +278,6 @@ function chartArrows(page: Page): Promise<ArrowMarks[]> {
     ]
       .map((path) => ({
         from: path.getAttribute("data-from") ?? "",
-        kind: path.getAttribute("data-plan-link-kind") ?? "",
         link: path.getAttribute("data-plan-link") ?? "",
         to: path.getAttribute("data-to") ?? "",
         warning: path.hasAttribute("data-plan-link-warning"),
@@ -455,11 +449,11 @@ async function openPlan(page: Page, key: string, now: number): Promise<void> {
  *  start, an hour long; B's planned bar from A's actual end, two hours long, and its actual bar
  *  from its record's start to now; D's planned bar from B's planned end, 45 minutes long, and no
  *  actual bar; C, with no estimate, no bar, saying so in its facts and its track. Each track's now
- *  line stands at now and its due mark at the end of the due day, and no row waits or runs past
- *  its planned end. */
+ *  line stands at now and its due mark at the end of the due day, and no row runs past its
+ *  planned end. */
 function timedPlanRows({ tasks }: TimedPlanSeed): Record<string, RowMarks> {
   const span = (from: string, to: string): Span => ({ from: onPlanDay(from), to: onPlanDay(to) });
-  const shapes = { due: [DUE_AT], now: [PLAN_NOW], overrun: null, wait: null } as const;
+  const shapes = { due: [DUE_AT], now: [PLAN_NOW], overrun: null } as const;
   return {
     [tasks.a]: {
       ...shapes,
@@ -509,8 +503,8 @@ function timedPlanRows({ tasks }: TimedPlanSeed): Record<string, RowMarks> {
 // draws its estimate as a planned bar and its records as an actual bar at the times
 // `timedPlanRows` names, at 1440, 1241, 1024 and 761 px and on the phone, and each track draws
 // the now line at now and the due mark at 2026-11-26T08:00Z, the end of 25 November in Los
-// Angeles; the arrows from A to B at 18:10Z and from B to D at 20:10Z are of kind `blocked_by`
-// and neither is in the warning colour; and the head row names "Now" at now and "Due Nov 25" at
+// Angeles; the arrows run from A to B at 18:10Z and from B to D at 20:10Z, and neither is in the
+// warning colour; and the head row names "Now" at now and "Due Nov 25" at
 // the due mark. At each width from 761 px the head row's axis column holds no more ticks than one
 // for each 48 px of it and than 12, and no two ticks' words overlap (R4); at 1440 px the ticks
 // stand 6 hours apart and their words hold "Nov 25" and "12:00"; and the page does not scroll
@@ -526,14 +520,12 @@ test("the Plan view's chart draws each task's estimate as its planned bar and it
   const arrows: ArrowMarks[] = [
     {
       from: onPlanDay("18:10"),
-      kind: "blocked_by",
       link: `${a} ${b}`,
       to: onPlanDay("18:10"),
       warning: false,
     },
     {
       from: onPlanDay("20:10"),
-      kind: "blocked_by",
       link: `${b} ${d}`,
       to: onPlanDay("20:10"),
       warning: false,

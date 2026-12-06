@@ -17,7 +17,6 @@ import {
   pageGanttLinkFocused,
   pageGanttLinkWarning,
   pageGanttPlanned,
-  pageGanttWait,
   pageGuideLineBg,
   pageInkBg,
   pageInkBorder,
@@ -64,23 +63,21 @@ import type {
  * the rows that depend on each other.
  *
  * The track draws, on the chart's one axis: the planned bar, the step's tint inside a solid rule;
- * the actual bar, solid in the step's colour; the wait line in the quiet grey, from the planned
- * end to the end of the row it merges after; the overrun in the page's orange, from the planned
- * end to now, drawn after the wait line so it covers it; the axis's lines, the now line and the
- * due mark. A row that draws no planned bar says why in its track, in muted words: "Waits on" and
- * the label of the row it waits on, or "No estimate". Each arrow joins the end of the row
- * depended on to the start (blocked by) or the end (merge after) of the dependent, measured from
- * where the browser laid out the shapes it joins, in the page's orange where the actual times
- * break its order. The head row names the axis's ticks in the reader's time zone - a tick at the
- * start of a day by its date, each other by its hour - and "Now" and "Due" with the date at their
- * lines, each ending at its line.
+ * the actual bar, solid in the step's colour; the overrun in the page's orange, from the planned
+ * end to now; the axis's lines, the now line and the due mark. A row that draws no planned bar
+ * says why in its track, in muted words: "Waits on" and the label of the row it waits on, or "No
+ * estimate". Each arrow joins the end of the row depended on to the start of the dependent,
+ * measured from where the browser laid out the shapes it joins, in the page's orange where the
+ * actual times break its order. The head row names the axis's ticks in the reader's time zone - a
+ * tick at the start of a day by its date, each other by its hour - and "Now" and "Due" with the
+ * date at their lines, each ending at its line.
  *
- * Each shape carries what the checks read: `data-plan-bar`, `data-plan-actual`, `data-plan-wait`
- * and `data-plan-overrun`, each with `data-from` and `data-to`; `data-plan-now`, `data-plan-due`
- * and each tick's `data-plan-tick`, each with `data-at`; and each arrow `data-plan-link` (its two
- * rows' keys), `data-plan-link-kind`, `data-from`, `data-to` and `data-plan-link-warning` where it
- * is in the warning colour. Each row element carries `data-plan-bar-row` (its key, also on a row
- * that draws no shape), `data-plan-end` where its end is known, and `data-plan-reason` (with
+ * Each shape carries what the checks read: `data-plan-bar`, `data-plan-actual` and
+ * `data-plan-overrun`, each with `data-from` and `data-to`; `data-plan-now`, `data-plan-due` and
+ * each tick's `data-plan-tick`, each with `data-at`; and each arrow `data-plan-link` (its two
+ * rows' keys), `data-from`, `data-to` and `data-plan-link-warning` where it is in the warning
+ * colour. Each row element carries `data-plan-bar-row` (its key, also on a row that draws no
+ * shape), `data-plan-end` where its end is known, and `data-plan-reason` (with
  * `data-plan-waits-on`) where it draws no planned bar. Each time is an instant as
  * `Date.prototype.toISOString` writes it.
  *
@@ -201,12 +198,7 @@ const FOCUSED =
 const CHART_ROW = "[data-plan-bar-row], [data-plan-cycle-row]";
 
 /** The shapes an arrow may meet, in the order one is looked for where several meet it. */
-const SHAPES = [
-  "data-plan-bar",
-  "data-plan-wait",
-  "data-plan-overrun",
-  "data-plan-actual",
-] as const;
+const SHAPES = ["data-plan-bar", "data-plan-overrun", "data-plan-actual"] as const;
 
 /** One place the chart draws: its line, the key its focus and its tab stop are held under, and
  *  the key of the row it stands for, which is the row's own, or for a cycle the row its row gives
@@ -281,7 +273,6 @@ function sameArrow(one: GanttArrow, other: GanttArrow): boolean {
   return (
     one.from === other.from &&
     one.to === other.to &&
-    one.kind === other.kind &&
     one.fromAt === other.fromAt &&
     one.toAt === other.toAt &&
     one.warning === other.warning
@@ -394,15 +385,11 @@ export function GanttChart({
       });
       const paths = arrows.flatMap((arrow): DrawnLink[] => {
         const from = shapeAt(rowsByKey.get(arrow.from), "data-to", arrow.fromAt);
-        const to = shapeAt(
-          rowsByKey.get(arrow.to),
-          arrow.kind === "blocked_by" ? "data-from" : "data-to",
-          arrow.toAt
-        );
+        const to = shapeAt(rowsByKey.get(arrow.to), "data-from", arrow.toAt);
         if (from === undefined || to === undefined) return [];
         const x1 = from.right - frame.left;
         const y1 = from.top - frame.top + from.height / 2;
-        const x2 = (arrow.kind === "blocked_by" ? to.left : to.right) - frame.left;
+        const x2 = to.left - frame.left;
         const y2 = to.top - frame.top + to.height / 2;
         const bend = Math.max(18, (x2 - x1) / 2);
         return [
@@ -657,11 +644,10 @@ export function GanttChart({
               d={d}
               data-from={iso(arrow.fromAt)}
               data-plan-link={`${arrow.from} ${arrow.to}`}
-              data-plan-link-kind={arrow.kind}
               {...(arrow.warning ? { "data-plan-link-warning": "" } : {})}
               data-to={iso(arrow.toAt)}
               fill="none"
-              key={`${arrow.kind} ${arrow.from} ${arrow.to}`}
+              key={`${arrow.from} ${arrow.to}`}
               strokeWidth={mine ? 2 : 1.4}
             />
           );
@@ -928,7 +914,7 @@ function BarRow({
   /** The row it waits on, where it draws no planned bar for want of that row's end. */
   waitsOn: GanttRow | undefined;
 }): ReactNode {
-  const { actual, end, overrun, planned, reason, row, wait } = bars;
+  const { actual, end, overrun, planned, reason, row } = bars;
   const ref = useRef<HTMLDivElement | null>(null);
   const press = placeRow(ref, focused);
   return (
@@ -967,16 +953,6 @@ function BarRow({
         data-plan-track=""
       >
         <AxisGrid axis={axis} />
-        {wait === undefined ? null : (
-          <span
-            aria-hidden="true"
-            className={`absolute top-[19px] block h-0.5 ${pageGanttWait} max-[761px]:top-[7px]`}
-            data-from={iso(wait.from)}
-            data-plan-wait={row.key}
-            data-to={iso(wait.to)}
-            style={spanStyle(axis, wait)}
-          />
-        )}
         {overrun === undefined ? null : (
           <span
             aria-hidden="true"
