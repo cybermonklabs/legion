@@ -8,13 +8,8 @@ import {
   runClockUntil,
   watchWrites,
 } from "./keyed-writes";
-import {
-  answeredPost,
-  navigateInApp,
-  refusePosts,
-  WRITE_REFUSED,
-  WRITE_REFUSED_TEXT,
-} from "./sends";
+import { navigateInApp } from "./navigate";
+import { answeredPost, refusePosts, WRITE_REFUSED, WRITE_REFUSED_TEXT } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 

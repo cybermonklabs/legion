@@ -75,7 +75,8 @@ import {
 import { onBody } from "./keyboard-issue";
 import { modKey } from "./keyboard-palette";
 import { boxesApart } from "./layout";
-import { answeredPost, holdPosts, navigateInApp } from "./sends";
+import { navigateInApp } from "./navigate";
+import { answeredPost, holdPosts } from "./sends";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";

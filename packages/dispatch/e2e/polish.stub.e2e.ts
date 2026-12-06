@@ -10,7 +10,7 @@ import { expect } from "@playwright/test";
 
 import { needsYouCards } from "./editor";
 import { filterPicker, pickFilterOption } from "./filters";
-import { navigateInApp } from "./sends";
+import { navigateInApp } from "./navigate";
 import type { PolishScene } from "./stub/answers/states/polish";
 import { stubbed } from "./stub/stub-test";
 

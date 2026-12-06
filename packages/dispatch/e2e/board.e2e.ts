@@ -7,6 +7,7 @@ import { mouseDrag, viewAtRest } from "./board-drag";
 import { controlRow, listOf, listTrigger, pickFilterOption, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { navigateInApp } from "./navigate";
 import {
   expectReadWhileHeld,
   holdIssuePatches,
@@ -20,7 +21,6 @@ import {
   storedValues,
   watchShown,
 } from "./pick-writes";
-import { navigateInApp } from "./sends";
 import { expandedState } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { centerOf, pressFinger, touchDrag, touchHold } from "./touch";

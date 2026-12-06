@@ -37,8 +37,8 @@ import {
 import { askCard, askControls, backToList, inboxList, inboxPane, inboxRow } from "./inbox-pane";
 import { expectInboxCount } from "./inbox-threads";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { navigateInApp } from "./navigate";
 import { setCreatedAt } from "./seed";
-import { navigateInApp } from "./sends";
 import { expect, type Locator, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";

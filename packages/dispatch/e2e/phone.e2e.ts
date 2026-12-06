@@ -28,9 +28,10 @@ import { askCard, inboxList } from "./inbox-pane";
 import { openIssueDetails } from "./issue-details";
 import { distinctKeys, watchWrites } from "./keyed-writes";
 import { expectConsecutiveLinksClear } from "./layout";
+import { navigateInApp } from "./navigate";
 import { refPicker } from "./ref-picker";
 import { insertExternalLink } from "./seed";
-import { navigateInApp, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
+import { refusePosts, WRITE_REFUSED_TEXT } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 

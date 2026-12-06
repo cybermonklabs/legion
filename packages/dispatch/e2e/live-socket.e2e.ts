@@ -21,9 +21,9 @@ import {
   type LiveSockets,
   watchLiveSockets,
 } from "./live-socket-watch";
+import { navigateInApp } from "./navigate";
 import { refuseLabelSave } from "./refused-label-write";
 import { restoreRetiredBuilds, retireTheServedBuild } from "./seed";
-import { navigateInApp } from "./sends";
 import { expect, type Page, type Request, test, type WebSocketRoute } from "./test";
 import { asUser } from "./users";
 

@@ -38,11 +38,11 @@ import {
   webDistOf,
 } from "./harness-processes";
 import { withIssuePage } from "./issue-page-option";
+import { navigateInApp } from "./navigate";
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import { liveWindowSeconds } from "./seed";
-import { navigateInApp } from "./sends";
 import { type Browser, expect, type Locator, type Page, type Request, test } from "./test";
 import {
   type Dist,

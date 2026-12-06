@@ -25,8 +25,8 @@ import {
   pickVersion,
   selectEditorText,
 } from "./editor";
+import { navigateInApp } from "./navigate";
 import { issueReferenceName } from "./reference-surfaces";
-import { navigateInApp } from "./sends";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";

@@ -27,8 +27,8 @@ import {
   setSheet,
 } from "./editor";
 import { commentWithBody } from "./margin-helpers";
+import { navigateInApp } from "./navigate";
 import { setCommentAuthorService } from "./seed";
-import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 

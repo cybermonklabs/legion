@@ -56,6 +56,7 @@ import { APPROVAL_FOOT, seedApprovalPlace } from "./inbox-pane-scroll";
 import { inboxAt } from "./inbox-reading-pane-texts";
 import { distinctKeys, dropFirstAnswer, pendingWrites, watchWrites } from "./keyed-writes";
 import { expectConversationInFront } from "./live-view-cost";
+import { navigateInApp } from "./navigate";
 import {
   expectReadWhileHeld,
   holdIssuePatches,
@@ -67,7 +68,6 @@ import {
   watchCell,
   watchShown,
 } from "./pick-writes";
-import { navigateInApp } from "./sends";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 

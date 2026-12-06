@@ -56,6 +56,7 @@ import {
   WINDOW_ANCHOR,
 } from "./inbox-reading-pane-texts";
 import { answerTo, pendingWrites, watchWrites } from "./keyed-writes";
+import { navigateInApp } from "./navigate";
 import {
   expectReadWhileHeld,
   holdIssuePatches,
@@ -65,7 +66,6 @@ import {
   watchShown,
 } from "./pick-writes";
 import { isPhone } from "./reading-pane";
-import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";

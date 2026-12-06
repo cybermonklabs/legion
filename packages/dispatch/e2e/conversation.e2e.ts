@@ -34,8 +34,8 @@ import {
 } from "./api";
 import { conversationFilter, holdFirstRequest } from "./editor";
 import { openIssueDetails } from "./issue-details";
+import { navigateInApp } from "./navigate";
 import { expectNoneOf } from "./none-of";
-import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 

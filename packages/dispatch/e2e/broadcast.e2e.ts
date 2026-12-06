@@ -23,7 +23,7 @@ import {
 } from "./api";
 import { listTrigger, pickFromList } from "./filters";
 import { distinctKeys } from "./keyed-writes";
-import { navigateInApp } from "./sends";
+import { navigateInApp } from "./navigate";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";

@@ -9,14 +9,8 @@ import {
   selectEditorText,
   setSheet,
 } from "./editor";
-import {
-  answeredPost,
-  holdPosts,
-  navigateInApp,
-  refusePosts,
-  WRITE_REFUSED,
-  WRITE_REFUSED_TEXT,
-} from "./sends";
+import { navigateInApp } from "./navigate";
+import { answeredPost, holdPosts, refusePosts, WRITE_REFUSED, WRITE_REFUSED_TEXT } from "./sends";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 

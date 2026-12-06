@@ -29,7 +29,7 @@ import {
   type Seed,
   WINDOW_ANCHOR,
 } from "./inbox-reading-pane-texts";
-import { navigateInApp } from "./sends";
+import { navigateInApp } from "./navigate";
 import { stubbed } from "./stub/stub-test";
 
 /** The six questions of `inbox-reading-pane.ts#seedInbox` (`states/inbox-reading-pane.ts`). */

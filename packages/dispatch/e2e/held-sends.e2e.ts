@@ -2,10 +2,10 @@
 import { agentRow, openAgents, plannerSession, seedAgents } from "./agents";
 import { createComment, createIssue, createProject } from "./api";
 import { openFromSidebar } from "./editor";
+import { navigateInApp } from "./navigate";
 import {
   answeredPost,
   MESSAGE_REFUSED,
-  navigateInApp,
   refusePosts,
   WRITE_REFUSED,
   WRITE_REFUSED_TEXT,

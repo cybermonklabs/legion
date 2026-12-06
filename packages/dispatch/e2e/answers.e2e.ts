@@ -14,8 +14,8 @@ import {
 } from "./api";
 import { documentEditor, holdFirstRequest } from "./editor";
 import { focusLabel } from "./focus";
+import { navigateInApp } from "./navigate";
 import { answeredReplyPreview } from "./reference-surfaces";
-import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 

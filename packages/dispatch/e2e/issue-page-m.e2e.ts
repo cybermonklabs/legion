@@ -177,11 +177,11 @@ import { tabWalk } from "./issue-page-v";
 import { seedLegionState } from "./legion-state-seed";
 import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
+import { navigateInApp } from "./navigate";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { setCreatedAt, setEventCreatedAt, sqlLiteral } from "./seed";
-import { navigateInApp } from "./sends";
 import {
   type Browser,
   type BrowserContext,

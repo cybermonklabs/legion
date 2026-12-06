@@ -31,7 +31,7 @@ import { bodyOf } from "./bodies";
 import { documentEditor, needsYouCards, openSpecAndAwaitHeadingIds } from "./editor";
 import { askControls, inboxRow } from "./inbox-pane";
 import { isLiveSocketUrl } from "./live-socket-watch";
-import { navigateInApp } from "./sends";
+import { navigateInApp } from "./navigate";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertWhole } from "./unclipped";
 import { asUser } from "./users";

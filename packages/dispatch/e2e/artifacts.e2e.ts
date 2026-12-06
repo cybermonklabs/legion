@@ -18,8 +18,8 @@ import {
 } from "./api";
 import { countDocumentSockets, documentEditor, documentTransport, typeAtEnd } from "./editor";
 import { barAction } from "./filters";
+import { navigateInApp } from "./navigate";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
-import { navigateInApp } from "./sends";
 import { expandedState } from "./settled";
 import { expect, type Locator, type Page, type Request, type TestInfo, test } from "./test";
 import { assertPageFits } from "./unclipped";

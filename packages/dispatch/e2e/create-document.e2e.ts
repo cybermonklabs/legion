@@ -14,8 +14,8 @@ import {
 import { documentEditor } from "./editor";
 import { barAction } from "./filters";
 import { watchWrites } from "./keyed-writes";
+import { navigateInApp } from "./navigate";
 import { resetDatabase } from "./seed";
-import { navigateInApp } from "./sends";
 import { signIn } from "./users";
 
 test.beforeEach(async ({ context }) => {

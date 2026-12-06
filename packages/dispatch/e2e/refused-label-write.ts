@@ -2,7 +2,7 @@ import { patchIssue } from "./api";
 import { holdFirstRequest } from "./editor";
 import type { DispatchProcess } from "./harness-processes";
 import { keptEntry, pendingWrites, watchAnswers, watchWrites } from "./keyed-writes";
-import { navigateInApp } from "./sends";
+import { navigateInApp } from "./navigate";
 import { expect, type Page } from "./test";
 
 /** Holds a label save until Bob has closed the issue, so Dispatch refuses the save. The label
