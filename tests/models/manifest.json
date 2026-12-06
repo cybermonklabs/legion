@@ -2006,6 +2006,11 @@
           "violates": "verdictAgreesWithTheModel"
         },
         {
+          "name": "code-base-conflict-ready",
+          "patch": "tests/models/merge-window/faults/code-base-conflict-ready.patch",
+          "violates": "verdictAgreesWithTheModel"
+        },
+        {
           "name": "code-reconcile-returns-before-read",
           "patch": "tests/models/merge-window/faults/code-reconcile-returns-before-read.patch",
           "violates": "windowSequenceAgreesWithTheModel"

@@ -261,8 +261,11 @@ func TestSequenceEntryRankFailuresStaySeparate(t *testing.T) {
 
 // Strict record shapes and unsupported-producer refusals use actual model data, not a synthetic schema. The
 // queue cap's and the read gap's facts and verdicts decode, into the code's terms where the two name them
-// apart; a malformed one still fails. The check results and the blocked_by facts decode strictly, and each state
-// that needs INFRA-8208's readiness code is refused with its reason.
+// apart; a malformed one still fails. The check results, the base conflict and the blocked_by facts decode strictly,
+// and each state that needs INFRA-8208's readiness code is refused with its reason, only where readiness reads the
+// approvals: an approval behind a conflict-resolving merge is refused on an open pull request outside the queue, and
+// the same record queued decodes. A base conflict is no refusal: the directed scripted runs of
+// TestVerdictAgreesWithTheModel (baseConflict* in modelScenarios) compare it with the code.
 func TestModelDecoderBoundaries(t *testing.T) {
 	trace := rankGapTrace(t)
 	vars := modelVarsOf(t, trace)
@@ -293,46 +296,56 @@ func TestModelDecoderBoundaries(t *testing.T) {
 			p["checksHead"] = big.NewInt(checksHead)
 		}
 	}
+	// #1 of the start, open, queued or not, with its one approval at the older head 5 behind a conflict-resolving merge.
+	behindResolvingMerge := func(queued bool) func(modelreplay.Record) {
+		return func(p modelreplay.Record) {
+			p["status"] = "open"
+			p["queued"] = queued
+			p["approvals"] = modelreplay.Set{big.NewInt(5)}
+			p["carriedFrom"] = modelreplay.Set{big.NewInt(5)}
+			p["resolvedFrom"] = modelreplay.Set{big.NewInt(5)}
+		}
+	}
 	refusals := map[string]refusalReason{
-		"base-conflict-producer-still-required": refusedBase,
-		"resolution-producer-still-required":    refusedResolution,
-		"running-check-producer-still-required": refusedCheck,
-		"missing-check-producer-still-required": refusedCheck,
-		"unnamed-check-producer-still-required": refusedCheck,
-		"older-checks-producer-still-required":  refusedCheck,
+		"resolution-producer-still-required":          refusedResolution,
+		"unqueued-resolution-producer-still-required": refusedResolution,
+		"running-check-producer-still-required":       refusedCheck,
+		"missing-check-producer-still-required":       refusedCheck,
+		"unnamed-check-producer-still-required":       refusedCheck,
+		"older-checks-producer-still-required":        refusedCheck,
 	}
 	for name, change := range map[string]func(modelreplay.Record){
-		"unknown-field":                         func(r modelreplay.Record) { r["newFact"] = true },
-		"missing-field":                         func(r modelreplay.Record) { delete(r, "conflicts") },
-		"removed-rank-setting":                  func(r modelreplay.Record) { r["rankOrder"] = "priority-first" },
-		"malformed-queue-cap":                   func(r modelreplay.Record) { r["queueCap"] = "1" },
-		"missing-queue-cap":                     func(r modelreplay.Record) { delete(r, "queueCap") },
-		"malformed-read-age":                    func(r modelreplay.Record) { r["readAge"] = true },
-		"missing-read-age":                      func(r modelreplay.Record) { delete(r, "readAge") },
-		"malformed-ever-read":                   func(r modelreplay.Record) { r["everRead"] = big.NewInt(0) },
-		"missing-ever-read":                     func(r modelreplay.Record) { delete(r, "everRead") },
-		"missing-base-conflict":                 withPull(func(p modelreplay.Record) { delete(p, "baseConflict") }),
-		"malformed-base-conflict":               withPull(func(p modelreplay.Record) { p["baseConflict"] = "false" }),
-		"missing-resolution-history":            withPull(func(p modelreplay.Record) { delete(p, "resolvedFrom") }),
-		"malformed-resolution-history":          withPull(func(p modelreplay.Record) { p["resolvedFrom"] = true }),
-		"missing-check-results":                 withPull(func(p modelreplay.Record) { delete(p, "checkResults") }),
-		"removed-failed-checks":                 withPull(func(p modelreplay.Record) { p["failedChecks"] = modelreplay.Set{} }),
-		"malformed-check-results":               withPull(func(p modelreplay.Record) { p["checkResults"] = modelreplay.Set{"ci-ok"} }),
-		"unknown-check-result":                  withPull(func(p modelreplay.Record) { p["checkResults"] = modelreplay.Map{{Key: "ci-ok", Value: "pending"}} }),
-		"missing-blocks":                        withRank(func(r modelreplay.Record) { delete(r, "blocks") }),
-		"malformed-blocks":                      withRank(func(r modelreplay.Record) { r["blocks"] = "ACME-1" }),
-		"missing-finished":                      withRank(func(r modelreplay.Record) { delete(r, "finished") }),
-		"malformed-finished":                    withRank(func(r modelreplay.Record) { r["finished"] = "false" }),
-		"base-conflict-producer-still-required": withPull(func(p modelreplay.Record) { p["baseConflict"] = true }),
+		"unknown-field":                func(r modelreplay.Record) { r["newFact"] = true },
+		"missing-field":                func(r modelreplay.Record) { delete(r, "conflicts") },
+		"removed-rank-setting":         func(r modelreplay.Record) { r["rankOrder"] = "priority-first" },
+		"malformed-queue-cap":          func(r modelreplay.Record) { r["queueCap"] = "1" },
+		"missing-queue-cap":            func(r modelreplay.Record) { delete(r, "queueCap") },
+		"malformed-read-age":           func(r modelreplay.Record) { r["readAge"] = true },
+		"missing-read-age":             func(r modelreplay.Record) { delete(r, "readAge") },
+		"malformed-ever-read":          func(r modelreplay.Record) { r["everRead"] = big.NewInt(0) },
+		"missing-ever-read":            func(r modelreplay.Record) { delete(r, "everRead") },
+		"missing-base-conflict":        withPull(func(p modelreplay.Record) { delete(p, "baseConflict") }),
+		"malformed-base-conflict":      withPull(func(p modelreplay.Record) { p["baseConflict"] = "false" }),
+		"missing-resolution-history":   withPull(func(p modelreplay.Record) { delete(p, "resolvedFrom") }),
+		"malformed-resolution-history": withPull(func(p modelreplay.Record) { p["resolvedFrom"] = true }),
+		"missing-check-results":        withPull(func(p modelreplay.Record) { delete(p, "checkResults") }),
+		"removed-failed-checks":        withPull(func(p modelreplay.Record) { p["failedChecks"] = modelreplay.Set{} }),
+		"malformed-check-results":      withPull(func(p modelreplay.Record) { p["checkResults"] = modelreplay.Set{"ci-ok"} }),
+		"unknown-check-result":         withPull(func(p modelreplay.Record) { p["checkResults"] = modelreplay.Map{{Key: "ci-ok", Value: "pending"}} }),
+		"missing-blocks":               withRank(func(r modelreplay.Record) { delete(r, "blocks") }),
+		"malformed-blocks":             withRank(func(r modelreplay.Record) { r["blocks"] = "ACME-1" }),
+		"missing-finished":             withRank(func(r modelreplay.Record) { delete(r, "finished") }),
+		"malformed-finished":           withRank(func(r modelreplay.Record) { r["finished"] = "false" }),
 		"resolution-producer-still-required": withPull(func(p modelreplay.Record) {
 			p["approvals"] = modelreplay.Set{big.NewInt(5)}
 			p["carriedFrom"] = modelreplay.Set{big.NewInt(5)}
 			p["resolvedFrom"] = modelreplay.Set{big.NewInt(5)}
 		}),
-		"running-check-producer-still-required": withPull(approvedWith(modelreplay.Map{{Key: "ci-ok", Value: "running"}}, 1)),
-		"missing-check-producer-still-required": withPull(approvedWith(modelreplay.Map{{Key: "ci-ok", Value: "missing"}}, 1)),
-		"unnamed-check-producer-still-required": withPull(approvedWith(modelreplay.Map{}, 1)),
-		"older-checks-producer-still-required":  withPull(approvedWith(modelreplay.Map{{Key: "ci-ok", Value: "passed"}}, 5)),
+		"unqueued-resolution-producer-still-required": withPull(behindResolvingMerge(false)),
+		"running-check-producer-still-required":       withPull(approvedWith(modelreplay.Map{{Key: "ci-ok", Value: "running"}}, 1)),
+		"missing-check-producer-still-required":       withPull(approvedWith(modelreplay.Map{{Key: "ci-ok", Value: "missing"}}, 1)),
+		"unnamed-check-producer-still-required":       withPull(approvedWith(modelreplay.Map{}, 1)),
+		"older-checks-producer-still-required":        withPull(approvedWith(modelreplay.Map{{Key: "ci-ok", Value: "passed"}}, 5)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := maps.Clone(facts)
@@ -390,6 +403,16 @@ func TestModelDecoderBoundaries(t *testing.T) {
 		"failed-check-at-the-head": {
 			withPull(approvedWith(modelreplay.Map{{Key: "ci-ok", Value: "failed"}}, 1)),
 			func(f modelFacts) bool { return slices.Equal(f.prs[1].failedChecks(), []string{modelRequired}) },
+		},
+		// A queued pull request is ready on its queue place, in the model's readiness and the code's Ready alike, so
+		// its approval behind a conflict-resolving merge decides nothing and is no refusal.
+		"queued-resolution-history": {
+			withPull(behindResolvingMerge(true)),
+			func(f modelFacts) bool {
+				p := f.prs[1]
+				return p.status == "open" && p.queued && slices.Equal(p.approvals, []int{5}) && slices.Equal(p.carriedFrom, []int{5}) &&
+					slices.Equal(p.resolvedFrom, []int{5})
+			},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
