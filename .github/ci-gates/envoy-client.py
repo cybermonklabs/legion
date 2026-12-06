@@ -1,4 +1,13 @@
 # The envoy_client filter's gate: what job envoy-client reads.
+PROGRAMS = [
+    ("envoy_client", "packages/envoy-client", "ci-job-envoy-client.yaml's envoy-client job: Typecheck Envoy client"),
+    # approve-check's session runs on envoy-client's credential and Dispatch client, so the job
+    # that typechecks envoy-client typechecks it too.
+    ("envoy_client", "packages/envoy/scripts/approve",
+     "ci-job-envoy-client.yaml's envoy-client job: Typecheck approve-check's session "
+     "(bunx tsc --noEmit -p ../envoy/scripts/approve)"),
+]
+
 GATE = gate("envoy_client", "envoy-client", reads=reads(
     (".github/actions/pull-test-images/**", at("envoy-client", "Pre-pull the NATS image the credential tests run")),
     ("packages/envoy-client/**", f"{at('envoy-client', 'Typecheck Envoy client')}, test and build in packages/envoy-client"),

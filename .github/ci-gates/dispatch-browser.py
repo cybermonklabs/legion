@@ -1,3 +1,17 @@
+# This suite has no tsc program of its own. It drives the SPA, which bundles the proof editor,
+# and loads Playwright helpers compiled by the dashboard's e2e program. Its rows also spawn the
+# dispatch command, whose bundle supplies the rest of the contracts modules it loads.
+# Build contracts for dispatch e2e runs build:dispatch, whose entries are all compiled by the
+# dashboard's programs (contracts-build-entries.test.ts holds the build to them). A change that
+# breaks the full contracts build fails the contracts job instead.
+LISTED = [
+    ("dispatch_browser", "packages/contracts/src", ("dispatch_ui", "dispatch_two_builds_go"),
+     "the browser suite runs the SPA built from packages/dispatch and the Playwright config and e2e helpers of "
+     "packages/dispatch/e2e, which load the contracts modules dispatch_ui's programs compile, and its rows spawn "
+     "the dispatch command (`packages/dispatch/e2e/dispatch-cli.ts#dispatchEntry` runs `bun packages/envoy-client/bin/dispatch.ts`) "
+     "whose bundle dispatch_two_builds_go's row builds; no step loads any other"),
+]
+
 # The gate of ci.yaml's dispatch-browser job, the full lane, one of the three callers of
 # dispatch-browser.yaml (dispatch-browser-pr.py holds the second, and dispatch-references.py the
 # third, kept by hand): browser_gate (ci_job_reads.py) says what it reads.

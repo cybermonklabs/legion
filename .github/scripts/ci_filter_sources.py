@@ -13,6 +13,10 @@ Two kinds of fact are written by hand, each beside its owner rather than in one 
                           tag steps its filter gates that run a tag with -run, each naming that
                           filter first, and every name only its gate uses (a step's name, a
                           script): ci_job_reads.py keeps what two or more gates share.
+                          TypeScript PROGRAMS, BUNDLES and LISTED entries and their supporting
+                          constants form a self-contained prefix before other bindings.
+                          ci_ts_programs.py reads only that prefix through load_gate_files,
+                          requesting those metadata names.
 
   //ci: lines in Go files   what a test does outside its package when a run compiles it, in one
                           block at the top of the test file, right after its package clause, each
@@ -37,12 +41,11 @@ ci_job_reads.py at the same place.
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
-
-from ci_filter_coverage import REPO, Read, RepositoryInputError, read_repository_text, run
 
 GATES_DIR = ".github/ci-gates"
 # A //ci: line of a Go file: its kind and the rest of the line.
@@ -77,7 +80,7 @@ class Directive:
     entries: tuple
 
 
-def gate_files(root: Path = REPO) -> list:
+def gate_files(root: Path = Path.cwd().resolve()) -> list:
     """Every file of .github/ci-gates, sorted, as a path relative to the repository root."""
     directory = root / GATES_DIR
     return sorted(f"{GATES_DIR}/{p.name}" for p in directory.glob("*.py")) if directory.is_dir() else []
@@ -99,7 +102,8 @@ OLD_TABLE_HOMES = {
 }
 
 
-def load_gate_files(namespace: dict) -> tuple:
+def load_gate_files(namespace: dict, *, metadata: tuple[str, ...] = (), root: Path | None = None,
+                    paths: tuple[str, ...] | None = None) -> tuple:
     """(the gates, {filter: Excluded}, the TagRuns) of .github/ci-gates, each file run in a copy of
     `namespace` (ci_job_reads.py's globals), so a file names a helper or a constant the way a GATES
     entry did. A file must bind exactly one of GATE and EXCLUDED, and may bind TAG_RUNS, a list of
@@ -108,24 +112,78 @@ def load_gate_files(namespace: dict) -> tuple:
     one ci-router-carry writes it into. A file that cannot be read, run or binds neither, or binds
     an entry of another filter, is a RepositoryInputError naming it, since what it declares is then
     unknown. Each gate reads its own file, as a job read the filters file that held its filter: a
-    change to what a job is declared to read selects that job."""
-    from ci_filter_coverage import TagRun
+    change to what a job is declared to read selects that job.
+
+    With metadata, return the requested TypeScript tables in that order instead. Each participating
+    gate binds a nonempty list and its supporting constants in a self-contained prefix before
+    other bindings. Only the prefix through the last requested binding runs, with standard-library
+    imports alone: the dashboard's census requests only PROGRAMS from its own gate, without
+    PyYAML or Go discovery. An unreadable prefix raises ValueError naming its gate file.
+    An explicit root allows imports from any working directory; paths limits the files read.
+    Requested PROGRAMS must have entries; BUNDLES and LISTED may have no declaring gates.
+    """
+    if metadata:
+        root = root or Path.cwd().resolve()
+    else:
+        from ci_filter_coverage import REPO, Read, RepositoryInputError, TagRun, read_repository_text
+        root = root or REPO
 
     # A branch made before a table moved out of ci_job_reads.py keeps its copy when it merges main,
     # and the loaded one would replace it, dropping its rows without a word.
-    for old, carry in OLD_TABLES.items():
-        if old in namespace:
-            raise RepositoryInputError(".github/scripts/ci_job_reads.py", RuntimeError(
-                f"binds {old}, which this module no longer holds: {OLD_TABLE_HOMES[carry]}. Run "
-                f".github/scripts/{carry}, which moves what a branch added to the old table into those files"))
+    if not metadata:
+        for old, carry in OLD_TABLES.items():
+            if old in namespace:
+                raise RepositoryInputError(".github/scripts/ci_job_reads.py", RuntimeError(
+                    f"binds {old}, which this module no longer holds: {OLD_TABLE_HOMES[carry]}. Run "
+                    f".github/scripts/{carry}, which moves what a branch added to the old table into those files"))
     gates, excluded_filters, tag_runs = [], {}, []
-    for path in gate_files():
+    tables = {name: [] for name in metadata}
+    for path in (gate_files(root) if paths is None else paths):
         scope = dict(namespace)
         try:
-            exec(compile(read_repository_text(REPO / path), path, "exec"), scope)
-        except RepositoryInputError:
-            raise
+            text = (root / path).read_text() if metadata else read_repository_text(root / path)
+            if metadata:
+                tree = ast.parse(text, filename=path)
+                bindings = {
+                    name: [index for index, node in enumerate(tree.body)
+                           if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign))
+                           and any(isinstance(target, ast.Name) and isinstance(target.ctx, ast.Store)
+                                   and target.id == name
+                                   for item in (node.targets if isinstance(node, ast.Assign) else [node.target])
+                                   for target in ast.walk(item))]
+                    for name in metadata
+                }
+                bindings = {name: indices for name, indices in bindings.items() if indices}
+                if not bindings:
+                    continue
+                for name, indices in bindings.items():
+                    if len(indices) != 1 or not isinstance(tree.body[indices[0]], (ast.Assign, ast.AnnAssign)):
+                        raise ValueError(f"{name} must be bound once by a top-level assignment")
+                tree.body = tree.body[:max(indices[0] for indices in bindings.values()) + 1]
+                exec(compile(tree, path, "exec"), scope)
+                for name in bindings:
+                    entries = scope[name]
+                    fields = ("filter, tree, sources, why" if name == "LISTED" else
+                              "filter, entry, why" if name == "BUNDLES" else "filter, project, why")
+                    kind = "tuples" if name == "LISTED" else "string tuples"
+                    if not (isinstance(entries, list) and entries
+                            and all(isinstance(entry, tuple) and len(entry) == (4 if name == "LISTED" else 3)
+                                    and all(isinstance(entry[index], str) and entry[index] for index in (0, 1, -1))
+                                    for entry in entries)):
+                        raise ValueError(f"{name} must be a nonempty list of ({fields}) {kind}")
+                    if name == "LISTED" and not all(
+                            isinstance(entry[2], tuple) and entry[2]
+                            and all(isinstance(source, str) and source for source in entry[2])
+                            for entry in entries):
+                        raise ValueError("LISTED sources must be a nonempty tuple of filter names")
+                    tables[name].extend(entries)
+                continue
+            exec(compile(text, path, "exec"), scope)
         except Exception as exc:  # the file is repository input: name it, never trace it
+            if metadata:
+                raise ValueError(f"cannot read repository input {path}: {exc}") from exc
+            if isinstance(exc, RepositoryInputError):
+                raise
             raise RepositoryInputError(path, exc) from exc
         gate, kept = scope.get("GATE"), scope.get("EXCLUDED")
         if (gate is None) == (kept is None):
@@ -151,11 +209,17 @@ def load_gate_files(namespace: dict) -> tuple:
                 raise RepositoryInputError(path, RuntimeError(f"excludes filter {kept.filter}, which "
                                                               f"{excluded_filters[kept.filter].source} excludes too"))
             excluded_filters[kept.filter] = replace(kept, source=path)
+    if metadata:
+        if "PROGRAMS" in tables and not tables["PROGRAMS"]:
+            raise ValueError(f"cannot read repository input {GATES_DIR}: no gate declares a TypeScript PROGRAMS entry")
+        return tuple(tables[name] for name in metadata)
     return gates, excluded_filters, tag_runs
 
 
 def directive_files(files: list) -> list:
     """The Go files that hold a //ci: line, read as text."""
+    from ci_filter_coverage import REPO
+
     found = []
     for path in files:
         if not path.endswith(".go"):
@@ -172,6 +236,8 @@ def directive_files(files: list) -> list:
 def parse_directive(path: str, line: int, kind: str, rest: str, read_sets: dict) -> Directive:
     """One //ci: line as a Directive, or a ValueError saying what is wrong with it. `line` is the
     line the directive is on, which every read it declares names beside its why."""
+    from ci_filter_coverage import REPO, Read, run
+
     words = rest.split()
     where = f"{path}:{line}"
     if kind == "reads":
@@ -216,6 +282,8 @@ def load_directives(files: list, read_sets: dict) -> tuple:
     that holds one to what its lines declare, in the order they are written, the shape
     ci_filter_coverage.closure reads. A line that cannot be read is a RepositoryInputError naming
     it, since what its test reads is then unknown."""
+    from ci_filter_coverage import RepositoryInputError
+
     rules, directives = {}, []
     for path, text in directive_files(files):
         for number, line in enumerate(text.split("\n"), 1):

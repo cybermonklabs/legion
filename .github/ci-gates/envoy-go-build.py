@@ -1,3 +1,9 @@
+PROGRAMS = [
+    ("envoy_go_build", "packages/envoy/internal/dispatch/pmdoc/gen",
+     "ci-job-envoy-go-build.yaml's envoy-go-build job: Typecheck pmdoc's generator scripts "
+     "(bunx tsc --noEmit -p internal/dispatch/pmdoc/gen)"),
+]
+
 # envoy's Go build, vet, format, generated-code and migration checks, the half of the old
 # envoy-go-checks job a pull request runs
 # (.github/ci-notes/ci.md#envoy-go-build-envoys-go-build-vet-format-generated-code-and-migration-checks

@@ -1,4 +1,8 @@
 # The pi_envoy filter's gate: what job pi-envoy reads.
+PROGRAMS = [
+    ("pi_envoy", "packages/pi-envoy", "ci-job-pi-envoy.yaml's pi-envoy job: Typecheck pi-envoy"),
+]
+
 GATE = gate("pi_envoy", "pi-envoy", reads=reads(
     (".github/actions/install-tmux/**", at("pi-envoy", "Install tmux")),
     ("packages/pi-envoy/**", f"{at('pi-envoy', 'Typecheck pi-envoy')}, test and pack in packages/pi-envoy"),

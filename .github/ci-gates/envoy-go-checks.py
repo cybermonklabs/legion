@@ -1,3 +1,9 @@
+BUNDLES = [
+    ("envoy_go_checks", "packages/envoy/scripts/approve/scan.ts",
+     "ci-job-envoy-go-checks.yaml's envoy-go-checks job: Scan tests of approve-check's session "
+     "(bun test scripts/approve/, whose tests spawn `bun scripts/approve/scan.ts`)"),
+]
+
 # envoy's script tests, the merge-queue half of the old envoy-go-checks job
 # (.github/ci-notes/ci.md#envoy-go-checks-envoys-script-tests-in-the-merge-queue-only): each
 # step runs a bash harness of packages/envoy over fakes, and none starts a go command.

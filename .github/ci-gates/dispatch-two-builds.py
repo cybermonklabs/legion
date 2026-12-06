@@ -1,3 +1,23 @@
+BUNDLES = [
+    ("dispatch_two_builds_go", "packages/envoy-client/bin/dispatch.ts",
+     "ci-job-dispatch-two-builds.yaml's dispatch-two-builds job: Two-build tests of the Dispatch server "
+     "(`packages/envoy/cmd/dispatch/twobuild_cli_test.go#currentCLI` runs "
+     "`bun ../../../envoy-client/bin/dispatch.ts`, this tree's dispatch command)"),
+]
+
+LISTED = [
+    # The Go step reaches contracts through the one dispatch command its twobuild_cli_test.go runs.
+    ("dispatch_two_builds_go", "packages/contracts/src", ("dispatch_two_builds_go",),
+     "the step's cmd/dispatch/twobuild_cli_test.go runs `bun packages/envoy-client/bin/dispatch.ts`, which loads "
+     "the contracts modules that entry's bundle loads and no other"),
+    # The browser half builds the SPA and runs the Playwright helpers. Its build:dispatch compiles
+    # the same entries as dispatch_browser, so the block is the union of that program and the bundle.
+    ("dispatch_two_builds", "packages/contracts/src", ("dispatch_ui", "dispatch_two_builds_go"),
+     "the job's browser half runs the SPA built from packages/dispatch and the Playwright config and e2e helpers "
+     "of packages/dispatch/e2e, which load the contracts modules dispatch_ui's programs compile, and its Go step "
+     "runs the dispatch command whose bundle dispatch_two_builds_go's row builds; no step loads any other"),
+]
+
 # Its "Build the Dispatch server" step names an output (-o), which the simple form does not
 # reduce, so the step is pinned whole, as dispatch-browser-multiprocess's is. The Go step is a
 # gate of its own below; this gate carries that step's reads too, since the job must be

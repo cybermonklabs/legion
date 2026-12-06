@@ -1,3 +1,27 @@
+# The solution lists no file of its own: each referenced program must be listed separately.
+# The census the same job runs holds these entries to the solution and the proof editor.
+DASHBOARD_TYPECHECK = (
+    "ci-job-dispatch-ui.yaml's dispatch-ui-harness job: Typecheck dispatch dashboard "
+    "(bun run typecheck: bunx tsc -b over packages/dispatch/tsconfig.json)"
+)
+PROGRAMS = [
+    ("dispatch_ui", "packages/dispatch/web/tsconfig.app.json", DASHBOARD_TYPECHECK),
+    ("dispatch_ui", "packages/dispatch/web/tsconfig.test.json", DASHBOARD_TYPECHECK),
+    ("dispatch_ui", "packages/dispatch/web/tsconfig.scripts.json", DASHBOARD_TYPECHECK),
+    ("dispatch_ui", "packages/dispatch/e2e/tsconfig.json", DASHBOARD_TYPECHECK),
+    ("dispatch_ui", "packages/proof-editor",
+     "ci-job-dispatch-ui.yaml's dispatch-ui job: Typecheck proof editor (bun run typecheck: bunx tsc --noEmit)"),
+]
+
+LISTED = [
+    ("dispatch_ui", "packages/contracts/src", ("dispatch_ui",),
+     "the dashboard's and the proof editor's typechecks, tests and SPA build compile the contracts modules "
+     "their five programs import and what those import, and no other: the SPA build resolves each entry the dashboard imports "
+     "through the package's own exports, whose `packages/contracts/package.json#browser` condition names the same sources, "
+     "and the dashboard imports ./legion-api, which its tsc programs compile: the SPA's sources take its types alone, "
+     "and the e2e seed takes `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` as a value, which Playwright's Node run reads from dist/legion-api.js"),
+]
+
 # The dashboard's and the proof editor's fast checks
 # (.github/ci-notes/ci.md#the-dashboards-and-the-proof-editors-lint-typecheck-unit-tests-build-and
 # says what they are). No go command runs here.
@@ -25,8 +49,7 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     (".github/scripts/fetch-depth-if-shallow.sh",
      f"{at('dispatch-ui', 'Check the dashboard and the proof editor for new copies of code')}: "
      "edited-migrations-base.sh fetches the base through it, and the clone gate's test copies it beside that script"),
-    (".github/scripts/ci_ts_programs.py", "`packages/dispatch/scripts/check-programs.ts#ciTable` reads its dispatch_ui entries of PROGRAMS with python3, "
-                                          f"and {DISPATCH_UI_PROGRAMS} runs that census, which fails unless they are exactly the programs whose files it holds"),
+    (".github/scripts/ci_filter_sources.py", f"`packages/dispatch/scripts/check-programs.ts#ciTable` reads this gate's PROGRAMS through it, and {DISPATCH_UI_PROGRAMS} runs that census"),
     # packages/contracts/src is no read of this gate's: which of its modules this job compiles is
     # what its five tsc programs list, so the changes job lists them into the filter's listed block
     # and check-ts-filters.sh holds the block to them (ci_ts_programs.py, LISTED).

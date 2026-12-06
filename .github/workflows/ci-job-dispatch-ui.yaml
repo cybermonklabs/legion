@@ -190,8 +190,8 @@ jobs:
       # The census of the programs CI typechecks, packages/dispatch/scripts/check-programs.ts: every
       # tracked TypeScript file of packages/dispatch and packages/proof-editor is a root file of
       # exactly one of the dashboard's four programs or the proof editor's, no two tracked files
-      # differ only in their extension, and the dispatch_ui entries of
-      # .github/scripts/ci_ts_programs.py, which it reads with python3, are exactly those programs.
+      # differ only in their extension, and PROGRAMS in .github/ci-gates/dispatch-ui.py,
+      # read with python3 through ci_filter_sources.py, names exactly those programs.
       # The typecheck above compiles only the files some program holds, so a file that none holds
       # would pass it unread. The census reads TypeScript's parse of each project file and compiles
       # nothing, so it takes seconds; it runs after the typecheck, whose failure says more.

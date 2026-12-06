@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -10,14 +11,13 @@ import { committed, json, type Tree } from "./committed-tree";
 // `scripts/check-programs.ts`, the census, run as `check:programs` runs it, over a small
 // repository each row commits: the census reads the tracked files through `git ls-files`, the
 // programs through TypeScript's parse of the project files, and the CI table through `python3`
-// importing `.github/scripts/ci_ts_programs.py`, so each row writes a stand-in of that table and
-// the few project and source files its claim needs, and reads the lines the census printed.
+// reading `.github/ci-gates/dispatch-ui.py` through the real gate reader, so each row writes
+// that gate's metadata and the few project and source files its claim needs, and reads the output.
 
 const script = fileURLToPath(new URL("../../scripts/check-programs.ts", import.meta.url));
 const scratch = temporaryDirectories("check-programs");
 
-/** A stand-in of `ci_ts_programs.py`: a `PROGRAMS` of the real one's shape, (filter, project,
- *  why), one entry for each pair. */
+/** A stand-in of dispatch-ui's gate: PROGRAMS has the real one's (filter, project, why) shape. */
 function table(entries: readonly (readonly [string, string])[]): string {
   const rows = entries.map(
     ([filter, project]) =>
@@ -54,7 +54,11 @@ const clean: Tree = {
   }),
   "packages/proof-editor/tsconfig.check.json": json({ include: ["src/**/*.ts"] }),
   "packages/proof-editor/src/editor.ts": "export const editor = 1;\n",
-  ".github/scripts/ci_ts_programs.py": table(cleanTable),
+  ".github/scripts/ci_filter_sources.py": readFileSync(
+    new URL("../../../../.github/scripts/ci_filter_sources.py", import.meta.url),
+    "utf8"
+  ),
+  ".github/ci-gates/dispatch-ui.py": table(cleanTable),
 };
 
 /** What the census prints of `clean`'s programs, in the order it reads them. */
@@ -155,7 +159,7 @@ test(
   async () => {
     const tree = {
       ...clean,
-      ".github/scripts/ci_ts_programs.py": table(
+      ".github/ci-gates/dispatch-ui.py": table(
         cleanTable.filter(([, project]) => project !== "packages/dispatch/e2e/tsconfig.json")
       ),
     };
@@ -178,7 +182,7 @@ test(
   async () => {
     const tree = {
       ...clean,
-      ".github/scripts/ci_ts_programs.py": table([
+      ".github/ci-gates/dispatch-ui.py": table([
         ...cleanTable,
         ["dispatch_ui", "packages/dispatch"],
       ]),
@@ -200,7 +204,7 @@ test(
   async () => {
     const tree = {
       ...clean,
-      ".github/scripts/ci_ts_programs.py": table([
+      ".github/ci-gates/dispatch-ui.py": table([
         ...cleanTable,
         ["dispatch_ui", "packages/dispatch/web/tsconfig.app.json"],
       ]),
@@ -236,7 +240,7 @@ test(
       }),
       "packages/dispatch/web/tsconfig.test.json": json({ include: ["src/**/*.test.ts"] }),
       "packages/dispatch/web/src/app.test.ts": "export const appTest = 1;\n",
-      ".github/scripts/ci_ts_programs.py": table([
+      ".github/ci-gates/dispatch-ui.py": table([
         ...cleanTable,
         ["dispatch_ui", "packages/dispatch/web/tsconfig.test.json"],
       ]),
@@ -275,7 +279,7 @@ test(
     const unnamed = {
       ...named,
       "packages/proof-editor/package.json": json({ scripts: { typecheck: "bunx tsc --noEmit" } }),
-      ".github/scripts/ci_ts_programs.py": table([
+      ".github/ci-gates/dispatch-ui.py": table([
         ...cleanTable.filter(([, project]) => !project.startsWith("packages/proof-editor/")),
         ["dispatch_ui", "packages/proof-editor"],
       ]),
@@ -331,7 +335,7 @@ test(
       "packages/dispatch/tsconfig.json": json({
         include: ["web/src/**/*.ts", "web/src/**/*.tsx", "e2e/**/*.ts"],
       }),
-      ".github/scripts/ci_ts_programs.py": table([
+      ".github/ci-gates/dispatch-ui.py": table([
         ["dispatch_ui", "packages/dispatch/tsconfig.json"],
         ["dispatch_ui", "packages/proof-editor/tsconfig.check.json"],
       ]),
@@ -369,7 +373,7 @@ test(
       "packages/dispatch/web/scripts/today.ts": "export const today = 1;\n",
       "packages/dispatch/web/vite.config.ts": "export default {};\n",
       "packages/dispatch/scripts/search.ts": "export const search = 1;\n",
-      ".github/scripts/ci_ts_programs.py": table([
+      ".github/ci-gates/dispatch-ui.py": table([
         ...cleanTable,
         ["dispatch_ui", "packages/dispatch/web/tsconfig.scripts.json"],
       ]),
@@ -421,13 +425,64 @@ test(
   async () => {
     const tree = {
       ...clean,
-      ".github/scripts/ci_ts_programs.py": table(
+      ".github/ci-gates/dispatch-ui.py": table(
         cleanTable.map(([filter, project]) =>
           project === "packages/dispatch/e2e/tsconfig.json"
             ? [filter, "packages/dispatch/e2e"]
             : [filter, project]
         )
       ),
+    };
+    expect(await census(committed(scratch, tree))).toEqual({
+      code: 0,
+      lines: [...cleanPrograms, counts(4, 4)],
+    });
+  },
+  rowLimit("short")
+);
+
+test(
+  "CP15: invalid and side-effectful PROGRAMS metadata of another gate does not affect the census",
+  async () => {
+    const tree = {
+      ...clean,
+      ".github/ci-gates/unrelated.py":
+        'from pathlib import Path\nPath("unrelated-gate-ran").write_text("ran")\nPROGRAMS = 17\n',
+    };
+    const repo = committed(scratch, tree);
+    expect(await census(repo)).toEqual({
+      code: 0,
+      lines: [...cleanPrograms, counts(4, 4)],
+    });
+    expect(existsSync(join(repo, "unrelated-gate-ran"))).toBe(false);
+  },
+  rowLimit("short")
+);
+
+test(
+  "CP16: invalid PROGRAMS in dispatch-ui's own gate is UNKNOWN even when another gate has valid entries",
+  async () => {
+    const tree = {
+      ...clean,
+      ".github/ci-gates/dispatch-ui.py": "PROGRAMS = []\n",
+      ".github/ci-gates/unrelated.py": table(cleanTable),
+    };
+    const result = await census(committed(scratch, tree));
+    expect(result.code).toBe(1);
+    expect(result.lines.some((line) => line.startsWith("UNKNOWN:"))).toBe(true);
+    expect(result.lines.join("\n")).toContain(
+      "cannot read repository input .github/ci-gates/dispatch-ui.py: PROGRAMS must be a nonempty list"
+    );
+  },
+  rowLimit("short")
+);
+
+test(
+  "CP17: the census reads only PROGRAMS, not later LISTED metadata in its own gate",
+  async () => {
+    const tree = {
+      ...clean,
+      ".github/ci-gates/dispatch-ui.py": `${table(cleanTable)}LISTED = 17\n`,
     };
     expect(await census(committed(scratch, tree))).toEqual({
       code: 0,

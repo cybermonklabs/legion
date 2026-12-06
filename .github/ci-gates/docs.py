@@ -1,3 +1,10 @@
+# The docs site's typecheck names its own project file rather than the directory's tsconfig.json.
+PROGRAMS = [
+    ("docs", "docs/site/tsconfig.tools.json",
+     "docs-site.yaml's build job: Typecheck the docs site (bun run typecheck: tsc --noEmit -p tsconfig.tools.json), "
+     "which ci.yaml's docs job calls"),
+]
+
 # The job ci.yaml gates is docs, and the steps it runs are docs-site.yaml's (at_docs), under
 # a job id of its own, `build`. So this gate keeps `workflow=CI`, the file that holds a job
 # named docs, where every other gate takes the called file job_file() names.

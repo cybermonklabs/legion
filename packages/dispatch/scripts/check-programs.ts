@@ -131,15 +131,17 @@ function editorProgram(root: string): string {
   return project === undefined ? join(editor, "tsconfig.json") : projectFile(editor, project);
 }
 
-/** Every `dispatch_ui` project of the CI table, as written there. `python3` reads it from
- *  `ci_ts_programs.py` itself, so no parse of Python here can read it otherwise than CI does. */
+/** Every `dispatch_ui` project declared in its own gate. `python3` uses the same gate reader
+ *  as the CI aggregate, without loading any other job's metadata. */
 function ciTable(root: string): string[] {
   const printed = run(
     [
       "python3",
       "-c",
-      "import json, ci_ts_programs\n" +
-        "print(json.dumps([project for gate, project, _ in ci_ts_programs.PROGRAMS" +
+      "import json\n" +
+        "from ci_filter_sources import load_gate_files\n" +
+        "print(json.dumps([project for gate, project, _ in " +
+        'load_gate_files({}, metadata=("PROGRAMS",), paths=(".github/ci-gates/dispatch-ui.py",))[0]' +
         ' if gate == "dispatch_ui"]))',
     ],
     root,

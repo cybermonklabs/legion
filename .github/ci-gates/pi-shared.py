@@ -1,4 +1,8 @@
 # The pi_shared filter's gate: what job pi-shared reads.
+PROGRAMS = [
+    ("pi_shared", "packages/pi-shared", "ci-job-pi-shared.yaml's pi-shared job: Typecheck pi-shared"),
+]
+
 GATE = gate("pi_shared", "pi-shared", reads=reads(
     ("packages/pi-shared/**", f"{at('pi-shared', 'Typecheck pi-shared')} and test in packages/pi-shared"),
     # envoy-client's sources, and cipher-client's with them, are the shared read below.

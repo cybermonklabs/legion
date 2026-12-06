@@ -18,11 +18,11 @@
 # Each case builds a miniature repository under a temporary directory - a ci.yaml whose changes
 # job hands its paths-filter step the computed filters, a computed filters file defining two
 # filters through an anchor (filters.yaml beside the fixture, which CI_FILTERS_FILE names), a
-# package and a library it compiles, and a ci_ts_programs.py pairing them - and symlinks the real
-# script, the listing it shares with the changes job (ci_ts_listing.py), the engine it borrows the
-# quantifier and the block reader from (ci_filter_coverage.py), the readings that engine reads a
-# step through (audited_scripts.py), the path model both import
-# (workflow_paths.py) and the Go build-tag module the engine imports (go_build_tags.py) into it,
+# package and a library it compiles, and a gate file pairing them through PROGRAMS - and symlinks
+# the real script, the listing it shares with the changes job (ci_ts_listing.py), the gate reader
+# (ci_filter_sources.py), the engine it borrows the quantifier and block reader from
+# (ci_filter_coverage.py), its script readings (audited_scripts.py), path model (workflow_paths.py)
+# and Go build-tag module (go_build_tags.py) into it,
 # so the code under test is the code CI runs. The programs are listed by a stand-in bunx on the
 # fixture's PATH, which prints the list the fixture wrote for the project, and the bundles built by
 # a stand-in bun beside it, which writes the metafile of the list the fixture wrote beside the
@@ -69,8 +69,8 @@ fixture() {
     return 1
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/bin" "$root/pkg/app/src" "$root/pkg/lib" \
-    "$root/other"
-  for linked in check-ts-filters.sh ci_ts_listing.py ci_filter_coverage.py audited_scripts.py workflow_paths.py go_build_tags.py; do
+    "$root/other" "$root/.github/ci-gates"
+  for linked in check-ts-filters.sh ci_ts_listing.py ci_filter_sources.py ci_filter_coverage.py audited_scripts.py workflow_paths.py go_build_tags.py; do
     ln -s "$script_dir/$linked" "$root/.github/scripts/$linked"
   done
   ln -s "$python" "$root/bin/python3"
@@ -152,8 +152,15 @@ separator=
 } > "$6/meta.json"
 SH
   chmod +x "$root/bin/bun"
+  cat > "$root/.github/ci-gates/app.py" <<'PY'
+APP_TYPECHECK = "app: Typecheck the app"
+PROGRAMS = [("app", "pkg/app", APP_TYPECHECK)]
+# The TypeScript reader must not execute the gate or need the Go reader's helpers.
+GATE = gate("app", "app")
+PY
   cat > "$root/.github/scripts/ci_ts_programs.py" <<'PY'
-PROGRAMS = [("app", "pkg/app", "app: Typecheck the app")]
+from ci_filter_sources import load_gate_files
+PROGRAMS, = load_gate_files({}, metadata=("PROGRAMS",))
 BUNDLES = []
 LISTED = []
 PY
@@ -227,6 +234,83 @@ check "exits 0" "$(is "$status" 0)"
 check "counts the three files it kept" "$(contains "$out" '^pkg/app: 3 files, 0 uncovered (filter app)$')"
 check "says what it checked" "$(contains "$out" 'every changes filter selects every file its job.s typecheck compiles (1 programs, 1 filters)')"
 
+echo "case: the real aggregate has programs and no gate declares BUNDLES or LISTED"
+root=$(fixture absent-optional-metadata)
+cp "$script_dir/ci_ts_programs.py" "$root/.github/scripts/ci_ts_programs.py"
+run_check "$root"
+check "exits 0 with empty optional aggregates" "$(is "$status" 0)"
+check "still lists and checks the program's three files" \
+  "$(contains "$out" '^pkg/app: 3 files, 0 uncovered (filter app)$')"
+check "counts its program and the empty optional aggregates" \
+  "$(contains "$out" 'typecheck compiles (1 programs, 1 filters).*job runs load (0 bundles, 0 filters).*bundles load (0 blocks)')"
+
+echo "case: a gate reads PROGRAMS after its declaration without running the gate"
+root=$(fixture later-program-read)
+replace "$root/.github/ci-gates/app.py" 'GATE = gate("app", "app")' \
+  'GATE = gate("app", "app", reads=[Read(project, why) for _, project, why in PROGRAMS])'
+run_check "$root"
+check "exits 0 without evaluating GATE or Read" "$(is "$status" 0)"
+check "holds the declared program to its filter" \
+  "$(contains "$out" '^pkg/app: 3 files, 0 uncovered (filter app)$')"
+
+echo "case: programs declared by two gate files both reach the check"
+root=$(fixture two-program-gates)
+printf '{}\n' > "$root/other/tsconfig.json"
+printf 'other/thing.ts\n' > "$root/other/listed"
+cat > "$root/.github/ci-gates/other.py" <<'PY'
+OTHER_TYPECHECK = "other: Typecheck the other app"
+PROGRAMS = [("other", "other", OTHER_TYPECHECK)]
+GATE = gate("other", "other")
+PY
+run_check "$root"
+check "exits 0 without evaluating either GATE" "$(is "$status" 0)"
+check "holds the second gate's program to its filter" \
+  "$(contains "$out" '^other: 1 files, 0 uncovered (filter other)$')"
+check "counts both programs and filters" \
+  "$(contains "$out" 'every changes filter selects every file its job.s typecheck compiles (2 programs, 2 filters)')"
+
+echo "case: the gate metadata is missing"
+root=$(fixture missing-program-metadata)
+rm "$root/.github/ci-gates/app.py"
+run_check "$root"
+check "fails instead of checking no programs" "$(is "$status" 1)"
+check "names the missing metadata" \
+  "$(contains "$out" '::error::cannot read repository input .github/ci-gates: no gate declares a TypeScript PROGRAMS entry')"
+check "prints no traceback" "$(is "$(contains "$out" 'Traceback')" false)"
+
+echo "case: one gate cannot be read, beside a valid program"
+root=$(fixture unreadable-program-metadata)
+ln -s "$root/.github/ci-gates/missing" "$root/.github/ci-gates/broken.py"
+run_check "$root"
+check "fails instead of dropping the unreadable gate" "$(is "$status" 1)"
+check "names the unreadable gate" \
+  "$(contains "$out" '::error::cannot read repository input .github/ci-gates/broken.py:')"
+check "prints no traceback" "$(is "$(contains "$out" 'Traceback')" false)"
+
+echo "case: one gate's PROGRAMS is empty, beside a valid program"
+root=$(fixture empty-program-metadata)
+printf 'PROGRAMS = []\n' > "$root/.github/ci-gates/broken.py"
+run_check "$root"
+check "fails instead of dropping the empty entry" "$(is "$status" 1)"
+check "names the gate and the required data" \
+  "$(contains "$out" '::error::cannot read repository input .github/ci-gates/broken.py: PROGRAMS must be a nonempty list of (filter, project, why) string tuples')"
+
+echo "case: one gate has an invalid tuple, beside a valid program"
+root=$(fixture invalid-program-metadata)
+printf 'PROGRAMS = [("other", "pkg/app", 17)]\n' > "$root/.github/ci-gates/broken.py"
+run_check "$root"
+check "fails instead of dropping the invalid tuple" "$(is "$status" 1)"
+check "names the gate and the required data" \
+  "$(contains "$out" '::error::cannot read repository input .github/ci-gates/broken.py: PROGRAMS must be a nonempty list of (filter, project, why) string tuples')"
+
+echo "case: one gate's supporting constant is missing, beside a valid program"
+root=$(fixture missing-program-constant)
+printf 'PROGRAMS = [("other", "pkg/app", MISSING_TYPECHECK)]\n' > "$root/.github/ci-gates/broken.py"
+run_check "$root"
+check "fails instead of dropping the incomplete entry" "$(is "$status" 1)"
+check "names the gate and the missing constant" \
+  "$(contains "$out" "::error::cannot read repository input .github/ci-gates/broken.py: name 'MISSING_TYPECHECK' is not defined")"
+
 echo "case: a repository whose path holds a newline, as one under a TMPDIR holding one does"
 # The stand-in bunx prints each path absolute, as tsc does, so each splits at the root's newline
 # unless the script reads the listing with the root whole.
@@ -256,7 +340,7 @@ check "names the command and what it printed" \
 
 echo "case: a pair naming a filter the changes job does not have"
 root=$(fixture unknown-filter)
-replace "$root/.github/scripts/ci_ts_programs.py" '("app", "pkg/app"' '("application", "pkg/app"'
+replace "$root/.github/ci-gates/app.py" '("app", "pkg/app"' '("application", "pkg/app"'
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the filter and the program it holds to nothing" \
@@ -264,7 +348,7 @@ check "names the filter and the program it holds to nothing" \
 
 echo "case: a pair naming a path the repository does not hold"
 root=$(fixture missing-project)
-replace "$root/.github/scripts/ci_ts_programs.py" '"pkg/app"' '"pkg/gone"'
+replace "$root/.github/ci-gates/app.py" '"pkg/app"' '"pkg/gone"'
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the path and the filter it leaves holding no program" \
@@ -336,14 +420,36 @@ check "says the changes job selected every job, and why" \
 listed() {
   local root=$1
   printf 'export const unused = 1;\n' > "$root/pkg/lib/unused.ts"
-  cat > "$root/.github/scripts/ci_ts_programs.py" <<'PY'
-PROGRAMS = [("app", "pkg/app", "app: Typecheck the app")]
-BUNDLES = []
+  cat > "$root/.github/ci-gates/consumer.py" <<'PY'
 LISTED = [("consumer", "pkg/lib", ("app",), "consumer loads what app compiles")]
+GATE = gate("consumer", "consumer")
+PY
+  cat > "$root/.github/scripts/ci_ts_programs.py" <<'PY'
+from ci_filter_sources import load_gate_files
+PROGRAMS, LISTED = load_gate_files({}, metadata=("PROGRAMS", "LISTED"))
+BUNDLES = []
 PY
   replace "$root.filters.yaml" $'\nother:' \
     $'\nconsumer:\n  - \'pkg/app/**\'\n  # BEGIN listed by `.github/scripts/check-ci-filters.sh generate`: the files of its tree\n  - \'pkg/lib/lib.ts\'\n  # END listed\nother:'
 }
+
+echo "case: a listed gate's sources have an invalid shape"
+root=$(fixture invalid-listed-metadata)
+listed "$root"
+replace "$root/.github/ci-gates/consumer.py" '("app",)' '"app"'
+run_check "$root"
+check "fails instead of dropping the listed entry" "$(is "$status" 1)"
+check "names the gate and the required sources" \
+  "$(contains "$out" '::error::cannot read repository input .github/ci-gates/consumer.py: LISTED sources must be a nonempty tuple of filter names')"
+
+echo "case: the listed metadata is missing beside a valid program"
+root=$(fixture missing-listed-metadata)
+listed "$root"
+rm "$root/.github/ci-gates/consumer.py"
+run_check "$root"
+check "fails instead of checking no listed blocks" "$(is "$status" 1)"
+check "names the missing listed metadata" \
+  "$(contains "$out" '::error::consumer has a listed block, and LISTED of .github/scripts/ci_ts_programs.py names no such filter')"
 
 echo "case: the listing gives a block the files the source filter's programs compile"
 root=$(fixture listed-listing)
@@ -410,14 +516,36 @@ pkg/lib/runtime.ts
 node_modules/zod/index.js
 ../outside/elsewhere.ts
 LIST
-  cat > "$root/.github/scripts/ci_ts_programs.py" <<'PY'
-PROGRAMS = [("app", "pkg/app", "app: Typecheck the app")]
+  cat > "$root/.github/ci-gates/cli.py" <<'PY'
 BUNDLES = [("cli", "pkg/cli/main.ts", "cli: Run the CLI")]
 LISTED = [("cli", "pkg/lib", ("cli",), "cli runs what its bundle loads")]
+GATE = gate("cli", "cli")
+PY
+  cat > "$root/.github/scripts/ci_ts_programs.py" <<'PY'
+from ci_filter_sources import load_gate_files
+PROGRAMS, BUNDLES, LISTED = load_gate_files({}, metadata=("PROGRAMS", "BUNDLES", "LISTED"))
 PY
   replace "$root.filters.yaml" $'\nother:' \
     $'\ncli:\n  - \'pkg/cli/**\'\n  # BEGIN listed\n  - \'pkg/lib/runtime.ts\'\n  # END listed\nother:'
 }
+
+echo "case: a bundle gate has an invalid tuple beside a valid program"
+root=$(fixture invalid-bundle-metadata)
+bundled "$root"
+replace "$root/.github/ci-gates/cli.py" '"cli: Run the CLI"' '17'
+run_check "$root"
+check "fails instead of dropping the bundle" "$(is "$status" 1)"
+check "names the gate and the required data" \
+  "$(contains "$out" '::error::cannot read repository input .github/ci-gates/cli.py: BUNDLES must be a nonempty list of (filter, entry, why) string tuples')"
+
+echo "case: the bundle metadata is missing beside a valid program"
+root=$(fixture missing-bundle-metadata)
+bundled "$root"
+replace "$root/.github/ci-gates/cli.py" 'BUNDLES = [("cli", "pkg/cli/main.ts", "cli: Run the CLI")]' ''
+run_check "$root"
+check "fails instead of checking no bundles" "$(is "$status" 1)"
+check "names the missing bundle metadata" \
+  "$(contains "$out" "::error file=.github/scripts/ci_ts_programs.py::LISTED takes filter cli's files under pkg/lib from filter cli, which PROGRAMS pairs with no tsc program and BUNDLES with no bundle")"
 
 echo "case: the listing gives a block the modules a bundle loads"
 root=$(fixture bundle-listing)
@@ -510,13 +638,9 @@ check "one naming only modules under node_modules and outside the repository fai
 union() {
   local root=$1
   bundled "$root"
-  cat > "$root/.github/scripts/ci_ts_programs.py" <<'PY'
-PROGRAMS = [("app", "pkg/app", "app: Typecheck the app")]
-BUNDLES = [("cli", "pkg/cli/main.ts", "cli: Run the CLI")]
-LISTED = [
-    ("cli", "pkg/lib", ("cli",), "cli runs what its bundle loads"),
-    ("consumer", "pkg/lib", ("app", "cli"), "consumer loads what app compiles and runs the CLI"),
-]
+  cat > "$root/.github/ci-gates/consumer.py" <<'PY'
+LISTED = [("consumer", "pkg/lib", ("app", "cli"), "consumer loads what app compiles and runs the CLI")]
+GATE = gate("consumer", "consumer")
 PY
   replace "$root.filters.yaml" $'\ncli:' \
     $'\nconsumer:\n  - \'pkg/app/**\'\n  # BEGIN listed\n  - \'pkg/lib/lib.ts\'\n  - \'pkg/lib/runtime.ts\'\n  # END listed\ncli:'
@@ -598,10 +722,21 @@ browser() {
   printf 'export const cli = 1;\n' > "$root/pkg/cli/main.ts"
   printf 'export const runtime = 1;\n' > "$root/pkg/lib/runtime.ts"
   printf 'pkg/cli/main.ts\npkg/lib/runtime.ts\n' > "$root/pkg/cli/bundled"
-  cat > "$root/.github/scripts/ci_ts_programs.py" <<PY
+  cat > "$root/.github/ci-gates/app.py" <<'PY'
 PROGRAMS = [("dispatch_ui", "pkg/app", "dispatch-ui: Typecheck the dashboard")]
+GATE = gate("dispatch_ui", "dispatch-ui")
+PY
+  cat > "$root/.github/ci-gates/cli.py" <<'PY'
 BUNDLES = [("dispatch_two_builds_go", "pkg/cli/main.ts", "dispatch-two-builds: Run the dispatch command")]
+GATE = gate("dispatch_two_builds_go", "dispatch-two-builds")
+PY
+  cat > "$root/.github/ci-gates/browser.py" <<PY
 LISTED = [("dispatch_browser", "pkg/lib", $sources, "the browser suite runs the dashboard and spawns the dispatch command")]
+GATE = gate("dispatch_browser", "dispatch-browser")
+PY
+  cat > "$root/.github/scripts/ci_ts_programs.py" <<PY
+from ci_filter_sources import load_gate_files
+PROGRAMS, BUNDLES, LISTED = load_gate_files({}, metadata=("PROGRAMS", "BUNDLES", "LISTED"))
 PY
   replace "$root.filters.yaml" $'\napp:' $'\ndispatch_ui:'
   replace "$root.filters.yaml" $'\nother:' \

@@ -1,4 +1,9 @@
 # The broker_client filter's gate: what job broker-client reads.
+PROGRAMS = [
+    ("broker_client", "packages/cipher-client",
+     "ci-job-broker-client.yaml's broker-client job: Typecheck the broker client"),
+]
+
 GATE = gate("broker_client", "broker-client", reads=reads(
     ("packages/cipher-client/**", f"{at('broker-client', 'Typecheck the broker client')} and test in "
                                   "packages/cipher-client; its modules import one another, node:, bun:, the "

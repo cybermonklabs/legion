@@ -1,3 +1,16 @@
+PROGRAMS = [
+    ("tooling_checks", "scripts/dispatch",
+     "ci-job-test.yaml's tooling-checks job: Typecheck the Dispatch census script (bunx tsc --noEmit -p scripts/dispatch)"),
+    ("tooling_checks", "scripts/github-apps",
+     "ci-job-test.yaml's tooling-checks job: Typecheck the GitHub App registration script (bunx tsc --noEmit -p scripts/github-apps)"),
+    ("tooling_checks", "scripts/sessions",
+     "ci-job-test.yaml's tooling-checks job: Typecheck the session message-wait script (bunx tsc --noEmit -p scripts/sessions)"),
+    ("tooling_checks", "scripts/approval-eval",
+     "ci-job-test.yaml's tooling-checks job: Typecheck the approval-eval statistics (bunx tsc --noEmit -p scripts/approval-eval)"),
+    ("tooling_checks", "scripts/e2e/lib",
+     "ci-job-test.yaml's tooling-checks job: Typecheck the e2e scripts and their tests (bunx tsc --noEmit -p scripts/e2e/lib)"),
+]
+
 # The test job's other half, which a pull request runs (ci-job-test.yaml's tooling-checks
 # job): the Claude Code plugin build, the changelog fold, the guides' layout, and the lint and
 # typecheck of the script directories that are no workspace. No go command runs here. The

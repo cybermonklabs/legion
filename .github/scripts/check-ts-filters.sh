@@ -169,7 +169,11 @@ from pathlib import Path
 import ci_filter_coverage as engine
 import ci_ts_listing as listing
 import workflow_paths as wp
-from ci_ts_programs import BUNDLES, LISTED, PROGRAMS
+try:
+    from ci_ts_programs import BUNDLES, LISTED, PROGRAMS
+except ValueError as exc:
+    print(engine.annotation_line(engine.error(None, str(exc))), file=sys.stderr)
+    raise SystemExit(1) from exc
 
 TABLE = ".github/scripts/ci_ts_programs.py"
 MARKS = engine.TS_LISTED

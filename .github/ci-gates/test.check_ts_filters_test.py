@@ -6,5 +6,7 @@ GATE = harness("check_ts_filters_test", "Test the TypeScript filter check", f"{S
     (f"{SCRIPTS}/workflow_paths.py", "the path model both import, linked in beside it"),
     (f"{SCRIPTS}/go_build_tags.py", "the Go build-tag module the engine imports, linked in beside it"),
     (f"{SCRIPTS}/ci_ts_listing.py", "the listing both the check and the changes job's generation run, linked in beside it"),
+    (f"{SCRIPTS}/ci_filter_sources.py", "the gate metadata reader, linked beside the check in each fixture"),
+    (".github/ci-gates/*.py", "the browser case imports the real aggregate, whose PROGRAMS entries come from these files"),
     (f"{SCRIPTS}/ci_ts_programs.py", "the browser case imports the real table's dispatch_browser row"),
 ])

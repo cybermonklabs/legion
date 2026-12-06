@@ -1,4 +1,9 @@
 # The contracts filter's gate: what job contracts reads.
+PROGRAMS = [
+    ("contracts", "packages/contracts",
+     "ci-job-contracts.yaml's contracts job: Typecheck contracts (bun run typecheck: bunx tsc --noEmit)"),
+]
+
 GATE = gate("contracts", "contracts", reads=reads(
     ("packages/contracts/**", f"{at('contracts', 'Typecheck contracts')}, test (src/, scripts/gen-go.test.ts) and build in packages/contracts"),
     ("skills/dispatch-writing-specs/SKILL.md", "`packages/contracts/src/dispatch-tools.test.ts#points dispatch_issue's spec and dispatch_doc_edit at the skill that writes specs` checks existsSync(skills/dispatch-writing-specs/SKILL.md)"),

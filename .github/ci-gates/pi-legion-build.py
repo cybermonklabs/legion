@@ -1,3 +1,8 @@
+PROGRAMS = [
+    ("pi_legion_build", "packages/pi-legion",
+     "ci-job-pi-legion.yaml's pi-legion-build job: Typecheck pi-legion"),
+]
+
 # The pi-legion plugin's typecheck and its pack as the release packs it, the half of the old
 # pi-legion job a pull request runs (ci-job-pi-legion.yaml's pi-legion-build job). No go
 # command runs here. The typecheck's program is check-ts-filters.sh's to list

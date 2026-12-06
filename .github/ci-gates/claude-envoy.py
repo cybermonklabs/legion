@@ -1,4 +1,9 @@
 # The claude_envoy filter's gate: what job claude-envoy reads.
+PROGRAMS = [
+    ("claude_envoy", "packages/claude-envoy",
+     "ci-job-claude-envoy.yaml's claude-envoy job: Typecheck Claude Envoy plugin"),
+]
+
 BUN_INSTALL_STEP = "Run bun install --frozen-lockfile"
 
 GATE = gate("claude_envoy", "claude-envoy", reads=CLAUDE_ENVOY_JOB + reads(
