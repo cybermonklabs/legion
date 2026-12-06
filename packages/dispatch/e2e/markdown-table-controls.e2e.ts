@@ -2133,7 +2133,7 @@ test("takes no edits: a drag from words selected into copied rows writes no stal
     return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
   });
   await expect(search).toBeVisible();
-  const end = await search.boundingBox();
+  const end = await settledValue("the drop's text box", () => search.boundingBox());
   if (end === null) throw new Error("The drop's text box is not drawn");
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
@@ -2147,6 +2147,7 @@ test("takes no edits: a drag from words selected into copied rows writes no stal
     .toEqual([true]);
   await expect(search, "the drop writes neither stale words nor row text").toHaveValue("");
   await expect(words).toHaveText(BEFORE_TABLE);
+  // A drop the editor took reaches the stored text within a second, so three leave it the time.
   await page.waitForTimeout(3_000);
   expect((await getArtifactText(issue.primary_artifact_id)).markdown, "the stored document").toBe(
     stored
@@ -2215,6 +2216,8 @@ test("takes no edits: the selection bar hides and marks nothing when selection m
     await expect(composer(page), `${gesture}: the Comment chord opens no composer`).toHaveCount(0);
     await expect(marks, `${gesture}: the Comment chord adds no mark`).toHaveCount(0);
   }
+  // A comment, a suggestion or an ask the editor took reaches the stored text within a second,
+  // so three leave it the time.
   await page.waitForTimeout(3_000);
   expect((await getArtifactText(issue.primary_artifact_id)).markdown, "the stored document").toBe(
     stored
