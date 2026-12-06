@@ -1841,7 +1841,7 @@ func taskSentence(w Walk) string {
 
 // recordRound counts w's task one more review round, which a review that requested changes ends,
 // as the fail of a step of the type review whose agent is not the owner does, and tells the
-// architect once for each value review_round_cap holds, its notice naming the task before its
+// task's owner once for each value review_round_cap holds, its notice naming the task before its
 // reason (taskLabel). The counts are the task's, where recordPass keeps them. The move's own pair
 // and the deployment's hooks are counted where every backward move passes (recordPass), so a round
 // and a move are counted apart: this one is the cap's, and everything it writes it writes in the
@@ -1908,7 +1908,7 @@ func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: message + taskSentence(w)}); err != nil {
 			return err
 		}
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: taskLabel(w) + message}); err != nil {
+		if err := e.noticeOwner(ctx, tx, issue, w.Task, record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: taskLabel(w) + message}); err != nil {
 			return err
 		}
 	}

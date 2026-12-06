@@ -365,13 +365,29 @@ func backwardReasonRefusal(from, to phase.Phase, by claim.Role, reason string) (
 	return "BACKWARD_REASON_TOO_LONG", fmt.Sprintf("the reason makes a message Dispatch refuses: %s; the move was not applied, so ask again with a shorter reason", over)
 }
 
-// notice tells the architect that owns the issue; a notice of no kind (noticeFor's, for a move
-// that tells it nothing) enqueues nothing.
+// notice queues a notice for its named claim, or for the architect that owns the issue where To
+// is empty; a notice of no kind (noticeFor's, for a move that tells it nothing) enqueues nothing.
 func (e *Engine) notice(ctx context.Context, tx pgx.Tx, issue string, notice record.Notice) error {
 	if notice.Kind == "" {
 		return nil
 	}
 	return e.enqueue(ctx, tx, issue, notice)
+}
+
+// noticeOwner addresses a notice to the owner of task (owningArchitect, record.RunOwnerClaim).
+// Only a part's sub-owner is bound here: a top-level task and a run with no plan rows leave To
+// empty so delivery keeps the existing architect owner walk. Missing tasks and read errors
+// fail the producer's transaction rather than sending a part's notice to the architect.
+func (e *Engine) noticeOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, notice record.Notice) error {
+	owner, err := e.owningArchitect(ctx, tx, issue, task)
+	if err != nil {
+		return err
+	}
+	notice.To = ""
+	if _, subOwner := record.SubOwnerOf(owner); subOwner {
+		notice.To = owner
+	}
+	return e.notice(ctx, tx, issue.Key, notice)
 }
 
 // noticeWithController tells the architect that owns the issue and, in an outbox row of its own,

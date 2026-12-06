@@ -1453,8 +1453,8 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 }
 
 // claimFailed holds the task of the step whose phase worker's claim failed — a budget ran out — and
-// tells the architect of the hold and of the worker-died that comes with it. The controller is told
-// neither: the hold is the architect's to retry or escalate, and only the escalation reaches the
+// tells the task's owner of the hold and of the worker-died that comes with it. The controller is
+// told neither: the hold is the owner's to retry or escalate, and only the escalation reaches the
 // controller (retryOrEscalate). The hold is of the task whose step the claim's agent runs
 // (scopeOfAgent, holdTask), and the issue stands where its tasks put it (putScope): an issue whose
 // plan holds several tasks is held only where no other task runs, and the held notice names the
@@ -1663,11 +1663,11 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "held", Role: fact.Role, Phase: from,
+	if err := e.noticeOwner(ctx, tx, *issue, s.Task(), record.Notice{Kind: "held", Role: fact.Role, Phase: from,
 		Failure: failure, Summary: heldSummary(s)}); err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: from,
+	return intake.Result{}, e.noticeOwner(ctx, tx, *issue, s.Task(), record.Notice{Kind: "worker-died", Role: fact.Role, Phase: from,
 		Failure: failure, Reason: deathReason(fact, failure != nil)})
 }
 
@@ -2133,12 +2133,12 @@ func missingList(list []record.VolumeMissing) string {
 	return strings.Join(quoted, ", ")
 }
 
-// sessionLost tells the issue and its architect that a worker forgot its recorded session, so the
-// agent working the issue now has read none of its own earlier work: it runs from a fresh session,
+// sessionLost tells the issue and its task's owner that a worker forgot its recorded session, so
+// the agent working the issue now has read none of its own earlier work: it runs from a fresh session,
 // and only what it pushed and committed survives. Nothing of the issue moves — the worker is
 // running — and nothing is held: the report is the whole point, since a worker that lost its
 // memory is otherwise indistinguishable from one that is merely slow. The controller gets no copy:
-// the architect is the one who acts on it, and a person reads the issue (#4065). An issue the
+// the task's owner is the one who acts on it, and a person reads the issue (#4065). An issue the
 // record does not hold tells nobody.
 //
 // The fact's cause chooses the words, the notice kind and the warning line. A session no store
@@ -2203,7 +2203,7 @@ func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.Session
 		return intake.Result{}, err
 	}
 	e.warnOnCommit(ctx, line, fields...)
-	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{
+	return intake.Result{}, e.noticeOwner(ctx, tx, *issue, s.Task(), record.Notice{
 		Kind: kind, Role: fact.Role, Phase: issue.Phase, Reason: told})
 }
 
