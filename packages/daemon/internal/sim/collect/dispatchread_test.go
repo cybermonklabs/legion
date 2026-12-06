@@ -7,10 +7,38 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
+
+// A collection given a proxy's socket reads Dispatch through that socket alone. A socket nothing
+// answers on fails the collection once the reader's retries are spent, with an error that names
+// the socket, and the collection reads nothing of Dispatch at the URL and with the token it was
+// also given: no read falls back to them.
+func TestACollectionWhoseProxySocketDoesNotAnswerReadsNothingElse(t *testing.T) {
+	t.Parallel()
+	fixture := newFixture(t, filepath.Join(t.TempDir(), "raw"))
+	socket := testtmp.Socket(t, "sock")
+	cfg := fixture.cfg
+	cfg.DispatchProxySocket = socket
+	waits := 0
+	cfg.Wait = func(context.Context, time.Duration) error { waits++; return nil }
+	_, err := Collect(context.Background(), cfg)
+	if err == nil || !strings.Contains(err.Error(), socket) {
+		t.Fatalf("Collect through a socket nothing answers on = %v, want a failure naming %s", err, socket)
+	}
+	if waits != retryAttempts-1 {
+		t.Errorf("the collection waited %d times before it failed, want %d: a read no proxy answers is tried again "+
+			"as a read Dispatch does not answer is", waits, retryAttempts-1)
+	}
+	for _, sent := range fixture.dispatch.all() {
+		t.Errorf("the collection read %s?%s of Dispatch at its URL; given a proxy's socket, it reads through that alone",
+			sent.path, sent.query)
+	}
+}
 
 // A pod whose Dispatch credential the secrets broker holds has no token file: the collection
 // reads Dispatch through the unix socket of `dispatch proxy`, which sends each read on with the

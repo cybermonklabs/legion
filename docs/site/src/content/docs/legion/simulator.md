@@ -97,7 +97,8 @@ dispatch proxy --socket "$(mktemp -d)/sock" -- "$TMPDIR/legion-sim" collect …
 
 The proxy runs the command with `DISPATCH_PROXY_SOCKET` set to its socket, which `--dispatch-proxy-socket` defaults to.
 The collection then sends each read to that socket with no token, and the proxy sends it to the Dispatch its session resolves, so `--dispatch-url` is not read.
-The collection refuses a token file beside the socket.
+The proxy starts the command with its own environment, so a `DISPATCH_TOKEN_FILE` the pod holds reaches the collection too; the socket wins, and the collection neither needs nor reads that file.
+A socket that does not answer fails the collection once its retries, about a minute of them, are spent, and the collection never falls back to `--dispatch-url` or the token file.
 Put `dispatch proxy --socket "$(mktemp -d)/sock" --` in front of each command below that reads Dispatch, `collect git-wants` in step 3 and the collection in step 6, ahead of the scripts of this step.
 
 The collection reads GitHub with one token for each owner whose repositories the window touches.

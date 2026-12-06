@@ -74,8 +74,8 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 	set.StringVar(&f.tokenFile, "dispatch-token-file", os.Getenv("DISPATCH_TOKEN_FILE"),
 		"the file holding the Dispatch token (DISPATCH_TOKEN_FILE)")
 	set.StringVar(&f.proxySocket, "dispatch-proxy-socket", os.Getenv("DISPATCH_PROXY_SOCKET"),
-		"the unix socket of a dispatch proxy, which reads Dispatch with its session's broker token, in place of "+
-			"--dispatch-url and --dispatch-token-file (DISPATCH_PROXY_SOCKET)")
+		"the unix socket of a dispatch proxy, which reads Dispatch with its session's broker token; where it is set, "+
+			"--dispatch-url and --dispatch-token-file are not read (DISPATCH_PROXY_SOCKET)")
 	set.IntVar(&f.concurrency, "concurrency", 0, "how many issues are read from Dispatch at once (0 for the default)")
 	set.StringVar(&f.githubAPI, "github-api", collect.DefaultGitHubAPI, "the base URL of GitHub's REST API")
 	set.StringArrayVar(&f.githubTokenIn, "github-token-env", nil,
@@ -109,8 +109,10 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 }
 
 // config is the collection the flags name. It refuses a flag no collection can run with, and
-// reads the Dispatch token from the file where no proxy socket is named and a GitHub token from
-// each environment variable the flags name, none of which it prints anywhere.
+// reads a GitHub token from each environment variable the flags name and, where no proxy socket
+// is named, the Dispatch token from its file, none of which it prints anywhere. A socket named
+// beside a token file is what Dispatch is read through, and the file is not read: `dispatch proxy`
+// starts its command with its own environment, so a collection it runs inherits the file's path.
 func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 	cfg := collect.Config{
 		Project: f.project, Before: f.before, After: f.after,
@@ -130,10 +132,6 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 		return collect.Config{}, err
 	}
 	switch {
-	case f.tokenFile != "" && f.proxySocket != "":
-		return collect.Config{}, usageError{errors.New("--dispatch-token-file (or DISPATCH_TOKEN_FILE) and " +
-			"--dispatch-proxy-socket (or DISPATCH_PROXY_SOCKET) are both given: the collection reads Dispatch with the " +
-			"token the file holds or through the socket of a dispatch proxy, never both")}
 	case f.tokenFile == "" && f.proxySocket == "":
 		return collect.Config{}, usageError{errors.New("--dispatch-token-file is required, or DISPATCH_TOKEN_FILE in " +
 			"the environment; or else --dispatch-proxy-socket, or DISPATCH_PROXY_SOCKET in the environment, which " +
