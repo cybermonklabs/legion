@@ -130,12 +130,17 @@ func joinRegistry(ctx context.Context, database *store.Store, instance processes
 
 // isConnectionError recognizes a pgconn dial failure or closed connection, EOF or unexpected EOF,
 // a network error (not the context deadline itself), or a Postgres connection exception (SQLSTATE
-// class 08), admin shutdown (57P01), crash shutdown (57P02), or server not accepting connections
-// (57P03). A server's SQLSTATE takes precedence over a connection wrapper. Wrapped errors count too.
+// class 08), too many connections (53300), admin shutdown (57P01), crash shutdown (57P02), or
+// server not accepting connections (57P03). Each can clear without a change to the deployment: a
+// 53300 slot frees once another client, such as a rolling release's old process, closes its
+// connection. A server's SQLSTATE takes precedence over a connection wrapper, so every other code
+// is permanent and needs a person, among them an invalid password (28P01), an invalid authorization
+// (28000), a missing database (3D000), a missing privilege (42501) and the rest of class 53, such
+// as out of memory (53200). Wrapped errors count too.
 func isConnectionError(err error) bool {
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
 		switch pgErr.Code {
-		case "57P01", "57P02", "57P03":
+		case "53300", "57P01", "57P02", "57P03":
 			return true
 		}
 		return strings.HasPrefix(pgErr.Code, "08")
