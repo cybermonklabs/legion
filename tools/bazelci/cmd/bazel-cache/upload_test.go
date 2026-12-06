@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
@@ -903,6 +904,72 @@ func TestUploadPrintsTheCredentialsClaimsAndNoToken(t *testing.T) {
 		if strings.Contains(r.out, secret) {
 			t.Errorf("the output holds a token's or a key's value %q", secret)
 		}
+	}
+}
+
+// A local obstacle at the extraction directory is a disk failure, not an archive refusal.
+// Results failures must stop before any write; payload failures keep the failure records already
+// written. Neither may write the marker that says the attempt's upload completed.
+func TestUploadFailsOnALocalExtractionError(t *testing.T) {
+	for _, kind := range []string{"results", "cache"} {
+		t.Run(kind, func(t *testing.T) {
+			h := newHarness(t)
+			h.gh.addRun(runSpec{id: 871, event: "merge_group", branch: "gh-readonly-queue/main/pr-41-" + strings.Repeat("a", 40), attempts: oneAttempt("failure")})
+			s := stage(t, uploads, "flip-fail", 871, 1)
+			h.gh.addPair(871, s, t0.Add(10*time.Minute))
+			name := s.resultsName()
+			if kind == "cache" {
+				name = s.cacheName()
+			}
+			duringDownload(t, h, name, func(work string) error {
+				return os.WriteFile(filepath.Join(work, name), []byte("a local file occupies the extraction directory"), 0o644)
+			})
+			h.upload(871, 1, "workflow_run").require(t, 1, "bazel-cache: upload of run 871 attempt 1:", "mkdir", name)
+			h.requireNoWriteOf(bucket.KindPass, bucket.KindBlob, bucket.KindRow, bucket.KindMarker)
+			if kind == "results" {
+				h.requireNoWriteOf(bucket.KindFailure)
+			} else {
+				h.requireFailure(bucket.Shared.AC(digestOf(t, uploads, "flip-fail", "//:flaky_test")))
+			}
+		})
+	}
+}
+
+// A present invocation-id.txt that cannot be read is a local failure. Only a missing file is a
+// content refusal; a new upload must get a chance to read the payload after a disk failure.
+func TestUploadFailsOnAnInvocationIDReadError(t *testing.T) {
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 872, event: "merge_group", branch: "gh-readonly-queue/main/pr-42-" + strings.Repeat("b", 40), attempts: oneAttempt("failure")})
+	s := stage(t, uploads, "flip-fail", 872, 1)
+	if err := os.Remove(filepath.Join(s.cache, "invocation-id.txt")); err != nil {
+		t.Fatal(err)
+	}
+	h.gh.addPair(872, s, t0.Add(10*time.Minute))
+	duringDownload(t, h, s.cacheName(), func(work string) error {
+		return os.MkdirAll(filepath.Join(work, s.cacheName(), "invocation-id.txt"), 0o755)
+	})
+	h.upload(872, 1, "workflow_run").require(t, 1, "bazel-cache: upload of run 872 attempt 1:", "invocation-id.txt")
+	h.requireNoWriteOf(bucket.KindPass, bucket.KindBlob, bucket.KindRow, bucket.KindMarker)
+	h.requireFailure(bucket.Shared.AC(digestOf(t, uploads, "flip-fail", "//:flaky_test")))
+}
+
+// duringDownload runs change against this upload's work directory before it extracts name.
+func duringDownload(t *testing.T, h *harness, name string, change func(work string) error) {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("TMPDIR", root)
+	h.gh.beforeDownload = func(got string) error {
+		if got != name {
+			return nil
+		}
+		work, err := filepath.Glob(filepath.Join(root, "bazel-cache-upload-*"))
+		if err != nil {
+			return err
+		}
+		if len(work) != 1 {
+			return fmt.Errorf("the upload has %d work directories, want one", len(work))
+		}
+		return change(work[0])
 	}
 }
 

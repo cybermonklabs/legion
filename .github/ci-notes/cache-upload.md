@@ -28,6 +28,9 @@ What it cannot trust it refuses, writes nothing of, names in one `::warning::` l
 A refused cache artifact gives no blob and no pass, and its results' failure records and index rows are still written, since a failure is always safe to record.
 No new try changes such a refusal, so none fails the upload.
 The upload fails where a read of GitHub, a read or a write of the bucket, the sign-in or the runner's disk failed, and where its input names a run or an attempt it refuses whole, as above; the sweep never dispatches such an input, so a red upload means what a new try can change, but for a person's dispatch of such an input.
+A disk error while opening or extracting an archive fails the upload without a marker.
+The same applies when reading `invocation-id.txt`, so the sweep can retry.
+A missing `invocation-id.txt` and invalid archive contents remain refusals.
 
 It writes the failure records first: each digest whose test failed on any try of any attempt, a Playwright row that failed on its retry included, over any entry.
 Then, on a first attempt alone, the blobs and the pass entries of the spawns the compact log shows executed, each blob checked against its SHA-256 name first, and each pass a conditional create (`If-None-Match: *`, which S3 answers with 412 where the key exists), so it never replaces a failure.

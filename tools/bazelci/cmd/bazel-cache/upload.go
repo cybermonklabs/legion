@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"os"
@@ -497,6 +498,10 @@ func (u *uploader) readResults(ctx context.Context, p pair) (*facts, error) {
 	}
 	defer os.RemoveAll(dir)
 	if err != nil {
+		var local localError
+		if errors.As(err, &local) {
+			return nil, err
+		}
 		u.problem("the results artifact %s (%d): %v: nothing of it is uploaded", p.results.Name, p.results.ID, err)
 		return nil, nil
 	}
@@ -610,6 +615,10 @@ func (u *uploader) readPayloads(ctx context.Context, invocations []*invocationFa
 		}
 		n, over, err := payloadBytes(archive, maxRunBlobBytes-total)
 		if err != nil {
+			var local localError
+			if errors.As(err, &local) {
+				return err
+			}
 			u.problem("the cache artifact %s (%d): %v: no pass of it is uploaded", c.Name, c.ID, err)
 			if err := os.Remove(archive); err != nil {
 				return err
@@ -628,23 +637,28 @@ func (u *uploader) readPayloads(ctx context.Context, invocations []*invocationFa
 		}
 		total += n
 		dir := filepath.Join(u.work, c.Name)
-		skipped, err := extract(archive, dir, extraction{skip: payloadSkip})
+		refusals, err := extract(archive, dir, extraction{skip: payloadSkip})
 		if rerr := os.Remove(archive); rerr != nil {
 			return rerr
 		}
 		if err != nil {
+			var local localError
+			if errors.As(err, &local) {
+				return err
+			}
 			u.problem("the cache artifact %s (%d): %v: no pass of it is uploaded", c.Name, c.ID, err)
 			if err := os.RemoveAll(dir); err != nil {
 				return err
 			}
 			continue
 		}
-		for _, why := range skipped {
-			if strings.HasPrefix(why, "refused") {
-				u.logf("%s in %s", why, c.Name)
-			}
+		for _, why := range refusals {
+			u.logf("%s in %s", why, c.Name)
 		}
 		id, err := os.ReadFile(filepath.Join(dir, "invocation-id.txt"))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 		want := inv.facts.artifact.Manifest.Origin.BazelUUID
 		if err != nil || string(id) != want+"\n" {
 			names := "names the invocation " + strings.TrimSpace(string(id))

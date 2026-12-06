@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -105,27 +106,70 @@ func selectAttempt(artifacts []github.Artifact, run int64, attempt int, start, e
 
 // extraction bounds what one archive may write.
 type extraction struct {
-	// skip says a member is not written, and why; nil writes every member.
-	skip func(name string, size uint64) string
+	// skip says whether a member is left out, with a non-empty refusal only where it must be
+	// logged; nil writes every member.
+	skip func(name string, size uint64) (skip bool, refusal string)
 	// maxBytes and maxFiles bound the bytes and the count of the files the archive writes, by its
 	// headers, before it writes any; 0 bounds nothing.
 	maxBytes uint64
 	maxFiles int
 }
 
+// localError is a failure of the runner's disk, not a refusal of an archive's contents.
+// The upload must fail so another upload can recover the invocation's failure records.
+type localError struct{ err error }
+
+func (e localError) Error() string { return e.err.Error() }
+
+func (e localError) Unwrap() error { return e.err }
+
+// archiveReadError marks filesystem errors while leaving zip and compression errors as refusals.
+func archiveReadError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var local localError
+	var path *fs.PathError
+	if !errors.As(err, &local) && errors.As(err, &path) {
+		return localError{err}
+	}
+	return err
+}
+
+// localWriter marks output errors separately from io.Copy's archive-content read errors.
+type localWriter struct{ io.WriteCloser }
+
+func (w localWriter) Write(p []byte) (int, error) {
+	n, err := w.WriteCloser.Write(p)
+	if err == nil && n < len(p) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		return n, localError{err}
+	}
+	return n, nil
+}
+
+func (w localWriter) Close() error {
+	if err := w.WriteCloser.Close(); err != nil {
+		return localError{err}
+	}
+	return nil
+}
+
 // extract writes the regular files of the zip archive src under dst, each with mode 0644, so no
-// file of an artifact is executable, and answers the members it skipped. It refuses a member whose
+// file of an artifact is executable, and answers the members it refused. It refuses a member whose
 // name leaves dst, a symlink, a member longer than its header says, and an archive whose headers
 // pass the extraction's bounds: an artifact is data that a run's own code made. A directory member
 // makes nothing, since each file's directories are made as it is written, so the archive makes no
-// file or directory before its bounds hold.
+// file or directory before its bounds hold. A localError is a disk failure, not a content refusal.
 func extract(src, dst string, x extraction) ([]string, error) {
 	r, err := zip.OpenReader(src)
 	if err != nil {
-		return nil, err
+		return nil, archiveReadError(err)
 	}
 	defer r.Close()
-	var skipped []string
+	var refusals []string
 	// member is one regular file to write, and its path under dst.
 	type member struct {
 		f   *zip.File
@@ -149,8 +193,10 @@ func extract(src, dst string, x extraction) ([]string, error) {
 		}
 		size := f.UncompressedSize64
 		if x.skip != nil {
-			if why := x.skip(clean, size); why != "" {
-				skipped = append(skipped, why)
+			if skip, refusal := x.skip(clean, size); skip {
+				if refusal != "" {
+					refusals = append(refusals, refusal)
+				}
 				continue
 			}
 		}
@@ -175,26 +221,28 @@ func extract(src, dst string, x extraction) ([]string, error) {
 			return nil, err
 		}
 	}
-	return skipped, nil
+	return refusals, nil
 }
 
 func extractFile(f *zip.File, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
+		return localError{err}
 	}
 	in, err := f.Open()
 	if err != nil {
-		return err
+		return archiveReadError(err)
 	}
 	defer in.Close()
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
-		return err
+		if errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		return localError{err}
 	}
-	n, err := io.Copy(out, io.LimitReader(in, int64(f.UncompressedSize64)+1))
-	if cerr := out.Close(); err == nil {
-		err = cerr
-	}
+	disk := localWriter{out}
+	n, err := io.Copy(disk, io.LimitReader(in, int64(f.UncompressedSize64)+1))
+	err = errors.Join(archiveReadError(err), disk.Close())
 	if err != nil {
 		return err
 	}
@@ -210,22 +258,22 @@ func payloadMember(name string) bool {
 	return strings.HasPrefix(name, "bazel-new/ac/") || strings.HasPrefix(name, "bazel-new/cas/")
 }
 
-// payloadSkip says why the upload does not write the member of a cache artifact with this name,
-// cleaned, and the size its header gives, and is "" for one it writes: it writes the entries and
-// blobs (payloadMember) of up to maxBlobBytes each, and an invocation-id.txt of up to
-// maxInvocationIDBytes, which it reads whole.
-func payloadSkip(name string, size uint64) string {
+// payloadSkip says whether the upload leaves out the cache member with this cleaned name and
+// header size, with a refusal to log only for one over its bound. It writes entries and blobs
+// (payloadMember) of up to maxBlobBytes each, and invocation-id.txt of up to maxInvocationIDBytes,
+// which it reads whole. Other members are skipped without a refusal.
+func payloadSkip(name string, size uint64) (skip bool, refusal string) {
 	switch {
 	case name == "invocation-id.txt":
 		if size > maxInvocationIDBytes {
-			return fmt.Sprintf("refused invocation-id.txt: %d bytes, over the %d it may hold", size, maxInvocationIDBytes)
+			return true, fmt.Sprintf("refused invocation-id.txt: %d bytes, over the %d it may hold", size, maxInvocationIDBytes)
 		}
 	case !payloadMember(name):
-		return "ignored " + name
+		return true, ""
 	case size > maxBlobBytes:
-		return fmt.Sprintf("refused the blob %s: %d bytes, over the %d one blob may hold", path.Base(name), size, maxBlobBytes)
+		return true, fmt.Sprintf("refused the blob %s: %d bytes, over the %d one blob may hold", path.Base(name), size, maxBlobBytes)
 	}
-	return ""
+	return false, ""
 }
 
 // payloadBytes is the sum of the sizes the zip archive's headers give the action-cache entries and
@@ -235,12 +283,15 @@ func payloadSkip(name string, size uint64) string {
 func payloadBytes(src string, room uint64) (sum uint64, over bool, err error) {
 	r, err := zip.OpenReader(src)
 	if err != nil {
-		return 0, false, err
+		return 0, false, archiveReadError(err)
 	}
 	defer r.Close()
 	for _, f := range r.File {
 		name, size := path.Clean(f.Name), f.UncompressedSize64
-		if !f.Mode().IsRegular() || !payloadMember(name) || payloadSkip(name, size) != "" {
+		if !f.Mode().IsRegular() || !payloadMember(name) {
+			continue
+		}
+		if skip, _ := payloadSkip(name, size); skip {
 			continue
 		}
 		// sum stays within room, so room-sum does not wrap.
