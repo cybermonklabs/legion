@@ -191,9 +191,7 @@ const (
 	from (select distinct ` + pullRequestLinkReadKey + ` as key
 		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
 	mergeWindowPostBudgetSQL = `select pg_advisory_xact_lock($1,hashtext($2))`
-	// priorityMembersSQL calls the function that spells the lock's key, priority_members_lock
-	// (migration 20261203101732), as every writer of priority_members and issue_resolved takes it.
-	priorityMembersSQL = `select public.priority_members_lock()`
+	priorityMembersSQL       = `select public.priority_members_lock()`
 )
 
 const (
@@ -413,7 +411,7 @@ var (
 	}
 	PriorityMembers = Row{
 		Name: "priority-members", Key: pair(hashName("dispatch-priority-members"), literal(0)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
-		Guards:        "Every write of priority_members and issue_resolved: each recompute (priority_members_recompute, which the deferred triggers on issues and priority_tuples call at commit, and issue_resolved_recompute, which the deferred triggers on issues and issue_components call at commit) and each batch of either boot fill (store.FillPriorityMembers, store.FillIssueResolved) takes it exclusive before it reads a source row. The deferred triggers on issues of migration 20261206010101 that update the stored values of one issue's existing rows in place or delete a deleted issue's rows, and insert none (issues_priority_members_fields, issues_priority_members_pair and issues_priority_members_delete, through priority_members_trigger_lock), and events_session_title, before it upserts the session's row of session_titles, take it shared through priority_members_lock_shared (migration 20261206010100) unless the transaction set dispatch.priority_members_exclusive.",
+		Guards:        "Every write of priority_members and issue_resolved: each recompute (priority_members_recompute, which the deferred triggers on issues and priority_tuples call at commit, and issue_resolved_recompute, which the deferred triggers on issues and issue_components call at commit) and each batch of the three boot fills (store.FillPriorityMembers, store.FillIssueResolved, store.FillPriorityMembersFields) takes it exclusive before it reads a source row. The deferred triggers on issues of migration 20261206010101 that update the stored values of one issue's existing rows in place or delete a deleted issue's rows, and insert none (issues_priority_members_fields, issues_priority_members_pair and issues_priority_members_delete, through priority_members_trigger_lock), and events_session_title, before it upserts the session's row of session_titles, take it shared through priority_members_lock_shared (migration 20261206010100) unless the transaction set dispatch.priority_members_exclusive.",
 		Why:           "A recompute reads its issue's chain or subtree (the parents and advances facts for priority_members; the parents, repositories, priorities and component rows for issue_resolved), which any issue's reparent or any such fact can change, so every recompute must read after every writer committed before it. The two projections share this one lock because their triggers fire on the same writes in an order that differs between transactions, and two locks taken in two orders would deadlock (migration 20261205103100).",
 		KeyCapturedAt: "3dbd603c",
 		Statements:    []Statement{{Exclusive, Transaction, priorityMembersSQL}},

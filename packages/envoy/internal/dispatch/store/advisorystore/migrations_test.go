@@ -196,8 +196,6 @@ type sqlUnit struct {
 	function   bool
 }
 
-// liveLockProblems checks each advisory lock the migrations' live SQL takes against the rows that
-// functions (SQLFunctions, or a test's clone of it) lists for the function that takes it.
 func liveLockProblems(migrations []migration, functions map[string][]*Row) []string {
 	var statements []sqlUnit
 	live := make(map[string]sqlUnit)

@@ -314,8 +314,6 @@ type fixtureRunner interface {
 	Querier
 }
 
-// checkBaseTake takes statement's lock of row, or calls function, the SQL function of a mode that
-// only SQL takes, and compares what pg_locks shows the connection holding with want.
 func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Statement, function string, want fixture) {
 	t.Helper()
 	ctx := t.Context()

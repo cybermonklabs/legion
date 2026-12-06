@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// rowProblems checks rows against the registry's rules; functions is the map of SQL functions
-// (SQLFunctions) that a row's SQL-only modes must name.
 func rowProblems(rows []*Row, functions map[string][]*Row) []string {
 	var problems []string
 	byName := make(map[string]*Row)
@@ -62,11 +60,11 @@ func rowProblems(rows []*Row, functions map[string][]*Row) []string {
 		}
 		var sqlModes Mode
 		for _, m := range row.SQLModes {
+			sqlModes |= m.Mode
 			if m.Mode == 0 || m.Mode&(m.Mode-1) != 0 || m.Function == "" {
 				problem("each SQL-only mode needs one mode and a function")
 				continue
 			}
-			sqlModes |= m.Mode
 			switch named, listed := functions[m.Function]; {
 			case !listed:
 				problem(fmt.Sprintf("SQL-only %s mode's function %s is not in SQLFunctions", modeName(m.Mode), m.Function))
@@ -74,15 +72,12 @@ func rowProblems(rows []*Row, functions map[string][]*Row) []string {
 				problem(fmt.Sprintf("SQL-only %s mode's function %s does not name the row in SQLFunctions", modeName(m.Mode), m.Function))
 			}
 		}
+		if taken := modes | sqlModes; taken != row.Modes {
+			problem(fmt.Sprintf("statements and SQL-only modes take %#x, but Modes is %#x", taken, row.Modes))
+		}
 		for _, mode := range []Mode{Exclusive, Shared, Tried} {
-			statement, sql, listed := modes&mode != 0, sqlModes&mode != 0, row.Modes&mode != 0
-			switch {
-			case statement && sql:
+			if modes&sqlModes&mode != 0 {
 				problem(modeName(mode) + " mode is both taken by a statement and listed in SQLModes")
-			case listed && !statement && !sql:
-				problem(modeName(mode) + " mode has neither a statement nor an SQL-only function")
-			case !listed && (statement || sql):
-				problem(modeName(mode) + " mode is taken but not in Modes")
 			}
 		}
 		if scopes != row.Scopes {
@@ -132,10 +127,17 @@ func TestTheRowCheckSeesAPlantedRow(t *testing.T) {
 		{"ReachedBy", OwnerLockGate, func(row *Row) { row.ReachedBy = "" }, "ReachedBy"},
 		{"Why", PriorityRank, func(row *Row) { row.Why = "" }, "Why"},
 		{"SQL-only modes removed", PriorityMembers, func(row *Row) { row.SQLModes = nil },
-			"shared mode has neither a statement nor an SQL-only function"},
+			"statements and SQL-only modes take 0x1, but Modes is 0x3"},
 		{"a mode in both lists", PriorityMembers, func(row *Row) {
 			row.SQLModes = append(slices.Clone(row.SQLModes), SQLMode{Mode: Exclusive, Function: "priority_members_lock_shared"})
 		}, "exclusive mode is both taken by a statement and listed in SQLModes"},
+		{"unsupported statement mode", IssueRank, func(row *Row) {
+			row.Statements = append(slices.Clone(row.Statements), Statement{Mode: Mode(8), Scope: Transaction, sql: row.Statements[0].sql})
+		}, "statements and SQL-only modes take 0x9, but Modes is 0x1"},
+		{"unsupported SQL-only mode", PriorityMembers, func(row *Row) {
+			row.Modes = Exclusive
+			row.SQLModes = []SQLMode{{Mode: Mode(8), Function: "priority_members_lock_shared"}}
+		}, "statements and SQL-only modes take 0x9, but Modes is 0x1"},
 		{"SQL-only function not in the map", PriorityMembers, func(row *Row) {
 			row.SQLModes = slices.Clone(row.SQLModes)
 			row.SQLModes[0].Function = "planted_lock_shared"
