@@ -1,4 +1,4 @@
--- 20261201042846_row_security_pull_request_reads.up.sql — row security on the tables of GitHub's reads of a pull request, which the merge of main brought (class R-repo of plan D4, INFRA-6168).
+-- 20261201042846_row_security_pull_request_reads.up.sql — row security on the tables of GitHub's reads of a pull request (class R-repo of plan D4, INFRA-6168).
 --
 -- Class R-repo: pull_request_reads_owed (20261130131123), pull_request_texts (20261130131125),
 -- pull_request_attribution_moves (20261130131129) and commit_pull_reads (20261130131132), each

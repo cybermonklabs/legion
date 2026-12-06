@@ -14,6 +14,7 @@ It also starts the background loops. The README sorts most of them into three sh
 After the migrations it opens the request pool (`store.OpenRequestPool`), whose open checks that its role is `dispatch_app`, no superuser, not `BYPASSRLS` and the owner of nothing, and stops the boot otherwise; it then logs `dispatch: requests run under row security as the verified role`.
 It hands the API the request store as `Store` and the system store as `System` (`routes.AppContextOptions`), and the document service the request store as `Request`, for the document socket's room read.
 The router's own `/auth` routes read the system store.
+It builds two asset stores over the one table of every build's published files (`dashboard.NewStore`): the static handler's fallback for another build's assets reads it on the system pool, before any request has a viewer (`AssetStore`), and the API's `GET /api/v2/source-maps/{file}` reads it on the request pool, as `dispatch_app` under the request's viewer (`RequestAssetStore`).
 Every background loop runs on the system pool: the loops that take the API's dependencies run on a context marked as the server's own work (`store.WithSystemWork`), so the request store sends their statements to the system pool, as the owner.
 
 `cmd/dispatch` starts the merge window only for the repositories `DISPATCH_MERGE_WINDOW_REPOS` names, and only with the GitHub App's private key.

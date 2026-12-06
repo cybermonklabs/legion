@@ -98,6 +98,9 @@ func (s *server) patchIssueAs(w http.ResponseWriter, r *http.Request, input upda
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The write keeps a parent its writer does not see, and its answer names it as a missing
+	// parent reads: null.
+	maskHiddenIssuesOfAnswer(r.Context(), s.deps.Store.Pool, &written.issue.Parent)
 	WriteJSON(w, http.StatusOK, withAdvice(written.issue, written.advice))
 }
 
@@ -452,6 +455,21 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			if err := lockProjectRankAllocation(ctx, tx, project); err != nil {
 				return issueWriteResult{}, err
 			}
+		}
+	}
+	// A write that sends the parent null leaves a parent its writer does not see where it stands:
+	// the writer reads that parent as null (maskHiddenIssues), so the write does what it does on
+	// an issue with no parent, and changes no parent, no child.removed and no priority below it
+	// (keepsHiddenParent). It is read under the dependency lock above, which every write of a
+	// parent takes first, so no other write moves the parent before this one commits.
+	if parentProvided && parent == nil {
+		kept, err := keepsHiddenParent(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if kept {
+			parentProvided = false
+			p0.namesParent = false
 		}
 	}
 
@@ -1196,8 +1214,12 @@ const repoLabelPrefix = "repo:"
 // of links that names a GitHub issue, the label an import through the default project wrote
 // beside the link it recorded. That label is Dispatch's record of the issue's source repository,
 // and no caller limit binds it. An issue can also hold a repo: label a caller set, which is an
-// ordinary label, held to a caller's limits as any other. The web label editor reads the same
-// rule (ownRepoLabelKey, packages/dispatch/web/src/features/issue/IssueLabels.tsx).
+// ordinary label, held to a caller's limits as any other. The web label editor (ownRepoLabelKey,
+// packages/dispatch/web/src/features/issue/IssueLabels.tsx) exempts the label only beside a link
+// that is an issue's address exactly as an import records it, read by parseGitHubAddress of
+// @legion/contracts. Those links are a subset of what githubIssueLink takes, which also takes
+// /issues/0, /issues/07 and halves a GitHub address cannot hold, so the web can refuse a label
+// save this function would allow, but never allows one it refuses.
 func ownRepoLabel(labels []string, links []model.ExternalLink) string {
 	for _, label := range labels {
 		key := strings.ToLower(label)
@@ -1446,6 +1468,30 @@ func (s *server) queueParentEvent(ctx context.Context, tx pgx.Tx, ledger *docs.L
 		return s.queueEvent(ledger, event)
 	}
 	return nil, s.appendAsOwnerAfterWrites(ctx, tx, ledger, event)
+}
+
+// keepsHiddenParent reports whether the issue key holds a parent the request's viewer does not
+// see, read through tx under that viewer: a parent no row of issues answers, which the writer
+// reads as null (maskHiddenIssues). A write of that viewer that sends the parent null then leaves
+// the parent as it stands. It reads nothing for a context with no viewer (the server's own work,
+// R25's fix) or a viewer that sees every project, and answers false for an issue the viewer does
+// not see, whose write the read under the owner lock answers as a missing issue's.
+func keepsHiddenParent(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
+	if viewer, ok := store.ViewerFrom(ctx); !ok || viewer.SeesEveryProject() {
+		return false, nil
+	}
+	var kept bool
+	err := tx.QueryRow(ctx, `
+		select i.parent_key is not null and not exists (select 1 from issues seen where seen.key = i.parent_key)
+		from issues i where i.key = $1
+	`, key).Scan(&kept)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read whether the caller sees the parent of %s: %w", key, err)
+	}
+	return kept, nil
 }
 
 // refuseTakenExternalLinks refuses links at the first of them, in the request's order, that the

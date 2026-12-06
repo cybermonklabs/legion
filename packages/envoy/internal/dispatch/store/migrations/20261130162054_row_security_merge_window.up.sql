@@ -1,4 +1,4 @@
--- 20261130162054_row_security_merge_window.up.sql — row security on the merge window tables, which the merge of main brought (class R-repo of plan D4, INFRA-6168).
+-- 20261130162054_row_security_merge_window.up.sql — row security on the merge window tables (class R-repo of plan D4, INFRA-6168).
 --
 -- Class R-repo: pull_request_reviews (20261129073059), merge_window_merge_groups (20261129073229),
 -- merge_window_repositories (20261129073547), pull_request_window_facts (20261129073743) and

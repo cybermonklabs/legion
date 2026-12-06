@@ -181,6 +181,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"user_issue_state":        {RowSecurityIssue, reasonThroughIssue},
 	"pull_request_heads":      {RowSecurityIssue, "the issue it names (issue_key), else the repository rule (dispatch_repo_visible)"},
 	"search_coverage_issues":  {RowSecurityIssue, "the issue its key names, under the row security of issues"},
+	"issue_sessions":          {RowSecurityIssue, reasonThroughIssue},
 
 	// L: two issues.
 	"issue_links": {RowSecurityTwoIssues, "both issues it names (issue_key and target_key), each under the row security of issues"},
@@ -214,6 +215,15 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"doc_closed_edit_sources":    {RowSecurityThroughDocument, reasonThroughDocument},
 	"doc_retired_clients":        {RowSecurityThroughDocument, reasonThroughDocument},
 	"user_document_reads":        {RowSecurityThroughDocument, reasonThroughDocument},
+	"reference_excerpt_freshness": {RowSecurityThroughDocument, "the document (artifacts) it names, under the row security of artifacts: " +
+		"a request reads it in a version write's read phase (refs.ExcerptsMoved) and deletes it in a document's removal (refs.ForgetDocument), " +
+		"under a viewer who sees the document, so it is no machinery that only owner-run sections and the system pool touch; " +
+		"its record (refs.QueueRecordExcerpts) writes it as the owner inside the request's transaction"},
+	"reference_excerpt_owed": {RowSecurityThroughDocument, "the document (artifacts) it names, under the row security of artifacts: " +
+		"a request reads it in a version write's read phase (refs.ExcerptsMoved) and in the references routes' stored excerpts (refs.StoredExcerpts), " +
+		"and deletes it in a document's removal (refs.ForgetDocument), each under a viewer who sees the document, " +
+		"so it is no machinery that only owner-run sections and the system pool touch; " +
+		"its owe (refs.OweExcerpts) and record (refs.QueueRecordExcerpts) write it as the owner inside the request's transaction"},
 
 	// C: through a comment.
 	"comment_mentions":        {RowSecurityThroughComment, reasonThroughComment},
@@ -340,8 +350,15 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"priority_members": {RowSecurityFastPath, "the stored `advances` membership, computed as the owner over every issue (priority_members_recompute): " +
 		"a visible issue that takes a priority only through an issue above it the viewer does not see is no member in the walk that viewer reads, " +
 		"and a policy on the member's own issue would show its row and so tell the viewer that a hidden issue advances the priority; " +
-		"its two readers, the priorities read (api's readPriorities) and the issue listings (api's storedListing), read it only on the fast path, " +
+		"its two readers, the priorities read (api's readPriorities) and the issue listings (api's listingSource), read it only on the fast path, " +
 		"as one switch answers (api's readsPriorityMembers, model.Viewer.ReadsEveryRow), and walk the issues otherwise"},
+	"issue_resolved": {RowSecurityFastPath, "what each issue resolves by the walks up its chain, its repository, its priority with the issue that priority comes from " +
+		"(priority_source) and its component owner, computed as the owner over every issue (issue_resolved_recompute): a row of a visible issue can hold " +
+		"a priority and its source from an issue above it in a project the viewer does not see, which the walk under that viewer leaves out, " +
+		"and a policy on the row's own issue would show its row and so tell the viewer of the hidden issue its priority_source names; " +
+		"its readers, the issue listings' priority list (api's issueResolvedJoin, listingValuesResolved) and their component owners " +
+		"(issue_components.go's issueComponentsTermsResolved), which climb each row's chain until the fill is done (api's listingSource, issueResolvedFilled), " +
+		"read it only on the fast path, as one switch answers (api's readsPriorityMembers, model.Viewer.ReadsEveryRow), and walk each row's chain otherwise"},
 
 	// N: no policy.
 	"people":                          {RowSecurityNone, reasonMachinery},
@@ -394,6 +411,8 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"search_items_fill":               {RowSecurityNone, reasonMachinery},
 	"search_items_queue":              {RowSecurityNone, "machinery: the queue of (kind, item_id) pairs written by triggers on searchable item writes and drained into search_items on the system pool (store.DrainSearchItemsQueue), holding no content of a project"},
 	"session_titles_backfill":         {RowSecurityNone, reasonMachinery},
+	"issue_sessions_fill":             {RowSecurityNone, reasonMachinery},
+	"issue_resolved_fill":             {RowSecurityNone, reasonMachinery},
 	"embeddings_project_key_backfill": {RowSecurityNone, reasonMachinery},
 	"text_tree_rebuild":               {RowSecurityNone, reasonMachinery},
 	"text_trees":                      {RowSecurityNone, "an accepted residual (plan departure 9, D13): a row is found only by the sha256 of a text its reader has already read under row security"},

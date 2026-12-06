@@ -272,6 +272,10 @@ type Intake struct {
 	// RequestTimeout. A test gives its own intake's reads a shorter window with WithTimeout (the
 	// rig's windowed), rather than replace http.DefaultTransport for every test of the process.
 	stateOptions []Option
+	// afterTakeOver, when set, runs at the end of each durable's take-over callback (takenOver),
+	// after its Queue of the settings read, with that durable. Nil in a program; a test learns from
+	// it that the callback of each durable ran.
+	afterTakeOver func(on *formDurable)
 
 	mu sync.Mutex
 	// reported is when each line of reportEvery was last logged for each project, for the lines
@@ -513,10 +517,14 @@ func (in *Intake) subscribing(on *formDurable) {
 
 // takenOver is the take-over callback of on's durable (delivery.NewHeldDurable): once a take-over
 // has bound the durable, its first creation included, it queues queueStartingPoints for on's
-// projects on the durable's settingsKey runner. The callback runs on the durable's run loop, which
-// waits for it, so it only queues the settings read and does not make it.
+// projects on the durable's settingsKey runner, then runs afterTakeOver with on where a test set
+// it. The callback runs on the durable's run loop, which waits for it, so it only queues the
+// settings read and does not make it.
 func (in *Intake) takenOver(on *formDurable) {
 	on.durable.Queue(settingsKey, func(ctx context.Context) { in.queueStartingPoints(ctx, on) })
+	if in.afterTakeOver != nil {
+		in.afterTakeOver(on)
+	}
 }
 
 // durableOf is the durable msg arrived on: the private durable for a message in a private project's

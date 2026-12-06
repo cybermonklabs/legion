@@ -19,26 +19,32 @@ import (
 
 // The harness the listing's tests share: the request that reads back the listing statement it
 // sent, a server whose one connection runs every statement under a forced plan, and that
-// statement's plan and counts on that connection. Its readers are the eight tests
+// statement's plan and counts on that connection. Its readers are
 // TestAPriorityListAnswersWithinItsBoundOnEveryPlan,
 // TestAPriorityListAnswersAsTheMergeBaseAnswers,
+// TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill,
 // TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill,
 // TestAPriorityListForAViewerOfAPrivateProjectAnswersAsTheWalk,
+// TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns,
 // TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant,
 // TestNoListingRequestReadsMoreOnTheGenericPlan and TestNoListingShapeReadsMoreThanMainsText, and
 // TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart.
 
-// listingStatements are the sixteen statement texts the issue listings send: the four listIssues
-// sends (issueSummaryQuery), and the four GET /api/v2/issues sends over the filters of /api/v2
-// (listIssuesV2Query and the three beside it), which issueListingQuery writes as it writes the
-// four, each of them as walked and as read from priority_members (the stored texts, which the
-// server sends once the fill is done, only for a request that names an `advances` key and only to
-// a reader that sees every row of priority_members).
-var listingStatements = []string{
-	listIssuesQuery, listPinnedIssuesQuery, listIssuesPageQuery, listPinnedIssuesPageQuery,
-	listIssuesV2Query, listPinnedIssuesV2Query, listIssuesV2PageQuery, listPinnedIssuesV2PageQuery,
-	listIssuesStoredQuery, listPinnedIssuesStoredQuery, listIssuesPageStoredQuery, listPinnedIssuesPageStoredQuery,
-	listIssuesV2StoredQuery, listPinnedIssuesV2StoredQuery, listIssuesV2PageStoredQuery, listPinnedIssuesV2PageStoredQuery,
+// listingStatements are the statement texts the issue listings of the present send: each
+// version's twelve (listingTextsV1, listingTextsV2), the four shapes walked, as read from
+// priority_members (the stored texts, which the server sends once that fill is done, only for a
+// request that names an `advances` key and only to a reader that sees every row of
+// priority_members), and as read from priority_members and issue_resolved (the resolved texts,
+// which it sends in their place once the fill of issue_resolved is done too, to the same reader).
+var listingStatements = slices.Concat(listingTextsV1.statements(), listingTextsV2.statements())
+
+// statements are texts' twelve texts, the four shapes of each source.
+func (texts listingTexts) statements() []string {
+	var all []string
+	for _, shapes := range []listingShapes{texts.walk, texts.stored, texts.resolved} {
+		all = append(all, shapes.unpaged, shapes.pinned, shapes.paged, shapes.pinnedPaged)
+	}
+	return all
 }
 
 // listingRequest makes one GET of target as alice on a context trace counts, holds it to 200 OK,
@@ -46,13 +52,19 @@ var listingStatements = []string{
 // arguments it sent: a request that sent none, or more than one, stops the test.
 func listingRequest(t *testing.T, handler http.Handler, trace *speedTrace, target string) (*httptest.ResponseRecorder, speedStatement) {
 	t.Helper()
+	return listingRequestAs(t, handler, trace, "alice", target)
+}
+
+// listingRequestAs is listingRequest as login.
+func listingRequestAs(t *testing.T, handler http.Handler, trace *speedTrace, login, target string) (*httptest.ResponseRecorder, speedStatement) {
+	t.Helper()
 	trace.take()
 	request := httptest.NewRequestWithContext(context.WithValue(context.Background(), countedRead{}, true), http.MethodGet, target, nil)
-	request.Header.Set("X-Dispatch-User", "alice")
+	request.Header.Set("X-Dispatch-User", login)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
-		t.Fatalf("read %s: status=%d body=%.300s", target, response.Code, response.Body.String())
+		t.Fatalf("read %s as %s: status=%d body=%.300s", target, login, response.Code, response.Body.String())
 	}
 	sent, _ := trace.take()
 	listings := slices.DeleteFunc(sent, func(statement speedStatement) bool { return !slices.Contains(listingStatements, statement.sql) })

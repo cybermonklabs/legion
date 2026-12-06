@@ -21,12 +21,12 @@ import (
 // behind it cannot disagree: a row the count includes is a row the list shows.
 //
 // nodeRegistry (below) is the registry: one entry per node kind, the loader that reads its
-// nodes, and every read binds its predicate through VisibleKind, VisibleEnd or VisibleKindRow
-// rather than writing a test of its own. Every kind answers the same rule - the store's row for
-// the node says whether the acting person may see it (visibleWhere) - so an entry carries no
-// rule of its own: being a key of the registry is what makes a read of the kind bind that rule
-// rather than answer false. The one thing kinds differ in is how the from side of an edge spells
-// an artifact, which VisibleEnd rewrites (artifactStoreAddress).
+// nodes, and every read binds its predicate through VisibleKind, VisibleKindKeyed, VisibleEnd,
+// VisibleKindRow or VisibleRow rather than writing a test of its own. Every kind answers the same
+// rule - the store's row for the node says whether the acting person may see it (visibleWhere) -
+// so an entry carries no rule of its own: being a key of the registry is what makes a read of the
+// kind bind that rule rather than answer false. The one thing kinds differ in is how the from side
+// of an edge spells an artifact, which VisibleEnd rewrites (artifactStoreAddress).
 // TestEveryNodeKindAnswersAVisibilityPredicate holds the registry's keys to the node kinds the
 // store resolves, in both directions, and holds every read's own SQL to predicates this file
 // rendered.
@@ -160,6 +160,24 @@ func VisibleKind(kind, address, param string) string {
 	return VisibilityMarker + kind + ` */` + visibleWhere(`'`+kind+`'`, address, param)
 }
 
+// VisibleKindKeyed is VisibleKind with the author rule (visibleHeldRow) in the lookup's
+// condition rather than its select list. The lookup answers false for a hidden node and no row
+// otherwise; coalesce makes both a visible node and a missing node visible.
+//
+// The planner charges the author rule's calls for each row a scan would examine, making a
+// primary-key lookup cheaper even on a small graph. This matters when the enclosing read probes
+// one node for each of many rows, as the comment arm of a search at a cut does. address must be
+// a plain column of the enclosing read: a non-leakproof expression there prevents the id from
+// serving as an Index Cond under row security. The author rule runs after the table's policy.
+// The lookup stays a scalar subquery for the reason visibleWhere is one.
+func VisibleKindKeyed(kind, address, param string) string {
+	if _, held := nodeRegistry[kind]; !held {
+		return "false"
+	}
+	return VisibilityMarker + kind + ` */coalesce((select false from graph_nodes visible_node where visible_node.kind = '` + kind +
+		`' and visible_node.id = ` + address + ` and not ` + visibleHeldRow("visible_node", param) + `), true)`
+}
+
 // VisibleEnd is the predicate over an end of an edge, whose node kind is a column rather than a
 // literal: one read of `graph_nodes` keyed on that column and on the id beside it, with the
 // artifact's address rewrite (artifactStoreAddress) applied where the column says artifact.
@@ -203,14 +221,15 @@ func VisibleKindRow(kind, alias, param string) string {
 	return VisibilityMarker + kind + ` */` + visibleHeldRow(alias, param)
 }
 
-// visibleHeldRow is the body both of those render: the row itself says whether the acting
-// person may see the node, with no read of the table to find it.
+// visibleHeldRow is the test of one `graph_nodes` row: the row itself says whether the acting
+// person may see the node. VisibleRow and VisibleKindRow render it over a row a read already
+// holds, with no read of the table to find it, and VisibleKindKeyed in the condition of its read.
 func visibleHeldRow(alias, param string) string {
 	return `(` + alias + `.visibility <> '` + graphstore.VisibilityAuthor +
 		`' or ` + graphstore.AuthorIsSQL(alias+`.made_by`, param) + `)`
 }
 
-// visibleWhere is the body every rendered predicate shares: the store's row for the node, if it
+// visibleWhere is the body VisibleKind and VisibleEnd render: the store's row for the node, if it
 // holds one, says whether the acting person may see it.
 //
 // It is a scalar subquery and not an `exists`, so the planner keeps it a sub-plan over the

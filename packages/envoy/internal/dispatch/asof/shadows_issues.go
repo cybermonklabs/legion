@@ -211,7 +211,11 @@ func IssueUnchangedAfter(issue, cut string) string {
 // table's one kind, issue_links_kind_check). A write of blocked_by deletes the issue's links and
 // inserts the new set (writeBlockedBy, api/issue_parent.go), each with the write's now(); so a
 // present row whose created_at is at or before the cut is the row as it stood, and a link whose
-// row was written again since takes the time of the payload's own event, at which it stood.
+// row was written again since takes the time of the payload's own event, at which it stood. As
+// the table's policy reads a link through both its issues, the shadow reads the target's present
+// row too, under the viewer's row security: a link to an issue the viewer does not see is no
+// link of the shadow, as it is no row of the table. Every target a payload names is an issue,
+// which a write refuses otherwise, so the owner reads every link the payload names.
 func issueLinksShadow(cut string) string {
 	return `select i.key as issue_key,
 		'blocked_by'::text as kind,
@@ -220,6 +224,7 @@ func issueLinksShadow(cut string) string {
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
 	cross join lateral jsonb_array_elements_text(` + jsonArray(`s.payload->'blocked_by'`) + `) as b(target_key)
+	join public.issues target on target.key = b.target_key
 	left join public.issue_links l on l.issue_key = i.key and l.kind = 'blocked_by'
 		and l.target_key = b.target_key and l.created_at <= ` + cut
 }
@@ -240,11 +245,11 @@ func issueExternalLinksShadow(cut string) string {
 // issueComponentsShadow is the issue's own attachment at the cut, read from the effective
 // attachment its newest payload carries (model.IssueComponents): the issue has a row of its own
 // exactly when that attachment is its own, mode explicit or none with no inherited_from. A write
-// deletes the row and inserts the new one with the write's now() (writeIssueComponents,
-// api/issue_components.go); a present row last written at or before the cut gives its times,
-// and one written again since takes the time of the payload's own event. The members of an
-// explicit attachment are issue_component_members, which no shadow holds: the component split is
-// left out at a cut (reason M).
+// leaves the row stamped with the write's now(), created_at and updated_at both, whether it inserts
+// the row or updates it in place (writeIssueComponents, api/issue_components.go); a present row
+// last written at or before the cut gives its times, and one written again since takes the time
+// of the payload's own event. The members of an explicit attachment are issue_component_members,
+// which no shadow holds: the component split is left out at a cut (reason M).
 func issueComponentsShadow(cut string) string {
 	return `select i.key as issue_key,
 		s.payload->'components'->>'mode' as mode,

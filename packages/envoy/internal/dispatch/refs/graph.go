@@ -1142,10 +1142,13 @@ func loadStoreNodes(ctx context.Context, q Queryer, who model.Actor, kind string
 // loadIssueNodes resolves issue nodes. An issue is made by its creator; its last change is the
 // latest event that wrote its own fields (issue.created, issue.updated, issue.closed: a claim, a
 // deploy notice or a comment is no change of it), by that event's actor. It belongs to its parent
-// issue, which has no versions. Its status is read in the same statement, for TargetNames.
+// issue, which has no versions, where q reads that parent: a parent no row of issues answers under
+// q's row security, one the reader does not see, reads as none, as a parent that does not exist
+// does. Its status is read in the same statement, for TargetNames.
 func loadIssueNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, keys []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
-		select i.key, i.project_key, i.title, i.status, i.created_by, i.created_at, i.parent_key, change.actor, change.created_at
+		select i.key, i.project_key, i.title, i.status, i.created_by, i.created_at,
+		       (select seen.key from issues seen where seen.key = i.parent_key), change.actor, change.created_at
 		from issues i
 		left join lateral (
 			select e.actor, e.created_at from events e

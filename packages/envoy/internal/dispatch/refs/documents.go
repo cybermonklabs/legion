@@ -11,12 +11,15 @@ import (
 
 // ForgetDocument deletes what the reference tables hold for the document artifactID, inside the
 // transaction that is about to delete the document's own row (api.removeArtifact): the refs rows
-// written from it, the rows it owes the re-index queues, and the backoff its own mentions were
-// deferred under (ClearExcerptBackoff). None of them carries a foreign key to artifacts(id), so
-// each would outlive the document. Every one of them is keyed by the document's uuid
-// (refs.from_id, refs_grammar_owed.id, refs_forms_owed.id, reference_excerpt_backoff.artifact_id),
-// and a document minted later at the same reference key is a new uuid, so it inherits none of
-// them: a row left here would sit unread rather than reach anybody.
+// written from it, the rows it owes the re-index queues, the backoff its own mentions were
+// deferred under (ClearExcerptBackoff), the version its mentions' excerpts were last checked at
+// (reference_excerpt_freshness), and the version they are owed whole at (reference_excerpt_owed,
+// OweExcerpts). None of them carries a foreign key to artifacts(id), so each would outlive the
+// document. Every one of them is keyed by the document's uuid (refs.from_id,
+// refs_grammar_owed.id, refs_forms_owed.id, reference_excerpt_backoff.artifact_id,
+// reference_excerpt_freshness.artifact_id, reference_excerpt_owed.artifact_id), and a document
+// minted later at the same reference key is a new uuid, so it inherits none of them: a row left
+// here would sit unread rather than reach anybody.
 //
 // What points AT the document is left where it stands: a removal is refused while another node
 // cites the document or a block of it (DocumentIsCited), and that test is read in this same
@@ -31,11 +34,16 @@ import (
 // grammar's queue - `artifact`, its own block index, and `scope`, the sources around it - so the
 // id alone is read there, where a source settling its own index reads both (settleOwed). The
 // forms queue is settled after the delete from refs, which owes it the document whose edges it
-// deletes (migration 20261117025906).
+// deletes (migration 20261117025906). The excerpt freshness and owed row are deleted in that same
+// statement, so the removal sends no statement more than it did before those tables: its
+// transaction runs inside the xid window the removal route holds to (api's TestXidWindowRouteTable).
 //
 // The refs rows are deleted as the owner (store.AsOwner, in tx), as Replacement.Queue writes
 // them: a row whose far end the remover does not see is the document's too, and would otherwise
-// outlive it as a backlink its viewers read. The delete returns no row.
+// outlive it as a backlink its viewers read. The delete returns no row. The statement that settles
+// the queues and deletes the freshness and the owed row runs under the remover's row security: the
+// queues hold no project's content, and reference_excerpt_freshness and reference_excerpt_owed
+// each pass the document's row through the document, which the remover sees.
 func ForgetDocument(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, artifactID)
@@ -44,10 +52,12 @@ func ForgetDocument(ctx context.Context, tx pgx.Tx, artifactID string) error {
 		return fmt.Errorf("delete the references of the removed document %s: %w", artifactID, err)
 	}
 	if _, err := tx.Exec(ctx, `
-		with grammar as (delete from refs_grammar_owed where id = $1::uuid)
+		with grammar as (delete from refs_grammar_owed where id = $1::uuid),
+		freshness as (delete from reference_excerpt_freshness where artifact_id = $1::uuid),
+		owed as (delete from reference_excerpt_owed where artifact_id = $1::uuid)
 		delete from refs_forms_owed where kind = 'artifact' and id = $1::uuid
 	`, artifactID); err != nil {
-		return fmt.Errorf("settle the index owed by the removed document %s: %w", artifactID, err)
+		return fmt.Errorf("settle the index owed by the removed document %s and delete its excerpt freshness and owed row: %w", artifactID, err)
 	}
 	return ClearExcerptBackoff(ctx, tx, artifactID)
 }

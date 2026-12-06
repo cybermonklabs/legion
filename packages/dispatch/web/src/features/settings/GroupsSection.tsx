@@ -5,31 +5,19 @@ import { accessGroupsQuery, whoAmIDetailsQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { AccessGroup } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
-import {
-  TableBody,
-  TableCell,
-  TableEmpty,
-  TableHead,
-  TableHeadCell,
-  TableRow,
-  TableShell,
-} from "../../components/TableShell";
-import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  borderDefault,
-  secondaryButtonCompact,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+import { TableCell, TableHeadCell, TableRow } from "../../components/TableShell";
+import { borderDefault, secondaryButtonCompact } from "../../theme/shell-classes";
 import { ConfirmDialog } from "../project/ConfirmDialog";
 import { type KeyedWriteResult, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { settingsFieldLabel, settingsMonoInput, wholeValue } from "./classes";
+import { settingsFieldLabel, settingsMonoInput } from "./classes";
+import { SettingsTableSection } from "./SettingsTableSection";
 
 export const GROUPS_HEADING_ID = "groups-heading";
 
 // The browser's pattern attribute uses the Unicode sets flag, which requires an escaped dash.
 const namePattern = "[a-z0-9][a-z0-9._\\-]{0,62}";
-const validName = wholeValue(namePattern);
+// The whole value against namePattern, as the field's pattern attribute applies it.
+const validName = new RegExp(`^(?:${namePattern})$`);
 const nameHint =
   "Use 1–63 lowercase letters, digits, dots, underscores or dashes. Start with a letter or digit.";
 const inputClass = `min-h-11 w-full ${settingsMonoInput}`;
@@ -128,42 +116,18 @@ function GroupsForFullMember({ login }: { login: string }): ReactNode {
   };
 
   return (
-    <section aria-labelledby={GROUPS_HEADING_ID}>
-      <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id={GROUPS_HEADING_ID}>
-        Groups
-      </h2>
-      <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
-        A group is a named list of people you can add to a project's access list.
-      </p>
-      {groups.isPending ? <p className={`mt-6 ${textMutedOnCanvas}`}>Loading groups…</p> : null}
-      {groups.isError ? (
-        <QueryError
-          message={apiErrorMessage(groups.error, "Couldn't load groups.")}
-          onRetry={() => void groups.refetch()}
-          retrying={groups.isFetching}
-        />
-      ) : null}
-      {groups.isSuccess ? (
-        <TableShell className="mt-6" holdsControls label="Access groups">
-          <TableHead>
-            <TableHeadCell>Name</TableHeadCell>
-            <TableHeadCell>Owner</TableHeadCell>
-            <TableHeadCell>Members</TableHeadCell>
-            <TableHeadCell>
-              <span className="sr-only">Actions</span>
-            </TableHeadCell>
-          </TableHead>
-          <TableBody>
-            {groups.data.length === 0 ? (
-              <TableEmpty colSpan={4}>No groups yet.</TableEmpty>
-            ) : (
-              groups.data.map((group) => (
-                <GroupRow group={group} key={group.name} owned={group.owner === login} />
-              ))
-            )}
-          </TableBody>
-        </TableShell>
-      ) : null}
+    <SettingsTableSection
+      actions
+      columns={["Name", "Owner", "Members"]}
+      description="A group is a named list of people you can add to a project's access list."
+      empty="No groups yet."
+      heading="Groups"
+      headingId={GROUPS_HEADING_ID}
+      label="Access groups"
+      noun="groups"
+      query={groups}
+      row={(group) => <GroupRow group={group} key={group.name} owned={group.owner === login} />}
+    >
       <form className={`mt-6 space-y-3 rounded-xl border p-4 ${borderDefault}`} onSubmit={submit}>
         <label className={settingsFieldLabel}>
           Group name
@@ -205,7 +169,7 @@ function GroupsForFullMember({ login }: { login: string }): ReactNode {
         {refusal ? <QueryError message={refusal} /> : null}
         <GroupRefusal write={create} />
       </form>
-    </section>
+    </SettingsTableSection>
   );
 }
 

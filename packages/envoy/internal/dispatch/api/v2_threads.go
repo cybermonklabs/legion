@@ -261,8 +261,9 @@ type agentMessagesV2Query struct {
 // whether it holds a reply the caller has not read, the verdict the Agents page's count reads
 // (unreadDirectRepliesCTE).
 type agentMessageV2 struct {
-	messageThreadV2
-	Unread bool `json:"unread"`
+	agentConversationMessage
+	Replies []agentConversationMessage `json:"replies"`
+	Unread  bool                       `json:"unread"`
 }
 
 // broadcastsV2Query is GET /api/v2/broadcasts's query: one page.
@@ -646,7 +647,9 @@ func (s *server) issueCommentsV2ETag(key, artifactFilter string, basis commentLi
 // validator of its own and kept under the /api/v2 route's own key (commentListV2Route), so a v1
 // read and a v2 read of one issue's comments each answer their own version's body. The validator's
 // own statement says whether the issue is there (readCommentListBasis), as an issue's event log
-// reads it (listIssueEventsV2), and only the page it answers is hydrated.
+// reads it (listIssueEventsV2), and only the page it answers is hydrated. A reader that does not
+// see every project takes neither the validator nor the kept answer (sightBound): its page is read
+// whole and tagged by the conditional-read layer (writeSightBoundListAnswer).
 func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -665,16 +668,22 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	etag := s.issueCommentsV2ETag(key, artifact, basis, query.pageQuery, trees)
-	if answerNotModified(w, r, etag) {
-		return
+	bound := sightBound(r)
+	var kept listAnswerKey
+	if !bound {
+		etag := s.issueCommentsV2ETag(key, artifact, basis, query.pageQuery, trees)
+		if answerNotModified(w, r, etag) {
+			return
+		}
+		kept = listAnswerKeyFor(r, commentListV2Route, key, etag)
+		if s.listAnswers.answer(w, kept) {
+			return
+		}
 	}
-	kept := listAnswerKeyFor(r, commentListV2Route, key, etag)
-	if s.listAnswers.answer(w, kept) {
-		return
-	}
-	// The answer is kept and handed to every reader whose request names this owner and ETag
-	// (listAnswers), so it is read as everyReader, as /api/v1's comment list is (answerCommentList).
+	// A reader that sees every project is handed the answer kept for every reader whose request
+	// names this owner and ETag (listAnswers), so it is read as everyReader, as /api/v1's comment
+	// list is (answerCommentList). A sight-bound reader's answer, kept for nobody, is read the same
+	// way.
 	listed, err := s.commentPageV2(r.Context(), everyReader, owner, artifact, query.pageQuery)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -686,6 +695,10 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	encoded, err := encodeListAnswer(newPage(reads, listed.Total, query.pageQuery))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if bound {
+		s.writeSightBoundListAnswer(w, r, encoded, trees)
 		return
 	}
 	s.writeListAnswer(w, kept, encoded, basis.ownerHeld)
@@ -970,8 +983,13 @@ func (s *server) listAgentMessagesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := make([]agentMessageV2, len(reads))
-	for index, read := range reads {
-		items[index] = agentMessageV2{messageThreadV2: messageThreadOf(read), Unread: read.Unread}
+	for index := range reads {
+		read := &reads[index]
+		items[index] = agentMessageV2{
+			agentConversationMessage: read.Message,
+			Replies:                  read.Replies,
+			Unread:                   read.Unread,
+		}
 	}
 	WriteJSON(w, http.StatusOK, newPage(items, total, query.pageQuery))
 }

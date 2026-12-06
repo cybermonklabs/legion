@@ -880,6 +880,9 @@ var indexDisposition = map[string]indexUse{
 	"events_outbox_fresh": {group: "H", systemOnly: "the outbox reads it on its own system pool"},
 	"events_outbox_owner": {group: "H", systemOnly: "the outbox reads it on its own system pool"},
 	"events_outbox_retry": {group: "H", systemOnly: "the outbox reads it on its own system pool"},
+	// The Legion facts consumer's partial index of an issue's status-bearing events: its predicate
+	// calls textlike and ->>, neither leakproof.
+	"events_issue_status_marks": {group: "H", systemOnly: "no request read keys it: the Legion facts consumer's read of the status marks of its trees' issues (legion/metrics/population.go readStatusMarks, which metrics.ReadIssues and metrics.ReadProject run from legionfacts.Run) reads it on the system pool"},
 	"delivery_run_warnings_pkey": {group: "H", readers: []indexReader{
 		{at: "api/delivery.go const firstToWarnStatement (firstToWarn)", form: indexFormKept,
 			explain: &indexExplain{viewer: groupCViewer, statement: firstToWarnStatement, arguments: []any{"org/repo", int64(7), []string{"deploy"}, "apply"}}},
@@ -1376,8 +1379,9 @@ var groupIYourOpenAsks = &indexExplain{viewer: groupCViewer, statement: yourOpen
 // post kind whole, over groupISearchAtACutFixture. Its window tests (searchAsOfMeaningBody)
 // compared a version's id and a graph node's with `c.id::text`, `k.id::text` and `m.id::text`, the
 // three conditions of group I the search found there, until F1 had each test compare the window's
-// own item and item_text (searchAsOfWindows); requireSearchAtACutWindowTestsKeyed holds each test
-// to a key on every table it reads.
+// own item and item_text (searchAsOfWindows). The comment arm applies the author rule in the
+// graph lookup's condition (refs.VisibleKindKeyed), keeping its primary-key read cheap on a small
+// graph too. requireSearchAtACutWindowTestsKeyed holds each test to a key on every table it reads.
 var groupISearchAtACut = &indexExplain{viewer: groupCViewer, fixture: groupISearchAtACutFixture,
 	statement: groupISearchAtACutStatement(false),
 	arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit}, queryVector(), groupAModel)}
@@ -1465,10 +1469,7 @@ var plainIndexConditions = map[string]plainIndexCondition{
 	"refs/documents.go DocumentIsCited #1":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
 	"refs/documents.go DocumentIsCited #2":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
 	"refs/documents.go DocumentIsCited #3":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
-	"refs/excerpts.go NextExcerptRetry #1":                            {form: indexFormSystem, why: "the docs package's excerpt retries read it on the system store (docs/reference_excerpts.go)"},
-	"refs/excerpts.go NextExcerptRetry #2":                            {form: indexFormSystem, why: "the docs package's excerpt retries read it on the system store (docs/reference_excerpts.go)"},
-	"refs/excerpts.go NextExcerptRetryAt #1":                          {form: indexFormSystem, why: "the docs package's excerpt retries read it on the system store (docs/reference_excerpts.go)"},
-	"refs/excerpts.go NextExcerptRetryAt #2":                          {form: indexFormSystem, why: "the docs package's excerpt retries read it on the system store (docs/reference_excerpts.go)"},
+	"refs/excerpts.go const staleExcerptDocumentsQuery #1":            {form: indexFormSystem, why: "the stale-excerpt walk's list of the documents it owes (refs.MarkStaleExcerpts), which only the excerpt reconciliation's first pass of each process runs, in batches on the system store (docs/reference_excerpts.go markStaleExcerpts); no request reads through it"},
 	"refs/rebuild.go sweepOrphans #1":                                 {form: indexFormSystem, why: "the reference rebuild's orphan sweep, a background drain on the system store"},
 	"refs/rebuild.go sweepOrphans #2":                                 {form: indexFormSystem, why: "the reference rebuild's orphan sweep, a background drain on the system store"},
 	"refs/rebuild.go sweepOrphans #3":                                 {form: indexFormSystem, why: "the reference rebuild's orphan sweep, a background drain on the system store"},
