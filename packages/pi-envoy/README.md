@@ -299,6 +299,17 @@ the session handled that Dispatch message (`handledMessages` in
 turn, is not read back, and the page shows the person's line and the session's reply from
 Dispatch's store instead.
 
+## Stop a turn from Dispatch
+
+Select **Stop** in the live view to end the running turn without closing Oh My Pi or changing
+sessions. The request names that turn, so a late request cannot stop the next one. Dispatch
+confirms the stop when the turn ends. A build that does not let the plugin abort a turn reports
+that Stop is unavailable.
+
+Stop does not remove queued messages. A queued Send starts a new turn when the stopped turn
+ends. A queued follow-up waits for the next turn. You can also send a new message to the same
+session after a stop.
+
 ## The live view after a restart
 
 The live view's replay is the session's answer from a ring of its newest messages held in the
