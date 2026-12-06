@@ -3834,7 +3834,14 @@ func (r *issueLiveRun) warmUpSetupHalted() string {
 
 // issueLiveChild reconciles a helper's own namespace PID with its container PID by walking only
 // its known parent's tasks' children and matching its executable and unique argument. The file
-// must exist first, but its namespace PID is never used against the container's /proc or kills.
+// must exist first. Each entry a children file lists is resolved to its thread group by its own
+// status's Tgid (issueLiveThreadGroup), and the helper is the one group that matches: gVisor lists
+// there every thread of a child, not its leader alone as Linux does. A probe in a gVisor pod on
+// 2026-12-06 read one Go child of ten threads as ten entries, each with the child's executable and
+// arguments and each status's Tgid the child's PID, and the live run read the tester's shim as
+// five. Where the leader's status maps its PID through each PID namespace (NStgid, which that
+// gVisor does not write), the last, its own namespace's, must be the helper's own PID. The
+// namespace PID is never read as a container PID, in a /proc path or a kill.
 func (r *issueLiveRun) issueLiveChild(parent int, exe, argument, pidFile string) (int, error) {
 	body, err := os.ReadFile(pidFile)
 	if err != nil {
@@ -3852,38 +3859,92 @@ func (r *issueLiveRun) issueLiveChild(parent int, exe, argument, pidFile string)
 	if err != nil || len(tasks) == 0 {
 		return 0, fmt.Errorf("no task children files for parent pid=%d: %v", parent, err)
 	}
-	seen := map[int]bool{}
-	var matches []int
+	groups := map[int][]int{}
 	for _, task := range tasks {
 		children, err := os.ReadFile(task)
 		if err != nil {
 			return 0, err
 		}
 		for _, child := range strings.Fields(string(children)) {
-			pid, err := strconv.Atoi(child)
+			id, err := strconv.Atoi(child)
 			if err != nil {
 				return 0, fmt.Errorf("%s holds child %q: %w", task, child, err)
 			}
-			if seen[pid] {
+			group, _, err := issueLiveThreadGroup(id)
+			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			seen[pid] = true
-			proc := filepath.Join(controllerLiveProc, child)
-			actual, err := os.Readlink(filepath.Join(proc, "exe"))
-			if err != nil || actual != exe {
-				continue
+			if err != nil {
+				return 0, err
 			}
-			cmdline, err := os.ReadFile(filepath.Join(proc, "cmdline"))
-			if err == nil && slices.Contains(strings.Split(string(cmdline), "\x00"), argument) {
-				matches = append(matches, pid)
+			if !slices.Contains(groups[group], id) {
+				groups[group] = append(groups[group], id)
 			}
 		}
 	}
-	if len(matches) != 1 {
-		return 0, fmt.Errorf("helper %s namespace_pid=%d: parent pid=%d has matching container PIDs %v, want one executable=%s argument=%q", pidFile, own, parent, matches, exe, argument)
+	matched := map[int][]int{}
+	for group, ids := range groups {
+		proc := filepath.Join(controllerLiveProc, strconv.Itoa(group))
+		actual, err := os.Readlink(filepath.Join(proc, "exe"))
+		if err != nil || actual != exe {
+			continue
+		}
+		cmdline, err := os.ReadFile(filepath.Join(proc, "cmdline"))
+		if err == nil && slices.Contains(strings.Split(string(cmdline), "\x00"), argument) {
+			matched[group] = ids
+		}
 	}
-	r.out.printf("pid helper=%s namespace_pid=%d container_pid=%d parent_pid=%d", filepath.Base(pidFile), own, matches[0], parent)
-	return matches[0], nil
+	matches := slices.Sorted(maps.Keys(matched))
+	if len(matches) != 1 {
+		return 0, fmt.Errorf("helper %s namespace_pid=%d: parent pid=%d has matching container PIDs %v (thread entries %v), want one executable=%s argument=%q", pidFile, own, parent, matches, matched, exe, argument)
+	}
+	pid := matches[0]
+	leader, nested, err := issueLiveThreadGroup(pid)
+	if err != nil {
+		return 0, err
+	}
+	if leader != pid {
+		return 0, fmt.Errorf("helper %s namespace_pid=%d: container pid=%d reads Tgid %d, want its own", pidFile, own, pid, leader)
+	}
+	if len(nested) > 0 && nested[len(nested)-1] != own {
+		return 0, fmt.Errorf("helper %s namespace_pid=%d: container pid=%d reads NStgid %v, want the helper's own PID last", pidFile, own, pid, nested)
+	}
+	r.out.printf("pid helper=%s namespace_pid=%d container_pid=%d parent_pid=%d thread_entries=%v nstgid=%v", filepath.Base(pidFile), own, pid, parent, matched[pid], nested)
+	return pid, nil
+}
+
+// issueLiveThreadGroup is the thread group of the task id of the container's /proc, by the Tgid
+// line of its status, and that group's PID in each PID namespace from the container's down to its
+// own, by the NStgid line: nil where the status holds none, as gVisor's does not.
+func issueLiveThreadGroup(id int) (int, []int, error) {
+	path := filepath.Join(controllerLiveProc, strconv.Itoa(id), "status")
+	status, err := os.ReadFile(path)
+	if err != nil {
+		return 0, nil, err
+	}
+	group := 0
+	var nested []int
+	for line := range strings.Lines(string(status)) {
+		key, value, _ := strings.Cut(strings.TrimSpace(line), ":")
+		switch key {
+		case "Tgid":
+			if group, err = strconv.Atoi(strings.TrimSpace(value)); err != nil || group <= 0 {
+				return 0, nil, fmt.Errorf("%s holds Tgid %q, want a positive PID", path, value)
+			}
+		case "NStgid":
+			for _, field := range strings.Fields(value) {
+				pid, err := strconv.Atoi(field)
+				if err != nil || pid <= 0 {
+					return 0, nil, fmt.Errorf("%s holds NStgid %q, want positive PIDs", path, value)
+				}
+				nested = append(nested, pid)
+			}
+		}
+	}
+	if group == 0 {
+		return 0, nil, fmt.Errorf("%s holds no Tgid line", path)
+	}
+	return group, nested, nil
 }
 
 func (r *issueLiveRun) warmUpFixture(pid int) error {
