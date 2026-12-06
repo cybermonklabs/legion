@@ -394,6 +394,11 @@ export function judge(control: Control, run: Run, want: "pass" | "fail"): Verdic
   return { problems, failures };
 }
 
+/** Keep child output and control markers ordered when stdout is a pipe. */
+function writeOutput(text: string): void {
+  writeFileSync(1, text);
+}
+
 function runTest(control: Control): Run {
   const [program, ...args] = command(control);
   const result = spawnSync(program, args, {
@@ -409,8 +414,8 @@ function runTest(control: Control): Run {
     stdout: result.stdout ?? "",
     stderr: result.stderr ?? "",
   };
-  process.stdout.write(run.stdout);
-  process.stdout.write(run.stderr);
+  writeOutput(run.stdout);
+  writeOutput(run.stderr);
   return run;
 }
 
@@ -432,22 +437,22 @@ function runControls(name: string): void {
     if (source.split(control.old).length !== 2)
       throw new Error(`${control.name}: mutation anchor is not unique`);
     const before = createHash("sha256").update(original).digest("hex");
-    console.log(`BASELINE ${control.name}: ${command(control).join(" ")}`);
+    writeOutput(`BASELINE ${control.name}: ${command(control).join(" ")}\n`);
     const baseline = judge(control, runTest(control), "pass");
     if (baseline.problems.length !== 0) {
       throw new Error(
         `${control.name}: the unmodified selected test did not pass: ${baseline.problems.join("; ")}`
       );
     }
-    console.log(`BASELINE PASS ${control.name}: each selected test ran and passed`);
+    writeOutput(`BASELINE PASS ${control.name}: each selected test ran and passed\n`);
     const failures: unknown[] = [];
     try {
       writeFileSync(
         path,
         source.replace(control.old, () => control.replacement)
       );
-      console.log(
-        `MUTATION ${control.name}: ${control.file}\n- ${control.old}\n+ ${control.replacement}`
+      writeOutput(
+        `MUTATION ${control.name}: ${control.file}\n- ${control.old}\n+ ${control.replacement}\n`
       );
       const mutated = judge(control, runTest(control), "fail");
       if (mutated.problems.length !== 0) {
@@ -456,9 +461,9 @@ function runControls(name: string): void {
         );
       }
       for (const [test, lines] of mutated.failures) {
-        for (const line of lines) console.log(`ASSERTION ${control.name}: ${test}: ${line}`);
+        for (const line of lines) writeOutput(`ASSERTION ${control.name}: ${test}: ${line}\n`);
       }
-      console.log(`CONTROL PASS ${control.name}: selected assertion rejected the mutation`);
+      writeOutput(`CONTROL PASS ${control.name}: selected assertion rejected the mutation\n`);
     } catch (error) {
       failures.push(error);
     } finally {
@@ -469,7 +474,7 @@ function runControls(name: string): void {
         if (!restored.equals(original) || after !== before) {
           failures.push(new Error(`${control.name}: byte-for-byte restore failed`));
         } else {
-          console.log(`RESTORED ${control.name}: SHA256 ${before} = ${after}; bytes equal`);
+          writeOutput(`RESTORED ${control.name}: SHA256 ${before} = ${after}; bytes equal\n`);
         }
       } catch (error) {
         failures.push(error);
@@ -485,7 +490,7 @@ function main(args: string[]): void {
     for (const control of controls) {
       if (args[0] === "--list") {
         const tests = control.cases.join(",") || "reviewer role text";
-        console.log(`${control.name}: ${tests}; ${control.file}; ${control.failure}`);
+        writeOutput(`${control.name}: ${tests}; ${control.file}; ${control.failure}\n`);
       } else if (
         readFileSync(resolve(root, control.file), "utf8").split(control.old).length !== 2
       ) {
