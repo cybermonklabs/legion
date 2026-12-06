@@ -6,11 +6,12 @@ body: |-
   A GraphQL rate limit is held for the installation whose token met it
   (`graphql:installation:<id>` in `github_rate_limits`), as GitHub counts GraphQL points per
   installation; a limit met with a token that names no installation still holds every query
-  (`graphql`). Past its hourly cap the window posts failures first and new runs before summary
-  patches, as before, then merge groups, then the verdicts of the highest delivery rank, in one
-  order across every repository on an App installation, which share its caps, so a burst
-  delays lower-ranked new runs only. An installation's posts wait for its own repositories and
-  for the installations judged before it in the pass. While a retry backoff holds back one of
+  (`graphql`). Past its hourly cap the window posts failures first among new runs, then merge
+  groups, then the verdicts of the highest delivery rank, in one order across every repository on
+  an App installation, which share its caps, so a burst delays lower-ranked new runs only; every
+  repository's summary patches post after the new runs, as before. An installation's new runs
+  wait for its own repositories and for the installations judged before it in the pass.
+  While a retry backoff holds back one of
   its repositories, or the pass cannot read one, or one's own judgement in the pass fails (its
   posted verdicts cannot be read, its pending input cannot be written, or its check token
   cannot be minted), no success of another is posted until that one is planned again.
@@ -37,7 +38,9 @@ body: |-
   Each head it would hold gets a success titled `Could not judge, holds nothing: <why>`.
   Posting it requires a running evaluator with database and GitHub access.
   Existing checks stay while all Dispatch processes are down.
-  Holds can apply again after a complete read stores a `read_at` within the 15-minute bound.
+  Holds can apply again after a complete read stores a `read_at` within the 15-minute bound, and
+  a queue cap then applies again too: the give-way judges before the cap, so no head waits for a
+  place in the read gap, and a new entry waits while the queue is at its cap.
   Migrations `20261205120502` and `20261206125702` are additive: the release before ignores
   their columns, an existing row gets the first one's time, which only delays a give-way, and
   the second one's columns start null.

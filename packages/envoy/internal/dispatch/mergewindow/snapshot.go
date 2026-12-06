@@ -2,6 +2,7 @@ package mergewindow
 
 import (
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -38,29 +39,40 @@ type SnapshotPullRequest struct {
 
 // SnapshotInput is every fact the snapshot's rules read: the start time of the repository's
 // last completed read (ReadAt, nil before the first), its default branch and that branch's head,
-// the checks its rules require, the heads of its open merge groups, its pull requests, and the
-// issues they name.
+// the checks its rules require, the heads of its open merge groups, its merge queue as the last
+// recorded read of it found it, front first, and when that read began (QueueReadAt, nil before the
+// first), its pull requests, and the issues they name.
 type SnapshotInput struct {
 	Repo                   string
 	ReadAt                 *time.Time
 	DefaultBranch, BaseSHA string
 	RequiredChecks         []string
 	MergeGroups            []string
+	Queue                  []QueueEntry
+	QueueReadAt            *time.Time
 	PullRequests           []SnapshotPullRequest
 	Issues                 map[string]IssueFacts
 }
 
-// BuildSnapshot applies the snapshot's two rules to in at now. A pull request's rank is known
+// BuildSnapshot applies the snapshot's rules to in at now. A pull request's rank is known
 // when its head row names an issue Dispatch holds, or when a read decided it names none, and no
 // read an issue link asked for is owed; an issue link no read has decided, a read a link change
 // still owes, or an issue Dispatch does not hold, is the unread fact "the Dispatch issue of #<n>",
 // never no issue and never the issue of the overtaken read. A repository gives way when its
 // ReadAt is older than GitHubReadBound at now; with no ReadAt it is unread as a whole, "GitHub not
 // read yet" (GiveWayUnreadSince). The snapshot keeps ReadAt for the moment it gives way (giveWayAt).
+// A merge queue is the unread fact "the merge queue of <repo>", never an empty queue, where no read
+// of it is recorded, where the recorded read is older than the repository's last complete read (a
+// replica of an older release completes reads that record no queue), where it is older than
+// GitHubReadBound, where it is older than a queue fact written after it: a pull request queued by a
+// read of its queue place that the recorded queue does not name, which a replica of an older
+// release leaves when it refreshes the queue alone (a read of this release writes both in one
+// transaction, so they agree), and where its order and GitHub's positions disagree (queueDisorder),
+// the check the tail removal makes too.
 func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	s := Snapshot{
 		Repo: in.Repo, DefaultBranch: in.DefaultBranch, BaseSHA: in.BaseSHA,
-		RequiredChecks: in.RequiredChecks, MergeGroups: in.MergeGroups, readAt: in.ReadAt,
+		RequiredChecks: in.RequiredChecks, MergeGroups: in.MergeGroups, Queue: in.Queue, readAt: in.ReadAt,
 		PullRequests: make([]PullRequest, len(in.PullRequests)),
 	}
 	switch {
@@ -69,10 +81,15 @@ func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	case now.Sub(*in.ReadAt) > GitHubReadBound:
 		giveWay(&s, *in.ReadAt)
 	}
+	newer := false
 	for i, p := range in.PullRequests {
 		pr := p.PullRequest
 		pr.Rank = rankOf(p, in.Issues)
 		s.PullRequests[i] = pr
+		newer = newer || queuedAndRead(pr) && !slices.ContainsFunc(in.Queue, func(e QueueEntry) bool { return e.Number == pr.Number })
+	}
+	if in.QueueReadAt == nil || in.ReadAt != nil && in.QueueReadAt.Before(*in.ReadAt) || now.Sub(*in.QueueReadAt) > GitHubReadBound || newer || queueDisorder(in.Queue) != "" {
+		s.QueueUnread = "the merge queue of " + in.Repo
 	}
 	return s
 }
