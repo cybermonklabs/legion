@@ -175,7 +175,7 @@ export function useDecisionsEntries({
   const waitingForAsks = asks === undefined && !asksRefused;
   let out = NO_READS_OUT;
   if (decisions === undefined && !decisionsRefused) {
-    out = waitingForAsks ? ["decisions", "asks"] : ["decisions"];
+    out = waitingForAsks ? ["issue-decisions", "asks"] : ["issue-decisions"];
   } else if (waitingForAsks) {
     out = ["asks"];
   }

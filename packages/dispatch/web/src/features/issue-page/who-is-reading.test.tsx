@@ -205,6 +205,7 @@ test("a who-is-reading answer 31 seconds old sends no request: Details' properti
     spyOn(api, "getIssueDecisions").mockResolvedValue({
       decisions: [],
       document: null,
+      entries: [],
       open_questions: [],
     }),
     spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
@@ -242,6 +243,7 @@ test("a who-is-reading answer 31 seconds old sends no request: the view row", as
     spyOn(api, "getIssueDecisions").mockResolvedValue({
       decisions: [],
       document: null,
+      entries: [],
       open_questions: [],
     }),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
@@ -278,6 +280,7 @@ test("a who-is-reading answer 31 seconds old sends no request: Details' facts of
     spyOn(api, "getIssueDecisions").mockResolvedValue({
       decisions: [],
       document: null,
+      entries: [],
       open_questions: [],
     }),
     spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
@@ -361,6 +364,7 @@ test("a who-is-reading answer 31 seconds old sends no request: Details' facts of
     spyOn(api, "getIssueDecisions").mockResolvedValue({
       decisions: [],
       document: null,
+      entries: [],
       open_questions: [],
     }),
     spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),

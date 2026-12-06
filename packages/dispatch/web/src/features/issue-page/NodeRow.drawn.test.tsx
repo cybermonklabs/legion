@@ -2391,6 +2391,7 @@ test("a chip in a node's words draws its target's plain words, a numbered step's
     spyOn(api, "getIssueDecisions").mockResolvedValue({
       decisions: [],
       document: null,
+      entries: [],
       open_questions: [],
     }),
     spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),

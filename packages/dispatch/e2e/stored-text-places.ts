@@ -500,8 +500,8 @@ export async function seedStoredTexts(): Promise<StoredTextSeed> {
 
   // A passage of the first decision, which the Decisions view, Dashboard's card and the spec's
   // margin draw.
-  await editArtifact(seeded.decisionsArtifactId, {
-    ops: [{ after: `block:${seeded.decisions[0]}`, markdown: text("decision"), op: "insert" }],
+  await editArtifact(seeded.specArtifactId, {
+    ops: [{ into: `block:${seeded.decisions[0]}`, markdown: text("decision"), op: "insert" }],
   });
 
   // The review's reason, which the header chip's Reviews dialog draws, on an approval request.
@@ -564,7 +564,7 @@ export async function seedStoredTexts(): Promise<StoredTextSeed> {
   );
   await declineAsk(declined.id, { note: text("declined") });
   await createComment(seeded.key, {
-    anchor: { artifact: seeded.decisionsArtifactId, quote: CHANGED_DECISION_WORDS },
+    anchor: { artifact: seeded.specArtifactId, quote: CHANGED_DECISION_WORDS },
     body: text("change"),
   });
   await createAsk(seeded.key, { question: text("question") }, asPlanner);

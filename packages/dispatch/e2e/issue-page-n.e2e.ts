@@ -5106,10 +5106,10 @@ test("every place Details draws a stored text follows its links in the page @pho
       });
 
       // 11. Document margin's decision card (`DecisionCard.tsx:62,122`).
-      await editArtifact(seeded.decisionsArtifactId, {
+      await editArtifact(seeded.specArtifactId, {
         ops: [
           {
-            after: `block:${seeded.decisions[0]}`,
+            into: `block:${seeded.decisions[0]}`,
             markdown: `Decision passage cites ${link("document_decision_card")}.`,
             op: "insert",
           },

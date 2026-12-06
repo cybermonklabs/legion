@@ -29,7 +29,7 @@ export const VIEW_LOADING_LINES = freeze({
   /** The Decisions view's two reads, the decisions and the asks (`decisions-entries.ts`). */
   decisions: {
     asks: "the questions",
-    decisions: "the decisions",
+    "issue-decisions": "the decisions",
   },
   /** The Plan view's two reads, the plan document's blocks and the spec's (`view-plan.tsx`). */
   plan: {
