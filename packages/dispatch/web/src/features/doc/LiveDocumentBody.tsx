@@ -16,6 +16,7 @@ import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { AskBlockCard } from "./AskBlockCard";
 import type { RequirementBlockHost } from "./ask-block";
 import { type ConnectionState, colorForLogin } from "./connection";
+import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "./DocumentView";
 import { DocumentReferences, useReferenceClick } from "./document-references";
@@ -90,6 +91,9 @@ interface LiveDocumentBodyProps {
   documentRef: string;
   focusInEditor(focus: () => void, refocus?: () => void): void;
   highlightTerm: string;
+  /** Enables the insert and table menus, and uploads files into this document
+   *  (`ProofDocumentProps.insertMenus`). */
+  insertMenus: boolean;
   isClosed: boolean;
   login: string;
   onAskAnswered(askId: string): void;
@@ -106,6 +110,8 @@ interface LiveDocumentBodyProps {
     readonly requirements: readonly RequirementCoverage[] | undefined;
   };
   servedAsk(blockId: string): ServedAsk | undefined;
+  /** Uses Yjs history for Undo and Redo in this live editor (`ProofDocumentProps.sharedUndo`). */
+  sharedUndo: boolean;
   textSource: TextSource | undefined;
 }
 
@@ -117,6 +123,7 @@ export function LiveDocumentBody({
   documentRef,
   focusInEditor,
   highlightTerm,
+  insertMenus,
   isClosed,
   login,
   onAskAnswered,
@@ -129,6 +136,7 @@ export function LiveDocumentBody({
   pastVersion,
   requirementCoverage,
   servedAsk,
+  sharedUndo,
   textSource,
 }: LiveDocumentBodyProps): ReactNode {
   const article = useRef<HTMLElement>(null);
@@ -243,9 +251,10 @@ export function LiveDocumentBody({
       // The requirement blocks' slots, which the Spec panel's live spec draws the coverage marks
       // in. Every other document passes none.
       requirementSlots: hasRequirementSlots ? { onHostsChange: setRequirementHosts } : undefined,
+      undo: sharedUndo ? "shared" : "local",
       documentRef,
     }),
-    [artifactId, documentRef, hasRequirementSlots, queryClient]
+    [artifactId, documentRef, hasRequirementSlots, queryClient, sharedUndo]
   );
 
   // Bind the drawn editor for as long as it is this article's editor. The library installs the
@@ -394,54 +403,64 @@ export function LiveDocumentBody({
       count,
       top: margin.blockPlacements.get(id)?.top ?? 0,
     })) ?? [];
+  const uploadOwner = owner.kind === "issue" ? { issue: owner.key } : { project: owner.project };
 
   return (
-    // biome-ignore lint/a11y/useKeyWithClickEvents: dispatch:// link clicks bubble here; the editor handles keyboard activation.
-    <article
-      aria-label="Document"
-      className={`dispatch-doc relative${referenceItems.length > 0 ? " pr-12" : ""}`}
-      data-live-document
-      data-read-only={isClosed || schemaReadOnly}
-      hidden={pastVersion || admissionHidesEditor}
-      onClick={followReference}
-      {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editor !== undefined || undefined }}
-      ref={article}
-    >
-      <div ref={root} />
-      {pastVersion || requirementCoverage === undefined ? null : (
-        <RequirementMarks
-          hosts={requirementHosts}
-          requirements={requirementCoverage.requirements}
+    <>
+      {insertMenus ? (
+        <DocumentInsertions
+          editor={editor}
+          enabled={editorAccess(schemaReadOnly) === "edit" && !pastVersion}
+          owner={uploadOwner}
         />
-      )}
-      <DocumentReferences editor={editor} source={textSource} />
-      <DocumentRefPicker
-        editor={editor}
-        enabled={editorAccess(schemaReadOnly) === "edit"}
-        issueKey={owner.kind === "issue" ? owner.key : undefined}
-        project={owner.kind === "document" ? owner.project : undefined}
-      />
-      {askBlockHosts.map((host) => {
-        const blockId = String(host.node.attrs.blockId);
-        return (
-          <AskBlockCard
-            ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
-            host={host}
-            inBody={false}
-            key={host.key}
-            onAnswered={onAskAnswered}
-            owner={owner.kind === "document" ? owner : undefined}
-            readOnly={isClosed || schemaReadOnly}
-            rowResolution={isClosed}
-            served={servedAsks.get(blockId)}
+      ) : null}
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: dispatch:// link clicks bubble here; the editor handles keyboard activation. */}
+      <article
+        aria-label="Document"
+        className={`dispatch-doc relative${referenceItems.length > 0 ? " pr-12" : ""}`}
+        data-live-document
+        data-read-only={isClosed || schemaReadOnly}
+        hidden={pastVersion || admissionHidesEditor}
+        onClick={followReference}
+        {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editor !== undefined || undefined }}
+        ref={article}
+      >
+        <div ref={root} />
+        {pastVersion || requirementCoverage === undefined ? null : (
+          <RequirementMarks
+            hosts={requirementHosts}
+            requirements={requirementCoverage.requirements}
           />
-        );
-      })}
-      <BlockReferenceRail
-        items={referenceItems}
-        onFilterBlock={(blockId) => marginRef.current.filterToBlock(blockId)}
-        onFocusBlock={(blockId) => focusInEditor(() => editorRef.current?.focusBlock(blockId))}
-      />
-    </article>
+        )}
+        <DocumentReferences editor={editor} source={textSource} />
+        <DocumentRefPicker
+          editor={editor}
+          enabled={editorAccess(schemaReadOnly) === "edit"}
+          issueKey={owner.kind === "issue" ? owner.key : undefined}
+          project={owner.kind === "document" ? owner.project : undefined}
+        />
+        {askBlockHosts.map((host) => {
+          const blockId = String(host.node.attrs.blockId);
+          return (
+            <AskBlockCard
+              ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
+              host={host}
+              inBody={false}
+              key={host.key}
+              onAnswered={onAskAnswered}
+              owner={owner.kind === "document" ? owner : undefined}
+              readOnly={isClosed || schemaReadOnly}
+              rowResolution={isClosed}
+              served={servedAsks.get(blockId)}
+            />
+          );
+        })}
+        <BlockReferenceRail
+          items={referenceItems}
+          onFilterBlock={(blockId) => marginRef.current.filterToBlock(blockId)}
+          onFocusBlock={(blockId) => focusInEditor(() => editorRef.current?.focusBlock(blockId))}
+        />
+      </article>
+    </>
   );
 }

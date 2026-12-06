@@ -64,6 +64,8 @@ export interface ProofDocumentProps {
   artifact: Artifact;
   highlight: Highlight | undefined;
   highlightTerm?: string;
+  /** Enables the insert and table menus, and uploads files into this document. */
+  insertMenus?: boolean;
   isClosed: boolean;
   owner: MarginOwner;
   showDiff: boolean;
@@ -91,6 +93,8 @@ export interface ProofDocumentProps {
   requirementCoverage?: {
     readonly requirements: readonly RequirementCoverage[] | undefined;
   };
+  /** Uses Yjs history for Undo and Redo in this live editor. */
+  sharedUndo?: boolean;
   user: AuthenticatedUser;
   version?: number;
 }
@@ -99,6 +103,7 @@ export function ProofDocument({
   artifact,
   highlight,
   highlightTerm = "",
+  insertMenus = false,
   isClosed,
   owner,
   onAskAnswered,
@@ -107,6 +112,7 @@ export function ProofDocument({
   onToolbarChange,
   onVersionChange,
   requirementCoverage,
+  sharedUndo = false,
   showDiff,
   user,
   version,
@@ -512,6 +518,7 @@ export function ProofDocument({
           documentRef={documentRef}
           focusInEditor={focusInEditor}
           highlightTerm={highlightTerm}
+          insertMenus={insertMenus}
           isClosed={isClosed}
           login={user.login}
           onAskAnswered={blockAnswered}
@@ -524,6 +531,7 @@ export function ProofDocument({
           pastVersion={version !== undefined}
           requirementCoverage={requirementCoverage}
           servedAsk={servedAsk}
+          sharedUndo={sharedUndo}
           textSource={textSource}
         />
       ) : null}
