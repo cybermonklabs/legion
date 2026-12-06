@@ -70,6 +70,12 @@ A sibling's refresh does not satisfy a due complete read under the shared `merge
 A failed queue read marks queue membership unread.
 A failed direct or paginated writers-only read marks the affected reviews unread until the next complete read reads those pull requests again, approved or not.
 A failed or absent read of the CI record marks the head's checks unread.
+The search and direct read also request GitHub's `mergeable` answer.
+They write it with the other facts under the same event fence.
+`CONFLICTING` records the answered head and base in `pull_request_window_facts`.
+`MERGEABLE` clears that pair.
+`UNKNOWN` or no answer retains the last pair.
+`ReadWindow` reads that answer only at the head row's head and base.
 A failed search or rules read does not advance the repository's last complete read time.
 A complete read revalidates an unchanged, complete short first page of the default branch's rules with a conditional read, and reuses the decoded rules only for the same repository, branch and App installation.
 Each complete read and each refresh counts every HTTP request it sends to GitHub, by endpoint, repository, installation and answer, through an observer on the read's context (`githubapp.WithRequestObserver`), and logs the counts as `requests`.
@@ -88,6 +94,7 @@ If several issues link the pull request, the first issue key in byte order suppl
 It defines readiness (`Ready`), delivery rank (`CompareRank`), snapshot rules (`BuildSnapshot`), the conflict questions (`Needed`) and the verdict of each head (`Evaluate`).
 A confirmed queue entry remains ready regardless of approval evidence.
 Outside the queue, a head GitHub answered `CONFLICTING` at its current head and base is not ready and holds nothing.
+The check summary includes the refusal reason.
 Otherwise approval readiness needs a standing approval at the head or carried there through clean base merges alone.
 The worker proves a clean carry by re-merging each two-parent base merge and comparing its tree.
 With such an approval, the pull request is ready only once each check the repository requires, other than the window's own check run, has passed at its current head.

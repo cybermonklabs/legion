@@ -233,8 +233,7 @@ func basisText(r Readiness) string {
 		return r.Basis
 	case r.Unread != "":
 		return r.Unread + " not read"
-	}
-	if r.Reason != "" {
+	case r.Reason != "":
 		return "not ready: " + r.Reason
 	}
 	return "not ready"
