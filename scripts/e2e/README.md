@@ -4313,16 +4313,16 @@ It needs Linux, Go, Git, jj, Bun after `bun install`, awk and Python 3, as [`own
 `LOOK_NAMES_ITS_CHECK_EVIDENCE_DIR` keeps its evidence.
 GitHub-hosted CI runs its row in `.github/e2e-scripts.json` with the `e2e` label, by manual dispatch and each night.
 
-`TestLookNamesItsCheckLive`, built with `-tags e2e`, walks one issue to its merge and close under `production_check: tester`.
+`TestLookNamesItsCheckLive`, built with `-tags e2e`, walks one issue to its merge under `production_check: tester`, where the issue stands in `verifying` while its look is open.
 The tester takes look 1.
 The client is `executePhaseOp` with `createLegionDaemonClient`, run under Bun by the unchanged `owner-steps-client.ts` runner.
 
 - `control-client-look-unnamed` sends a report without `check_opened_at`.
-  It must throw `409 CHECK_LOOK_NOT_SERVED`, and the operator's `legion state --json` must still show look 1 open.
+  It must throw `409 HANDOFF_NOT_CURRENT_PHASE`, since no role works `verifying`, and the operator's `legion state --json` must still show the issue in `verifying` and look 1 open.
 
 - `client-look-named` reads the opening time and the look id from the task the fake runtime received, never from the store.
   A `pending` with that `check_opened_at`, that `look_id` and a `wake_at` must answer `{}`.
-  The same CLI must show the check still open, `lookOpen: false`, and `nextWakeAt` equal to the wake.
+  The same CLI must show the issue in `verifying`, the check still open, `lookOpen: false`, and `nextWakeAt` equal to the wake.
 
 The refused call is run first.
 A daemon that chooses a report from the claim's served look records that unnamed report, so the control fails before the named call can pass.

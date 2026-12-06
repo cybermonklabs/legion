@@ -1021,10 +1021,11 @@ type Notice struct {
 	// Volume is what a volume-near-full notice carries: one sweep of the issue pod's volume as
 	// the cache trimmer in that pod's launcher reported it. Only that kind carries one.
 	Volume *VolumeNearFull `json:"volume,omitempty"`
-	// Count is how many messages the intake gave up that an intake-gave-up notice counts, and
-	// GiveUps names the first of them, at most giveUpNoticeNames (Postgres.countIntakeGiveUp,
-	// texts.IntakeGaveUpRecord). Only that kind carries either: the controller reads the rest in
-	// the state.
+	// Count is how many messages the intake gave up that an intake-gave-up notice counts, and how
+	// many next changes of its issue a next-change-count notice counts (texts.NextChangeCountRecord);
+	// GiveUps names the first of the give-ups, at most giveUpNoticeNames (Postgres.countIntakeGiveUp,
+	// texts.IntakeGaveUpRecord). Only those two kinds carry a count, and only intake-gave-up names
+	// give-ups (validateNoticeGiveUps): the controller reads the rest in the state.
 	Count   int            `json:"count,omitempty"`
 	GiveUps []NoticeGiveUp `json:"giveUps,omitempty"`
 	// A claim write the store refused for good (claim-write-refused,
@@ -1095,8 +1096,8 @@ type Notice struct {
 	PullRequests []string              `json:"pull_requests,omitempty"`
 	// A next change's branch or working copy (next-change-workspace): the branch's tip, the merged
 	// head, the head of the base the tip does not hold and the shim's answer to a refused start; and
-	// a branch row refused for good (branch-refused): the write, its error as GitHub gave it, and
-	// whether a later branch row tries the create again.
+	// a branch row refused for good (branch-refused): the write, its error (the far side's text,
+	// bounded as the row kept it and quoted), and whether a later branch row tries the create again.
 	Tip        string `json:"tip,omitempty"`
 	MergedHead string `json:"merged_head,omitempty"`
 	BaseHead   string `json:"base_head,omitempty"`
@@ -5002,12 +5003,16 @@ func validateNoticeEscalation(kind NoticeKind, reason, escalation string) error 
 
 // validateNoticeGiveUps holds named give-ups to intake-gave-up, which counts one or more, names
 // between one and min(Count, giveUpNoticeNames), each by its positive record id, and carries no
-// role since it is the controller's alone. next-change-count shares Count for its number of
-// changes, and names no give-ups. Both arms of the switch above call this check.
+// role since it is the controller's alone, and a count to intake-gave-up and next-change-count,
+// which shares Count for its number of changes and names no give-ups. Each rule refuses on its
+// own. Both arms of the switch above call this check.
 func validateNoticeGiveUps(kind NoticeKind, role claim.Role, count int, giveUps []NoticeGiveUp) error {
 	if kind != IntakeGaveUpNotice {
-		if count != 0 && kind != texts.NextChangeCount || len(giveUps) > 0 {
-			return fmt.Errorf("a %s notice carries a count or names give-ups; only an intake-gave-up notice does", kind)
+		if len(giveUps) > 0 {
+			return fmt.Errorf("a %s notice names give-ups; only an intake-gave-up notice does", kind)
+		}
+		if count != 0 && kind != texts.NextChangeCount {
+			return fmt.Errorf("a %s notice carries a count; only an intake-gave-up or a next-change-count notice does", kind)
 		}
 		return nil
 	}

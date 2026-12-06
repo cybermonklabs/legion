@@ -185,9 +185,10 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 				return err
 			}
 		}
-		// The first start of a task names no pull request, as the move out of admitted never named
-		// one, and no report; its record names what a next change carries (begun, changing), and
-		// names nothing for every other start.
+		// The first start of a task names no pull request and no handoff, as the move out of
+		// admitted never named one. A next change's first start keeps as its report the reasons the
+		// change carries (begun.StartReport: startReport of PhaseMove{Changing: changing}); every
+		// other first start keeps no report.
 		begun.StepWaitFrom = from
 		if err := e.start(ctx, tx, s, role, begun); err != nil {
 			return err

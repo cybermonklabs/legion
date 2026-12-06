@@ -231,8 +231,8 @@ type NextChangeRecord struct {
 // project's controller, that an issue started a multiple of the deployment's review round cap of
 // next changes (workflow's tellChangeCount, NextChangeCountNotice): the count (Count), each reason
 // the change that reached it carries, and each pull request of the issue's generations
-// (PullRequests, owner/name#n). Legion stops none of them; the issue goes to backlog or icebox
-// where its work should stop.
+// (PullRequests, #n: the numbers of the issue's pull requests as the merge history keeps them).
+// Legion stops none of them; the issue goes to backlog or icebox where its work should stop.
 type NextChangeCountRecord struct {
 	NoticeHead
 	Count        int                  `json:"count,omitempty"`
@@ -258,8 +258,8 @@ const (
 
 // NextChangeWorkspaceRecord is the notice that a next change's branch or working copy needs the
 // owning architect's look before the change's work goes on (the daemon's
-// startBranchAtBase, NoMergedHeadNotice, BranchLeftNotice, and startAtRefused,
-// StartRefusedNotice): why (Cause, a Workspace word), the branch, and for each cause what the
+// startBranchAtBase, noStartMergedHeadNotice, BranchLeftNotice, and startAtRefused,
+// StartAtRefusedNotice): why (Cause, a Workspace word), the branch, and for each cause what the
 // daemon read. A left branch names its tip, the merged head where the daemon knows it (MergedHead),
 // the base and the head of the base the tip does not hold (BaseHead). A refused start names the
 // role whose task waits, its phase, and the shim's answer (ShimAnswer, the far side's text,
@@ -285,7 +285,7 @@ const (
 
 // BranchRefusedRecord is the notice of an issue_branch row that GitHub, or the deployment's
 // private-name rules, refused in a way a retry meets again, so the row ended rather than retried
-// (the daemon's branchRefusedNotice): the branch, the write (Write: create, or move to the head of
+// (the daemon's BranchRefusedNotice): the branch, the write (Write: create, or move to the head of
 // its base for a next change), the refusal's kind (Refusal, a ghbranch.RefusalKind word), and the
 // write's error (Error, the far side's text, bounded and quoted, so no line of it leaves the
 // field). A refused create is tried again by the issue's next branch row, its first phase's start

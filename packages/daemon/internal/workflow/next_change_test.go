@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // The tests of the next change (D7 of the done-by-checks plan): a reason after the
@@ -1050,7 +1049,7 @@ func TestEachMultipleOfTheRoundCapTellsTheCountAndGoesOn(t *testing.T) {
 
 // The count names each change's pull request (D7), not the newest merged one alone. The root
 // merged #42, its first change merged #44, and the second change, the cap's first multiple,
-// names both.
+// names both, each as #n: the merge history keeps the numbers alone, with no repository.
 func TestTheCountNamesEachChangesPullRequest(t *testing.T) {
 	t.Parallel()
 	rig := newCapWaitRig(t, 2)
@@ -1065,7 +1064,7 @@ func TestTheCountNamesEachChangesPullRequest(t *testing.T) {
 	if len(told) != 1 {
 		t.Fatalf("the next-change-count notices = %+v, want one at the second change", told)
 	}
-	want := []string{texts.PullRequestRef(waitRepo, 42), texts.PullRequestRef(waitRepo, 44)}
+	want := []string{"#42", "#44"}
 	if !slices.Equal(told[0].PullRequests, want) {
 		t.Errorf("the count notice names pull requests %v, want each change's %v", told[0].PullRequests, want)
 	}

@@ -1059,9 +1059,10 @@ func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []recor
 // each term of stored, the issue's stored wait, that holds its close, with its cause and since when
 // it stands (D11): the read that does not count (standingUnread), the checks changed without
 // approval, each issue beneath and each open child, each check without a pass, the production check
-// where it holds the close, each reason (its text by its author, reasonAuthor, cut at reasonsBound
-// with the count of the rest), and, where a reason waits, that the tree does not run (lingers). It
-// answers false where no term holds the close.
+// where it holds the close, each reason as a next change's notice names it, with since when it
+// waits (changeNoticeReasons, on the reasons of stored read back as the defects they were kept
+// from), and, where a reason waits, that the tree does not run (lingers). It answers false where
+// no term holds the close.
 func CloseWaitStandingNotice(issue string, stored record.StoredWait, lingers bool) (texts.CloseWaitStandingRecord, bool) {
 	notice := texts.CloseWaitStandingRecord{NoticeHead: texts.NoticeHead{Kind: texts.CloseWaitStanding, Issue: issue},
 		TreeLingers: lingers && len(stored.Defects) > 0}
@@ -1082,32 +1083,12 @@ func CloseWaitStandingNotice(issue string, stored record.StoredWait, lingers boo
 			notice.Production.NextLookAt = production.NextLookAt.UTC()
 		}
 	}
-	withText := 0
+	reasons := make([]record.Defect, 0, len(stored.Defects))
 	for _, reason := range stored.Defects {
-		if reason.Text != "" {
-			withText++
-		}
+		reasons = append(reasons, record.Defect{ID: reason.ID, Kind: reason.Kind, Text: reason.Text, Check: reason.Check, Role: reason.Role,
+			Head: reason.Head, ReportedAt: reason.Since})
 	}
-	bound := reasonsBound(withText)
-	if len(stored.Defects) > 0 {
-		notice.Reasons = make([]texts.NoticeReason, 0, len(stored.Defects))
-	}
-	for i, reason := range stored.Defects {
-		text, rest := texts.Bound(reason.Text, bound)
-		notice.Reasons = append(notice.Reasons, texts.NoticeReason{ID: reason.ID, Kind: string(reason.Kind),
-			Text: text, Check: reason.Check, Since: reason.Since.UTC()})
-		if reason.Text == "" {
-			continue
-		}
-		if notice.Words == nil {
-			notice.Words = map[string]texts.WordsMeta{}
-		}
-		meta := texts.WordsMeta{By: reasonAuthor(record.Defect{Role: reason.Role}), Rest: rest}
-		if !reason.Since.IsZero() {
-			meta.At = reason.Since.UTC()
-		}
-		notice.Words["reasons["+strconv.Itoa(i)+"].text"] = meta
-	}
+	notice.Reasons, notice.Words = changeNoticeReasons(reasons, true)
 	held := notice.Unread != nil || notice.Unapproved != nil || len(notice.Beneath) > 0 || len(notice.OpenChildren) > 0 ||
 		len(notice.NoPass) > 0 || notice.Production != nil || len(notice.Reasons) > 0
 	return notice, held
@@ -1241,9 +1222,10 @@ func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Iss
 // (clearPullRequests), so a merged row is this generation's, as it is for an issue whose pull
 // request merged before it reached merging. A row whose merge was recorded as one into another
 // issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of the issue: it moved no
-// phase, and its architect ends the issue with done (otherIssueBaseReason). It is the one
-// statement of the rule for a child's architect's done (closesByChecks) and a root's close_root
-// (closeRootRefusal, which closeRoot and the route's CloseRootRefusal both call).
+// phase, and its architect, whom mergedIntoOtherBase tells how the issue leaves the workflow, ends
+// the issue with done. It is the one statement of the rule for a child's architect's done
+// (closesByChecks) and a root's close_root (closeRootRefusal, which closeRoot and the route's
+// CloseRootRefusal both call).
 func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if issue.Phase == phase.Verifying || record.OnNextChange(issue) {
 		return true, nil

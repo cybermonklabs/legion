@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"maps"
 	"strconv"
 	"strings"
 	"testing"
@@ -602,24 +603,35 @@ func TestAMoveBackWhoseAgentIsBusyKeepsItsMarkThroughTheWait(t *testing.T) {
 // earlier_release_report and gives the reason in the reason block, with no author and no time,
 // since that release kept neither, and its entry counts as raised by a move back from testing. A
 // start that release kept with a reason and no report, a restart's, gives the reason alone. A
-// report of neither form, which no release wrote, is told as a start that kept nothing is, and the
-// log names it once with the issue and the task.
+// reason that legion-v26.106.0 or v26.107.0 kept holds the text of each defect and change reason
+// it carried, which can be a person's request, and can pass 4,000 UTF-16 units: the block carries
+// the first 4,000 and counts the rest. A report of neither form, which no release wrote, is told
+// as a start that kept nothing is, and the log names it once with the issue and the task.
 //
-// The fault it catches is a prose report read as this release's JSON record alone (its control:
+// The faults it catches are a prose report read as this release's JSON record alone (its control:
 // startTaskOf falling to the task of where the work stands for every report that fails to decode,
-// as before this release read the earlier one, under which w's task names no report and no reason).
+// as before this release read the earlier one, under which w's task names no report and no reason),
+// and a kept reason given whole past the bound (its control: EarlierReleaseStart giving the reason
+// whole, under which the reason past the bound is given in its 4,340 units with no rest).
 func TestAStartAnEarlierReleaseKeptForAfterItsAgentsWaitIsToldInThisReleasesForm(t *testing.T) {
 	t.Parallel()
 	const prose = " Handoff: test version 1 (dispatch handoff-read --issue LEGION-208 --phase test --version 1); the newest version of that record: " +
 		"dispatch handoff-read --issue LEGION-208 --phase test. A version above 1 is a correction its writer recorded after the daemon accepted version 1, " +
 		"so read it too. Handoff commit: head-w. Where a later version names another head, the head this task names is still head-w. " +
 		"Tester's verdict: fail. Pull request: #42."
+	// past is 4,340 units of a person's request, 340 past the bound of one act's words.
+	past := strings.Repeat("Make the retry keep the queue. ", 140)
 	for _, tc := range []struct {
 		name, report, reason string
 		read                 bool
+		// text and rest are the reason block's words and its rest attribute where the block carries
+		// a head of reason; "" for the whole reason with no attribute.
+		text, rest string
 	}{
 		{name: "the prose report and the reason of a move back", report: prose, reason: "The second run of the suite still fails.", read: true},
 		{name: "a restart's reason with no report", reason: "the issue was set to todo while its task was stopped", read: true},
+		{name: "a reason past the bound, kept by legion-v26.106.0 or v26.107.0", report: prose, reason: past, read: true,
+			text: past[:4000], rest: "340"},
 		{name: "a report of neither form", report: `{"kind":"of no kind this release writes"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -659,9 +671,13 @@ func TestAStartAnEarlierReleaseKeptForAfterItsAgentsWaitIsToldInThisReleasesForm
 					reasons = append(reasons, block)
 				}
 			}
+			wantText, wantAttrs := tc.reason, map[string]string{}
+			if tc.text != "" {
+				wantText, wantAttrs = tc.text, map[string]string{"rest": tc.rest}
+			}
 			switch {
-			case tc.read && (len(reasons) != 1 || reasons[0].text != tc.reason || len(reasons[0].attrs) != 0):
-				t.Fatalf("w's task gives the reason blocks %+v, want one of %q with no author and no time", reasons, tc.reason)
+			case tc.read && (len(reasons) != 1 || reasons[0].text != wantText || !maps.Equal(reasons[0].attrs, wantAttrs)):
+				t.Fatalf("w's task gives the reason blocks %+v, want one of %q with no author and no time, and the attributes %v", reasons, wantText, wantAttrs)
 			case !tc.read && len(reasons) != 0:
 				t.Fatalf("w's task gives the reason blocks %+v, want none", reasons)
 			}

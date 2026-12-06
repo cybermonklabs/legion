@@ -645,7 +645,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 // (tellHookPromptUndelivered), since their words reach no session otherwise. An issue's branch row
 // GitHub refused for good records the refusal as its issue's refusal of its generation
 // (record.Store.RefuseBranch), which the state names, and tells the owning architect
-// (branchRefusedNotice) only where that record is new: a second refused row of the generation, and
+// (BranchRefusedNotice) only where that record is new: a second refused row of the generation, and
 // one run again after a restart, tell nobody.
 // Each of those rows is written in the finish's own transaction, which owns the commit hook
 // that write registers (projectRecords, store.OnCommit), so the notice's lane is woken as the
@@ -7260,7 +7260,8 @@ func (r *outbox) mergedHeadFromGitHub(ctx context.Context, issue record.Issue) (
 // waits (mergedHeadWait) until a head is recorded on the issue's merge or read from GitHub. It
 // tells once per issue generation (noStartMergedHeadSource), so the starts of the change's several
 // roles, and each attempt of each, tell it once. The branch row tells the architect of the same
-// want in its own words (branchLeftNotice); this names the start.
+// want in a record of what it read (BranchLeftNotice: the tip, the merged head and the base's
+// head); this names the start.
 func (r *outbox) noStartMergedHead(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, branch string) error {
 	row, err := noticeOutboxRow(issue.Key, noStartMergedHeadNotice(issue, payload, branch), r.now().UTC())
 	if err != nil {

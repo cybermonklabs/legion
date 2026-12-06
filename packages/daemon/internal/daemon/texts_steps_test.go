@@ -86,6 +86,8 @@ var goldenSteps = []goldenStep{
 	{texts.CheckLook, "Name what is missing in the summary, and record no result.", "tester, implementer"},
 	{texts.ArchitectStart, " A person closes the root issue. `close_root` refuses it once its phase has started.", "architect (root)"},
 	{texts.CloseWaitStanding, "Its way out is a pass at its look, one more look after a late result or after a read in which each check passes, or the next change of a fail.", "architect"},
+	{texts.CloseWaitStanding, "Read the whole wait in close-wait.md.", "architect"},
+	{texts.NextChange, "It waits in the admission line for a slot.", "architect"},
 	{texts.PhaseAssignment, " Handoff: %s version %d (dispatch handoff-read --issue %s --phase %s --version %d).", "planner, implementer, tester, reviewer, merger"},
 	{texts.PhaseAssignment, "Continue %s. Issue: %s. Phase: %s.", "planner, implementer, tester, reviewer, merger"},
 	{texts.PhaseAssignment, " Head %s is the merge of %s forward that landed after the review, and the reviewer is asked to read it: merge head %s only once the reviewer's approval of it is on the pull request.", "merger"},
@@ -126,6 +128,11 @@ var goldenSteps = []goldenStep{
 	{texts.CheckLook, "At that report the daemon stops this process and keeps this session, and your next look resumes it with a task naming the summary you gave as what woke it.", "implementer"},
 	{texts.CheckLook, " Wait for nothing in this session: end the turn with the report.", "tester"},
 	{texts.CheckLook, " Wait for nothing in this session: end the turn with the report.", "implementer"},
+	{texts.CheckLook, "An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.", "tester, implementer"},
+	{texts.CheckLook, "A time less than a minute ahead is moved out to a minute.", "tester, implementer"},
+	{texts.CheckLook, "A time at or after the check's own bound starts no look of its own.", "tester, implementer"},
+	{texts.CheckLook, "At that report the daemon stops this process and keeps this session.", "tester, implementer"},
+	{texts.CheckLook, "Your next look resumes it with a task naming the summary you gave as what woke it.", "tester, implementer"},
 	// This sentence is an earlier release's, the tail of the look-id line (intake/facts.go:LookIDLine,
 	// "This look has the look id `<id>`. Your report gives check_opened_at and look_id from
 	// this task."); the report's step in the look task itself is the row below.
@@ -707,7 +714,7 @@ var goldenSteps = []goldenStep{
 	{texts.UpdateAsk, "1. You create no commit, so you push nothing.", "reviewer"},
 	{texts.PlanNotTaken, " To run a plan it did not take, give it again with register_plan as your own.", "architect"},
 	{texts.PlanNotTaken, "%s is in the variant %s of the experiment %s, whose issues run the project's default steps.", "architect"},
-	{texts.RetroHeld, "A parent is accepted only once no issue beneath it is still in the workflow.", "architect"},
+	{texts.RetroHeld, "A parent is accepted only once no issue beneath it is still in the workflow and not in verifying.", "architect"},
 	{texts.RetroHeld, "Run each one to done, or end it; Legion starts the retro when the last one leaves.", "architect"},
 	// The steps of an earlier release's texts that a row of its own names: the look task's wake_at, its defect steps
 	// and its report step
@@ -942,6 +949,7 @@ var goldenSteps = []goldenStep{
 	{texts.CheckLook, " The check opened at `%s`: your report names it with check_opened_at `%s`.", "tester, implementer"},
 	{texts.CheckLook, "Then report with the legion tool's handoff_complete, check_opened_at from this task and a verdict, committing nothing: ", "tester, implementer"},
 	{texts.CheckLook, "Then report with the legion tool's handoff_complete, check_opened_at and look_id from this task and a verdict, committing nothing: ", "tester, implementer"},
+	{texts.CheckLook, "Then report with the legion tool's handoff_complete, check_opened_at and look_id from this task and a verdict, committing nothing.", "tester, implementer"},
 	{texts.PhaseAssignment, "; the newest version of that record: dispatch handoff-read --issue %s --phase %s.", "planner, implementer, tester, reviewer, merger"},
 	{texts.PhaseAssignment, " A version above %d is a correction its writer recorded after the daemon accepted version %d, so read it too.", "planner, implementer, tester, reviewer, merger"},
 	{texts.PhaseAssignment, " Where a later version names another head, the head this task names is still %s.", "planner, implementer, tester, reviewer, merger"},

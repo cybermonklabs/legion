@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"fmt"
 	"strconv"
 	"time"
 
@@ -90,11 +91,13 @@ func (b *goldenBuild) closeKinds(r goldenRendering) {
 	joined["generation"] = goldenWant("n", issue.NextChange)["n"]
 	joined["joined"] = "true"
 	b.notice(r, "joined", arch, workflow.NextChangeJoined(issue, reasons), joined)
+	// The count names each pull request by its number, as changePullRequests writes it.
+	countPull := fmt.Sprintf("#%d", 400+r.n)
 	for _, reader := range []claim.Role{arch, claim.RoleController} {
 		want := reasonWant()
 		want["count"] = goldenWant("n", issue.NextChanges)["n"]
-		want["pull_requests[0]"] = pull
-		b.notice(r, string(reader), reader, workflow.NextChangeCountNotice(issue, reasons, []string{pull}), want)
+		want["pull_requests[0]"] = countPull
+		b.notice(r, string(reader), reader, workflow.NextChangeCountNotice(issue, reasons, []string{countPull}), want)
 	}
 	for _, variant := range []string{"carried-defects", "change-reasons"} {
 		move := workflow.PhaseMove{Carried: reasons}

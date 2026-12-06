@@ -729,11 +729,17 @@ func earlierStart(begun record.WaitedStart) bool {
 // trimmed of the space its first sentence opened with; and reason is the reason that release kept
 // beside it, the move back's or the restart's as that release kept it: the daemon's own sentence or
 // another author's words, which that release did not tell apart, so it goes in the reason block
-// with no author and no time, since that release kept neither. It is the builder of the samples
-// the daemon's golden file holds of the field.
+// with no author and no time, since that release kept neither. A reason that legion-v26.106.0 or
+// v26.107.0 kept holds the text of each defect and change reason it carried, which can be a
+// person's request, so the block carries its first texts.OneAct UTF-16 units and counts the rest
+// (texts.Carry). It is the builder of the samples the daemon's golden file holds of the field.
 func EarlierReleaseStart(issue record.Issue, at Standing, report, reason string) texts.PhaseAssignmentRecord {
 	rec := PhaseAssignment(issue, at, record.PhaseRow{}, nil, PhaseMove{})
-	rec.EarlierReleaseReport, rec.Reason = strings.TrimSpace(report), wordsOf(reason, "", time.Time{})
+	rec.EarlierReleaseReport = strings.TrimSpace(report)
+	if reason != "" {
+		words := texts.Carry(reason, texts.OneAct, false)
+		rec.Reason = &words
+	}
 	return rec
 }
 
@@ -1976,10 +1982,10 @@ func reasonAuthor(reason record.Defect) string {
 	return string(reason.Role)
 }
 
-// reasonsBound is the bound, in UTF-16 units, of the text of each reason that a text carries
-// (dispatch://INFRA-3686/spec R1), where withText of its reasons have a text: texts.OneAct for
-// one, and texts.EachOfSeveral each for several. A cut text is whole in the issue's close-wait.md
-// (record.CloseWaitDocumentName), under the reason's kind and id.
+// reasonsBound is the bound, in UTF-16 units, of the text of each reason that a text carries,
+// where withText of its reasons have a text: texts.OneAct for one, and texts.EachOfSeveral each
+// for several. A cut text is whole in the issue's close-wait.md (record.CloseWaitDocumentName),
+// under the reason's kind and id.
 func reasonsBound(withText int) int {
 	if withText > 1 {
 		return texts.EachOfSeveral

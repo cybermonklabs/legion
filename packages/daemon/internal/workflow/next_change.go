@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strconv"
 	"time"
@@ -159,11 +160,11 @@ func NextChangeJoined(issue record.Issue, reasons []record.Defect) texts.NextCha
 }
 
 // changeNoticeReasons is each reason of a change as a notice names it (texts.NoticeReason): its id, its
-// kind, the check it is about, since when it waits where since is asked for (the stored wait's
-// reasons name it), and what it says, cut at reasonsBound, whose author, time and the count of the
-// rest go in the words object, keyed by its path (reasons[i].text): the role that reported it, who
-// asked for it, or the daemon for a check's or a production check's fail (reasonAuthor). A reason
-// with no text names no words.
+// kind, the check it is about, since when it waits where since is asked for (close-wait-standing's
+// reasons name it, CloseWaitStandingNotice), and what it says, cut at reasonsBound, whose author,
+// time and the count of the rest go in the words object, keyed by its path (reasons[i].text): the
+// role that reported it, who asked for it, or the daemon for a check's or a production check's fail
+// (reasonAuthor). A reason with no text names no words.
 func changeNoticeReasons(reasons []record.Defect, since bool) ([]texts.NoticeReason, map[string]texts.WordsMeta) {
 	if len(reasons) == 0 {
 		return nil, nil
@@ -212,18 +213,19 @@ func (e *Engine) tellChangeCount(ctx context.Context, tx pgx.Tx, issue record.Is
 
 // NextChangeCountNotice is the next-change-count notice of issue (texts.NextChangeCountRecord):
 // the count of its next changes, each reason the change that reached it carries, and each pull
-// request of its generations (pulls, owner/name#n).
+// request of its generations (pulls, #n).
 func NextChangeCountNotice(issue record.Issue, reasons []record.Defect, pulls []string) texts.NextChangeCountRecord {
 	named, words := changeNoticeReasons(reasons, false)
 	return texts.NextChangeCountRecord{NoticeHead: texts.NoticeHead{Kind: texts.NextChangeCount, Issue: issue.Key},
 		Count: issue.NextChanges, Reasons: named, PullRequests: pulls, Words: words}
 }
 
-// changePullRequests is each pull request of issue's generations, as owner/name#n of the issue's
-// repository in number order, each once: every one a new generation's clear kept a clock of
-// (cleared_pull_requests), the one its pull_requests row holds, and the merge snapshot's, which the
-// evidence projection reads together (record.Store.MergeHistoryOf). A change that ended with no
-// pull request names none.
+// changePullRequests is each pull request of issue's generations, as #n in number order, each
+// once: the numbers the merge history keeps, which name no repository, so none is named here (the
+// issue's repository now need not be an earlier generation's). They are every one a new
+// generation's clear kept a clock of (cleared_pull_requests), the one its pull_requests row holds,
+// and the merge snapshot's, which the evidence projection reads together
+// (record.Store.MergeHistoryOf). A change that ended with no pull request names none.
 func (e *Engine) changePullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]string, error) {
 	history, err := e.store.MergeHistoryOf(ctx, tx, issue.Key)
 	if err != nil {
@@ -243,7 +245,7 @@ func (e *Engine) changePullRequests(ctx context.Context, tx pgx.Tx, issue record
 	pulls := make([]string, 0, len(numbers))
 	for _, number := range numbers {
 		if number > 0 {
-			pulls = append(pulls, texts.PullRequestRef(issue.Repo, number))
+			pulls = append(pulls, fmt.Sprintf("#%d", number))
 		}
 	}
 	return pulls, nil
