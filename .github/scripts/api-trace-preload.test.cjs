@@ -21,11 +21,14 @@ const sentinel = '* Request to https://api.github.com/repos/x/y/api-trace-sentin
 const rate = { 'x-ratelimit-limit': '5000', 'x-ratelimit-remaining': '4998',
   'x-ratelimit-used': '2', 'x-ratelimit-reset': '1800000000', 'x-ratelimit-resource': 'core' };
 
-async function native(url, host) {
+// An https client verifies the rig's own certificate, read from ca. Node checks it against the
+// Host header's name, api.github.com, which the certificate names; the socket dials 127.0.0.1.
+async function native(url, host, ca) {
   return new Promise((resolve, reject) => {
     const client = url.startsWith('https:') ? https : http;
     const request = client.request(url, {
-      rejectUnauthorized: false, headers: { Host: host || 'api.github.com', Authorization: 'synthetic-never-trace' },
+      ...(ca ? { ca: fs.readFileSync(ca) } : {}),
+      headers: { Host: host || 'api.github.com', Authorization: 'synthetic-never-trace' },
     }, response => {
       let text = '';
       response.setEncoding('utf8');
@@ -39,12 +42,12 @@ async function native(url, host) {
 
 if (process.argv[2] === '--trace-client') {
   (async () => {
-    const [kind, url, host] = process.argv.slice(3);
+    const [kind, url, host, ca] = process.argv.slice(3);
     if (kind === 'fetch') process.stdout.write(await (await fetch(url)).text());
     else if (kind === 'retry') {
       await native(url);
       process.stdout.write(await native(url));
-    } else process.stdout.write(await native(url, host));
+    } else process.stdout.write(await native(url, host, ca));
   })().catch(() => { process.exitCode = 1; });
 } else {
   const { test } = require('node:test');
@@ -54,7 +57,8 @@ if (process.argv[2] === '--trace-client') {
     let options;
     if (secure) {
       await exec('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-        '-subj', '/CN=localhost', '-keyout', path.join(dir, 'key'), '-out', path.join(dir, 'cert')]);
+        '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:api.github.com',
+        '-keyout', path.join(dir, 'key'), '-out', path.join(dir, 'cert')]);
       options = { key: fs.readFileSync(path.join(dir, 'key')), cert: fs.readFileSync(path.join(dir, 'cert')) };
     }
     const server = secure ? https.createServer(options, handler) : http.createServer(handler);
@@ -71,8 +75,8 @@ if (process.argv[2] === '--trace-client') {
         const env = { ...process.env, NODE_OPTIONS: '' };
         if (temp === null) delete env.RUNNER_TEMP;
         else env.RUNNER_TEMP = temp;
-        return exec(process.execPath, ['--require', preload, __filename, '--trace-client', kind, url, host || ''],
-          { env, timeout: 20000 });
+        return exec(process.execPath, ['--require', preload, __filename, '--trace-client', kind, url, host || '',
+          secure ? path.join(dir, 'cert') : ''], { env, timeout: 20000 });
       },
       rows() {
         return fs.readFileSync(path.join(dir, 'api-trace.tsv'), 'utf8').split('\n').filter(Boolean).map(line => line.split('\t'));

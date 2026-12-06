@@ -434,7 +434,7 @@ test('a query with a first argument and no cost is an unknown charge', t => {
 });
 test('a query with no connection argument has a bound of 1 and its documentation basis', t => {
   const { recorder: r } = rig(t); const n = start(r, { method: 'POST', url: 'https://api.github.com/graphql', body: '{ repository(name:"first: 100", owner:"x") { id } # last: 30\n }' });
-  response(r, n); const row = rows(r).at(-1); assert.equal(row.charged_units, null); assert.equal(row.charge_upper_bound, '1'); assert.match(row.charge_basis, /docs.github.com.*graphql/);
+  response(r, n); const row = rows(r).at(-1); assert.equal(row.charged_units, null); assert.equal(row.charge_upper_bound, '1'); assert.match(row.charge_basis, /docs\.github\.com.*graphql/);
 });
 test("the job's credential is the repository's budget, none is anonymous, another is unmatched", t => {
   const { recorder: r } = rig(t); start(r); start(r, { authorization: '' }); start(r, { authorization: 'token different-synthetic-token' });

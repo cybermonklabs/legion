@@ -268,7 +268,9 @@ test('the gh CLI runs with an already cached recorder and preserves the real cli
 test('a fake gh speaking HTTP/1.1 uses a private socket config, copied hosts.yml and GH_TELEMETRY=false; status and bytes pass through and its directory is removed', async t => {
   const x = rig(t); fs.mkdirSync(x.env.GH_CONFIG_DIR); fs.writeFileSync(path.join(x.env.GH_CONFIG_DIR, 'hosts.yml'), 'github.com:\n  user: test\n');
   await forward(t, x, (req, res) => { req.resume(); req.on('end', () => res.end('{"title":"t"}')); });
-  fakeGh(x, `const fs=require('node:fs'),net=require('node:net');const dir=process.env.GH_CONFIG_DIR;const config=fs.readFileSync(dir+'/config.yml','utf8');if((fs.statSync(dir).mode&511)!==448||process.env.GH_TELEMETRY!=='false'||!fs.readFileSync(dir+'/hosts.yml','utf8').includes('user: test'))process.exit(90);const s=net.connect(JSON.parse(config.trim().slice('http_unix_socket: '.length)));let answer='';s.on('data',b=>answer+=b);s.on('close',()=>{process.stdout.write(dir+'\\n'+answer);process.stderr.write('own-error\\n');process.exitCode=19;});s.write(${JSON.stringify(wire('rest-get').toString())});`);
+  // The request bytes reach the fake gh in its environment, which runGh passes on, not in its code.
+  x.env.FAKE_GH_REQUEST = wire('rest-get').toString();
+  fakeGh(x, `const fs=require('node:fs'),net=require('node:net');const dir=process.env.GH_CONFIG_DIR;const config=fs.readFileSync(dir+'/config.yml','utf8');if((fs.statSync(dir).mode&511)!==448||process.env.GH_TELEMETRY!=='false'||!fs.readFileSync(dir+'/hosts.yml','utf8').includes('user: test'))process.exit(90);const s=net.connect(JSON.parse(config.trim().slice('http_unix_socket: '.length)));let answer='';s.on('data',b=>answer+=b);s.on('close',()=>{process.stdout.write(dir+'\\n'+answer);process.stderr.write('own-error\\n');process.exitCode=19;});s.write(process.env.FAKE_GH_REQUEST);`);
   const result = await child(x, ['api', 'repos/o/r/pulls/1']); assert.equal(result.code, 19); assert.equal(result.stderr, 'own-error\n');
   const [directory] = result.stdout.split('\n'); assert.equal(fs.existsSync(directory), false); assert.match(result.stdout, /\{"title":"t"\}/); assert.equal(requests(x, 'response').length, 1);
 });
@@ -306,7 +308,8 @@ test('trace-on relays an actual gh request through the independent tap and recor
         'X-RateLimit-Used': '2', 'X-RateLimit-Reset': '1800000000', 'X-RateLimit-Resource': 'core', 'Content-Length': Buffer.byteLength(body) });
       res.end(body);
     });
-    fakeGh(x, `const fs=require('node:fs'),net=require('node:net');if(process.env.API_TRACE_ECHO!==undefined)process.exit(92);const dir=process.env.GH_CONFIG_DIR,socket=JSON.parse(fs.readFileSync(dir+'/config.yml','utf8').trim().slice(18));if(!socket.endsWith('/trace')||!fs.statSync(socket).isSocket())process.exit(93);const s=net.connect(socket);let answer='';s.on('data',b=>answer+=b);s.on('close',()=>{process.stdout.write(answer);process.exitCode=23;});s.write(${JSON.stringify(`GET /repos/o/r/items?secret=never-trace HTTP/1.1\r\nHost: api.github.com\r\nAuthorization: Bearer ${TOKEN}\r\nConnection: close\r\n\r\n`)});`);
+    x.env.FAKE_GH_REQUEST = `GET /repos/o/r/items?secret=never-trace HTTP/1.1\r\nHost: api.github.com\r\nAuthorization: Bearer ${TOKEN}\r\nConnection: close\r\n\r\n`;
+    fakeGh(x, `const fs=require('node:fs'),net=require('node:net');if(process.env.API_TRACE_ECHO!==undefined)process.exit(92);const dir=process.env.GH_CONFIG_DIR,socket=JSON.parse(fs.readFileSync(dir+'/config.yml','utf8').trim().slice(18));if(!socket.endsWith('/trace')||!fs.statSync(socket).isSocket())process.exit(93);const s=net.connect(socket);let answer='';s.on('data',b=>answer+=b);s.on('close',()=>{process.stdout.write(answer);process.exitCode=23;});s.write(process.env.FAKE_GH_REQUEST);`);
     const result = await child(x, ['api', 'two words', '']);
     assert.equal(result.code, 23, result.stderr);
     assert.ok(result.stdout.endsWith(body));
