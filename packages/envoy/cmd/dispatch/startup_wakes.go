@@ -31,7 +31,7 @@ func (startup *startupState) configureWakes() {
 	// returns at once, without NATS or the GitHub App no delivery intake starts to route by the
 	// delivery settings, without NATS no Legion state intake starts to read a project's daemon on
 	// a write of its Legion setting, and without the GitHub App this process keeps no copy of the
-	// GitHub reads' record (below), so none of those channels is LISTENed on.
+	// GitHub reads' record (startGitHubLoops), so none of those channels is LISTENed on.
 	listenerHub := &pglisten.Hub{
 		Owner: "dispatch",
 		Dial: func(ctx context.Context) (*pgx.Conn, error) {

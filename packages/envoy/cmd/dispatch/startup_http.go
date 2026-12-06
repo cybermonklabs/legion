@@ -32,7 +32,7 @@ func (state *startupState) prepareServer() {
 	textVersionsEventsWake, textVersionsReleasedWake := state.wakes.textVersionsEvents, state.wakes.textVersionsReleased
 	// LEGION-781, INFRA-555: the announcer publishes server.started once each time every live
 	// server process comes to serve one build (startup.Announcer), and /healthz reports the latest
-	// announcement's commit as fleet_commit. It runs once this process is registered, below
+	// announcement's commit as fleet_commit. It runs once serve registers this process
 	// (joinRegistry, registry.go). A process without NATS announces into the database and leaves
 	// the publish to a process whose bus answers. It announces only the commit it registers under,
 	// with the relation kinds this build writes as tuples, the list graph_edges' tuple arm renders.
@@ -50,20 +50,20 @@ func (state *startupState) prepareServer() {
 	// past version of the searchable text, from the event log. It is a held duty, not a loop woken
 	// per pass: one process holds its duty.Hold (search-text-versions-fill) for as long as it
 	// serves and fills, its passes woken by every commit that wrote an event (its own wake on
-	// api.EventsChannel, above), and every other process stands by for the hold, woken by a
-	// hold's release and a 10 s retry. A lease taken per pass (duty.RunWoken) would move the fill
-	// between processes from pass to pass, and the pause each batch asks first reads the answers
-	// reads of the process that writes (answersLatency). Its goroutine starts here, once all it
-	// runs with exists, but the fill takes nothing and writes nothing until serving closes, after
-	// the server listens and the registry of live server processes admits this process
-	// (joinRegistry, below). So it never runs inside a migration, and never in a process that the
-	// registry refuses or is still waiting to admit: its pause reads the answers reads this process
-	// serves, and a process the registry has not admitted serves none. Every way out from here
-	// waits for the fill (waitFill) only once ctx is cancelled, or exits without waiting for it:
-	// once ctx is cancelled, a fill still waiting for serving returns at once, having taken
-	// nothing, and a serving fill commits or rolls back its batch in flight and releases its hold
-	// through the pool, before the pool closes. DISPATCH_SEARCH_FILL=off starts no fill at all:
-	// the process says so once, with whether each table the fill writes holds a row
+	// api.EventsChannel, which configureWakes registers), and every other process stands by for the
+	// hold, woken by a hold's release and a 10 s retry. A lease taken per pass (duty.RunWoken)
+	// would move the fill between processes from pass to pass, and the pause each batch asks first
+	// reads the answers reads of the process that writes (answersLatency). Its goroutine starts
+	// here, once all it runs with exists, but the fill takes nothing and writes nothing until
+	// serving closes, after the server listens and the registry of live server processes admits
+	// this process (joinRegistry, in serve). So it never runs inside a migration, and never in a
+	// process that the registry refuses or is still waiting to admit: its pause reads the answers
+	// reads this process serves, and a process the registry has not admitted serves none. Every way
+	// out from here waits for the fill (waitFill) only once ctx is cancelled, or exits without
+	// waiting for it: once ctx is cancelled, a fill still waiting for serving returns at once,
+	// having taken nothing, and a serving fill commits or rolls back its batch in flight and
+	// releases its hold through the pool, before the pool closes. DISPATCH_SEARCH_FILL=off starts
+	// no fill at all: the process says so once, with whether each table the fill writes holds a row
 	// (searchFillTableRows), and fillStopped is closed from the start, so nothing waits for it.
 	serving := make(chan struct{})
 	fillStopped := make(chan struct{})
@@ -160,9 +160,9 @@ func (state *startupState) serve() {
 	outboxStopped := state.outboxStopped
 	appCfg, sweeper, reconciler := state.appCfg, state.sweeper, state.reconciler
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
-	// /healthz names each GitHub read this process runs, from the copy of the record kept above. A
-	// loop this process did not start, for want of NATS or of the App's private key, is a read it
-	// does not run.
+	// /healthz names each GitHub read this process runs, from the copy of the record
+	// startGitHubLoops keeps. A loop this process did not start, for want of NATS or of the App's
+	// private key, is a read it does not run.
 	var reads *gitHubReads
 	if appCfg != nil {
 		reads = &gitHubReads{recordCopy: gitHubReadCopy, runs: map[githubreads.Read]bool{
@@ -230,7 +230,7 @@ func (state *startupState) serve() {
 	// nothing; from here each of its passes records its counts under this process's row.
 	ciInstance.set(registration.ID)
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
-	// loop start (above).
+	// loop, whose goroutines prepareServer started, begin.
 	close(serving)
 	// The importer's flights outlive the ticker's context, so they are closed inside the
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still

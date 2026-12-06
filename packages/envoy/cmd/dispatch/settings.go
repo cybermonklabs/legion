@@ -72,17 +72,14 @@ var settings = sync.OnceValue(func() []setting {
 	return orderedSettings(settingGroups)
 })
 
-// orderedSettings is the groups' rows, the groups sorted by Order and each group's rows in their
-// written order.
+// orderedSettings is the groups' rows, the groups sorted by Order, which declareSettingGroup keeps
+// distinct, and each group's rows in their written order.
 func orderedSettings(groups []settingGroup) []setting {
 	ordered := slices.SortedFunc(slices.Values(groups), func(left, right settingGroup) int {
 		return cmp.Compare(left.Order, right.Order)
 	})
 	count := 0
-	for index, group := range ordered {
-		if index > 0 && group.Order == ordered[index-1].Order {
-			panic(fmt.Sprintf("duplicate Dispatch settings group order %d", group.Order))
-		}
+	for _, group := range ordered {
 		count += len(group.Settings)
 	}
 	rows := make([]setting, 0, count)

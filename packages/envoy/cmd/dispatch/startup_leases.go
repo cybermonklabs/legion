@@ -13,19 +13,20 @@ import (
 func (startup *startupState) openLeasePool() {
 	database := startup.database
 	// Two or more envoy-dispatch processes serve one Postgres and one NATS, so each background
-	// loop below either runs once overall or is deliberately per-process. The ones that must run
-	// once overall take a named lease on this pool for the length of their pass (duty.Exclusive):
-	// a lease is a session-level advisory lock on a connection of its own, so it needs a pool the
-	// shared one's request connections are not spent on. A boot that cannot open it is a boot
-	// whose loops would each run everywhere, so it ends here.
+	// loop the later startup stages start either runs once overall or is deliberately
+	// per-process. The ones that must run once overall take a named lease on this pool for the
+	// length of their pass (duty.Exclusive): a lease is a session-level advisory lock on a
+	// connection of its own, so it needs a pool the shared one's request connections are not spent
+	// on. A boot that cannot open it is a boot whose loops would each run everywhere, so it ends
+	// here.
 	//
 	// The loops come in these shapes, so that a database nobody writes costs them nothing except
 	// where GitHub gives them nothing to wake on, and the eight timers of the last shape:
 	//   - woken loops, which run a pass at start and then only when a Postgres notification on the
-	//     shared listener below says their work may have changed, or when a due time their last
-	//     pass asked for comes round: the embedding queue (embedqueue.WakeChannel), the reference
-	//     excerpts (docs.ExcerptsOwedChannel), the edit notices (docs.EditNoticesChannel), the
-	//     suggestion outcomes (api.EventsChannel), the delivery settings both delivery intakes
+	//     shared listener (configureWakes) says their work may have changed, or when a due time
+	//     their last pass asked for comes round: the embedding queue (embedqueue.WakeChannel), the
+	//     reference excerpts (docs.ExcerptsOwedChannel), the edit notices (docs.EditNoticesChannel),
+	//     the suggestion outcomes (api.EventsChannel), the delivery settings both delivery intakes
 	//     route by (delivery.SettingsChannel), the Legion settings, on whose every write the Legion
 	//     state intake checks each project's starting point (legion.SettingsChannel), and the
 	//     Legion facts (legionfacts.Run, whose due times are a pass legionfacts.PassRetry after one
@@ -67,7 +68,7 @@ func (startup *startupState) openLeasePool() {
 	//     the same pace under a lease of its own), the repair of closed and reopened issues' asks
 	//     (api.RunIssueAskRepair, every 10 minutes on a plain ticker, after the boot's own
 	//     unleased pass), the prune of the server process registry (processes.RunPrune, every
-	//     minute, which joinRegistry starts below), the keyed writes' maintenance sweep
+	//     minute, which joinRegistry starts in serve), the keyed writes' maintenance sweep
 	//     (api.RunMaintenanceSweep, every minute), the document compaction sweep
 	//     (docs.Service.RunCompactionSweep, every hour from a tick at start, with or without NATS)
 	//     and the display tree fill (texttreefill.Run, every hour from a tick at start, whose
@@ -111,8 +112,8 @@ func (startup *startupState) openLeasePool() {
 	//     the delivery live hub and its listener (migration 0107_events_notify.up.sql states that
 	//     purpose), the event stream relay, the document rooms' timers, the document compaction
 	//     queue (docs.New starts it; it compacts the documents this process's own appends and
-	//     loads noted, and the hourly compaction sweep below is the leased pass over the
-	//     documents doc_compaction_owed names, those with rows to fold), the process's shared
+	//     loads noted, and the hourly compaction sweep startStoreLoops starts is the leased pass
+	//     over the documents doc_compaction_owed names, those with rows to fold), the process's shared
 	//     listener hub (its connection is this process's membership and every loop above waits on
 	//     a wake of this process's own, so it has to run in every process), the room sync
 	//     registered on it (it serves the rooms resident in this process: it catches them up with
@@ -123,8 +124,9 @@ func (startup *startupState) openLeasePool() {
 	//   - a boot one-shot already serialised by an advisory lock or idempotent: the migrations,
 	//     the drain of the delivery change log's outbox (two drains take turns on the change
 	//     log's lock and move each row once), retirePlainRefreshTokens, restoreDecidedWordings and
-	//     renameRepositories above, repairIssueAsks after the parent status fix below, and the
-	//     embedding coverage pass (two processes' passes at once leave what one leaves).
+	//     renameRepositories before this stage, repairIssueAsks after the parent status fix in
+	//     buildAppContext, and the embedding coverage pass (two processes' passes at once leave
+	//     what one leaves).
 	leaseCallers, err := database.Pool.Leases()
 	if err != nil {
 		slog.Error("dispatch: open the lease pool for the maintenance loops", "error", err)
@@ -155,7 +157,7 @@ func (startup *startupState) reserveLeases() {
 		return leases
 	}
 
-	// Every caller's connection, taken here, before the first loop below starts. Each
+	// Every caller's connection, taken here, before a later stage starts the first loop. Each
 	// reservation goes to the one consumer named after it, by the field that names it.
 	var leases startupLeases
 	leases.settlementResumption = reserve("settlement resumption")
@@ -185,7 +187,7 @@ func (startup *startupState) reserveLeases() {
 	leases.architectureImport = reserve("architecture import")
 	leases.deliveryReconcile = reserve("delivery reconcile")
 	leases.maintenanceSweep = reserve("maintenance sweep")
-	// The registry's prune (processes.RunPrune), which the registration below starts: reserved
+	// The registry's prune (processes.RunPrune), which the registration in serve starts: reserved
 	// here so that this process's count is the same whether or not the registry admits it.
 	leases.registryPrune = reserve("process registry prune")
 	// The embeddings project_key fill (api.RunEmbeddingProjectKeyFill): it is leased like any
@@ -201,9 +203,9 @@ func (startup *startupState) reserveLeases() {
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.
 	leases.textTreeFill = reserve("text tree fill")
-	// R25's one-time fix of parents' statuses at boot (api.RunParentStatusFixAtBoot, below): it
-	// takes its lease only with DISPATCH_PARENT_STATUS_RULE on, and is reserved here so that this
-	// process's count is the same with the setting off.
+	// R25's one-time fix of parents' statuses at boot (api.RunParentStatusFixAtBoot, in
+	// buildAppContext): it takes its lease only with DISPATCH_PARENT_STATUS_RULE on, and is
+	// reserved here so that this process's count is the same with the setting off.
 	leases.parentStatusFix = reserve("parent status fix")
 	// The per-issue Legion facts (legionfacts.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whatever work it finds.

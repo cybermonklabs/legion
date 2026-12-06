@@ -114,6 +114,7 @@ func prepareStartup() (prepared *startupState) {
 		cancel:      cancel,
 	}
 }
+
 func defaultDataDir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {

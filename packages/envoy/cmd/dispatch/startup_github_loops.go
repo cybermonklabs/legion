@@ -30,12 +30,13 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	redeliverLeases, ciReconcileLeases, ciVerifyLeases := leases.redeliver, leases.ciReconcile, leases.ciVerify
 	windowReconcileLeases, mergeWindowLeases := leases.windowReconcile, leases.mergeWindow
 	architectureImportLeases := leases.architectureImport
-	// Each of the four loops below that reads GitHub under a lease records its newest attempt in
-	// the record of GitHub reads (githubreads, store.GitHubReadAttempts) when its pass ends, and
-	// this process keeps a copy of the record, loaded at start and again at every write any
-	// process makes (the wake above), which GET /healthz answers from (gitHubReads), so the probe
-	// sends the database nothing. Without the GitHub App no loop reads GitHub, and there is
-	// nothing to record or keep.
+	// Each of the four loops that read GitHub under a lease - the webhook redelivery sweep, the CI
+	// reconcile and the architecture import below, and the delivery reconcile startDelivery starts
+	// - records its newest attempt in the record of GitHub reads (githubreads,
+	// store.GitHubReadAttempts) when its pass ends, and this process keeps a copy of the record,
+	// loaded at start and again at every write any process makes (the wake configureWakes
+	// registers), which GET /healthz answers from (gitHubReads), so the probe sends the database
+	// nothing. Without the GitHub App no loop reads GitHub, and there is nothing to record or keep.
 	var (
 		recordGitHubRead githubreads.Recorder
 		gitHubReadCopy   *githubreads.Copy
@@ -80,15 +81,16 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	// pass and once a day after those of the last 72 days, the longest a run can hold a fresh
 	// report after a re-run (cireconcile.CIResultsSweepReach), and reads each completed run whose
 	// latest attempt no read is recorded of, at most 100 a pass (cireconcile's readCIResultsRuns),
-	// with the reader ciReconciler builds on the pass's own client and the rename pairs read above.
+	// with the reader ciReconciler builds on the pass's own client and the rename pairs openDatabase
+	// read.
 	ciReconcileInterval := cireconcile.Interval
 	if boot.CIReconcileInterval > 0 {
 		ciReconcileInterval = boot.CIReconcileInterval
 	}
 	// The interval is the pass's own bound as well as the loop's period: a pass ends on that
 	// bound with the heads it did not reach still unread for the next, so the loop's lease is
-	// free when the next pass is due. ciInstance is filled in once this process is registered,
-	// below, and each pass records its counts in ci_reconcile_passes under the id it then holds.
+	// free when the next pass is due. ciInstance is filled in once serve registers this process,
+	// and each pass records its counts in ci_reconcile_passes under the id it then holds.
 	ciInstance := &registeredInstance{}
 	// The CI reconciler's writers share one verify requests watch for the process's life.
 	ciVerifyWatch := newCIVerifyWatch()

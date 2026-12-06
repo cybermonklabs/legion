@@ -494,7 +494,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 	for _, row := range settings() {
 		test, ok := cases[row.Name]
 		if !ok {
-			t.Errorf("%s has no case here: add one that hands it to its reader through the table", row.Name)
+			t.Errorf("%s has no reader case: add one through declareSettingReaderCases in its feature's settings_<feature>_test.go that hands it to its reader through the table", row.Name)
 			continue
 		}
 		t.Run(row.Name, test)

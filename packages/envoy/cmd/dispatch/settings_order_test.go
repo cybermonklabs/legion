@@ -17,12 +17,20 @@ func TestOrderedSettingsKeepsGroupAndRowOrder(t *testing.T) {
 	}
 }
 
-func TestOrderedSettingsRefusesDuplicateGroupOrder(t *testing.T) {
-	t.Parallel()
+// declareSettingGroup refuses a group whose Order a declared group already has, rather than leave
+// the two groups' places to the sort.
+func TestDeclareSettingGroupRefusesAnOrderAnotherGroupHas(t *testing.T) {
+	// Not parallel: it declares a group in the package's settings registry (settingGroups).
+	if len(settingGroups) == 0 {
+		t.Fatal("no setting group is declared, so the test has no Order to repeat")
+	}
+	declared := slices.Clone(settingGroups)
+	t.Cleanup(func() { settingGroups = declared })
+	repeated := declared[0].Order
 	defer func() {
 		if recovered := recover(); recovered == nil {
-			t.Fatal("orderedSettings accepted duplicate group orders")
+			t.Fatalf("declareSettingGroup accepted Order %d, which a declared group already has", repeated)
 		}
 	}()
-	orderedSettings([]settingGroup{{Order: 10}, {Order: 10}})
+	declareSettingGroup(settingGroup{Order: repeated})
 }

@@ -58,10 +58,10 @@ func (startup *startupState) prepareServices() {
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
 	})
-	// The restoration below schedules settlements, whose version writes carry approvals, before
-	// the API is built: the form of The Spec is built first, and sets its gate on the service, so
-	// no carry passes it (api.NewSpecForm). The form reads links against the service's own list of
-	// origins. The API judges with this same form.
+	// The restoration main runs after this stage (restoreDecidedWordings) schedules settlements,
+	// whose version writes carry approvals, before the API is built: the form of The Spec is built
+	// first, and sets its gate on the service, so no carry passes it (api.NewSpecForm). The form
+	// reads links against the service's own list of origins. The API judges with this same form.
 	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
 	if err != nil {
 		slog.Error("dispatch: read the roots of The Spec", "error", err)
@@ -123,7 +123,7 @@ func (startup *startupState) configureRuntime() {
 
 	// The answers reads this process serves, each timed from the moment it enters the route's
 	// handler chain, as its access-log line times it: the API records them, and the keyword fill
-	// (textversions.Run, below) pauses on them, so the two share this one Latency.
+	// (textversions.Run, in prepareServer) pauses on them, so the two share this one Latency.
 	answersLatency := sessionanswers.NewLatency(time.Now)
 	built := routes.AppContextOptions{
 		SigningKey:     signingKey,

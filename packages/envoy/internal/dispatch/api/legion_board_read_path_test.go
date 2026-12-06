@@ -782,6 +782,11 @@ func TestNoCodeOnTheBoardsReadPathComputesAFact(t *testing.T) {
 
 	// 3. A cached population: a field of the server, which is what lives between requests.
 	fields := serverFields(t)
+	if !slices.ContainsFunc(fields, func(field sourceHit) bool {
+		return strings.Contains(field.text, "searchPipeline")
+	}) {
+		t.Fatal("serverFields did not read searchPipeline from serverSearchState")
+	}
 	if len(fields) == 0 {
 		t.Fatal("no field of type server was read, so search 3 counts nothing")
 	}
@@ -818,7 +823,7 @@ func serverFields(t *testing.T) []sourceHit {
 	t.Helper()
 	type structDecl struct {
 		file   string
-		lines  []string
+		body   []byte
 		fields *ast.FieldList
 	}
 
@@ -829,11 +834,10 @@ func serverFields(t *testing.T) []sourceHit {
 		if err != nil {
 			t.Fatalf("read %s: %v", path, err)
 		}
-		parsed, err := parser.ParseFile(fset, path, body, 0)
+		parsed, err := parser.ParseFile(fset, path, body, parser.SkipObjectResolution)
 		if err != nil {
 			t.Fatalf("parse %s: %v", path, err)
 		}
-		lines := strings.Split(string(body), "\n")
 		for _, declaration := range parsed.Decls {
 			general, ok := declaration.(*ast.GenDecl)
 			if !ok || general.Tok != token.TYPE {
@@ -849,28 +853,25 @@ func serverFields(t *testing.T) []sourceHit {
 					continue
 				}
 				structs[typeSpec.Name.Name] = structDecl{
-					file: filepath.Base(path), lines: lines, fields: structType.Fields,
+					file: filepath.Base(path), body: body, fields: structType.Fields,
 				}
 			}
 		}
 	}
 
 	fields := []sourceHit{}
-	visiting := map[string]bool{}
 	visited := map[string]bool{}
 	var addFields func(string)
 	addFields = func(name string) {
 		if visited[name] {
 			return
 		}
-		if visiting[name] {
-			t.Fatalf("server field state embeds %s in a cycle", name)
-		}
+		visited[name] = true
 		declaration, ok := structs[name]
 		if !ok {
 			t.Fatalf("server field state %s has no struct declaration in this package", name)
 		}
-		visiting[name] = true
+		lines := strings.Split(string(declaration.body), "\n")
 		for _, field := range declaration.fields.List {
 			if len(field.Names) == 0 {
 				embedded, ok := field.Type.(*ast.Ident)
@@ -882,11 +883,11 @@ func serverFields(t *testing.T) []sourceHit {
 			}
 			start := fset.Position(field.Pos()).Line
 			end := fset.Position(field.End()).Line
-			if start < 1 || end < start || end > len(declaration.lines) {
+			if start < 1 || end < start || end > len(lines) {
 				t.Fatalf("server field %s has unreadable source position", field.Names[0].Name)
 			}
 			for line := start; line <= end; line++ {
-				text := declaration.lines[line-1]
+				text := lines[line-1]
 				trimmed := strings.TrimSpace(text)
 				if trimmed == "" || strings.HasPrefix(trimmed, "//") {
 					continue
@@ -894,19 +895,7 @@ func serverFields(t *testing.T) []sourceHit {
 				fields = append(fields, sourceHit{file: declaration.file, line: line, text: text})
 			}
 		}
-		visiting[name] = false
-		visited[name] = true
 	}
 	addFields("server")
 	return fields
-}
-
-func TestServerFieldsIncludesEmbeddedState(t *testing.T) {
-	t.Parallel()
-	fields := serverFields(t)
-	if !slices.ContainsFunc(fields, func(field sourceHit) bool {
-		return strings.Contains(field.text, "searchPipeline")
-	}) {
-		t.Fatal("serverFields did not read searchPipeline from serverSearchState")
-	}
 }

@@ -48,8 +48,9 @@ func (startup *startupState) openDatabase() {
 	// install is here, beside the migration run: a process serving on a schema that is not the
 	// store's would hold documents to types the deployment has moved on from, so a failure
 	// stops the boot as a failed migration does. The reinstall on each change is a loop of its
-	// own, started beside the other woken loops below. Each opens the pool's transactions, so
-	// each marks its context for the pool's nested-acquire guard (store.WithTransactionTracking).
+	// own, started beside the other woken loops in startStoreLoops. Each opens the pool's
+	// transactions, so each marks its context for the pool's nested-acquire guard
+	// (store.WithTransactionTracking).
 	if err := schemanodes.InstallFromStore(store.WithTransactionTracking(ctx), database.Pool); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
 		os.Exit(1)
@@ -73,8 +74,9 @@ func (startup *startupState) openDatabase() {
 	// (refs.Renames). The delivery reconcile and the intakes share the one Attributor built of it
 	// here (delivery.NewAttributor), and the API builds its own of the same pairs (api.NewDeps).
 	// A read that fails does not stop the boot: it is logged, it is one failure in the rename
-	// pass's summary below (renameRepositories), and the process serves with no pairs, so an old
-	// name reads as a repository of its own until a later boot reads the pairs.
+	// pass's summary (renameRepositories, which main runs after prepareServices), and the process
+	// serves with no pairs, so an old name reads as a repository of its own until a later boot
+	// reads the pairs.
 	renamesCtx, cancelRenames := context.WithTimeout(ctx, repoRenamesReadTimeout)
 	renamePairs, renamesErr := store.ReadRepoRenames(renamesCtx, database.Pool)
 	cancelRenames()
@@ -84,7 +86,7 @@ func (startup *startupState) openDatabase() {
 	renames := refs.NewRenames(renamePairs)
 	// The repositories the merge window runs for: DISPATCH_MERGE_WINDOW_REPOS, and none where the
 	// App's key is missing, since the window then does not run (githubapp.New answers no client, and
-	// the same list starts the window below). Both Attributors take this one list,
+	// the same list starts the window in startGitHubLoops). Both Attributors take this one list,
 	// this process's and the API's (built.MergeWindowRepos), so every writer that marks a link owes
 	// the window the same reads, and a window that does not run is owed none.
 	mergeWindow := boot.MergeWindowRepos
@@ -150,9 +152,9 @@ func (startup *startupState) openDatabase() {
 	// failure stops the boot, and the release before keeps serving in a roll until this process
 	// can. The process waits here for the step's lock only while the first phase owes a row, so a
 	// process that holds the lock, stalled or not, keeps no boot waiting when nothing is owed. Its
-	// catch-up and its later passes run on its own tick once the server listens, below: the boot
-	// reads only what the first phase reads, so a table it does not need, held by another
-	// transaction, keeps no process from serving.
+	// catch-up and its later passes run on its own tick (decisionStep.Run, which startStoreLoops
+	// starts): the boot reads only what the first phase reads, so a table it does not need, held by
+	// another transaction, keeps no process from serving.
 	// kept for one release: decisions-step
 	decisionStep := docs.NewDecisionStep(database, buildCommit, nil)
 	// kept for one release: decisions-step
@@ -182,11 +184,11 @@ func (startup *startupState) openDatabase() {
 	// The build's assets are in the database before the process serves, before it binds its port
 	// or adopts the socket DISPATCH_LISTEN_FD names, so a page of this build that another process
 	// serves, during a rolling update or a rollback, finds its chunks here, and this process
-	// answers another build's from there (dashboard.Store below). A process that cannot publish
-	// exits before it is ready, and a rolling update keeps the processes it would have replaced.
-	// The build is what the process registers below as the build it serves, and its entry chunk
-	// what GET /api/v1/dashboard/builds answers as this process's and GET /api/v2/dashboard-builds
-	// marks as serving.
+	// answers another build's from there (the dashboard.Store configureRuntime gives the router). A
+	// process that cannot publish exits before it is ready, and a rolling update keeps the
+	// processes it would have replaced. The build is what serve registers (joinRegistry) as the
+	// build this process serves, and its entry chunk what GET /api/v1/dashboard/builds answers as
+	// this process's and GET /api/v2/dashboard-builds marks as serving.
 	dashboardBuild, err := publishDashboard(store.WithTransactionTracking(ctx), database.Pool, webDistDir, dashboardPublishTimeout)
 	if err != nil {
 		slog.Error("dispatch: publish dashboard assets", "error", err)

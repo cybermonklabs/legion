@@ -9,6 +9,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -28,11 +29,13 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
-// serverWakeFile and serverInstallerFile keep this check on the two startup stages that register
-// the schema channel and install a changed schema.
+// serverDir holds the server's source, none of whose files may register the schema channel as a
+// notification handler; serverWakeFile and serverInstallerFile keep this check on the two startup
+// stages that register the schema channel and install a changed schema.
 const (
-	serverWakeFile      = "../../../../cmd/dispatch/startup_wakes.go"
-	serverInstallerFile = "../../../../cmd/dispatch/startup_store_loops.go"
+	serverDir           = "../../../../cmd/dispatch"
+	serverWakeFile      = serverDir + "/startup_wakes.go"
+	serverInstallerFile = serverDir + "/startup_store_loops.go"
 )
 
 // TestTheInstalledSchemaIsOneAtomicValue proves the installed schema is one immutable value
@@ -101,17 +104,30 @@ func requireTheRegistrationIsAWake(t *testing.T) {
 		t.Errorf("this package makes %d Wake and %d Handle registrations, want one Wake and no Handle: a reinstall reads the store and a handler must not block", wakes, handles)
 	}
 
-	server, err := os.ReadFile(serverWakeFile)
+	wake, err := os.ReadFile(serverWakeFile)
 	if err != nil {
 		t.Fatalf("read %s: %v", serverWakeFile, err)
 	}
-	source := string(server)
-	if !strings.Contains(source, "schemanodes.RegisterWake(listenerHub)") {
+	if !strings.Contains(string(wake), "schemanodes.RegisterWake(listenerHub)") {
 		t.Errorf("%s does not register the schema channel through schemanodes.RegisterWake", serverWakeFile)
 	}
-	for _, handler := range []string{"Handle(schemanodes.Channel", "Handle(\"" + Channel + "\""} {
-		if strings.Contains(source, handler) {
-			t.Errorf("%s registers the schema channel as a notification handler (%s); the reinstall would then run on the hub's goroutine", serverWakeFile, handler)
+	paths, err := filepath.Glob(filepath.Join(serverDir, "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		server, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		source := string(server)
+		for _, handler := range []string{"Handle(schemanodes.Channel", "Handle(\"" + Channel + "\""} {
+			if strings.Contains(source, handler) {
+				t.Errorf("%s registers the schema channel as a notification handler (%s); the reinstall would then run on the hub's goroutine", path, handler)
+			}
 		}
 	}
 }
