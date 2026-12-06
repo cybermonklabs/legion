@@ -30,7 +30,12 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useKeymapScope } from "../shell/keymap";
-import { type ColorFacet, colorKeyFor, PLACEHOLDER_COLOR } from "./lib/colorScale";
+import {
+  type ColorFacet,
+  colorKeyFor,
+  PLACEHOLDER_COLOR,
+  type SeriesToken,
+} from "./lib/colorScale";
 import {
   DEPLOYED_LABELS,
   type DeployedFacet,
@@ -41,11 +46,11 @@ import {
   REWORK_LABELS,
   type ReworkFacet,
 } from "./lib/facets";
+import { formatMinutes } from "./lib/format";
 import { parentAgentLabel } from "./lib/parentAgent";
 import {
   buildPRListRows,
   compareIssueSort,
-  formatMinutes,
   type IssueSortKey,
   type PRListRow,
   ROW_HEIGHT_PX,
@@ -284,7 +289,7 @@ function Deployed({
  *  titles, the session groups and the page's handler for a deploy run. */
 interface PRCellInputs {
   readonly colorBy: ColorFacet;
-  readonly colorScale: Map<string, string>;
+  readonly colorScale: ReadonlyMap<string, SeriesToken>;
   readonly issueTitles: Readonly<Record<string, string>>;
   readonly onSelectRun: (runId: number) => void;
   readonly sessionGroups: readonly DeliverySessionGroup[];
@@ -312,9 +317,7 @@ function usePRColumns(inputs: PRCellInputs): ColumnDef<PRListRow>[] {
             aria-hidden="true"
             className="block size-2 rounded-full"
             style={{
-              backgroundColor:
-                live.current.colorScale.get(colorKeyFor(row.original.pr, live.current.colorBy)) ??
-                PLACEHOLDER_COLOR,
+              backgroundColor: `var(${live.current.colorScale.get(colorKeyFor(row.original.pr, live.current.colorBy)) ?? PLACEHOLDER_COLOR})`,
             }}
           />
         ),
@@ -489,7 +492,7 @@ export function PRList({
   prs: readonly DeliveryPR[];
   allRepos: readonly string[];
   colorBy: ColorFacet;
-  colorScale: Map<string, string>;
+  colorScale: ReadonlyMap<string, SeriesToken>;
   /** The picked values of the five facets that are columns, as TanStack holds them. */
   columnFilters: ColumnFiltersState;
   /** Whether `facetCounts` is the answer for the window, filters and search the address names

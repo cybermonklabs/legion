@@ -85,6 +85,10 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 			go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 			testwait.Receive(t, "the publish's forward to "+a+" passing its fence and waiting", held)
 			rig.claim(rig.mux, b, role)
+			// B's claim starts a handover in a goroutine of its own (runTakenRoleDrain), whose pass
+			// copies A's subject to the kept lane. The row waits for it to end while the forward is
+			// still held: a pass that ran after the release could copy the forward before its
+			// withdrawal mark, and a "withdrawn" row would be answered 200, as "taken first" is.
 			rig.idle(rig.cfg(), role)
 			rig.clock.advance(tc.stall)
 			release()
