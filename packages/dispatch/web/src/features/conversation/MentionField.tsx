@@ -235,7 +235,7 @@ export function MentionField({
   const pendingTextEdit = useRef<{ inputType: string; range: TextEditRange } | undefined>(
     undefined
   );
-  const listboxId = useId();
+  const pickerId = useId();
   const descriptionId = useId();
   const delivered = writing.delivers;
   const picker = useRefPicker({
@@ -379,7 +379,7 @@ export function MentionField({
         {labelHidden ? null : label}
         <textarea
           aria-activedescendant={picker.activeId}
-          aria-controls={open ? listboxId : undefined}
+          aria-controls={open ? pickerId : undefined}
           aria-describedby={
             [...(description === undefined ? [] : [descriptionId]), ...(describedBy ?? [])].join(
               " "
@@ -455,14 +455,14 @@ export function MentionField({
         </ul>
       )}
       {look === undefined ? (
-        <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={pickerWords} />
+        <RefPickerList id={pickerId} onTake={takePick} picker={picker} words={pickerWords} />
       ) : open ? (
         // The host's line is one row of its own controls, so the open list takes a row of its own
         // at the line's end, which the host's line wraps to. A flex item is no narrower than its
         // content's min-content width (`min-width: auto`), so the wrapper takes `min-w-0`: a picker
         // row's long label, cut to one line, would otherwise widen the page past a phone's screen.
         <div className="order-last min-w-0 basis-full">
-          <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={pickerWords} />
+          <RefPickerList id={pickerId} onTake={takePick} picker={picker} words={pickerWords} />
         </div>
       ) : null}
       {description === undefined ? null : (

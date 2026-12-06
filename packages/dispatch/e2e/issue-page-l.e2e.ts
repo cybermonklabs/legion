@@ -1465,8 +1465,8 @@ test("the box's picker keeps the page one screen wide when a row's detail is lon
     await expectIssuePageDrawn(page);
     await composerField(page).click();
     await page.keyboard.type("[[zebrafish");
-    const list = composer(page).getByRole("listbox", { name: "References" });
-    const row = list.getByRole("option", { name: new RegExp(name) }).first();
+    const list = composer(page).getByRole("grid", { name: "References" });
+    const row = list.getByRole("row", { name: new RegExp(name) }).first();
     await expect(row, "the picker lists no row for the long document").toBeVisible();
     await expect(
       row.getByText(detail, { exact: true }),

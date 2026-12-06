@@ -35,6 +35,10 @@ const POPUP_ROLES: readonly string[] = ["dialog", "alertdialog", "listbox", "men
 /** The listbox assistant-ui's composer draws itself, which carries no `role` in our source. */
 const TRIGGER_POPOVER = "ComposerPrimitive.Unstable_TriggerPopover";
 
+/** The grid a picker's text field opens (`components/PickerGrid.tsx`), which a host draws by this
+ *  tag: the component sets the grid's role, so the host's source carries none. */
+const PICKER_GRID = "PickerGrid";
+
 /** The marks that make a popup a dialog, which `dialogTriggers` holds to its triggers. */
 const DIALOG_MARKS: readonly string[] = [
   'role="dialog"',
@@ -87,8 +91,8 @@ function stringsIn(node: ts.Node | undefined): string[] {
 }
 
 /** The popup marks `file` draws: a JSX attribute `role` of a popup role, an `aria-modal`, a
- *  `<dialog>` element or the composer's trigger popover in a `.tsx` file, and a
- *  `document.createElement("dialog")` call in a `.ts` file. */
+ *  `<dialog>` element, the composer's trigger popover or the shared picker grid in a `.tsx`
+ *  file, and a `document.createElement("dialog")` call in a `.ts` file. */
 function popupMarks(file: string, source: ts.SourceFile): ReadonlySet<string> {
   const jsx = file.endsWith(".tsx");
   const marks = new Set<string>();
@@ -105,7 +109,7 @@ function popupMarks(file: string, source: ts.SourceFile): ReadonlySet<string> {
     if (jsx && (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node))) {
       const tag = node.tagName.getText(source);
       if (tag === "dialog") marks.add("<dialog>");
-      if (tag === TRIGGER_POPOVER) marks.add(TRIGGER_POPOVER);
+      if (tag === TRIGGER_POPOVER || tag === PICKER_GRID) marks.add(tag);
     }
     if (
       !jsx &&
@@ -447,14 +451,20 @@ function triggerComplaints(): string[] {
 
 describe("the popup components the review states open", () => {
   test("every popup component is opened by a state or left out with a reason", () => {
-    // What decides the read's scope: each of its three reads finds a file, so a read that
+    // What decides the read's scope: each of its four reads finds a file, so a read that
     // matches nothing cannot pass for a source that draws no popup.
     const marks = new Set([...popups.values()].flatMap((found) => [...found]));
     expect({
       createsDialog: marks.has('document.createElement("dialog")'),
       drawsJsxPopup: [...marks].some((mark) => mark.startsWith("role=") || mark === "aria-modal"),
+      drawsPickerGrid: marks.has(PICKER_GRID),
       drawsTriggerPopover: marks.has(TRIGGER_POPOVER),
-    }).toEqual({ createsDialog: true, drawsJsxPopup: true, drawsTriggerPopover: true });
+    }).toEqual({
+      createsDialog: true,
+      drawsJsxPopup: true,
+      drawsPickerGrid: true,
+      drawsTriggerPopover: true,
+    });
     expect([...popupComplaints(), ...triggerComplaints()]).toEqual([]);
   });
 });

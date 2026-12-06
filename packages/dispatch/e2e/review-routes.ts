@@ -1756,7 +1756,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     },
     opened: (page) =>
       page.locator(
-        'html:has([role="listbox"][aria-label="References"]) [data-testid="inbox-drawer"] textarea[aria-label="Your answer"][data-picker-field~="references"]:focus'
+        'html:has([role="grid"][aria-label="References"]) [data-testid="inbox-drawer"] textarea[aria-label="Your answer"][data-picker-field~="references"]:focus'
       ),
     opens: ["features/refs/RefPickerList.tsx"],
   },
@@ -1780,7 +1780,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     },
     opened: (page) =>
       page.locator(
-        'html:has([role="listbox"][aria-label="References"]) [data-testid="inbox-drawer"] [role="dialog"][aria-label="Decline to answer"] textarea[data-picker-field~="references"]:focus'
+        'html:has([role="grid"][aria-label="References"]) [data-testid="inbox-drawer"] [role="dialog"][aria-label="Decline to answer"] textarea[data-picker-field~="references"]:focus'
       ),
     opens: ["features/refs/RefPickerList.tsx"],
   },
@@ -1801,7 +1801,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     },
     opened: (page) =>
       page.locator(
-        'html:has([role="listbox"][aria-label="References"]) [data-testid="inbox-drawer"] [data-inbox-thread-card] textarea[data-picker-field~="references"]:focus'
+        'html:has([role="grid"][aria-label="References"]) [data-testid="inbox-drawer"] [data-inbox-thread-card] textarea[data-picker-field~="references"]:focus'
       ),
     opens: ["features/refs/RefPickerList.tsx"],
   },
@@ -1822,7 +1822,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     },
     opened: (page) =>
       page.locator(
-        'html:has([role="listbox"][aria-label="References"]) [role="dialog"][aria-label="Create issue"] textarea[data-picker-field~="references"]:focus'
+        'html:has([role="grid"][aria-label="References"]) [role="dialog"][aria-label="Create issue"] textarea[data-picker-field~="references"]:focus'
       ),
     opens: ["features/refs/RefPickerList.tsx"],
   },
@@ -2300,7 +2300,7 @@ function marginUnfollowButton(page: Page): Locator {
 /** The focused element `field` names, matched only while the reference picker shows, which the
  *  witness rule makes the witness of a reference picker state (W2). */
 function focusedWhileReferencesShow(page: Page, field: string): Locator {
-  return page.locator(`html:has([role="listbox"][aria-label="References"]) ${field}:focus`);
+  return page.locator(`html:has([role="grid"][aria-label="References"]) ${field}:focus`);
 }
 
 /** The margin ask card's answer field. */
@@ -5898,7 +5898,7 @@ export const dialogTriggers: readonly DialogTrigger[] = [
     kind: "button",
     presses: true,
     states: ["issue-conversation/parent-status-open"],
-    text: 'aria-label="Close issue"',
+    text: 'aria-label={pendingStatus === "done" ? "Close issue — Closing…" : "Close issue"}',
   },
   {
     dialog: "features/issue/parent-status/ParentStatusDialog.tsx",

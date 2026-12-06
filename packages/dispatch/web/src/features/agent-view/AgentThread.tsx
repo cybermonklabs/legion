@@ -79,15 +79,25 @@ import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { readNativeQuestion } from "./native-question";
-import { type ReferenceKeys, ReferenceTriggers } from "./ReferenceTriggers";
+import { type ReferenceKeys, ReferenceTriggers, useReferenceGridOpen } from "./ReferenceTriggers";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { useLiveFollow } from "./use-live-follow";
 import { useFrameCoalesced } from "./useFrameCoalesced";
 
-/** assistant-ui merges popover ARIA after caller props. Filter only the attribute a native
- * textarea cannot carry, after that merge, forwarding its ref, events and valid ARIA unchanged. */
+/** assistant-ui merges popover ARIA after caller props. After that merge, filter only the
+ * attribute a native textarea cannot carry (`aria-expanded`), and name the open popup's kind in
+ * `aria-haspopup`: `grid` for a reference door's grid (`useReferenceGridOpen`), and assistant-ui's
+ * own `listbox` for the `/` list. The ref, the events and every other ARIA attribute are
+ * forwarded unchanged. */
 function ComposerTextarea(props: ComponentProps<typeof TextareaAutosize>): ReactNode {
-  return <TextareaAutosize {...props} aria-expanded={undefined} />;
+  const references = useReferenceGridOpen(props["aria-controls"]);
+  return (
+    <TextareaAutosize
+      {...props}
+      aria-expanded={undefined}
+      aria-haspopup={references ? "grid" : props["aria-haspopup"]}
+    />
+  );
 }
 
 /**

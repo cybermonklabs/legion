@@ -3372,8 +3372,8 @@ test("the ask's @ picker says an answer waits for a Not running role and Ask bac
     const field = await view.findByLabelText("Your answer");
     await user.click(field);
     await user.paste("@");
-    const listbox = await screen.findByRole("listbox", { name: "References" });
-    const reviewer = await within(listbox).findByRole("option", {
+    const grid = await screen.findByRole("grid", { name: "References" });
+    const reviewer = await within(grid).findByRole("row", {
       name: /legion-p-core-1-reviewer/,
     });
     expect(collaborators).toHaveBeenCalledWith("CORE-1");

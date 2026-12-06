@@ -1,5 +1,5 @@
 import { test } from "bun:test";
-import { act } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 
 import { jump } from "../../__tests__/fake-clock";
 import { MEANING_PAUSE_MS } from "../search/useTieredSearch";
@@ -8,6 +8,17 @@ import { REF_PICKER_KIND_NAMES, type RefPickerKind } from "./ref-picker";
 /** The labels used by row assertions, independent of the popover's layout. */
 export function pickerTestKind(kind: RefPickerKind): string {
   return kind === "person" ? "People" : `${REF_PICKER_KIND_NAMES[kind]}s`;
+}
+
+/** The choices of an open reference picker, not its informational rows. Only a choice carries
+ * `aria-selected` (`PickerGridRow`). With no open picker there are no choices. */
+export function pickerTestRows(): HTMLElement[] {
+  const grid = screen.queryByRole("grid", { name: "References" });
+  return grid === null
+    ? []
+    : within(grid)
+        .queryAllByRole("row")
+        .filter((row) => row.hasAttribute("aria-selected"));
 }
 
 /** Drain both picker timers inside act. */

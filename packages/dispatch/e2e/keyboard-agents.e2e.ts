@@ -724,7 +724,7 @@ test.describe("agents page", () => {
       await page.keyboard.press("End");
       await page.keyboard.type(" @Rev");
       await refPicker(page)
-        .getByRole("option", { name: /^Reviewer\b/ })
+        .getByRole("row", { name: /^Reviewer\b/ })
         .first()
         .click();
       await expect(field).toHaveValue(`${plannerMention} who owns this ${reviewerMention}`);

@@ -1545,7 +1545,7 @@ test("@ in a box that writes a comment names an agent, and a box that writes a m
     const picker = refPicker(page);
     await expect(picker, "@ in a comment box of Threads opens no picker").toBeVisible();
     await picker
-      .getByRole("option", { name: /^planner\b/ })
+      .getByRole("row", { name: /^planner\b/ })
       .first()
       .click();
     const field = commentBox.getByRole("textbox", { exact: true, name: REPLY_BOX });

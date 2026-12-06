@@ -468,7 +468,7 @@ test("inline @ autocomplete has touch-sized controls and no overflow on iPhone @
     await composer.getByLabel("Comment").fill("@");
     const picker = refPicker(composer);
     await expect(picker).toBeVisible();
-    const option = picker.getByRole("option", { name: /^planner\b/ });
+    const option = picker.getByRole("row", { name: /^planner\b/ });
     await expect(option).toBeVisible();
     // The planner option above shows the live list has drawn, and a new issue has no
     // collaborators to add a Not running option, so one read lists every control.
@@ -991,7 +991,7 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
     await navigateInApp(page, `/issues/${issue.key}/conversation`);
     const composer = page.getByRole("form", { name: "Comment composer" });
     await composer.getByLabel("Comment").fill("@");
-    const roleOption = refPicker(composer).getByRole("option", {
+    const roleOption = refPicker(composer).getByRole("row", {
       name: /^legion-implementer\b/,
     });
     const name = roleOption.getByText("legion-implementer", { exact: true });

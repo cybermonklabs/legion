@@ -22,6 +22,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { REF_PICKER_PARTS_WORDS, REF_PICKER_WORDS, type RefPickerKind } from "../refs/ref-picker";
 import {
   pickerTestKind,
+  pickerTestRows,
   settleRefPickerSearch,
   refPickerTest as test,
 } from "../refs/ref-picker-fixture";
@@ -205,13 +206,10 @@ async function afterTheKey(): Promise<void> {
 }
 
 function drawnRows(): string[] {
-  const list = screen.getByRole("listbox", { name: "References" });
-  return within(list)
-    .queryAllByRole("option")
-    .map((option) => {
-      const kind = option.getAttribute("data-ref-kind") as RefPickerKind;
-      return `${pickerTestKind(kind)}: ${option.querySelector("span span")?.textContent ?? ""}`;
-    });
+  return pickerTestRows().map((row) => {
+    const kind = row.getAttribute("data-ref-kind") as RefPickerKind;
+    return `${pickerTestKind(kind)}: ${row.querySelector("span span")?.textContent ?? ""}`;
+  });
 }
 
 test("each of the three doors opens the picker over the live composer", async () => {
@@ -245,7 +243,7 @@ test("this box offers an issue's message as every box does, and asks the search 
 
   await type(user, input, "[[relay");
   await waitFor(() => expect(drawnRows()).toContain("Messages: I told the relay to retry"));
-  await user.click(screen.getByRole("option", { name: /^I told the relay to retry/ }));
+  await user.click(screen.getByRole("row", { name: /^I told the relay to retry/ }));
   await waitFor(() => expect(input.value).toBe("dispatch://CORE-2/message/message-1 "));
   expect(pane?.sent).toEqual([]);
 });
@@ -269,7 +267,7 @@ test("a row's Blocks control lists its blocks, and a block pick is its address",
   await waitFor(() => expect(drawnRows()).toContain("Message blocks: Retry the relay once"));
   // Opening the parts is not a pick: the trigger the reader typed is still there.
   expect(input.value).toBe("[[relay");
-  await user.click(screen.getByRole("option", { name: /^Retry the relay once/ }));
+  await user.click(screen.getByRole("row", { name: /^Retry the relay once/ }));
   await waitFor(() => expect(input.value).toBe("dispatch://CORE-2/message/message-1#b-block-1 "));
   expect(pane?.sent).toEqual([]);
 });
@@ -301,7 +299,7 @@ test("ArrowRight opens the highlighted row's parts, and nothing on a row that ho
 
   await user.keyboard("{ArrowDown}");
   await waitFor(() =>
-    expect(screen.getByRole("option", { selected: true })).toHaveTextContent(
+    expect(screen.getByRole("row", { selected: true })).toHaveTextContent(
       "I told the relay to retry"
     )
   );
@@ -313,13 +311,13 @@ test("ArrowRight opens the highlighted row's parts, and nothing on a row that ho
   );
   await waitFor(() => expect(drawnRows()).toContain("Message blocks: Retry the relay once"));
   await waitFor(() =>
-    expect(screen.getByRole("option", { selected: true })).toHaveTextContent(
+    expect(screen.getByRole("row", { selected: true })).toHaveTextContent(
       "I told the relay to retry"
     )
   );
   await user.keyboard("{ArrowDown}");
   await waitFor(() =>
-    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("Retry the relay once")
+    expect(screen.getByRole("row", { selected: true })).toHaveTextContent("Retry the relay once")
   );
   // A later search answer updates the parent while the user is on its block.
   full.resolve();
@@ -344,7 +342,7 @@ test("ArrowRight in the middle of a composition opens no parts", async () => {
   );
   await user.keyboard("{ArrowDown}");
   await waitFor(() =>
-    expect(screen.getByRole("option", { selected: true })).toHaveTextContent(
+    expect(screen.getByRole("row", { selected: true })).toHaveTextContent(
       "I told the relay to retry"
     )
   );
@@ -387,7 +385,7 @@ test("an agent's row opens its conversation's documents, and a pick is the docum
   await waitFor(() =>
     expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner", "Documents: shot.png"])
   );
-  await user.click(screen.getByRole("option", { name: /^shot\.png/ }));
+  await user.click(screen.getByRole("row", { name: /^shot\.png/ }));
   await waitFor(() =>
     expect(input.value).toBe("dispatch://agent/planner-session/artifact/shot-png ")
   );
@@ -402,11 +400,11 @@ test("a session's row has its full id as its title and description, and a role's
 
   await type(user, input, "@plan");
   await waitFor(() => expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner"]));
-  const list = screen.getByRole("listbox", { name: "References" });
-  const session = within(list).getByRole("option", { name: /^Planner/ });
+  const list = screen.getByRole("grid", { name: "References" });
+  const session = within(list).getByRole("row", { name: /^Planner/ });
   expect(session).toHaveAccessibleDescription("planner-session");
   expect(session.title).toBe("planner-session");
-  const role = within(list).getByRole("option", { name: /^planner/ });
+  const role = within(list).getByRole("row", { name: /^planner/ });
   expect(role).not.toHaveAccessibleDescription();
   expect(role.hasAttribute("title")).toBe(false);
 });
@@ -462,7 +460,7 @@ test("the `/` door still lists the session's own commands", async () => {
     ).toEqual(["/compactCompact the session's context"])
   );
   // The slash list is its own: a command is the characters a terminal reads, not a reference.
-  expect(screen.queryByRole("listbox", { name: "References" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("grid", { name: "References" })).not.toBeInTheDocument();
   await user.keyboard("{Enter}");
   await waitFor(() => expect(input.value).toBe("/compact "));
   expect(pane?.sent).toEqual([]);
@@ -479,7 +477,7 @@ test("Enter takes the highlighted row while the picker is open, and sends while 
   await user.keyboard("{Enter}");
   await waitFor(() => expect(input.value).toBe("See dispatch://CORE-2 "));
   expect(pane?.sent).toEqual([]);
-  expect(screen.queryByRole("listbox", { name: "References" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("grid", { name: "References" })).not.toBeInTheDocument();
 
   // With the list closed Enter is the composer's Send again.
   await user.keyboard("{Enter}");
@@ -488,7 +486,7 @@ test("Enter takes the highlighted row while the picker is open, and sends while 
 });
 
 function referenceList(): HTMLElement | null {
-  return screen.queryByRole("listbox", { name: "References" });
+  return screen.queryByRole("grid", { name: "References" });
 }
 
 // Escape leaves the trigger the reader typed, and the list stays shut while they write on past
@@ -528,7 +526,7 @@ test("a trigger whose answer is empty stays shut while the reader types on", asy
   const input = renderThread();
 
   await type(user, input, "see #relay and");
-  await screen.findByRole("listbox", { name: "References" });
+  await screen.findByRole("grid", { name: "References" });
   await waitFor(() =>
     expect(pane?.search.mock.calls.map(([query]) => query)).toContain("relay and")
   );
@@ -579,9 +577,7 @@ test("Tab keeps the focus in the box and the list says it is loading while a lat
     await user.keyboard(" is broken");
     await waitFor(() =>
       expect(
-        within(screen.getByRole("listbox", { name: "References" })).getByText(
-          REF_PICKER_WORDS.loading
-        )
+        within(screen.getByRole("grid", { name: "References" })).getByText(REF_PICKER_WORDS.loading)
       ).toBeInTheDocument()
     );
     expect(drawnRows()).toEqual([]);
@@ -606,7 +602,7 @@ test("a picked agent is written as the mention that names it", async () => {
   // over the mention it wrote: not even with the caret right after it.
   await user.keyboard("{Backspace}");
   await waitFor(() => expect(input.value).toBe("[@Planner](dispatch://agent/planner-session)"));
-  expect(screen.queryByRole("listbox", { name: "References" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("grid", { name: "References" })).not.toBeInTheDocument();
 });
 
 // A door never opens in a written link's words: a pick there would write a link inside a link.
@@ -621,7 +617,7 @@ test("the caret inside a written mention opens no list, and Enter sends the mess
   // Back through the address and into the words: `[@Plan|ner](…)`.
   await user.keyboard("{ArrowLeft}".repeat(mention.length - "[@Plan".length));
   expect(input.selectionStart).toBe("[@Plan".length);
-  expect(screen.queryByRole("listbox", { name: "References" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("grid", { name: "References" })).not.toBeInTheDocument();
 
   await user.keyboard("{Enter}");
   await waitFor(() => expect(pane?.sent).toEqual([mention]));

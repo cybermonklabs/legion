@@ -1,5 +1,11 @@
 import { type ReactNode, useId } from "react";
 
+import {
+  PickerGrid,
+  PickerGridNote,
+  PickerGridRow,
+  PickerGridRows,
+} from "../../components/PickerGrid";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import {
@@ -38,7 +44,7 @@ const WRAPPED_LINE = `overflow-hidden text-xs [overflow-wrap:anywhere] ${textOpt
  * draws it), the list still loading, or the listener unreachable, in `words`. Every view that
  * reads the agent list says which holds rather than letting a missing row read as an absence, and
  * the picker lists those rows, so it says it too - in both the hosts that draw the picker's own
- * chrome.
+ * chrome. It is a line of the picker's grid that offers no choice (`PickerGridNote`).
  */
 export function RefPickerParties({
   picker,
@@ -50,23 +56,27 @@ export function RefPickerParties({
   if (picker.parties === "listed") return null;
   if (picker.parties === "refilling") {
     return (
-      <p
-        className={`px-3 py-2 text-sm ${textMutedOnSurface}`}
-        data-testid="agent-list-refilling"
-        role="status"
-      >
-        {words.parties.refilling}
-      </p>
+      <PickerGridNote>
+        <p
+          className={`px-3 py-2 text-sm ${textMutedOnSurface}`}
+          data-testid="agent-list-refilling"
+          role="status"
+        >
+          {words.parties.refilling}
+        </p>
+      </PickerGridNote>
     );
   }
   const danger = picker.parties === "unreachable";
   return (
-    <p
-      className={`px-3 py-2 text-sm ${danger ? dangerText : textMutedOnSurface}`}
-      data-testid={danger ? "agent-list-unreachable" : "agent-list-loading"}
-    >
-      {words.parties[picker.parties]}
-    </p>
+    <PickerGridNote>
+      <p
+        className={`px-3 py-2 text-sm ${danger ? dangerText : textMutedOnSurface}`}
+        data-testid={danger ? "agent-list-unreachable" : "agent-list-loading"}
+      >
+        {words.parties[picker.parties]}
+      </p>
+    </PickerGridNote>
   );
 }
 
@@ -76,7 +86,8 @@ export function RefPickerParties({
  * instruction), that the row the reader opened holds no parts, where the agent and role rows' own
  * source stands (`RefPickerParties`), and the words of whichever listing state holds where there
  * are no rows. One component, so the shared field's list and the live composer's popover cannot
- * say it two ways.
+ * say it two ways. Each line is a line of the picker's grid that offers no choice
+ * (`PickerGridNote`).
  */
 export function RefPickerNotes({
   picker,
@@ -94,39 +105,52 @@ export function RefPickerNotes({
       ? undefined
       : picker.state;
   return (
-    <>
+    <PickerGridRows>
       {picker.instruction === undefined ? null : (
-        <p
-          className={`px-3 py-2 text-xs ${textMutedOnSurface}`}
-          data-testid="ref-picker-instruction"
-        >
-          {picker.instruction}
-        </p>
+        <PickerGridNote>
+          <p
+            className={`px-3 py-2 text-xs ${textMutedOnSurface}`}
+            data-testid="ref-picker-instruction"
+          >
+            {picker.instruction}
+          </p>
+        </PickerGridNote>
       )}
       {picker.partsNote === undefined ? null : (
-        <p className={`px-3 py-2 text-sm ${textMutedOnSurface}`} data-testid="ref-picker-no-parts">
-          {picker.partsNote}
-        </p>
+        <PickerGridNote>
+          <p
+            className={`px-3 py-2 text-sm ${textMutedOnSurface}`}
+            data-testid="ref-picker-no-parts"
+          >
+            {picker.partsNote}
+          </p>
+        </PickerGridNote>
       )}
       <RefPickerParties picker={picker} words={words} />
       {picker.searchFailure === undefined ? null : (
-        <p className={`px-3 py-2 text-sm ${dangerText}`} role="status">
-          {picker.searchFailure}
-        </p>
+        <PickerGridNote>
+          <p className={`px-3 py-2 text-sm ${dangerText}`} role="status">
+            {picker.searchFailure}
+          </p>
+        </PickerGridNote>
       )}
-      {state === undefined ? null : state === "unreachable" ? (
-        <p className={`px-3 py-2 text-sm ${dangerText}`} data-testid="ref-picker-unreachable">
-          {words.states.unreachable}
-        </p>
-      ) : (
-        <p
-          className={`px-3 py-2 text-sm ${textMutedOnSurface}`}
-          data-testid={`ref-picker-${state}`}
-        >
-          {words.states[state]}
-        </p>
+      {state === undefined ? null : (
+        <PickerGridNote>
+          {state === "unreachable" ? (
+            <p className={`px-3 py-2 text-sm ${dangerText}`} data-testid="ref-picker-unreachable">
+              {words.states.unreachable}
+            </p>
+          ) : (
+            <p
+              className={`px-3 py-2 text-sm ${textMutedOnSurface}`}
+              data-testid={`ref-picker-${state}`}
+            >
+              {words.states[state]}
+            </p>
+          )}
+        </PickerGridNote>
       )}
-    </>
+    </PickerGridRows>
   );
 }
 
@@ -134,7 +158,8 @@ export function RefPickerNotes({
  * The control on a row that holds parts of its own - a node's blocks, an agent's conversation's
  * documents - which lists them beside the row, in both the hosts that draw the picker's chrome:
  * one control, so the shared field's list and the live composer's popover open a row's parts
- * the same way and by the same words (`words`). Pressing it is not a pick of its row.
+ * the same way and by the same words (`words`). Each host draws it in the row's second cell
+ * (`PickerGridRow`'s `action`). Pressing it is not a pick of its row.
  */
 export function RefPartsControl({
   picker,
@@ -162,10 +187,10 @@ export function RefPartsControl({
 
 /**
  * The agent a party's row names (`RefPickerAgent`), drawn through `AgentName` with its running
- * state and no link, because a row is an option and a listbox owns only options. To assistive
- * technology it is one image named by the row's own words for the agent, whose state mark is no
- * part of it: that mark would otherwise put the state into the row's accessible name, before the
- * agent's name.
+ * state and no link, because a row is a choice the reader takes: a press on it picks the row, so
+ * a link inside it would be a second action under the same press. To assistive technology it is
+ * one image named by the row's own words for the agent, whose state mark is no part of it: that
+ * mark would otherwise put the state into the row's accessible name, before the agent's name.
  */
 function RowAgent({
   agent,
@@ -193,7 +218,7 @@ function RowAgent({
  * A row's words, in both the hosts that draw the picker's rows. A session's row is its session,
  * drawn as an agent (`RowAgent`). A row worded with a record's own text - a hit's matched words,
  * the head of a block - draws that text's plain-text projection from the tree the server read it
- * into (`PlainText`), since a row is an option the reader takes, which holds no link: its
+ * into (`PlainText`), since a row is a choice the reader takes, which holds no link: its
  * formatting gone and each reference read as its target's name, never the Markdown it is written
  * in. Until the reader's engine answers, and for a row the server sent no tree for, it draws
  * `label` (`RefPickerRow.label`), which `headRefs` cut where no reference crosses the cut.
@@ -321,7 +346,9 @@ export function RefRowDetail({
 }
 
 /**
- * The reference picker's flat list. The host owns the field and applies each insertion.
+ * The reference picker's flat list, drawn as the shared picker grid (`PickerGrid`): a row for
+ * each choice, then the picker's notes as lines that offer no choice (`RefPickerNotes`). The host
+ * owns the field and applies each insertion.
  */
 export function RefPickerList({
   id,
@@ -330,7 +357,7 @@ export function RefPickerList({
   words = REF_PICKER_DEFAULT_WORDS,
 }: {
   /** What the box that opened it points `aria-controls` at, so the two are one widget to a
-   *  reader who cannot see them. */
+   *  reader who cannot see them: the grid's id. */
   id?: string;
   /** Applies the pick to the host's own draft: the picker decides what to write and where, and
    *  the host writes it. */
@@ -368,15 +395,20 @@ export function RefPickerList({
     );
   };
   const row = (one: RefPickerRow) => (
-    // A row is a `div`, not a `button`: a row that holds parts carries the control that lists
-    // them, and a button inside a button is no button at all. A session's row has the session's
+    // A row is a grid row (`PickerGridRow`): its words in the first cell, and the control that
+    // lists its parts, where it holds any, in a cell of its own. A session's row has the session's
     // full id as its title, which is its tooltip and, beside the words that name the row, its
     // accessible description: its name can be the short form `session:<8>…`, which two sessions
     // may share.
     // That holds where the surface draws tooltips. Where it draws none (the issue page), the row
     // carries no title. It draws the full id on screen instead, as a line under its detail
     // (`sessionLine`), and that line is its description.
-    <div
+    <PickerGridRow
+      action={
+        one.held || one.parts === undefined ? undefined : (
+          <RefPartsControl picker={picker} row={one} words={words} />
+        )
+      }
       aria-describedby={sessionLineId(one)}
       aria-disabled={one.held || undefined}
       aria-selected={one.id === picker.activeId}
@@ -387,7 +419,8 @@ export function RefPickerList({
       key={one.id}
       onClick={() => take(one.id)}
       onKeyDown={(event) => {
-        if (event.key !== "Enter" && event.key !== " ") return;
+        if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " "))
+          return;
         event.preventDefault();
         take(one.id);
       }}
@@ -405,7 +438,6 @@ export function RefPickerList({
           : undefined
       }
       data-ref-kind={one.kind}
-      role="option"
       tabIndex={-1}
       title={tooltips ? sessionOf(one) : undefined}
     >
@@ -415,20 +447,18 @@ export function RefPickerList({
         <RefRowDetail marks={words.marks} row={one} />
         {sessionLine(one)}
       </span>
-      {one.held ? null : <RefPartsControl picker={picker} row={one} words={words} />}
       <span className="sr-only"> {words.kinds[one.kind]}</span>
-    </div>
+    </PickerGridRow>
   );
   return (
-    <div
+    <PickerGrid
       aria-label={words.label}
       className={`max-h-52 overflow-y-auto rounded-lg border p-1 ${surfaceRecessedBg}`}
       data-testid="ref-picker"
       id={id}
-      role="listbox"
     >
-      {picker.rows.map(row)}
+      <PickerGridRows>{picker.rows.map(row)}</PickerGridRows>
       <RefPickerNotes picker={picker} words={words} />
-    </div>
+    </PickerGrid>
   );
 }

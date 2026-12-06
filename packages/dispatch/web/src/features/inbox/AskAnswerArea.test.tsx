@@ -161,7 +161,7 @@ async function pickPlanner(view: RenderResult, field: HTMLTextAreaElement, prefi
   await user.click(field);
   await user.clear(field);
   await user.paste(`${prefix}@`);
-  await user.click(await view.findByRole("option", { name: /^Planner\b/ }));
+  await user.click(await view.findByRole("row", { name: /^Planner\b/ }));
   await waitFor(() => expect(field.value).toBe(`${prefix}${PLANNER_MENTION}`));
 }
 
@@ -237,9 +237,9 @@ test("opening the ask's @ picker reads the registry again, so a session started 
     const user = userEvent.setup();
     await user.click(field);
     await user.paste("Ask @");
-    await view.findByRole("option", { name: /^Planner\b/ });
+    await view.findByRole("row", { name: /^Planner\b/ });
     await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(1));
-    await view.findByRole("option", { name: /^Builder\b/ });
+    await view.findByRole("row", { name: /^Builder\b/ });
   } finally {
     view.unmount();
   }
