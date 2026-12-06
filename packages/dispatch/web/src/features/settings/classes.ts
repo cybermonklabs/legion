@@ -29,22 +29,11 @@ export const settingsListText = "[text-box:trim-both_text]";
 /** A Settings form's submit button. The `refused:` variant (`styles.css`) paints it the same
  *  whether it is `disabled` or held by `aria-disabled` (`held-press.ts`). */
 export const settingsSubmitButton = `min-h-11 rounded-md px-4 py-2 font-medium refused:cursor-not-allowed refused:opacity-50 md:min-h-9 ${primaryButtonBg} ${primaryButtonHoverBg}`;
-/** An `owner/repo` field's `pattern`: one slash between an owner and a name that hold neither a
- *  slash nor whitespace. Its slashes are escaped because browsers compile a `pattern` with the `v`
- *  flag, where an unescaped `/` inside a character class is a syntax error, and a `pattern` that
- *  does not compile checks nothing. */
-export const ownerRepoPattern = "[^\\/\\s]+\\/[^\\/\\s]+";
 
-/** What a repository box says about a value it refuses before it sends it: one that is not
- *  `owner/name` by the box's own pattern. */
+/** What a repository box says about a value it refuses before it sends it: one that is not an
+ *  `owner/name` GitHub could hold, by the rule the server reads a repository by
+ *  (`parseGitHubRepository` in `@legion/contracts`). */
 export const NOT_OWNER_NAME = "Write the repository as owner/name.";
-
-/** `pattern` as a test of a whole value, as a field's `pattern` attribute applies it: the check a
- *  repository box makes before it sends, so a typo shows at the box and not as the server's 400 a
- *  round trip later. */
-export function wholeValue(pattern: string): RegExp {
-  return new RegExp(`^(?:${pattern})$`);
-}
 
 /** The gap between one Settings section and the next: the spec's step between the parts of a
  *  page. The page owns the rhythm - no section sets an outer margin of its own, which is how

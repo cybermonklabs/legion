@@ -10,7 +10,7 @@ import {
 } from "@legion/contracts";
 import * as ts from "typescript";
 
-import { referencesLaneFiles } from "../../../../e2e/reference-lane";
+import { referencesLaneFiles } from "../../__tests__/reference-lane";
 import { stripComments } from "../../__tests__/strip-comments";
 
 /**
@@ -2180,11 +2180,6 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     holds:
       "the merge window's reason code for one merge wait (`MergeWaitSchema.reason`), one of five words `delivery.RecordIssueMergeReceipts` alone writes and refuses any other",
     written: "wait.reason",
-  },
-  {
-    file: `${FEATURES}/agents/AgentsPage.tsx`,
-    holds: "a count of the group's agents, from the page's own selection of sessions",
-    written: "groupCountLabel(agents, selected)",
   },
   {
     file: `${FEATURES}/agents/AgentsPage.tsx`,
