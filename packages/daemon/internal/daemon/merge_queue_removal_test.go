@@ -72,8 +72,8 @@ const dequeueRetry = 20 * time.Millisecond
 // request would wait out of the queue with nobody to enqueue it again or send the issue back.
 //
 // The daemon is the whole daemon (run, through startDaemonLogging) on a database of its own and on
-// the NATS server testnats names (LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL, in a pod
-// with no Docker). The event enters as production's does: an Envoy envelope of GitHub's
+// a NATS server testnats runs in the test process. The event enters as production's does: an
+// Envoy envelope of GitHub's
 // pull_request action `dequeued` on notifications.github.acme.widgets.pr.<number>, with the keys
 // the listener publishes for every pull_request action (packages/envoy/internal/contracts/
 // normalize.go), GitHub's reason for the removal not among them. GitHub is dequeueGitHub, which

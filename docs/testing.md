@@ -91,7 +91,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 
 - A listener a client dials — a test NATS server, a relay, proxy or fake in front of one — listens on `testport.ListenLoopback()`, from the module's own `internal/testport` in `packages/envoy` and in `packages/daemon` alike: a port the kernel chooses at a loopback address of its own, one of `127.0.0.0/8` chosen at random on Linux (`LoopbackIP`), and `127.0.0.1` elsewhere.
   A client a test leaves behind keeps dialing its server's address (a bus client reconnects forever), and the kernel or Docker gives a freed port to the next listener that asks, in the same test binary or in another one `go test` runs beside it; on `127.0.0.1` that listener's test takes the stranger's connections for its own.
-  So does every server `packages/envoy/internal/testnats` and `packages/daemon/internal/testnats` start: an in-process server's relay and nats-server's own client, monitoring and route listeners, a leaf node listener a test's configuration opens (in `packages/envoy` the configuration names a `testport.LoopbackIP` address itself, since the start sets only the client and monitoring hosts), and a container's published client port (the daemon's containers' monitoring port too), so a leftover client cannot reach it, whichever port it gets.
+  So does every server `packages/envoy/internal/testnats` and `packages/daemon/internal/testnats` start: an in-process server's relay and nats-server's own client, monitoring and route listeners, a leaf node listener a test's configuration opens (in `packages/envoy` the configuration names a `testport.LoopbackIP` address itself, since the start sets only the client and monitoring hosts), and a container's published client port (and its monitoring port, for the containers `packages/daemon/internal/testnats/image.go` still starts for two tests of other NATS versions), so a leftover client cannot reach it, whichever port it gets.
   So do the `nats-server` processes `packages/envoy/infra/gcp`'s natslive tests run as the clustered hub's pods, the route tests' servers and rogues among them: each test's servers listen at one such address (`-a`), with their ports reserved there (`reservePortsOn`).
   Of those, the route check's staged hub (`clusteredhub_routecheck_fixture_live_test.go`) keeps each server's route port, and each peer's, on the `127.0.0.x` address the rows name it by, `127.0.0.1` being the pods' IP: the check takes a route connection from a pod IP as the hub's own, and a route from `127.0.0.1` reads as from `127.0.0.1` on any loopback (the Linux kernel's sources every loopback connection from `127.0.0.1` whatever `127/8` address it dials; gVisor's sources it from the address dialed). Their client and monitoring ports are at addresses of their own, and a test checks that a client at `127.0.0.1` reaches none of them (`requireNoStrayReaches`).
   A stray client can still dial such a route port: a reservation stops a second bind, not a dial. The check reads nothing of it: it skips a route connection from a pod IP, and counts a pod IP's refused route login only when the mesh is split (`infra/routes/log.go`, `routeConnections`). The route check's first row has a stray log in at each server's route port and requires the check to stay clean.
@@ -1436,10 +1436,14 @@ names and misses and what it leaves out, and `testexec.RunsBeside` what it does 
 
 ## A Go test that opens a NATS client
 
-The daemon's NATS tests share one server per test binary, and `packages/daemon/internal/testnats`
-hands it to one test at a time (`URL`, `JetStream`). A test that wants a client of its own takes
-it from `testnats.Connect(t, url)`, which names it after the test and closes it when the test
-ends. A test that dials the shared server itself leaves a connection nobody named.
+The daemon's NATS tests take their servers from a pool per test binary, each server running inside
+the test process (`packages/envoy/testnatsinprocess`, the nats-server the module links), on a
+random port of a loopback address of its own and with its store under the test's `TEST_TMPDIR`
+when Bazel sets one, and `packages/daemon/internal/testnats` hands each server to one test at a
+time (`URL`, `JetStream`). No daemon test reads a NATS server a CI job or a pod started. A test
+that wants a client of its own takes it from `testnats.Connect(t, url)`, which names it after the
+test and closes it when the test ends. A test that dials the shared server itself leaves a
+connection nobody named.
 
 The fixture reads the server's client connections when a test takes it and again when that test
 ends, so a connection that was not there at the start and is still there at the end fails the
@@ -1728,7 +1732,8 @@ that other work shares.
   910 MB of allocation at each start of `internal/daemon`'s test binary on a box that ran 13,000 to
   20,000 processes, and the binary pays it at each of its starts. Such a test drives its container
   through the docker CLI, with `--cpus` and `--memory` on `docker create`, as
-  `packages/daemon/internal/testnats/container.go` does, whose reaper removes the containers of a
+  `packages/daemon/internal/testnats/image.go` does for the two daemon tests that still start a
+  NATS image of another version, whose reaper removes the containers of a
   test binary that is killed before it removes them. It publishes and dials on the machine of the
   daemon the docker CLI itself resolves (`docker context inspect`), so the order in which
   `DOCKER_HOST`, `DOCKER_CONTEXT` and the current context win is the CLI's, not a copy of it.

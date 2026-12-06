@@ -1125,6 +1125,75 @@ func TestStartConfigRunsTheArgumentsItWasGivenAndNoOther(t *testing.T) {
 	}
 }
 
+// StartConfig's KeepMonitorHost leaves the monitoring listener on the host the configuration and
+// the arguments name, and where they name none, on every address, where nats-server binds it for a
+// configuration that names no host (setBaselineOptions). Its port stays the rig's own choice, as
+// every server's is. Without the option the rig binds it to the server's own loopback address
+// (serverOptions), which is the control. infra/core's monitoring tests read the listener a start
+// script's configuration places.
+func TestTheMonitorKeepsTheConfiguredHost(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		config       string
+		options      []StartOption
+		everyAddress bool
+		host         func(server *Server) string
+	}{
+		{
+			name:    "the host the configuration names",
+			config:  "http: \"127.0.0.1:0\"\n",
+			options: []StartOption{KeepMonitorHost()},
+			host:    func(*Server) string { return "127.0.0.1" },
+		},
+		{
+			name:         "no host in the configuration",
+			config:       "server_name: monitor-host\n",
+			options:      []StartOption{KeepMonitorHost()},
+			everyAddress: true,
+		},
+		{
+			name:   "control: the server's own address without the option",
+			config: "http: \"127.0.0.1:0\"\n",
+			host:   func(server *Server) string { return server.host },
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			server, _ := StartConfig(t, row.config, nil, true, row.options...)
+			monitor, err := url.Parse(server.MonitorURL())
+			if err != nil {
+				t.Fatalf("parse the monitoring URL %q: %v", server.MonitorURL(), err)
+			}
+			bound := net.ParseIP(monitor.Hostname())
+			if row.everyAddress {
+				if bound == nil || !bound.IsUnspecified() {
+					t.Fatalf("the monitoring listener is on %s, want every address", monitor.Host)
+				}
+				return
+			}
+			if want := row.host(server); !bound.Equal(net.ParseIP(want)) {
+				t.Fatalf("the monitoring listener is on %s, want host %s", monitor.Host, want)
+			}
+		})
+	}
+}
+
+// StartConfig's AwaitSeed starts a server with an auth callout, which holds a client with no
+// credential for its authorization timeout while it waits for a service that answers nothing yet,
+// so StartConfig's own probe with no credential could not tell it ready. With the option it returns
+// once the server admits the service's own user, which then connects at once.
+func TestStartConfigAwaitsTheSeedItNames(t *testing.T) {
+	t.Parallel()
+	keys := NewCalloutKeys(t)
+	_, uri := StartConfig(t, CalloutConfig(keys), []string{"-js"}, false, AwaitSeed(keys.ServiceSeed))
+	conn, err := ConnectSeed(t, uri, keys.ServiceSeed)
+	if err != nil {
+		t.Fatalf("the auth service's user, which the start waited for, is refused: %v", err)
+	}
+	conn.Close()
+}
+
 // frozenRequest is how long a request to a frozen server waits before it counts as unanswered:
 // nats.go's own request timer is the span that proves the freeze held the bytes, since an answer
 // the server never sent leaves no state to read and nothing the test does later orders against

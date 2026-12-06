@@ -34,15 +34,16 @@ _TEST_DATA = _PACK_DATA + [
 # Docker. The seven *-omp.test.ts files run the pinned Oh My Pi (LEGION_TEST_OMP, which --config=ci
 # passes), one in a tmux of its own (tmux on PATH), and refuse on GitHub Actions without them;
 # four of them (card-delivery, live-stop, session-surface, tmux-place) deliver through the job's
-# NATS service (LEGION_TEST_NATS_URL, which --config=ci passes). The Docker row talks to the
-# runner's Docker daemon, so the target runs outside the sandbox, as every target that uses Docker
-# does.
+# NATS service, whose URL the target inherits from the job's environment (env_inherit). The
+# Docker row talks to the runner's Docker daemon, so the target runs outside the sandbox, as every
+# target that uses Docker does.
 bun_test(
     name = "bun_test",
     timeout = "long",
     srcs = glob(["**/*.test.ts"]),
     data = _TEST_DATA,
     env = {"LEGION_E2E": "1"},
+    env_inherit = ["LEGION_TEST_NATS_URL"],
     tags = [
         "no-sandbox",
         "requires-network",

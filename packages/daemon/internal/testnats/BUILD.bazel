@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "testnats",
     srcs = [
-        "container.go",
+        "image.go",
         "inprocess.go",
         "leakcheck.go",
         "nats.go",
@@ -22,14 +22,14 @@ go_library(
 go_test(
     name = "testnats_test",
     srcs = [
-        "container_test.go",
         "inprocess_hooked_test.go",
         "inprocess_test.go",
         "nats_test.go",
         "own_server_test.go",
     ],
     embed = [":testnats"],
-    # Its tests start NATS containers through the runner's Docker.
+    # Its tests run every NATS server in the test process; the target keeps these tags until it
+    # takes block-network (INFRA-8065, task move).
     tags = [
         "no-sandbox",
         "requires-network",
@@ -48,12 +48,13 @@ go_test(
     ],
 )
 
-# The NATS image pin the jobs' pull-test-images steps read (its consts input), for their step
-# targets (//.github/ci/jobs).
+# The NATS image pin the daemon-go job's pull-test-images step reads (its consts input,
+# SkippingImage), for its step target (//.github/ci/jobs), and the file CI's image check reads
+# that pin out of (.github/scripts/check-ci-images.sh).
 # keep
 exports_files(
     [
-        "nats.go",
+        "image.go",
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",

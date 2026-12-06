@@ -35,7 +35,8 @@ go_test(
         "unreachable_test.go",
     ],
     embed = [":natsauth"],
-    # Its tests start NATS containers through the runner's Docker (testnats, testnkeys).
+    # Its tests run their NATS servers in the test process (testnats); the target keeps these tags
+    # until it takes block-network (INFRA-8065, task move).
     tags = [
         "no-sandbox",
         "requires-network",

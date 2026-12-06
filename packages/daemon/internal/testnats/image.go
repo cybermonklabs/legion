@@ -1,6 +1,15 @@
-// The container half of the fixture. Every NATS server this package starts is a container of a
-// published NATS image, and the package drives it through the docker CLI: create, copy the
-// configuration in, start, wait for the server's ready line, read the published ports, remove.
+// The container half of the fixture, kept for two tests until task nats-versions of INFRA-8065
+// moves them into the test process and deletes this file: internal/intake's
+// TestOpenConsumersRefusesAServerThatSkipsAFilter, which starts nats:2.10 (StartImage of
+// SkippingImage), and internal/daemon's TestDaemonPermissionsOnRealServers, which starts the two
+// images of packages/envoy/testnatsimages (StartNkeyAuthorizedUsersImage). Every other server of
+// the package runs in the test process (nats.go). The code is the package's container code from
+// before that move, unchanged but for the name StartNkeyAuthorizedUsersImage, which the in-process
+// StartNkeyAuthorizedUsers took the old one's place from, and the reader its leak check takes.
+//
+// Each server this file starts is a container of a published NATS image, and the file drives it
+// through the docker CLI: create, copy the configuration in, start, wait for the server's ready
+// line, read the published ports, remove.
 //
 // The package used testcontainers-go for this before. That library's package init (v0.41.0's
 // internal/core; internal/core/bootstrap in later versions) reads every process on the machine
@@ -24,10 +33,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -35,10 +46,19 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
+
+// SkippingImage is ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.10 (.github/ci-images.yaml),
+// whose v2.10.29 is a server that can skip a message on a consumer filtering on a wildcard and a
+// literal at the same token, which the daemon refuses (envoy's natsversion.Refusal,
+// intake.OpenConsumers): the one test that shows the daemon refusing it starts it.
+const SkippingImage = "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f"
 
 const (
 	// clientPort and monitorPort are the server's client port and its monitoring port in the
@@ -496,4 +516,123 @@ func endReaper() error {
 		return fmt.Errorf("the reaper of this process's NATS containers: %w", err)
 	}
 	return nil
+}
+
+// StartNkeyAuthorizedUsersImage runs a NATS container of image of its own, with JetStream, that
+// admits users alone, each with its permissions, removed when t ends, and returns it, for a test
+// that reads the server's log, with its client URL once the server answers there (answering).
+func StartNkeyAuthorizedUsersImage(t testing.TB, image string, users ...NkeyUser) (*Container, string) {
+	t.Helper()
+	entries := make([]string, 0, len(users))
+	for _, user := range users {
+		entry := fmt.Sprintf("{ nkey: %q", user.Public)
+		if user.Permissions != "" {
+			entry += ", permissions: " + user.Permissions
+		}
+		entries = append(entries, entry+" }")
+	}
+	config := fmt.Sprintf("jetstream {}\nauthorization {\n  users = [ %s ]\n}\n", strings.Join(entries, ", "))
+	container, err := start(image, startOptions{config: config})
+	if err != nil {
+		t.Fatalf("start nkey-authorized NATS: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := container.remove(); err != nil {
+			t.Errorf("remove the nkey-authorized NATS container: %v", err)
+		}
+	})
+	answering(t, container.url)
+	armServerLeakCheck(t, func() ([]Connection, error) { return connectionsAt(container.monitorURL) })
+	return container, container.url
+}
+
+// StartImage runs a NATS container of image of its own, with JetStream and no users (start's
+// command), removed when t ends, and returns its client URL once its JetStream API answers. It is
+// for a test of the server itself, such as one the daemon refuses (SkippingImage); every other test
+// takes a server of the package's pool through URL.
+func StartImage(t testing.TB, image string) string {
+	t.Helper()
+	container, err := start(image, startOptions{})
+	if err != nil {
+		t.Fatalf("start NATS of %s: %v", image, err)
+	}
+	t.Cleanup(func() {
+		if err := container.remove(); err != nil {
+			t.Errorf("remove the NATS container of %s: %v", image, err)
+		}
+	})
+	url := container.url
+	ctx, cancel := context.WithTimeout(t.Context(), readinessTimeout)
+	defer cancel()
+	for {
+		conn, _, err := ready(ctx, url, t.Name())
+		if err == nil {
+			conn.Close()
+			return url
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("wait for NATS at %s to answer within %s: %v", url, readinessTimeout, err)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// answering returns once the server at url refuses a connection with no credential with its own
+// authorization violation: the proof it speaks the client protocol and enforces its nkey users. The
+// log line the container's start waits for can come before a connection there is served, and until
+// then a dial ends in EOF or a refusal that says nothing about the server's users. A server that
+// admits the connection enforces no users, and every refusal a test expects would pass for the wrong
+// reason, so that fails the test.
+func answering(t testing.TB, url string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), readinessTimeout)
+	defer cancel()
+	for {
+		conn, err := nats.Connect(url, nats.Timeout(time.Second), nats.NoReconnect())
+		if err == nil {
+			conn.Close()
+			t.Fatalf("NATS at %s admitted a client with no credential: it enforces no nkey users", url)
+		}
+		if errors.Is(err, nats.ErrAuthorization) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("wait for NATS at %s to answer within %s: %v", url, readinessTimeout, err)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// monitorClient bounds each monitoring request, so one the server never answers cannot outlast the
+// drain's own bound.
+var monitorClient = &http.Client{Timeout: 5 * time.Second}
+
+// connectionsAt lists the open client connections of the server whose monitoring endpoint's base
+// URL is monitor, each by id and name, by reading its /connz: a container's
+// (StartNkeyAuthorizedUsersImage).
+func connectionsAt(monitor string) ([]Connection, error) {
+	response, err := monitorClient.Get(monitor + "/connz")
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("GET %s/connz answered %s", monitor, response.Status)
+	}
+	var connz struct {
+		Connections []struct {
+			CID  uint64 `json:"cid"`
+			Name string `json:"name"`
+		} `json:"connections"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&connz); err != nil {
+		return nil, fmt.Errorf("decode %s/connz: %w", monitor, err)
+	}
+	connections := make([]Connection, 0, len(connz.Connections))
+	for _, c := range connz.Connections {
+		connections = append(connections, Connection{CID: c.CID, Name: c.Name})
+	}
+	return connections, nil
 }

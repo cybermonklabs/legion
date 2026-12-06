@@ -363,7 +363,7 @@ func startDaemonGrantServer(t *testing.T, image string, grant natsgrant.Permissi
 	}); err != nil {
 		t.Fatalf("encode the daemon permissions: %v", err)
 	}
-	server, uri := testnats.StartNkeyAuthorizedUsers(t, image,
+	server, uri := testnats.StartNkeyAuthorizedUsersImage(t, image,
 		testnats.NkeyUser{Public: daemonPublic, Permissions: strings.TrimSpace(permissions.String())},
 		testnats.NkeyUser{Public: adminPublic})
 	admin, err := natsauth.Connect([]string{uri}, adminSeed, t.Name()+" admin", nats.Timeout(5*time.Second))

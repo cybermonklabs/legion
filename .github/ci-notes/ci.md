@@ -958,7 +958,8 @@ suite (dispatch://INFRA-1413, A4).
 
 The chain drives both real harnesses behind the real shim and the real daemon, in a job of its
 own. It is the one job of ci.yaml that runs the daemon's `e2e` build tag. Its two tests need Oh My
-Pi, Claude Code, a Postgres service and a NATS image, which no other daemon lane needs together.
+Pi, Claude Code and a Postgres service, which no other daemon lane needs together; their NATS
+servers run in the test process (packages/daemon/internal/testnats).
 It is a slow suite (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request): the
 merge queue runs it on the tree the change lands as. Its steps are in
 .github/workflows/ci-job-plugin-pack.yaml, which it shares with plugin-pack. ci.yaml may call no

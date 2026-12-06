@@ -9,9 +9,10 @@
 // owns only the services the service lists, in BROKER_NATS_SERVICES' form, and the verifier of a
 // service's platform token. Everything else the service decides as the broker does.
 //
-// It is a package of its own rather than part of testnatsinprocess because of what it links. Seven
-// of the daemon's test packages link testnatsinprocess (through packages/daemon/internal/testnats),
-// and packages/envoy/scripts/forced-order.sh builds it with the odatrace tag, while natscallout's
+// It is a package of its own rather than part of testnatsinprocess because of what it links. Every
+// test package of the daemon that needs NATS links testnatsinprocess (through
+// packages/daemon/internal/testnats), whose servers it runs, and
+// packages/envoy/scripts/forced-order.sh builds it with the odatrace tag, while natscallout's
 // import closure is the broker's (authelia's oauth2 provider, the AWS SDK, GCP Secret Manager,
 // go-oidc): only the tests that need the auth service import this package, and with it that
 // closure. internal/testnats stays the one place the server is made, and natscallout the one place

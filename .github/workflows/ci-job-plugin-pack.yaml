@@ -170,7 +170,6 @@ jobs:
   # What this job holds that the pack job does not:
   #   * Claude Code at the pin .claude-code-pin names, which the tester panes run.
   #   * jj, which the workspace seed runs.
-  #   * The NATS test container image of the package's own broker.
   #   * A Postgres service, the daemon's store. Its command line allows the Dispatch processes the
   #     test starts, and a step checks it, as every lane that starts one checks its own.
   #
@@ -267,14 +266,6 @@ jobs:
       # The tester panes run the pinned Claude Code (testbin.Claude), which refuses on GitHub
       # Actions without one. The action exports LEGION_TEST_CLAUDE.
       - uses: ./.github/actions/install-claude-code
-
-      # The broker the test's daemon consumes is the package's own (testnats.Image), pulled first
-      # for the reason the action gives.
-      - name: Pull the NATS test container images
-        uses: ./.github/actions/pull-test-images
-        with:
-          consts: |
-            packages/daemon/internal/testnats/nats.go Image
 
       # The settings the service's command: line asks for, read back from the server.
       # .github/scripts/postgres-service-settings.sh's header says why each one is set.

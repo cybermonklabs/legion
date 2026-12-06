@@ -25,11 +25,12 @@
 //
 // The daemon's tests have a rig of their own, packages/daemon/internal/testnats, since Go's
 // internal rule keeps the daemon's module from importing this one. It is not a copy of this one:
-// it serves one server per test binary, a container it starts through testcontainers or the
-// server LEGION_TEST_NATS_URL names, and empties it for each test.
+// it runs its servers through packages/envoy/testnatsinprocess, which exports this package's
+// server, and holds each server of its pool for one test at a time, emptying it for each test.
 package testnats
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -205,10 +206,12 @@ func sharedServer(t testing.TB) *accountServer {
 // replaces to have a start fail.
 var startShared = startAccountServer
 
-// sharedTB stands in for the test that asks for the package's shared server and starts it. That
-// server outlives the test, so the cleanup start registers on it runs from Main, after the last
+// sharedTB stands in for the test that asks for the package's shared server and starts it, or for
+// the test that starts a server of StartUnbound. That server outlives the test, so the cleanup
+// start registers on it runs from Main (or from the caller of StartUnbound's stop), after the last
 // test, and what the cleanup reports goes to stderr and the exit code: a t.Errorf on a test that
-// has already ended panics. A start that fails runs its cleanups at once instead (sharedServer).
+// has already ended panics. A start that fails runs its cleanups at once instead (sharedServer,
+// StartUnbound).
 type sharedTB struct {
 	testing.TB
 	cleanups []func()
@@ -273,9 +276,13 @@ func (s *accountServer) url(t testing.TB) string {
 		return uri
 	}
 	if s.handedOut == s.declared {
+		// The reload is the account setup a start of the server did not pay for, so it is the
+		// server's nats-accounts part (writeTiming).
+		began := time.Now()
 		if err := s.srv.Reload(t, accountsConfig(2*s.declared)); err != nil {
 			t.Fatalf("NATS refused %d accounts: %v", 2*s.declared, err)
 		}
+		writeTiming(t, "nats-accounts", time.Since(began))
 		s.declared *= 2
 	}
 	s.handedOut++
@@ -342,8 +349,10 @@ type Server struct {
 	url        string
 	// host is the server's own loopback address (testport.LoopbackIP): the relay listens there,
 	// and so do the server's own client and monitoring listeners, which a client that knows their
-	// port could reach as well as the relay's.
-	host string
+	// port could reach as well as the relay's. keepMonitorHost moves the monitoring listener to
+	// the host its configuration names instead (KeepMonitorHost).
+	host            string
+	keepMonitorHost bool
 	// name is the server_name StartCluster gives a member, "" for a lone server.
 	name string
 
@@ -373,6 +382,17 @@ func (s *Server) MonitorURL() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.monitor
+}
+
+// Connz is the server's own listing of its open client connections, as its monitoring endpoint
+// answers /connz with no query (nats-server's Connz with its default options), read in this process
+// rather than over HTTP. It answers an error while the server is stopped.
+func (s *Server) Connz() (*natsserver.Connz, error) {
+	srv := s.natsServer()
+	if srv == nil {
+		return nil, errors.New("the NATS server is stopped")
+	}
+	return srv.Connz(&natsserver.ConnzOptions{})
 }
 
 // Stop shuts the server down, as stopping a server an operator restarts does, and keeps its store
@@ -544,7 +564,7 @@ func (s *Server) Reload(t testing.TB, config string) error {
 		t.Fatalf("write the new configuration: %v", err)
 	}
 	defer func() { _ = os.Remove(pending) }()
-	opts, err := serverOptions(pending, s.args, s.store, s.host)
+	opts, err := serverOptions(pending, s.args, s.store, s.host, s.keepMonitorHost)
 	if err != nil {
 		return err
 	}
@@ -741,20 +761,29 @@ const hostOnlyConfig = "host: 127.0.0.1\n"
 // holding the port of the URL it returns, and returns it once it accepts connections. When the
 // test ends the server is shut down, the relay closed and the server's directory removed; until
 // then AwaitConsumerStored finds the server by the relay address its URL names. It makes the
-// server's directory, which holds its configuration file and its JetStream store, in the default
-// directory for temporary files (os.TempDir).
+// server's directory, which holds its configuration file and its JetStream store, under the test's
+// TEST_TMPDIR when Bazel sets it, and otherwise in the default directory for temporary files
+// (os.TempDir).
 func start(t testing.TB, config string, serverArgs []string) *Server {
 	t.Helper()
-	return startIn(t, "", config, serverArgs)
+	return startIn(t, "", config, serverArgs, false)
 }
 
-// startIn is start with the server's directory made in parent, or in the default directory for
-// temporary files when parent is "". It is the one place a server of this package is made: every
-// helper here is a call on it, through start but for StartOnMemoryFilesystem.
-func startIn(t testing.TB, parent, config string, serverArgs []string) *Server {
+// startIn is start with the server's directory made in parent, or, when parent is "", under
+// TEST_TMPDIR when that is set and in the default directory for temporary files otherwise, and
+// with the monitoring listener on the configuration's host when keepMonitorHost is set
+// (KeepMonitorHost). Bazel gives each test action a TEST_TMPDIR of its own, inside its sandbox and
+// removed after it, where os.TempDir is a directory the machine's other test actions share; a
+// plain go test sets no TEST_TMPDIR. It is the one place a server of this package is made: every
+// helper here is a call on it, through start but for StartOnMemoryFilesystem and StartConfig. It
+// writes the server's timing lines (writeTiming) once its first launch has returned.
+func startIn(t testing.TB, parent, config string, serverArgs []string, keepMonitorHost bool) *Server {
 	t.Helper()
 	if config == "" {
 		config = hostOnlyConfig
+	}
+	if parent == "" {
+		parent = os.Getenv("TEST_TMPDIR")
 	}
 	dir, err := os.MkdirTemp(parent, "testnats")
 	if err != nil {
@@ -773,12 +802,13 @@ func startIn(t testing.TB, parent, config string, serverArgs []string) *Server {
 	}
 	address := listener.Addr().String()
 	server := &Server{
-		store:      filepath.Join(dir, "store"),
-		configPath: filepath.Join(dir, "nats.conf"),
-		args:       serverArgs,
-		log:        &logCapture{},
-		url:        "nats://" + address,
-		host:       listener.Addr().(*net.TCPAddr).IP.String(),
+		store:           filepath.Join(dir, "store"),
+		configPath:      filepath.Join(dir, "nats.conf"),
+		args:            serverArgs,
+		log:             &logCapture{},
+		url:             "nats://" + address,
+		host:            listener.Addr().(*net.TCPAddr).IP.String(),
+		keepMonitorHost: keepMonitorHost,
 	}
 	server.relay = newRelay(tcpListener, server.address, true)
 	registerServer(address, server)
@@ -793,7 +823,7 @@ func startIn(t testing.TB, parent, config string, serverArgs []string) *Server {
 	if err := os.WriteFile(server.configPath, []byte(config), 0o600); err != nil {
 		t.Fatalf("write the server's configuration: %v", err)
 	}
-	server.launch(t)
+	server.launch(t).write(t)
 	return server
 }
 
@@ -933,14 +963,17 @@ func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 }
 
 // launch runs a nats-server on the server's configuration and store, and returns once it accepts
-// connections and has logged no fatal error (awaitReady). It runs again at each Start, Restart and
-// member restart, on the same log, so a fatal error an earlier run logged is forgotten first. A
-// launch that ends before the server is set on s shuts that server down, however it ends: by its
-// own t.Fatalf, or by awaitReady's end, which fails t inside the wait (until). Otherwise the
-// server would go on running while start's cleanup removes its store.
-func (s *Server) launch(t testing.TB) {
+// connections and has logged no fatal error (awaitReady), answering how long each part of the
+// launch took (startTimes), which startIn writes for the server's first launch. It runs again at
+// each Start, Restart and member restart, on the same log, so what an earlier run logged that a
+// launch reads, a fatal error among it, is forgotten first. A launch that ends before the server
+// is set on s shuts that server down, however it ends: by its own t.Fatalf, or by awaitReady's
+// end, which fails t inside the wait (until). Otherwise the server would go on running while
+// start's cleanup removes its store.
+func (s *Server) launch(t testing.TB) startTimes {
 	t.Helper()
-	opts, err := serverOptions(s.configPath, s.args, s.store, s.host)
+	began := time.Now()
+	opts, err := serverOptions(s.configPath, s.args, s.store, s.host, s.keepMonitorHost)
 	if err != nil {
 		t.Fatalf("read the NATS configuration: %v", err)
 	}
@@ -948,8 +981,9 @@ func (s *Server) launch(t testing.TB) {
 	if err != nil {
 		t.Fatalf("create the NATS server: %v", err)
 	}
-	s.log.clearFatal()
+	s.log.newRun()
 	srv.SetLoggerV2(s.log, opts.Debug, opts.Trace, false)
+	starting := time.Now()
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
@@ -976,6 +1010,8 @@ func (s *Server) launch(t testing.TB) {
 	if err := outliveResponseTimers(srv); err != nil {
 		t.Fatalf("keep the NATS server's response timers from firing during the test: %v", err)
 	}
+	ran := time.Since(starting)
+	jetStream, jetStreamLogged := s.log.jetStreamSpan()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.srv = srv
@@ -983,6 +1019,13 @@ func (s *Server) launch(t testing.TB) {
 	s.jetStream = opts.JetStream
 	if addr := srv.MonitorAddr(); addr != nil {
 		s.monitor = "http://" + addr.String()
+	}
+	return startTimes{
+		made:            starting.Sub(began),
+		ran:             ran,
+		jetStream:       jetStream,
+		withJetStream:   opts.JetStream,
+		jetStreamLogged: jetStreamLogged,
 	}
 }
 
@@ -1039,8 +1082,12 @@ const (
 // client and monitoring listeners, a port for each the server picks, the test's own store, no
 // signal handlers, path as the configuration file, and the lame duck's timing when the
 // configuration sets none (rigLameDuck). serverArgs replace nats-server's defaults rather than add
-// to them, as the arguments after the image's own command do.
-func serverOptions(path string, serverArgs []string, store, host string) (*natsserver.Options, error) {
+// to them, as the arguments after the image's own command do. With keepMonitorHost the monitoring
+// listener keeps the host the configuration and serverArgs name (KeepMonitorHost), and where they
+// name none, the one nats-server binds it to for them (setBaselineOptions, server/opts.go in
+// v2.15.1): their client host, or every address (natsserver.DEFAULT_HOST) when they name none
+// either.
+func serverOptions(path string, serverArgs []string, store, host string, keepMonitorHost bool) (*natsserver.Options, error) {
 	flags := flag.NewFlagSet("nats-server", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	silent := func() {}
@@ -1054,9 +1101,14 @@ func serverOptions(path string, serverArgs []string, store, host string) (*natss
 	if err != nil {
 		return nil, err
 	}
+	switch {
+	case !keepMonitorHost:
+		opts.HTTPHost = host
+	case opts.HTTPHost == "":
+		opts.HTTPHost = cmp.Or(opts.Host, natsserver.DEFAULT_HOST)
+	}
 	opts.Host = host
 	opts.Port = -1
-	opts.HTTPHost = host
 	opts.HTTPPort = -1
 	opts.StoreDir = store
 	opts.NoSigs = true
@@ -1079,18 +1131,35 @@ func serverOptions(path string, serverArgs []string, store, host string) (*natss
 	return opts, nil
 }
 
-// logCapture is the server's logger: it keeps every line the server logs, for Server.Log.
+// logCapture is the server's logger: it keeps every line the server logs, for Server.Log, and
+// when its current run said it was starting JetStream (jetStreamStarting) and, after that, that it
+// listens for clients (clientsListening), for the run's nats-jetstream part (startTimes).
 type logCapture struct {
-	mu    sync.Mutex
-	text  strings.Builder
-	fatal bool
+	mu                         sync.Mutex
+	text                       strings.Builder
+	fatal                      bool
+	jetStreamFrom, jetStreamTo time.Time
 }
+
+// The two lines of nats-server's Start (server.go, v2.10 through v2.15) that bound its JetStream's
+// start: EnableJetStream says the first as it begins, and the accept loop the second once JetStream
+// and each configured account's JetStream are on and the listener is open.
+const (
+	jetStreamStarting = "Starting JetStream"
+	clientsListening  = "Listening for client connections"
+)
 
 func (c *logCapture) write(level, format string, args ...any) {
 	line := fmt.Sprintf(format, args...)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	fmt.Fprintf(&c.text, "[%s] %s\n", level, line)
+	switch {
+	case c.jetStreamFrom.IsZero() && strings.HasPrefix(line, jetStreamStarting):
+		c.jetStreamFrom = time.Now()
+	case !c.jetStreamFrom.IsZero() && c.jetStreamTo.IsZero() && strings.HasPrefix(line, clientsListening):
+		c.jetStreamTo = time.Now()
+	}
 }
 
 func (c *logCapture) Noticef(format string, args ...any) { c.write("INF", format, args...) }
@@ -1111,11 +1180,24 @@ func (c *logCapture) String() string {
 	return c.text.String()
 }
 
-// clearFatal forgets a fatal error an earlier run of the server logged, before the next (launch).
-func (c *logCapture) clearFatal() {
+// newRun forgets what an earlier run of the server logged that a launch reads, a fatal error and
+// the JetStream start's two lines, before the next run (launch).
+func (c *logCapture) newRun() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.fatal = false
+	c.jetStreamFrom, c.jetStreamTo = time.Time{}, time.Time{}
+}
+
+// jetStreamSpan is how long the current run took from its jetStreamStarting line to its
+// clientsListening line, and whether it logged both.
+func (c *logCapture) jetStreamSpan() (time.Duration, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.jetStreamFrom.IsZero() || c.jetStreamTo.IsZero() {
+		return 0, false
+	}
+	return c.jetStreamTo.Sub(c.jetStreamFrom), true
 }
 
 // fatalLogged reports whether the server has logged a fatal error.
@@ -1136,6 +1218,33 @@ func Start(t testing.TB) (*Server, string) {
 	return server, server.URL()
 }
 
+// StartUnbound runs a NATS server with JetStream as Start does, whose life is not t's: t's end
+// leaves it running, and stop, which its caller runs once, from its TestMain after the last test,
+// shuts it down, closes its relay and removes its directory, as Start's cleanup does at a test's
+// end. stop writes what it could not do to stderr and answers an error saying so. It is the server
+// of a pool that hands one server to one test after another (packages/daemon/internal/testnats).
+// A start that fails fails t, as Start's does, and leaves nothing behind.
+func StartUnbound(t testing.TB) (server *Server, stop func() error) {
+	t.Helper()
+	held := &sharedTB{TB: t}
+	started := false
+	// A failed start ends this goroutine (t.Fatalf), so what it set up is torn down here.
+	defer func() {
+		if !started {
+			held.run()
+		}
+	}()
+	server = start(held, "", []string{"-js"})
+	started = true
+	return server, func() error {
+		held.run()
+		if held.failed {
+			return fmt.Errorf("the NATS server at %s did not shut down cleanly: its reasons are above", server.URL())
+		}
+		return nil
+	}
+}
+
 // StartNkeyAuthorized runs a NATS server with JetStream that accepts only clients authenticating
 // as the nkey user whose public key is user, shut down when the test ends, and returns its client
 // URL once the server refuses a client with no credential (awaitAuth).
@@ -1149,7 +1258,37 @@ func StartNkeyAuthorized(t testing.TB, user string) string {
 // client URL, for a test that must stop and start it under a connected client.
 func StartNkeyAuthorizedServer(t testing.TB, user string) (*Server, string) {
 	t.Helper()
-	return startNkeyConfig(t, nkeyConfig(fmt.Sprintf("{ nkey: %q }", user)))
+	return StartNkeyUsers(t, NkeyUser{Public: user})
+}
+
+// NkeyUser is one nkey user a server of StartNkeyUsers admits: its public key, and its permissions
+// block in the configuration's syntax (`{ subscribe: { deny: ["x.>"] } }`), "" granting everything.
+type NkeyUser struct {
+	Public      string
+	Permissions string
+}
+
+// StartNkeyUsers runs a NATS server as StartNkeyAuthorized does, admitting users alone, each held
+// to its permissions, and returns it with its client URL once it refuses a client with no
+// credential (awaitAuth). It is StartNkeyAuthorized, StartNkeyGranted and StartGranted made
+// general: their configuration's shape (nkeyConfig), JetStream and the users in the global
+// account, with any number of users and any permissions each.
+func StartNkeyUsers(t testing.TB, users ...NkeyUser) (*Server, string) {
+	t.Helper()
+	return startNkeyConfig(t, nkeyUsersConfig(users))
+}
+
+// nkeyUsersConfig is the configuration of a server of StartNkeyUsers.
+func nkeyUsersConfig(users []NkeyUser) string {
+	entries := make([]string, len(users))
+	for index, user := range users {
+		entry := fmt.Sprintf("{ nkey: %q", user.Public)
+		if user.Permissions != "" {
+			entry += ", permissions: " + user.Permissions
+		}
+		entries[index] = entry + " }"
+	}
+	return nkeyConfig(strings.Join(entries, ", "))
 }
 
 // NkeyGrant is a NATS test server, started by StartNkeyGranted, whose one nkey user may publish
@@ -1214,7 +1353,7 @@ func SubscribeGrantConfig(user string, allow ...string) string {
 // grantConfig is the configuration of a server with JetStream whose one nkey user may use direction
 // (publish or subscribe) only on the subjects allow names.
 func grantConfig(user, direction string, allow []string) string {
-	return nkeyConfig(fmt.Sprintf("{ nkey: %q, permissions: { %s: { allow: %s } } }", user, direction, quotedList(allow)))
+	return nkeyUsersConfig([]NkeyUser{{Public: user, Permissions: fmt.Sprintf("{ %s: { allow: %s } }", direction, quotedList(allow))}})
 }
 
 func nkeyConfig(entry string) string {
@@ -1233,12 +1372,48 @@ func startNkeyConfig(t testing.TB, config string) (*Server, string) {
 // command line after it (so -js for JetStream), shut down when the test ends (even when its start
 // fails). It returns the server with its client URL once it answers a client with no credential
 // (awaitAuth): with anonymous false, by refusing it; with anonymous true, by admitting it, as a
-// configuration naming a no_auth_user makes it.
-func StartConfig(t testing.TB, config string, serverArgs []string, anonymous bool) (*Server, string) {
+// configuration naming a no_auth_user makes it. options change that wait (AwaitSeed) and where the
+// monitoring listener binds (KeepMonitorHost).
+func StartConfig(t testing.TB, config string, serverArgs []string, anonymous bool, options ...StartOption) (*Server, string) {
 	t.Helper()
-	server := start(t, config, serverArgs)
-	awaitAuth(t, server.URL(), anonymous)
+	var settings startSettings
+	for _, option := range options {
+		option(&settings)
+	}
+	server := startIn(t, "", config, serverArgs, settings.keepMonitorHost)
+	if settings.seed != "" {
+		awaitSeed(t, server.URL(), settings.seed)
+	} else {
+		awaitAuth(t, server.URL(), anonymous)
+	}
 	return server, server.URL()
+}
+
+// StartOption is a setting of StartConfig.
+type StartOption func(*startSettings)
+
+type startSettings struct {
+	keepMonitorHost bool
+	seed            string
+}
+
+// KeepMonitorHost binds the server's monitoring listener to the host its configuration and
+// arguments name, or, where they name none, to the one nats-server binds it to for them
+// (serverOptions): every address for a configuration that names no host. Without it the rig binds
+// the listener to the server's own loopback address. The listener's port stays the rig's choice. A
+// test of where a configuration puts the monitoring listener takes it: a hub's start script binds
+// it to loopback beside privateProjects (packages/envoy/infra/core).
+func KeepMonitorHost() StartOption {
+	return func(settings *startSettings) { settings.keepMonitorHost = true }
+}
+
+// AwaitSeed has StartConfig wait for the server to admit the nkey user whose seed is seed
+// (awaitSeed), in place of its probe with no credential, which it then does not make: a server
+// with an auth callout holds a client with no credential for its authorization timeout while it
+// waits for a service that answers nothing yet, so that probe could not tell it ready. Its
+// anonymous argument is then read by nothing.
+func AwaitSeed(seed string) StartOption {
+	return func(settings *startSettings) { settings.seed = seed }
 }
 
 // awaitAuth waits for the server at uri to answer a connection with no credential the way its

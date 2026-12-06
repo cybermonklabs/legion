@@ -69,7 +69,7 @@ _LANES_BEFORE = same_test_script(
 
 # What both lanes read and how they run, the same for both (the test files a lane does not run
 # stay in its copy). The suite runs the pinned Oh My Pi (LEGION_TEST_OMP), jj, the job's NATS
-# service (LEGION_TEST_NATS_URL), the runner's Docker (rig.sh judge-omp's container) and the host
+# service (its URL inherited from the job's environment, env_inherit below), the runner's Docker (rig.sh judge-omp's container) and the host
 # go on the daemon's and Envoy's sources (_SUITE_GO), reading the job's Go caches and fetching
 # what they lack
 # (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so it runs outside the sandbox. rig.sh
@@ -108,6 +108,7 @@ bun_test(
     ),
     before = _LANES_BEFORE,
     data = _LANE_DATA,
+    env_inherit = ["LEGION_TEST_NATS_URL"],
     git_index = True,
     script = "test:main",
     tags = [

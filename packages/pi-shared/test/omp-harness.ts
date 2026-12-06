@@ -464,10 +464,10 @@ async function relayCapturingStreams(connection: RelayConnection): Promise<strin
  * not hold", and a frame to a subject nobody holds is answered where it should meet no responder.
  * Envoy's own stream never takes one (`DeliverSubjectPrefix`, packages/envoy/internal/bus/stream.go:
  * a relay frame travels over core NATS). The daemon's Go tests make ENVOY_NOTIFICATIONS on all of
- * `notifications.>`, and on a server both suites share (LEGION_TEST_NATS_URL in a pod with no
- * Docker) a stream a Go test leaves there stays for the Bun tests that run next. Deleting it is
- * what testnats.URL does to every stream on that server for each Go test; this deletes only the
- * streams that capture a relay subject, and fails naming any it could not.
+ * `notifications.>`, and when they shared a server with these suites (in a pod with no Docker) a
+ * stream a Go test left there stayed for the Bun tests that ran next. They run their servers in
+ * their own process now, but any other program on the suites' server can leave one; this deletes
+ * only the streams that capture a relay subject, and fails naming any it could not.
  *
  * Two cases can call it at once (pi-legion's `bun test --parallel` runs files side by side), both
  * list the same stream, and the one whose delete comes second is answered "stream not found". A
