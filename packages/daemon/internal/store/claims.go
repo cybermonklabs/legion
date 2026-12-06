@@ -54,9 +54,13 @@ var _ supervise.Store = (*Store)(nil)
 // start_at, null for every other task: a restart between the queue and the send still starts the
 // working copy first, and one after the start neither moves it again nor loses what moved.
 //
-// The claim's launch profile (supervise.Claim.LaunchProfile) is the role_profile of the
-// claim_launches row of its generation, "" where no row of that generation holds one: the row is
-// the one record of a launch's profile, which upsertClaim writes once.
+// The claim's launch profile (supervise.Claim.LaunchProfile) is the role_profile of the claim's
+// latest claim_launches row, the one of the highest generation that holds a row, and "" where that
+// row holds none (a launch of a release before the profile) or the claim has no row at all: the
+// row is the one record of a launch's profile, which upsertClaim writes once. A generation whose
+// launch recorded no process — one a daemon stop or a refused start cut short — has no row, so a
+// claim read back at it carries the profile its last launch that started a process ran, which is
+// the profile of the session it records (supervise's Machine.start).
 const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.generation, c.tree_epoch, c.session,
 	c.session_file, c.locator, c.working_repository, c.working_repository_incarnation,
 	c.state, c.failure, c.pod_end, c.failure_cause, c.failed_at, c.pending_cause, c.leak_check_cause,
@@ -78,7 +82,7 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 	c.step_args_hash, c.step_started_at, c.step_ended_at,
 	c.activity_at, c.activity_background, c.activity_kinds, c.activity_next_reminder_at,
 	c.start_phase, c.start_generation, c.session_agent,
-	coalesce((select l.role_profile from claim_launches l where l.claim = c.token and l.generation = c.generation), ''),
+	coalesce((select l.role_profile from claim_launches l where l.claim = c.token order by l.generation desc limit 1), ''),
 	d.delivery_id, d.task, d.phase, d.generation, d.entry, d.check_look, d.check_opened_at, d.retro_run,
 	d.queued_at, d.delivered_at, d.marked_by, d.confirmed_at, d.interrupted, d.prompted, d.out_of_memory,
 	d.send_failures, d.last_send_failure_at, d.last_send_error,
@@ -859,9 +863,11 @@ func (s *Store) claimColumn(ctx context.Context, token claim.Token, column strin
 	return value, nil
 }
 
-// LaunchProfile is the role profile the launch of token at generation ran, as its claim_launches
-// row holds it (upsertClaim writes it in the statement that adds the row), and "" where the row
-// holds none — a launch of a release before the profile — or no row of that launch is held yet.
+// LaunchProfile is the role profile of token's latest launch at or below generation, as the
+// claim_launches row of the highest such generation holds it (upsertClaim writes it in the
+// statement that adds the row), and "" where that row holds none — a launch of a release before
+// the profile — or no row at or below generation is held. A generation whose launch recorded a
+// process has a row of its own, so for it this is that launch's profile.
 // It is the record the controller keeper compares with the project's setting under a runtime
 // that keeps no record of its own (tmux), reading "" as legacy (internal/daemon's
 // controllerKeeper).
@@ -871,7 +877,7 @@ func (s *Store) LaunchProfile(ctx context.Context, token claim.Token, generation
 	}
 	var profile string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select coalesce((select role_profile from claim_launches where claim = $1 and generation = $2), '')`,
+		return tx.QueryRow(ctx, `select coalesce((select role_profile from claim_launches where claim = $1 and generation <= $2 order by generation desc limit 1), '')`,
 			string(token), int64(generation)).Scan(&profile)
 	})
 	if err != nil {

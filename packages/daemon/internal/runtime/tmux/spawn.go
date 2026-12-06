@@ -593,10 +593,16 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
 	harness := runtime.Backends[backend].Name
+	var launchEnv map[string]string
+	paneEnvironment := func() map[string]string {
+		if launchEnv == nil {
+			launchEnv = maps.Clone(r.paneEnv)
+			maps.Copy(launchEnv, r.operatorEnv)
+		}
+		return launchEnv
+	}
 	paneSessions := func() (string, error) {
-		env := maps.Clone(r.paneEnv)
-		maps.Copy(env, r.operatorEnv)
-		dir, err := launcher.SessionsDir(spec, Host{StateDir: r.stateDir, Legion: r.legion}, env, workDir)
+		dir, err := launcher.SessionsDir(spec, Host{StateDir: r.stateDir, Legion: r.legion}, paneEnvironment(), workDir)
 		if err != nil {
 			return "", fmt.Errorf("the pane's %s sessions directory: %w", harness, err)
 		}
@@ -676,10 +682,8 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	}
 	path = workerbin.Path(path, r.stateDir)
 	host := Host{StateDir: r.stateDir, Legion: r.legion}
-	if backend == runtime.BackendOmp {
-		env := maps.Clone(r.paneEnv)
-		maps.Copy(env, r.operatorEnv)
-		host.AgentCatalog, err = omplaunch.InstalledAgentCatalog(env, workDir, spec.Env["LEGION_ROLE_PROFILE"])
+	if profile := spec.RoleProfile(); backend == runtime.BackendOmp && profile == runtime.RebuiltRoleProfile {
+		host.AgentCatalog, err = omplaunch.InstalledAgentCatalog(paneEnvironment(), workDir, profile)
 		if err != nil {
 			return runtime.Locator{}, fmt.Errorf("select the pane's agent catalog: %w", err)
 		}

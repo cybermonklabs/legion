@@ -696,7 +696,7 @@ func (g *sessionsRuntime) useBasePrompt(spec *runtime.SpawnSpec) error {
 	if g.base == "" {
 		return nil
 	}
-	key := composedRole{spec.Role, spec.Role == claim.RoleArchitect && spec.Issue == spec.Tree}
+	key := composedRole{spec.Role, claim.IsTreeArchitect(spec.Role, spec.Issue, spec.Tree)}
 	paths, err := sessionsPromptPaths(g.base, key)
 	if err != nil {
 		return err

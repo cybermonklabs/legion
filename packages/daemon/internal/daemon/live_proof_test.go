@@ -66,15 +66,6 @@ type composedRole struct {
 	root bool
 }
 
-// composedParts is the fragment order of the historical flat prompt layout. The approved
-// version proof uses it only for its frozen base arm, not for current launches.
-var composedParts = map[composedRole][]string{
-	{claim.RoleArchitect, true}:  {"roles/architect.md", "roles/architect-root.md", "roles/pod.md", "roles/common.md"},
-	{claim.RoleArchitect, false}: {"roles/architect.md", "roles/architect-child.md", "roles/pod.md", "roles/common.md"},
-	{claim.RolePlanner, false}:   {"roles/planner.md", "roles/pod.md", "roles/common.md"},
-	{claim.RoleMerger, false}:    {"roles/merger.md", "roles/pod.md", "roles/common.md"},
-}
-
 // liveProof is what a run of a live proof holds whatever it proves: the booted daemon, the
 // configuration it was booted with, a JetStream client of the script's broker, the Dispatch and
 // Envoy listener stand-ins the steps read the daemon's own writes back from, and the daemon's own

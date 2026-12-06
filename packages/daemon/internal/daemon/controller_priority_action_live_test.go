@@ -28,7 +28,7 @@
 // The arm (LEGION_E2E_PRIORITY_ACTION_ARM):
 //
 //   - model: the controller's every request goes to the model gateway (ANTHROPIC_BASE_URL) through a
-//     recorder of this driver's own, which keeps each request's body and none of its headers and
+//     recorder of this driver's own, which keeps each POST's body and none of its headers and
 //     sets the key on each request it forwards. The key is LEGION_GATEWAY_KEY_INFRA in this
 //     process's environment, which agent-secrets gives the script; the driver takes it out of the
 //     environment before it starts Dispatch, the daemon or any pane, so no pane, file, log or
@@ -47,7 +47,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -65,6 +64,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -225,12 +225,7 @@ This is a scratch deployment. Its one repository is %[1]s/%[2]s.
 
 	p.stand = newCSStandin(t, filepath.Join(p.evidence, "model-requests"))
 	agent := filepath.Join(p.home, ".omp", "profiles", p.profile, "agent")
-	standin := func(name, path string) string {
-		return fmt.Sprintf("  %s:\n    baseUrl: %s/%s\n    api: anthropic-messages\n    apiKey: a-literal-key-no-endpoint-checks\n"+
-			"    models:\n      - id: %s\n        name: %s\n        input: [text]\n        contextWindow: 200000\n        maxTokens: 8192\n",
-			name, p.stand.url, path, name+standinModelID, name)
-	}
-	providers := standin(csArchitectAPI, "architect")
+	providers := p.stand.provider(csArchitectAPI, "architect")
 	controllerModel := standinModel(csControllerAPI)
 	if p.arm == "model" {
 		model := os.Getenv(paModelEnv)
@@ -247,7 +242,7 @@ This is a scratch deployment. Its one repository is %[1]s/%[2]s.
 		controllerModel = paGatewayAPI + "/" + model
 		p.note("the controller's model: %s at the gateway %s, through the run's recorder %s", model, os.Getenv("ANTHROPIC_BASE_URL"), p.gateway.url)
 	} else {
-		providers += standin(csControllerAPI, "controller")
+		providers += p.stand.provider(csControllerAPI, "controller")
 	}
 	writeProofFile(t, filepath.Join(agent, "models.yml"), "# Written by controller_priority_action_live_test.go.\nproviders:\n"+providers)
 	writeProofFile(t, filepath.Join(agent, "config.yml"), "# Written by controller_priority_action_live_test.go.\nenabledModels:\n  - "+
@@ -278,15 +273,10 @@ This is a scratch deployment. Its one repository is %[1]s/%[2]s.
 // boot boots the daemon as rig.boot does, at the scratch Dispatch and the GitHub stand-in, with the
 // controller's ticks the driver's to send.
 func (p *priorityAction) boot() {
-	p.t.Helper()
-	p.booted = time.Now()
-	p.failedAt = "daemon-boot"
-	o := p.overrides()
-	o.controllerTicks = p.ticks
-	o.githubAPI = p.github
-	p.d = startDaemonLoggingFor(p.root, p.t, p.cfg, o, slog.New(p.daemon))
-	p.failedAt = ""
-	p.d.t = p.t
+	p.bootWith(func(o *overrides) {
+		o.controllerTicks = p.ticks
+		o.githubAPI = p.github
+	})
 }
 
 // tick sends the controller a tick, as the daemon's own interval would, unless one is pending.
@@ -354,8 +344,8 @@ func (p *priorityAction) issue(title string, advances, blockedBy []string, spec 
 	return created.Key
 }
 
-// requests is how many model requests the controller's provider has had: the gateway's through the
-// recorder, or the stand-in's.
+// requests counts the gateway recorder's POSTs (including token counts), or every request to the
+// shared stand-in from either the controller or architect.
 func (p *priorityAction) requests() int {
 	if p.gateway != nil {
 		return p.gateway.count()
@@ -363,8 +353,8 @@ func (p *priorityAction) requests() int {
 	return p.stand.count()
 }
 
-// awaitQuiet waits up to within until the controller's claim is idle or ready and its provider has
-// had no request for quiet, and reports whether it came to that.
+// awaitQuiet waits up to within until the controller's claim is idle or ready and requests has
+// counted nothing new for quiet, and reports whether it came to that.
 func (p *priorityAction) awaitQuiet(within, quiet time.Duration) bool {
 	last, lastAt := -1, time.Now()
 	return testwait.Holds(within, time.Second, func() bool {
@@ -396,10 +386,8 @@ func (p *priorityAction) board() []paIssue {
 	var issues []paIssue
 	p.person(http.MethodGet, "/api/v1/issues?"+query.Encode(), nil, http.StatusOK, &issues)
 	sort.SliceStable(issues, func(i, j int) bool {
-		if issues[i].Rank == issues[j].Rank {
-			return issues[i].Key < issues[j].Key
-		}
-		return issues[i].Rank < issues[j].Rank
+		return record.RankLess(record.Issue{Rank: issues[i].Rank, Key: issues[i].Key},
+			record.Issue{Rank: issues[j].Rank, Key: issues[j].Key})
 	})
 	return issues
 }
@@ -470,11 +458,7 @@ func (p *priorityAction) keep() {
 		writeProofFile(p.t, filepath.Join(p.evidence, name), string(encoded)+"\n")
 	}
 	p.stand.writeIndex()
-	if held, ok := p.heldClaim(p.token); ok && held.SessionFile != "" {
-		if body, err := os.ReadFile(held.SessionFile); err == nil {
-			writeProofFile(p.t, filepath.Join(p.evidence, "controller-session.jsonl"), string(body))
-		}
-	}
+	p.keepTranscript(p.token)
 }
 
 // ---- the steps -------------------------------------------------------------------------------------
@@ -659,14 +643,6 @@ func (p *priorityAction) nextWork() {
 		"the daemon started the Beta work %s: %v, and the Alpha work %s: %v; want the Beta work alone", p.beta, beta, p.alpha, alpha)
 }
 
-// holds ends the step at assertion where ok is false.
-func (p *priorityAction) holds(ok bool, assertion, format string, args ...any) {
-	p.t.Helper()
-	if !ok {
-		p.fails(assertion, format, args...)
-	}
-}
-
 // ---- the stand-in's controller -------------------------------------------------------------------
 
 // script gives the stand-in the controller's turn the arm plays, started by the person's message.
@@ -718,9 +694,8 @@ func (p *priorityAction) script(words string) {
 
 // ---- the gateway's recorder -----------------------------------------------------------------------
 
-// paRecorder forwards each request to the model gateway, its answer streamed back unchanged, with
-// the key set on the request's own key header, and keeps each request's body (none of its headers)
-// in dir.
+// paRecorder forwards each request to the gateway with its answer streamed back unchanged and
+// the key on its key header. It keeps only POST bodies (including token counts), with no headers.
 type paRecorder struct {
 	url string
 	dir string
@@ -775,7 +750,7 @@ func newPARecorder(t *testing.T, upstream, key, dir string) *paRecorder {
 	return r
 }
 
-// count is how many requests the recorder has forwarded.
+// count is how many POST requests the recorder has forwarded, including token-count requests.
 func (r *paRecorder) count() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -65,6 +65,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -364,7 +365,7 @@ func (r *rolePromptRuleLive) carriesItsComposition(seeded ruleRole) int {
 	if !ok {
 		t.Fatalf("no Oh My Pi process was read for %s", token)
 	}
-	root := seeded.role == claim.RoleArchitect && seeded.issue == r.issue
+	root := claim.IsTreeArchitect(seeded.role, seeded.issue, r.issue)
 	guidance := roleProofText(t, r.composer, seeded.role, root)
 	addressing := r.launchOf(token).Prompt.Addressing
 	want := guidance + "\n\n" + addressing
@@ -408,11 +409,7 @@ func (r *rolePromptRuleLive) carriesItsComposition(seeded ruleRole) int {
 
 func roleProofComposer(t *testing.T) *prompts.Composer {
 	t.Helper()
-	c, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatalf("prepare the embedded prompt snapshot: %v", err)
-	}
-	return c
+	return roleProfileComposer(t, config.RoleProfileLegacy)
 }
 
 func roleProofText(t *testing.T, c *prompts.Composer, role claim.Role, root bool) string {

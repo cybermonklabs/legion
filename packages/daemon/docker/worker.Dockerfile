@@ -28,8 +28,8 @@
 # installed from the committed lockfile at packages/daemon/docker/codegraph) at
 # /opt/codegraph/bin; @sjawhar/claude-envoy built from this checkout's packages/claude-envoy at
 # /opt/legion/claude-envoy, the plugin root a phase worker on the `claude` backend loads (its
-# dist/envoy-channel.js is that worker's one MCP server, its legion/ the generated plugins of each
-# role that Claude Code loads beside it), which the plugin stage builds from source; the pin of Claude Code
+# dist/envoy-channel.js is that worker's one MCP server, legion/ its legacy plugin and
+# legion/roles/<role>/ its rebuilt plugins), which the plugin stage builds from source; the pin of Claude Code
 # and nothing else of it — packages/daemon/docker/claude-code's
 # package.json and package-lock.json, which pin @anthropic-ai/claude-code exactly with the npm
 # integrity of every tarball, at /opt/legion/claude-code. The image carries no Claude Code: its
@@ -485,14 +485,14 @@ RUN contract="$(bash /repo/scripts/daemon-contract.sh)" \
 COPY .bun-version /repo/.bun-version
 # The build reports bun.lock as the read behind each community skill it copies into a role's plugin
 # (buildLegionPlugins), since the lockfile decides which release the install put in node_modules.
-# plugin-deps already installed from this same file; this copy names it in the stage that reads it.
-COPY bun.lock /repo/bun.lock
+# plugin-deps already copied this file to /repo/bun.lock and installed from it.
 COPY packages/claude-envoy /repo/packages/claude-envoy
 WORKDIR /repo/packages/claude-envoy
 RUN set -eu; \
     bun scripts/build.ts --out /out/claude-envoy; \
     chmod -R go-w /out/claude-envoy; \
     test -f /out/claude-envoy/dist/envoy-channel.js; \
+    test -f /out/claude-envoy/legion/.claude-plugin/plugin.json; \
     for role in architect planner implementer tester reviewer merger; do \
       for plugin in legion superpowers compound-engineering; do \
         test -f "/out/claude-envoy/legion/roles/$role/$plugin/.claude-plugin/plugin.json"; \
@@ -2023,8 +2023,8 @@ COPY --from=plugin /out/pi-envoy /opt/legion/pi-envoy
 COPY --from=plugin /out/pi-legion /opt/legion/pi-legion
 # claude-envoy, the plugin root a phase worker on the `claude` backend loads: its package root
 # beside the two Oh My Pi roots (names.go's claudePluginDir), holding the build of this checkout
-# the plugin stage made — `dist/envoy-channel.js`, the worker's one MCP server, and `legion/`, the
-# generated plugins of each role, which Claude Code loads as further --plugin-dirs (claudelaunch).
+# the plugin stage made — `dist/envoy-channel.js`, the worker's one MCP server, `legion/`, the
+# legacy plugin, and `legion/roles/<role>/`, the rebuilt plugins (claudelaunch).
 # Every Claude role of an issue pod loads this one copy, so it is root's too.
 COPY --from=plugin /out/claude-envoy /opt/legion/claude-envoy
 # `legion` goes in after the probe layer and the toolchain: its binary differs on every commit (it
@@ -2159,8 +2159,8 @@ ARG GH_STACK_TOOL
 # (--skip-agent-models): the build has none of the operator's model configuration, which the pod
 # brings. --claude-root and --claude-code-pin name the Claude lane's two paths — the image's own,
 # which they default to, named here so this line says what it checks: the claude-envoy root's
-# built channel server (dist/envoy-channel.js) and each role's generated plugins, Legion's and each
-# community package's (legion/roles/<role>/<plugin>/.claude-plugin/plugin.json), each a regular file, and that root's manifest held to the
+# built channel server (dist/envoy-channel.js), its legacy manifest (legion/.claude-plugin/plugin.json)
+# and every rebuilt role plugin's manifest (legion/roles/<role>/<plugin>/.claude-plugin/plugin.json), each a regular file, and that root's manifest held to the
 # same daemon API contract the Legion plugin is; and Claude Code's pin at /opt/legion/claude-code,
 # which must pin one exact version and lock it and its linux-x64 package with the sha512 integrity
 # `npm ci` holds each tarball to — so an image whose Claude worker could not start fails here

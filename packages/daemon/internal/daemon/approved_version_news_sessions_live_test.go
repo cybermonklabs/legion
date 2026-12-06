@@ -256,8 +256,8 @@ type sessionsLive struct {
 	// base is the directory the base commit's prompt files were extracted into, and baseCommit
 	// the commit, as a note names it.
 	base, baseCommit string
-	// checkout names the source of the head arm. Its embedded prompt snapshot identifies the
-	// selected arm when the proof reads the prompt in the real Oh My Pi process.
+	// checkout labels the head arm's source. Its actual text comes from this driver's embedded
+	// prompts, which checkArm compares with the real Oh My Pi process's prompt.
 	checkout    string
 	headPrompts *prompts.Composer
 	// evidence is the directory each run's transcripts are copied into.
@@ -677,14 +677,6 @@ func (r *sessionsRun) token(member *sessionsMember, role claim.Role) claim.Token
 	return token
 }
 
-// sessionsOwnParts holds the composition of a role part two reads a pane's prompt for that the
-// package's own lists do not (composedParts, in live_proof_test.go): the reviewer's and the
-// implementer's, which no other live proof launches.
-var sessionsOwnParts = map[composedRole][]string{
-	{claim.RoleReviewer, false}:    {"roles/reviewer.md", "roles/pod.md", "roles/common.md"},
-	{claim.RoleImplementer, false}: {"roles/implementer.md", "roles/pod.md", "roles/common.md"},
-}
-
 // checkArm fails the run's harness unless the pane of role on member was launched with the role
 // text of the arm the run is in: the prompt the file its own command line names holds
 // (launchedPrompt) opens with the bytes that arm's own checkout holds for the role's composition
@@ -723,33 +715,33 @@ func (r *sessionsRun) checkArm(member *sessionsMember, role claim.Role) {
 		token, r.arm, len(want), role, from)
 }
 
-// sessionsPromptPaths reads the frozen base arm's fragments in their historical order. The
-// head arm uses the current daemon's assembled prompt instead.
+// sessionsPromptPaths reads the base arm's default legacy catalog in its historical order,
+// before or after it moved under legacy/. The head arm uses the current daemon's composer.
 func sessionsPromptPaths(checkout string, key composedRole) ([]string, error) {
 	dir := filepath.Join(checkout, "packages", "daemon", "internal", "prompts")
-	parts := composedParts[key]
-	if parts == nil {
-		parts = sessionsOwnParts[key]
-	}
-	if _, err := os.Stat(filepath.Join(dir, "go")); err == nil {
-		switch key.role {
-		case claim.RoleArchitect:
-			name := "architect.md"
-			if key.root {
-				name = "architect-root.md"
-			}
-			parts = []string{"roles/" + name, "go/" + name, "go/architect-common.md"}
-		case claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer:
-			name := string(key.role) + ".md"
-			parts = []string{"roles/core/common.md", "roles/core/" + name, "roles/mechanics/headless.md",
-				"roles/" + name, "go/" + name, "go/worker-common.md"}
-		case claim.RoleMerger:
-			parts = []string{"roles/mechanics/headless.md", "roles/merger.md", "go/merger.md", "go/worker-common.md"}
-		}
+	if _, err := os.Stat(filepath.Join(dir, "legacy", "go")); err == nil {
+		dir = filepath.Join(dir, "legacy")
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
-	if len(parts) == 0 {
+	if _, err := os.Stat(filepath.Join(dir, "go")); err != nil {
+		return nil, fmt.Errorf("read the default legacy prompt layout in %s: %w", checkout, err)
+	}
+	var parts []string
+	switch key.role {
+	case claim.RoleArchitect:
+		name := "architect.md"
+		if key.root {
+			name = "architect-root.md"
+		}
+		parts = []string{"roles/" + name, "go/" + name, "go/architect-common.md"}
+	case claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer:
+		name := string(key.role) + ".md"
+		parts = []string{"roles/core/common.md", "roles/core/" + name, "roles/mechanics/headless.md",
+			"roles/" + name, "go/" + name, "go/worker-common.md"}
+	case claim.RoleMerger:
+		parts = []string{"roles/mechanics/headless.md", "roles/merger.md", "go/merger.md", "go/worker-common.md"}
+	default:
 		return nil, fmt.Errorf("no %s prompt composition in %s", key.role, checkout)
 	}
 	paths := make([]string, len(parts))

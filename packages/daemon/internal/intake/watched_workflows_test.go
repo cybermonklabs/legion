@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -44,9 +45,7 @@ func watchedRunEnvelope(t *testing.T, id string, fields map[string]any) []byte {
 	if err := json.Unmarshal(data, &golden); err != nil {
 		t.Fatalf("decode the workflow-run-completed golden: %v", err)
 	}
-	for key, value := range fields {
-		golden.Payload[key] = value
-	}
+	maps.Copy(golden.Payload, fields)
 	payload, err := json.Marshal(golden.Payload)
 	if err != nil {
 		t.Fatal(err)
@@ -75,13 +74,8 @@ func alertLines(t *testing.T, logs string) []map[string]any {
 
 // withRunFields is base with each of fields put in place of its own.
 func withRunFields(base, fields map[string]any) map[string]any {
-	run := make(map[string]any, len(base)+len(fields))
-	for key, value := range base {
-		run[key] = value
-	}
-	for key, value := range fields {
-		run[key] = value
-	}
+	run := maps.Clone(base)
+	maps.Copy(run, fields)
 	return run
 }
 
@@ -230,7 +224,7 @@ func TestAFailedRunOfAWatchedWorkflowIsOneAlertAndNoFact(t *testing.T) {
 	if len(taken) != 1 {
 		t.Fatalf("the alert topic took %v, want the failed nightly run's alert once", taken)
 	}
-	wantPublished := map[string]string{"origin": "legion", "program": "Legion daemon of CAPTURE",
+	wantPublished := map[string]string{"origin": "agent-infra", "program": "Legion daemon of CAPTURE",
 		"key": "legion/CAPTURE/run/acme/gadgets/41000000001/1", "state": "firing",
 		"summary": WorkflowRunFailed + " on CAPTURE", "instructions": text}
 	for key, value := range wantPublished {

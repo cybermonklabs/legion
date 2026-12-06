@@ -42,10 +42,11 @@ func outboxRowsOf(t *testing.T, pool *pgxpool.Pool, issue string) int {
 
 func assertMemoryNotice(t *testing.T, pool *pgxpool.Pool, issue string, token claim.Token, details ...string) {
 	t.Helper()
-	var role, body string
-	if err := pool.QueryRow(t.Context(), "select payload->>'role', payload->>'body' from outbox where kind = 'role_message' and issue = $1", issue).Scan(&role, &body); err != nil {
-		t.Fatalf("read the memory notice: %v", err)
+	messages := roleMessagesOf(t, pool, issue)
+	if len(messages) != 1 {
+		t.Fatalf("memory notices = %v, want one", messages)
 	}
+	role, body := messages[0].Role, messages[0].Body
 	if role != string(token) {
 		t.Fatalf("memory notice recipient = %q, want %q", role, token)
 	}
@@ -169,10 +170,12 @@ func TestAGuardAgentKillTellsItsRoleTheGuardStoppedItsAgent(t *testing.T) {
 				t.Fatalf("%s: apply the kill: %v", tc.name, err)
 			}
 		}
-		var role, body string
-		if err := pool.QueryRow(t.Context(), "select payload->>'role', payload->>'body' from outbox where kind = 'role_message' and issue = $1 order by id desc limit 1", "LEGION-209").Scan(&role, &body); err != nil {
-			t.Fatalf("%s: read the memory notice: %v", tc.name, err)
+		messages := roleMessagesOf(t, pool, "LEGION-209")
+		if len(messages) == 0 {
+			t.Fatalf("%s: no memory notice", tc.name)
 		}
+		last := messages[len(messages)-1]
+		role, body := last.Role, last.Body
 		if role != string(token) {
 			t.Fatalf("%s: recipient = %q, want %q", tc.name, role, token)
 		}

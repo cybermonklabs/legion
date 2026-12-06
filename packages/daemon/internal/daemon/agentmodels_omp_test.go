@@ -54,6 +54,8 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 		"  slowkey:\n    baseUrl: http://127.0.0.1:9\n    auth: apiKey\n    api: anthropic-messages\n    apiKey: \"!sleep 3; echo k\"\n" +
 		"    models:\n      - id: m4\n        name: M4\n"
 	const dispatched = "(dispatched by dist/skills/legion-worker/SKILL.md)"
+	packedRelease(t, "pi-legion")
+	packedRelease(t, "pi-envoy")
 	for _, testCase := range []struct {
 		name  string
 		roles string

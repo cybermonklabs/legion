@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"strconv"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -12,7 +13,7 @@ import (
 
 func TestRoleProfileReachesControllerAndWorkerLaunches(t *testing.T) {
 	for _, profile := range []config.RoleProfile{"", config.RoleProfileLegacy, config.RoleProfileRebuilt} {
-		t.Run(profile.Word(), func(t *testing.T) {
+		t.Run(strconv.Quote(string(profile)), func(t *testing.T) {
 			state := t.TempDir()
 			composer, err := prompts.New(state, profile)
 			if err != nil {

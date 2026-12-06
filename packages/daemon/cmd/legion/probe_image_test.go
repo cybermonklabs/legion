@@ -1199,7 +1199,7 @@ func TestProbeImageRunsTheClaudeLaneOnThePluginAndThePin(t *testing.T) {
 		t.Fatalf("probe-image = %d %q %q, want exit 0 and the OK line %q", code, stdout, stderr, okLine)
 	}
 	row := "probe-image: capability claude-code: " + capabilities.StatusPresent + " (" +
-		img.claude + " holds dist/envoy-channel.js and legion/roles/<role>/<plugin>/.claude-plugin/plugin.json for each role and each of its plugins, legion, superpowers and compound-engineering; " +
+		img.claude + " holds dist/envoy-channel.js, legion/.claude-plugin/plugin.json, and legion/roles/<role>/<plugin>/.claude-plugin/plugin.json for every rebuilt role plugin; " +
 		img.pin + " pins @anthropic-ai/claude-code " + capabilitiestest.ClaudeCodeVersion + " with the sha512 integrity of @anthropic-ai/claude-code-linux-x64; " +
 		"on PATH: " + filepath.Join(img.bin, "npm") + ", " + filepath.Join(img.bin, "node") + ")"
 	if !slices.Contains(tableLines(stdout), row) {

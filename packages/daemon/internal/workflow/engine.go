@@ -2220,13 +2220,15 @@ func missingList(list []record.VolumeMissing) string {
 // record does not hold tells nobody.
 //
 // The fact's cause chooses the words, the notice kind and the warning line. A session no store
-// holds (gone, and a fact with no cause) and a Claude Code claim's session with no transcript file
-// are told as lost, in a notice of the kind session-lost. A session that the pod's launcher, older
-// than this release, could not look up by its id, and that Oh My Pi did not resume by that id, is
-// told as forgotten, in a notice of the kind session-forgotten, and nothing says it was lost:
-// nothing of it was deleted, and a store may hold it still (dispatch://INFRA-4108 R3). The kind is
-// part of what the architect hears, since the outbox publishes each notice as `<kind> on <issue>`
-// (the daemon's noticeSummary), so that forget has a kind of its own.
+// holds (gone, and a fact with no cause), a Claude Code claim's session with no transcript file
+// and a Claude Code session left behind because the project's role profile changed since its
+// last launch are told as lost, in a notice of the kind session-lost, whose detail says which. A
+// session that the pod's launcher, older than this release, could not look up by its id, and that
+// Oh My Pi did not resume by that id, is told as forgotten, in a notice of the kind
+// session-forgotten, and nothing says it was lost: nothing of it was deleted, and a store may hold
+// it still (dispatch://INFRA-4108 R3). The kind is part of what the architect hears, since the
+// outbox publishes each notice as `<kind> on <issue>` (the daemon's noticeSummary), so that forget
+// has a kind of its own.
 //
 // The detail of a lost session can be the runtime's own account of the failed resume, which
 // carries a session file name and a transport error from outside the daemon, and this sentence is

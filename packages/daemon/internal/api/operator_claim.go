@@ -130,10 +130,10 @@ type OperatorClaim struct {
 	// its process or failed for another reason. The controller's claim is on no claim view of the
 	// state, so these routes are where its cause is read.
 	LeakCheckCause string `json:"leakCheckCause,omitempty"`
-	// LaunchProfile is the role profile the claim's launch at its generation ran, `legacy` or
-	// `rebuilt` (supervise.Claim.LaunchProfile, ClaimView.LaunchProfile), absent where its
-	// claim_launches row names none. The controller's claim is on no claim view of the state, so
-	// these routes are where its launch's profile is read.
+	// LaunchProfile is the role profile the claim's latest launch ran, `legacy` or `rebuilt`
+	// (supervise.Claim.LaunchProfile, ClaimView.LaunchProfile), absent where the claim_launches
+	// row of that launch names none or the claim has none. The controller's claim is on no claim
+	// view of the state, so these routes are where its launch's profile is read.
 	LaunchProfile string `json:"launchProfile,omitempty"`
 }
 

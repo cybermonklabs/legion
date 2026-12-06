@@ -121,6 +121,53 @@ func TestALaunchRowOfTheReleaseBeforeNamesNoProfile(t *testing.T) {
 	}
 }
 
+// A claim reads the profile of its latest launch, the highest generation that holds a
+// claim_launches row, whatever generation it stands at. A launch a daemon stop cut short is written
+// at a generation of its own with no process, which adds no row, and the claim read back there
+// carries the profile of the launch whose session it records, which a Claude Code relaunch
+// compares with its own (supervise's Machine.start); LaunchProfile of that generation answers the
+// same. A claim with no row at all reads none.
+//
+// The negative control (the pull request records the run): the claim's profile read from the row
+// of its own generation alone, as the release before this change read it: the claim read back at
+// the cut-short launch's generation reads none.
+func TestAClaimReadsTheProfileOfItsLatestLaunch(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-209-implementer")
+	c.LaunchProfile = "rebuilt"
+	if err := store.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	cut := c
+	cut.Generation, cut.Locator, cut.State, cut.LaunchProfile = c.Generation+1, nil, supervise.StateLaunching, "legacy"
+	if err := store.PutClaim(ctx, cut); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := launchRows(t, store, c.Token), []string{"(4,rebuilt,f)"}; !slices.Equal(got, want) {
+		t.Fatalf("the launch rows after a launch cut short are %v, want %v: a write with no locator adds none", got, want)
+	}
+	if got := readBackClaim(t, store, c.Token); got.Generation != cut.Generation || got.LaunchProfile != "rebuilt" {
+		t.Fatalf("the claim read back at generation %d reads the profile %q, want rebuilt, its latest launch's, at generation %d",
+			got.Generation, got.LaunchProfile, cut.Generation)
+	}
+	if got, err := store.LaunchProfile(ctx, c.Token, cut.Generation); err != nil || got != "rebuilt" {
+		t.Fatalf("LaunchProfile of generation %d = %q, %v; want rebuilt, the latest launch's at or below it", cut.Generation, got, err)
+	}
+
+	none := migratedStore(t)
+	if err := none.PutClaim(ctx, cut); err != nil {
+		t.Fatal(err)
+	}
+	if got := readBackClaim(t, none, cut.Token).LaunchProfile; got != "" {
+		t.Fatalf("a claim with no launch row reads the profile %q, want none", got)
+	}
+	if got, err := none.LaunchProfile(ctx, cut.Token, cut.Generation); err != nil || got != "" {
+		t.Fatalf("LaunchProfile of a claim with no launch row = %q, %v; want none", got, err)
+	}
+}
+
 // ConfirmLaunch sets confirmed_at on the row of its own claim and generation alone, once: a second
 // ready of the same launch leaves the first moment, a late ready of an earlier generation writes
 // that generation's own row and never the newer one, and a generation no row holds writes nothing.

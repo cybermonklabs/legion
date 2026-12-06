@@ -46,45 +46,50 @@ func TestTheBaseArmTakesOnlyAPaneLaunchedWithItsOwnRoleText(t *testing.T) {
 		{"a file holding another role text", func(string) string { return "# Another reviewer\n\nReview the pull request.\n" }, true},
 		{"a file holding the base commit's role text", func(text string) string { return text + "\n\nYou are the reviewer of AS0001-2." }, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			file := filepath.Join(dir, "reviewer-system-prompt.md")
-			if err := os.WriteFile(file, []byte(tc.prompt(writeBaseRoleText(t, dir))), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			child := exec.Command(os.Args[0], "-test.run", "^TestTheBaseArmTakesOnlyAPaneLaunchedWithItsOwnRoleText$", "-test.count=1")
-			child.Env = append(os.Environ(), promptFileChildEnv+"="+dir)
-			out, err := child.CombinedOutput()
-			if failed := err != nil; failed != tc.fails {
-				t.Fatalf("the base arm's check of a pane launched with %s failed %t, want %t; the child said:\n%s", tc.name, failed, tc.fails, out)
-			}
-		})
+		for _, layout := range []string{"", "legacy"} {
+			t.Run(tc.name+"/"+layout, func(t *testing.T) {
+				dir := t.TempDir()
+				file := filepath.Join(dir, "reviewer-system-prompt.md")
+				if err := os.WriteFile(file, []byte(tc.prompt(writeBaseRoleText(t, dir, layout))), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				child := exec.Command(os.Args[0], "-test.run", "^TestTheBaseArmTakesOnlyAPaneLaunchedWithItsOwnRoleText$", "-test.count=1")
+				child.Env = append(os.Environ(), promptFileChildEnv+"="+dir)
+				out, err := child.CombinedOutput()
+				if failed := err != nil; failed != tc.fails {
+					t.Fatalf("the base arm's check of a pane launched with %s failed %t, want %t; the child said:\n%s", tc.name, failed, tc.fails, out)
+				}
+			})
+		}
 	}
 }
 
 const promptFileChildEnv = "APPROVED_VERSION_NEWS_PROMPT_FILE_CHILD"
 
-// promptFileParts is the text this test gives each role prompt part of the reviewer's composition
-// (sessionsOwnParts), by the part's path below the state directory's prompts/.
+// promptFileParts gives each part of the base reviewer's legacy composition a distinct text.
 var promptFileParts = map[string]string{
-	"roles/common.md":   "# A role of the base commit\n\nYou hold one claim of one issue.\n",
-	"roles/pod.md":      "# The pod of the base commit\n\nYou work in a pod of your own.\n",
-	"roles/reviewer.md": "# The reviewer of the base commit\n\nYou review the pull request.\n\n",
+	"roles/core/common.md":        "# The base worker\n\nYou hold one claim.\n\n",
+	"roles/core/reviewer.md":      "# The base reviewer\n\nRead the change.\n\n",
+	"roles/mechanics/headless.md": "# The base runtime\n\nYou work headless.\n\n",
+	"roles/reviewer.md":           "# The base review\n\nReview the pull request.\n\n",
+	"go/reviewer.md":              "# The base daemon review\n\nReport the result.\n\n",
+	"go/worker-common.md":         "# The base daemon worker\n\nFinish your phase.\n\n",
 }
 
 // writeBaseRoleText writes those parts below dir as the base checkout holds them, under
 // packages/daemon/internal/prompts, and answers the role text the base arm composes from them:
 // their bytes in the composition's order, the final newlines dropped, as a launch joins them
 // (runtime.ComposePrompt).
-func writeBaseRoleText(t *testing.T, dir string) string {
+func writeBaseRoleText(t *testing.T, dir, layout string) string {
 	t.Helper()
 	var composed strings.Builder
-	for _, part := range sessionsOwnParts[composedRole{claim.RoleReviewer, false}] {
+	for _, part := range []string{"roles/core/common.md", "roles/core/reviewer.md", "roles/mechanics/headless.md",
+		"roles/reviewer.md", "go/reviewer.md", "go/worker-common.md"} {
 		body, held := promptFileParts[part]
 		if !held {
 			t.Fatalf("the reviewer's composition holds %s, which this test writes no text for", part)
 		}
-		path := filepath.Join(dir, "base", "packages", "daemon", "internal", "prompts", filepath.FromSlash(part))
+		path := filepath.Join(dir, "base", "packages", "daemon", "internal", "prompts", layout, filepath.FromSlash(part))
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
 		}

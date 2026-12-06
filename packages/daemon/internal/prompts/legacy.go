@@ -60,7 +60,7 @@ func legacyArchitect(isRoot bool) string {
 	return "architect.md"
 }
 
-// roleParts preserves main's fragment order. The built-in role set is shared with Compose.
+// legacyRoleParts preserves main's fragment order. The built-in role set is shared with Compose.
 func legacyRoleParts(role claim.Role, isRoot bool) (shared, daemon []string) {
 	switch role {
 	case claim.RoleArchitect:

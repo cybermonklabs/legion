@@ -25,7 +25,7 @@ body: |-
     `POST /legion/v1/controller/secret` answers `watchedWorkflows` too, `[]` for none, and `legion
     controller start` refuses an answer without it, asking to upgrade the daemon. Each launch
     form's controller prompt carries a `Watched workflows:` line naming each entry with its
-    events and saying which of its runs failed, and a project that watches none gets no line.
+    events and naming the conclusions that make a run failed; a project that watches none gets no line.
     `GET /legion/v1/state` never carries the list, and no environment variable carries it. Under
     the sandbox runtime a daemon restarted with another list relaunches its controller into its
     session, and a controller recorded by a daemon before this release is relaunched only once the

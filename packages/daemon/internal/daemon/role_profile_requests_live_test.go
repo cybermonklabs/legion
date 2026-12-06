@@ -43,7 +43,8 @@ const (
 // roleProfileAnswer is the text the stand-in ends every turn it does not script with.
 const roleProfileAnswer = "Role profile proof: the request is recorded."
 
-// roleProfileRequest is one model request the stand-in answered, as the proof reads it back.
+// roleProfileRequest is one model request the stand-in answered. kind and req are fixed before
+// stand-in publication; attribution and file are filled under roleProfileRun.mu and then immutable.
 type roleProfileRequest struct {
 	seq  int
 	at   time.Time
@@ -239,8 +240,6 @@ func (s *roleProfileStandin) ServeHTTP(w http.ResponseWriter, req *http.Request)
 	s.mu.Lock()
 	s.seq++
 	r := &roleProfileRequest{seq: s.seq, at: time.Now(), path: req.URL.Path, body: body}
-	s.requests = append(s.requests, r)
-	s.mu.Unlock()
 	switch {
 	case !strings.HasSuffix(req.URL.Path, "/v1/messages"):
 		r.kind = "count"
@@ -255,8 +254,9 @@ func (s *roleProfileStandin) ServeHTTP(w http.ResponseWriter, req *http.Request)
 	default:
 		r.kind = "turn"
 	}
+	s.requests = append(s.requests, r)
+	s.mu.Unlock()
 	answer := s.run.attribute(r)
-	s.run.writeRequest(r)
 	model := r.req.Model
 	if model == "" {
 		model = roleProfileModel
@@ -438,37 +438,102 @@ func ompListedSkills(system string) ([]string, bool) {
 	return names, true
 }
 
-// namesIn is every name of names that text holds as a whole word: no letter, digit, `-`, `_`,
-// `.` or `:` on either side of it.
-func namesIn(text string, names []string) []string {
-	var found []string
-	for _, name := range names {
-		for rest, offset := text, 0; ; {
-			at := strings.Index(rest, name)
-			if at < 0 {
-				break
+// claudeSkillsHeader opens the system reminder in which Claude Code lists the skills a session can
+// load (measured on Claude Code 2.1.310 in the role-profile proof's first implementer requests).
+const claudeSkillsHeader = "The following skills are available for use with the Skill tool:"
+
+// claudeSkillName is one name of that listing: plugin-qualified (`legion:legion-worker`) or
+// unqualified (a repository's, a deployment's or Claude Code's own skill, such as `dataviz`).
+var claudeSkillName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)*$`)
+
+// claudeListedSkills reads every skill name of each Claude Code skill listing in text, sorted, and
+// false where text holds no listing. It reads from the line claudeSkillsHeader to the reminder's
+// close. An entry is `- <name>: <description>` or `- <name>` alone; a line that does not open
+// with `- ` continues the entry above it. It takes no name from a catalog the proof knows, so an
+// unqualified or plugin-qualified external skill reaches otherSkills' compared list. A bullet of
+// any other reminder, such as Claude Code's agent types, is no skill.
+func claudeListedSkills(text string) ([]string, bool) {
+	var names []string
+	found, listing := false, false
+	for line := range strings.SplitSeq(text, "\n") {
+		switch {
+		case line == claudeSkillsHeader:
+			found, listing = true, true
+		case !listing:
+		case strings.HasPrefix(line, "</system-reminder>"):
+			listing = false
+		default:
+			entry, isEntry := strings.CutPrefix(line, "- ")
+			if !isEntry {
+				continue
 			}
-			start, end := offset+at, offset+at+len(name)
-			// A name ends at a byte no name is spelled with, or at the colon that a listing puts
-			// between a name and its description (Claude Code's `- legion:legion-retro: Use when…`).
-			if !nameRune(text, start-1) && (!nameRune(text, end) || strings.HasPrefix(text[end:], ": ")) {
-				found = append(found, name)
-				break
+			name, _, _ := strings.Cut(entry, ": ")
+			if claudeSkillName.MatchString(name) {
+				names = append(names, name)
 			}
-			rest, offset = rest[at+1:], offset+at+1
 		}
 	}
-	slices.Sort(found)
-	return slices.Compact(found)
+	slices.Sort(names)
+	return slices.Compact(names), found
 }
 
-// nameRune is whether text's byte at i is one a skill or agent name is spelled with.
-func nameRune(text string, i int) bool {
-	if i < 0 || i >= len(text) {
-		return false
+// claudeSkillListingCapture is the shape of the user message text a Claude Code first request of
+// the role-profile proof carries, cut from the implementer's capture: the agent-type reminder, whose
+// bullets are no skills, then the skill listing. Its two %s are an external plugin's skill and an
+// unqualified skill outside every catalog the proof knows. The text after the listing is prompt.
+var claudeSkillListingCapture = strings.Join([]string{
+	"<system-reminder>",
+	"Available agent types for the Agent tool:",
+	"- general-purpose: General-purpose agent for researching complex questions.",
+	"- legion:oracle: Strategic technical advisor. Read-only. Use for architecture decisions, hard tradeoffs,",
+	"and complex debugging where correctness matters more than speed. (Tools: Read)",
+	"</system-reminder>",
+	"<system-reminder>",
+	claudeSkillsHeader,
+	"",
+	"- claude-envoy:dispatch: Use when you first use dispatch in a session: a message, comment, ask, artifact, document edit, claim or status change.",
+	"- legion:legion-retro: Use when the Legion daemon starts you, the implementer, on Phase: retro after the task's last step passed.",
+	"- legion:legion-worker",
+	"- %s: An external plugin's skill.",
+	"- dataviz: Use this skill whenever you are about to create ANY chart, graph, plot, dashboard, or data visualization.",
+	"- claude-api: Reference for the Claude API / Anthropic SDK — model ids, pricing, params, streaming, tool use.",
+	"TRIGGER — read BEFORE opening the target file; don't skip because it looks like a one-liner.",
+	"- %s: An unqualified skill of the repository or the deployment.",
+	"- init",
+	"</system-reminder>",
+	"- prompt-bullet: An ordinary bullet of the task, after every reminder.",
+}, "\n")
+
+// Each external skill reaches otherSkills' compared list, unqualified and plugin-qualified: a
+// change of either alone changes the list checkSkills records. Agent types and ordinary bullets
+// are no skills, and a text with no listing is reported as none.
+func TestClaudeSkillListsKeepEveryExternalSkill(t *testing.T) {
+	t.Parallel()
+	known := []string{"legion:legion-retro", "legion:legion-worker"}
+	others := func(plugin, unqualified string) []string {
+		t.Helper()
+		listed, found := claudeListedSkills(fmt.Sprintf(claudeSkillListingCapture, plugin, unqualified))
+		if !found {
+			t.Fatal("the capture's skill listing was not found")
+		}
+		return subtract(listed, intersect(listed, known))
 	}
-	c := text[i]
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' || c == ':'
+	base := others("orchard:harvest-weather", "repository-release-notes")
+	want := []string{"claude-api", "claude-envoy:dispatch", "dataviz", "init", "orchard:harvest-weather", "repository-release-notes"}
+	if !slices.Equal(base, want) {
+		t.Fatalf("the skills of other sources = %v, want %v", base, want)
+	}
+	for _, changed := range []struct{ name, plugin, unqualified string }{
+		{"plugin-qualified", "orchard:soil-report", "repository-release-notes"},
+		{"unqualified", "orchard:harvest-weather", "deployment-runbook"},
+	} {
+		if got := others(changed.plugin, changed.unqualified); slices.Equal(base, got) {
+			t.Errorf("changing only the %s external skill left otherSkills' compared list %v", changed.name, got)
+		}
+	}
+	if listed, found := claudeListedSkills("- dataviz: a bullet with no skill listing\n"); found || len(listed) != 0 {
+		t.Fatalf("a text with no skill listing read %v, found %t; want none", listed, found)
+	}
 }
 
 // frontmatter is a Markdown file's YAML front matter, decoded, and its body after it.

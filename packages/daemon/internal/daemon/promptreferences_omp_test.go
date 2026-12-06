@@ -223,9 +223,9 @@ func packedPlugin(t *testing.T, name string) string {
 // the community packages the manifest bundles. That script packs in a staged copy of the
 // checkout, so parallel pack calls never modify the source manifest.
 //
-// One pack of a release serves every test that asks for it, since a pack is a bun build and a
-// tarball of the packages the release bundles, and the last test holding it removes the pack's
-// directory, which lies outside every test's own and would otherwise outlive the run.
+// A pack is shared while at least one test holds it, since packing builds Bun bundles and
+// tarballs. The last holder removes the pack's directory, which lies outside every test's own
+// and would otherwise outlive the run.
 func packedRelease(t *testing.T, name string) string {
 	t.Helper()
 	packs.Lock()

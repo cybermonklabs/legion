@@ -32,7 +32,7 @@ func alertsLeaveController(alertTopic string) bool { return alertTopic != "" }
 // alertTopic is the topic of w's alert route: "" for a route with none, and for a daemon with no
 // workflow (no dispatch_url), which has no outbox and no GitHub intake to raise an alert from.
 func (w *workflowRuntime) alertTopic() string {
-	if w == nil || w.alerts == nil {
+	if w == nil {
 		return ""
 	}
 	return w.alerts.Topic()

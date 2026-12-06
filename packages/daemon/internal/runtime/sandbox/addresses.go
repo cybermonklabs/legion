@@ -162,21 +162,11 @@ func addressDigest(value string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// recordFor is the record of the addresses a generation of role started now is handed, encoded as
-// its annotation holds it. enrolled is the launch's own enrollment decision for the pod that
-// generation runs in (launch.enrolls, Runtime.enrollsIn), so a generation started in a kept pod
-// that carries no enrollment is recorded as carrying no broker URL — which is what it was handed.
-// dispatchToken is whether the generation's start carries DISPATCH_TOKEN, the launch's own
-// Dispatch decision (prepare's bearer, dispatchCredential's transition token).
-func (r *Runtime) recordFor(role claim.Role, generation uint64, enrolled, dispatchToken bool) (string, error) {
-	return r.launchRecord(role, generation, enrolled, dispatchToken, r.controllerRoleProfile)
-}
-
-// launchRecord is recordFor with profile, the role profile the launch itself carries
-// (runtime.SpawnSpec.RoleProfile), as the controller's runtime.RoleProfileVariable entry, so each
-// generation's record names the profile of its own launch, written at its start. The entry is
-// `{"variable": "LEGION_ROLE_PROFILE", "name": "<legacy or rebuilt>", "sha256": "<sha256 of that
-// word>"}`, a deployment's check of its controller reads it, and no other role's record holds one.
+// launchRecord encodes the addresses a generation of role is handed in its annotation.
+// enrolled and dispatchToken are the launch's own broker enrollment and Dispatch bearer
+// decisions, so a kept pod records what this generation actually receives.
+// profile is the launch's own runtime.SpawnSpec.RoleProfile, recorded only for the controller
+// as its runtime.RoleProfileVariable entry: the word and its sha256, never the current setting.
 func (r *Runtime) launchRecord(role claim.Role, generation uint64, enrolled, dispatchToken bool, profile string) (string, error) {
 	record := addressRecord{Generation: generation, DispatchToken: &dispatchToken}
 	for _, a := range r.environmentAddresses(role, enrolled) {

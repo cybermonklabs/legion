@@ -1,16 +1,12 @@
 package api
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"regexp"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // StallStoppedRequest is `POST /legion/v1/stall/stopped`' body (entry 20261130090804,
@@ -94,13 +90,7 @@ func (s *server) stallStopped(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	report := string(grant.Claim) + ":" + req.ToolCallID + ":" + req.Stop
-	if err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		fresh, err := s.records.MarkProcessed(ctx, tx, stallStoppedSource, report)
-		if err != nil || !fresh {
-			return err
-		}
-		return s.records.Enqueue(ctx, tx, row)
-	}); err != nil {
+	if err := s.enqueueOnce(r.Context(), stallStoppedSource, report, row); err != nil {
 		s.logRequestFailure(r, err, "api: queue a stopped stall watch's alert", "issue", grant.Issue)
 		s.writeFailure(w, r, http.StatusInternalServerError, "STALL_STOPPED_UNAVAILABLE", "could not queue the stopped stall watch's alert")
 		return

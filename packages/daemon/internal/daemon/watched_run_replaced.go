@@ -7,6 +7,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
@@ -23,6 +25,7 @@ const watchedRunsPage = 30
 // repository under (repositories.serving). Any failure, a mint the App has no installation for
 // among them, is returned, and the cancelled run then alerts naming it.
 func (w *workflowRuntime) watchedRunReplaced(ctx context.Context, run intake.WatchedRun) (bool, error) {
+	ctx = githubrate.WithCaller(ctx, callerWatchedRun)
 	repository := w.repositories.serving(run.Workflow.Repository)
 	github, err := implementClient(ctx, w.tokens, w.githubAPI, repository)
 	if err != nil {

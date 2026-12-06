@@ -11,7 +11,7 @@ type RoleProfile string
 // in: the runtimes, which this package reads, name both, so each word is written once.
 const (
 	RoleProfileLegacy   RoleProfile = runtime.LegacyRoleProfile
-	RoleProfileRebuilt  RoleProfile = "rebuilt"
+	RoleProfileRebuilt  RoleProfile = runtime.RebuiltRoleProfile
 	RoleProfileVariable             = runtime.RoleProfileVariable
 )
 
@@ -21,4 +21,9 @@ func (p RoleProfile) Word() string {
 		return string(RoleProfileLegacy)
 	}
 	return string(p)
+}
+
+// Known reports whether p selects a supported catalog, including the omitted legacy default.
+func (p RoleProfile) Known() bool {
+	return p == "" || p == RoleProfileLegacy || p == RoleProfileRebuilt
 }

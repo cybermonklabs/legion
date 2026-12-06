@@ -96,8 +96,8 @@ func New(stateDir string, profiles ...config.RoleProfile) (*Composer, error) {
 	if len(profiles) > 1 {
 		return nil, fmt.Errorf("role prompt: expected one profile")
 	}
-	if len(profiles) == 1 && profiles[0] != "" {
-		profile = profiles[0]
+	if len(profiles) == 1 {
+		profile = config.RoleProfile(profiles[0].Word())
 	}
 	if profile == config.RoleProfileLegacy {
 		legacy, err := newLegacy(stateDir)
@@ -254,8 +254,9 @@ func (c *Composer) prompt(role claim.Role, variant roleVariant) Parts {
 	return Parts{RolePromptPaths: []string{c.assembled[rolePromptKey{role, variant}]}}
 }
 
-// ComposeStep gives a deployment-defined role the pod guidance, its own prompt, and the
-// shared role guidance. The runtime adds addressing and deployment instructions.
+// ComposeStep puts a deployment-defined role's own prompt between its profile's shared guidance:
+// headless mechanics and worker-common under legacy, pod and common under rebuilt.
+// The runtime adds addressing and deployment instructions.
 func (c *Composer) ComposeStep(promptFile string) Parts {
 	if c.legacy != nil {
 		return c.legacy.step(promptFile)

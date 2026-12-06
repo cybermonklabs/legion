@@ -695,6 +695,7 @@ func TestControllerSecretResponseGolden(t *testing.T) {
 		Secret:           "Q2FwYWJpbGl0eUZvclRoZUNvbnRyb2xsZXI",
 		DesignGateSteps:  []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
 		WatchedWorkflows: goldenWatchedWorkflows,
+		RoleProfile:      config.RoleProfileRebuilt.Word(),
 		RepositoryRole:   "# Controller\n\nAnswer each request in its thread.\n",
 	})
 }

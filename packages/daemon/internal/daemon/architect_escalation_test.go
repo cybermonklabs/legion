@@ -38,40 +38,7 @@ func TestAnArchitectsEscalationReachesTheControllerOnce(t *testing.T) {
 	handler := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: "legion", DispatchProject: "LEGION",
 		Pool: runner.pool, Record: runner.records, Grants: grants, Log: quietLogger()}).Handler
 
-	// grantOf is the grant of role's claim on the root, launched and brought up as its process
-	// brings it up: the hello, the registration of its session and its ready.
-	grantOf := func(role claim.Role) string {
-		t.Helper()
-		token := mustClaimToken(t, root.Key, role)
-		machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Tree, Issue: root.Key,
-			Role: role, State: supervise.StateQueued}, "")
-		if err != nil {
-			t.Fatalf("create the %s's claim: %v", role, err)
-		}
-		sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-		if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
-			t.Fatalf("spawn the %s: %v", role, err)
-		}
-		machine.Wait()
-		generation := machine.Claim().Generation
-		session := "ses-" + string(role)
-		for _, ev := range []supervise.Event{
-			supervise.StreamHello{Claim: token, Generation: generation},
-			supervise.RequestRegister{Claim: token, Generation: generation, Session: session, SessionFile: "/tmp/" + session + ".jsonl",
-				CapabilityHash: []byte("capability-of-" + session)},
-			supervise.RequestReady{Claim: token, Generation: generation, Session: session},
-		} {
-			if err := machine.Handle(ctx, ev); err != nil {
-				t.Fatalf("bring up the %s: handle %T: %v", role, ev, err)
-			}
-		}
-		machine.Wait()
-		grant, err := grants.Mint(machine.Claim())
-		if err != nil {
-			t.Fatalf("mint the %s's grant: %v", role, err)
-		}
-		return grant.ID
-	}
+	grantOf := func(role claim.Role) string { return noticeGrant(t, ctx, sup, grants, root, role) }
 	const reason = "stop the implementer of LEGION-208: it rewrites the schema the spec keeps"
 	escalate := func(grant, requestID string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -83,27 +50,8 @@ func TestAnArchitectsEscalationReachesTheControllerOnce(t *testing.T) {
 		handler.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodPost, "/legion/v1/escalations", bytes.NewReader(body)))
 		return recorder
 	}
-	queued := func() int {
-		t.Helper()
-		var rows int
-		if err := runner.pool.QueryRow(ctx, "select count(*) from outbox where kind = $1",
-			string(record.OutboxKindControllerNotice)).Scan(&rows); err != nil {
-			t.Fatalf("count the queued controller notices: %v", err)
-		}
-		return rows
-	}
-	drain := func() {
-		t.Helper()
-		rows, err := runner.listDue(ctx, "", []record.OutboxKind{record.OutboxKindControllerNotice}, time.Now().UTC())
-		if err != nil {
-			t.Fatalf("list the due controller notices: %v", err)
-		}
-		for _, row := range rows {
-			if err := runner.runRow(ctx, row); err != nil {
-				t.Fatalf("run the controller notice row %d: %v", row.ID, err)
-			}
-		}
-	}
+	queued := func() int { return outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindControllerNotice) }
+	drain := func() { drainControllerNotices(t, runner) }
 	const first, second = "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e", "7d1e2f3a-5b6c-4d7e-8f90-a1b2c3d4e5f6"
 
 	refused := escalate(grantOf(claim.RoleImplementer), first)
@@ -153,5 +101,40 @@ func TestAnArchitectsEscalationReachesTheControllerOnce(t *testing.T) {
 	}
 	if rows := queued(); rows != 1 {
 		t.Fatalf("%d controller notices queued by a second escalation, want one", rows)
+	}
+}
+
+// noticeGrant brings up role's claim on root and mints the grant its notice route redeems.
+func noticeGrant(t *testing.T, ctx context.Context, sup *supervisor, grants *credential.Grants, root record.Issue, role claim.Role) string {
+	t.Helper()
+	token := mustClaimToken(t, root.Key, role)
+	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Tree, Issue: root.Key,
+		Role: role, State: supervise.StateQueued}, "")
+	if err != nil {
+		t.Fatalf("create the %s's claim: %v", role, err)
+	}
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+		t.Fatalf("spawn the %s: %v", role, err)
+	}
+	readyUpAs(ctx, t, machine, token, "ses-"+string(role))
+	grant, err := grants.Mint(machine.Claim())
+	if err != nil {
+		t.Fatalf("mint the %s's grant: %v", role, err)
+	}
+	return grant.ID
+}
+
+func drainControllerNotices(t *testing.T, runner *outbox) {
+	t.Helper()
+	ctx := context.Background()
+	rows, err := runner.listDue(ctx, "", []record.OutboxKind{record.OutboxKindControllerNotice}, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("list the due controller notices: %v", err)
+	}
+	for _, row := range rows {
+		if err := runner.runRow(ctx, row); err != nil {
+			t.Fatalf("run the controller notice row %d: %v", row.ID, err)
+		}
 	}
 }

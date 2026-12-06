@@ -18,6 +18,7 @@ package supervise
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -190,6 +191,14 @@ const (
 	SessionLossNotResumedByID SessionLoss = "not-resumed-by-id"
 	// SessionLossClaudeNoFile: a Claude Code claim records a session with no transcript file.
 	SessionLossClaudeNoFile SessionLoss = "claude-no-file"
+	// SessionLossProfileChanged: a Claude Code claim records a session whose last launch ran
+	// another role profile than this launch (Claim.LaunchProfile, runtime.SpawnSpec.RoleProfile).
+	// A resumed Claude Code session keeps the system prompt of its earlier launch whatever
+	// `--append-system-prompt-file` names — measured on Claude Code 2.1.310 by the tmux
+	// role-profile proof (scripts/e2e/role-profile-tmux.sh), whose implementer resumed after a
+	// switch from rebuilt to legacy sent the rebuilt composition with the legacy file named — so a
+	// resume would run the other profile's roles. Nothing of the session was deleted.
+	SessionLossProfileChanged SessionLoss = "profile-changed"
 )
 
 // Claim is one role claim as the supervisor holds and persists it.
@@ -677,13 +686,14 @@ type Claim struct {
 	ReviewLaunchHead       string
 	ReviewLaunchGeneration uint64
 	// LaunchProfile is the role profile the claim's launch at Generation runs
-	// (runtime.SpawnSpec.RoleProfile: `legacy` or `rebuilt`), "" where no launch of this
-	// generation recorded one. spawnSpec sets it from the spec it builds, and the store writes it
-	// into that launch's claim_launches row in the statement that adds the row, which never
-	// changes it after (store's upsertClaim); a claim read from the store carries the row's,
-	// "" for a row an earlier release added. So each launch names the profile it was started on,
-	// whatever the setting is when it is read: what a step's record names of its agent's launch
-	// (internal/daemon's stepAgent) and what the daemon answers of the claim.
+	// (runtime.SpawnSpec.RoleProfile: `legacy` or `rebuilt`). spawnSpec sets it from the spec it
+	// builds, and the store writes it into that launch's claim_launches row in the statement that
+	// adds the row, which never changes it after (store's upsertClaim). A claim read from the store
+	// carries the row of its latest launch, the highest generation that holds one — a generation
+	// whose launch recorded no process has none — and "" where that row names none (a row an
+	// earlier release added) or the claim has no row. So each launch names the profile it was
+	// started on, whatever the setting is when it is read: what a step's record names of its
+	// agent's launch (internal/daemon's stepAgent) and what the daemon answers of the claim.
 	LaunchProfile string
 	// UpdateRound is the update round this claim is in, and "" when none is open: the round's
 	// identity and its kind in one string. PodRoundPrefix and the pod's uid is the drift round of
@@ -1982,6 +1992,15 @@ type Machine struct {
 	// it, and the reason the claim stores with the abandoned session (Claim.Abandoned) still tells
 	// the fresh agent at its first task.
 	lostCause SessionLoss
+	// launchedProfile is the role profile of the claim's last launch that started a process, as
+	// that launch recorded it (Claim.LaunchProfile): the row's where the machine was built over one
+	// (build), and then each launch this machine starts (launchTries). A Claude Code launch
+	// compares it with its own profile to tell whether a resume would keep another profile's
+	// system prompt (start). Claim.LaunchProfile itself is no such record while a launch runs:
+	// spawnSpec replaces it at every build, the build of a try that starts nothing included, so
+	// after a try whose session hold the store did not answer or refused it names a profile no
+	// process ran.
+	launchedProfile string
 	// reviewRaising is whether a relaunch this machine raised for a reviewer's head
 	// (raiseReviewRelaunch, ReviewHeadMoved) is still to be decided, so a send that finds the
 	// heads apart again meanwhile raises none of its own; the decision of the relaunch's event
@@ -2521,7 +2540,7 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 // registered in are the row's joined with those memory holds, none for a new machine; a load of
 // the claim's pod is adopted only where the machine holds none (adoptPodLoad).
 func (m *Machine) build(c Claim) {
-	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
+	m.claim, m.rowState, m.sessionFrom, m.launchedProfile = copyClaim(c), c.State, c.Generation, c.LaunchProfile
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
 	m.send, m.helloDuringSend, m.heldSend, m.unsaved, m.owedWrite = nil, false, "", false, nil
@@ -4387,6 +4406,8 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			// launch of the claim is that start's (Claim.Start).
 			m.claim.Locator, m.claim.Start = &loc, StartWork{}
 			m.claim.WorkingRepository = m.workingRepository(starting, loc, specRepository)
+			// The profile this process runs is the last launch's from here (launchedProfile).
+			m.launchedProfile = m.claim.LaunchProfile
 			m.leftPodRoundAt(loc)
 			m.armBoot()
 			m.log.Info("supervise: launched", "generation", m.claim.Generation, "incarnation", loc.Incarnation,
@@ -4888,7 +4909,22 @@ const (
 // the repository of the spec it started that process with, which the launch records as the one
 // the process works where the place it runs in names none (workingRepository):
 //
-//   - A claim that records a session file resumes that file.
+//   - A claim that records a session file resumes that file, but for a Claude Code claim whose
+//     last launch ran another role profile than this one: a resumed Claude Code session keeps the
+//     system prompt of its earlier launch whatever this launch names (SessionLossProfileChanged),
+//     so it would run the other profile's roles. Such a claim holds its session's names as a
+//     resume does (holdRecorded, below), then forgets the session and spawns a fresh agent in the
+//     same try, charged nothing (startFresh), and the forget's line names the launch's
+//     generation and both profiles. The last launch's profile is that of the claim's last launch
+//     that started a process (Machine.launchedProfile), which a try that starts nothing leaves as
+//     it was, and a record that names none reads as legacy, the roles every launch before the
+//     profile ran (runtime.LegacyRoleProfile); this launch's is its spec's
+//     (runtime.SpawnSpec.RoleProfile). A machine built over a stored claim takes the profile of
+//     the claim's latest claim_launches row, whatever generation the claim stands at: a
+//     generation whose launch a daemon stop cut short before its process was written has no row,
+//     and the session the claim records is that of the latest launch that has one. An Oh My Pi
+//     claim resumes on another profile as on its own: Oh My Pi reads the prompt file each launch
+//     names.
 //   - A claim that records a session and no file resumes the session by its id alone
 //     (resumeByID), and spawns no fresh agent while it records the session: the fence would
 //     refuse that agent's registration as another session (claim.SameAgentRefusal), and the
@@ -4924,21 +4960,27 @@ const (
 // id the file it finds is named for (holdByID). One another claim holds is refused here, as a
 // launch failure the caller charges, and nothing starts under it.
 func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
+	launched := cmp.Or(m.launchedProfile, runtime.LegacyRoleProfile)
 	spec, err := m.spawnSpec(ctx, token, false)
 	if err != nil {
 		return runtime.Locator{}, wayNone, ghrepo.Repository{}, err
 	}
+	claude := runtime.Of(spec.Backend) == runtime.BackendClaude
 	switch {
 	case m.claim.SessionFile == "" && m.claim.Session == "":
 		loc, err := m.spawn(ctx, spec)
 		return loc, wayNone, spec.Repository, err
-	case m.claim.SessionFile == "" && runtime.Of(spec.Backend) == runtime.BackendClaude:
+	case m.claim.SessionFile == "" && claude:
 		return m.startFresh(ctx, token, SessionLossClaudeNoFile, nil)
 	case m.claim.SessionFile == "":
 		return m.resumeByID(ctx, token, spec)
 	}
 	if err := m.holdRecorded(ctx, m.claim.Session, m.claim.SessionFile); err != nil {
 		return runtime.Locator{}, wayFile, ghrepo.Repository{}, err
+	}
+	if profile := spec.RoleProfile(); claude && profile != launched {
+		return m.startFresh(ctx, token, SessionLossProfileChanged, nil,
+			"generation", m.claim.Generation, "lastLaunchProfile", launched, "launchProfile", profile)
 	}
 	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
 	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
@@ -5059,7 +5101,9 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 // answer is the runtime's answer that led to the forget, nil for a Claude Code claim's, which
 // asked the runtime nothing. It is a far side's error text, so the line carries it as the claim
 // keeps one (logFarSideError). Only the texts of a session no store holds (SessionLossGone) carry
-// that kept text; the texts of the other two causes carry no answer (forgetWords).
+// that kept text; the texts of the other causes carry no answer (forgetWords). fields are what the
+// line names beside the session and its file: the generation and the two profiles of a forget for
+// a changed role profile (start).
 //
 // The workflow is told once, by the launch's next claim write, whatever its spawn answered: the
 // report joins the acts that wait for the claim's record (awaitRecord, afterRecord.lost), and the
@@ -5073,12 +5117,13 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 // launches that follow the forget, which Machine.lostCause names and says until when, so each of
 // them is built for a claim that knows its session was forgotten, and the agent that comes up is
 // told in its own prompt rather than left to infer it from an empty transcript.
-func (m *Machine) startFresh(ctx context.Context, token string, cause SessionLoss, answer error) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
+func (m *Machine) startFresh(ctx context.Context, token string, cause SessionLoss, answer error, fields ...any) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
 	line, kept := forgetLine(cause), ""
+	fields = append([]any{"session", m.claim.Session, "sessionFile", m.claim.SessionFile}, fields...)
 	if answer != nil {
-		kept = m.logFarSideError(ctx, slog.LevelWarn, line, answer, "session", m.claim.Session, "sessionFile", m.claim.SessionFile)
+		kept = m.logFarSideError(ctx, slog.LevelWarn, line, answer, fields...)
 	} else {
-		m.log.Warn(line, "session", m.claim.Session, "sessionFile", m.claim.SessionFile)
+		m.log.Warn(line, fields...)
 	}
 	why, detail := forgetWords(cause, m.claim.Session, kept)
 	m.forgetSession(why)
@@ -5126,14 +5171,16 @@ func (m *Machine) workingRepository(ctx context.Context, loc runtime.Locator, la
 // it keeps the words it had before there was a cause, with the prefix a production check reads
 // ("supervise: the recorded session is found nowhere"). startFresh writes the runtime's answer
 // beside it, which for a session the pod's launcher could not look up names the pod, and writes
-// none for a Claude Code claim's session with no file (SessionLossClaudeNoFile): the runtime was
-// asked nothing.
+// none for a Claude Code claim's session with no file (SessionLossClaudeNoFile) or whose last
+// launch ran another role profile (SessionLossProfileChanged): the runtime was asked nothing.
 func forgetLine(cause SessionLoss) string {
 	switch cause {
 	case SessionLossNotResumedByID:
 		return "supervise: the pod's launcher cannot look the recorded session up by its id, and Oh My Pi did not resume it by that id, so the claim forgets it and starts a fresh agent, charged nothing"
 	case SessionLossClaudeNoFile:
 		return "supervise: a Claude Code claim records a session and no transcript file, so the claim forgets it and starts a fresh agent, charged nothing"
+	case SessionLossProfileChanged:
+		return "supervise: this Claude Code claim's last launch ran another role profile than this launch, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the claim forgets the session and starts a fresh agent, charged nothing"
 	}
 	return "supervise: the recorded session is found nowhere the runtime can resume it, so the claim starts a fresh agent, charged nothing"
 }
@@ -5146,7 +5193,9 @@ func forgetLine(cause SessionLoss) string {
 // look up, neither says that the session was lost or that no store holds it, and neither carries
 // the answer, which could: nothing of the session was deleted, and a store may still hold it. For
 // a Claude Code claim's session with no file (SessionLossClaudeNoFile), both say that the claim
-// recorded the session with no transcript file.
+// recorded the session with no transcript file. For a Claude Code session whose last launch ran
+// another role profile (SessionLossProfileChanged), both say that the project's role profile
+// changed and that a resumed Claude Code session keeps the system prompt of its earlier launch.
 func forgetWords(cause SessionLoss, session, answer string) (why, detail string) {
 	switch cause {
 	case SessionLossNotResumedByID:
@@ -5155,6 +5204,9 @@ func forgetWords(cause SessionLoss, session, answer string) (why, detail string)
 	case SessionLossClaudeNoFile:
 		return fmt.Sprintf("a Claude Code claim recorded the session %s with no transcript file, so the launch cannot resume it", session),
 			fmt.Sprintf("this Claude Code claim recorded the session %s with no transcript file, so the launch cannot resume it, and it runs a fresh agent that has read none of its own earlier work", session)
+	case SessionLossProfileChanged:
+		return "the project's role profile changed since this claim's last launch, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the launch starts a new session on the role's current instructions",
+			fmt.Sprintf("the project's role profile changed since this Claude Code claim's last launch, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the launch left the session %s behind, and it runs a fresh agent that has read none of its own earlier work", session)
 	}
 	return "no session store the runtime could resume it from holds it any more: " + answer,
 		fmt.Sprintf("the session %s this claim recorded is in no session store the runtime could resume it from, so it runs a fresh agent that has read none of its own earlier work: %s", session, answer)

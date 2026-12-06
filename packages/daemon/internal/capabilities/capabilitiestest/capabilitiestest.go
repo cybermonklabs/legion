@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 )
@@ -107,13 +106,12 @@ const ClaudeCodeLock = `{
 func ClaudeRoot(t testing.TB, contract string) string {
 	t.Helper()
 	files := map[string]string{
-		"package.json":                      `{"name":"@sjawhar/claude-envoy","version":"1.0.0","legion":{"daemonApiVersion":` + contract + `}}`,
-		"dist/envoy-channel.js":             "// the channel server\n",
-		"legion/.claude-plugin/plugin.json": `{"name":"legion"}`,
+		"package.json":          `{"name":"@sjawhar/claude-envoy","version":"1.0.0","legion":{"daemonApiVersion":` + contract + `}}`,
+		"dist/envoy-channel.js": "// the channel server\n",
 	}
-	for _, role := range claim.Roles {
-		for _, dir := range claudelaunch.RolePluginDirs("", role, "rebuilt") {
-			files[filepath.Join(dir, ".claude-plugin", "plugin.json")] = `{"name":"` + filepath.Base(dir) + `"}`
+	for _, file := range claudelaunch.PluginFiles() {
+		if file != "dist/envoy-channel.js" {
+			files[file] = `{"name":"` + filepath.Base(filepath.Dir(filepath.Dir(file))) + `"}`
 		}
 	}
 	return writeTree(t, files)

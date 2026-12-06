@@ -5,8 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // TestAPullRequestMergesOnlyOnceItsCheckPasses opens a pull request whose head's check fails, is
@@ -90,5 +96,90 @@ func TestAPullRequestMergesOnlyOnceItsCheckPasses(t *testing.T) {
 	}
 	if sha, _, _, _ := pulls.CheckRef("no-such-branch"); sha != "" {
 		t.Fatalf("CheckRef(no-such-branch) = %q, want none", sha)
+	}
+}
+
+// Pull and check responses are read while the background check completes and a merge writes
+// the pull's state. The combined status must describe one locked snapshot, not a conclusion
+// from after its output was read. Run this path under the race detector too.
+func TestPullResponsesStayConsistentWhileChecksFinishAndMerge(t *testing.T) {
+	repo := GitRepository(t, "scratch", "concurrent", "main")
+	release := filepath.Join(t.TempDir(), "finish-check")
+	repo.Commit(t, "fix", map[string]string{
+		"check.sh": "while [ ! -f " + strconv.Quote(release) + " ]; do sleep 0.01; done\nprintf 'check passed\\n'\n",
+	}, "a checked change")
+	pulls := NewPulls(repo, "check.sh", "scratch-check", time.Minute)
+	call := func(method, path string, body any) (int, map[string]any) {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			t.Error(err)
+			return 0, nil
+		}
+		response := httptest.NewRecorder()
+		if !pulls.Handler(response, httptest.NewRequest(method, "/repos/scratch/concurrent"+path, bytes.NewReader(encoded))) {
+			t.Errorf("Pulls did not serve %s %s", method, path)
+		}
+		var answer map[string]any
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+			t.Errorf("%s %s answered %s: %v", method, path, response.Body, err)
+		}
+		return response.Code, answer
+	}
+	if status, answer := call(http.MethodPost, "/pulls", map[string]string{"title": "fix", "head": "fix", "base": "main"}); status != http.StatusCreated {
+		t.Fatalf("create = %d %v, want 201", status, answer)
+	}
+	stop := make(chan struct{})
+	started := make(chan struct{}, 4)
+	var readers sync.WaitGroup
+	readers.Add(4)
+	for range 4 {
+		go func() {
+			defer readers.Done()
+			first := true
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if status, answer := call(http.MethodGet, "/pulls/1", nil); status != http.StatusOK {
+					t.Errorf("read = %d %v, want 200", status, answer)
+				}
+				if status, answer := call(http.MethodGet, "/commits/fix/check-runs", nil); status != http.StatusOK || answer["total_count"] != float64(1) {
+					t.Errorf("check-runs = %d %v, want 200 with one check", status, answer)
+				}
+				status, answer := call(http.MethodGet, "/commits/fix/status", nil)
+				if status != http.StatusOK || answer["total_count"] != float64(1) {
+					t.Errorf("combined status = %d %v, want 200 with one status", status, answer)
+				} else if answer["state"] == "success" {
+					statuses := answer["statuses"].([]any)
+					if description := statuses[0].(map[string]any)["description"]; description != "check passed" {
+						t.Errorf("successful combined status describes %v, want check passed", description)
+					}
+				}
+				if first {
+					started <- struct{}{}
+					first = false
+				}
+			}
+		}()
+	}
+	defer func() { close(stop); readers.Wait() }()
+	for range 4 {
+		testwait.Receive(t, "a reader observes the in-progress check", started)
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sha := repo.Head(t, "fix")
+	testwait.Eventually(t, "the concurrent pull's check passes", func() bool {
+		status, conclusion, _, ok := pulls.CheckOf(sha)
+		return ok && status == "completed" && conclusion == "success"
+	})
+	if status, answer := call(http.MethodPut, "/pulls/1/merge", nil); status != http.StatusOK || answer["merged"] != true {
+		t.Fatalf("merge = %d %v, want 200 merged", status, answer)
+	}
+	if status, answer := call(http.MethodGet, "/pulls/1", nil); status != http.StatusOK || answer["state"] != "closed" || answer["merged"] != true {
+		t.Fatalf("read after merge = %d %v, want the closed merged pull", status, answer)
 	}
 }

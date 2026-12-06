@@ -395,11 +395,12 @@ const legionClaimView = z.object({
    * with no such key at all (the daemon's `withoutLeakCheckCause`), so every reader takes it as
    * optional. */
   leakCheckCause: nonEmptyString.optional(),
-  /** The role profile the claim's launch at its generation ran, `legacy` or `rebuilt`, as that
-   * launch's claim_launches row names it; absent where the row names none, a launch of a release
-   * before the profile among them. It is the launch's, never the project's setting at the read. A
-   * caller whose contract is below the daemon entry `launch-profile` is served the state with no
-   * such key (the daemon's `withoutLaunchProfile`), so every reader takes it as optional. */
+  /** The role profile the claim's latest launch ran, `legacy` or `rebuilt`, as the claim_launches
+   * row of the highest generation that holds one names it; absent where that row names none, a
+   * launch of a release before the profile, or the claim has no launch recorded. It is the
+   * launch's, never the project's setting at the read. A caller whose contract is below the daemon
+   * entry `launch-profile` is served the state with no such key (the daemon's
+   * `withoutLaunchProfile`), so every reader takes it as optional. */
   launchProfile: nonEmptyString.optional(),
 });
 
@@ -2726,9 +2727,9 @@ export const LegionOperatorClaimResponse = z.object({
    * for another reason. These routes are the only surface the controller's claim reaches, so the
    * controller's cause is read here alone. */
   leakCheckCause: nonEmptyString.optional(),
-  /** The role profile the claim's launch at its generation ran, `legacy` or `rebuilt`; absent
-   * where its claim_launches row names none. These routes are the only surface the controller's
-   * claim reaches, so the controller's launch profile is read here alone. */
+  /** The role profile the claim's latest launch ran, `legacy` or `rebuilt`; absent where the
+   * claim_launches row of that launch names none or the claim has none. These routes are the only
+   * surface the controller's claim reaches, so the controller's launch profile is read here alone. */
   launchProfile: nonEmptyString.optional(),
 });
 

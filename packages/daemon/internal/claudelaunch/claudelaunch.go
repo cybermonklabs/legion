@@ -16,6 +16,7 @@
 package claudelaunch
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -55,12 +56,8 @@ var rolePlugins = [...]string{"legion", "superpowers", "compound-engineering"}
 
 // RolePluginDirs selects the generated legacy plugin by default. Rebuilt selects the row's
 // plugins under legion/roles/<row>, one per rolePlugins source in that order.
-func RolePluginDirs(pluginDir string, row claim.Role, profiles ...string) []string {
-	profile := "legacy"
-	if len(profiles) > 0 && profiles[0] != "" {
-		profile = profiles[0]
-	}
-	if profile == "legacy" {
+func RolePluginDirs(pluginDir string, row claim.Role, profile string) []string {
+	if cmp.Or(profile, runtime.LegacyRoleProfile) == runtime.LegacyRoleProfile {
 		return []string{filepath.Join(pluginDir, "legion")}
 	}
 	dirs := make([]string, len(rolePlugins))
@@ -74,11 +71,23 @@ func rolePluginDir(pluginDir string, row claim.Role, plugin string) string {
 	return filepath.Join(pluginDir, "legion", "roles", string(row), plugin)
 }
 
+// PluginFiles are the slash-separated files every Claude launch needs under the plugin root:
+// the channel server, the legacy manifest and every rebuilt role plugin's manifest.
+func PluginFiles() []string {
+	files := []string{"dist/envoy-channel.js", "legion/.claude-plugin/plugin.json"}
+	for _, role := range claim.Roles {
+		for _, dir := range RolePluginDirs("", role, runtime.RebuiltRoleProfile) {
+			files = append(files, filepath.ToSlash(filepath.Join(dir, ".claude-plugin", "plugin.json")))
+		}
+	}
+	return files
+}
+
 // Args are what one launch of Claude Code names beyond its host's Paths: the Role, the path of
 // the worker's MCP document (MCPConfig's bytes), the session — Session, a fresh one's id, or with
 // Resume the one ResumeSession read — the file PromptFile the runtime wrote the system prompt to,
 // and Model, the model the launch runs (runtime.SpawnSpec.Model), "" naming none, so that Claude
-// Code runs its own default.
+// Code runs its own default. RoleProfile selects the role's generated plugins, defaulting to legacy.
 type Args struct {
 	Role        claim.Role
 	MCPConfig   string
@@ -123,9 +132,7 @@ func Argv(paths Paths, args Args) []string {
 		"--strict-mcp-config", "--mcp-config", args.MCPConfig,
 		"--plugin-dir", paths.PluginDir,
 	}
-	if args.RoleProfile == "" || args.RoleProfile == "legacy" {
-		argv = append(argv, "--plugin-dir", filepath.Join(paths.PluginDir, "legion"))
-	} else if claim.IsDeploymentRole(args.Role) {
+	if cmp.Or(args.RoleProfile, runtime.LegacyRoleProfile) != runtime.LegacyRoleProfile && claim.IsDeploymentRole(args.Role) {
 		// Deployment roles have no generated row. The implementer's Legion plugin preserves the
 		// phase hooks and task agents without loading another role's community skills.
 		argv = append(argv, "--plugin-dir", rolePluginDir(paths.PluginDir, claim.RoleImplementer, "legion"))

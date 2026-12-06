@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
@@ -321,20 +320,13 @@ func claudeCode(_ context.Context, img Image) (string, bool) {
 
 // claudePluginEvidence is what the Claude Code capability reports of a root that holds every file
 // ClaudePluginFiles names.
-const claudePluginEvidence = "dist/envoy-channel.js and legion/roles/<role>/<plugin>/.claude-plugin/plugin.json for each role and each of its plugins, legion, superpowers and compound-engineering"
+const claudePluginEvidence = "dist/envoy-channel.js, legion/.claude-plugin/plugin.json, and legion/roles/<role>/<plugin>/.claude-plugin/plugin.json for every rebuilt role plugin"
 
 // ClaudePluginFiles are the files under the claude-envoy root a worker on the `claude` backend
 // loads (packages/daemon/internal/claudelaunch), slash-separated: the built channel server, the
-// worker's one MCP server, and the manifest of each generated plugin of each of Legion's roles,
-// which makes that plugin's directory one Claude Code loads (claudelaunch.RolePluginDirs).
+// legacy plugin's manifest and every rebuilt role plugin's manifest.
 func ClaudePluginFiles() []string {
-	files := []string{"dist/envoy-channel.js", "legion/.claude-plugin/plugin.json"}
-	for _, role := range claim.Roles {
-		for _, dir := range claudelaunch.RolePluginDirs("", role, "rebuilt") {
-			files = append(files, filepath.ToSlash(filepath.Join(dir, ".claude-plugin", "plugin.json")))
-		}
-	}
-	return files
+	return claudelaunch.PluginFiles()
 }
 
 // CheckClaudePlugin holds the claude-envoy root to the files a worker on the `claude` backend

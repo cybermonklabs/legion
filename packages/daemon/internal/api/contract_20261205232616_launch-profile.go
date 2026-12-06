@@ -2,12 +2,12 @@ package api
 
 // 20261205232616 launch-profile: every claim view of `GET /legion/v1/state` and of `GET
 // /legion/v1/issues/{key}/record` (`api.ClaimView`), and the claim the operator's claim routes
-// answer (`api.OperatorClaim`), gain `launchProfile`: the role profile the claim's launch at its
-// generation ran, `legacy` or `rebuilt` (supervise.Claim.LaunchProfile), as that launch's
-// claim_launches row names it, which the store writes in the statement that adds the row and
-// never changes after (store migration 20261205230000_launch_profile). It is absent where the row
-// names none: a launch of a release before the profile, or a claim with no launch of its
-// generation recorded. Why: a reader places each session on the role catalog it was started on,
+// answer (`api.OperatorClaim`), gain `launchProfile`: the role profile the claim's latest launch
+// ran, `legacy` or `rebuilt` (supervise.Claim.LaunchProfile), as the claim_launches row of the
+// highest generation that holds one names it, which the store writes in the statement that adds
+// the row and never changes after (store migration 20261205230000_launch_profile). It is absent
+// where that row names none, a launch of a release before the profile, or the claim has no launch
+// recorded. Why: a reader places each session on the role catalog it was started on,
 // whatever the project's setting is at the read, and the runs of a root architect and of the
 // controller have no step record that names it (a step's record names its agent's launch profile
 // on Dispatch, record.StepRecord.Profile). The controller's claim is on no claim view of the

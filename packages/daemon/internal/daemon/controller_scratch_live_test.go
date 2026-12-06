@@ -45,7 +45,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -62,6 +61,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -493,7 +493,7 @@ func TestTheDaemonLaunchedControllerKeepsItsRequestsAndHearsOnlyWakesLive(t *tes
 	c.step("the-first-request-after-a-restart", c.restart)
 	c.step("the-four-inbound-messages", c.inboundMessages)
 	c.step("a-planted-call-that-never-returns", c.plantedCall)
-	c.keepTranscript()
+	c.keepTranscript(c.token)
 }
 
 // csEvents is the scratch Pub/Sub's record of what it served.
@@ -508,7 +508,7 @@ func csEvents() string { return filepath.Join(os.Getenv(csPubsubDirEnv), "events
 func (c *controllerScratch) alertRoute() {
 	t := c.t
 	dir := os.Getenv(csPubsubDirEnv)
-	topic := os.Getenv("LEGION_ALERT_TOPIC")
+	topic := os.Getenv(alertline.TopicVariable)
 	var ready struct {
 		Proxy string `json:"proxy"`
 		Topic string `json:"topic"`
@@ -559,6 +559,12 @@ func (c *controllerScratch) alertRoute() {
 	c.note("the daemon's alert route publishes to %s through the scratch Pub/Sub's proxy %s, as the run's own service account", topic, ready.Proxy)
 }
 
+func (s *csStandin) provider(name, path string) string {
+	return fmt.Sprintf("  %s:\n    baseUrl: %s/%s\n    api: anthropic-messages\n    apiKey: a-literal-key-no-endpoint-checks\n"+
+		"    models:\n      - id: %s\n        name: %s\n        input: [text]\n        contextWindow: 200000\n        maxTokens: 8192\n",
+		name, s.url, path, name+standinModelID, name)
+}
+
 // ---- setup -----------------------------------------------------------------------------------------
 
 // setup is everything before the daemon's boot: the scratch Dispatch that delivers through the
@@ -595,13 +601,8 @@ func (c *controllerScratch) setup() {
 	c.stand = newCSStandin(t, filepath.Join(c.evidence, "model-requests"))
 	t.Cleanup(c.stand.writeIndex)
 	agent := filepath.Join(c.home, ".omp", "profiles", c.profile, "agent")
-	provider := func(name, path string) string {
-		return fmt.Sprintf("  %s:\n    baseUrl: %s/%s\n    api: anthropic-messages\n    apiKey: a-literal-key-no-endpoint-checks\n"+
-			"    models:\n      - id: %s\n        name: %s\n        input: [text]\n        contextWindow: 200000\n        maxTokens: 8192\n",
-			name, c.stand.url, path, name+standinModelID, name)
-	}
 	writeProofFile(t, filepath.Join(agent, "models.yml"), "# Written by controller_scratch_live_test.go.\nproviders:\n"+
-		provider(csControllerAPI, "controller")+provider(csArchitectAPI, "architect"))
+		c.stand.provider(csControllerAPI, "controller")+c.stand.provider(csArchitectAPI, "architect"))
 	writeProofFile(t, filepath.Join(agent, "config.yml"), "# Written by controller_scratch_live_test.go.\nenabledModels:\n  - "+
 		standinModel(csControllerAPI)+"\n  - "+standinModel(csArchitectAPI)+"\nstartup:\n  setupWizard: false\n")
 	overlays := filepath.Join(work, "cs-overlays")
@@ -630,7 +631,7 @@ func (c *controllerScratch) setup() {
 	project.RoleProfile = config.RoleProfileRebuilt
 	c.cfg.Projects[c.cfg.Project] = project
 	c.issue = c.cfg.Project + "-1"
-	c.architect = c.token4(c.issue, claim.RoleArchitect)
+	c.architect = c.rig.token(c.issue, claim.RoleArchitect)
 	c.stand.script("architect", func(got *csRequest) bool { return got.seen.prompt && got.carrying("ARCHITECT-START") }, csSay("READY"))
 	c.seed(rigSeed{issue: c.issue, phase: phase.Accepting, role: claim.RoleArchitect,
 		task: "ARCHITECT-START: reply with the one word READY and nothing else. Call no tool."})
@@ -638,7 +639,7 @@ func (c *controllerScratch) setup() {
 	// which the alert's subject names, so the scratch channel's post of this run's alert says so.
 	writeProofFile(t, filepath.Join(c.evidence, "run-marker.txt"), c.cfg.Project+"\n")
 	c.note("arm %s: role_profile %s; the controller's tool-call bound %s; the alert topic %s", c.arm,
-		c.cfg.Projects[c.cfg.Project].RoleProfile.Word(), c.bound, os.Getenv("LEGION_ALERT_TOPIC"))
+		c.cfg.Projects[c.cfg.Project].RoleProfile.Word(), c.bound, os.Getenv(alertline.TopicVariable))
 	c.projectsFront()
 }
 
@@ -684,20 +685,9 @@ func (c *controllerScratch) projectsFront() {
 	c.note("the daemon reads the board %s through %s, which answers the project list from the scratch Dispatch", board, c.cfg.DispatchURL)
 }
 
-func (c *controllerScratch) token4(issue string, role claim.Role) claim.Token {
-	return c.rig.token(issue, role)
-}
-
 // boot boots the daemon as rig.boot does, with the controller's ticks the driver's to send.
 func (c *controllerScratch) boot() {
-	c.t.Helper()
-	c.booted = time.Now()
-	c.failedAt = "daemon-boot"
-	o := c.overrides()
-	o.controllerTicks = c.ticks
-	c.d = startDaemonLoggingFor(c.root, c.t, c.cfg, o, slog.New(c.daemon))
-	c.failedAt = ""
-	c.d.t = c.t
+	c.bootWith(func(o *overrides) { o.controllerTicks = c.ticks })
 }
 
 // personPost is one call of the scratch Dispatch's API as the person.
@@ -723,14 +713,6 @@ func (c *controllerScratch) personPost(path string, body any, want int, into any
 		if err := json.Unmarshal(answer, into); err != nil {
 			c.t.Fatalf("decode POST %s: %v: %s", path, err, answer)
 		}
-	}
-}
-
-// holds ends the step at assertion where ok is false.
-func (c *controllerScratch) holds(ok bool, assertion, format string, args ...any) {
-	c.t.Helper()
-	if !ok {
-		c.fails(assertion, format, args...)
 	}
 }
 
@@ -820,8 +802,8 @@ func csFirstSentence(line string) string {
 	return line
 }
 
-// awaitQuiet waits until the controller's claim is idle or ready and no controller request has
-// come for three seconds.
+// awaitQuiet waits until the controller's claim is idle or ready and the shared stand-in has
+// received no request from either the controller or architect for three seconds.
 func (c *controllerScratch) awaitQuiet(what string) {
 	c.t.Helper()
 	last, lastAt := -1, time.Now()
@@ -1398,15 +1380,4 @@ func (c *controllerScratch) plantedCall() {
 // copyRequest keeps one request in the evidence under name.
 func (c *controllerScratch) copyRequest(got *csRequest, name string) {
 	writeProofFile(c.t, filepath.Join(c.evidence, name), string(got.body))
-}
-
-// keepTranscript copies the controller's session file into the evidence.
-func (c *controllerScratch) keepTranscript() {
-	held, ok := c.heldClaim(c.token)
-	if !ok || held.SessionFile == "" {
-		return
-	}
-	if body, err := os.ReadFile(held.SessionFile); err == nil {
-		writeProofFile(c.t, filepath.Join(c.evidence, "controller-session.jsonl"), string(body))
-	}
 }

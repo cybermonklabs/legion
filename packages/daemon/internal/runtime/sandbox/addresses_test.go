@@ -20,6 +20,11 @@ const (
 	testBrokerURL   = "https://secrets.internal.example"
 )
 
+// recordFor builds a test record using this runtime's configured controller profile.
+func (r *Runtime) recordFor(role claim.Role, generation uint64, enrolled, dispatchToken bool) (string, error) {
+	return r.launchRecord(role, generation, enrolled, dispatchToken, r.controllerRoleProfile)
+}
+
 // addressRuntime is a runtime with testOptions, Dispatch and the secrets broker configured, then
 // edited by edit (nil for none).
 func addressRuntime(t *testing.T, edit func(*Options)) *Runtime {

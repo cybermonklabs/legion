@@ -55,7 +55,6 @@ type Call struct {
 	Method string    `json:"method"`
 	Path   string    `json:"path"`
 	Status int       `json:"status"`
-	Note   string    `json:"note,omitempty"`
 }
 
 type pull struct {
@@ -253,9 +252,10 @@ func (p *Pulls) create(w http.ResponseWriter, r *http.Request) {
 	}
 	pr := &pull{Number: len(p.pulls) + 1, Title: create.Title, Body: create.Body, Head: headName, Base: baseName, State: "open", Created: time.Now()}
 	p.pulls = append(p.pulls, pr)
+	view := p.view(pr)
 	p.mu.Unlock()
 	p.startCheck(head)
-	p.repo.answer(w, http.StatusCreated, p.view(pr))
+	p.repo.answer(w, http.StatusCreated, view)
 }
 
 func (p *Pulls) list(w http.ResponseWriter, state string) {
@@ -292,7 +292,10 @@ func (p *Pulls) read(w http.ResponseWriter, n int) {
 		p.repo.refuse(w, http.StatusNotFound, "Not Found")
 		return
 	}
-	if pr.State == "open" {
+	p.mu.Lock()
+	open := pr.State == "open"
+	p.mu.Unlock()
+	if open {
 		if head, err := p.repo.headLocked(pr.Head); err == nil && head != "" {
 			p.startCheck(head)
 		}
@@ -372,33 +375,23 @@ func (p *Pulls) checkRuns(w http.ResponseWriter, ref string, combined bool) {
 	}
 	p.startCheck(sha)
 	p.mu.Lock()
-	c, ok := p.checks[sha]
-	var view map[string]any
-	if ok {
-		view = c.view()
-	}
+	view := p.checks[sha].view()
 	p.mu.Unlock()
 	if combined {
 		state := "pending"
 		switch {
-		case !ok:
-			p.repo.answer(w, http.StatusOK, map[string]any{"sha": sha, "state": "pending", "total_count": 0, "statuses": []any{}})
-			return
-		case c.conclusion == "success":
+		case view["conclusion"] == "success":
 			state = "success"
-		case c.conclusion == "failure":
+		case view["conclusion"] == "failure":
 			state = "failure"
 		}
 		p.repo.answer(w, http.StatusOK, map[string]any{"sha": sha, "state": state, "total_count": 1,
-			"statuses": []any{map[string]any{"context": p.context, "state": state, "description": firstLine(c.output)}}})
+			"statuses": []any{map[string]any{"context": p.context, "state": state, "description": firstLine(view["output"].(string))}}})
 		return
 	}
-	runs := []any{}
-	if ok {
-		runs = append(runs, map[string]any{"name": p.context, "head_sha": sha, "status": view["status"],
-			"conclusion": view["conclusion"], "started_at": view["started_at"], "completed_at": view["completed_at"],
-			"output": map[string]any{"title": p.context, "summary": view["output"]}})
-	}
+	runs := []any{map[string]any{"name": p.context, "head_sha": sha, "status": view["status"],
+		"conclusion": view["conclusion"], "started_at": view["started_at"], "completed_at": view["completed_at"],
+		"output": map[string]any{"title": p.context, "summary": view["output"]}}}
 	p.repo.answer(w, http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": runs})
 }
 

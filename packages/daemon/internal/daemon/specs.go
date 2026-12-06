@@ -75,14 +75,11 @@ type specs struct {
 	// slackChannels is the project's slack_channels, which the controller is told after the
 	// design gate steps (SlackChannelsFragment); its LEGION_SLACK_CHANNELS is the runtime's to set.
 	slackChannels []string
-	// watchedWorkflows is the project's watched_workflows, and alertTopic the topic of the daemon's
-	// alert route ("" for none, alertline.TopicVariable). While the route has no topic the
-	// controller is told the list after its Slack channels (WatchedWorkflowsFragment); once it has
-	// one the daemon sends each failed run there and the controller is told none
-	// (watchedWorkflowsFor). Its plugin reads the list from its registration's answer, and no
-	// variable carries it.
+	// watchedWorkflows is the controller's half of the project's watched_workflows
+	// (watchedWorkflowsFor): none once the daemon's alert route has a topic. The controller is
+	// told the list after its Slack channels (WatchedWorkflowsFragment). Its plugin reads it
+	// from its registration's answer, and no variable carries it.
 	watchedWorkflows []config.WatchedWorkflow
-	alertTopic       string
 	// commitIssueTrailerRepos is the project's commit_issue_trailer_repos, the repositories whose
 	// commits a pane stamps with its issue key (runtime.SpawnSpec.IssueTrailer); nil for a
 	// project that names none, whose panes stamp nothing.
@@ -683,8 +680,8 @@ func (s specs) controllerSpawnSpec() (runtime.SpawnSpec, error) {
 	if len(s.slackChannels) > 0 {
 		addressing += " " + SlackChannelsFragment(s.slackChannels)
 	}
-	if watched, _ := watchedWorkflowsFor(s.watchedWorkflows, s.alertTopic); len(watched) > 0 {
-		addressing += " " + WatchedWorkflowsFragment(api.WatchedWorkflowsOf(watched))
+	if len(s.watchedWorkflows) > 0 {
+		addressing += " " + WatchedWorkflowsFragment(api.WatchedWorkflowsOf(s.watchedWorkflows))
 	}
 	return runtime.SpawnSpec{
 		Env:     map[string]string{},
@@ -800,6 +797,10 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 			"and only what you pushed and committed reaches you. ", c.Abandoned.Session) + readFirst
 	case supervise.SessionLossClaudeNoFile:
 		fragment += fmt.Sprintf(" This Claude Code claim recorded the session %q with no transcript file, so the launch could not resume it and this is a new session: "+
+			"the turns, tool calls and subagents of your earlier work are not in it, and only what you pushed and committed survives. ", c.Abandoned.Session) + readFirst
+	case supervise.SessionLossProfileChanged:
+		fragment += fmt.Sprintf(" The project's role profile changed since this Claude Code claim's last launch, and a resumed Claude Code session keeps the system prompt "+
+			"of its earlier launch, so the launch left the session %q behind and this is a new session on your role's current instructions: "+
 			"the turns, tool calls and subagents of your earlier work are not in it, and only what you pushed and committed survives. ", c.Abandoned.Session) + readFirst
 	default:
 		fragment += " The session this claim recorded was found in no session store, so this is a new session: " +

@@ -1,5 +1,6 @@
 // Package alertline sends operational alerts to the people who run the deployment.
-// The controller receives daemon wakes, requests from people, and escalations, not alerts.
+// Alerts reach the deployment's topic where one is configured; otherwise controller notices of
+// an alert kind reach the controller, marked alert.
 //
 // An alert is always written to the daemon's log as one alert line. Where the deployment names an
 // alert topic (TopicVariable), the alert is also published to that Pub/Sub topic as a program's
@@ -91,8 +92,13 @@ func NewRoute(ctx context.Context, logger *slog.Logger, project, topic string, o
 	return route, nil
 }
 
-// Topic is the route's alert topic, empty where it has none.
-func (r *Route) Topic() string { return r.topic }
+// Topic is the route's alert topic, empty where the route is nil or has no topic.
+func (r *Route) Topic() string {
+	if r == nil {
+		return ""
+	}
+	return r.topic
+}
 
 // Deliver writes alert's line and, where the route has a topic, publishes alert to it once
 // (programNotification). It answers the publish's failure, naming the topic: the alert line alone

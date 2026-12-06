@@ -71,7 +71,7 @@ type workflowRuntime struct {
 	handlers  []intake.Handler
 	dispatch  dispatch.Client
 	// alerts is the route shared by the outbox and watched-workflow intake.
-	// Its topic decides whether the daemon alerts go to the controller or Slack.
+	// Its topic decides whether daemon alerts go to the controller or the Pub/Sub alert sink.
 	alerts *alertline.Route
 	// Nil for a workflow that authenticates with dispatch_token_file.
 	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)

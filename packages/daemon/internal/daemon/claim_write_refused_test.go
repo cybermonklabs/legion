@@ -205,7 +205,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			publisher := &holderPublisher{}
 			publisher.holds(legionController, "ses-controller")
 			var logged bytes.Buffer
-			topic := &alertTopic{}
+			topic := &pubsubStandin{}
 			runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
 				notices: publisher, supervisor: sup, project: "legion", now: time.Now, alerts: alertRouteTo(t, &logged, topic)}
 			if err := runner.RunOnce(ctx); err != nil {

@@ -78,6 +78,7 @@ package daemon
 //ci:reads packages/envoy-client/src/dispatch-first.ts newRoleProfileExpectations reads the dispatch-first marker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -123,6 +124,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -302,7 +305,7 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 		control: os.Getenv(roleProfileControlEnv), registered: map[string]*roleProfileClaim{},
 		controlRequests: map[string][]*roleProfileRequest{},
 	}
-	if r.root = os.Getenv("LEGION_E2E_REPO_ROOT"); r.root == "" {
+	if r.root = os.Getenv(testbuild.RootEnv); r.root == "" {
 		r.root = proofCheckoutRoot(t)
 	}
 	for _, dir := range []string{"requests", "legs", "claims"} {
@@ -397,16 +400,25 @@ func heldPort(t *testing.T, bind string) (*net.TCPListener, int) {
 // (scripts/e2e/lib/live-daemon-proof.sh) and this is not called.
 func (r *roleProfileRun) startNATS() string {
 	t := r.t
-	bin := roleProfileEnv(t, "LEGION_E2E_NATS_BIN")
-	held, port := heldPort(t, r.bind)
-	_ = held.Close()
-	log := evidenceFile(t, filepath.Join(r.evidence, "nats.log"))
-	cmd := exec.Command(bin, "-js", "-a", r.bind, "-p", strconv.Itoa(port), "-sd", filepath.Join(r.work, "nats-store"))
-	cmd.Stdout, cmd.Stderr = log, log
+	bin := roleProfileEnv(t, rigNATSBinEnv)
+	logPath := filepath.Join(r.evidence, "nats.log")
+	log := evidenceFile(t, logPath)
+	output := &testlog.Buffer{}
+	cmd := exec.Command(bin, "-js", "-a", r.bind, "-p", "-1", "-sd", filepath.Join(r.work, "nats-store"))
+	cmd.Stdout = io.MultiWriter(log, output)
+	cmd.Stderr = cmd.Stdout
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start %s: %v", bin, err)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	deadline := time.Now().Add(time.Minute)
+	for !strings.Contains(output.String(), "Server is ready") {
+		if time.Now().After(deadline) {
+			t.Fatalf("the nats-server was not ready within a minute; its log is %s", logPath)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	port := portIn(t, natsClientPort, output.String(), logPath)
 	address := net.JoinHostPort(r.host, strconv.Itoa(port))
 	if !roleProfileDialable(address, time.Minute) {
 		t.Fatalf("the nats-server took no connection at %s within a minute; its log is %s", address, filepath.Join(r.evidence, "nats.log"))
@@ -446,8 +458,8 @@ func (r *roleProfileRun) startListener() {
 		"PORT=" + strconv.Itoa(port), "ENVOY_LISTEN_HOST=" + r.bind, "ENVOY_LISTEN_FD=3",
 		"ENVOY_MACHINE_ID=role-profile-proof", "NATS_URLS=" + r.natsURL, "ENVOY_API_TOKEN=" + r.envoyToken,
 	}
-	if run := os.Getenv("LEGION_E2E_RUN"); run != "" {
-		cmd.Env = append(cmd.Env, "LEGION_E2E_RUN="+run)
+	if run := os.Getenv(rigRunEnv); run != "" {
+		cmd.Env = append(cmd.Env, rigRunEnv+"="+run)
 	}
 	cmd.ExtraFiles = []*os.File{socket}
 	cmd.Stdout, cmd.Stderr = log, log
@@ -463,7 +475,7 @@ func (r *roleProfileRun) startListener() {
 		var health struct {
 			Status string `json:"status"`
 		}
-		response, err := http.Get(r.listener + "/healthz")
+		response, err := pollClient.Get(r.listener + "/healthz")
 		if err == nil {
 			_ = json.NewDecoder(response.Body).Decode(&health)
 			response.Body.Close()
@@ -787,13 +799,9 @@ func (r *roleProfileRun) newLeg(spec roleProfileLegSpec, before *roleProfileLeg)
 		t.Fatal(err)
 	}
 	l.deployment = strings.TrimRight(fmt.Sprintf("# Deployment instructions (%s)\n\n%s", l.project, text), "\n")
-	l.instructions = filepath.Join(l.dir, "deployment-instructions.md")
+	l.instructions = config.DeploymentInstructionsCopy(l.dir)
 	writeProofFile(t, l.instructions, l.deployment+"\n")
-	other := config.RoleProfileRebuilt
-	if spec.profile == config.RoleProfileRebuilt {
-		other = config.RoleProfileLegacy
-	}
-	l.expected, l.other = roleProfileComposer(t, spec.profile), roleProfileComposer(t, other)
+	l.expected, l.other = roleProfileComposer(t, spec.profile), roleProfileComposer(t, otherProfile(spec.profile))
 	for _, role := range roleProfileRoles {
 		c := &roleProfileClaim{leg: l, roleProfileRole: role, tree: l.issue(1), backend: runtime.BackendOmp}
 		if role.role == claim.RoleController {
@@ -921,14 +929,7 @@ func (l *roleProfileLeg) boot(c *roleProfileCheck) {
 	}
 	if r.tmux {
 		environ := l.daemonEnviron()
-		lookup := func(name string) (string, bool) {
-			for _, pair := range slices.Backward(environ) {
-				if key, value, _ := strings.Cut(pair, "="); key == name {
-					return value, true
-				}
-			}
-			return "", false
-		}
+		lookup := environLookup(environ)
 		getenv := func(name string) string { value, _ := lookup(name); return value }
 		o.runtime, o.paneLegion, o.environ, o.getenv = l.tmuxRuntime(environ, lookup, getenv, log), r.legion, environ, getenv
 	} else {
@@ -964,7 +965,7 @@ func (l *roleProfileLeg) daemonEnviron() []string {
 		liveOmpPathEnv + "=" + r.omp, "LEGION_CLAUDE_PATH=" + r.claude, "LEGION_BUN_PATH=" + r.bun,
 		claudePluginDirEnv + "=" + l.claudePlugins,
 	}
-	for _, name := range []string{"LANG", "LEGION_GH_PATH", "LEGION_JJ_PATH", "LEGION_GIT_PATH", "LEGION_E2E_RUN"} {
+	for _, name := range []string{"LANG", "LEGION_GH_PATH", "LEGION_JJ_PATH", "LEGION_GIT_PATH", rigRunEnv} {
 		if value, ok := os.LookupEnv(name); ok {
 			environ = append(environ, name+"="+value)
 		}
@@ -1350,7 +1351,7 @@ func (l *roleProfileLeg) suspend(c *roleProfileCheck, w *roleProfileClaim) {
 }
 
 // operator posts op on c's claim through the operator's API and answers whether the daemon took
-// it (200 or 202).
+// it (200, 201 or 202).
 func (l *roleProfileLeg) operator(c *roleProfileCheck, w *roleProfileClaim, op string, body any) bool {
 	status, answer := l.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(w.token)+"/"+op, body, true)
 	if status != http.StatusOK && status != http.StatusAccepted && status != http.StatusCreated {
@@ -1374,9 +1375,14 @@ func (l *roleProfileLeg) stop() {
 
 // killTmux ends the private tmux server named socket under the run's socket directory.
 func (r *roleProfileRun) killTmux(socket string) {
-	cmd := exec.Command("tmux", "-L", socket, "kill-server")
-	cmd.Env = append(os.Environ(), "TMUX_TMPDIR="+r.tmuxDir)
+	cmd := r.tmuxCommand(socket, "kill-server")
 	_ = cmd.Run()
+}
+
+func (r *roleProfileRun) tmuxCommand(socket string, args ...string) *exec.Cmd {
+	cmd := exec.Command("tmux", append([]string{"-L", socket}, args...)...)
+	cmd.Env = append(os.Environ(), "TMUX_TMPDIR="+r.tmuxDir)
+	return cmd
 }
 
 // ---- the switch -------------------------------------------------------------------------------
@@ -1405,7 +1411,10 @@ func (l *roleProfileLeg) switchMessage(c *roleProfileCheck, controller, source *
 	var shownPerson, shownPeer *roleProfileRequest
 	for time.Now().Before(deadline) && (shownPerson == nil || (l.spec.profile == config.RoleProfileLegacy && shownPeer == nil)) {
 		for _, request := range r.standin.requestsSince(mark) {
-			if request.claim != controller {
+			r.mu.Lock()
+			isController := request.claim == controller
+			r.mu.Unlock()
+			if !isController {
 				continue
 			}
 			if shownPerson == nil && strings.Contains(string(request.body), person) {
@@ -1443,7 +1452,7 @@ func (l *roleProfileLeg) switchMessage(c *roleProfileCheck, controller, source *
 // status it answered.
 func (r *roleProfileRun) listenerSend(body map[string]any) int {
 	encoded, _ := json.Marshal(body)
-	req, err := http.NewRequest(http.MethodPost, r.listener+"/v1/messages/send", strings.NewReader(string(encoded)))
+	req, err := http.NewRequest(http.MethodPost, r.listener+"/v1/messages/send", bytes.NewReader(encoded))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -1524,7 +1533,7 @@ func (l *roleProfileLeg) rolePaths(c *roleProfileClaim, composer *prompts.Compos
 		}
 		paths = controller
 	} else {
-		parts, err := composer.Compose(c.role, c.issue == c.tree)
+		parts, err := composer.Compose(c.role, claim.IsTreeRoot(c.issue, c.tree))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1624,10 +1633,14 @@ func (l *roleProfileLeg) checkPrompts(c *roleProfileCheck) {
 
 // otherWord is the profile the leg does not select.
 func (l *roleProfileLeg) otherWord() string {
-	if l.spec.profile == config.RoleProfileRebuilt {
-		return config.RoleProfileLegacy.Word()
+	return otherProfile(l.spec.profile).Word()
+}
+
+func otherProfile(profile config.RoleProfile) config.RoleProfile {
+	if profile == config.RoleProfileRebuilt {
+		return config.RoleProfileLegacy
 	}
-	return config.RoleProfileRebuilt.Word()
+	return config.RoleProfileRebuilt
 }
 
 // checkSkills holds the skills each first request lists that are Legion's or a community
@@ -1641,8 +1654,12 @@ func (l *roleProfileLeg) checkSkills(c *roleProfileCheck) {
 		}
 		var listed, ours, want []string
 		if w.backend == runtime.BackendClaude {
-			listed = namesIn(l.searchable(w, first), e.claudeUniverse)
-			ours, want = listed, e.claudeRow(l.spec.profile, w.role)
+			var found bool
+			if listed, found = claudeListedSkills(l.searchable(w, first)); !found {
+				c.failFor(w, "%s's request holds no Claude Code skill listing", w.token)
+				continue
+			}
+			ours, want = intersect(listed, e.claudeUniverse), e.claudeRow(l.spec.profile, w.role)
 		} else {
 			var found bool
 			if listed, found = ompListedSkills(first.req.systemText()); !found {
@@ -1774,7 +1791,8 @@ func (r *roleProfileRun) toolParity(c *roleProfileCheck, legacy, rebuilt *rolePr
 }
 
 // otherSkills holds the skills of every other source (pi-envoy's, the repository's, the
-// deployment's, a harness's own) to one list for every launch of one harness in the run.
+// deployment's, a harness's own) to one list per harness. Claude's comparison reads every name
+// of its skill listing, unqualified and plugin-qualified (claudeListedSkills).
 func (r *roleProfileRun) otherSkills(c *roleProfileCheck) {
 	reference := map[string][]string{}
 	for _, result := range r.results {
@@ -1847,8 +1865,7 @@ func (r *roleProfileRun) controls(c *roleProfileCheck) {
 	fmt.Fprintf(&line, " %s --no-extensions --no-title --no-lsp --cwd %s --session-dir %s %s\n", strconv.Quote(r.omp), sessions, sessions,
 		strconv.Quote("Role profile control: end your turn."))
 	writeProofFile(t, script, line.String())
-	start := exec.Command("tmux", "-L", "role-profile-controls", "new-session", "-d", "-x", "200", "-y", "50", "sh "+script)
-	start.Env = append(os.Environ(), "TMUX_TMPDIR="+r.tmuxDir)
+	start := r.tmuxCommand("role-profile-controls", "new-session", "-d", "-x", "200", "-y", "50", "sh "+script)
 	if out, err := start.CombinedOutput(); err != nil {
 		t.Fatalf("start the default-tools control in a terminal: %v\n%s", err, out)
 	}
@@ -1895,6 +1912,7 @@ func (r *roleProfileRun) awaitControl(name string, mark int) *roleProfileRequest
 func (r *roleProfileRun) attribute(request *roleProfileRequest) *anthropicBlock {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	defer r.writeRequest(request)
 	if request.kind == "count" || request.kind == "unreadable" {
 		return nil
 	}
@@ -1929,8 +1947,8 @@ func (r *roleProfileRun) attribute(request *roleProfileRequest) *anthropicBlock 
 	return &block
 }
 
-// writeRequest keeps request's whole body in the evidence, named for its number and what it is,
-// and appends a line for it to requests.tsv.
+// writeRequest keeps request's whole body in the evidence and appends its requests.tsv line.
+// attribute calls it under r.mu before publishing the completed attribution to readers.
 func (r *roleProfileRun) writeRequest(request *roleProfileRequest) {
 	who := "other"
 	switch {
@@ -1942,8 +1960,6 @@ func (r *roleProfileRun) writeRequest(request *roleProfileRequest) {
 	request.file = filepath.Join(r.evidence, "requests", fmt.Sprintf("%05d-%s-%s.json", request.seq, who, request.kind))
 	_ = os.WriteFile(request.file, request.body, 0o644)
 	line := fmt.Sprintf("%d\t%s\t%s\t%s\t%s\t%s\tmain=%t\n", request.seq, request.at.UTC().Format(time.RFC3339Nano), request.path, request.kind, request.req.Model, who, request.main)
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	file, err := os.OpenFile(filepath.Join(r.evidence, "requests.tsv"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err == nil {
 		_, _ = file.WriteString(line)
@@ -2363,11 +2379,7 @@ func (e *roleProfileExpectations) claudeAgents(profile config.RoleProfile, role 
 		}
 		return agents
 	}
-	other := config.RoleProfileRebuilt
-	if profile == config.RoleProfileRebuilt {
-		other = config.RoleProfileLegacy
-	}
-	chosen, others := read(profile), read(other)
+	chosen, others := read(profile), read(otherProfile(profile))
 	for name, agent := range others {
 		if chosen[name].describes() != agent.describes() {
 			left = append(left, agent)
@@ -2413,8 +2425,7 @@ func (l *roleProfileLeg) keepPanes(stop <-chan struct{}) {
 		return
 	}
 	tmuxRun := func(args ...string) ([]byte, error) {
-		cmd := exec.Command("tmux", append([]string{"-L", "legion-" + l.ptoken}, args...)...)
-		cmd.Env = append(os.Environ(), "TMUX_TMPDIR="+r.tmuxDir)
+		cmd := r.tmuxCommand("legion-"+l.ptoken, args...)
 		return cmd.Output()
 	}
 	ticker := time.NewTicker(20 * time.Millisecond)

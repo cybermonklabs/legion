@@ -3154,7 +3154,7 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic,
 // other projects at earlier releases; this daemon publishes nothing there.
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
 	class, _ := record.ControllerNoticeClass(payload.Kind)
-	if class == record.ClassAlert && r.alerts != nil && alertsLeaveController(r.alerts.Topic()) {
+	if class == record.ClassAlert && alertsLeaveController(r.alerts.Topic()) {
 		alert := alertline.Alert{Project: r.dispatchProject, Kind: string(payload.Kind), Issue: row.Issue,
 			Role: string(payload.Role), Key: "outbox/" + strconv.FormatInt(row.ID, 10), Text: alertText(record.Notice(payload))}
 		if err := r.alerts.Deliver(ctx, alert); err != nil {

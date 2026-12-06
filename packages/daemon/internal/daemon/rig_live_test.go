@@ -477,10 +477,19 @@ func (r *rig) token(key string, role claim.Role) claim.Token {
 // the top-level one (startDaemonLoggingFor), at the assertion daemon-boot, and the daemon's reads
 // fail that test too: in a step, that step alone.
 func (r *rig) boot() {
+	r.bootWith(nil)
+}
+
+// bootWith starts the same daemon with the proof's extra overrides, if any.
+func (r *rig) bootWith(edit func(*overrides)) {
 	r.t.Helper()
 	r.booted = time.Now()
 	r.failedAt = "daemon-boot"
-	r.d = startDaemonLoggingFor(r.root, r.t, r.cfg, r.overrides(), slog.New(r.daemon))
+	o := r.overrides()
+	if edit != nil {
+		edit(&o)
+	}
+	r.d = startDaemonLoggingFor(r.root, r.t, r.cfg, o, slog.New(r.daemon))
 	r.failedAt = ""
 	r.d.t = r.t
 }
@@ -740,4 +749,23 @@ func clockAt(at time.Time) string {
 		return "never"
 	}
 	return at.UTC().Format("15:04:05.000Z")
+}
+
+// holds ends the step at assertion where ok is false.
+func (r *rig) holds(ok bool, assertion, format string, args ...any) {
+	r.t.Helper()
+	if !ok {
+		r.fails(assertion, format, args...)
+	}
+}
+
+// keepTranscript copies token's current session file into the controller proof's evidence.
+func (r *rig) keepTranscript(token claim.Token) {
+	held, ok := r.heldClaim(token)
+	if !ok || held.SessionFile == "" {
+		return
+	}
+	if body, err := os.ReadFile(held.SessionFile); err == nil {
+		writeProofFile(r.t, filepath.Join(r.evidence, "controller-session.jsonl"), string(body))
+	}
 }

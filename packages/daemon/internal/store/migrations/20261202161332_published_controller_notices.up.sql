@@ -12,9 +12,9 @@
 -- id, the key's number, project the Dispatch project key of the daemon that publishes it
 -- (config.Config.Project), issue the row's issue, the project key for a notice of no one issue,
 -- and payload the notice as the publish carries it, with `origin`, `class` and `key`. One
--- statement writes a row: the outbox's controllerNotice, before each publish of the notice, so a
+-- transaction writes a row: the outbox's controllerNotice, before each publish of the notice, so a
 -- delivery is never read before its row is there, and published_at is the moment of the newest
--- publish. The same statement deletes the project's rows published more than 72 hours before
+-- publish. The same transaction deletes the project's rows published more than 72 hours before
 -- (store.PublishedControllerNoticeRetention), Envoy's stream's own retention, past which no
 -- delivery names the key. The read (store.PublishedControllerNotice) takes a row of the daemon's
 -- own project within that retention and no other, so no controller reads another project's notice.

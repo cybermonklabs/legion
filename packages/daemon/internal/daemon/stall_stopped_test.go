@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // A root architect whose stall watch stopped short of the step that would free a stuck call
@@ -34,7 +32,7 @@ func TestAStoppedRootArchitectLadderIsAnAlertAndNeverReachesTheController(t *tes
 	ctx := context.Background()
 	var logged bytes.Buffer
 	runner, listener := routedOutbox(t, &logged, time.Now)
-	topic := &alertTopic{}
+	topic := &pubsubStandin{}
 	runner.alerts = alertRouteTo(t, &logged, topic)
 	root := retroRunningTree()
 	putOutboxIssue(t, runner.pool, runner.records, root)
@@ -43,38 +41,7 @@ func TestAStoppedRootArchitectLadderIsAnAlertAndNeverReachesTheController(t *tes
 	handler := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: "legion", DispatchProject: "LEGION",
 		Pool: runner.pool, Record: runner.records, Grants: grants, Log: quietLogger()}).Handler
 
-	grantOf := func(role claim.Role) string {
-		t.Helper()
-		token := mustClaimToken(t, root.Key, role)
-		machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Tree, Issue: root.Key,
-			Role: role, State: supervise.StateQueued}, "")
-		if err != nil {
-			t.Fatalf("create the %s's claim: %v", role, err)
-		}
-		sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-		if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
-			t.Fatalf("spawn the %s: %v", role, err)
-		}
-		machine.Wait()
-		generation := machine.Claim().Generation
-		session := "ses-" + string(role)
-		for _, ev := range []supervise.Event{
-			supervise.StreamHello{Claim: token, Generation: generation},
-			supervise.RequestRegister{Claim: token, Generation: generation, Session: session, SessionFile: "/tmp/" + session + ".jsonl",
-				CapabilityHash: []byte("capability-of-" + session)},
-			supervise.RequestReady{Claim: token, Generation: generation, Session: session},
-		} {
-			if err := machine.Handle(ctx, ev); err != nil {
-				t.Fatalf("bring up the %s: handle %T: %v", role, ev, err)
-			}
-		}
-		machine.Wait()
-		grant, err := grants.Mint(machine.Claim())
-		if err != nil {
-			t.Fatalf("mint the %s's grant: %v", role, err)
-		}
-		return grant.ID
-	}
+	grantOf := func(role claim.Role) string { return noticeGrant(t, ctx, sup, grants, root, role) }
 	report := func(request api.StallStoppedRequest) *httptest.ResponseRecorder {
 		t.Helper()
 		body, err := json.Marshal(request)
@@ -85,15 +52,7 @@ func TestAStoppedRootArchitectLadderIsAnAlertAndNeverReachesTheController(t *tes
 		handler.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodPost, "/legion/v1/stall/stopped", bytes.NewReader(body)))
 		return recorder
 	}
-	queued := func() int {
-		t.Helper()
-		var rows int
-		if err := runner.pool.QueryRow(ctx, "select count(*) from outbox where kind = $1",
-			string(record.OutboxKindControllerNotice)).Scan(&rows); err != nil {
-			t.Fatalf("count the queued controller notices: %v", err)
-		}
-		return rows
-	}
+	queued := func() int { return outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindControllerNotice) }
 	refusal := func(answer *httptest.ResponseRecorder) (int, string) {
 		t.Helper()
 		var failure api.Failure
@@ -126,15 +85,7 @@ func TestAStoppedRootArchitectLadderIsAnAlertAndNeverReachesTheController(t *tes
 	if rows := queued(); rows != 1 {
 		t.Fatalf("%d controller notices queued after two attempts of one report, want one", rows)
 	}
-	rows, err := runner.listDue(ctx, "", []record.OutboxKind{record.OutboxKindControllerNotice}, time.Now().UTC())
-	if err != nil {
-		t.Fatalf("list the due controller notices: %v", err)
-	}
-	for _, row := range rows {
-		if err := runner.runRow(ctx, row); err != nil {
-			t.Fatalf("run the controller notice row %d: %v", row.ID, err)
-		}
-	}
+	drainControllerNotices(t, runner)
 	if got := listener.attemptedTopics(); len(got) != 0 {
 		t.Fatalf("published to %v, want the stopped ladder to reach no controller", got)
 	}

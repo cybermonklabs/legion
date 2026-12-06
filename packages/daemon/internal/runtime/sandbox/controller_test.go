@@ -584,7 +584,8 @@ func TestTheControllersAddressRecordNamesTheProfileOfItsOwnLaunch(t *testing.T) 
 			if record.Confirmed != nil {
 				t.Errorf("the record written at the start holds a confirmation %+v, want none", *record.Confirmed)
 			}
-			if worker, _ := recordOf(t, g, issue); slices.ContainsFunc(worker.Addresses, func(a recordedAddress) bool { return a.Variable == runtime.RoleProfileVariable }) {
+			worker, _ := recordOf(t, g, issue)
+			if _, held := profileEntry(worker); held {
 				t.Errorf("the issue pod's role records a profile: %+v", worker)
 			}
 		})

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -58,20 +59,17 @@ func routedOutbox(t *testing.T, logged *bytes.Buffer, now func() time.Time) (*ou
 // alertLines are the alert lines among the JSON log entries of logged.
 func alertLines(t *testing.T, logged *bytes.Buffer) []map[string]any {
 	t.Helper()
-	var lines []map[string]any
-	for _, text := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-		if text == "" {
-			continue
-		}
-		var entry map[string]any
-		if err := json.Unmarshal([]byte(text), &entry); err != nil {
-			t.Fatalf("decode the log entry %q: %v", text, err)
-		}
-		if entry["msg"] == alertline.Message {
-			lines = append(lines, entry)
-		}
+	return slices.DeleteFunc(loggedMessages(t, logged.String(), alertline.Message), func(entry map[string]any) bool {
+		return entry["msg"] != alertline.Message
+	})
+}
+
+func TestAlertLinesMatchOnlyTheAlertMessage(t *testing.T) {
+	t.Parallel()
+	logged := bytes.NewBufferString("{\"msg\":\"legion alert\"}\n{\"msg\":\"legion alert topic refused\"}\n")
+	if lines := alertLines(t, logged); len(lines) != 1 || lines[0]["msg"] != alertline.Message {
+		t.Fatalf("alert lines = %v, want only the exact alert message", lines)
 	}
-	return lines
 }
 
 // A controller notice is published with `"origin": "daemon"` and its class at the payload's top
@@ -219,7 +217,7 @@ func TestAnAlertWithAnAlertTopicReachesNoController(t *testing.T) {
 			t.Parallel()
 			var logged bytes.Buffer
 			runner, listener := routedOutbox(t, &logged, time.Now)
-			topic := &alertTopic{}
+			topic := &pubsubStandin{}
 			runner.alerts = alertRouteTo(t, &logged, topic)
 			enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", notice, time.Now()))
 			id := noticeRowID(t, runner.pool)

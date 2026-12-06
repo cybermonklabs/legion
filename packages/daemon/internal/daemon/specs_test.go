@@ -444,9 +444,10 @@ func TestTheControllersLaunchNamesTheWatchedWorkflowsOnlyWhileAlertsHaveNoTopic(
 	}
 	launch := func(channels []string, watched []config.WatchedWorkflow, alertTopic string) runtime.SpawnSpec {
 		t.Helper()
+		watched, _ = watchedWorkflowsFor(watched, alertTopic)
 		s := specs{
 			stateDir: t.TempDir(), project: "s1", prompts: composer, designSteps: config.DesignGateOff.Steps(),
-			slackChannels: channels, watchedWorkflows: watched, alertTopic: alertTopic, appOwners: noAppOwners,
+			slackChannels: channels, watchedWorkflows: watched, appOwners: noAppOwners,
 		}
 		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: claim.ControllerToken("s1"), Project: "s1", Role: claim.RoleController})
 		if err != nil {
@@ -606,11 +607,11 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compose the legacy prompts: %v", err)
 	}
-	type roleFileRead struct {
+	type repositoryRoleRead struct {
 		repo, branch string
 		role         claim.Role
 	}
-	var reads []roleFileRead
+	var reads []repositoryRoleRead
 	controllerReads := 0
 	files := map[claim.Role]string{claim.RoleTester: "the tester's file\n", claim.RoleArchitect: "the architect's file\n"}
 	specsOf := func(t *testing.T, profile config.RoleProfile) specs {
@@ -624,7 +625,7 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 			},
 			roleOf: func(name claim.Role) (config.Role, bool) { return config.Role{}, name == "designer" },
 			roleFile: func(_ context.Context, repo ghrepo.Repository, branch string, role claim.Role) (string, error) {
-				reads = append(reads, roleFileRead{repo.String(), branch, role})
+				reads = append(reads, repositoryRoleRead{repo.String(), branch, role})
 				if role == claim.RoleMerger {
 					return "", errors.New("read the merger's role file of acme/widgets: GitHub answered 502")
 				}
@@ -678,7 +679,7 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 			t.Fatalf("repository role = %q, want the tester's file", spec.Prompt.RepositoryRole)
 		}
 		composed(t, spec, strings.TrimSpace(files[claim.RoleTester]))
-		if want := []roleFileRead{{"acme/widgets", "release/v7.1", claim.RoleTester}}; !slices.Equal(reads, want) {
+		if want := []repositoryRoleRead{{"acme/widgets", "release/v7.1", claim.RoleTester}}; !slices.Equal(reads, want) {
 			t.Fatalf("read %+v, want the issue's repository at its recorded default branch, never legion/S1-2", reads)
 		}
 	})

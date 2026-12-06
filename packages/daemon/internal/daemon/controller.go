@@ -16,21 +16,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ControllerStartMessage is the controller's first prompt at every start, so every start and
-// restart runs the start step of the controller's role text with nothing typed, where the plugin
-// alone would leave the session idle until a wake. `legion controller start` carries it to the
-// operator's Oh My Pi as LEGION_CONTROLLER_START_MESSAGE, and pi-legion's ControllerStartCommand
-// claims the controller and sends it as the session's first turn, ahead of any Envoy card or
-// Legion notice (LEGION-392: that command, which runs after Oh My Pi's startup, sends it once the
-// controller is registered, right before the controller role's Envoy claim and the live Envoy
-// subscription a wake could arrive on). The daemon delivers it to its own controller
-// (`controller: daemon`) as an RPC prompt each time that controller reports ready, after its
-// claims.
+// ControllerStartMessage starts the legacy controller's skill procedure.
 const ControllerStartMessage = "Legion controller start: follow skill://legion-controller's start procedure now (\"What happened before you started\"), then end the turn."
 
+// rebuiltControllerStartMessage starts the rebuilt controller prompt's Workflow.
 const rebuiltControllerStartMessage = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
 
-// ControllerStartForProfile starts the procedure of the selected controller prompt catalog.
+// ControllerStartForProfile is the controller's first prompt at every start and restart, so it
+// runs the selected catalog's start step with nothing typed. `legion controller start` carries
+// it as LEGION_CONTROLLER_START_MESSAGE; pi-legion's ControllerStartCommand claims the controller
+// and sends it as the first turn, ahead of any Envoy card or Legion notice. That command runs
+// after Oh My Pi's startup, once the controller is registered, right before its Envoy role claim
+// and live subscription. The daemon sends the selected message to its own controller
+// (`controller: daemon`) as an RPC prompt each time it reports ready, after its claims.
 func ControllerStartForProfile(profile config.RoleProfile) string {
 	if profile == config.RoleProfileRebuilt {
 		return rebuiltControllerStartMessage
@@ -41,7 +39,7 @@ func ControllerStartForProfile(profile config.RoleProfile) string {
 // ControllerStartCommand is the positional word `legion controller start` passes to the operator's
 // Oh My Pi, which runs command-line words as prompts once its startup is over and its TUI listens.
 // pi-legion's extension command of that name claims the controller and sends
-// ControllerStartMessage as the session's first turn. A claim from pi-legion's session_start
+// ControllerStartForProfile's message as the first turn. A claim from pi-legion's session_start
 // handler instead would run inside Oh My Pi's startup, which drains every send made there at its
 // end: the start turn would run inside the startup wait, with no TUI and no input, and a card on
 // the controller role's lane could start its own turn first.
@@ -293,7 +291,8 @@ func (k *controllerKeeper) held(level slog.Level, msg string, token claim.Token,
 func (k *controllerKeeper) leaveHeld() { k.heldLogged, k.heldReason = "", "" }
 
 // ready hands the controller the start message once its agent says it is ready, at every launch, so
-// each one runs the skill's start procedure before any wake. A start message still pending from an
+// each one runs its profile's controller start step before any wake (ControllerStartForProfile).
+// A start message still pending from an
 // earlier launch — its turn interrupted by the death this launch replaced — is sent on this ready
 // instead, so none is queued behind it. The message is the daemon's own and resumes nothing
 // (RequestDeliver.ResumesNothing): a claim an operator suspended at or after this ready — between

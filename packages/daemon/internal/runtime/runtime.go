@@ -1062,6 +1062,9 @@ const RoleProfileVariable = "LEGION_ROLE_PROFILE"
 // carries none runs it (RoleProfile).
 const LegacyRoleProfile = "legacy"
 
+// RebuiltRoleProfile is the explicitly selected rebuilt prompt, skill and agent catalog.
+const RebuiltRoleProfile = "rebuilt"
+
 // RoleProfile is the profile this launch runs: the word its RoleProfileVariable carries, and
 // LegacyRoleProfile where it carries none. It is what a launch's own records name of it — the
 // controller's address record under the Sandbox runtime and every launch's claim_launches row —

@@ -1022,6 +1022,42 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 	})
 }
 
+// Both post-probe refusals remove the probe's directories before any secret file is written.
+func TestControllerStartRemovesProbeDirectoriesWhenTheAnsweredProfileCannotLaunch(t *testing.T) {
+	// Not parallel: newControllerStart changes process environment and stdinIsTerminal.
+	for _, tc := range []struct {
+		name    string
+		profile config.RoleProfile
+		omp     string
+		want    string
+	}{
+		{"unsupported role profile", "unsupported", "", "controller secret answered an unsupported role profile"},
+		{"unusable rebuilt catalog", config.RoleProfileRebuilt, "NotValid", "select the controller's agent catalog:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newControllerDaemonWithOptions(t, controllerDaemonOptions{roleProfile: tc.profile})
+			c := newControllerStart(t, d, controllerOptions{})
+			if tc.omp != "" {
+				t.Setenv("OMP_PROFILE", tc.omp)
+			}
+			code, _, stderr := c.run()
+			if code != 1 || !strings.Contains(stderr, tc.want) {
+				t.Fatalf("legion controller start = %d, stderr %q; want 1 and %q", code, stderr, tc.want)
+			}
+			mints := 0
+			for _, request := range d.requests() {
+				if request.method == http.MethodPost && request.path == "/legion/v1/controller/secret" {
+					mints++
+				}
+			}
+			if mints != 1 {
+				t.Fatalf("the refusal followed %d secret requests, want one after the successful probe", mints)
+			}
+			c.wantNothingLaunchedOrWritten(c.defaultDir)
+		})
+	}
+}
+
 // The operator-launched controller's addressing gains the reach its GitHub App gives it after
 // its design gate steps, as a sentence of its own: the owner accounts the daemon read the review
 // App installed on as it built the gh bundle it has just answered (controllerReach). They are
@@ -1260,9 +1296,8 @@ func TestControllerSecretWithoutTheConfiguredStepsIsRefused(t *testing.T) {
 	}
 }
 
-// `legion controller start` tells its controller the project's watched workflows in the prompt it
-// composes, after the reach of its App, in the line the daemon tells its own controller: each
-// entry as `<owner>/<repo>/<file>` with its events, from the controller secret's answer. A
+// `legion controller start` names the project's watched workflow identities in the prompt it
+// composes, from the controller secret's answer. A
 // project that watches none gets no line. A daemon whose secret answers no `watchedWorkflows` at
 // all is one from before the list, and is refused before anything starts, never read as a
 // project that watches none: the controller would then hear nothing the project names.

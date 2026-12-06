@@ -3,6 +3,7 @@ package prompts
 import (
 	"bytes"
 	"path/filepath"
+	"slices"
 	"strconv"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -132,10 +133,5 @@ func headingSection(line []byte, shared bool) int {
 	if !ok {
 		return -1
 	}
-	for i, text := range roleSections {
-		if string(heading) == text {
-			return i
-		}
-	}
-	return -1
+	return slices.Index(roleSections[:], string(heading))
 }

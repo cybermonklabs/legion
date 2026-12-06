@@ -333,12 +333,10 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 		if err != nil {
 			return Project{}, nil, err
 		}
-		switch RoleProfile(word) {
-		case RoleProfileLegacy, RoleProfileRebuilt:
-			project.RoleProfile = RoleProfile(word)
-		default:
+		if word == "" || !RoleProfile(word).Known() {
 			return Project{}, nil, fmt.Errorf("%s.role_profile must be legacy or rebuilt", key)
 		}
+		project.RoleProfile = RoleProfile(word)
 	}
 	if channels := fields["slack_channels"]; channels != nil {
 		if project.SlackChannels, err = readSlackChannels(channels, key+".slack_channels"); err != nil {

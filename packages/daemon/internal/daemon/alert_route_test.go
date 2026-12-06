@@ -22,16 +22,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// alertTopic is a stand-in for Pub/Sub's REST API: it keeps the data of each message a publish
+// pubsubStandin is a stand-in for Pub/Sub's REST API: it keeps the data of each message a publish
 // carries, decoded, and refuses each publish while refusing is set.
-type alertTopic struct {
+type pubsubStandin struct {
 	mu       sync.Mutex
 	refusing bool
 	attempts int
 	messages []map[string]string
 }
 
-func (a *alertTopic) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (a *pubsubStandin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.attempts++
@@ -62,14 +62,14 @@ func (a *alertTopic) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(`{"messageIds":["1"]}`))
 }
 
-func (a *alertTopic) state() (int, []map[string]string) {
+func (a *pubsubStandin) state() (int, []map[string]string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.attempts, append([]map[string]string(nil), a.messages...)
 }
 
 // alertRouteTo is LEGION's alert route publishing to topic's stand-in, logging to logged.
-func alertRouteTo(t *testing.T, logged *bytes.Buffer, topic *alertTopic) *alertline.Route {
+func alertRouteTo(t *testing.T, logged *bytes.Buffer, topic *pubsubStandin) *alertline.Route {
 	t.Helper()
 	server := httptest.NewServer(topic)
 	t.Cleanup(server.Close)
@@ -91,15 +91,12 @@ func TestAnAlertIsPublishedToTheAlertTopicAndRetriedUntilTheTopicTakesIt(t *test
 	clock := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
 	var logged bytes.Buffer
 	runner, listener := routedOutbox(t, &logged, func() time.Time { return clock })
-	topic := &alertTopic{refusing: true}
+	topic := &pubsubStandin{refusing: true}
 	runner.alerts = alertRouteTo(t, &logged, topic)
 	notice := record.ControllerNotice{Kind: record.ClaimWriteRefusedNotice, Role: claim.RoleImplementer,
 		Reason: "the store refused the write of the implementer's claim"}
 	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", notice, clock))
-	var id int64
-	if err := runner.pool.QueryRow(context.Background(), "select id from outbox where kind = 'controller_notice'").Scan(&id); err != nil {
-		t.Fatalf("read the row's id: %v", err)
-	}
+	id := noticeRowID(t, runner.pool)
 
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the outbox: %v", err)
@@ -122,7 +119,7 @@ func TestAnAlertIsPublishedToTheAlertTopicAndRetriedUntilTheTopicTakesIt(t *test
 	if len(messages) != 1 {
 		t.Fatalf("the topic took %v, want the alert once", messages)
 	}
-	want := map[string]string{"origin": "legion", "program": "Legion daemon of LEGION",
+	want := map[string]string{"origin": "agent-infra", "program": "Legion daemon of LEGION",
 		"key": "legion/LEGION/outbox/" + strconv.FormatInt(id, 10), "state": "firing",
 		"summary": "claim-write-refused on LEGION-208, role implementer"}
 	for key, value := range want {
