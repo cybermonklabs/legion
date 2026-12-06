@@ -926,10 +926,12 @@ func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Q
 
 // forwardMergeOnly answers whether pair.To only merges base into pair.From without resolving
 // a conflict or adding an edit. From must be an ancestor, and every added commit that base
-// lacks must be a two-parent merge of a commit base holds, with the tree a clean re-merge writes.
-// It also lists every conflict merge among From..To that base lacks, even when From is not an
-// ancestor or another new commit prevents carry. A conflict merge has its other parents in base
-// and either has more than two parents or cannot be re-merged cleanly to its recorded tree.
+// lacks must be a two-parent merge of the base, with the tree a clean re-merge writes.
+// A merge of the base has a parent that base holds, whichever parent it is, so a merge that
+// `git merge` makes (branch first) and one that `jj new main@origin @` makes (base first) are
+// judged alike. It also lists every conflict merge among From..To that base lacks, even when
+// From is not an ancestor or another new commit prevents carry: a merge of the base that has
+// more than two parents or cannot be re-merged cleanly to its recorded tree.
 // Re-merges can fetch blobs under token and write loose objects, which moveBase later removes.
 // Their memo keeps only a boolean by merge SHA, so those verdicts safely survive base moves.
 func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, pair ForwardMergePair) (bool, []string, error) {
@@ -973,10 +975,11 @@ func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, p
 				added[sha] = true
 			}
 		}
-		baseMerge := true
-		for _, parent := range commit[3:] {
-			if added[parent] {
-				baseMerge = false
+		// A merge of the base: base holds one of its parents, the first (commit[2]) or a later one.
+		baseMerge := false
+		for _, parent := range commit[2:] {
+			if !added[parent] {
+				baseMerge = true
 				break
 			}
 		}

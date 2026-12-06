@@ -26,6 +26,7 @@ func TestApprovalCarry(t *testing.T) {
 	base := o.Commit(t, work, o.SHA("main"), "main edits s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 base"})})
 	apart := o.Commit(t, work, o.SHA("main"), "edit q5", map[string]string{"q.txt": body("q", map[int]string{5: "q5 mine"})})
 	clean := mergeOn(t, o, work, apart, base, "merge main")
+	cleanBaseFirst := mergeWithEdits(t, o, work, clean, nil, "merge main, base first", base, apart)
 	same := o.Commit(t, work, o.SHA("main"), "edit s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 mine"})})
 	resolved := mergeWithEdits(t, o, work, same, map[string]string{"s.txt": body("s", map[int]string{5: "s5 base and mine"})}, "merge main, resolving s5", same, base)
 	edited := mergeWithEdits(t, o, work, clean, map[string]string{"edit.txt": "an edit the merge adds\n"}, "merge main, with an edit", apart, base)
@@ -47,6 +48,7 @@ func TestApprovalCarry(t *testing.T) {
 		readyAt, refusedMerge         string
 	}{
 		{"a clean merge of the base carries the approval", clean, "maker", "committer", []mergewindow.Approval{approve("alice", apart)}, apart, ""},
+		{"a clean base-first merge of the base carries the approval", cleanBaseFirst, "maker", "committer", []mergewindow.Approval{approve("alice", apart)}, apart, ""},
 		{"a merge of the base that resolved a conflict does not carry the approval", resolved, "maker", "committer", []mergewindow.Approval{approve("alice", same)}, "", ""},
 		{"an independent approval of the merge makes it ready again", resolved, "maker", "committer", []mergewindow.Approval{approve("alice", same), approve("bob", resolved)}, resolved, ""},
 		{"a merge of the base that adds an edit does not carry the approval", edited, "maker", "committer", []mergewindow.Approval{approve("alice", apart)}, "", ""},

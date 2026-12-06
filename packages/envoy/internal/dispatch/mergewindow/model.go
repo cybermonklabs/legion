@@ -53,7 +53,7 @@ type Approval struct {
 	Proof            Readiness `json:"-"`
 }
 
-// conflictMerge is a merge the base lacks whose parents other than its first the base holds.
+// conflictMerge is a merge the base lacks with at least one parent the base holds, at any position.
 // It has more than two parents, or its clean re-merge conflicts or writes another tree.
 // Commit names the merge. Author and Committer are its linked GitHub logins as GitHub gives them;
 // approvalRefusal compares them through normalizedLogin. Unlinked says either actor has no linked

@@ -107,11 +107,13 @@ type ForwardMergeRequest struct {
 
 // ForwardMergeAnswer says whether To only merges Base into From and resolves no conflict doing
 // so: From is an ancestor of To, and every commit of From..To that Base does not hold is a merge of
-// two parents whose second Base holds and whose tree is the tree a clean re-merge of its two
-// parents writes. A merge that resolved a conflict, or that adds an edit neither parent has,
-// answers false, so an approval of From carries across no change its reviewer did not see.
-// ConflictMerges lists every merge among From..To that Base lacks, whose other parents Base
-// holds, and whose re-merge conflicts, writes another tree, or has more than two parents.
+// two parents of which Base holds at least one, the first or the second, and whose tree is the
+// tree a clean re-merge of its two parents writes. A merge that resolved a conflict, or that
+// adds an edit neither parent has, answers false, so an approval of From carries across no change
+// its reviewer did not see.
+// ConflictMerges lists every merge among From..To that Base lacks, of whose parents Base holds at
+// least one, the first or a later one, and whose re-merge conflicts, writes another tree, or has
+// more than two parents.
 // It is read even when From is not an ancestor of To. For a conflict merge in Base..To,
 // absence from this complete list proves From already contains that merge.
 // Every successful answer carries a non-nil slice, so a reader can distinguish an older worker.

@@ -143,7 +143,9 @@ func TestConflictWorkerMatchesTheScript(t *testing.T) {
 // writes does; a commit of its own, a merge of a branch main lacks and a merge of a commit main
 // lacks do not, and neither do three merges of main whose other parents main holds: one that
 // resolved a conflict, whose re-merge conflicts, one that adds an edit, whose re-merge is clean
-// and writes another tree, and one of three parents.
+// and writes another tree, and one of three parents. A merge with main as its first parent, as
+// `jj new main@origin @` makes, is judged the same: a clean one does, and one that resolved the
+// same conflict does not.
 // Each successful answer also lists its conflict merges, including when an ordinary commit
 // prevents carry or From is not an ancestor of To. Repeating a range reuses each merge's verdict.
 func TestForwardMergeOnly(t *testing.T) {
@@ -168,9 +170,13 @@ func TestForwardMergeOnly(t *testing.T) {
 	// forward's tree with a third parent, main's head, which the base holds.
 	octopus := mergeWithEdits(t, o, work, forward, nil, "merge main and its parent", o.SHA("p14"), base, o.SHA("main"))
 	afterResolved := o.Commit(t, work, resolved, "edit after resolving", map[string]string{"after.txt": "after\n"})
+	// forward's tree and resolved's tree again, each as a merge whose first parent is the base.
+	forwardBaseFirst := mergeWithEdits(t, o, work, forward, nil, "merge main, base first", base, o.SHA("p14"))
+	resolvedBaseFirst := mergeWithEdits(t, o, work, resolved, nil, "merge main, base first, resolving s5", base, mine)
 	pairs := []conflicts.ForwardMergePair{{From: o.SHA("p14"), To: forward}, {From: o.SHA("p14"), To: changed}, {From: o.SHA("p14"), To: foreign}, {From: changed, To: forward}, {From: own, To: evil}, {From: mine, To: resolved}, {From: o.SHA("p14"), To: edited}, {From: o.SHA("p14"), To: octopus}}
 	pairs = append(pairs, conflicts.ForwardMergePair{From: base, To: resolved},
 		conflicts.ForwardMergePair{From: changed, To: resolved}, conflicts.ForwardMergePair{From: mine, To: afterResolved})
+	pairs = append(pairs, conflicts.ForwardMergePair{From: o.SHA("p14"), To: forwardBaseFirst}, conflicts.ForwardMergePair{From: mine, To: resolvedBaseFirst})
 	handler := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
 	memoServer := httptest.NewServer(handler)
 	defer memoServer.Close()
@@ -181,9 +187,11 @@ func TestForwardMergeOnly(t *testing.T) {
 	}
 	// From plus a merge of main; plus a commit of its own; plus a merge of a branch main lacks; a
 	// From that is not below To; a merge of a commit the base lacks; a merge of main that resolved
-	// a conflict; a merge of main that adds an edit; and a merge of three parents.
-	wantMerges := [][]string{{}, {}, {}, {}, {}, {resolved}, {edited}, {octopus}, {resolved}, {resolved}, {resolved}}
-	for i, want := range []bool{true, false, false, false, false, false, false, false, false, false, false} {
+	// a conflict; a merge of main that adds an edit; a merge of three parents; three ranges that
+	// hold the resolution; and, with the base as the first parent, a clean merge of main and a
+	// merge of main that resolved a conflict.
+	wantMerges := [][]string{{}, {}, {}, {}, {}, {resolved}, {edited}, {octopus}, {resolved}, {resolved}, {resolved}, {}, {resolvedBaseFirst}}
+	for i, want := range []bool{true, false, false, false, false, false, false, false, false, false, false, true, false} {
 		if r.Answers[i].Error != "" || r.Answers[i].ForwardMergeOnly != want || !reflect.DeepEqual(r.Answers[i].Pair, pairs[i]) {
 			t.Errorf("pair %d: got %+v, want %v", i, r.Answers[i], want)
 		}
@@ -192,8 +200,8 @@ func TestForwardMergeOnly(t *testing.T) {
 		}
 	}
 	before, _ := conflicts.Stats(handler, "o/r")
-	if before.Git["merge-tree"].Calls != 3 {
-		t.Fatalf("re-merged %d commits, want the three distinct two-parent base merges", before.Git["merge-tree"].Calls)
+	if before.Git["merge-tree"].Calls != 5 {
+		t.Fatalf("re-merged %d commits, want the five distinct two-parent base merges", before.Git["merge-tree"].Calls)
 	}
 	// Move the base without absorbing these heads, then ask the same ranges again.
 	// Re-merge verdicts name no generated object, so clearing loose objects cannot invalidate them.
