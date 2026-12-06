@@ -3,6 +3,10 @@ import type { RefObject } from "react";
 import { moveTheScroll } from "../../doc/readers-place";
 import { abortOnReaderAct } from "../reader-acts";
 
+/** Holds share the page's anchoring switch: the last to end restores the first one's value. */
+let runningHolds = 0;
+let anchoringBeforeHolds = "";
+
 /**
  * Holds `item`, the statement, the other row or the decision's line of the Spec view's tree
  * that a key or a press left the focus in, where it stands on screen while the page grows: each
@@ -40,8 +44,10 @@ export function holdWhereItStands(
   let stood = item.getBoundingClientRect().top;
   // While the hold places the item, the browser must not anchor the viewport to another row.
   const page = document.documentElement.style;
-  const anchoring = page.overflowAnchor;
-  page.overflowAnchor = "none";
+  if (runningHolds++ === 0) {
+    anchoringBeforeHolds = page.overflowAnchor;
+    page.overflowAnchor = "none";
+  }
   const grown = new ResizeObserver(() => {
     if (!item.contains(document.activeElement)) {
       hold.abort();
@@ -54,7 +60,7 @@ export function holdWhereItStands(
   grown.observe(document.body);
   hold.signal.addEventListener("abort", () => {
     grown.disconnect();
-    page.overflowAnchor = anchoring;
+    if (--runningHolds === 0) page.overflowAnchor = anchoringBeforeHolds;
   });
   return () => {
     if (!hold.signal.aborted && item.contains(document.activeElement)) {

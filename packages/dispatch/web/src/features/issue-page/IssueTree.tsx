@@ -58,6 +58,7 @@ import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, nodeStateWord } from "./page-words";
 import { type Press, trackPress, usePressFocus } from "./press-focus";
 import { abortOnReaderAct } from "./reader-acts";
+import { landInNextFrame, landOnReadersRow } from "./readers-row-landing";
 import { ROWS_PENDING_ATTRIBUTE, rowsThrough } from "./row-chunks";
 import { FAILED_READ_RETRY, FailedReadLine } from "./slots/failed-read-line";
 import { useFollowing } from "./slots/following";
@@ -136,6 +137,7 @@ export function IssueTree({
   request,
   reveal,
   revealAtTop = false,
+  revealReadersRow = false,
   root,
   rootRow,
   statementNumbers,
@@ -223,6 +225,9 @@ export function IssueTree({
    *  entry of their history gives back (`slots/body.tsx`'s `ReaderRow`): the landing puts the
    *  page at its top and the focus on the row, and brings the row on the screen no further. */
   revealAtTop?: boolean;
+  /** Whether `reveal` names the row the reader's history entry records, whose place is restored
+   *  by `landOnReadersRow` rather than the landing on an address's own node. */
+  revealReadersRow?: boolean;
   /** The tree as the view left it. */
   root: TreeNode;
   /** Whether no filter is on (`presets.ts`'s `PresetView.rootRow`): the conversation, which the
@@ -858,10 +863,11 @@ export function IssueTree({
         startTransition(() => setUnplaced(undefined));
       });
     }
-    landingAsked.current = {
-      row,
-      signal: landOnRow(row, onScreenHold, landed, revealAtTop).signal,
-    };
+    const landing =
+      revealReadersRow && !revealAtTop && body.current !== null
+        ? landOnReadersRow(body.current, targetId, onScreenHold, false)
+        : landOnRow(row, onScreenHold, landed, revealAtTop);
+    landingAsked.current = { row, signal: landing.signal };
   }, [
     addressActs,
     focusReveal,
@@ -869,6 +875,7 @@ export function IssueTree({
     landingReport,
     reportHere,
     revealAtTop,
+    revealReadersRow,
     rootId,
     rows,
     tabStop,
@@ -1588,15 +1595,7 @@ export function landOnRow(
   landed?: () => void,
   atTop = false
 ): AbortController {
-  held.current?.abort();
-  const landing = abortOnReaderAct();
-  held.current = landing;
-  // The focus as the landing finds it. Moved before the frame to a control that does not hold
-  // the row - a script's focus, which is no act of the reader's - it stays there, as it would
-  // have had it moved just after the landing.
-  const from = document.activeElement;
-  const frame = requestAnimationFrame(() => {
-    landing.abort();
+  return landInNextFrame(held, (from) => {
     if (!row.isConnected) return;
     const now = document.activeElement;
     if (now !== from && !focusOnDocument() && now?.contains(row) !== true) return;
@@ -1609,8 +1608,6 @@ export function landOnRow(
     bringOnScreen(row);
     holdInPlaceOf(row, held);
   });
-  landing.signal.addEventListener("abort", () => cancelAnimationFrame(frame));
-  return landing;
 }
 
 /** Holds `row` on screen (`holdOnScreen`) and ends the hold of the row `held` held before, so

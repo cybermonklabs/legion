@@ -707,7 +707,10 @@ function verificationRow(view: RenderResult, selector: string): Promise<HTMLElem
  * among, and each element that matches a selector of `boxes` stands in its box, every other one at
  * the screen's top with no size. Answers what takes both back.
  */
-function layOut(place: string, boxes: readonly (readonly [string, DOMRect])[]): () => void {
+function layOut(
+  place: string,
+  boxes: readonly (readonly [string, DOMRect | (() => DOMRect)])[]
+): () => void {
   const original = globalThis.IntersectionObserver;
   globalThis.IntersectionObserver = class {
     constructor(private readonly report: IntersectionObserverCallback) {}
@@ -727,7 +730,8 @@ function layOut(place: string, boxes: readonly (readonly [string, DOMRect])[]): 
   const placed = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement
   ) {
-    return boxes.find(([selector]) => this.matches(selector))?.[1] ?? new DOMRect(0, 0, 0, 0);
+    const box = boxes.find(([selector]) => this.matches(selector))?.[1];
+    return typeof box === "function" ? box() : (box ?? new DOMRect(0, 0, 0, 0));
   });
   return () => {
     placed.mockRestore();
@@ -822,3 +826,144 @@ test("Back from a line of Verification's index lands on the line of a check unde
     restore();
   }
 });
+
+/** The layout and body-resize reports of a reader's return after a history move. */
+interface ReadersReturnLayout {
+  restore(): void;
+  resized(): void;
+}
+
+/**
+ * The reader's row stands below the row Forward focuses. Its focused body adds 88 px above the
+ * reader. happy-dom lays nothing out and delivers no ResizeObserver reports, so this supplies
+ * both, and the browser's scroll anchoring when that body closes with anchoring still on.
+ */
+function readersReturnLayout(had: string, above: string): ReadersReturnLayout {
+  const original = globalThis.ResizeObserver;
+  const observing = new Map<ResizeObserver, ResizeObserverCallback>();
+  globalThis.ResizeObserver = class {
+    constructor(private readonly report: ResizeObserverCallback) {}
+    disconnect(): void {
+      observing.delete(this as unknown as ResizeObserver);
+    }
+    observe(target: Element): void {
+      if (target === document.body) observing.set(this as unknown as ResizeObserver, this.report);
+    }
+    unobserve(): void {}
+  } as unknown as typeof ResizeObserver;
+  let wasOpen = false;
+  const box = (reader: boolean): DOMRect => {
+    const open = document.querySelector(above)?.querySelector("[data-node-body]") != null;
+    if (wasOpen && !open && document.documentElement.style.overflowAnchor !== "none") {
+      // Native anchoring keeps a node below the closing body still, with no app scroll call.
+      document.documentElement.scrollTop -= 88;
+    }
+    wasOpen = open;
+    return new DOMRect(0, (reader ? 1000 + (open ? 88 : 0) : 800) - window.scrollY, 600, 100);
+  };
+  const restoreLayout = layOut(had, [
+    [had, () => box(true)],
+    [above, () => box(false)],
+    ['[data-group="yours"]', () => new DOMRect(0, 750 - window.scrollY, 600, 600)],
+  ]);
+  return {
+    restore(): void {
+      restoreLayout();
+      globalThis.ResizeObserver = original;
+    },
+    resized(): void {
+      act(() => {
+        // A layout precedes delivery. Ending an old hold may remove it from this collection.
+        box(true);
+        for (const [observer, report] of [...observing]) report([], observer);
+      });
+    },
+  };
+}
+
+// B9: focus alone is not enough. The row Forward leaves focused above the reader must close
+// before the landing reads the place it holds; neither its hold nor native anchoring may keep
+// the reader lower by that old body's height on every Back.
+test.each(["Decisions", "Conversation"] as const)(
+  "%s: each Back after a press and Forward restores the reader's focus and screen position",
+  async (kind) => {
+    const decisions = kind === "Decisions";
+    if (decisions) {
+      spyOn(api, "listIssueAsks").mockResolvedValue([
+        ...ASKED,
+        {
+          ...answeredAsk({ id: "ask-reader", created_at: "2026-10-09T00:00:00Z" }),
+          last_reply: null,
+        },
+      ]);
+    }
+    const user = userEvent.setup();
+    const before = decisions ? presetPath(KEY, "decisions") : CONVERSATION;
+    const page = drawPage(before);
+    let layout: ReadersReturnLayout | undefined;
+    try {
+      const line = decisions
+        ? await indexLineOf(page.view, "yours")
+        : await entryOf(page.view, "head-a");
+      const yours = [
+        ...page.view.container.querySelectorAll<HTMLElement>(
+          '[data-group="yours"] [data-node-row]'
+        ),
+      ];
+      if (decisions) expect(yours).toHaveLength(2);
+      const above = decisions ? decisionsRowOf(yours[0]?.dataset.nodeId ?? "") : rowOf("head-a");
+      const had = decisions ? decisionsRowOf(yours[1]?.dataset.nodeId ?? "") : rowOf("reply-b");
+      layout = readersReturnLayout(had, above);
+      const row = await waitFor(() => {
+        const drawn = page.view.container.querySelector<HTMLElement>(had);
+        expect(drawn).not.toBeNull();
+        return drawn as HTMLElement;
+      });
+      await user.click(row);
+      await rowTakesFocus(page.view, had, "the reader's press");
+      window.scrollTo(0, 700);
+      const stood = row.getBoundingClientRect().top;
+      const scrolls = [window.scrollY, 0];
+      let entry = 0;
+      await user.click(line);
+      await rowTakesFocus(page.view, above, "the Contents entry or index line");
+      entry = 1;
+      await afterFrameAndTasks();
+      layout.resized();
+
+      for (let back = 1; back <= 3; back += 1) {
+        // MemoryRouter does not restore scroll: save and restore it as the browser does.
+        scrolls[entry] = window.scrollY;
+        entry = 0;
+        await act(async () => {
+          await page.held.navigate?.(-1);
+          window.scrollTo(0, scrolls[entry] ?? 0);
+        });
+        await rowTakesFocus(page.view, had, `Back ${back}`);
+        await afterFrameAndTasks();
+        layout.resized();
+        expect(row.getBoundingClientRect().top, `Back ${back} moved the reader's row`).toBe(stood);
+        expect(
+          page.view.container.querySelector(above)?.querySelector("[data-node-body]")
+        ).toBeNull();
+        if (back === 3) break;
+        scrolls[entry] = window.scrollY;
+        entry = 1;
+        await act(async () => {
+          await page.held.navigate?.(1);
+          window.scrollTo(0, scrolls[entry] ?? 0);
+        });
+        await rowTakesFocus(page.view, above, "Forward");
+        await afterFrameAndTasks();
+        layout.resized();
+        expect(
+          page.view.container.querySelector(above)?.querySelector("[data-node-body]")
+        ).not.toBeNull();
+      }
+    } finally {
+      cleanup();
+      layout?.restore();
+      window.scrollTo(0, 0);
+    }
+  }
+);

@@ -215,6 +215,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
             {...(request === undefined ? {} : { request })}
             reveal={recorded ?? ancestor ?? addressed.reveal}
             revealAtTop={recorded !== undefined && record?.readerTop === true}
+            revealReadersRow={recorded !== undefined}
             root={view.root}
             rootRow={view.rootRow}
             statementNumbers={numbers}

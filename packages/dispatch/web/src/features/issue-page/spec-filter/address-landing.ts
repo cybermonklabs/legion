@@ -1,10 +1,9 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 
-import { placeInView, putTheBoxAt } from "../../doc/readers-place";
-import { focusOnDocument } from "../../shell/roving";
+import { placeInView } from "../../doc/readers-place";
 import { landOnRow } from "../IssueTree";
-import { FOOT_HEIGHT_PROPERTY } from "../identity-block";
 import { abortOnReaderAct, followingOf } from "../reader-acts";
+import { landOnReadersRow } from "../readers-row-landing";
 import type { ReaderRow } from "../slots/body";
 import { useFollowing } from "../slots/following";
 import { focusAsOpening } from "../tree-focus";
@@ -105,97 +104,6 @@ export function useAddressLanding({
     else landOnReadersRow(container, due.id, held, hadTop);
   }, [acts, drawn, following, hadTop, id, tree]);
   return held;
-}
-
-/**
- * Lands the reader on the row of node `id` in `tree` that the entry of their history records
- * they had there (`slots/body.tsx`'s `ReaderRow`), in the next frame, on the terms `landOnRow`
- * lands on the row an address names: until the frame the landing is what `held` holds, so a
- * later landing or the reader's own act ends it, and a focus moved before the frame to a control
- * that does not hold the row stays there. In the frame the row takes the focus as a view's
- * opening focus does (`focusAsOpening`), which it does not place itself on screen for, and the
- * page keeps the place the reader had. A row whose top stands on the screen (`topOnScreen`) -
- * the row the focus was last on, where it stood there as the reader left the entry - stays where
- * it stands. A row whose top the band at the screen's top cuts, as the row at the column's top -
- * the reader's place - mostly is, or that stands off the screen, comes to the column's top, its
- * top at the view row's foot (`placeInView`), where it is still the row at the column's top.
- * Placed by the page's one rule (`bringOnScreen`), as a node the address names is, that row would
- * stand 8 px under the band, under the heading line too where it heads no group, and the row
- * above it would then be the row at the column's top: Back would give the reader the place of a
- * row above theirs. The row is then held where it stands while the page grows
- * (`holdWhereItStands`), until the reader's act or the focus leaving it.
- *
- * Most rows are drawn once. A check of the Verification view that serves several statements is
- * drawn whole under one and as a line under each other, all under its one node id, which is all
- * the entry records; the drawing the reader had is the one on the screen where the browser put
- * the page back: the first whose top stands there, else the first that stands there at all, else
- * the first, the one `treeItemOf` finds.
- *
- * `atTop` is a reader who had the page's very top there: the page goes back to its top with the
- * focus on the row, which is neither placed nor held, as `landOnRow` lands such a reader.
- */
-function landOnReadersRow(
-  tree: HTMLElement,
-  id: string,
-  held: RefObject<AbortController | undefined>,
-  atTop: boolean
-): void {
-  held.current?.abort();
-  const landing = abortOnReaderAct();
-  held.current = landing;
-  const from = document.activeElement;
-  const frame = requestAnimationFrame(() => {
-    landing.abort();
-    if (!tree.isConnected) return;
-    const drawn = [
-      ...tree.querySelectorAll<HTMLElement>(`[data-node-id="${CSS.escape(id)}"][role="treeitem"]`),
-    ];
-    const band = screenBand();
-    const placed = drawn.find((each) => topOnScreen(each, band));
-    const row = placed ?? drawn.find((each) => standsOnScreen(each, band)) ?? drawn[0];
-    if (row === undefined) return;
-    const now = document.activeElement;
-    if (now !== from && !focusOnDocument() && now?.contains(row) !== true) return;
-    if (atTop) {
-      focusAsOpening(row);
-      putTheBoxAt(null, 0);
-      return;
-    }
-    if (placed === undefined) placeInView(row, { block: "start" });
-    focusAsOpening(row);
-    holdWhereItStands(row, held);
-  });
-  landing.signal.addEventListener("abort", () => cancelAnimationFrame(frame));
-}
-
-/** What of the screen a row stands on there: from what stays at the screen's top, the page's
- *  `scroll-padding-top`, which `placeInView` places under, to the box at its foot, by the height
- *  the page publishes for that box (`FOOT_HEIGHT_PROPERTY`). */
-interface ScreenBand {
-  readonly bottom: number;
-  readonly top: number;
-}
-
-/** The screen's band (`ScreenBand`) as the page stands now. */
-function screenBand(): ScreenBand {
-  const published = getComputedStyle(document.documentElement);
-  const foot = Number.parseFloat(published.getPropertyValue(FOOT_HEIGHT_PROPERTY)) || 0;
-  return {
-    bottom: window.innerHeight - foot,
-    top: Number.parseFloat(published.scrollPaddingTop) || 0,
-  };
-}
-
-/** Whether the top of `row` stands in the screen's `band`. */
-function topOnScreen(row: HTMLElement, band: ScreenBand): boolean {
-  const { top } = row.getBoundingClientRect();
-  return top >= band.top && top < band.bottom;
-}
-
-/** Whether any of `row` stands in the screen's `band`. */
-function standsOnScreen(row: HTMLElement, band: ScreenBand): boolean {
-  const { bottom, top } = row.getBoundingClientRect();
-  return bottom > band.top && top < band.bottom;
 }
 
 /**
