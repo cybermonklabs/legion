@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -285,6 +286,51 @@ func (n *meaningIsolationNotices) autoExplainSources() []string {
 	return slices.Clone(n.autoExplain)
 }
 
+// meaningIsolationSent holds the text of every statement an instrumented pool's connection sent,
+// alone or in a batch, as pgx's tracers see it sent: the plan of a read, or of an oracle, is the
+// plan of a statement it sent itself (meaningIsolationRun.capture).
+type meaningIsolationSent struct {
+	mu    sync.Mutex
+	texts []string
+}
+
+func (s *meaningIsolationSent) note(text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.texts = append(s.texts, text)
+}
+
+func (s *meaningIsolationSent) take() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	taken := s.texts
+	s.texts = nil
+	return taken
+}
+
+// TraceQueryStart implements pgx.QueryTracer: it keeps the text of a statement of Query, QueryRow
+// or Exec.
+func (s *meaningIsolationSent) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	s.note(data.SQL)
+	return ctx
+}
+
+// TraceQueryEnd implements pgx.QueryTracer.
+func (*meaningIsolationSent) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TraceBatchStart implements pgx.BatchTracer.
+func (*meaningIsolationSent) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+// TraceBatchQuery implements pgx.BatchTracer: it keeps the text of each statement of a batch.
+func (s *meaningIsolationSent) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	s.note(data.SQL)
+}
+
+// TraceBatchEnd implements pgx.BatchTracer.
+func (*meaningIsolationSent) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 // meaningIsolationDB is one clone of the filled template: its storetest store, which the fixture
 // writes through, and an instrumented pool of one connection, which every read and oracle runs on
 // and which is closed before the clone is vacuumed.
@@ -293,12 +339,13 @@ type meaningIsolationDB struct {
 	database *store.Store
 	name     string
 	notices  *meaningIsolationNotices
+	sent     *meaningIsolationSent
 	pool     *store.Pool
 	served   *server
 }
 
-// open opens the instrumented pool where it is closed: one connection, whose notices are kept, and
-// on which auto_explain is loaded where the server did not preload it.
+// open opens the instrumented pool where it is closed: one connection, whose notices and sent
+// statements are kept, and on which auto_explain is loaded where the server did not preload it.
 func (d *meaningIsolationDB) open(ctx context.Context) error {
 	if d.pool != nil {
 		return nil
@@ -306,6 +353,8 @@ func (d *meaningIsolationDB) open(ctx context.Context) error {
 	config := d.database.Pool.Config()
 	config.MaxConns, config.MinConns = 1, 0
 	config.ConnConfig.OnNotice = d.notices.receive
+	// The store's own tracer stays, beside the one that keeps each statement the connection sends.
+	config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, d.sent)
 	connected := config.AfterConnect
 	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		if connected != nil {
@@ -470,6 +519,13 @@ type meaningIsolationCaptured struct {
 	HNSWWalks       int                      `json:"executed_hnsw_walks_returning_rows"`
 }
 
+// meaningIsolationPlanRef is a plan an execution's notices held that is no plan of a statement the
+// execution sent (meaningIsolationRun.capture): its statement's digest and its logged duration.
+type meaningIsolationPlanRef struct {
+	StatementSHA256 string `json:"statement_sha256"`
+	DurationMS      string `json:"logged_duration_ms"`
+}
+
 type meaningIsolationReadRecord struct {
 	Record       string                    `json:"record"`
 	Index        int                       `json:"read_index"`
@@ -485,6 +541,7 @@ type meaningIsolationReadRecord struct {
 	ElapsedMS    float64                   `json:"elapsed_ms"`
 	Settings     map[string]string         `json:"actual_settings"`
 	Captured     *meaningIsolationCaptured `json:"captured_plan"`
+	OtherPlans   []meaningIsolationPlanRef `json:"other_plans"`
 	OtherNotices []meaningIsolationNotice  `json:"other_notices"`
 	AutoExplain  []string                  `json:"auto_explain_on_each_connection"`
 	Errors       []string                  `json:"errors"`
@@ -498,15 +555,16 @@ type meaningIsolationOracleQuery struct {
 }
 
 type meaningIsolationOracleRecord struct {
-	Record    string                        `json:"record"`
-	Index     int                           `json:"oracle_index"`
-	At        meaningIsolationAt            `json:"at"`
-	Database  string                        `json:"database"`
-	Reader    string                        `json:"reader"`
-	Queries   []meaningIsolationOracleQuery `json:"queries"`
-	ElapsedMS float64                       `json:"elapsed_ms"`
-	Captured  *meaningIsolationCaptured     `json:"captured_plan"`
-	Errors    []string                      `json:"errors"`
+	Record     string                        `json:"record"`
+	Index      int                           `json:"oracle_index"`
+	At         meaningIsolationAt            `json:"at"`
+	Database   string                        `json:"database"`
+	Reader     string                        `json:"reader"`
+	Queries    []meaningIsolationOracleQuery `json:"queries"`
+	ElapsedMS  float64                       `json:"elapsed_ms"`
+	Captured   *meaningIsolationCaptured     `json:"captured_plan"`
+	OtherPlans []meaningIsolationPlanRef     `json:"other_plans"`
+	Errors     []string                      `json:"errors"`
 }
 
 type meaningIsolationDifference struct {
@@ -730,7 +788,7 @@ func (m *meaningIsolationRun) writeConfig(vectors []meaningIsolationVector, chan
 		"versions":            map[string]string{"go": runtime.Version(), "goos": runtime.GOOS, "goarch": runtime.GOARCH, "embedding_identity": m.identity},
 		"scans":               meaningIsolationScans,
 		"plan_capture":        meaningIsolationPlanCapture,
-		"plan_capture_policy": "each read's transaction sets plan_capture after the build's own settings, the scan's and the planner overrides; auto_explain sends the analyzed plan of that read's own execution to its own connection as a NOTICE, which arrives when the transaction's rollback drops the read's portal, and pgx's OnNotice keeps it; a read must yield exactly one such plan, and a missing one is a plan failure, never filled in by a companion execution; vector literals of 33 or more numbers in a plan's text are written as their sha256 and dimension count, the query vectors themselves being in this record",
+		"plan_capture_policy": "each read's transaction sets plan_capture after the build's own settings, the scan's and the planner overrides; auto_explain sends the analyzed plan of each statement of that read's own execution to its own connection as a NOTICE, which arrives when the transaction's rollback drops the read's portal, and pgx's OnNotice keeps it; the read's plan is the plan whose Query Text is a statement the read itself sent on its connection, as a pgx tracer on that connection records them, the settings statement apart; a read must yield exactly one such plan, and none or several is a plan failure (a setup failure for an oracle), never filled in by a companion execution; every other plan of the execution, such as the statement a DO block runs or a SQL function body the planner runs to fold a call with constant arguments, is recorded in other_plans by its statement's sha256 and logged duration and never counted as the read's plan; vector literals of 33 or more numbers in a plan's text are written as their sha256 and dimension count, the query vectors themselves being in this record",
 		"reported_settings":   meaningIsolationSettingNames,
 		"settings_report":     "a DO statement run last among each read's settings raises one notice holding current_setting of each reported setting, inside the read's transaction",
 		"seed":                meaningIsolationSeed,
@@ -1100,7 +1158,7 @@ func meaningIsolationIndexes(ctx context.Context, q meaningIsolationQuerier) ([]
 // clone opens a clone of filled, labelled label.
 func (m *meaningIsolationRun) clone(filled storetest.Filled, label string) *meaningIsolationDB {
 	database := storetest.OpenFilled(m.t, filled)
-	d := &meaningIsolationDB{label: label, database: database, notices: &meaningIsolationNotices{}}
+	d := &meaningIsolationDB{label: label, database: database, notices: &meaningIsolationNotices{}, sent: &meaningIsolationSent{}}
 	m.t.Cleanup(d.close)
 	if err := database.Pool.QueryRow(m.ctx, `select current_database()`).Scan(&d.name); err != nil {
 		m.report.fail(meaningIsolationSetup, "%s: read the clone's name: %v", label, err)
@@ -1219,12 +1277,25 @@ func (m *meaningIsolationRun) snapshot(d *meaningIsolationDB, at meaningIsolatio
 // meaningIsolationVectorLiteral is a vector literal as a plan's text quotes it.
 var meaningIsolationVectorLiteral = regexp.MustCompile(`'\[[-+0-9.eE]+(?:,[-+0-9.eE]+){32,}\]'`)
 
-// capture reads the plan notices of one execution out of notices: exactly one is required. The
-// plan's statement is recorded once by its digest, and its vector literals as their digests.
-func (m *meaningIsolationRun) capture(notices []meaningIsolationNotice) (*meaningIsolationCaptured, map[string]string, []meaningIsolationNotice, []string) {
+// capture reads the plan notices of one execution out of notices. The execution's plan is the plan
+// of a statement it sent itself, one of sent, the settings statement apart: exactly one is
+// required. auto_explain also logs, at nesting level 0, the statement a DO block runs and the body
+// of a SQL function the planner runs to fold a call with constant arguments; each such plan is
+// answered among the other plans, by its statement's digest and its duration, and is never counted
+// as the execution's plan nor fills a missing one. Each plan's statement is recorded once by its
+// digest, and the execution's plan's vector literals as their digests.
+func (m *meaningIsolationRun) capture(notices []meaningIsolationNotice, sent []string) (*meaningIsolationCaptured, map[string]string, []meaningIsolationNotice, []meaningIsolationPlanRef, []string) {
+	settingsStatement := meaningIsolationSettingsNotice()
+	own := map[string]bool{}
+	for _, text := range sent {
+		if !strings.Contains(text, settingsStatement) {
+			own[text] = true
+		}
+	}
 	var plans []meaningIsolationCaptured
 	var settings map[string]string
 	other := []meaningIsolationNotice{}
+	otherPlans := []meaningIsolationPlanRef{}
 	var problems []string
 	settingsNotices := 0
 	for _, notice := range notices {
@@ -1246,19 +1317,24 @@ func (m *meaningIsolationRun) capture(notices []meaningIsolationNotice) (*meanin
 				problems = append(problems, "decode the auto_explain plan: "+err.Error())
 				continue
 			}
-			var root map[string]json.RawMessage
-			if err := json.Unmarshal(logged.Plan, &root); err != nil || len(root) == 0 {
-				problems = append(problems, fmt.Sprintf("the auto_explain notice holds no plan object (%v)", err))
-				continue
-			}
 			sum := sha256.Sum256([]byte(logged.QueryText))
 			statement := hex.EncodeToString(sum[:])
 			if !m.statements[statement] {
 				m.statements[statement] = true
 				m.report.write(map[string]any{"record": "statement", "sha256": statement, "bytes": len(logged.QueryText), "text": logged.QueryText})
 			}
+			duration := strings.TrimSuffix(strings.TrimPrefix(notice.Message[:at], "duration: "), " ms")
+			if !own[logged.QueryText] {
+				otherPlans = append(otherPlans, meaningIsolationPlanRef{StatementSHA256: statement, DurationMS: duration})
+				continue
+			}
+			var root map[string]json.RawMessage
+			if err := json.Unmarshal(logged.Plan, &root); err != nil || len(root) == 0 {
+				problems = append(problems, fmt.Sprintf("the auto_explain notice holds no plan object (%v)", err))
+				continue
+			}
 			captured := meaningIsolationCaptured{
-				DurationMS:      strings.TrimSuffix(strings.TrimPrefix(notice.Message[:at], "duration: "), " ms"),
+				DurationMS:      duration,
 				StatementSHA256: statement, Settings: logged.Settings, VectorAccess: []meaningIsolationAccess{},
 			}
 			for _, node := range explaintest.Nodes(m.t, logged.Plan) {
@@ -1294,10 +1370,10 @@ func (m *meaningIsolationRun) capture(notices []meaningIsolationNotice) (*meanin
 		problems = append(problems, fmt.Sprintf("%d settings notices, want at most 1", settingsNotices))
 	}
 	if len(plans) != 1 {
-		problems = append(problems, fmt.Sprintf("%d auto_explain plans of the execution, want exactly 1; no plan is filled in by another execution", len(plans)))
-		return nil, settings, other, problems
+		problems = append(problems, fmt.Sprintf("%d auto_explain plans of a statement the execution sent, want exactly 1; no plan is filled in by another execution or by another plan of this one (%d recorded as other_plans)", len(plans), len(otherPlans)))
+		return nil, settings, other, otherPlans, problems
 	}
-	return &plans[0], settings, other, problems
+	return &plans[0], settings, other, otherPlans, problems
 }
 
 // read runs the build's runMeaningSearch for query as reader on d, under scan, the profile's
@@ -1306,7 +1382,7 @@ func (m *meaningIsolationRun) read(d *meaningIsolationDB, at meaningIsolationAt,
 	m.reads++
 	record := meaningIsolationReadRecord{
 		Record: "read", Index: m.reads, At: at, Database: d.name, Scan: scan.Name, Reader: reader.Name, Role: role, Query: query.Name,
-		ResultIDs: []string{}, Settings: map[string]string{}, OtherNotices: []meaningIsolationNotice{}, Errors: []string{},
+		ResultIDs: []string{}, Settings: map[string]string{}, OtherNotices: []meaningIsolationNotice{}, OtherPlans: []meaningIsolationPlanRef{}, Errors: []string{},
 	}
 	failed := func(category, message string) {
 		record.Errors = append(record.Errors, category+": "+message)
@@ -1321,12 +1397,13 @@ func (m *meaningIsolationRun) read(d *meaningIsolationDB, at meaningIsolationAt,
 	original := searchMeaningScan
 	searchMeaningScan = slices.Concat(original, scan.Settings, m.profile.PlannerOverrides, meaningIsolationPlanCapture, []string{meaningIsolationSettingsNotice()})
 	d.notices.take()
+	d.sent.take()
 	started := time.Now()
 	response, err := d.served.runMeaningSearch(m.ctx, searchParameters{text: meaningIsolationWord, limit: contracts.SearchKindDepth, who: reader.Actor, viewer: reader.Viewer}, query.values)
 	record.ElapsedMS = float64(time.Since(started).Microseconds()) / 1000
 	searchMeaningScan = original
-	captured, settings, other, problems := m.capture(d.notices.take())
-	record.Captured, record.OtherNotices, record.AutoExplain = captured, other, d.notices.autoExplainSources()
+	captured, settings, other, otherPlans, problems := m.capture(d.notices.take(), d.sent.take())
+	record.Captured, record.OtherPlans, record.OtherNotices, record.AutoExplain = captured, otherPlans, other, d.notices.autoExplainSources()
 	if settings != nil {
 		record.Settings = settings
 	}
@@ -1438,7 +1515,7 @@ select query_index, id, similarity, eligible from ranked where place <= $6 order
 // oracle reads reader's exact top 100 of every query on d, records it, and answers it.
 func (m *meaningIsolationRun) oracle(d *meaningIsolationDB, at meaningIsolationAt, reader meaningIsolationReader) meaningIsolationOracle {
 	m.oracles++
-	record := meaningIsolationOracleRecord{Record: "oracle", Index: m.oracles, At: at, Database: d.name, Reader: reader.Name, Queries: []meaningIsolationOracleQuery{}, Errors: []string{}}
+	record := meaningIsolationOracleRecord{Record: "oracle", Index: m.oracles, At: at, Database: d.name, Reader: reader.Name, Queries: []meaningIsolationOracleQuery{}, OtherPlans: []meaningIsolationPlanRef{}, Errors: []string{}}
 	failed := func(category, message string) {
 		record.Errors = append(record.Errors, category+": "+message)
 		m.report.fail(category, "%s/%s/%s/oracle/%s: %s", at.Phase, at.Step, at.Copy, reader.Name, message)
@@ -1461,6 +1538,7 @@ func (m *meaningIsolationRun) oracle(d *meaningIsolationDB, at meaningIsolationA
 		literals[i] = query.Vector
 	}
 	d.notices.take()
+	d.sent.take()
 	started := time.Now()
 	err := func() error {
 		tx, err := d.pool.Begin(m.ctx)
@@ -1501,8 +1579,8 @@ func (m *meaningIsolationRun) oracle(d *meaningIsolationDB, at meaningIsolationA
 		return tx.Rollback(m.ctx)
 	}()
 	record.ElapsedMS = float64(time.Since(started).Microseconds()) / 1000
-	captured, _, _, problems := m.capture(d.notices.take())
-	record.Captured = captured
+	captured, _, _, otherPlans, problems := m.capture(d.notices.take(), d.sent.take())
+	record.Captured, record.OtherPlans = captured, otherPlans
 	for _, problem := range problems {
 		failed(meaningIsolationSetup, problem)
 	}
