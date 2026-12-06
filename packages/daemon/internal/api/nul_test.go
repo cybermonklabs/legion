@@ -259,7 +259,7 @@ func TestHandoffCompleteRefusesASummaryWithNULAndRecordsNothing(t *testing.T) {
 	seedPullRequest(t, h, "LEGION-208", headSHA)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 
-	wantRefusal(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass\x00 at the head", Verdict: "pass",
+	wantRefusal(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass\x00 at the head",
 		Commit: headSHA, HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}), http.StatusBadRequest,
 		"invalid request body: "+nulError("summary", 11))
 

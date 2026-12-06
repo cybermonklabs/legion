@@ -196,6 +196,7 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		issue   record.Issue
 		root    record.Issue
 		current phase.Phase
+		step    record.RunningStep
 	}
 	candidates := make([]candidate, 0, len(claims))
 	stopped := map[string]stoppedStep{}
@@ -241,13 +242,16 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		// child's leave suspended or retired comes back at the child's next first phase start. One
 		// that its own exit retired is reported nowhere, as Stranded's comment says.
 		var current phase.Phase
+		var step record.RunningStep
 		switch {
 		case claim.IsTreeArchitect(c.Role, issue.Key, issue.Tree):
 		case c.Role != claim.RoleArchitect:
 			if c.State == supervise.StateSuspended && c.SuspendedBy.ByRule() || !worksItsRolesStep(c, entries) {
 				continue
 			}
-			step, works, err := strandedStep(ctx, tx, s, issue, c.Role, stopped)
+			var works bool
+			var err error
+			step, works, err = strandedStep(ctx, tx, s, issue, c.Role, stopped)
 			if err != nil {
 				return nil, err
 			}
@@ -255,15 +259,16 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 				continue
 			}
 			// The start that would wake a worker of a running step names the phase its step runs
-			// as, and a held issue's start the phase it stands in, as for a stopped task's step.
+			// as, and a held issue's or a held task's start the phase the issue stands in, as for a
+			// stopped task's step.
 			current = issue.Phase
-			if issue.Hold == nil && step.Phase != "" {
+			if issue.Hold == nil && !step.Held && step.Phase != "" {
 				current = step.Phase
 			}
 		default:
 			continue
 		}
-		candidates = append(candidates, candidate{claim: c, issue: issue, root: root, current: current})
+		candidates = append(candidates, candidate{claim: c, issue: issue, root: root, current: current, step: step})
 	}
 
 	var stranded []supervise.Claim
@@ -272,7 +277,7 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		batch := candidates[start:end]
 		keys := make([]record.RoleRunKey, len(batch))
 		for i, candidate := range batch {
-			keys[i] = record.RoleRunKey{Token: candidate.claim.Token, Issue: candidate.issue.Key, Role: candidate.claim.Role, Generation: candidate.issue.Generation}
+			keys[i] = record.RunKey(candidate.claim.Token, candidate.issue, candidate.claim.Role)
 		}
 		runs, err := s.RoleRuns(ctx, tx, keys)
 		if err != nil {
@@ -280,13 +285,13 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		}
 		for _, candidate := range batch {
 			run := runs[candidate.claim.Token]
-			if !candidate.claim.RuleHolds() && !StartFor(run, candidate.root, candidate.issue.Generation, candidate.current) {
+			if !candidate.claim.RuleHolds() && !StartFor(run, candidate.root, candidate.issue.GenerationOf("start", candidate.claim.Role), candidate.current) {
 				continue
 			}
 			// A tester whose completion the check states alone decide is owed nothing until its
 			// phase comes again (completedTestAt): its failure held nothing (claimFailed), and a
 			// retry this report offered would clear the completion the states decide on.
-			head, err := completedTestAt(ctx, tx, s, candidate.issue, candidate.claim.Role)
+			head, err := strandedTestedHead(ctx, tx, s, candidate.issue, candidate.claim.Role, candidate.current, candidate.step)
 			if err != nil {
 				return nil, err
 			}
@@ -347,4 +352,24 @@ func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.I
 		return record.RunningStep{}, false, nil
 	}
 	return read.step, true, nil
+}
+
+// strandedTestedHead is completedTestAt of step, role's step of issue, whose start would name
+// current (Stranded): the tester's row of that step where the run has plan rows
+// (record.Store.Plan), and the tester's row now where it has none. It reads the plan only for a
+// tester whose start names testing.
+func strandedTestedHead(ctx context.Context, tx pgx.Tx, s record.Store, issue record.Issue, role claim.Role, current phase.Phase,
+	step record.RunningStep) (string, error) {
+	if role != claim.RoleTester || current != phase.Testing {
+		return "", nil
+	}
+	stored, err := s.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return "", err
+	}
+	task, place := "", 0
+	if stored != nil {
+		task, place = step.Task, step.Place.Position
+	}
+	return completedTestAt(ctx, tx, s, issue, current, task, place, role)
 }

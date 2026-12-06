@@ -109,31 +109,52 @@ func testedHead(issue record.Issue, row record.PhaseRow, pr *record.PullRequest)
 	return repo, head
 }
 
-// completedTestAt is the head at which the issue's testing move waits on Dispatch's check states
-// alone for role, and "" where it does not: role is the tester, the issue stands in testing, and
-// the tester completed at the head it tested (testedHead). Each later state event decides the
-// move (checkState) and nothing more of the tester is owed. Every completion the route takes in
-// testing names its head, so an empty head here means no completion stands and the tester still
-// works the phase. This is the rule for both readers of a tester's claim that ended: the failure
-// that holds nothing (claimFailed's holdsNothingFor) and the report of the claims nothing will
-// wake (Stranded). It reads the tester's row only where role is the tester of an issue in testing,
-// so a reader that asks it of many claims reads a row for those alone.
-func completedTestAt(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, role claim.Role) (string, error) {
-	if role != claim.RoleTester || issue.Phase != phase.Testing {
+// completedTestAt is the head at which a testing move waits on Dispatch's check states alone for
+// role, and "" where it does not: role is the tester, its step runs as testing (at, the phase the
+// copy of issue read for the step's task stands in), and the tester completed that step at the
+// head it tested (testedHead). Each later state event decides the move (checkState) and nothing
+// more of the tester is owed. Every completion the route takes in testing names its head, so an
+// empty head here means no completion stands and the tester still works the phase. This is the
+// rule for both readers of a tester's claim that ended: the failure that holds nothing
+// (claimFailed's holdsNothingFor) and the report of the claims nothing will wake (Stranded). The
+// row read is the tester's row of the step at place of task (record.StepRowOf), and the tester's
+// row now (record.PhaseRowOf) for a run with no plan rows, which names task "". It reads the
+// rows only where role is the tester and at is testing, so a reader that asks it of many claims
+// reads them for those alone.
+func completedTestAt(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, at phase.Phase, task string, place int, role claim.Role) (string, error) {
+	if role != claim.RoleTester || at != phase.Testing {
 		return "", nil
 	}
 	rows, err := store.Phases(ctx, tx, issue.Key)
 	if err != nil {
 		return "", err
 	}
-	_, head := testedHead(issue, record.PhaseRowOf(rows, claim.RoleTester), nil)
+	row := record.PhaseRowOf(rows, claim.RoleTester)
+	if task != "" {
+		row, _ = record.StepRowOf(rows, claim.RoleTester, task, place)
+	}
+	_, head := testedHead(issue, row, nil)
 	return head, nil
 }
 
-// decideTesting moves issue out of testing by the states the daemon holds of its checks at the
-// tested head, the tester's completion row being row. Nothing of Dispatch is read here: the states
-// arrive as check.state_changed events (checkState), and the serial of the tester's test record
-// came with its completion (api's handoffRecord).
+// rowStepOf is the task and the place of the step w's task stands at, as completedTestAt reads
+// them: "" and 0 for a run with no plan rows, which reads the role's row now, and 0 for a task
+// at no step.
+func rowStepOf(w Walk) (string, int) {
+	if !w.Stored {
+		return "", 0
+	}
+	if w.Place.Kind != record.PlaceStep {
+		return w.Task, 0
+	}
+	return w.Task, w.Place.Position
+}
+
+// decideTesting moves s's task out of testing by the states the daemon holds of its issue's
+// checks at the tested head, the tester's completion row being row, the tester's row of the step
+// the task stands at, and pr the pull request of the task. Nothing of Dispatch is read here: the
+// states arrive as check.state_changed events (checkState), and the serial of the tester's test
+// record came with its completion (api's handoffRecord).
 //
 // The route refuses a completion of testing that names no head. If such a row reaches the move,
 // it reads no state, moves nothing and sends no notice; the completion's committed fact warns
@@ -147,19 +168,20 @@ func completedTestAt(ctx context.Context, tx pgx.Tx, store record.Store, issue r
 // state among them, moves nothing, whatever the other checks read, since a later state of the
 // waiting check changes what the task must name. The move reads only the tested head, even when
 // the pull request records a different head; a CI check that would otherwise wait there does not
-// pass and names the new head. Then every check it reads passing moves the issue on to the
-// task's next step, and the step the completion named for its task to return to (row.ReturnTo)
-// is not used, which the log says once, when the pass moves the issue out of testing. Otherwise
-// the work goes back, the task naming each check it reads that does not pass with its state and
-// its reason: to the step the completion named (namedReturn), or, where it named none, by the
-// walk's default, the first implementation step before the tester (transition's returnOf),
-// implementing for a run with no plan rows. Each wait and each move back is one testingMove,
-// which writes the words of the task of the step the work goes back to and the architect's
-// notice and the notice's fields from the same values. atCompletion is whether the tester's
-// completion is the fact deciding: only that one tells the architect of a wait, in one
-// phase-finished notice that names what the move waits for, so each later check state or pull
-// request head change that leaves the move waiting tells nothing more.
-func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr *record.PullRequest, atCompletion bool) error {
+// pass and names the new head. Then every check it reads passing moves the task on to its next
+// step, and the step the completion named for its task to return to (row.ReturnTo) is not used,
+// which the log says once, when the pass moves the task out of testing. Otherwise the work goes
+// back, the task naming each check it reads that does not pass with its state and its reason: to
+// the step the completion named (namedReturn), or, where it named none, by the walk's default,
+// the first implementation step before the tester (transition's returnOf), implementing for a run
+// with no plan rows. Each wait and each move back is one testingMove, which writes the words of
+// the task of the step the work goes back to and the architect's notice and the notice's fields
+// from the same values. atCompletion is whether the tester's completion is the fact deciding:
+// only that one tells the architect of a wait, in one phase-finished notice that names what the
+// move waits for, so each later check state or pull request head change that leaves the move
+// waiting tells nothing more.
+func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, atCompletion bool) error {
+	issue := s.issue
 	repo, head := testedHead(issue, row, pr)
 	if head == "" {
 		if atCompletion {
@@ -189,26 +211,22 @@ func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, issue record.Issu
 	case len(judgement.Waiting) > 0:
 		return e.testingWaits(ctx, tx, issue, row, atCompletion, testingMove{Head: head, WaitsFor: waitsForChecks, Waiting: judgement.Waiting})
 	case len(judgement.Failing) > 0:
-		target, err := e.namedReturn(ctx, tx, issue, row)
-		if err != nil {
-			return err
-		}
 		move := testingMove{Head: head, Failing: judgement.Failing}
-		return e.transition(ctx, tx, issue, TriggerTesterFailed, target, row, pr, moveWhy{Testing: &move})
+		return e.transition(ctx, tx, s, TriggerTesterFailed, e.namedReturn(ctx, s, row), row, pr, moveWhy{Testing: &move})
 	}
-	if err := e.transition(ctx, tx, issue, TriggerTesterPassed, "", row, pr, moveWhy{}); err != nil || row.ReturnTo <= 0 {
+	if err := e.transition(ctx, tx, s, TriggerTesterPassed, record.TaskPlace{}, row, pr, moveWhy{}); err != nil || row.ReturnTo <= 0 {
 		return err
 	}
-	// The line that the step named is not used is the pass's move's: it is written once the issue
+	// The line that the step named is not used is the pass's move's: it is written once the task
 	// stands out of testing in this transaction, so a pass that moves nothing (a lingering tree, or
 	// a line with no testing row) writes none, and a later state event that decides the same pass
-	// writes it only with the move it makes. No state event decides a move once the issue has left
+	// writes it only with the move it makes. No state event decides a move once the task has left
 	// testing (checkState), so the line is written once.
-	moved, err := e.store.Issue(ctx, tx, issue.Key)
+	moved, err := e.scopeAgain(ctx, tx, s)
 	if err != nil {
 		return err
 	}
-	if moved != nil && moved.Phase != phase.Testing {
+	if moved.issue.Phase != phase.Testing {
 		e.logOnCommit(ctx, "workflow: the testing step passed, so the step the tester's completion named is not used",
 			"issue", issue.Key, "head", head, "returnTo", row.ReturnTo)
 	}
@@ -266,27 +284,24 @@ func (m testingMove) notice(row record.PhaseRow) record.Notice {
 		Reason: m.sentence(), Head: m.Head, WaitsFor: m.WaitsFor, Waiting: m.Waiting, Failing: m.Failing}
 }
 
-// namedReturn is the phase of the step the tester's completion, row, named for its task to
-// return to (row.ReturnTo), which a fail of the check states returns the work to, and "" where
-// it named none, which leaves the walk's default (transition's returnOf). The completion's step
-// was judged against the task's steps when it was taken (returnToOf). Should a later version
-// of the plan have changed those steps while the move waited, a step they no longer take is
-// logged and left, and the default holds.
-func (e *Engine) namedReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow) (phase.Phase, error) {
+// namedReturn is the place of the step the tester's completion, row, named for s's task to return
+// to (row.ReturnTo), which a fail of the check states returns the work to, and the zero place
+// where it named none, which leaves the walk's default (transition's returnOf). The completion's
+// step was judged against the task's steps where the task stands when it was taken
+// (returnToOf), and is judged again here on s's walk, where the task stands in testing still.
+// Should a later version of the plan have changed those steps while the move waited, a step they
+// no longer take is logged and left, and the default holds.
+func (e *Engine) namedReturn(ctx context.Context, s TaskScope, row record.PhaseRow) record.TaskPlace {
 	if row.ReturnTo <= 0 {
-		return "", nil
+		return record.TaskPlace{}
 	}
-	w, err := e.walk(ctx, tx, issue)
-	if err != nil {
-		return "", err
-	}
-	target, refusal := returnStep(issue, w, issue.Phase, row.ReturnTo)
+	target, refusal := returnStep(s.issue, s.walk, standingIn(s.issue.Phase), row.ReturnTo)
 	if refusal != nil {
 		e.logOnCommit(ctx, "workflow: the step the tester's completion named is no step its task can go back to now, so the walk's default takes the fail",
-			"issue", issue.Key, "returnTo", row.ReturnTo, "why", refusal.cause)
-		return "", nil
+			"issue", s.issue.Key, "returnTo", row.ReturnTo, "why", refusal.cause)
+		return record.TaskPlace{}
 	}
-	return target, nil
+	return target
 }
 
 // testingWaits is the testing move holding issue in testing for wait. At the tester's completion
@@ -353,7 +368,7 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 			return intake.Result{}, err
 		}
 		if fact.Check != "" {
-			state := record.CheckState{Issue: fact.Key, Repo: fact.Repo, Head: fact.Head, Check: fact.Check,
+			state := record.HeldCheckState{Issue: fact.Key, Repo: fact.Repo, Head: fact.Head, Check: fact.Check,
 				State: fact.State, Reason: fact.Reason, CICase: fact.CICase, Roles: fact.Roles, Seq: fact.Mark.Seq}
 			stateChanged, err := e.store.PutCheckState(ctx, tx, state)
 			if err != nil {
@@ -372,26 +387,54 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 	if fact.Unreadable != "" {
 		e.warnOnCommit(ctx, "workflow: only the serial of an unreadable check state event is held", "issue", fact.Key, "serial", fact.Serial, "reason", fact.Unreadable)
 	}
-	return intake.Result{}, e.redecideTesting(ctx, tx, *issue, nil)
+	return intake.Result{}, e.redecideTesting(ctx, tx, *issue)
 }
 
-// redecideTesting decides a completed tester's move again after a check state or a pull request
-// head change. It does not tell the architect of another wait. The head change passes the pull
-// request as it just recorded it; a check state passes nil to read the record once the tester's
-// completion stands.
-func (e *Engine) redecideTesting(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
-	if issue.Phase != phase.Testing {
+// redecideTesting decides again, after one of issue's check state events, the move of each task
+// of issue's run that stands in testing with its tester's completion standing (redecideTestingOn),
+// in task id order (scopes). It tells the architect of no other wait. A move of one task writes
+// the issue the next task's copy was read from, so each task after the first decided is read again
+// (scopeAgain).
+func (e *Engine) redecideTesting(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	scopes, err := e.scopes(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	decided := false
+	for _, s := range scopes {
+		if decided {
+			if s, err = e.scopeAgain(ctx, tx, s); err != nil {
+				return err
+			}
+		}
+		if s.issue.Phase != phase.Testing {
+			continue
+		}
+		if err := e.redecideTestingOn(ctx, tx, s, nil); err != nil {
+			return err
+		}
+		decided = true
+	}
+	return nil
+}
+
+// redecideTestingOn decides the move of s's task again where it stands in testing and its tester
+// has completed (decideTesting, on the tester's row of the step the task stands at), after a check
+// state event (redecideTesting) or a move of the head of pr, the task's pull request as a pull
+// request event just recorded it; a nil pr reads the task's pull request (scopePullRequestRow). It
+// tells the architect of no other wait.
+func (e *Engine) redecideTestingOn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
+	if s.issue.Phase != phase.Testing {
 		return nil
 	}
-	row, err := e.phaseRow(ctx, tx, issue, claim.RoleTester)
+	row, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleTester)
 	if err != nil || !row.Completed() {
 		return err
 	}
 	if pr == nil {
-		pr, err = e.store.PullRequest(ctx, tx, issue.Key)
-		if err != nil {
+		if pr, err = e.scopePullRequestRow(ctx, tx, s); err != nil {
 			return err
 		}
 	}
-	return e.decideTesting(ctx, tx, issue, row, pr, false)
+	return e.decideTesting(ctx, tx, s, row, pr, false)
 }

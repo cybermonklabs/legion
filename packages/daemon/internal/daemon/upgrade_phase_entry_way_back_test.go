@@ -363,11 +363,11 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	t.Helper()
 	ctx := context.Background()
 	// Before the phase entry's own block, run two ways back, newest first. The testing release's
-	// 20261204043301_phase_verdict_gone (docs/rollbacks/20261204043300_check_state_serials.md)
+	// 20261206060721_phase_verdict_gone (docs/rollbacks/20261206060720_check_state_serials.md)
 	// empties tester verdicts, reopens testers who completed while still in testing, and drops
 	// phases.states_serial. The guide's 20261116234034_phase_reviewed_head then strips roundNamed
 	// from queued reviewer starts, which the earlier release decodes strictly. Other ways back,
-	// including 20261204043302_phase_return_to and 20261204043300_check_state_serials, remove
+	// including 20261206060722_phase_return_to and 20261206060720_check_state_serials, remove
 	// columns or tables these earlier reads don't name.
 	verdictWayBack, err := migrations.WayBack(phaseVerdictGoneVersion)
 	if err != nil {

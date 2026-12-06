@@ -184,8 +184,9 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 // state the listener reported it in: a session that will answer for itself is no failure of the
 // row's, so it costs no error line per attempt, where a publish that did fail still costs one.
 // A role no session holds is held for its architect while that architect's claim can hold it
-// again, and finishes undelivered once nobody will. Any other failure is the row's, retried on
-// its backoff.
+// again, or while its claim has ended (no claim, failed or retired) and a start that brings it
+// work is queued, or, with no claim, it has just made one (architectComing), and finishes
+// undelivered once nobody will. Any other failure is the row's, retried on its backoff.
 func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, payload record.Notice,
 	tree treeSnapshot, architect claim.Token, published error,
 ) error {
@@ -244,7 +245,23 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	case !errors.Is(published, notify.ErrNoHolder):
 		return fmt.Errorf("publish notice for %s to its architect %s: %w", row.Issue, architect, published)
 	}
-	if ended := architectEnded(tree, r.claimState(architect)); ended != "" {
+	state := r.claimState(architect)
+	if ended := architectEnded(tree, state); ended != "" {
+		// An architect whose claim has ended may still be coming: its start can be queued, as a
+		// root's first start waits behind its branch row while that row's notice runs, and a failed
+		// child architect starts again at its child's next phase start. Such a notice is held for
+		// it (errNoticeWaits), never finished as delivered to nobody. The claim is read once above
+		// and passed to both checks, so they judge one claim, and for a claim this daemon
+		// supervises none of, a start that makes its claim after that read is the second read's to
+		// see (architectComing).
+		coming, err := r.architectComing(ctx, tree, architect, state)
+		if err != nil {
+			return err
+		}
+		if coming {
+			return routineWaiting{err: fmt.Errorf("%w: the architect %s of %s is coming, a start that brings it work queued or its claim made since, so the notice waits: %w",
+				errNoticeWaits, architect, row.Issue, published)}
+		}
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}

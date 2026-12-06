@@ -67,6 +67,12 @@ func (s *strandedStore) Phases(_ context.Context, _ pgx.Tx, issue string) ([]rec
 	return s.phases[issue], nil
 }
 
+// Plan is the store's answer for the fixture's issues, none of which has plan rows: no plan, so the
+// tester's row a report reads is its row now (strandedTestedHead).
+func (s *strandedStore) Plan(context.Context, pgx.Tx, string, uint64) (*record.StoredPlan, error) {
+	return nil, nil
+}
+
 // TreeLifecycles reports a lifecycle open under the workflow for each tree the fixture gave a
 // slot: a slot now counts one issue at work, and it is the lifecycle that says a tree runs
 // (record.TreeLive), so the fixture's slots stand for the trees this store has open.
@@ -99,7 +105,7 @@ func slotsOf(keys ...string) []record.Slot {
 	return slots
 }
 
-func (s *strandedStore) RoleRun(_ context.Context, _ pgx.Tx, token claim.Token, _ string, _ claim.Role, _ uint64) (record.RoleRun, error) {
+func (s *strandedStore) RoleRun(_ context.Context, _ pgx.Tx, token claim.Token, _ record.Issue, _ claim.Role) (record.RoleRun, error) {
 	s.roleRunCalls++
 	return s.roleRun(token), nil
 }
@@ -108,7 +114,7 @@ func (s *strandedStore) RoleRuns(_ context.Context, _ pgx.Tx, keys []record.Role
 	s.roleRunsCalls++
 	runs := make(map[claim.Token]record.RoleRun, len(keys))
 	for _, key := range keys {
-		runs[key.Token] = s.roleRun(key.Token)
+		runs[key.Token()] = s.roleRun(key.Token())
 	}
 	return runs, nil
 }

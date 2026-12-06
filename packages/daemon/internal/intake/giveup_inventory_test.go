@@ -45,12 +45,12 @@ func githubEventEnvelope(t *testing.T, id string, fields map[string]any) []byte 
 	return envelopeJSON(t, "github-inventory-"+id, "github", string(payload))
 }
 
-// No fact type keeps redelivery without a bound: one message of each of the 20 fact types
+// No fact type keeps redelivery without a bound: one message of each of the 21 fact types
 // decodeMessage returns, on the Dispatch, GitHub and wake subjects, and one message that does not
 // decode, each failing where its handling can fail, is terminated at the bound once a given-up
 // record of it has committed. Each fails in the handler; a review and a checks settlement name a
 // pull request the daemon records, since one of any other is acknowledged with no transaction.
-// The count at the end holds the table to the 20 distinct fact types decode.go returns today; it
+// The count at the end holds the table to the 21 distinct fact types decode.go returns today; it
 // counts the table, not decode.go, so a fact type decode.go returns later is added to the table,
 // and to the count, by hand.
 func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
@@ -93,6 +93,8 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 		{dispatch, issue + "check.state_changed", dispatchEventEnvelope(t, 9, "check.state_changed", map[string]any{"issue": "CAPTURE-3",
 			"repo": "sjawhar/legion", "head": "1111111111111111111111111111111111111111", "checks": []string{"k1"}, "check": "k1",
 			"state": "no", "reason": "fail", "roles": []string{}, "ci_case": "", "serial": 1}), "intake.DispatchCheckState"},
+		{dispatch, issue + "result.recorded", dispatchEventEnvelope(t, 9, "result.recorded", map[string]any{"result_id": "result-1",
+			"issue": "CAPTURE-3", "check_issue": "CAPTURE-3", "check_block_id": "c-close", "verdict": "fail"}), "intake.DispatchResultChanged"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "opened", pr("opened", nil)), "intake.PullRequestOpened"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "synchronize", pr("synchronize", map[string]any{"before": "head-1"})), "intake.PullRequestSynchronized"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "merged", pr("closed", map[string]any{"merged": "true", "merge_commit_sha": "merge-1"})), "intake.PullRequestMerged"},
@@ -162,7 +164,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			}
 		})
 	}
-	if len(types) != 20 {
-		t.Fatalf("the inventory holds %d fact types, want the 20 decodeMessage returns", len(types))
+	if len(types) != 21 {
+		t.Fatalf("the inventory holds %d fact types, want the 21 decodeMessage returns", len(types))
 	}
 }

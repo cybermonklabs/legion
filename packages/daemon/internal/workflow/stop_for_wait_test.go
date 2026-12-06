@@ -33,7 +33,7 @@ func TestAnOpenChildHoldsTheTestersPassAndStopsAParentInItsPhase(t *testing.T) {
 		seedMirrorChild(t, pool, child, "todo", key)
 
 		cwTransition(t, pool, engine, key, TriggerTesterPassed, phase.Reviewing,
-			record.PhaseRow{Issue: key, Role: claim.RoleTester, Summary: "the checks passed", Verdict: "pass"}, "")
+			record.PhaseRow{Issue: key, Role: claim.RoleTester, Summary: "the checks passed"}, "")
 
 		got := storedIssue(t, pool, key)
 		if got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil || got.ChildrenWait.Start != phase.Reviewing {

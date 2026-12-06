@@ -24,11 +24,11 @@ import (
 // no judgement at all.
 func TestJudgeStates(t *testing.T) {
 	t.Parallel()
-	state := func(check, answer, reason, ciCase string, roles ...string) record.CheckState {
-		return record.CheckState{Check: check, State: answer, Reason: reason, CICase: ciCase, Roles: roles}
+	state := func(check, answer, reason, ciCase string, roles ...string) record.HeldCheckState {
+		return record.HeldCheckState{Check: check, State: answer, Reason: reason, CICase: ciCase, Roles: roles}
 	}
-	held := func(checks []string, states ...record.CheckState) record.HeadStates {
-		head := record.HeadStates{Checks: checks, States: map[string]record.CheckState{}}
+	held := func(checks []string, states ...record.HeldCheckState) record.HeadStates {
+		head := record.HeadStates{Checks: checks, States: map[string]record.HeldCheckState{}}
 		for _, s := range states {
 			head.States[s.Check] = s
 		}
@@ -141,7 +141,7 @@ func TestJudgeStates(t *testing.T) {
 	}
 	t.Run("no set held", func(t *testing.T) {
 		for _, leaveCI := range []bool{true, false} {
-			if got, judged := judgeStates(record.HeadStates{States: map[string]record.CheckState{"k1": state("k1", "yes", "", "", "tester")}}, leaveCI, ""); judged {
+			if got, judged := judgeStates(record.HeadStates{States: map[string]record.HeldCheckState{"k1": state("k1", "yes", "", "", "tester")}}, leaveCI, ""); judged {
 				t.Fatalf("judgeStates(leaveCI %t) of a head with no set = %+v, judged; want no judgement", leaveCI, got)
 			}
 		}

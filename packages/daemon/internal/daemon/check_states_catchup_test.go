@@ -35,9 +35,9 @@ const (
 	statesHeadTwo   = "2222222222222222222222222222222222222222"
 	statesHeadThree = "3333333333333333333333333333333333333333"
 
-	checkStatesMigrationFile       = "internal/store/migrations/20261204043256_check_states.up.sql"
-	checkStatesCursorMigrationFile = "internal/store/migrations/20261204043257_check_states_seq.up.sql"
-	checkStateSerialsVersion       = 20261204043300
+	checkStatesMigrationFile       = "internal/store/migrations/20261206060717_check_states.up.sql"
+	checkStatesCursorMigrationFile = "internal/store/migrations/20261206060718_check_states_seq.up.sql"
+	checkStateSerialsVersion       = 20261206060720
 )
 
 // stateLogs is the stand-in Dispatch of the boot's catch-up (awaitingDispatch) holding one event
@@ -467,8 +467,8 @@ func deliverLive(t *testing.T, w *workflowRuntime, issue string, event json.RawM
 // ACME-1 is in testing, and a boot of the release before read its two state events, k1 and k2 at
 // its head, both yes, and raised its cursor past them: that release held each state and recorded no
 // serial. The test stands that store up on this release's schema — it applies both events, raises
-// the cursor to 11 and runs the way back of 20261204043300, which drops the serials and the
-// migration's row — and then runs Migrate, which applies 20261204043300 to that store as the
+// the cursor to 11 and runs the way back of 20261206060720, which drops the serials and the
+// migration's row — and then runs Migrate, which applies 20261206060720 to that store as the
 // upgrade does. The first boot's catch-up reads ACME-1's log from the start and holds both
 // serials, and the tester's completion after the boot, its test record naming serial 2, passes the
 // fence on the states held and moves ACME-1 to reviewing, though no state event arrives after the

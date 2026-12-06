@@ -11,9 +11,9 @@ import (
 )
 
 // phaseVerdictGoneVersion is the migration that takes the tester's verdict out of the record
-// (internal/store/migrations/20261204043301_phase_verdict_gone.up.sql); its way back is in
-// docs/rollbacks/20261204043300_check_state_serials.md.
-const phaseVerdictGoneVersion = 20261204043301
+// (internal/store/migrations/20261206060721_phase_verdict_gone.up.sql); its way back is in
+// docs/rollbacks/20261206060720_check_state_serials.md.
+const phaseVerdictGoneVersion = 20261206060721
 
 // entryRigHead is the head of the pull request outbox_entry_test.go's rig records: a full commit id,
 // since a check.state_changed event names its head as one.

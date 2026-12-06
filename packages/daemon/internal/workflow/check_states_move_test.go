@@ -342,7 +342,7 @@ func TestATestingStepPassesWhenItsChecksPass(t *testing.T) {
 	}{
 		{"no plan rows, today's default steps", nil, todaysWalk(), phase.Reviewing},
 		{"plan rows, the owner's steps " + strings.Join(owners, " "), owners,
-			Walk{Stored: true, Task: "a", Steps: ownersSteps, Line: record.Line(ownersSteps)}, phase.Accepting},
+			Walk{Stored: true, Task: "a", Steps: ownersSteps, Line: record.Line(ownersSteps, true), Merges: true}, phase.Accepting},
 	} {
 		w := walk.w
 		implementing, _ := w.PlaceOf(phase.Implementing)
@@ -377,9 +377,9 @@ func TestATestingStepPassesWhenItsChecksPass(t *testing.T) {
 					} else {
 						root := stepRoot(t, pool, phase.Admitted)
 						seedStepsPlan(t, pool, root.Key, root.Generation, walk.plan...)
-						move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+						move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 					}
-					move(t, pool, engine, "LEGION-208", TriggerImplementationReady, "", record.PhaseRow{})
+					move(t, pool, engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 					assertPhase(t, pool, p)
 					applyStates(t, pool, engine, "LEGION-208", statesRepo, headOne, 1, tc.states...)
 					if result, err := intake.ApplyFact(context.Background(), pool, "api", "tested", intake.HandoffComplete{

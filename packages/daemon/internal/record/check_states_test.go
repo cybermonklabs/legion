@@ -40,12 +40,12 @@ func TestHeadStatesReadsEachCheckAsItWasPut(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	var records Store = NewStore()
-	put := []CheckState{
+	put := []HeldCheckState{
 		{Issue: "ACME-1", Repo: checkStatesRepo, Head: checkStatesH1, Check: "k1", State: "yes", Roles: []string{"implementer", "tester"}, Seq: 3},
 		{Issue: "ACME-1", Repo: checkStatesRepo, Head: checkStatesH1, Check: "k2", State: "yes", Roles: []string{"ci"}, CICase: "success", Seq: 4},
 		{Issue: "ACME-1", Repo: checkStatesRepo, Head: checkStatesH1, Check: "k3", State: "no", Reason: "no_result", Roles: []string{}, CICase: "not_completed", Seq: 5},
 	}
-	want := HeadStates{Checks: []string{"k1", "k2", "k3"}, States: map[string]CheckState{}}
+	want := HeadStates{Checks: []string{"k1", "k2", "k3"}, States: map[string]HeldCheckState{}}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, state := range put {
 			_, err := records.PutCheckState(ctx, tx, state)
@@ -69,11 +69,11 @@ func TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	var records Store = NewStore()
-	k1 := func(issue, head, state, reason string, seq int64) CheckState {
-		return CheckState{Issue: issue, Repo: checkStatesRepo, Head: head, Check: "k1", State: state, Reason: reason,
+	k1 := func(issue, head, state, reason string, seq int64) HeldCheckState {
+		return HeldCheckState{Issue: issue, Repo: checkStatesRepo, Head: head, Check: "k1", State: state, Reason: reason,
 			Roles: []string{"tester"}, CICase: "", Seq: seq}
 	}
-	put := func(state CheckState) bool {
+	put := func(state HeldCheckState) bool {
 		t.Helper()
 		var changed bool
 		inTx(t, st, func(tx pgx.Tx) {
@@ -93,7 +93,7 @@ func TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead(t *testing.T) {
 		})
 		return changed
 	}
-	stateAt := func(issue, head string) CheckState {
+	stateAt := func(issue, head string) HeldCheckState {
 		t.Helper()
 		held := headStatesOf(t, st, issue, head)
 		if len(held.States) != 1 {

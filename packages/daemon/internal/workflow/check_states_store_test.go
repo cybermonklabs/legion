@@ -71,7 +71,7 @@ func TestAStateEventReachesTheRecordThroughTheEngine(t *testing.T) {
 	firstFact := intake.DispatchCheckState{Key: "LEGION-208", Mark: record.EventMark{Seq: 1003, At: at}, Serial: 3, Repo: statesRepo, Head: headOne,
 		Checks: []string{"k1", "k2"}, Check: "k1", State: "no", Reason: "fail", Roles: []string{"implementer"}, CICase: "not_completed"}
 	apply(first, firstFact)
-	want := record.HeadStates{Checks: []string{"k1", "k2"}, States: map[string]record.CheckState{"k1": {Issue: "LEGION-208", Repo: statesRepo,
+	want := record.HeadStates{Checks: []string{"k1", "k2"}, States: map[string]record.HeldCheckState{"k1": {Issue: "LEGION-208", Repo: statesRepo,
 		Head: headOne, Check: "k1", State: "no", Reason: "fail", Roles: []string{"implementer"}, CICase: "not_completed", Seq: 1003}}}
 	if held, processed := heldStates(t, pool, "LEGION-208", headOne, first); !reflect.DeepEqual(held, want) || processed != 1 {
 		t.Fatalf("after the event the record holds %#v and %d processed records; want %#v and the record", held, processed, want)
@@ -176,9 +176,9 @@ func TestAStateEventIsStoredInTheFactsOwnTransaction(t *testing.T) {
 		t.Fatalf("apply the state event: %+v, %v", result.Refusal, err)
 	}
 	held, reached, processed := stored()
-	want := record.CheckState{Issue: "LEGION-208", Repo: statesRepo, Head: headOne, Check: "k1", State: "no", Reason: "fail", CICase: "not_completed",
+	want := record.HeldCheckState{Issue: "LEGION-208", Repo: statesRepo, Head: headOne, Check: "k1", State: "no", Reason: "fail", CICase: "not_completed",
 		Roles: []string{"implementer"}, Seq: checkstatetest.Seq(3)}
-	if !reflect.DeepEqual(held.Checks, []string{"k1", "k2"}) || !reflect.DeepEqual(held.States, map[string]record.CheckState{"k1": want}) || !reached || processed != 1 {
+	if !reflect.DeepEqual(held.Checks, []string{"k1", "k2"}) || !reflect.DeepEqual(held.States, map[string]record.HeldCheckState{"k1": want}) || !reached || processed != 1 {
 		t.Fatalf("after the apply the store holds the set %v, states %+v, serial 3 %t and %d processed records; want [k1 k2], k1 %+v, the serial and the record", held.Checks, held.States, reached, processed, want)
 	}
 }
