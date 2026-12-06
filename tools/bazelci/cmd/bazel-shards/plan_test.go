@@ -316,11 +316,9 @@ func lessPair(a, b [2]string) bool {
 	return a[1] < b[1]
 }
 
-// TestPlanReadsNoEventInput: the plan is the same whatever event, ref, commit or dispatch input the
-// environment of a GitHub run names, so a pull-request run, a merge-group run and a dispatch of the
-// same commit plan the same keys; its base is the first parent of the checked-out commit, read
-// from git, and a dispatch's values reach it only as flags.
-func TestPlanReadsNoEventInput(t *testing.T) {
+// TestPlanBaseAndPreviousUseExplicitInputs: event policy must not let the payload or GitHub
+// environment override the checked-out commit, its first parent or the explicit build inputs.
+func TestPlanBaseAndPreviousUseExplicitInputs(t *testing.T) {
 	root, commits := gitRepo(t, "older", "base", "head")
 	configs, answers := sampleConfigurations(t, root)
 	event := filepath.Join(t.TempDir(), "event.json")
@@ -346,21 +344,12 @@ func TestPlanReadsNoEventInput(t *testing.T) {
 		p.QuerySeconds = 0
 		return p
 	}
-	quiet := run(nil)
-	for _, env := range []map[string]string{
-		{"GITHUB_EVENT_PATH": event, "GITHUB_EVENT_NAME": "pull_request", "GITHUB_REF": "refs/pull/7/merge", "GITHUB_SHA": commits[0], "GITHUB_BASE_REF": "main", "GITHUB_HEAD_REF": "feature"},
-		{"GITHUB_EVENT_PATH": event, "GITHUB_EVENT_NAME": "merge_group", "GITHUB_REF": "refs/heads/gh-readonly-queue/main/pr-7-" + commits[0], "GITHUB_SHA": commits[1]},
-		{"GITHUB_EVENT_PATH": event, "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/feature", "GITHUB_SHA": commits[0], "INPUT_TWO-BUILDS-PREVIOUS": commits[0], "INPUT_MIGRATION-BASE": commits[0]},
-	} {
-		if got := run(env); !reflect.DeepEqual(got, quiet) {
-			t.Errorf("under %v the plan is\n%+v\nand with no event it is\n%+v", env, got, quiet)
-		}
+	plain := run(map[string]string{"GITHUB_EVENT_PATH": event, "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/feature", "GITHUB_SHA": commits[0], "INPUT_TWO-BUILDS-PREVIOUS": commits[0], "INPUT_MIGRATION-BASE": commits[0]})
+	if plain.Head != commits[2] || plain.CIBaseSHA != commits[1] {
+		t.Errorf("head %s, base %s; want the checked-out commit %s and its first parent %s", plain.Head, plain.CIBaseSHA, commits[2], commits[1])
 	}
-	if quiet.Head != commits[2] || quiet.CIBaseSHA != commits[1] {
-		t.Errorf("head %s, base %s; want the checked-out commit %s and its first parent %s", quiet.Head, quiet.CIBaseSHA, commits[2], commits[1])
-	}
-	if quiet.TwoBuildsPrevious != nil {
-		t.Errorf("a plan no flag names a previous build for holds %+v", quiet.TwoBuildsPrevious)
+	if plain.TwoBuildsPrevious != nil {
+		t.Errorf("a plan no flag names a previous build for holds %+v", plain.TwoBuildsPrevious)
 	}
 
 	// A dispatch names its base as a flag, and the plan writes it in place of the first parent.

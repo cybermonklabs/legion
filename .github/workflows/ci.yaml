@@ -33,6 +33,8 @@ on:
           scheduled run does: every action runs again and no result is read from a cache.
         type: boolean
         default: false
+  # why: .github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head
+  workflow_call:
   # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   schedule:
     - cron: "37 16 * * *"
@@ -124,9 +126,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: changes
-      # The plan reads no event: a dispatch's values reach it as the two flags alone.
-      # why: .github/ci-notes/ci.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan
-      - name: Plan every required target into the shard, browser and lint jobs
+      # Event policy changes membership alone; a requested target keeps the same Bazel flags.
+      # why: .github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request
+      - name: Plan the required targets for this run into shard, browser and lint jobs
         id: plan
         timeout-minutes: 15
         env:
@@ -135,6 +137,7 @@ jobs:
         run: |
           bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- plan \
             --configurations .github/ci/configurations.json --shards-x64 6 --shards-arm64 4 \
+            --event-name "$GITHUB_EVENT_NAME" --event-path "$GITHUB_EVENT_PATH" \
             --out "$RUNNER_TEMP/shard-plan.json" \
             ${MIGRATION_BASE:+--migration-base "$MIGRATION_BASE"} \
             ${TWO_BUILDS_PREVIOUS:+--two-builds-previous "$TWO_BUILDS_PREVIOUS"}

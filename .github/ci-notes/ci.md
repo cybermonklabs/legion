@@ -1,7 +1,7 @@
 # Notes for the CI router
 
 The derivations and the history of the CI router, `.github/workflows/ci.yaml`, and of how its
-`changes` job plans every required target into the shard, browser and lint jobs. Each `# why:` line of ci.yaml names the notes
+`changes` job plans the required targets for each run into shard, browser and lint jobs. Each `# why:` line of ci.yaml names the notes
 section (in this file, or in .github/ci-notes/ci-caches.md) that holds the derivation or the
 record its step, its job or its key rests on. In ci.yaml a
 comment block of at most two lines stays where it is, beside the step or key it is about, until
@@ -21,14 +21,67 @@ Then it runs `bazel run //tools/bazelci/cmd/bazel-shards -- plan` over `.github/
 
 The configuration file holds one configuration for each distinct set of flags: its runner architecture, its job (shard, browser or lint), its command (`test`, or `build` for targets that only compile), its startup flags and flags, and the target patterns of the units it was made from.
 The package doc of `tools/bazelci/cmd/bazel-shards` says what each field is.
-`plan` runs one `bazel query` for each configuration, sorts each architecture's labels and splits them over that architecture's shard entries in contiguous runs; each browser configuration goes whole to its browser job, and the lint configuration to the lint job.
-No step reads what the change touched: every required target is in the plan of every run, and the remote cache decides which of them run again (R6 of dispatch://INFRA-7803/spec).
-The plan reads no event either, so a pull request, a merge group and a dispatch of one commit plan the same labels with the same flags, and each target has one key in every kind of run.
+`plan` queries each nonempty configuration, sorts each architecture's labels and splits them over that architecture's shard entries in contiguous runs; each browser configuration goes whole to its browser job, and the lint configuration to the lint job.
+No step reads what the change touched.
+Merge groups, full dispatches and schedules request every required target, while ordinary pull requests omit the sixteen held-back slow suites unless a lane enables one (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+`--event-name` and `--event-path` carry only that membership policy; each requested target keeps its configuration's flags, tagged filter and environment in every event, so its cache key does not change with the policy.
 A dispatch's `migration-base` and `two-builds-previous` reach it as the flags of the same names (#the-commit-a-change-is-measured-against, #a-dispatch-that-names-a-previous-build).
 
 `changes` uploads the plan and its label files as the artifact `shard-plan`, kept 30 days, which every job of the plan downloads, and writes each matrix's entries (`entry`, `architecture`, `runs_on`) as its outputs `shard`, `browser` and `lint`.
-The plan prints the time each query took and their sum: 49 queries of 2 to 5 s each, 156 s in a pod of two shared CPUs, which the step's 15 minutes hold.
+The plan prints the time each query took and their sum; a full run queries all 51 configurations under the step's 15-minute limit.
 The job's 35 minutes hold the copy's 25, which the job that made the copy before held for it, and the plan.
+
+## A lane label turns on one slow suite on a pull request
+
+An ordinary `pull_request` run requests all configured targets except the held-back suites below.
+`.github/ci/configurations.json` maps each source job (the part before `/` in a pattern set's `from`) to its existing lane suffix.
+The plan leaves that job's pattern sets out before querying unless the event carries its `lane:<suffix>` label.
+Shared labels still requested by a fast pattern set remain in the plan, once per configuration.
+So `browser-embedder` keeps `e2e_embedder` and the `dispatch-browser-pr` step target from the fast `dispatch-browser-pr/embedder` set on every pull request, and adds the full lane's step target where `lane:dispatch_browser` or a full run requests it.
+
+| Source job | Lane label |
+| --- | --- |
+| `daemon-go` | `lane:daemon_go_tests` |
+| `dispatch-browser` | `lane:dispatch_browser` |
+| `dispatch-memory` | `lane:dispatch_memory` |
+| `dispatch-multiprocess` | `lane:dispatch_multiprocess` |
+| `dispatch-two-builds` | `lane:dispatch_two_builds` |
+| `envoy-go` | `lane:envoy_go` |
+| `envoy-go-checks` | `lane:envoy_go_checks` |
+| `envoy-go-claim-model` | `lane:envoy_go_claim_model` |
+| `envoy-go-race` | `lane:envoy_go_race` |
+| `envoy-go-race-api` | `lane:envoy_go_race_api` |
+| `envoy-go-race-docs` | `lane:envoy_go_race_docs` |
+| `envoy-infra-go` | `lane:envoy_infra_go` |
+| `envoy-smoke` | `lane:envoy_smoke` |
+| `pi-legion` | `lane:pi_legion` |
+| `step-models-chain` | `lane:step_models_chain` |
+| `test` | `lane:test` |
+
+A lane adds exactly its suite's held-back labels, not the other suites.
+Labels are read without regard to case from the run's event, at the next push, reopen or ready-for-review; adding a label alone starts no run.
+An unknown label, `full-ci` included, enables nothing.
+The target planner uses neither changed paths nor prior workflow verdicts.
+Merge groups, `workflow_dispatch` runs (including the full scratch cache drills) and main's scheduled audit request all configured targets.
+No matrix has more entries than before: six x86-64 shards, four arm64 shards, four browser entries and one lint entry.
+`dispatch-browser-pr` is no held-back suite, so an ordinary pull request's browser matrix holds the `embedder` entry.
+
+The issue-check request integration belongs at `bazel-shards`' `runPolicy.lanes`, before `plan` filters pattern sets by `held_back_suites`.
+This checkout has no head-pinned request consumer or request inputs in `ci.yaml`; it does not invent an unpinned suite input.
+The separate request-route change must retain its existing validation of the requested pull request and head, translate only the accepted suite to this map, and keep base/previous-build flags and group commands unchanged.
+Removing lane labels or restricting a manual branch run to one requested job is outside this router's current contract.
+
+## A large pull request runs its slow suites once, at the approved head
+
+`large-pr-label.yaml` labels a same-repository pull request with at least 100 changed files or 10,000 changed lines, and removes the label when it shrinks.
+The label is size metadata, not a lane: an ordinary push carrying `large-pr` still holds back the sixteen suites.
+`large-pr-lanes.yaml` runs only for an approval of a non-draft `large-pr` by an OWNER, MEMBER, COLLABORATOR or installed review App (`user.type == 'Bot'`).
+Its `lead` job follows the earliest open or passing approval run at that head, or calls `ci.yaml` when none exists.
+The called workflow keeps the `pull_request_review` event, which `bazel-shards` validates against the same trust gate before requesting all configured targets.
+No ordinary review, untrusted approval or manual approval flag enables that policy.
+The independent job named `ci-ok` holds the queue from run creation and concludes as `approval / ci-ok`, or as the earlier run it follows; `.github/scripts/large-pr-lanes.sh` retains the head-specific lead/hold protocol.
+The two extra runner jobs, `lead` and the hold, keep an approval run within the 24-job bound.
+
 
 ## The shard, browser and lint jobs run the plan's entries
 
@@ -96,13 +149,13 @@ Its 10 minutes hold Bazel's setup, the two downloads and the merge, which the re
 
 ## The router: every check a pull request or the merge queue runs
 
-A pull request's run and a merge group's run start these jobs, and no job is selected by what the change touched:
+The router starts these jobs subject to the plan's membership policy, and no target is selected by what the change touched:
 
 | Job | Jobs started | Runner | What it does |
 | --- | --- | --- | --- |
 | `changes` | 1 | arm64 | the image copy and the shard plan (#what-the-changes-job-does-the-image-copy-and-the-shard-plan) |
 | `shard` | at most 10 | the entry's | the plan's shard entries (#the-shard-browser-and-lint-jobs-run-the-plans-entries) |
-| `browser` | 4 | x86-64 | the plan's browser entries |
+| `browser` | 1 to 4 | x86-64 | the plan's browser entries |
 | `lint` | 1 | arm64 | the plan's lint entry and the Runner.Worker case |
 | `browser-report` | 1 | arm64 | the merged browser report (#the-browser-report-job) |
 | `priority-conflicts` | 1 | arm64 | #why-a-change-that-conflicts-with-a-priority-pull-request-fails |
@@ -170,7 +223,7 @@ The browser jobs run on x86-64, since the browser targets run Playwright's brows
 
 ## Why the router runs on these events and no others
 
-No `paths:`: every change starts this workflow, and every run plans every required target. No `branches:`
+No `paths:`: every change starts this workflow, and run policy alone holds back the sixteen slow suites on ordinary pull requests. No `branches:`
 on pull_request: a pull request on any base is tested. No `edited`: a title or body edit starts
 no run (pr-title.yaml checks those). `ready_for_review` starts the run a draft skipped. No
 `closed`: tests-closed.yaml cancels a closed pull request's run
@@ -192,8 +245,8 @@ naming the release before that one as the two-build tests' previous build
 `schedule` starts one run a day at main's tip in the daily audit mode
 (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), and a
 dispatch whose `audit` input is true runs in that mode too.
-No workflow calls this file. Its three inputs, `migration-base`, `two-builds-previous` and
-`audit`, are a dispatch's.
+`large-pr-lanes.yaml` calls this file at a trusted approval of a large pull request, preserving its `pull_request_review` event and requesting all configured targets.
+Its three inputs, `migration-base`, `two-builds-previous` and `audit`, remain dispatch inputs.
 
 ## The daily run: every job a merge group can run, at main's tip
 
@@ -201,8 +254,7 @@ The `schedule` trigger starts this workflow once a day. GitHub starts a schedule
 latest commit of the default branch, main, with main's copy of this file: a schedule starts from
 the default branch alone (GitHub's "Events that trigger workflows", `schedule`), so a change to
 the trigger, or to what a scheduled run selects, takes effect once it is on main, and no pull
-request's run shows it. The trigger is this file's, and no workflow of its own calls this one: the
-deployment reads the scheduled runs by workflow file and event.
+request's run shows it. The trigger is this file's: the deployment reads the scheduled runs by workflow file and event.
 
 What it runs, and why. The scheduled run runs every job with `--config=ci --config=audit`:
 In the audit configuration, which `.bazelrc` defines, `build:audit --noremote_accept_cached` and `test:audit --nocache_test_results` make
@@ -349,8 +401,8 @@ cancel-started (`actions: write`, the cancel), and private-names and changelog-f
 
 ci-ok holds every job CI_OK_EXEMPT does not name to success, and no list beside the jobs names
 them: ci-ok-classes.jq reads each job's own `if:`, and a job whose `if:` tests no output of
-`changes` is in its always-run list. No output of `changes` selects a job: `changes` plans every
-required target into the shard, browser and lint jobs, and the remote cache, not a selection,
+`changes` is in its always-run list. No output of `changes` selects a job: `changes` plans the
+run's requested targets into the shard, browser and lint jobs, and the remote cache, not a selection,
 decides which targets run again. So a job whose `if:` tests an output of `changes`, for 'true' or
 for not, is in no class, and ci-ok.sh fails its result.
 The ci-ok job's "Read ci-ok's classes off each job's condition" step reads the list out of this
@@ -793,14 +845,14 @@ After the Bun halves it proves the other arm64 rows the same way: crane-aarch64,
 
 ## The browser suite's targets in this router
 
-Every browser row of the Dispatch suite runs in a Bazel target of `packages/dispatch/BUILD.bazel`, which this router requests in every run as it requests every other target, and the remote cache decides which run.
+Every browser row of the Dispatch suite runs in a Bazel target of `packages/dispatch/BUILD.bazel`; full runs request them all, while ordinary pull requests hold back the full suite unless `lane:dispatch_browser` enables it, and keep `e2e_embedder` through the fast `dispatch-browser-pr/embedder` set.
 The x86-64 shard entries hold the full lane's six shard legs (configuration `x86-64-browser-full`), and the `browser` job's four entries hold the alone, multiprocess, embedder and visual legs (configurations `browser-alone`, `browser-multiprocess`, `browser-embedder` and `browser-visual`).
 No step of those jobs builds, places or starts anything for a leg: each target holds the Go binaries and the dashboard it serves, places them in the checkout, starts its stacks' Postgres and a shard leg's file store from pinned images, and writes its reports under its test outputs, which the job's kept test logs carry (.github/ci-notes/dispatch-browser.md#what-a-browser-target-runs).
 The `browser-report` job merges what the targets that ran wrote (#the-browser-report-job).
 
 There is one lane in a run: the full lane, which holds every row the pull-request lane and the reference rows held.
 Those two lanes have no targets (the plan of dispatch://INFRA-7803, departure 6).
-A pull request and a merge group request the same browser targets, and the cache serves a target whose inputs have not changed.
+A requested browser target keeps the same configuration and cache key on a pull request and a merge group.
 `.github/workflows/dispatch-browser.yaml` is no longer called from here: `dispatch-browser-nightly.yaml` calls it to run the same targets with the same configurations' flags at night, with no cache (.github/ci-notes/dispatch-browser.md#the-nightly-full-lane).
 
 ## The gorilla/websocket hold

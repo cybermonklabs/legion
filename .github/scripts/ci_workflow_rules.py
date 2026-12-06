@@ -38,7 +38,7 @@ CACHE_WORKFLOW = ".github/workflows/ci-caches.yaml"
 # shares with the docs job.
 CACHE_WORKFLOWS = (CACHE_WORKFLOW,)
 REPO = Path.cwd().resolve()
-# The job of WORKFLOW that plans every required target into the shard, browser and lint jobs,
+# The job of WORKFLOW that plans the run's requested targets into the shard, browser and lint jobs,
 # which every job but pr-title, private-names, changelog-fragments and cancel-started needs, and
 # which makes it the router: a ci.yaml without it (a test's fixture of another rule) is held to
 # none of ROUTER_RULES.
@@ -1577,7 +1577,7 @@ def check_ci_ok(documents: dict, problems: list) -> None:
     for job_id, outputs in sorted((read.get("unclassified") or {}).items()):
         problems.append(error(WORKFLOW, f"job {job_id}'s if: tests output{'s' if len(outputs) > 1 else ''} "
                                         f"{', '.join(outputs)} of changes, and no output of changes selects a job: "
-                                        f"changes plans every target into the shard, browser and lint jobs, every "
+                                        f"changes plans the run's requested targets into the shard, browser and lint jobs, every "
                                         f"job runs on every run and ci-ok.sh fails a job in no class; drop the term, "
                                         f"or name the job in {EXEMPT_LIST}"))
     for job_id, job in jobs.items():

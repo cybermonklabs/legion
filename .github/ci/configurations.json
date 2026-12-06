@@ -1,5 +1,23 @@
 {
-  "about": "The configurations of ci.yaml's build and test jobs: each runs its targets with its flags on one runner architecture in every run. tools/bazelci/cmd/bazel-shards's package doc says what each field is, and its plan command splits these targets into the jobs.",
+  "about": "The configurations of ci.yaml's build and test jobs: each target keeps its flags and runner architecture in every run that requests it. held_back_suites maps the sixteen slow suites' source job names to their lane label suffixes; ordinary pull requests omit their pattern sets unless that lane is enabled. tools/bazelci/cmd/bazel-shards's package doc defines the fields.",
+  "held_back_suites": {
+    "daemon-go": "daemon_go_tests",
+    "dispatch-browser": "dispatch_browser",
+    "dispatch-memory": "dispatch_memory",
+    "dispatch-multiprocess": "dispatch_multiprocess",
+    "dispatch-two-builds": "dispatch_two_builds",
+    "envoy-go": "envoy_go",
+    "envoy-go-checks": "envoy_go_checks",
+    "envoy-go-claim-model": "envoy_go_claim_model",
+    "envoy-go-race": "envoy_go_race",
+    "envoy-go-race-api": "envoy_go_race_api",
+    "envoy-go-race-docs": "envoy_go_race_docs",
+    "envoy-infra-go": "envoy_infra_go",
+    "envoy-smoke": "envoy_smoke",
+    "pi-legion": "pi_legion",
+    "step-models-chain": "step_models_chain",
+    "test": "test"
+  },
   "configurations": [
     {
       "name": "arm64",

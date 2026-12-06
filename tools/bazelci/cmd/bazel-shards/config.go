@@ -12,8 +12,9 @@ import (
 
 // configurationsFile is .github/ci/configurations.json: the package doc says what each field is.
 type configurationsFile struct {
-	About          string          `json:"about,omitempty"`
-	Configurations []configuration `json:"configurations"`
+	About          string            `json:"about,omitempty"`
+	HeldBackSuites map[string]string `json:"held_back_suites,omitempty"`
+	Configurations []configuration   `json:"configurations"`
 }
 
 type configuration struct {
@@ -49,6 +50,7 @@ var browserJobs = []string{"alone", "multiprocess", "embedder", "visual"}
 var tags = []string{"memory", "multiprocess", "serverchange", "natslive", "twobuild"}
 
 var configurationName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+var laneName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
 func readConfigurations(path string) (*configurationsFile, error) {
 	raw, err := os.ReadFile(path)
@@ -75,6 +77,11 @@ func (f *configurationsFile) validate() error {
 	names := map[string]bool{}
 	// The architecture of each job that is no matrix of shards: one runner runs it.
 	jobArchitecture := map[string]string{}
+	for job, lane := range f.HeldBackSuites {
+		if !configurationName.MatchString(job) || !laneName.MatchString(lane) {
+			return fmt.Errorf("held-back suite %q has invalid lane %q", job, lane)
+		}
+	}
 	for _, c := range f.Configurations {
 		if err := c.validate(); err != nil {
 			return fmt.Errorf("configuration %q %v", c.Name, err)

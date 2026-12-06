@@ -1,7 +1,7 @@
 # A workflow file holds the structure of its jobs, and nothing else
 
 A file of `.github/workflows/` names its jobs, their triggers, their conditions, their runners and what they call.
-No file holds path filters: every run plans every required target, as `.github/workflows/ci.yaml#changes` runs `bazel-shards plan` over `.github/ci/configurations.json`, and the remote cache decides which targets run.
+No file holds path filters: `.github/workflows/ci.yaml#changes` runs `bazel-shards plan` over `.github/ci/configurations.json`, holding back the sixteen slow suites on ordinary pull requests and requesting every required target on full runs; the remote cache decides which requested targets run (`.github/ci-notes/ci.md` lists the lanes).
 A `run:` body of more than 10 lines is a script under `.github/scripts/`, run by its path, with each budget comment on the line it sizes, but for two kinds of job.
 A body stays inline where its job makes no checkout, and where its job holds a credential of a release workflow, as `release.yaml`'s publish job does, because `.github/scripts/check-release-credentials.sh` refuses a credentialed job that runs any script under a `scripts/` directory but `.github/scripts/release-push.sh` and `.github/scripts/check-private-names.sh`, each run by its path behind `$GITHUB_WORKSPACE/`.
 The longer bodies of `ci.yaml` are moved, and so are those of `dispatch-browser.yaml` and of `release.yaml`, but for those two kinds of job.

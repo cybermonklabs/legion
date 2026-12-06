@@ -8,6 +8,7 @@
 //
 //	bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file>
 //	                  [--migration-base <commit>] [--two-builds-previous <commit or tag>]
+//	                  [--event-name <event>] [--event-path <payload>]
 //	                  [--root <checkout>] [--bazel <command>]
 //	bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> [--audit]
 //	                  [--root <checkout>] [--bazel <command>]
@@ -16,8 +17,8 @@
 //
 // # plan
 //
-// plan reads the configuration file (.github/ci/configurations.json), runs one `bazel query` for
-// each configuration and prints the time each took and their sum, and writes the shard plan.
+// plan reads the configuration file (.github/ci/configurations.json), applies its held-back suite
+// policy, queries each nonempty configuration and writes the shard plan and each query's timing.
 // Each configuration's query is tests() of its targets for a test configuration, and its targets
 // themselves for a build configuration. A target tagged manual is left out unless a pattern of its
 // configuration names it, as bazel test and bazel build leave out a manual target a wildcard
@@ -25,6 +26,12 @@
 // `bazel test //...` leave out, compile in the build configuration that names them, and a manual
 // check runs in the configuration that names it and in none whose wildcard alone matches it. A
 // configuration whose query gives no target fails the run.
+// With --event-name=pull_request, the payload's lane:<suffix> labels enable only their suites;
+// the other held-back pattern sets are omitted before querying. A pull_request_review must be a
+// trusted approval of a non-draft large-pr (the existing large-pr-lanes.yaml gate); it requests
+// all targets. Merge groups, schedules, dispatches and local plans with no event name request all
+// targets. The event and payload are explicit flags: no changed path selects a target. Run policy
+// changes membership alone, never the flags or tagged filter of a target that remains requested.
 //
 // The shard configurations' labels of one architecture, as (label, configuration) pairs sorted by
 // label, are split over that architecture's shard entries (--shards-x64 x86-64 ones, --shards-arm64
@@ -41,15 +48,13 @@
 // legion-envoy-v30.11.0, the oldest either two-build test can run as the earlier side
 // (packages/envoy/scripts/build-dispatch-build.sh's header says why), so the checkout must hold
 // main's history and the release tags; then it downloads GitHub's archive of the commit once and
-// writes the commit and the archive's SHA-256. The plan reads no event of a GitHub run (no
-// $GITHUB_EVENT_PATH, $GITHUB_EVENT_NAME, $GITHUB_REF, $GITHUB_SHA or input): a pull-request run,
-// a merge-group run and a dispatch of one commit plan the same keys, and a dispatch's values come
-// only as these flags.
+// writes the commit and the archive's SHA-256. The event policy reads no base or previous-build
+// input: those reach the plan only as the two flags, never from the payload or GitHub environment.
 //
 // # The configuration file
 //
-// One JSON object, {"about": "<text>", "configurations": [<configuration>, ...]}, each
-// configuration:
+// One JSON object, {"about": "<text>", "held_back_suites": {"<source job>": "<lane suffix>"},
+// "configurations": [<configuration>, ...]}, each configuration:
 //
 //	{
 //	  "name": "arm64-race-1800",   lower-case letters, digits and dashes, unique
@@ -175,7 +180,7 @@ type deps struct {
 	retryWait time.Duration
 }
 
-const usage = "usage: bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file> [--migration-base <commit>] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
+const usage = "usage: bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file> [--event-name <event>] [--event-path <payload>] [--migration-base <commit>] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> [--audit] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards tagged-tests --tag <tag> [--root <checkout>] <target or directory>...\n"
 

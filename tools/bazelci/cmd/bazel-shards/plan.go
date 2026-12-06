@@ -62,6 +62,8 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 	out := flags.String("out", "", "the shard plan to write; its label files go in <stem>-labels beside it")
 	migrationBase := flags.String("migration-base", "", "a dispatch's migration-base: the base of the base-reading checks, in place of the first parent of the checked-out commit")
 	previous := flags.String("two-builds-previous", "", "a dispatch's two-builds-previous: the commit or tag the two-build tests take as the previous build")
+	eventName := flags.String("event-name", "", "the GitHub event: pull_request holds back slow suites, trusted large-PR approvals and full runs include them")
+	eventPath := flags.String("event-path", "", "the GitHub event payload, required for pull_request and pull_request_review")
 	root := flags.String("root", defaultRoot(), "the root of the checkout")
 	bazel := flags.String("bazel", "bazel", "the Bazel command the queries run")
 	if err := flags.Parse(args); err != nil {
@@ -72,6 +74,11 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 		return 2
 	}
 	file, err := readConfigurations(fromWorkingDirectory(*configs))
+	if err != nil {
+		fmt.Fprintf(stderr, "bazel-shards plan: %v\n", err)
+		return 2
+	}
+	policy, err := readRunPolicy(*eventName, *eventPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "bazel-shards plan: %v\n", err)
 		return 2
@@ -90,6 +97,7 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 		shards:        map[string]int{"x86-64": *shardsX64, "arm64": *shardsArm64},
 		migrationBase: *migrationBase,
 		previous:      *previous,
+		policy:        policy,
 	}, d, stderr)
 	if err == nil {
 		err = writePlan(fromWorkingDirectory(*out), p)
@@ -113,6 +121,7 @@ type planOptions struct {
 	shards        map[string]int // the shard entries of each architecture
 	migrationBase string
 	previous      string
+	policy        runPolicy
 }
 
 // plan reads git, queries each configuration and splits the labels into the jobs' entries.
@@ -136,8 +145,26 @@ func plan(file *configurationsFile, opts planOptions, d deps, log io.Writer) (*s
 	flagsOf := map[string][]string{}
 	var total time.Duration
 	for i, c := range file.Configurations {
+		selected := c
+		filtered := false
+		for n, set := range c.PatternSets {
+			job, _, _ := strings.Cut(set.From, "/")
+			lane := file.HeldBackSuites[job]
+			if opts.policy.pullRequest && lane != "" && !opts.policy.lanes[lane] {
+				if !filtered {
+					selected.PatternSets = slices.Clone(c.PatternSets[:n])
+					filtered = true
+				}
+				fmt.Fprintf(log, "bazel-shards: %s (%s) held back; lane:%s enables it on a pull request\n", set.From, c.Name, lane)
+			} else if filtered {
+				selected.PatternSets = append(selected.PatternSets, set)
+			}
+		}
+		if len(selected.PatternSets) == 0 {
+			continue
+		}
 		start := time.Now()
-		targets, err := d.query(c.expression())
+		targets, err := d.query(selected.expression())
 		took := time.Since(start)
 		total += took
 		if err != nil {
@@ -145,7 +172,7 @@ func plan(file *configurationsFile, opts planOptions, d deps, log io.Writer) (*s
 		}
 		var kept []string
 		manual := 0
-		named := c.namedLabels()
+		named := selected.namedLabels()
 		for _, t := range targets {
 			if t.Manual && !named[t.Label] {
 				manual++
@@ -156,7 +183,7 @@ func plan(file *configurationsFile, opts planOptions, d deps, log io.Writer) (*s
 		slices.Sort(kept)
 		kept = slices.Compact(kept)
 		if len(kept) == 0 {
-			return nil, fmt.Errorf("configuration %s: its query gives no target to %s: %s", c.Name, c.Command, c.expression())
+			return nil, fmt.Errorf("configuration %s: its query gives no target to %s: %s", c.Name, c.Command, selected.expression())
 		}
 		labelsOf[c.Name] = kept
 		flagsOf[c.Name] = slices.Clone(nonNil(c.Flags))
@@ -222,7 +249,7 @@ func plan(file *configurationsFile, opts planOptions, d deps, log io.Writer) (*s
 		var e *entry
 		var names []string
 		for _, c := range file.Configurations {
-			if c.Job != "shard" && c.jobEntry() == job {
+			if c.Job != "shard" && c.jobEntry() == job && len(labelsOf[c.Name]) != 0 {
 				if e == nil {
 					e = &entry{Entry: job, Architecture: c.Architecture, RunsOn: runners[c.Architecture]}
 				}

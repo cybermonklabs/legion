@@ -562,6 +562,19 @@ harness_test(
     ],
 )
 
+# The trusted large-PR label, approval deduplication and head-specific verdict hold.
+harness_test(
+    name = "large_pr_lanes_test",
+    src = "large-pr-lanes.test.sh",
+    data = [
+        "gh-read.sh",
+        "large-pr-lanes.sh",
+        "test-lib.sh",
+        "//:.github/workflows/large-pr-label.yaml",
+        "//:.github/workflows/large-pr-lanes.yaml",
+    ],
+)
+
 # Job test: ci-ok's report and the check-run post (a stand-in gh). Cases read ci.yaml's
 # ci-ok job and its classes.
 harness_test(

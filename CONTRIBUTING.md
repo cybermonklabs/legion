@@ -8,9 +8,11 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - Write the pull request's title as a conventional commit subject:
   `main` takes squash merges through GitHub's merge queue, and the title becomes the commit's subject.
 
-- Every pull-request and merge-group run plans every required target into its shard, browser and lint jobs, and the remote cache decides which of them run: a target whose inputs a run of `main`'s code already tested is served from the cache, and every other target runs.
-  No label runs a suite: a pull request's run already requests every one.
-  `.github/ci-notes/ci.md` says how the plan is made and how the cache is read.
+- Every merge-group run requests every required target, including build-only targets.
+  An ordinary pull-request run requests the configured targets except the sixteen held-back slow suites.
+  A `lane:<suite>` label enables that suite's held-back targets; a trusted approval of a large pull request requests them all.
+  The remote cache decides which requested targets run, with the same flags and keys in each event.
+  `.github/ci-notes/ci.md` lists the lanes, their request rules and the cache contract.
 
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: the `lint` job refuses a path with no class, and a ShellCheck error in a shell file the change adds or edits.
   The `quality-report` check lists each standard linter's new and fixed findings on the change and refuses nothing; the repository variable `QUALITY_REPORT=off` turns it off.
