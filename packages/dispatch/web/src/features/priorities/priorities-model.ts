@@ -54,7 +54,7 @@ export function priorityName(
  *  (`useIssueTableColumns`). Built once a read rather than once a render, since that table's
  *  columns are declared over the map, and a map built afresh would rebuild them every time. */
 export function usePriorityTitles(
-  rows: readonly PriorityRow[] | undefined
+  rows: readonly PriorityRow[] | null | undefined
 ): ReadonlyMap<string, string> {
   return useMemo(() => new Map((rows ?? []).map((row) => [row.id, row.title])), [rows]);
 }
