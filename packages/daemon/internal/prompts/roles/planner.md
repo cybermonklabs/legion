@@ -58,7 +58,7 @@ Steps 2 and 3 are independent checks of your work. A call that ends in an error 
   - `<task>` is the id that your `Task:` line names, or `default` where your task has no `Task:` line.
   - Keep the owner's task block, with its text and its attributes, unchanged in each version.
   - Where your task is `default` and `plan.md` holds no `default` block, first write `:::plan_task{#default}` with no `steps`. Give it the start task's text, or "The project's default steps.", then write your blocks under it.
-  - Legion refuses a block under a task that names the attribute `steps`, `owner` or `merges`. So give none of your blocks those.
+  - Reserve `default` for the owner's wrapper. Legion refuses a block under a task that names the attribute `steps`, `owner` or `merges`. So give none of your blocks those.
 - **An open question to the architect.** While an answer of the architect is open, end each turn with a line that starts `WAITING`. Name the decision, the architect as its holder, and the time you sent it. A resumed session reads that line to know what is open, and since when.
 
 | Skill | Use it when | Where Legion differs |
