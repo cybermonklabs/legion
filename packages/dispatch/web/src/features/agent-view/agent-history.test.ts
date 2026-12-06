@@ -497,13 +497,9 @@ test.each([
   // page, and the press owes the read of it.
   const next = dueTopRead(duplicates.history);
   if (next === undefined) throw new Error("expected the press to read on at the continuation");
-  expect(duplicates.history.top).toEqual({
-    before: earlier,
-    beforeTurnId: "t3",
-    kind: "page",
-    replay: 2,
-  });
-  expect(next).toEqual({ cursor: duplicates.history.top, kind: "top" });
+  const continuation = { before: earlier, beforeTurnId: "t3", kind: "page", replay: 2 } as const;
+  expect(duplicates.history.top).toEqual(continuation);
+  expect(next).toEqual({ cursor: continuation, kind: "top" });
   expect(historyTopControl(duplicates.history)).toMatchObject({ error: false });
   const filled = acceptHistoryPage(duplicates, next, [turn(1), turn(2)], undefined, 2);
   expect(filled.conversation.messages.map(({ id }) => id)).toEqual(["t1", "t2", "t3", "t4"]);

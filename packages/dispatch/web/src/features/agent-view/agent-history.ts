@@ -120,7 +120,7 @@ export interface AgentHistory {
    *
    * One exception remains: a reconnect of Dispatch's own NATS connection does not end the view
    * yet, so a frame published during that reconnect can be lost with no end, and a proof made
-   * before it is kept. Another issue's pull request makes the relay end the view then.
+   * before it is kept. LINUX-2834's pull request makes the relay end the view then.
    *
    * What each end keeps, by the same rule:
    * - `recordAfterCursor` is no proof. It names the record a cursor was issued before, and a
