@@ -19,7 +19,11 @@ import (
 // apply (stagedRangeApplies, stagedDayApplies), the batch's check for staged figures it left for a
 // moved day (stagedSkipped), and a read's overlay of either layer (commitStaging, flipStaging)
 // each build their SQL from the parts below, so a read lays a staged figure over a stored one
-// everywhere the writer that moves it into the stored figures writes it, and nowhere else.
+// everywhere the writer that moves it into the stored figures writes it, and nowhere else. The
+// read of a flip's staged day rows tests a moved day in a form equivalent to movedDays.folds
+// (flipDayUnmoved, flipMovedDays): one hash lookup of each staged row in the moved days of the
+// read's window, which its statement reads once, in place of a probe of each key its project
+// reads.
 
 // stagedKind is one of the two kinds of staged figures (range figures and day figures): its names
 // in batch logs and errors, its stored and staged tables, the columns of its key past project_key
@@ -162,7 +166,8 @@ func (m movedDays) probe(extra string) string {
 
 // folds is the condition that a day staged figure s of kind k folds holds a day row a statement
 // moved since the rebuild began building, under any key its project reads and that key's own
-// spelling of s's eval id (evalIDAs).
+// spelling of s's eval id (evalIDAs). A read of a flip's staged day rows tests the same condition
+// in an equivalent form of its own (flipDayUnmoved).
 func (m movedDays) folds(k stagedKind) string {
 	return m.probe(fmt.Sprintf("\n\t\t\t\t\tand m.eval_id = %s and m.day >= %s and m.day < %s", evalIDAs("o.owner", "s.eval_id", "s.project_key"), k.fromDay, k.toDay))
 }
@@ -180,7 +185,8 @@ func (m *movedDays) unmoved(k stagedKind) string {
 // key: where a write of s would write it now (stagedKind.applies) and, where moved is non-nil,
 // where no day s folds was moved since its rebuild began building (movedDays.unmoved). It names
 // the stored rows in subqueries of its own alone, so the read's other conditions, which name s's
-// columns unqualified, read no other table's.
+// columns unqualified, read no other table's. A read of a flip's staged day rows joins
+// stagedKind.applies with a moved-day test of its own instead (flipDayUnmoved).
 func stagedLaid(k stagedKind, moved *movedDays) string {
 	return "\n\t\t\tand " + k.applies() + moved.unmoved(k)
 }
