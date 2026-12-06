@@ -195,6 +195,35 @@ func TestAValueReadUsesTheKeptItem(t *testing.T) {
 	}
 }
 
+// TestADescribesReadIsWhatTheNextValueReadKeeps: a Describe that reads an item changed since the
+// store's last List merges it into that List as an active item, so a value read right after it
+// answers the new value from what the store keeps, with no call. The SDK's Get answers an item
+// with no State (Item.State), and so does the fake's: a store that merged a read only where it
+// names a State would leave the List's older UpdatedAt beside the kept item, and the value read
+// would list the vault again.
+func TestADescribesReadIsWhatTheNextValueReadKeeps(t *testing.T) {
+	at := clocktest.New(time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC))
+	fake := &onepasswordtest.Fake{Now: at.Now}
+	client := &recordingClient{Client: fake}
+	store := onepassword.New(client, testVault, onepassword.Unlimited, at.Now)
+	item := fake.Hold(onepassword.Item{Title: testPrefix + "deel-api-key", Credential: "first", Cipher: owned()})
+	source := list(t, store, secretstore.ReadOptions{})[item.Title].Source
+	ctx := context.Background()
+
+	at.Advance(time.Minute)
+	fake.Hold(onepassword.Item{ID: item.ID, Title: item.Title, Credential: "second", Cipher: owned()})
+	if ls, err := store.Describe(ctx, item.Title, secretstore.ReadOptions{}); err != nil || ls.Version != "2" {
+		t.Fatalf("Describe(%s) after a change = %+v, %v; want Version 2", item.Title, ls, err)
+	}
+	lists, gets := client.mark()
+	if value, err := store.Read(ctx, source, secretstore.ReadOptions{}); err != nil || value != "second" {
+		t.Fatalf("Read(%s) after the Describe = %q, %v; want second", source, value, err)
+	}
+	if n, got := client.since(lists, gets); n != 0 || len(got) != 0 {
+		t.Fatalf("the Read after the Describe made %d Lists and Gets %v; want no call, since the Describe read the item", n, got)
+	}
+}
+
 // TestATitleOutsideTheSlugRuleIsNeverServed: the prefix match is byte for byte, so a title that
 // differs from it only in case is not listed; a title under the prefix whose rest breaks the
 // policy's slug rule - capitals, a trailing space - is listed and refused as name-malformed; and

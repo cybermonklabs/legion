@@ -41,7 +41,7 @@ type Overview struct {
 type Item struct {
 	ID, Title string
 	// State is the item's state, "" where the client's answer names none: the SDK's Item carries
-	// no state, so the store reads it from a List.
+	// no state. An item a Get answers with no State is active (Client.Get).
 	State State
 	// Version is 1Password's count of the item's changes, which each write moves.
 	Version              uint32
@@ -69,7 +69,9 @@ type Client interface {
 	// not hold answers an error wrapping secretstore.ErrNotFound. A client may refuse the whole
 	// call where an id names an archived item, as the SDK does ("item is not in an active state",
 	// measured against the test vault, which sdkError answers as secretstore.ErrNotFound), so the
-	// store asks Get for active items alone and knows an archived one by its List overview.
+	// store asks Get for active items alone and knows an archived one by its List overview. A
+	// client that answers an archived item names its State, as op does; an item answered with no
+	// State, as every SDK item is, is active.
 	Get(ctx context.Context, ids ...string) ([]Item, error)
 	// Create makes item, of the category API Credential, and answers it as the vault holds it.
 	Create(ctx context.Context, item Item) (Item, error)

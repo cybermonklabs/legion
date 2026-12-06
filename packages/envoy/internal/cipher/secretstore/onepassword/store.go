@@ -355,9 +355,13 @@ func (s *Store) Describe(ctx context.Context, id string, opts secretstore.ReadOp
 			s.mu.Lock()
 			for _, item := range items {
 				s.keep(item)
-				if item.State != "" {
-					s.listed[item.ID] = Overview{ID: item.ID, Title: item.Title, State: item.State, UpdatedAt: item.UpdatedAt}
+				// A Get answers an archived item only where its client names the state (op), and the
+				// SDK refuses one (Client.Get), so an item it answers with no State is active.
+				state := item.State
+				if state == "" {
+					state = StateActive
 				}
+				s.listed[item.ID] = Overview{ID: item.ID, Title: item.Title, State: state, UpdatedAt: item.UpdatedAt}
 			}
 			s.mu.Unlock()
 		}

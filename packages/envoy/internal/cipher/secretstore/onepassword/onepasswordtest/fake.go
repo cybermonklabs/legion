@@ -134,9 +134,9 @@ func (f *Fake) List(ctx context.Context) ([]onepassword.Overview, error) {
 	return overviews, nil
 }
 
-// Get answers the items of ids, in their order, and an error wrapping secretstore.ErrNotFound for
-// an id the vault does not hold, or holds in its Archive, as the SDK client refuses it
-// (onepassword.Client.Get).
+// Get answers the items of ids, in their order, each with no State, as the SDK's item names none
+// (onepassword.Item.State), and an error wrapping secretstore.ErrNotFound for an id the vault does
+// not hold, or holds in its Archive, as the SDK client refuses it (onepassword.Client.Get).
 func (f *Fake) Get(ctx context.Context, ids ...string) ([]onepassword.Item, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -153,6 +153,7 @@ func (f *Fake) Get(ctx context.Context, ids ...string) ([]onepassword.Item, erro
 			return nil, fmt.Errorf("the fake vault holds item %s in its Archive, which a read refuses: %w", id, secretstore.ErrNotFound)
 		}
 		item = clone(item)
+		item.State = ""
 		if f.dropSection {
 			item.Cipher = nil
 		}
