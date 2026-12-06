@@ -1,9 +1,24 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawnWithinAsync } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { buildDispatchBlocks, docsGlueForm, ENVOY_MODULE, glueForm } from "./dispatch-blocks";
+import {
+  buildDispatchBlocks,
+  docsGlueForm,
+  ENVOY_MODULE,
+  glueForm,
+  keptDispatchBlocks,
+} from "./dispatch-blocks";
 import { repositoryParser } from "./dispatch-fixtures";
 import { SCRIPT_RUN } from "./test-limit";
 
@@ -162,3 +177,106 @@ test("two calls of one commit at once give one kept build, which both open", asy
   expect(opened[0]?.[1]).toBe(commit);
   expect(readFileSync(builds, "utf8")).toBe("built\n");
 }, 60_000);
+
+/** A build that stands in for go's: it notes itself in `builds` and writes a program that names
+ *  `commit` and the glue's forms, as `dispatch-blocks built` does. */
+function fakeBuild(builds: string[], commit: string) {
+  return (binary: string) => {
+    builds.push(binary);
+    const built = {
+      commit,
+      glue: "writeHandlerError(w, r, err)",
+      docsGlue: "SeedRendering and ReplacementRendering",
+    };
+    writeFileSync(binary, `#!/bin/sh\necho '${JSON.stringify(built)}'\n`, { mode: 0o755 });
+  };
+}
+
+/** The directory `directory` keeps the build of `commit` in, `<commit>-<digest>`, as a first
+ *  build there made it. */
+function keptDirectory(directory: string, commit: string): string {
+  const name = readdirSync(directory).find(
+    (entry) => entry.startsWith(`${commit}-`) && !entry.endsWith(".lock")
+  );
+  if (name === undefined) throw new Error(`${directory} keeps no build of ${commit}`);
+  return path.join(directory, name);
+}
+
+// Catches: a lock a call left when it died holding it (the run's bound reached during a cold
+// build, an OOM kill) waited on by every later call of its commit for the whole wait and then a
+// rig error, until removed by hand; or a lock whose holder still runs, or runs on another host
+// whose processes this one cannot see, taken over, so two builds of one commit run at once. The
+// dead holder is a process this test started and that has exited.
+test("a kept build's lock whose holder is gone is taken over at once, and one a live or unseen holder holds is waited for", () => {
+  const directory = fresh();
+  const builds: string[] = [];
+  const first = "a".repeat(40);
+  keptDispatchBlocks(directory, first, fakeBuild(builds, first));
+  const digest = path.basename(keptDirectory(directory, first)).slice(first.length + 1);
+  const dead = Bun.spawnSync(["true"]).pid;
+  const plant = (commit: string, holder: Record<string, unknown>) =>
+    writeFileSync(path.join(directory, `${commit}-${digest}.lock`), JSON.stringify(holder));
+
+  const gone = "b".repeat(40);
+  plant(gone, { host: os.hostname(), pid: dead, token: "planted" });
+  // Bounded below the build's own wait, so a lock left waited on fails here rather than holding
+  // the test for that wait, which sleeps and so outlasts the test's own limit.
+  const taken = (() => {
+    try {
+      return keptDispatchBlocks(directory, gone, fakeBuild(builds, gone), 10_000).commit;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  })();
+  expect({
+    taken,
+    builds: builds.length,
+    lock: existsSync(path.join(directory, `${gone}-${digest}.lock`)),
+  }).toEqual({ taken: gone, builds: 2, lock: false });
+
+  for (const [holder, holds] of [
+    [
+      { host: os.hostname(), pid: process.pid, token: "live" },
+      `pid ${process.pid} on ${os.hostname()}, which still runs`,
+    ],
+    [
+      { host: "elsewhere.invalid", pid: dead, token: "unseen" },
+      `pid ${dead} on elsewhere.invalid, which is another host, whose processes this one cannot see`,
+    ],
+  ] as const) {
+    const held = holder.token === "live" ? "c".repeat(40) : "e".repeat(40);
+    plant(held, holder);
+    expect(() => keptDispatchBlocks(directory, held, fakeBuild(builds, held), 1000)).toThrow(
+      `waited 1 s for the build of ${path.join(directory, `${held}-${digest}`, "dispatch-blocks")}, which ${path.join(directory, `${held}-${digest}.lock`)} holds (${holds})`
+    );
+  }
+  expect(builds.length).toBe(2);
+}, 60_000);
+
+// Catches: kept builds, which every later call runs with its whole environment, kept where another
+// user can put a program of their own: a kept builds' directory left writable by others, or a
+// kept build opened from a directory other users can write, or one other users can write.
+test("the kept builds' directory is made 0700, and a kept build that another user can write, or whose directory they can write, is refused", () => {
+  const directory = path.join(fresh(), "kept");
+  mkdirSync(directory);
+  chmodSync(directory, 0o777);
+  const builds: string[] = [];
+  const commit = "f".repeat(40);
+  const build = fakeBuild(builds, commit);
+  keptDispatchBlocks(directory, commit, build);
+  expect((statSync(directory).mode & 0o777).toString(8)).toBe("700");
+  const kept = keptDirectory(directory, commit);
+  const binary = path.join(kept, "dispatch-blocks");
+  chmodSync(kept, 0o777);
+  expect(() => keptDispatchBlocks(directory, commit, build)).toThrow(
+    `the directory of the kept build ${kept} can be written by other users (mode 777): no kept build another user could have put there is run`
+  );
+  chmodSync(kept, 0o755);
+  chmodSync(binary, 0o775);
+  expect(() => keptDispatchBlocks(directory, commit, build)).toThrow(
+    `the kept build ${binary} can be written by other users (mode 775): no kept build another user could have put there is run`
+  );
+  chmodSync(binary, 0o755);
+  expect(keptDispatchBlocks(directory, commit, build).commit).toBe(commit);
+  expect(builds.length).toBe(1);
+});

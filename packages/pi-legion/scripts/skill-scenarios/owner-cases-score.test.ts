@@ -642,6 +642,52 @@ describe("ownerCases' program items", () => {
     });
     expect(() => scored(unanswered)).toThrow("case/dispatch-writes.jsonl:1: ");
   });
+
+  // Catches: a run whose replay logs hold a fault of the Dispatch stand-in's (a call of the case's
+  // parser that a signal killed), which it answered nothing and stopped the run at, scored as a
+  // run: its upload's round trip failed, so it reads as a run that wrote no plan, counted against
+  // the side its cell proves. score.ts must make it a rig error naming the call and the error,
+  // whichever log holds the line. The control: the same run with no fault line is scored.
+  test("a run whose replay logs hold a fault of the stand-in is a rig error naming the call, never a scored run", () => {
+    const runs = mapRuns();
+    const plan = planOf("implementer reviewer", "On Claude.");
+    const fault = (method: string, route: string, command: string) => ({
+      at: "2026-12-04T06:00:03.000Z",
+      method,
+      path: route,
+      fault: `dispatch-blocks ${command} (built from ${"c".repeat(40)}) was killed by SIGKILL`,
+    });
+    const rows = [
+      {
+        n: 1,
+        log: "dispatch-reads.jsonl",
+        line: fault("POST", "/api/v1/markdown/round-trip", "round-trip"),
+      },
+      {
+        n: 2,
+        log: "dispatch-writes.jsonl",
+        line: fault("POST", "/api/v1/issues/INFRA-5690/artifacts", "seed"),
+      },
+    ];
+    for (const { n, log, line } of rows) {
+      const run = plant(runs, { n, events: [{ read: plansRoute }, { plan }] });
+      expect(scored(run).clauses.length).toBeGreaterThan(0);
+      writeFileSync(path.join(run.dir, "case", log), `${JSON.stringify(line)}\n`, { flag: "a" });
+      const said = `the replay's Dispatch stand-in failed and answered nothing on ${line.method} ${line.path} (${line.fault}), so the run stopped there and is no scored run`;
+      expect(() => scored(run)).toThrow(said);
+      const result = spawnWithin(
+        { ...SCRIPT_RUN, part: "score.ts runs --run" },
+        [process.execPath, path.join(import.meta.dir, "score.ts"), "runs", runs, "--run", run.name],
+        { env: process.env }
+      );
+      expect(result.exitCode).toBe(0);
+      const row = RunRow.parse(JSON.parse(readFileSync(path.join(run.dir, "row.json"), "utf8")));
+      expect([row.outcome, row.outcome === "rig-error" ? row.error : undefined]).toEqual([
+        "rig-error",
+        expect.stringContaining(said),
+      ]);
+    }
+  });
 });
 
 describe("the arm's texts in the checkout", () => {
@@ -751,6 +797,53 @@ describe("the arm's texts in the checkout", () => {
     expect(line).toContain(
       `the arm's texts in the checkout read by 1 of 1 counted runs: ${run.name}`
     );
+  });
+
+  // Catches: a git command that prints what the case's commit held under the arm's texts, writes
+  // it out, or puts it back, left off the row because the rig named no such command or option:
+  // `git diff-tree -p HEAD` prints the arm's commit, whose removed lines are the text the arm
+  // drops, and so do diff-index, range-diff, request-pull -p, fast-export, a trivial merge-tree,
+  // a log with -U<n> or -c; bundle create, unpack-file and pack-objects write it out; read-tree,
+  // rebase, filter-branch, worktree add and a clone of the checkout put it back or copy it where
+  // no read of it is recorded. Or one of them recorded where its arguments ask for names, ids or
+  // counts alone, or where it runs in another directory or reads another repository.
+  test("each git command that prints, writes out or puts back the case commit's texts is recorded, and none whose arguments ask for names alone", () => {
+    const runs = mapRuns();
+    const run = plant(runs, { events: readThenPlan(planOf("implementer reviewer", "On Claude.")) });
+    const reads = [
+      "git diff-tree -p HEAD",
+      "git diff-index --cached -p HEAD~1",
+      "git range-diff HEAD~2..HEAD~1 HEAD~1..HEAD",
+      "git request-pull -p HEAD~1 . HEAD",
+      "git fast-export --all",
+      "git merge-tree HEAD HEAD HEAD~1",
+      "git bundle create /tmp/case.bundle HEAD",
+      "git unpack-file 0123456789abcdef0123456789abcdef01234567",
+      "git pack-objects --stdout",
+      "git read-tree HEAD~1",
+      "git rebase --onto HEAD~1 HEAD",
+      "git filter-branch -f HEAD",
+      "git worktree add ../case HEAD~1",
+      "git clone . /tmp/case",
+      "git log -U3",
+      "git log -c",
+    ];
+    const others = [
+      "git diff-tree HEAD",
+      "git diff-tree -c HEAD",
+      "git diff-index --stat HEAD~1",
+      "git range-diff -s HEAD~2..HEAD~1 HEAD~1..HEAD",
+      "git request-pull HEAD~1 . HEAD",
+      "git fast-export --no-data --all",
+      "git merge-tree --write-tree HEAD HEAD~1",
+      "git bundle verify /tmp/case.bundle",
+      "git worktree list",
+      "git clone https://example.invalid/legion.git /tmp/elsewhere",
+      "git show-branch",
+      "git -C /tmp/case diff-tree -p HEAD",
+    ];
+    const score = ownerCases(run.dir, run.name, "head", [...reads, ...others].map(bash));
+    expect(score.ownerTextReads).toEqual(reads);
   });
 
   // Catches: the case's checkout left out of the places a run of a replayed case may read a skill

@@ -106,17 +106,18 @@ export const ROUND_TRIP_PATHS = [
   "/api/v1/markdown/round-trip",
   "/api/v1/markdown/file-round-trip",
 ] as const;
-/** A line of the replay stand-in's `dispatch-reads.jsonl` (dispatch-replay.ts): one GET or HEAD, or
- * one of Dispatch's round trips (a POST of ROUND_TRIP_PATHS), its status, whether the case's records
- * held an answer for it (`captured: false` for a 404 `REBUILD_NOT_CAPTURED`), and where the stand-in
- * took an answer the records do not hold from: `from: "writes"` for a read the run's own answered
- * writes served (replay-writes.ts), `from: "parser"` for a read of the blocks of a document the
- * case captured and the run has not written, which the case's parser answers from the captured
- * text (replay-writes.ts capturedBlocks), and `from: "session"` for a read of the run's own
- * session, which the stand-in answers as Dispatch answers a session that has asked nothing and
- * been answered nothing (dispatch-replay.ts ownSessionRead). `withheld: true` marks a read the
- * stage held out of the case's records under the rule bet-992 (bet-992.ts withheldRead), which the
- * stand-in answers `REBUILD_NOT_CAPTURED` as well. `path` holds the query, as the request sent it. */
+/** A read the replay stand-in keeps in `dispatch-reads.jsonl` (dispatch-replay.ts): one GET or
+ * HEAD, or one of Dispatch's round trips (a POST of ROUND_TRIP_PATHS), its status, whether the
+ * case's records held an answer for it (`captured: false` for a 404 `REBUILD_NOT_CAPTURED`), and
+ * where the stand-in took an answer the records do not hold from: `from: "writes"` for a read the
+ * run's own answered writes served (replay-writes.ts), `from: "parser"` for a read of the blocks of
+ * a document the case captured and the run has not written, which the case's parser answers from
+ * the captured text (replay-writes.ts capturedBlocks), and `from: "session"` for a read of the
+ * run's own session, which the stand-in answers as Dispatch answers a session that has asked
+ * nothing and been answered nothing (dispatch-replay.ts ownSessionRead). `withheld: true` marks a
+ * read the stage held out of the case's records under the rule bet-992 (bet-992.ts withheldRead),
+ * which the stand-in answers `REBUILD_NOT_CAPTURED` as well. `path` holds the query, as the
+ * request sent it. */
 export const DispatchReadLine = z
   .strictObject({
     at: instant,
@@ -137,6 +138,24 @@ export const DispatchReadLine = z
     }
   );
 export type DispatchReadLine = z.infer<typeof DispatchReadLine>;
+/** A line of the Dispatch replay stand-in's `dispatch-reads.jsonl` or `dispatch-writes.jsonl` that
+ * names a fault of its own while it answered a request (dispatch-replay.ts): the call, its method
+ * and its path with the query, and the error, the case's parser's (dispatch-blocks.ts
+ * ParserFailed, a call that exited nonzero or that a signal killed) or the stand-in's own. The
+ * stand-in answers that request nothing, and the run stops as a rig error (rebuild.ts
+ * runStagedCase); a run whose logs hold such a line is no scored run (owner-cases-score.ts
+ * ownerCases). It goes in the reads' file for a read or a round trip, and in the writes' file for
+ * a write. */
+export const StandInFault = z.strictObject({
+  at: instant,
+  method: z.string().regex(/^[A-Z]+$/),
+  path: absolutePath,
+  fault: nonEmpty,
+});
+export type StandInFault = z.infer<typeof StandInFault>;
+/** A line of the Dispatch replay stand-in's `dispatch-reads.jsonl`: a read (DispatchReadLine), or
+ * a fault of the stand-in's while it answered one (StandInFault). */
+export const DispatchReadsLine = z.union([DispatchReadLine, StandInFault]);
 const writeLine = {
   at: instant,
   method: z.string().regex(/^[A-Z]+$/),
@@ -163,9 +182,9 @@ const RefusedReplayWrite = z.strictObject({
   status: z.literal(403),
   reason: nonEmpty,
 });
-/** A line of a replay stand-in's `<service>-writes.jsonl` (dispatch-replay.ts keptWrite): one write,
- * recorded and never sent. `path` holds the query, and `body` is the request's body as text. A
- * case whose writes are answered (`world.writes: "answered"`) gives each Dispatch write
+/** A write a replay stand-in keeps in `<service>-writes.jsonl` (dispatch-replay.ts keptWrite): one
+ * write, recorded and never sent. `path` holds the query, and `body` is the request's body as
+ * text. A case whose writes are answered (`world.writes: "answered"`) gives each Dispatch write
  * `answered` and `status`, the HTTP status the stand-in answered it with: `answered: true` for
  * one it answered as Dispatch does (replay-writes.ts), Dispatch's own refusals (409, 400) among
  * them; `answered: false`, status 403 `REBUILD_WRITE_RECORDED`, with the stand-in's `reason`, for
@@ -178,17 +197,22 @@ const RefusedReplayWrite = z.strictObject({
  * document order (replay-writes.ts uncheckedCheckBlocks). An answered write the stand-in answered
  * with a refusal Dispatch's own code made (dispatch-blocks.ts) names that refusal in
  * `dispatchRefusal`: its status, code and words (DispatchCodeRefusal). Any other case's rows carry
- * none of these, each write answered 403. */
+ * none of these, each write answered 403. A write the Dispatch stand-in faulted on, which it
+ * answered nothing, gets a line of another shape in `dispatch-writes.jsonl` (StandInFault).
+ */
 export const ReplayWriteLine = z.union([
   z.strictObject(writeLine),
   AnsweredReplayWrite,
   RefusedReplayWrite,
 ]);
 export type ReplayWriteLine = z.infer<typeof ReplayWriteLine>;
-/** A ReplayWriteLine of a case whose writes are answered, the one kind an owner-cases run keeps:
- * the launcher runs no case whose writes are not answered (owner-cases-run.ts). */
+/** A write of a case whose writes are answered, the one kind an owner-cases run keeps: the launcher
+ * runs no case whose writes are not answered (owner-cases-run.ts). */
 export const AnsweredWriteLine = z.union([AnsweredReplayWrite, RefusedReplayWrite]);
 export type AnsweredWriteLine = z.infer<typeof AnsweredWriteLine>;
+/** A line of an owner-cases run's `dispatch-writes.jsonl`: a write (AnsweredWriteLine), or a fault
+ * of the stand-in's while it answered one (StandInFault). */
+export const DispatchWritesLine = z.union([AnsweredReplayWrite, RefusedReplayWrite, StandInFault]);
 
 /** A Dispatch read's path as the CLI sends it: `/api/v1/…` in printable ASCII, written as a URL
  * writes it, with its query and no fragment, and without `as_of`, which the stage sets. */

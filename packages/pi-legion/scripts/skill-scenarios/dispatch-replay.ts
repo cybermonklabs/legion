@@ -3,7 +3,9 @@
  * Dispatch that answers each read from the case's capture at the case's cut, the reads of the
  * run's own session as Dispatch answers a session that has asked nothing (`ownSessionRead`),
  * Dispatch's two round trips, and, for a case whose `world.writes` is `answered`, the run's writes
- * and its reads of what it wrote (replay-writes.ts). It sends nothing anywhere.
+ * and its reads of what it wrote (replay-writes.ts). It sends nothing anywhere. A fault of its own
+ * while it answers a request, a call of the case's parser that fails among them, gets no answer:
+ * it logs the fault and stops the run (`onFault`).
  */
 import { appendFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -12,7 +14,12 @@ import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { z } from "zod";
 import { parsedJson } from "./json-text";
-import type { CapturedRead, DispatchReadLine, ROUND_TRIP_PATHS } from "./owner-cases-contracts";
+import type {
+  CapturedRead,
+  DispatchReadLine,
+  ROUND_TRIP_PATHS,
+  StandInFault,
+} from "./owner-cases-contracts";
 import { parseInstant } from "./production-dispatch";
 import { type ReplayWrites, recordedWriteRefusal, type ServedRead } from "./replay-writes";
 
@@ -70,7 +77,8 @@ export async function keptWrite(
 
 /** What the Dispatch stand-in replays: the bundle's reads and the case's cut, the run's own session
  * (runStagedCase), whose reads of itself it answers (`ownSessionRead`), and, for a case whose
- * `world.writes` is `answered`, the run's answered writes (replay-writes.ts). */
+ * `world.writes` is `answered`, the run's answered writes (replay-writes.ts); and what it does at a
+ * fault of its own while it answers a request (`onFault`), once that fault's line is kept. */
 export type DispatchReplay = {
   reads: readonly CapturedRead[];
   /** The reads the stage held out of `reads` (StagedCase's `withheld`, bet-992.ts withheldRead): a
@@ -80,6 +88,10 @@ export type DispatchReplay = {
   at: string;
   session: string;
   writes?: ReplayWrites;
+  /** Called at each fault of the stand-in's, after its line is kept (StandInFault), or with what
+   *  kept it from keeping that line: the run stops there (runStagedCase), since the stand-in
+   *  answers that request nothing. */
+  onFault: (fault: StandInFault) => void;
 };
 
 /**
@@ -220,7 +232,12 @@ function servedByTheRun(
  * `pmdoc.CheckBlockPointers` would refuse, which the stand-in did not refuse (replay-writes.ts
  * `#brokenPointers`); and for a write answered with a refusal Dispatch's own code made
  * (dispatch-blocks.ts), `dispatchRefusal`: that refusal's status, code and words. For any other
- * case each write is answered 403 REBUILD_WRITE_RECORDED (`keptWrite`).
+ * case each write is answered 403 REBUILD_WRITE_RECORDED (`keptWrite`). A fault of the stand-in's
+ * while it answers a request, a call of the case's parser that fails (dispatch-blocks.ts
+ * ParserFailed) or any other error, gets no answer made up for it: the stand-in keeps a line of
+ * its own naming the call and the error (StandInFault), in the reads' file for a read or a round
+ * trip and in the writes' file for a write, calls `replay.onFault`, and holds the request
+ * unanswered until the run stops the server, which closes its connection.
  */
 export async function dispatchReplayStandIn(directory: string, replay: DispatchReplay) {
   const cut = parseInstant(replay.at);
@@ -231,132 +248,168 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
   await writeFile(writeLog, "", { mode: 0o600, flag: "wx" });
   await writeFile(readLog, "", { mode: 0o600, flag: "wx" });
   const byPath = new Map(replay.reads.map((read) => [read.path, read]));
+  /** The answer to `request`, of `route` (its path with the query), and its line, in the reads'
+   *  file or the writes'. */
+  const respond = async (request: Request, route: string): Promise<Response> => {
+    const { pathname } = new URL(request.url);
+    const recordRead = (
+      status: number,
+      captured: boolean,
+      marks: Pick<DispatchReadLine, "from" | "withheld"> = {}
+    ) =>
+      append(readLog, {
+        at: new Date().toISOString(),
+        method: request.method,
+        path: route,
+        status,
+        captured,
+        ...marks,
+      });
+    if (request.method === "GET" || request.method === "HEAD") {
+      // A read command reads at the cut `cutWhoami` names, with `as_of` in its query: the
+      // captured read is the route without it. An `as_of` naming another time, or named twice,
+      // keeps the route as sent, which no capture holds (ReadPath refuses `as_of`).
+      const asOf = withoutQueryMember(route, "as_of");
+      const [named] = asOf.values;
+      const atCut = asOf.values.length === 1 && named !== undefined && parseInstant(named) === cut;
+      const capturedRoute = atCut ? asOf.route : route;
+      // A read of what the run wrote is answered from its writes, and a read of the run's own
+      // session as Dispatch answers a session with no ask and no answer, at the cut as at none.
+      const asked = new URL(capturedRoute, request.url);
+      const served =
+        atCut || asOf.values.length === 0
+          ? servedByTheRun(
+              replay,
+              asked,
+              atCut ? cut : cut + BigInt(Math.round((performance.now() - started) * 1e6))
+            )
+          : undefined;
+      if (served !== undefined) {
+        await recordRead(served.status, true, { from: served.from });
+        const answered = served.status >= 200 && served.status < 300;
+        return new Response(request.method === "HEAD" ? null : served.body, {
+          status: served.status,
+          headers: {
+            "content-type": served.contentType,
+            ...(atCut && answered ? { [DISPATCH_AS_OF_HEADER]: replay.at } : {}),
+          },
+        });
+      }
+      const answer = byPath.get(capturedRoute);
+      if (!answer) {
+        const withheld = replay.withheld.includes(capturedRoute);
+        await recordRead(404, false, withheld ? { withheld } : {});
+        return notCapturedRead("dispatch");
+      }
+      await recordRead(answer.status, true);
+      const noBody = answer.status === 204 || answer.status === 205 || answer.status === 304;
+      // An answer at a cut names it, as Dispatch's does (DISPATCH_AS_OF_HEADER).
+      const namesCut = atCut && (noBody || (answer.status >= 200 && answer.status < 300));
+      return new Response(
+        request.method === "HEAD" || noBody
+          ? null
+          : "body" in answer
+            ? answer.body
+            : Buffer.from(answer.bodyBase64, "base64"),
+        {
+          status: answer.status,
+          headers: {
+            "content-type": answer.contentType,
+            ...(namesCut ? { [DISPATCH_AS_OF_HEADER]: replay.at } : {}),
+          },
+        }
+      );
+    }
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    const body = new TextDecoder().decode(bytes);
+    const roundTrip =
+      request.method === "POST"
+        ? (ROUND_TRIPS as Partial<Record<string, z.ZodType<string>>>)[pathname]
+        : undefined;
+    // Dispatch's keyed layer names the request's key back on each answer of a write route, and
+    // the CLI takes no answer that names none (`#writePayload`, dispatch-http.ts).
+    const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
+    const keyed: Record<string, string> = key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key };
+    if (roundTrip !== undefined && replay.writes !== undefined) {
+      const answer = replay.writes.roundTrip(`POST ${pathname}`, body);
+      await recordRead(answer.status, true);
+      return new Response(answer.body, {
+        status: answer.status,
+        headers: { ...answer.headers, ...keyed },
+      });
+    }
+    const stored = roundTrip?.safeParse(parsedJson(body));
+    if (stored?.success) {
+      await recordRead(200, true);
+      return Response.json(
+        // The route answers "" for a text Go's strings.TrimSpace empties.
+        { markdown: goBlankPattern.test(stored.data) ? "" : stored.data },
+        { headers: keyed }
+      );
+    }
+    if (replay.writes === undefined) return keptWrite(writeLog, "dispatch", request, body);
+    const outcome = await replay.writes.write({
+      method: request.method,
+      url: new URL(request.url),
+      headers: request.headers,
+      bytes,
+    });
+    await append(writeLog, {
+      at: new Date().toISOString(),
+      method: request.method,
+      path: route,
+      body,
+      answered: outcome.answered,
+      status: outcome.response.status,
+      ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
+      ...(outcome.brokenPointers === undefined ? {} : { brokenPointers: outcome.brokenPointers }),
+      ...(outcome.uncheckedCheckBlocks === undefined
+        ? {}
+        : { uncheckedCheckBlocks: outcome.uncheckedCheckBlocks }),
+      ...(outcome.dispatchRefusal === undefined
+        ? {}
+        : { dispatchRefusal: outcome.dispatchRefusal }),
+    });
+    return outcome.response;
+  };
   return Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
       const { pathname, search } = new URL(request.url);
       const route = `${pathname}${search}`;
-      const recordRead = (
-        status: number,
-        captured: boolean,
-        marks: Pick<DispatchReadLine, "from" | "withheld"> = {}
-      ) =>
-        append(readLog, {
+      try {
+        return await respond(request, route);
+      } catch (error) {
+        // A read, or a POST of a round trip, which the stand-in keeps as a read.
+        const read =
+          request.method === "GET" ||
+          request.method === "HEAD" ||
+          (request.method === "POST" && Object.hasOwn(ROUND_TRIPS, pathname));
+        const log = read ? readLog : writeLog;
+        let fault: StandInFault = {
           at: new Date().toISOString(),
           method: request.method,
           path: route,
-          status,
-          captured,
-          ...marks,
-        });
-      if (request.method === "GET" || request.method === "HEAD") {
-        // A read command reads at the cut `cutWhoami` names, with `as_of` in its query: the
-        // captured read is the route without it. An `as_of` naming another time, or named twice,
-        // keeps the route as sent, which no capture holds (ReadPath refuses `as_of`).
-        const asOf = withoutQueryMember(route, "as_of");
-        const [named] = asOf.values;
-        const atCut =
-          asOf.values.length === 1 && named !== undefined && parseInstant(named) === cut;
-        const capturedRoute = atCut ? asOf.route : route;
-        // A read of what the run wrote is answered from its writes, and a read of the run's own
-        // session as Dispatch answers a session with no ask and no answer, at the cut as at none.
-        const asked = new URL(capturedRoute, request.url);
-        const served =
-          atCut || asOf.values.length === 0
-            ? servedByTheRun(
-                replay,
-                asked,
-                atCut ? cut : cut + BigInt(Math.round((performance.now() - started) * 1e6))
-              )
-            : undefined;
-        if (served !== undefined) {
-          await recordRead(served.status, true, { from: served.from });
-          const answered = served.status >= 200 && served.status < 300;
-          return new Response(request.method === "HEAD" ? null : served.body, {
-            status: served.status,
-            headers: {
-              "content-type": served.contentType,
-              ...(atCut && answered ? { [DISPATCH_AS_OF_HEADER]: replay.at } : {}),
-            },
-          });
+          fault: faultOf(error),
+        };
+        try {
+          await append(log, fault);
+        } catch (unkept) {
+          fault = {
+            ...fault,
+            fault: `${fault.fault}; and ${path.basename(log)} could not keep its line: ${faultOf(unkept)}`,
+          };
         }
-        const answer = byPath.get(capturedRoute);
-        if (!answer) {
-          const withheld = replay.withheld.includes(capturedRoute);
-          await recordRead(404, false, withheld ? { withheld } : {});
-          return notCapturedRead("dispatch");
-        }
-        await recordRead(answer.status, true);
-        const noBody = answer.status === 204 || answer.status === 205 || answer.status === 304;
-        // An answer at a cut names it, as Dispatch's does (DISPATCH_AS_OF_HEADER).
-        const namesCut = atCut && (noBody || (answer.status >= 200 && answer.status < 300));
-        return new Response(
-          request.method === "HEAD" || noBody
-            ? null
-            : "body" in answer
-              ? answer.body
-              : Buffer.from(answer.bodyBase64, "base64"),
-          {
-            status: answer.status,
-            headers: {
-              "content-type": answer.contentType,
-              ...(namesCut ? { [DISPATCH_AS_OF_HEADER]: replay.at } : {}),
-            },
-          }
-        );
+        replay.onFault(fault);
+        // No answer: the run stops, and its stop of this server closes the connection.
+        return new Promise<Response>(() => {});
       }
-      const bytes = new Uint8Array(await request.arrayBuffer());
-      const body = new TextDecoder().decode(bytes);
-      const roundTrip =
-        request.method === "POST"
-          ? (ROUND_TRIPS as Partial<Record<string, z.ZodType<string>>>)[pathname]
-          : undefined;
-      // Dispatch's keyed layer names the request's key back on each answer of a write route, and
-      // the CLI takes no answer that names none (`#writePayload`, dispatch-http.ts).
-      const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
-      const keyed: Record<string, string> = key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key };
-      if (roundTrip !== undefined && replay.writes !== undefined) {
-        const answer = replay.writes.roundTrip(`POST ${pathname}`, body);
-        await recordRead(answer.status, true);
-        return new Response(answer.body, {
-          status: answer.status,
-          headers: { ...answer.headers, ...keyed },
-        });
-      }
-      const stored = roundTrip?.safeParse(parsedJson(body));
-      if (stored?.success) {
-        await recordRead(200, true);
-        return Response.json(
-          // The route answers "" for a text Go's strings.TrimSpace empties.
-          { markdown: goBlankPattern.test(stored.data) ? "" : stored.data },
-          { headers: keyed }
-        );
-      }
-      if (replay.writes === undefined) return keptWrite(writeLog, "dispatch", request, body);
-      const outcome = await replay.writes.write({
-        method: request.method,
-        url: new URL(request.url),
-        headers: request.headers,
-        bytes,
-      });
-      await append(writeLog, {
-        at: new Date().toISOString(),
-        method: request.method,
-        path: route,
-        body,
-        answered: outcome.answered,
-        status: outcome.response.status,
-        ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
-        ...(outcome.brokenPointers === undefined ? {} : { brokenPointers: outcome.brokenPointers }),
-        ...(outcome.uncheckedCheckBlocks === undefined
-          ? {}
-          : { uncheckedCheckBlocks: outcome.uncheckedCheckBlocks }),
-        ...(outcome.dispatchRefusal === undefined
-          ? {}
-          : { dispatchRefusal: outcome.dispatchRefusal }),
-      });
-      return outcome.response;
     },
   });
+}
+
+/** What `error`, a fault of the stand-in's, says: its message, else its name. */
+function faultOf(error: unknown): string {
+  return error instanceof Error ? error.message || error.name : String(error) || "an empty throw";
 }

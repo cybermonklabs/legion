@@ -2,24 +2,18 @@
 // ParseTypedDirectiveOpen, parseDirectiveAttributes and quotedTypedBlockID
 // (packages/envoy/internal/dispatch/pmdoc/directive.go). The server keeps one reader of this
 // grammar, and this module is this package's one copy of it: the reader of the frame of that line
-// (the fence, the name, the `{` and the `}` that ends the line), the reader of the attributes
-// between the two braces, and the decoder of a quoted value (unescapedValue). The ask gate
-// (askgate-new-asks.ts) gives typedOpenerAt to the block reader in @legion/contracts
-// (readAskBlocks), so an ask block opens only where the server opens one, and it reads a line
-// here to name the block by the id the server reads. The stored-spelling check
-// (dispatch-commands/stored-spelling.ts) reads a line here to find each attribute as written. The
-// skill-scenario rig's pointer check (packages/pi-legion/scripts/skill-scenarios/block-pointers.ts)
-// reads each typed block's line here, and the value of each of its pointer attributes with
-// unescapedValue, for the one text it reads without Dispatch's own parser: a captured text that
-// parser refuses. So they read a line alike, and alike with the server: each rule here is the
+// (the fence, the name, the `{` and the `}` that ends the line), and the reader of the attributes
+// between the two braces. The ask gate (askgate-new-asks.ts) gives typedOpenerAt to the block
+// reader in @legion/contracts (readAskBlocks), so an ask block opens only where the server opens
+// one, and it reads a line here to name the block by the id the server reads. The stored-spelling
+// check (dispatch-commands/stored-spelling.ts) reads a line here to find each attribute as
+// written. So the two read a line alike, and alike with the server: each rule here is the
 // server's, and a line the server refuses opens nothing.
 
 import { directiveNameChar, runOf, TYPED_BLOCK_ID_SHORTCUT_EXCLUDED } from "@legion/contracts";
 
 /** One attribute as it is written (`#id`, `.class`, `name` or `name="value"`), under the name
- *  Dispatch reads it by: `id` for `#…` and `id="…"`, `class` for `.…`, and its key otherwise. The
- *  server reads a `name` alone as the empty value, and a `name="value"` as the text between its
- *  quotes decoded (unescapedValue). */
+ *  Dispatch reads it by: `id` for `#…` and `id="…"`, `class` for `.…`, and its key otherwise. */
 export interface DirectiveAttribute {
   readonly name: string;
   readonly text: string;
@@ -32,8 +26,8 @@ interface DirectiveAttributes {
   /** The whitespace around the attributes, as written: one more than the attributes, the first
    *  before the first attribute and the last after the last one. */
   readonly gaps: readonly string[];
-  /** The block's id: what follows `#`, or the value of `id="…"` decoded (unescapedValue).
-   *  Undefined when the line names no id, and when this reader cannot tell what Go decodes. */
+  /** The block's id: what follows `#`, or the value of `id="…"` decoded (decodedId). Undefined
+   *  when the line names no id, and when this reader cannot tell what Go decodes. */
   readonly id: string | undefined;
 }
 
@@ -90,7 +84,7 @@ const BLOCK_ID_ATTRIBUTE = "blockId";
  * ends its line, read as the server reads it, or undefined where the server refuses it. The id is
  * written `#id`, which runs to the first character of TYPED_BLOCK_ID_SHORTCUT_EXCLUDED
  * (@legion/contracts, pmdoc's `typedBlockIDShortcutExcluded`), or `id="…"`, which runs to the next
- * quote, is decoded (unescapedValue) and may not be empty; a block has one id at most. A class is
+ * quote, is decoded (decodedId) and may not be empty; a block has one id at most. A class is
  * written `.class`, and a block may have more than one. Any other attribute is a key of name
  * characters, alone (an empty value) or followed by `="…"`, and stands once. Every quoted value
  * runs to the next quote, whatever stands before it, so a space inside it splits no attribute,
@@ -140,7 +134,7 @@ function directiveAttributes(value: string): DirectiveAttributes | undefined {
         const close = value.startsWith('="', offset) ? value.indexOf('"', offset + 2) : -1;
         if (close === -1 || close === offset + 2 || hasId) return undefined;
         hasId = true;
-        id = unescapedValue(value.slice(offset + 2, close));
+        id = decodedId(value.slice(offset + 2, close));
         offset = close + 1;
       } else {
         if (name === BLOCK_ID_ATTRIBUTE || named.has(name)) return undefined;
@@ -161,8 +155,8 @@ function directiveAttributes(value: string): DirectiveAttributes | undefined {
 }
 
 /**
- * The named character references unescapedValue knows, each as Go's `html` table holds it: with
- * its `;`, and, for each but `apos`, without it too.
+ * The named character references decodedId knows, each as Go's `html` table holds it: with its
+ * `;`, and, for each but `apos`, without it too.
  */
 const NAMED_REFERENCES: ReadonlyMap<string, string> = new Map([
   ["amp;", "&"],
@@ -184,12 +178,11 @@ const WINDOWS_1252 =
   "\u0090\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\u009d\u017e\u0178";
 
 /**
- * A quoted attribute value, the text between the quotes of `id="…"` or of any `name="…"`, decoded
- * as Go's `html.UnescapeString` decodes it (its `unescapeEntity`), as directive.go decodes each
- * (quotedTypedBlockID, parseDirectiveAttributes), or undefined where this reader cannot tell what
- * Go decodes. An id Dispatch writes (`TypedBlockIDAttribute`, @legion/contracts'
- * typedBlockIdAttribute) holds its `&`, `"`, line feeds and carriage returns as `&amp;`, `&#x22;`,
- * `&#xA;` and `&#xD;`, and this reads each of them back.
+ * The id an `id="…"` value names, decoded as Go's `html.UnescapeString` decodes it (its
+ * `unescapeEntity`), or undefined where this reader cannot tell what Go decodes. An id Dispatch
+ * writes (`TypedBlockIDAttribute`, @legion/contracts' typedBlockIdAttribute) holds its `&`, `"`,
+ * line feeds and carriage returns as `&amp;`, `&#x22;`, `&#xA;` and `&#xD;`, and this reads each
+ * of them back.
  *
  * A numeric reference is read as Go reads it, its quirks included: it ends at its first character
  * that is no digit, and a `;` there is taken with it; one decimal digit with no `;` after it, and
@@ -200,18 +193,16 @@ const WINDOWS_1252 =
  * An `&` with no letter or digit after it, one followed by a single letter or digit, and one
  * followed by a digit first stay as written, as no name in Go's table is one of those. Of the
  * named references, only NAMED_REFERENCES are decoded. Any other `&` followed by letters makes
- * the value undefined. The limit is on purpose: Go's table holds about 2,230 names, and Go
+ * the value read as no id. The limit is on purpose: Go's table holds about 2,230 names, and Go
  * decodes a name it holds at the start of a longer one too, so only the whole table tells a name
- * Go decodes from text it keeps as written, and this package keeps no copy of it. So a caller
- * reads such a value as none it can tell: an `id="…"` names no id (directiveAttributes), an ask
- * whose id is not read is still reported, without its id, and a pointer attribute's value holds
- * no pointer for the skill-scenario rig (replay-writes.ts blockPointers).
+ * Go decodes from text it keeps as written, and this package keeps no copy of it. An ask whose id
+ * is not read is still reported, without its id.
  */
-export function unescapedValue(raw: string): string | undefined {
-  let unescaped = "";
+function decodedId(raw: string): string | undefined {
+  let id = "";
   let at = 0;
   for (let amp = raw.indexOf("&"); amp !== -1; amp = raw.indexOf("&", at)) {
-    unescaped += raw.slice(at, amp);
+    id += raw.slice(at, amp);
     const s = raw.slice(amp);
     let i = 1;
     if (s.charAt(1) === "#") {
@@ -229,25 +220,25 @@ export function unescapedValue(raw: string): string | undefined {
         break;
       }
       if (s.length <= 3 || i <= 3) {
-        unescaped += "&";
+        id += "&";
         i = 1;
       } else if (x >= 0x80 && x <= 0x9f) {
-        unescaped += WINDOWS_1252.charAt(x - 0x80);
+        id += WINDOWS_1252.charAt(x - 0x80);
       } else if (x <= 0 || (x >= 0xd800 && x <= 0xdfff) || x > 0x10ffff) {
-        unescaped += "\ufffd";
+        id += "\ufffd";
       } else {
-        unescaped += String.fromCodePoint(x);
+        id += String.fromCodePoint(x);
       }
     } else {
       while (i < s.length && /^[A-Za-z0-9]$/.test(s.charAt(i))) i++;
       if (s.charAt(i) === ";") i++;
       const name = s.slice(1, i);
       const decoded = NAMED_REFERENCES.get(name);
-      if (decoded !== undefined) unescaped += decoded;
+      if (decoded !== undefined) id += decoded;
       else if (name.replace(/;$/, "").length > 1 && /^[A-Za-z]/.test(name)) return undefined;
-      else unescaped += s.slice(0, i);
+      else id += s.slice(0, i);
     }
     at = amp + i;
   }
-  return unescaped + raw.slice(at);
+  return id + raw.slice(at);
 }

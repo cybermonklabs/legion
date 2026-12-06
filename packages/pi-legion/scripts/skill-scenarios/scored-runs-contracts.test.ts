@@ -3,6 +3,8 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
   AnsweredWriteLine,
   DispatchReadLine,
+  DispatchReadsLine,
+  DispatchWritesLine,
   OwnerCase,
   OwnerCasesRun,
   ReplayWriteLine,
@@ -1002,6 +1004,32 @@ test("the replay's read and write rows parse with and without the answered case'
     "an owner-cases row with its withheld reads",
     "an owner-cases row with its writes Dispatch's own code refused",
   ]);
+});
+
+// Catches: the line the Dispatch stand-in keeps of a fault of its own (a call of the case's parser
+// that failed) refused by the scorer's reading of either log, so its run's rig error names a
+// malformed record rather than the fault; or a fault line read as a read or a write, or one with
+// no fault, an empty one or a field of a read or a write taken.
+test("a fault line of the stand-in parses in both logs, and as neither a read nor a write", () => {
+  const fault = {
+    at: AT,
+    method: "POST",
+    path: "/api/v1/markdown/round-trip",
+    fault: "dispatch-blocks round-trip (built from c) was killed by SIGKILL",
+  };
+  expect(
+    parsing({
+      "a fault in the reads' log": [DispatchReadsLine, fault],
+      "a fault in the writes' log": [DispatchWritesLine, fault],
+      "a fault as a read": [DispatchReadLine, fault],
+      "a fault as an answered write": [AnsweredWriteLine, fault],
+      "a fault as a write": [ReplayWriteLine, fault],
+      "a fault with no fault": [DispatchReadsLine, { ...fault, fault: undefined }],
+      "a fault with an empty fault": [DispatchWritesLine, { ...fault, fault: "" }],
+      "a fault with a status": [DispatchReadsLine, { ...fault, status: 500 }],
+      "a fault with a body": [DispatchWritesLine, { ...fault, body: "{}" }],
+    })
+  ).toEqual(["a fault in the reads' log", "a fault in the writes' log"]);
 });
 
 // Catches: a replay record missing its case's commit or either glue form; an unknown form; missing,

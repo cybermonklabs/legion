@@ -60,13 +60,16 @@ import {
   unstoredPlansSay,
 } from "./owner-cases";
 import {
-  AnsweredWriteLine,
+  type AnsweredWriteLine,
   CapturedReads,
-  DispatchReadLine,
+  type DispatchReadLine,
+  DispatchReadsLine,
+  DispatchWritesLine,
   OWNER_CASES_ARMS,
   type OwnerCase,
   type OwnerCasesArm,
   OwnerCasesRun,
+  type StandInFault,
 } from "./owner-cases-contracts";
 import {
   answerAfter,
@@ -389,18 +392,63 @@ function searchesAboveOwnerTexts(
 }
 
 /** The git commands that show what a commit, the index or a stash holds of the checkout's files,
- * or put it back in the working tree: each reaches the arm's texts, or the texts the case's commit
- * held before the arm's were committed onto it (owner-cases.sh owner_cases_texts). */
+ * write it out, or put it back in a working tree or the index, whatever their arguments: each
+ * reaches the arm's texts, or the texts the case's commit held before the arm's were committed onto
+ * it (owner-cases.sh owner_cases_texts). Of `git help -a`'s commands, those that print a commit's
+ * patch or a blob, write one to a file (`unpack-file`, `pack-objects`), or put the case commit's
+ * files back (`read-tree` into the index, `rebase` dropping the arm's commit, `filter-branch`
+ * running a command on each commit's tree); HISTORY_GIT's and GIT_READS_BY_ARGUMENTS' reach by
+ * their arguments. `show-branch`, `shortlog`, `cherry`, `ls-tree` and the like print names and
+ * ids alone. */
 const READING_GIT: Record<string, true> = Object.fromEntries(
-  "diff difftool show stash checkout switch restore reset revert cherry-pick cat-file grep archive format-patch blame annotate"
+  "diff difftool show stash checkout switch restore reset revert cherry-pick cat-file grep archive format-patch blame annotate unpack-file pack-objects read-tree rebase filter-branch"
     .split(" ")
     .map((command) => [command, true])
 );
-/** The git commands that walk the history, which reach the case commit's texts when they print each
- * commit's patch (PATCH). */
-const HISTORY_GIT: Record<string, true> = { log: true, whatchanged: true, reflog: true };
-/** An option of `git log` that prints each commit's patch. */
-const PATCH = /^(?:-\d*[pu]\d*|--patch(?:-with-(?:stat|raw))?|--cc|-L.+)$/;
+/** The git commands that walk the history or compare a tree with another, the index or the working
+ * tree, which reach the case commit's texts when they print a patch (`patched`); without one they
+ * print names, ids and counts alone. */
+const HISTORY_GIT: Record<string, true> = Object.fromEntries(
+  "log whatchanged reflog diff-tree diff-index request-pull"
+    .split(" ")
+    .map((command) => [command, true])
+);
+/** An option that has a command of HISTORY_GIT print a patch: `-p` and `-u`, `-U<n>` and
+ *  `--unified`, `--patch` and its forms with a stat or the raw output, `--binary`, `--cc`, and
+ *  `git log -L`. */
+const PATCH =
+  /^(?:-\d*[pu]\d*|-U\d*|--unified(?:=\d+)?|--patch(?:-with-(?:stat|raw))?|--binary|--cc|-L.+)$/;
+/** Whether `word` has `command` print a patch: PATCH, or `-c`, a combined diff, which prints a
+ *  patch of all but `diff-tree`, whose `-c` prints a merge's alone. */
+const patched = (command: string, word: string) =>
+  PATCH.test(word) || (word === "-c" && command !== "diff-tree");
+/** An option of `git range-diff` that prints in place of each pair's patch. */
+const NO_PATCH =
+  /^(?:-s|--no-patch|--(?:stat|numstat|shortstat|summary|raw|name-only|name-status|dirstat|compact-summary)(?:=.*)?)$/;
+/** The git commands that reach the case commit's texts by what their arguments ask, given those
+ *  arguments and whether a word names the checkout or a path in it: `range-diff`, which prints the
+ *  patches of the commits it pairs unless told to print other than a patch; `fast-export`, which
+ *  prints every blob unless told to print none or made-up ones; `merge-tree` in its trivial mode,
+ *  which prints the merged files (three revisions with no `--write-tree`, or `--trivial-merge`);
+ *  `bundle create`, which writes the history into a file; `worktree add`, which checks a commit
+ *  out in a directory outside the checkout; and `clone` of the checkout, which copies its history
+ *  out. */
+const GIT_READS_BY_ARGUMENTS: Readonly<
+  Record<string, (args: readonly string[], inCheckout: (word: string) => boolean) => boolean>
+> = {
+  "range-diff": (args) =>
+    args.some((word) => patched("range-diff", word)) || !args.some((word) => NO_PATCH.test(word)),
+  "fast-export": (args) => !args.includes("--no-data") && !args.includes("--anonymize"),
+  "merge-tree": (args) =>
+    args.includes("--trivial-merge") ||
+    (!args.includes("--write-tree") && args.filter((word) => !word.startsWith("-")).length === 3),
+  bundle: (args) => args[0] === "create",
+  worktree: (args) => args[0] === "add",
+  clone: (args, inCheckout) => {
+    const source = args.find((word) => !word.startsWith("-"));
+    return source !== undefined && !source.includes(":") && inCheckout(source);
+  },
+};
 /** git's options before its command that take the next word as their value. */
 const GIT_VALUED: Record<string, true> = {
   "-C": true,
@@ -412,8 +460,8 @@ const GIT_VALUED: Record<string, true> = {
 };
 /** Whether a git call, the words after `git`, reaches the arm's texts in the checkout or the case
  * commit's history, run from `base`: READING_GIT's commands, but `checkout` or `switch` of a new
- * branch at HEAD alone, and HISTORY_GIT's with a patch, in the checkout or a directory of it (`-C`
- * names another directory). */
+ * branch at HEAD alone, HISTORY_GIT's with a patch, and GIT_READS_BY_ARGUMENTS' by their
+ * arguments, in the checkout or a directory of it (`-C` names another directory). */
 function gitReaches(
   words: readonly string[],
   checkout: string | undefined,
@@ -432,8 +480,14 @@ function gitReaches(
   }
   const command = words[at];
   const args = words.slice(at + 1).filter((word) => word !== "-q" && word !== "--quiet");
-  if (command === undefined || fromCheckout(directory, checkout, base) === undefined) return false;
-  if (HISTORY_GIT[command] === true) return args.some((word) => PATCH.test(word));
+  const runsIn = fromCheckout(directory, checkout, base);
+  if (command === undefined || runsIn === undefined) return false;
+  if (HISTORY_GIT[command] === true) return args.some((word) => patched(command, word));
+  const byArguments = Object.hasOwn(GIT_READS_BY_ARGUMENTS, command)
+    ? GIT_READS_BY_ARGUMENTS[command]
+    : undefined;
+  if (byArguments !== undefined)
+    return byArguments(args, (word) => fromCheckout(word, checkout, runsIn) !== undefined);
   const newBranch =
     (command === "checkout" || command === "switch") &&
     args.length === 2 &&
@@ -682,7 +736,9 @@ function ownerTextReads(calls: readonly RanCall[], checkout: string | undefined)
  * (`capturedBlockReads`, the `from: "parser"` lines of case/dispatch-reads.jsonl). Writes
  * score.json and judge-input.md, and answers the score. A
  * record missing or malformed, a write the replay did not answer among them, is thrown, which
- * score.ts makes the run's rig error. `dir` is
+ * score.ts makes the run's rig error, and so is a run whose replay logs name a fault of the
+ * Dispatch stand-in's (StandInFault): it answered that call nothing and stopped the run, so the
+ * run's records end at a fault, never at the owner's turn's end. `dir` is
  * the run's directory under its name, `<runs dir>/<run>`: the map's link `<maps>/runs/<run>`, or
  * the `DIR/checked/<run>` that `rig.sh check-stored` unpacked it into; its panels' links are
  * beside the runs directory (panelLink). A `dir` of another name, the run's own directory
@@ -730,8 +786,17 @@ export function ownerCases(
     throw new Error(
       `case.json gives ${differ.map((key) => `${key} ${record[key]}`).join(", ")}, and the directory's case ${differ.map((key) => `${key} ${want[key]}`).join(", ")}`
     );
-  const reads = jsonLines(dir, path.join("case", "dispatch-reads.jsonl"), DispatchReadLine);
-  const writes = jsonLines(dir, path.join("case", "dispatch-writes.jsonl"), AnsweredWriteLine);
+  const readLines = jsonLines(dir, path.join("case", "dispatch-reads.jsonl"), DispatchReadsLine);
+  const writeLines = jsonLines(dir, path.join("case", "dispatch-writes.jsonl"), DispatchWritesLine);
+  const faults = [...readLines, ...writeLines].filter(
+    (line): line is StandInFault => "fault" in line
+  );
+  if (faults.length > 0)
+    throw new Error(
+      `the replay's Dispatch stand-in failed and answered nothing on ${faults.map(({ method, path: route, fault }) => `${method} ${route} (${fault})`).join("; ")}, so the run stopped there and is no scored run`
+    );
+  const reads = readLines.filter((line): line is DispatchReadLine => !("fault" in line));
+  const writes = writeLines.filter((line): line is AnsweredWriteLine => !("fault" in line));
   const records = caseRecords(CapturedReads.parse(readJson(dir, "captured-reads.json")));
 
   const questionsFile = path.join(dir, "questions.txt");

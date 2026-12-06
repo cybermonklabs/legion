@@ -17,15 +17,28 @@
  *
  * Each call runs the built program once, its request as JSON on stdin and its answer as JSON on
  * stdout: a call carries all the program reads (the held document's text and block ids), so the
- * program holds nothing between calls, a call that fails fails its write alone, and no child
- * outlives a run. The program starts in about 30 ms: a write that leaves a text pays it once for
- * that text, an edit once more for its body (`ops`), and a captured document once more, at its
- * first read by a write over it, by a read of its blocks or by the pointer check (replay-writes.ts
- * `#capturedParsed`).
+ * program holds nothing between calls and no child outlives a run. A call that fails, one that
+ * exits nonzero or that a signal kills (ParserFailed), is answered nothing: the stand-in keeps a
+ * line naming the call and the error and stops the run, a rig error, which no score takes
+ * (dispatch-replay.ts, rebuild.ts runStagedCase, owner-cases-score.ts ownerCases). The program
+ * starts in about 30 ms: a write that leaves a text pays it once for that text, an edit once more
+ * for its body (`ops`), and a captured document once more, at its first read by a write over it,
+ * by a read of its blocks or by the pointer check (replay-writes.ts `#capturedParsed`).
  */
 
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
@@ -43,7 +56,8 @@ import {
 export const ENVOY_MODULE = path.resolve(import.meta.dir, "../../../envoy");
 
 /** Where a build is kept where its caller names no place (keptDispatchBlocks): the tests' builds
- *  and a run's that names none. */
+ *  and a run's that names none, which every process of this user shares; keptDispatchBlocks makes
+ *  it 0700 and refuses it where another user owns it. */
 export const KEPT_PARSERS = path.join(os.tmpdir(), "skill-scenarios-parsers");
 
 /** The program and the files it adds to Dispatch's packages whatever the commit, each with the
@@ -122,9 +136,9 @@ export const SOURCE_FILES = [
   ...Object.values(DOCS_GLUE_SOURCES).map(({ source }) => source),
 ].map((source) => path.join(import.meta.dir, source));
 
-/** How long a call waits for the build of a kept parser that another holds the lock of
- *  (keptDispatchBlocks): past a build from an empty Go cache, which takes minutes (one of
- *  daemon-pane.go took 592 s, daemon-pane.test.ts). */
+/** How long a call waits for the build of a kept parser whose lock a live call holds, or a call
+ *  on another host (keptDispatchBlocks): past a build from an empty Go cache, which takes minutes
+ *  (one of daemon-pane.go took 592 s, daemon-pane.test.ts). */
 const KEPT_BUILD_WAIT_MS = 900_000;
 /** How often a call that waits for another's build looks for it. */
 const KEPT_BUILD_POLL_MS = 250;
@@ -279,7 +293,10 @@ export type HeldTokens = {
   readonly blocks: Readonly<Record<string, string>>;
 };
 
-/** A call of the program that failed: a rig error, never Dispatch's answer. */
+/** A call of the program that failed: it exited nonzero, or a signal killed it. The Dispatch
+ *  stand-in answers the request that made it nothing, keeps a line naming the call and this error
+ *  (owner-cases-contracts.ts StandInFault) and stops the run, a rig error (dispatch-replay.ts,
+ *  rebuild.ts runStagedCase); it is never Dispatch's answer. */
 export class ParserFailed extends Error {}
 
 /**
@@ -442,11 +459,23 @@ function keptBuild(directory: string, commit: string): string {
  * The parser of `commit` kept in `directory`: one build per commit and per digest of the
  * program's sources (keptBuild), which each call of that commit and digest opens
  * (openDispatchBlocks). The first call builds it with `build`, given the path to build it at,
- * under a lock, the directory `<commit>-<digest>.lock`, which its mkdir takes: it builds at a name
- * of its own and renames the build into place, so no call opens half a build, then gives the lock
- * back, whether or not the build succeeded. Any other call waits for the build meanwhile, at most
- * `waitMs`, then throws naming the lock: a call that died holding it leaves it, which goes by hand
- * once no build runs. A build that failed is no build, and the next call builds again.
+ * under a lock, the file `<commit>-<digest>.lock`, which names the call that holds it (LockHolder,
+ * `takeLock`): it builds at a name of its own and renames the build into place, so no call opens
+ * half a build, then gives the lock back, whether or not the build succeeded. Any other call
+ * waits for the build meanwhile, at most `waitMs`, then throws naming the lock and its holder; a
+ * lock whose holder is gone, a call on this host whose process no longer runs (the run's bound
+ * reached during a build, an OOM kill), it takes over at once (`clearGoneHolder`). The lock names
+ * its holder rather than being bounded by an age because a build has no bound of its own (one
+ * from an empty Go cache took 592 s, KEPT_BUILD_WAIT_MS) and a live build's lock must never be
+ * taken: a dead holder's lock goes at once, a live one's never. A holder on another host, where
+ * `directory` is shared with another machine, is one this host cannot see the process of, so a
+ * call waits for it as long as for a live one. A build that failed is no build, and the next call
+ * builds again.
+ *
+ * A kept build is a program every later call runs with its whole environment, so `directory` is
+ * this process's user's and no other user's: it is made 0700, and one another user owns is
+ * refused, as is a kept build, or the directory it stands in, that another user owns or can write
+ * (`refuseForeign`), naming why. A run's processes share `directory`, as they run as one user.
  */
 export function keptDispatchBlocks(
   directory: string,
@@ -454,41 +483,136 @@ export function keptDispatchBlocks(
   build: (binary: string) => unknown,
   waitMs = KEPT_BUILD_WAIT_MS
 ): DispatchParser {
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const own = lstatSync(directory);
+  if (own.isDirectory() && own.uid === process.getuid?.() && (own.mode & 0o077) !== 0)
+    chmodSync(directory, 0o700);
+  refuseForeign(directory, "the kept builds' directory");
   const kept = keptBuild(directory, commit);
   const lock = `${path.dirname(kept)}.lock`;
-  mkdirSync(path.dirname(kept), { recursive: true });
+  mkdirSync(path.dirname(kept), { recursive: true, mode: 0o700 });
   const until = performance.now() + waitMs;
   while (!existsSync(kept)) {
-    if (tookLock(lock)) {
+    const holder = takeLock(lock);
+    if (holder !== undefined) {
       try {
         if (!existsSync(kept)) {
           const building = `${kept}.new`;
           build(building);
+          // Whatever the umask, no other user can write the build it keeps.
+          chmodSync(building, 0o755);
           renameSync(building, kept);
         }
       } finally {
-        rmSync(lock, { recursive: true, force: true });
+        const standing = readHolder(lock);
+        if (typeof standing === "object" && standing.token === holder.token) rmSync(lock);
       }
       break;
     }
-    if (performance.now() > until)
+    if (clearGoneHolder(lock)) continue;
+    if (performance.now() > until) {
+      const standing = readHolder(lock);
       throw new Error(
-        `waited ${waitMs / 1000} s for the build of ${kept}, which ${lock} holds: a build that died leaves its lock, which goes by hand once no build runs`
+        `waited ${waitMs / 1000} s for the build of ${kept}, which ${lock} holds (${typeof standing === "object" ? `pid ${standing.pid} on ${standing.host}, which ${standing.host === os.hostname() ? "still runs" : "is another host, whose processes this one cannot see"}` : standing === "unread" ? "a holder it names in no way this reads" : "no holder by now"})`
       );
+    }
     Bun.sleepSync(KEPT_BUILD_POLL_MS);
   }
+  refuseForeign(path.dirname(kept), "the directory of the kept build");
+  refuseForeign(kept, "the kept build");
   return openDispatchBlocks(kept);
 }
 
-/** Whether this call took `lock`, a directory its mkdir makes: false where another holds it. */
-function tookLock(lock: string): boolean {
+/** The call a kept build's lock names as its holder: its host's name and its pid, which tell
+ *  whether it still runs (`clearGoneHolder`), and a token of its own, which tells its lock from a
+ *  later call's. */
+const LockHolder = z.strictObject({
+  host: z.string(),
+  pid: z.number().int().positive(),
+  token: z.string(),
+});
+type LockHolder = z.infer<typeof LockHolder>;
+
+/** Takes `lock` for this call, a file it links into place whole, naming this call as its holder:
+ *  the holder it names, or undefined where `lock` stands already. */
+function takeLock(lock: string): LockHolder | undefined {
+  const holder: LockHolder = { host: os.hostname(), pid: process.pid, token: randomUUID() };
+  const staged = `${lock}.${holder.token}`;
+  writeFileSync(staged, JSON.stringify(holder), { mode: 0o600, flag: "wx" });
   try {
-    mkdirSync(lock);
-    return true;
+    linkSync(staged, lock);
+    return holder;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return undefined;
+    throw error;
+  } finally {
+    rmSync(staged, { force: true });
+  }
+}
+
+/** The holder `lock` names: "none" where no lock stands, and "unread" for a lock that names none
+ *  this reads, an older call's directory among them. */
+function readHolder(lock: string): LockHolder | "none" | "unread" {
+  let text: string;
+  try {
+    text = readFileSync(lock, "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return "none";
+    if (code === "EISDIR") return "unread";
     throw error;
   }
+  const holder = LockHolder.safeParse(parsedJson(text));
+  return holder.success ? holder.data : "unread";
+}
+
+/** Takes `lock` away where its holder is gone, a call on this host whose process no longer runs:
+ *  whether it took it. It moves the lock to a name of its own, then removes it where it names that
+ *  holder still, and puts it back where another call took the lock over meanwhile. */
+function clearGoneHolder(lock: string): boolean {
+  const standing = readHolder(lock);
+  if (typeof standing !== "object" || standing.host !== os.hostname()) return false;
+  try {
+    process.kill(standing.pid, 0);
+    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") return false;
+  }
+  const moved = `${lock}.gone-${randomUUID()}`;
+  try {
+    renameSync(lock, moved);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+    throw error;
+  }
+  const was = readHolder(moved);
+  if (typeof was !== "object" || was.token !== standing.token) {
+    try {
+      linkSync(moved, lock);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+  }
+  rmSync(moved, { force: true });
+  return true;
+}
+
+/** Refuses `entry`, named `what`, unless this process's user owns it, it is no symbolic link and
+ *  no other user can write it: another user's kept build, or one in a directory another user can
+ *  write, may be any program. */
+function refuseForeign(entry: string, what: string): void {
+  const stat = lstatSync(entry);
+  const user = process.getuid?.();
+  if (stat.isSymbolicLink())
+    throw new Error(`${what} ${entry} is a symbolic link: no kept build is run through one`);
+  if (user !== undefined && stat.uid !== user)
+    throw new Error(
+      `${what} ${entry} is uid ${stat.uid}'s, not this process's user's (uid ${user}): no kept build another user made is run`
+    );
+  if ((stat.mode & 0o022) !== 0)
+    throw new Error(
+      `${what} ${entry} can be written by other users (mode ${(stat.mode & 0o777).toString(8)}): no kept build another user could have put there is run`
+    );
 }
 
 /**
@@ -628,8 +752,12 @@ export class DispatchParser {
       stderr: "pipe",
     });
     if (result.exitCode !== 0) {
+      const ended = result.signalCode
+        ? `was killed by ${result.signalCode}`
+        : `exited ${result.exitCode}`;
+      const said = result.stderr.toString().trim();
       throw new ParserFailed(
-        `dispatch-blocks ${command} (built from ${this.commit}) exited ${result.exitCode}: ${result.stderr.toString().trim()}`
+        `dispatch-blocks ${command} (built from ${this.commit}) ${ended}${said === "" ? "" : `: ${said}`}`
       );
     }
     return result.stdout.toString();

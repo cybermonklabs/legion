@@ -1,12 +1,13 @@
 // Dispatch's answers as the rebuild and owner-cases tests plant them (rebuild.test.ts,
 // owner-cases-rig.test.ts, owner-cases-score.test.ts, replay-writes.test.ts), so their worlds name
-// each read one way, and the Dispatch parser those tests answer blocks with (repositoryParser).
-import { mkdtempSync, rmSync } from "node:fs";
+// each read one way, and the Dispatch parser those tests answer blocks with (repositoryParser),
+// named as built from the commit a test's case asks for (parserFor, parserProgramFor).
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
   buildDispatchBlocks,
-  type DispatchParser,
+  DispatchParser,
   ENVOY_MODULE,
   KEPT_PARSERS,
   keptDispatchBlocks,
@@ -49,6 +50,39 @@ export function repositoryParser(): DispatchParser {
   process.on("exit", () => rmSync(directory, { recursive: true, force: true }));
   repository = build(path.join(directory, "dispatch-blocks"));
   return repository;
+}
+
+/** The tests' parser (repositoryParser) named as built from `commit`: a test's case asks for a
+ * commit of its own, and a run refuses a parser built from another than the one it asks for
+ * (rebuild.ts runStagedCase). */
+export function parserFor(commit: string): DispatchParser {
+  const { binary, glue, docsGlue } = repositoryParser();
+  return new DispatchParser(binary, commit, glue, docsGlue);
+}
+
+/** `value` as one word of sh. */
+const shellWord = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+
+/** The program `parserFor(commit)` is, for a test to hand a process it starts as
+ * SKILL_SCENARIOS_DISPATCH_BLOCKS: a script in `directory` that names `commit` as the commit it
+ * was built from (`dispatch-blocks built`) and runs the tests' parser for every other command;
+ * with `killedOn`, a command it has a signal kill instead (SIGKILL, as an OOM kill does), a planted
+ * failure of the parser's call. Its path. */
+export function parserProgramFor(directory: string, commit: string, killedOn?: string): string {
+  const { binary, glue, docsGlue } = repositoryParser();
+  const program = path.join(directory, "dispatch-blocks");
+  writeFileSync(
+    program,
+    [
+      "#!/bin/sh",
+      `[ "$1" != built ] || { printf '%s\\n' ${shellWord(JSON.stringify({ commit, glue, docsGlue }))}; exit 0; }`,
+      ...(killedOn === undefined ? [] : [`[ "$1" != ${shellWord(killedOn)} ] || kill -KILL $$`]),
+      `exec ${shellWord(binary)} "$@"`,
+      "",
+    ].join("\n"),
+    { mode: 0o755 }
+  );
+  return program;
 }
 
 /** The path `dispatch plans --project <project>` sends: the plans read of a project. */

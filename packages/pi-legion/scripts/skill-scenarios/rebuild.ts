@@ -36,7 +36,7 @@ import {
   withoutQueryMember,
 } from "./dispatch-replay";
 import { parsedJson } from "./json-text";
-import { CapturedRead, ReadPath } from "./owner-cases-contracts";
+import { CapturedRead, ReadPath, type StandInFault } from "./owner-cases-contracts";
 import {
   caseKeys,
   DispatchRefusal,
@@ -1001,7 +1001,7 @@ async function sessionStoreRead(sessionPath: string, env: Environment): Promise<
 
 async function checked(
   args: string[],
-  options: { cwd?: string; env?: Environment } = {}
+  options: { cwd?: string; env?: Environment; signal?: AbortSignal } = {}
 ): Promise<void> {
   const proc = Bun.spawn(args, {
     ...options,
@@ -1138,17 +1138,23 @@ export function keptParsers(directory: string): CaseParser {
  * parser is taken from where an earlier run of that commit kept it (`parse`, keptParsers, by
  * default in KEPT_PARSERS): a commit the program does not build against, one where no form of its
  * glue or of its docs glue matches what the commit declares among them, fails the run with the
- * build's error, and rebuilt-from.json names the commit the parser was built from as `parser`, the
- * form of its glue as `glue` and the form of its docs glue as `docsGlue` (ParserBuilt), which the
- * run answers too (undefined for a case whose writes are not answered). A bundle that holds no
- * block schema, staged before the stage put one in, has the stand-in answer a read of the schema
- * route with the schema its parser's build embeds, the schema its answered writes take
- * (block-schema.ts). */
+ * build's error, and a parser that names another commit than the one asked for, wherever `parse`
+ * took it from (a build kept, SKILL_SCENARIOS_DISPATCH_BLOCKS, a test's), fails the run naming
+ * both before the owner starts, a rig error, never a fall back to another commit's parser.
+ * rebuilt-from.json names the commit the parser was built from as `parser`, the form of its glue
+ * as `glue` and the form of its docs glue as `docsGlue` (ParserBuilt), which the run answers too
+ * (undefined for a case whose writes are not answered). A bundle that holds no block schema,
+ * staged before the stage put one in, has the stand-in answer a read of the schema route with the
+ * schema its parser's build embeds, the schema its answered writes take (block-schema.ts). A fault
+ * of the Dispatch stand-in's while it answers the owner, a call of the case's parser that fails
+ * among them (dispatch-replay.ts `onFault`), ends the owner's session at once (`launch`'s signal
+ * aborts) and fails the run naming the call and the error, a rig error, whatever the session then
+ * did. */
 export async function runStagedCase(
   bundle: string,
   directory: string,
   env: Environment,
-  launch: (cwd: string, env: Environment) => Promise<void>,
+  launch: (cwd: string, env: Environment, signal: AbortSignal) => Promise<void>,
   {
     checkout = checkoutPublic,
     parse = keptParsers(KEPT_PARSERS),
@@ -1190,6 +1196,11 @@ export async function runStagedCase(
       parser = parse(servedCheckout, parsedAt);
       await rm(servedCheckout, { recursive: true, force: true });
     }
+    if (parser !== undefined && parser.commit !== parsedAt) {
+      throw new Error(
+        `the replay's Dispatch parser ${parser.binary} was built from ${parser.commit}, not from ${parsedAt}, the commit the run asked for (${staged.world.served === undefined ? "the case's own" : "the one production Dispatch served at the case's time, world.served"}): a run takes no other commit's parser`
+      );
+    }
     const built: ParserBuilt | undefined =
       parser === undefined
         ? undefined
@@ -1211,6 +1222,9 @@ export async function runStagedCase(
     await mkdir(home);
     await mkdir(bin);
     const session = randomUUID();
+    // The stand-in's first fault ends the owner's session at once, and the run with it.
+    const stop = new AbortController();
+    const faults: StandInFault[] = [];
     const dispatch = origin(
       await dispatchReplayStandIn(directory, {
         reads:
@@ -1229,6 +1243,10 @@ export async function runStagedCase(
                 parser
               ),
             }),
+        onFault: (fault) => {
+          faults.push(fault);
+          stop.abort();
+        },
       })
     );
     const envoy = origin(await recordingStandIn(directory, "envoy"));
@@ -1254,26 +1272,40 @@ export async function runStagedCase(
     if (staged.world.task === "stored") {
       await writeFile(taskFile, staged.task, { mode: 0o600, flag: "wx" });
     }
-    await launch(cwd, {
-      PATH: `${bin}:${env.PATH ?? "/usr/bin:/bin"}`,
-      HOME: home,
-      TMPDIR: scratch,
-      TERM: env.TERM,
-      OMP_SESSION_STORAGE: "file",
-      DISPATCH_URL: dispatch,
-      // The loopback stand-ins do not authenticate requests.
-      DISPATCH_TOKEN: "local",
-      ENVOY_URL: envoy,
-      ENVOY_TOKEN: "local",
-      LEGION_DAEMON_URL: daemon,
-      LEGION_ISSUE: staged.issue.key,
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_ALLOW_PROTOCOL: "file",
-      SKILL_SCENARIO_RUN: directory,
-      SKILL_REBUILD_SESSION_ID: session,
-      ...(staged.world.task === "stored" ? { SKILL_REBUILD_TASK_FILE: taskFile } : {}),
+    const launched = launch(
+      cwd,
+      {
+        PATH: `${bin}:${env.PATH ?? "/usr/bin:/bin"}`,
+        HOME: home,
+        TMPDIR: scratch,
+        TERM: env.TERM,
+        OMP_SESSION_STORAGE: "file",
+        DISPATCH_URL: dispatch,
+        // The loopback stand-ins do not authenticate requests.
+        DISPATCH_TOKEN: "local",
+        ENVOY_URL: envoy,
+        ENVOY_TOKEN: "local",
+        LEGION_DAEMON_URL: daemon,
+        LEGION_ISSUE: staged.issue.key,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_ALLOW_PROTOCOL: "file",
+        SKILL_SCENARIO_RUN: directory,
+        SKILL_REBUILD_SESSION_ID: session,
+        ...(staged.world.task === "stored" ? { SKILL_REBUILD_TASK_FILE: taskFile } : {}),
+      },
+      stop.signal
+    );
+    // A session the stop ended fails as it may; the stand-in's fault is the run's error.
+    await launched.catch((error: unknown) => {
+      if (faults.length === 0) throw error;
     });
+    const [fault] = faults;
+    if (fault !== undefined) {
+      throw new Error(
+        `the replay's Dispatch stand-in failed on ${fault.method} ${fault.path} and answered it nothing, so the owner's session was stopped: ${fault.fault}`
+      );
+    }
     return built;
   } finally {
     for (const server of servers) server.stop(true);
@@ -1327,8 +1359,8 @@ async function main(): Promise<void> {
   const directory = path.resolve(out);
   if (mode === "run") {
     const input = await readRunInput(inputFile);
-    await runStagedCase(input, directory, process.env, (cwd, env) =>
-      checked(command, { cwd, env })
+    await runStagedCase(input, directory, process.env, (cwd, env, signal) =>
+      checked(command, { cwd, env, signal })
     );
     return;
   }

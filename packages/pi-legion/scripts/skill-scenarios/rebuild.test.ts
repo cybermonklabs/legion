@@ -25,10 +25,17 @@ import { BLOCK_SCHEMA_ROUTE } from "./block-schema";
 import { gitEnvironment } from "./case-patch";
 import { DAEMON_MODULE } from "./daemon-pane";
 import { ENVOY_MODULE, isRefusal, KEPT_PARSERS } from "./dispatch-blocks";
-import { capturedAnswer, dispatchIssue, plansPath, repositoryParser } from "./dispatch-fixtures";
+import {
+  capturedAnswer,
+  dispatchIssue,
+  parserFor,
+  plansPath,
+  repositoryParser,
+} from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import { type CapturedRead, DispatchReadLine, DocumentText } from "./owner-cases-contracts";
 import {
+  type CaseParser,
   type Checkout,
   captureDispatch,
   checkoutFrom,
@@ -2272,10 +2279,10 @@ async function agentDispatch(
  * does with `capture`, and runs it with `launch` in a checkout `caseCheckout` makes, the run given
  * `runEnv` and `launch` the requests production Dispatch has had so far; the run's record
  * directory and those requests. A case whose writes are answered gets the tests' Dispatch parser
- * (repositoryParser), or with `builtByTheRun` the one runStagedCase builds: at the commit Dispatch
- * served where the case's world names it (`world.served`), in a checkout of its own `caseCheckout`
- * makes, else in the case's checkout at the case's commit. `world` lays its answers over the
- * planning world's (planningDispatch). */
+ * named as built from the commit the run asks for (parserFor), or with `builtByTheRun` the one
+ * runStagedCase builds: at the commit Dispatch served where the case's world names it
+ * (`world.served`), in a checkout of its own `caseCheckout` makes, else in the case's checkout at
+ * the case's commit. `world` lays its answers over the planning world's (planningDispatch). */
 async function stagePlanningRun(
   launch: (cwd: string, agent: Environment, requests: readonly string[]) => Promise<void>,
   {
@@ -2308,7 +2315,7 @@ async function stagePlanningRun(
         (cwd, agent) => launch(cwd, agent, production.requests),
         {
           checkout: caseCheckout,
-          parse: builtByTheRun ? undefined : () => repositoryParser(),
+          parse: builtByTheRun ? undefined : (_checkout, commit) => parserFor(commit),
         }
       );
     },
@@ -2550,7 +2557,8 @@ test("rebuild gives a planning case's filings the keys its real turn got, then i
 // answered whose record does not name the commit its parser was built from, the form of its glue
 // and the form of its docs glue. The fixture's checkout of the case's commit holds no envoy module,
 // so it declares no writeHandlerError for the glue to call (dispatch-blocks.ts glueForm) and the
-// program cannot be built there; the control is the tests' parser, built from this repository.
+// program cannot be built there; the control is the tests' parser, built from this repository, of
+// a case that names this repository's commit as the one Dispatch served.
 test("a run builds its Dispatch parser at the case's commit, fails on one it cannot build, and names the commit", async () => {
   await expect(
     stagePlanningRun(async () => {}, { input: answeredKase, builtByTheRun: true })
@@ -2559,7 +2567,12 @@ test("a run builds its Dispatch parser at the case's commit, fails on one it can
       `^dispatch-blocks\\.go does not build against .*/packages/envoy at ${answeredKase.commit}: no one form of its glue \\(.+\\) calls writeHandlerError as .*/packages/envoy/internal/dispatch/api declares it: it declares none$`
     )
   );
-  const { run } = await stagePlanningRun(async () => {}, { input: answeredKase });
+  const { run } = await stagePlanningRun(async () => {}, {
+    input: RebuildCase.parse({
+      ...answeredKase,
+      world: { ...answeredKase.world, served: repositoryParser().commit },
+    }),
+  });
   expect(JSON.parse(await readFile(path.join(run, "rebuilt-from.json"), "utf8"))).toMatchObject({
     commit: answeredKase.commit,
     parser: repositoryParser().commit,
@@ -2621,7 +2634,7 @@ test("a run whose world names the commit Dispatch served builds its parser at th
               },
               parse: (directory, commit) => {
                 parses.push({ directory, commit });
-                return repositoryParser();
+                return parserFor(commit);
               },
             }
           );
@@ -2651,6 +2664,50 @@ test("a run whose world names the commit Dispatch served builds its parser at th
       world,
       checkouts: [{ commit: planningKase.commit, directory: expect.any(String) }],
       parses: [{ directory: cwd, commit: planningKase.commit }],
+    });
+  }
+});
+
+// Catches: a run that takes a parser built from another commit than the one it asks for (the
+// commit Dispatch served at the case's time where the world names it, else the case's own),
+// wherever the parser came from (a kept build, SKILL_SCENARIOS_DISPATCH_BLOCKS, a test's), so the
+// run is answered by another commit's parser; or one refused only once the owner started, or
+// without naming both commits. The control: the same build named as built from the commit asked
+// for, which the run takes and launches with.
+test("a run refuses a parser built from another commit than the one it asks for, naming both, before the owner starts", async () => {
+  const { staged } = await stageDocuments(planningKase);
+  if (staged === undefined) throw new Error("the stage staged no case");
+  const repository = repositoryParser();
+  const runWith = async (world: Record<string, unknown>, parse: CaseParser) => {
+    let launched = false;
+    const bundle = { ...staged, world: { ...staged.world, writes: "answered", ...world } };
+    const outcome = await runStagedCase(
+      JSON.stringify(bundle),
+      path.join(fresh(), "run"),
+      {},
+      async () => {
+        launched = true;
+      },
+      { checkout, parse }
+    ).then(
+      () => "launched",
+      (error: unknown) => (error instanceof Error ? error.message : String(error))
+    );
+    return { outcome, launched };
+  };
+  const served = "d".repeat(40);
+  for (const [world, asked, which] of [
+    [{}, staged.commit, "the case's own"],
+    [{ served }, served, "the one production Dispatch served at the case's time, world.served"],
+  ] as const) {
+    expect(staged.commit).not.toBe(repository.commit);
+    expect(await runWith(world, () => repository)).toEqual({
+      outcome: `the replay's Dispatch parser ${repository.binary} was built from ${repository.commit}, not from ${asked}, the commit the run asked for (${which}): a run takes no other commit's parser`,
+      launched: false,
+    });
+    expect(await runWith(world, (_checkout, commit) => parserFor(commit))).toEqual({
+      outcome: "launched",
+      launched: true,
     });
   }
 });
@@ -2795,6 +2852,9 @@ test.skipIf(!holdsOlderDocsCases)(
       at: answeredKase.at,
       session: "ses-owner",
       writes: new ReplayWrites([], { at: answeredKase.at }, parser),
+      onFault: (fault) => {
+        throw new Error(`the stand-in faulted on ${fault.method} ${fault.path}: ${fault.fault}`);
+      },
     });
     const post = (route: string, body: unknown) =>
       fetch(new URL(route, server.url), {
@@ -2857,7 +2917,7 @@ test("a run of a bundle that holds no block schema serves the one its parser's b
       const response = await fetch(`${agent.DISPATCH_URL}${BLOCK_SCHEMA_ROUTE}`);
       served = { status: response.status, body: await response.text() };
     },
-    { checkout, parse: () => repositoryParser() }
+    { checkout, parse: (_checkout, commit) => parserFor(commit) }
   );
   expect(served).toEqual({ status: 200, body: repositoryParser().embeddedSchema() });
 });

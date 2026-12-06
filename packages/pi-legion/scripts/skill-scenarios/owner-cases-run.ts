@@ -14,7 +14,10 @@
 //     before anything else, and refuses a bundle that lacks either opt-in a run of the scenario
 //     needs (optInsLacked) or that gives other facts than the entry (entryDifferences). Once the
 //     session ends it writes <run dir>/case.json (caseRecord) and <run dir>/captured-reads.json
-//     (planning-capture.ts capturedReads), which the run's agent so never sees.
+//     (planning-capture.ts capturedReads), which the run's agent so never sees. A fault of the
+//     replay's Dispatch stand-in, a call of its parser that fails among them, ends the session at
+//     once and fails the run naming the call and the error (rebuild.ts runStagedCase), with no
+//     case.json, so no score takes it.
 //     SKILL_SCENARIOS_OWNER_CASES_ORIGIN, when set, is a git repository the case's commit and its
 //     served commit are fetched from in place of github.com/cybermonklabs/legion, runStagedCase's
 //     own: a test's or a pod's own copy.
@@ -22,8 +25,8 @@
 //     is kept, one per commit, for every run of its commit (rebuild.ts keptParsers): rig.sh's work
 //     directory's `parsers` (owner-cases.sh run_owner_cases).
 //     SKILL_SCENARIOS_DISPATCH_BLOCKS, when set, is that parser already built, in place of the one
-//     runStagedCase builds in the case's checkout: a test's, built from this repository's commit,
-//     whose checkout holds no envoy module.
+//     runStagedCase builds in the case's checkout: a test's, whose checkout holds no envoy module.
+//     runStagedCase refuses it where it names another commit than the one the run asks for.
 //   bun owner-cases-run.ts gateway-429 <run dir>
 //     Prints the model error the run's transcript ended a turn on, when that error is a 429, and
 //     nothing otherwise (gateway429).
@@ -148,11 +151,14 @@ function entryDifferences(
 
 /** Runs the owner's session, `command`, as the replay's launcher: this process's environment and
  * the replay's values (REPLAY_VARIABLES). The replay's bin, the first entry of its PATH, holds its
- * gh stand-in. */
+ * gh stand-in. `signal`, the replay's stop at a fault of its Dispatch stand-in (rebuild.ts
+ * runStagedCase), ends the session at once: its process gets SIGTERM, on which rig.sh stops what
+ * the session started (on_exit). */
 async function ownerSession(
   command: readonly string[],
   cwd: string,
-  replay: Environment
+  replay: Environment,
+  signal: AbortSignal
 ): Promise<void> {
   const proc = Bun.spawn([...command], {
     env: {
@@ -167,6 +173,7 @@ async function ownerSession(
     stdin: "ignore",
     stdout: "inherit",
     stderr: "inherit",
+    signal,
   });
   const status = await proc.exited;
   if (status !== 0) throw new SessionFailed(`the owner's session exited ${status}`);
@@ -214,7 +221,7 @@ async function runCase(
     text,
     path.join(runDir, "case"),
     process.env,
-    (cwd, replay) => ownerSession(command, cwd, replay),
+    (cwd, replay, signal) => ownerSession(command, cwd, replay, signal),
     {
       checkout:
         origin === undefined || origin === ""

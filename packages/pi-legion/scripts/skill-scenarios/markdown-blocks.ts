@@ -1,8 +1,7 @@
 /**
  * The one fence rule every reader of this directory that reads markdown itself uses (`fenceOpener`,
- * `closesFence`): the stage's rule bet-992 (bet-992.ts), the scorer's task blocks (owner-walk.ts),
- * and the block-pointer check's reading of a text the case's parser does not read
- * (block-pointers.ts). How Dispatch reads a document's blocks, and refuses or edits its text, is
+ * `closesFence`): the stage's rule bet-992 (bet-992.ts) and the scorer's task blocks
+ * (owner-walk.ts). How Dispatch reads a document's blocks, and refuses or edits its text, is
  * Dispatch's own parser's (dispatch-blocks.ts).
  */
 

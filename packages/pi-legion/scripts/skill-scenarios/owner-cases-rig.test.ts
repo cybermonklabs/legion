@@ -20,7 +20,14 @@ import path from "node:path";
 import { spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
-import { capturedAnswer, dispatchIssue, plansPath, repositoryParser } from "./dispatch-fixtures";
+import {
+  capturedAnswer,
+  dispatchIssue,
+  parserProgramFor,
+  plansPath,
+  repositoryParser,
+} from "./dispatch-fixtures";
+import { StandInFault } from "./owner-cases-contracts";
 import { OWNER_CASES_FIXTURE } from "./owner-cases-fixture";
 import { OWNER_CASES } from "./run-names";
 import { RunRow } from "./scored-runs-contracts";
@@ -721,8 +728,10 @@ describe("launch_rpc's directory and session", () => {
 describe("owner-cases-run.ts", () => {
   // Catches: a case.json or captured-reads.json the agent can read during its turn, one that
   // leaves out or adds a field the scorer reads (fact null for a case that changed none), a
-  // captured-reads.json that quotes reads the judge's input takes none of or misses one, and a
-  // session that gets the rig's own Dispatch, gh or run directory in place of the replay's.
+  // captured-reads.json that quotes reads the judge's input takes none of or misses one, a
+  // session that gets the rig's own Dispatch, gh or run directory in place of the replay's, and a
+  // SKILL_SCENARIOS_DISPATCH_BLOCKS built from another commit than the one the run asks for taken
+  // rather than refused before the session starts.
   test("the launcher runs the session in the case's replay and writes case.json and captured-reads.json once it ends", () => {
     const origin = repository({ "README.md": "the case's commit\n" });
     const seen = fresh("seen");
@@ -746,7 +755,13 @@ describe("owner-cases-run.ts", () => {
         "",
       ].join("\n")
     );
-    const launch = (world: Record<string, unknown>) => {
+    /** A run of the launcher on the case's bundle, its world's fields `world` over the case's,
+     *  with `parser` as SKILL_SCENARIOS_DISPATCH_BLOCKS: by default the tests' parser named as
+     *  built from the case's commit, the one the run asks for. */
+    const launch = (
+      world: Record<string, unknown>,
+      parser = parserProgramFor(fresh("parser"), origin.commit)
+    ) => {
       const R = fresh("run");
       const scratch = fresh("tmp");
       const bundle = path.join(fresh("bundle"), "infra6680.json");
@@ -776,7 +791,7 @@ describe("owner-cases-run.ts", () => {
         {
           TMPDIR: scratch,
           SKILL_SCENARIOS_OWNER_CASES_ORIGIN: origin.dir,
-          SKILL_SCENARIOS_DISPATCH_BLOCKS: repositoryParser().binary,
+          SKILL_SCENARIOS_DISPATCH_BLOCKS: parser,
         }
       );
       return { result, R, scratch, bundle, observed };
@@ -804,7 +819,7 @@ describe("owner-cases-run.ts", () => {
       family: "claude",
       at: AT,
       commit: origin.commit,
-      parser: repositoryParser().commit,
+      parser: origin.commit,
       glue: repositoryParser().glue,
       docsGlue: repositoryParser().docsGlue,
       fact: null,
@@ -838,6 +853,131 @@ describe("owner-cases-run.ts", () => {
     const changed = launch({ fact });
     expect(changed.result.code).toBe(0);
     expect(JSON.parse(readFileSync(path.join(changed.R, "case.json"), "utf8")).fact).toBe(fact);
+
+    // A parser built from another commit, this repository's, is refused before the session
+    // starts, naming both commits.
+    const other = launch({}, repositoryParser().binary);
+    expect(other.result.code).toBe(1);
+    expect(other.result.stderr.trim().split("\n").at(-1)).toBe(
+      `skill-scenarios: owner-cases-run.ts: the replay's Dispatch parser ${repositoryParser().binary} was built from ${repositoryParser().commit}, not from ${origin.commit}, the commit the run asked for (the one production Dispatch served at the case's time, world.served): a run takes no other commit's parser`
+    );
+    expect({
+      session: existsSync(other.observed),
+      caseJson: existsSync(path.join(other.R, "case.json")),
+    }).toEqual({ session: false, caseJson: false });
+  });
+
+  // Catches: a call of the replay's Dispatch parser that fails (here a signal kills it, as an OOM
+  // kill in the Job's pod would) answered with something Dispatch never answered (Bun's 500, a 403
+  // REBUILD_WRITE_RECORDED) and the run left to go on and be scored, as one that wrote no plan when
+  // the call was an upload's round trip; the call left out of the replay's logs; or the session
+  // left running past it. Each row plants the failure on one call: a round trip, a read of a
+  // captured document's blocks and a write. The launcher must end the session at once and fail
+  // as a rig error naming the call and the error, with the stand-in's line in its log and no
+  // case.json, so no score takes the run.
+  test("a failing call of the replay's parser on a round trip, a read of captured blocks or a write stops the run as a rig error, with the stand-in's line, and no scored run", () => {
+    const origin = repository({ "README.md": "the case's commit\n" });
+    const session = path.join(fresh("session"), "session.sh");
+    writeFileSync(
+      session,
+      [
+        "#!/usr/bin/env bash",
+        "set -u",
+        "data=()",
+        '[ "$#" -lt 4 ] || data=(--data-binary "$4")',
+        `code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 20 -X "$2" -H "content-type: application/json" "\${data[@]}" "$SKILL_SCENARIOS_REPLAY_DISPATCH_URL$3" 2>/dev/null)`,
+        'echo "the session went on: $code" >"$1"',
+        "",
+      ].join("\n")
+    );
+    const rows = [
+      {
+        killedOn: "round-trip",
+        method: "POST",
+        route: "/api/v1/markdown/round-trip",
+        body: [JSON.stringify({ markdown: "# Plan\n" })],
+        log: "dispatch-reads.jsonl",
+      },
+      {
+        killedOn: "blocks",
+        method: "GET",
+        route: "/api/v1/artifacts/art-1/blocks",
+        body: [],
+        log: "dispatch-reads.jsonl",
+      },
+      {
+        killedOn: "seed",
+        method: "POST",
+        route: "/api/v1/issues/INFRA-6680/artifacts",
+        body: [
+          JSON.stringify({
+            name: "plan.md",
+            content: "# Plan\n\nOne task.\n",
+            actor: { kind: "session", id: REPLAY_SESSION },
+          }),
+        ],
+        log: "dispatch-writes.jsonl",
+      },
+    ];
+    for (const { killedOn, method, route, body, log } of rows) {
+      const R = fresh("run");
+      const bundle = path.join(fresh("bundle"), "infra6680.json");
+      writeFileSync(bundle, bundleOf(origin.commit, { served: origin.commit }), { mode: 0o600 });
+      const went = path.join(fresh("went"), "went");
+      const result = run(
+        { ...SCRIPT_RUN, part: `owner-cases-run.ts run, its parser killed on ${killedOn}` },
+        [
+          process.execPath,
+          path.join(scenarios, "owner-cases-run.ts"),
+          "run",
+          bundle,
+          R,
+          childEntry(origin.commit),
+          "h",
+          "claude",
+          "--",
+          "bash",
+          session,
+          went,
+          method,
+          route,
+          ...body,
+        ],
+        {
+          TMPDIR: fresh("tmp"),
+          SKILL_SCENARIOS_OWNER_CASES_ORIGIN: origin.dir,
+          SKILL_SCENARIOS_DISPATCH_BLOCKS: parserProgramFor(
+            fresh("parser"),
+            origin.commit,
+            killedOn
+          ),
+        }
+      );
+      const fault = `dispatch-blocks ${killedOn} (built from ${origin.commit}) was killed by SIGKILL`;
+      const lines = readFileSync(path.join(R, "case", log), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect({
+        killedOn,
+        code: result.code,
+        error: result.stderr
+          .split("\n")
+          .filter((line) => line.startsWith("skill-scenarios: "))
+          .at(-1),
+        line: lines.at(-1),
+        sessionWentOn: existsSync(went),
+        caseJson: existsSync(path.join(R, "case.json")),
+      }).toEqual({
+        killedOn,
+        code: 1,
+        error: `skill-scenarios: owner-cases-run.ts: the replay's Dispatch stand-in failed on ${method} ${route} and answered it nothing, so the owner's session was stopped: ${fault}`,
+        line: { at: expect.any(String), method, path: route, fault },
+        sessionWentOn: false,
+        caseJson: false,
+      });
+      expect(StandInFault.parse(lines.at(-1))).toEqual(lines.at(-1));
+    }
   });
 });
 
@@ -1355,7 +1495,7 @@ echo exit=0 >>"$R/out.txt"
       {
         TMPDIR: fresh("tmp"),
         SKILL_SCENARIOS_OWNER_CASES_ORIGIN: origin.dir,
-        SKILL_SCENARIOS_DISPATCH_BLOCKS: repositoryParser().binary,
+        SKILL_SCENARIOS_DISPATCH_BLOCKS: parserProgramFor(fresh("parser"), origin.commit),
       }
     );
     return { replayed, work, R, fixture };

@@ -17,6 +17,7 @@ import repositoryFile from "../../../envoy/internal/dispatch/pmdoc/schema/blocks
 import { BLOCK_SCHEMA_ROUTE } from "./block-schema";
 import {
   DispatchParser,
+  isRefusal,
   type ListedBlock,
   type ParsedText,
   ParserFailed,
@@ -24,7 +25,12 @@ import {
 } from "./dispatch-blocks";
 import { capturedAnswer, repositoryParser } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
-import { type CapturedRead, DispatchReadLine, ReplayWriteLine } from "./owner-cases-contracts";
+import {
+  type CapturedRead,
+  DispatchReadLine,
+  ReplayWriteLine,
+  type StandInFault,
+} from "./owner-cases-contracts";
 import { planTaskBlocks } from "./owner-walk";
 import { type AnsweredWorld, ReplayWrites } from "./replay-writes";
 import type { DispatchCodeRefusal } from "./scored-runs-contracts";
@@ -38,6 +44,11 @@ const parser = repositoryParser();
 /** The answered writes of a run of a case whose capture is `reads`, answered by `parser`. */
 const replay = (reads: readonly CapturedRead[], world: AnsweredWorld) =>
   new ReplayWrites(reads, world, parser);
+/** The stand-in's `onFault` for a test that plants no fault: it fails the request the stand-in
+ *  faulted on, so the test fails on that request's answer, naming the fault. */
+const unexpectedFault = (fault: StandInFault) => {
+  throw new Error(`the stand-in faulted on ${fault.method} ${fault.path}: ${fault.fault}`);
+};
 
 const at = "2026-01-01T00:00:00Z";
 const actor = { kind: "session", id: "ses-owner" };
@@ -595,26 +606,27 @@ class FailingCapturedReads extends DispatchParser {
   }
 }
 
-// Catches: a write whose pointer check the parser failed held as written while it is answered as
-// not stored: the check run once the write's version is stored, so a call of the parser that fails
-// in it (a rig error, which `write` answers 403 REBUILD_WRITE_RECORDED) leaves an upload's
-// document, a filing's issue and the key it took, or an edit's version in the run's memory, which
-// later reads serve.
-test("a write whose pointer check the parser fails is answered not stored, and holds nothing", async () => {
+// Catches: a write whose pointer check the parser failed answered at all, a 403
+// REBUILD_WRITE_RECORDED among them, where a call of the parser that fails is a fault of the
+// stand-in's that gets no answer (`write` throws it, and dispatch-replay.ts stops the run); or such
+// a write held as written: the check run once the write's version is stored, so the failed call
+// leaves an upload's document, a filing's issue and the key it took, or an edit's version in the
+// run's memory, which later reads serve.
+test("a write whose pointer check the parser fails is thrown as the parser's failure, and holds nothing", async () => {
   const writes = new ReplayWrites(
     pointerCapture,
     { at, filed: ["DEMO-30"] },
     new FailingCapturedReads(parser.binary, parser.commit, parser.glue, parser.docsGlue)
   );
   const pointing = planServing(present);
-  const notStored = [403, false, "dispatch-blocks blocks exited 1: the planted failure"];
-  const uploading = await upload(writes, pointing);
-  expect([uploading.status, uploading.answered, uploading.reason]).toEqual(notStored);
+  const failure = new ParserFailed("dispatch-blocks blocks exited 1: the planted failure");
+  await expect(upload(writes, pointing)).rejects.toThrow(failure);
   expect(holds(writes, "plan-md")).toBe(false);
 
   const child = { project: "DEMO", title: "A child", parent: "DEMO-21", actor };
-  const filing = await send(writes, "POST", "/api/v1/issues", { ...child, spec: pointing });
-  expect([filing.status, filing.answered, filing.reason]).toEqual(notStored);
+  await expect(
+    send(writes, "POST", "/api/v1/issues", { ...child, spec: pointing })
+  ).rejects.toThrow(failure);
   expect(writes.read("/api/v1/issues/DEMO-30", new URLSearchParams())).toBeUndefined();
   const filed = await send(writes, "POST", "/api/v1/issues", child);
   expect([filed.status, Filed.parse(filed.body).key]).toEqual([201, "DEMO-30"]);
@@ -622,17 +634,18 @@ test("a write whose pointer check the parser fails is answered not stored, and h
   const plan = await uploaded(writes, planServing(""));
   const textPath = `/api/v1/artifacts/${plan.id}/text`;
   const before = served(writes, textPath).body;
-  const editing = await send(writes, "POST", `/api/v1/artifacts/${plan.id}/edits`, {
-    ops: [
-      {
-        op: "insert",
-        after: "end",
-        markdown: `:::check{#c9 serves="${present}"}\nThe check.\n:::`,
-      },
-    ],
-    actor,
-  });
-  expect([editing.status, editing.answered, editing.reason]).toEqual(notStored);
+  await expect(
+    send(writes, "POST", `/api/v1/artifacts/${plan.id}/edits`, {
+      ops: [
+        {
+          op: "insert",
+          after: "end",
+          markdown: `:::check{#c9 serves="${present}"}\nThe check.\n:::`,
+        },
+      ],
+      actor,
+    })
+  ).rejects.toThrow(failure);
   expect(served(writes, textPath).body).toEqual(before);
 });
 
@@ -884,6 +897,7 @@ test("the stand-in answers a read of a captured document's blocks through the pa
     at,
     session: "ses-owner",
     writes: replay(capture, { at }),
+    onFault: unexpectedFault,
   });
   const statuses: number[] = [];
   try {
@@ -916,6 +930,7 @@ async function roundTripped(path: string, body: unknown) {
     at,
     session: "ses-owner",
     writes: replay(capture, { at }),
+    onFault: unexpectedFault,
   });
   try {
     const answer = await fetch(new URL(path, server.url), {
@@ -1666,6 +1681,151 @@ test("the pointer check reads each pointer as Dispatch decodes its attribute's v
   expect([sent.status, sent.brokenPointers]).toEqual([201, [missing]]);
 });
 
+// Catches: a captured text the case's parser refuses read otherwise than Dispatch's
+// pmdoc.CheckBlockPointers reads a prior tree outside the schema, which holds no pointer ("A nil
+// prior (a new document, or one outside the schema) holds none", pointers.go): a write over such a
+// text that keeps a pointer its lines held, read by hand, left unnamed, so the run counts fewer
+// pointers than Dispatch would refuse; or a pointer into such a text named by blocks read from it
+// by hand, where the stand-in cannot tell what Dispatch holds there, as for an uncaptured text.
+test("a write over a captured text the parser refuses counts each of its pointers introduced, and a pointer into such a text tells nothing", async () => {
+  const gone = "dispatch://DEMO-21/spec#b-r-gone";
+  const refusedSpec = [
+    "# Spec of DEMO-21",
+    "",
+    "::: note",
+    "A Pandoc div.",
+    ":::",
+    "",
+    `:::check{#c1 serves="${gone}"}`,
+    "The check.",
+    ":::",
+    "",
+  ].join("\n");
+  expect(isRefusal(parser.blocks(refusedSpec))).toBe(true);
+  const reads = [
+    ...pointerCapture.filter((read) => read.path !== "/api/v1/artifacts/art-21/text"),
+    capturedAnswer("/api/v1/artifacts/art-21/text", liveText(refusedSpec)),
+  ];
+  const over = await send(replay(reads, { at }), "POST", "/api/v1/issues/DEMO-21/artifacts", {
+    name: "spec.md",
+    content: `# Spec of DEMO-21\n\n:::check{#c1 serves="${gone}"}\nThe check.\n:::\n`,
+    actor,
+  });
+  expect([over.status, over.brokenPointers]).toEqual([201, [gone]]);
+  const into = await send(replay(reads, { at }), "POST", "/api/v1/issues/DEMO-21/artifacts", {
+    name: "plan.md",
+    content: planServing("dispatch://DEMO-21/spec#b-r-elsewhere"),
+    actor,
+  });
+  expect([into.status, into.brokenPointers]).toEqual([201, undefined]);
+});
+
+// Catches: a write that names something neither the run nor a captured read holds answered as
+// though it stood: a comment anchored to a document its issue does not hold stored with the
+// reference as its document and block_id null and answered 201, where Dispatch's anchored comment
+// route loads the document first and answers 404 NOT_FOUND (api/anchors.go loadAnchorArtifact,
+// its scan's pgx.ErrNoRows in writeHandlerError); and a comment, a message or an upload on an
+// issue the capture holds no read of, a filing under such a parent, or a reply to a comment or an
+// ask no read holds, each answered 201 where Dispatch answers 404 for one it does not hold, which
+// the capture cannot tell from one it never read: those are not answered. The controls: the same
+// writes naming what the capture or the run holds are answered 201.
+test("a write naming what neither the run nor the capture holds is answered as Dispatch answers it, or not answered where the capture cannot tell", async () => {
+  const writes = replay(capture, { at, filed: ["DEMO-30"] });
+  const notFound = await send(writes, "POST", "/api/v1/issues/DEMO-21/comments", {
+    body: "On the notes.",
+    anchor: { artifact: "notes-md", quote: "first rule" },
+    actor,
+  });
+  expect([notFound.status, notFound.body, notFound.answered]).toEqual([
+    404,
+    { code: "NOT_FOUND", error: "not found" },
+    true,
+  ]);
+  expect(writes.read("/api/v1/issues/DEMO-21/comments", new URLSearchParams())).toBeUndefined();
+  const unknownReply = "0190a1b2-c3d4-4e5f-8a6b-7c8d9e0f1a2b";
+  const notAnswered = [
+    ["POST", "/api/v1/issues/DEMO-99/comments", { body: "Here.", actor }],
+    ["POST", "/api/v1/issues/DEMO-99/messages", { body: "Here.", actor }],
+    ["POST", "/api/v1/issues/DEMO-99/artifacts", { name: "plan.md", content: "# Plan\n", actor }],
+    ["POST", "/api/v1/issues", { project: "DEMO", title: "A child", parent: "DEMO-99", actor }],
+    ["POST", "/api/v1/issues/DEMO-21/comments", { body: "Yes.", reply_to: unknownReply, actor }],
+    ["POST", "/api/v1/issues/DEMO-21/comments", { body: "Yes.", ask_id: unknownReply, actor }],
+  ] as const;
+  const refused = [];
+  for (const [method, path, body] of notAnswered) {
+    const sent = await send(writes, method, path, body);
+    refused.push([path, sent.status, sent.answered, sent.reason]);
+  }
+  const cannotTell = (what: string) =>
+    `neither the run nor a captured read holds ${what} ${unknownReply} of DEMO-21, so the stand-in cannot tell the reply's answer`;
+  expect(refused).toEqual([
+    [
+      "/api/v1/issues/DEMO-99/comments",
+      403,
+      false,
+      "the capture holds no read of DEMO-99, so the stand-in cannot answer its comment",
+    ],
+    [
+      "/api/v1/issues/DEMO-99/messages",
+      403,
+      false,
+      "the capture holds no read of DEMO-99, so the stand-in cannot answer its message",
+    ],
+    [
+      "/api/v1/issues/DEMO-99/artifacts",
+      403,
+      false,
+      "the capture holds no read of DEMO-99, so the stand-in cannot answer its upload",
+    ],
+    [
+      "/api/v1/issues",
+      403,
+      false,
+      "the capture holds no read of DEMO-99, so the stand-in cannot answer its child's filing",
+    ],
+    ["/api/v1/issues/DEMO-21/comments", 403, false, cannotTell("comment")],
+    ["/api/v1/issues/DEMO-21/comments", 403, false, cannotTell("ask")],
+  ]);
+
+  // The controls: each names what the capture or the run holds.
+  const anchored = await send(writes, "POST", "/api/v1/issues/DEMO-21/comments", {
+    body: "On the rule.",
+    anchor: { artifact: "spec-md", quote: "first rule" },
+    actor,
+  });
+  const replied = await send(writes, "POST", "/api/v1/issues/DEMO-21/comments", {
+    body: "Yes.",
+    reply_to: Commented.parse(anchored.body).id,
+    actor,
+  });
+  const filed = await send(writes, "POST", "/api/v1/issues", {
+    project: "DEMO",
+    title: "A child",
+    parent: "DEMO-21",
+    actor,
+  });
+  const message = await send(writes, "POST", "/api/v1/issues/DEMO-30/messages", {
+    body: "Here.",
+    actor,
+  });
+  const plan = await upload(writes, "# Plan\n\nOne task.\n");
+  const approval = await send(writes, "POST", "/api/v1/artifacts/art-21/approval-requests", {
+    summary: "First version.",
+    actor,
+  });
+  const askId = z.looseObject({ ask: z.looseObject({ id: z.string() }) }).parse(approval.body)
+    .ask.id;
+  const underAsk = await send(writes, "POST", "/api/v1/issues/DEMO-21/comments", {
+    body: "Approved, I think.",
+    ask_id: askId,
+    actor,
+  });
+  expect(
+    [anchored, replied, filed, message, plan, approval, underAsk].map(({ status }) => status)
+  ).toEqual([201, 201, 201, 201, 201, 201, 201]);
+  expect(Filed.parse(filed.body).key).toBe("DEMO-30");
+});
+
 // Catches: the pointers a write named left off its line of dispatch-writes.jsonl, a line that
 // names them twice, or a line of a write that introduced none given the record.
 test("the stand-in keeps the pointers an answered write named on its line of dispatch-writes.jsonl", async () => {
@@ -1676,6 +1836,7 @@ test("the stand-in keeps the pointers an answered write named on its line of dis
     at,
     session: "ses-owner",
     writes: replay(pointerCapture, { at }),
+    onFault: unexpectedFault,
   });
   try {
     for (const content of [fourPointers, fourPointers]) {
@@ -1952,6 +2113,7 @@ test("the stand-in names on a write's line of dispatch-writes.jsonl the refusal 
     at,
     session: "ses-owner",
     writes: replay(capture, { at }),
+    onFault: unexpectedFault,
   });
   try {
     for (const content of ["# Plan\n\n::: note\n:::\n", "# Plan\n"]) {
