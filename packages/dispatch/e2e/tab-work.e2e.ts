@@ -944,6 +944,9 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   const record = (page: Page, name: TabWorkPage) => {
     openLive.set(name, new Set());
     const ids = new WeakMap<Request, number>();
+    const isListRequest = (request: Request) =>
+      request.method() === "GET" &&
+      listFamilyOf(readKey("GET", new URL(request.url()))) !== undefined;
     // The crash is seen here alone. The tab is forgotten, and it is closed, since while it stays
     // open every clock call of its context fails `Target crashed`.
     page.on("crash", () => {
@@ -957,12 +960,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       const unread = unreadAnswer(lossOf(name));
       for (const [request, owner] of inFlight) {
         const requestId = ids.get(request);
-        if (
-          owner === name &&
-          requestId !== undefined &&
-          request.method() === "GET" &&
-          listFamilyOf(readKey("GET", new URL(request.url()))) !== undefined
-        ) {
+        if (owner === name && requestId !== undefined && isListRequest(request)) {
           listAnswers.set(requestId, unread);
         }
       }
@@ -1011,11 +1009,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
           responseBytes: sizes?.responseBodySize ?? 0,
           seq: log.length,
         });
-        if (
-          request.method() !== "GET" ||
-          listFamilyOf(readKey("GET", new URL(request.url()))) === undefined
-        )
-          return;
+        if (!isListRequest(request)) return;
         // The answer's count, or the want of one, is taken now, as its read ends: an answer that
         // went unread takes the page's loss as it stands at this moment (`unreadAnswer`). A
         // request that failed brought no answer to read; a tab the measure closed, crashed or

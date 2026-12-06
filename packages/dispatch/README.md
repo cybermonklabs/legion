@@ -102,6 +102,7 @@ bun run census:data --group reads --against origin/main
   - `--baseline`: compares each count against `web/src/api/data-census-baseline.json` and exits 1 if any count exceeds its baseline.
   - `--against <ref>`: archives `<ref>` into a temporary directory under `$TMPDIR`, runs `bun install --frozen-lockfile`, runs this head's census code on `<ref>`, prints `at <ref> <kind> <count>` for each kind, and exits 1 if any value in the head's baseline file exceeds the same kind's value in `<ref>`'s baseline file, or `<ref>`'s census count for a kind that `<ref>`'s baseline file lacks (every kind, where `<ref>` holds no baseline file).
     The temporary directory is removed when the run ends, on SIGINT or SIGTERM too.
+    Its git subprocesses ignore every inherited `GIT_*` variable, so they resolve and archive `<ref>` in this package's repository.
   - `--json`: prints the report as JSON.
 - **Exit codes:** `0` when clean (or within baseline/ref bounds under `--baseline`/`--against`); `1` when any breach kind is above `0` (or exceeds baseline / rises against `<ref>`); `2` when the arguments are invalid, which prints `error: …` and the usage.
   It exits `2` with `UNKNOWN` and its reasons when the census could not complete: 0 files were read, an OpenAPI document is missing or does not parse, an import failed to resolve, or running the census failed (a baseline file that cannot be read, a `<ref>` git cannot resolve, a failed `bun install`).
@@ -145,7 +146,7 @@ A SIGTERM or a SIGINT, and a SIGHUP the runner was not started ignoring (`script
 `e2e/tab-work/line.ts` says what each field of a line holds.
 
 Each `verdict.json` (version 2) holds a `run` object naming the checkout's `commit`, whether it was `dirty` (`"unknown"` where `git` is absent), and `web` (`"head build"` or the `--web` path).
-Git subprocesses for census `--against` and run metadata ignore inherited `GIT_*` selection variables so they measure the requested checkout.
+The git subprocesses that read `commit` and `dirty` ignore every inherited `GIT_*` variable, so they read this package's checkout.
 `bun run measure:tab-work:compare -- <run>/verdict.json [--against <other>/verdict.json]` prints a run's header, per-page totals, per-group counts, UNKNOWNs and grouped breaches, or its breach-by-breach difference against another run (normalizing UUIDs and `after=<digits>` in reads for the comparison while printing each breach's real read).
 
 A run at `production` or `production-10x` goes as a Job of the cluster's builds namespace, never in an issue pod, with the same command and counts: such a run beside other work in a pod's shared memory can end every process of the pod.
