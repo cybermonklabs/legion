@@ -379,6 +379,53 @@
         "x-auth": "bearer"
       }
     },
+    "/api/v1/access/projects/{key}/repositories": {
+      "get": {
+        "description": "Read the project's complete canonical repository set as a verified service account listed in DISPATCH_ACCESS_ACCOUNTS. Public projects resolve every issue through its own repository, nearest ancestor or default. Closing and private projects give the durable fenced set and verified repository_ids. Names are byte-sorted and unique; an unresolved chain fails the whole answer. Other authenticated callers receive 403 ACCESS_ACCOUNT_REQUIRED; an unknown project is 404 PROJECT_NOT_FOUND. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV1AccessProjectsByKeyRepositories",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectRepositoriesAnswer"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "bearer"
+      }
+    },
     "/api/v1/agents": {
       "get": {
         "description": "Live sessions with roles, capabilities, open asks, and last activity, from Dispatch's copy of the Envoy listener's session list, at most 5 s old. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
@@ -14009,7 +14056,7 @@
     },
     "/api/v1/projects/{key}/default-repository": {
       "put": {
-        "description": "Set or clear a project's default repository {repo}: \"owner/name\" sets it and null clears it. An issue of the project resolves to it when neither the issue nor an issue above it names a repository. A write of the value the project holds already changes nothing and appends no event; a change appends project.updated with the project row. A body without repo, or a repo that is not a repository GitHub could hold, is 400 INVALID_PROJECT, and an unknown project 404 PROJECT_NOT_FOUND. The default belongs to the deployment, so a project-scoped credential is refused it, the project this path names included. It declares no personal scope: the credential the deployment configured writes it, and so does a person.",
+        "description": "Set or clear a project's default repository {repo}: \"owner/name\" sets it and null clears it. An issue of the project resolves to it when neither the issue nor an issue above it names a repository. A write of the value the project holds already changes nothing and appends no event; a change appends project.updated with the project row. A body without repo, or a repo that is not a repository GitHub could hold, is 400 INVALID_PROJECT, and an unknown project 404 PROJECT_NOT_FOUND. The default belongs to the deployment, so a project-scoped credential is refused it, the project this path names included. It declares no personal scope: the credential the deployment configured writes it, and so does a person. On a closing or private project, a named repository requires a fresh GitHub name/id read and an admission of that exact pair, or a matching join confirmed by every current repository-scoped stopper. The membership write consumes a ready join in its own transaction. Otherwise it is 409 REPOSITORY_JOIN_NOT_READY, naming the join route; an unanswered identity read is 503 REPOSITORY_ID_UNAVAILABLE. Public writes read no GitHub id.",
         "operationId": "putApiV1ProjectsByKeyDefaultRepository",
         "parameters": [
           {
@@ -14392,6 +14439,236 @@
           }
         },
         "x-auth": "any"
+      }
+    },
+    "/api/v1/projects/{key}/privacy": {
+      "get": {
+        "description": "Read the project's current privacy generation, all current closing and return confirmations, and, while closing or private, its admitted repositories and open repository joins. Declared projected-token confirmer subjects may read every project; other credentials read only projects their row-security viewer can see. An invisible or absent project is 404 PROJECT_NOT_FOUND. No confirmation is filtered for an admitted reader. Public projects omit admitted_repositories and repository_joins.",
+        "operationId": "getApiV1ProjectsByKeyPrivacy",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectPrivacy"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any"
+      }
+    },
+    "/api/v1/projects/{key}/privacy/confirmations/{stopper}": {
+      "put": {
+        "description": "Confirm the exact closing_since generation. Only the project's proven broker daemon session holding legion-status confirms daemon; each other declared stopper requires its own verified projected service-account subject. No caller confirms broker. Repository-scoped stoppers require a byte-sorted unique repositories array equal to the complete current fenced set. Every stopper except daemon, broker, session-watch, store-fence and ci-exchange requires resources, a whole inventory count from 0 through 2147483647. Those fields are refused elsewhere. The accepted proof commits before Dispatch attempts completion; a waiting switch does not reject an accepted proof.",
+        "operationId": "putApiV1ProjectsByKeyPrivacyConfirmationsByStopper",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "stopper",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClosingConfirmationInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClosingConfirmation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-write-scope": "project"
+      }
+    },
+    "/api/v1/projects/{key}/privacy/return-confirmations/{stopper}": {
+      "put": {
+        "description": "Confirm the exact public_since generation of a return from closing or private. Only the project's proven broker daemon holding legion-status confirms daemon, and only the declared projected-token subject confirms store-fence. Other stoppers and credentials are refused. The two proofs may arrive in either order. A public project with no return generation, another return, or a new closing is 409 RETURN_STATE_CHANGED.",
+        "operationId": "putApiV1ProjectsByKeyPrivacyReturnConfirmationsByStopper",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "stopper",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReturnConfirmationInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReturnConfirmation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-write-scope": "project"
       }
     },
     "/api/v1/projects/{key}/proven-sessions": {
@@ -21096,6 +21373,50 @@
           "plan_artifact_id",
           "decisions_artifact_id",
           "last_seq"
+        ],
+        "type": "object"
+      },
+      "ClosingConfirmation": {
+        "properties": {
+          "closing_since": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "confirmed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "repositories": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "resources": {
+            "type": "integer"
+          },
+          "stopper": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stopper",
+          "closing_since",
+          "confirmed_at"
+        ],
+        "type": "object"
+      },
+      "ClosingConfirmationInput": {
+        "properties": {
+          "closing_since": {},
+          "repositories": {},
+          "resources": {}
+        },
+        "required": [
+          "closing_since"
         ],
         "type": "object"
       },
@@ -32628,6 +32949,101 @@
         ],
         "type": "object"
       },
+      "ProjectPrivacy": {
+        "properties": {
+          "admitted_repositories": {
+            "items": {
+              "$ref": "#/components/schemas/RepositoryIdentity"
+            },
+            "type": "array"
+          },
+          "closing_since": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "confirmations": {
+            "items": {
+              "$ref": "#/components/schemas/ClosingConfirmation"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "project": {
+            "type": "string"
+          },
+          "public_since": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "repository_joins": {
+            "items": {
+              "$ref": "#/components/schemas/RepositoryJoin"
+            },
+            "type": "array"
+          },
+          "return_confirmations": {
+            "items": {
+              "$ref": "#/components/schemas/ReturnConfirmation"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "state": {
+            "enum": [
+              "public",
+              "closing",
+              "private"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "state",
+          "closing_since",
+          "confirmations",
+          "public_since",
+          "return_confirmations"
+        ],
+        "type": "object"
+      },
+      "ProjectRepositoriesAnswer": {
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "repositories": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "repository_ids": {
+            "items": {
+              "$ref": "#/components/schemas/RepositoryIdentity"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "project",
+          "repositories"
+        ],
+        "type": "object"
+      },
       "PutArchitectureSourceInput": {
         "properties": {
           "actor": {
@@ -33553,6 +33969,84 @@
         ],
         "type": "object"
       },
+      "RepositoryIdentity": {
+        "properties": {
+          "repository": {
+            "type": "string"
+          },
+          "repository_id": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repository",
+          "repository_id"
+        ],
+        "type": "object"
+      },
+      "RepositoryJoin": {
+        "properties": {
+          "confirmations": {
+            "items": {
+              "$ref": "#/components/schemas/RepositoryJoinConfirmation"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "project": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "repository_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "requested_at": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "ready"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository",
+          "repository_id",
+          "requested_at",
+          "state",
+          "confirmations"
+        ],
+        "type": "object"
+      },
+      "RepositoryJoinConfirmation": {
+        "properties": {
+          "confirmed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "stopper": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stopper",
+          "count",
+          "confirmed_at"
+        ],
+        "type": "object"
+      },
       "RequirementCoverage": {
         "properties": {
           "block_id": {
@@ -33671,6 +34165,39 @@
         },
         "required": [
           "answer"
+        ],
+        "type": "object"
+      },
+      "ReturnConfirmation": {
+        "properties": {
+          "confirmed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "public_since": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "stopper": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stopper",
+          "public_since",
+          "confirmed_at"
+        ],
+        "type": "object"
+      },
+      "ReturnConfirmationInput": {
+        "properties": {
+          "public_since": {}
+        },
+        "required": [
+          "public_since"
         ],
         "type": "object"
       },

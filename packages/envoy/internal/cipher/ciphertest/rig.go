@@ -231,6 +231,11 @@ type rigConfig struct {
 	dispatch *rigDispatch
 	// projectDaemons are the projects WithProjectDaemon gives a daemon of their own, in order.
 	projectDaemons []string
+	// resultWorkflows is the optional real identity-boot results setting.
+	// Full workflow and issuer defaults remain unchanged.
+	resultWorkflows string
+	// exchangeAccounts adds entries beside the default BROKER_EXCHANGE_ACCOUNTS.
+	exchangeAccounts string
 	// projects is WithProjectAccess: the token exchange's own check of projects and member kinds,
 	// for a test that gives it a reader of its own.
 	projects projectaccess.Access
@@ -544,7 +549,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// bound to its service and paired with it as their registrar, ExchangeRolesAccount paired with
 	// it too, and its exchange entries (projectDaemonEntries).
 	var serviceEnrollers map[string][]string
-	var exchangeEntries []string
+	exchangeEntries := strings.Fields(config.exchangeAccounts)
 	for _, project := range config.projectDaemons {
 		service, daemon := ProjectDaemonService(project), ProjectDaemonAccount(project)
 		serviceLogins[daemon] = service
@@ -566,7 +571,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// The rig's identity registry is built once here: it reads every launcher credential's subject
 	// and spells every pod principal enrollment and requests act on, and the OAuth provider's
 	// exchange trades through the same one, as cmd/cipherd gives all three the one registry.
-	identities := newIdentities(t, issuer, nil, exchangeEntries...)
+	identities := newIdentities(t, issuer, nil, config.resultWorkflows, exchangeEntries...)
 	enr := &enroll.Service{
 		Store: st, Lease: config.lease, Pod: identities.Pods().PodVerifier([]string{podAudience}),
 		ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount, ServiceEnrollers: serviceEnrollers, PodOperators: podOperators,
@@ -710,7 +715,7 @@ const MachineLoginURL = "https://dispatch.example/credentials/machine"
 // google issuer adds the google provider WithGoogleIssuer describes: google as
 // BROKER_GOOGLE_OIDC_ISSUER, its machine and person audiences, and the one fleet
 // BROKER_SIGNIN_DEVICE_AUDIENCE needs, with still no sign-in domain.
-func newIdentities(t *testing.T, issuer, google *oidctest.Issuer, more ...string) *identity.Registry {
+func newIdentities(t *testing.T, issuer, google *oidctest.Issuer, resultWorkflows string, more ...string) *identity.Registry {
 	t.Helper()
 	env := map[string]string{
 		"BROKER_K8S_OIDC_ISSUER": issuer.URL(), "BROKER_K8S_OIDC_AUDIENCE": podAudience,
@@ -723,7 +728,8 @@ func newIdentities(t *testing.T, issuer, google *oidctest.Issuer, more ...string
 			DaemonExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + DaemonExchangeSession,
 			OtherProjectAccount + "=" + OtherProject + "=" + ExchangePerson + "=" + OtherProjectSession,
 		}, more...), " "),
-		"BROKER_EXCHANGE_WORKFLOWS": ExchangeRepository + "=" + ExchangeWorkflow + "=" + ExchangeRef + "=" + ExchangeProject + "=" + ExchangePerson,
+		"BROKER_EXCHANGE_WORKFLOWS":        ExchangeRepository + "=" + ExchangeWorkflow + "=" + ExchangeRef + "=" + ExchangeProject + "=" + ExchangePerson,
+		"BROKER_EXCHANGE_RESULT_WORKFLOWS": resultWorkflows,
 	}
 	if google != nil {
 		env["BROKER_GOOGLE_OIDC_ISSUER"] = google.URL()
@@ -838,7 +844,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	}
 	identities := config.identities
 	if identities == nil {
-		identities = newIdentities(t, issuer, config.google)
+		identities = newIdentities(t, issuer, config.google, "")
 	}
 	exchangeConfig := oauth.ExchangeConfig{
 		Registry:          identities,
@@ -1199,4 +1205,39 @@ func (r *Rig) SetPodOperator(account, person string) {
 		return
 	}
 	r.podOperators[account] = person
+}
+
+// WithAdditionalExchangeAccounts adds BROKER_EXCHANGE_ACCOUNTS entries beside the defaults.
+// The identity-boot reader validates them, and replicas retain the same registry.
+func WithAdditionalExchangeAccounts(setting string) Option {
+	return func(c *rigConfig) { c.exchangeAccounts = setting }
+}
+
+// WithResultWorkflows adds the exact BROKER_EXCHANGE_RESULT_WORKFLOWS setting
+// through the same identityboot reader as the existing entries. The registry
+// is retained in providerOptions, so a Replica uses the same result identities.
+func WithResultWorkflows(setting string) Option {
+	return func(c *rigConfig) { c.resultWorkflows = setting }
+}
+
+// MintResultsWorkflowToken carries the complete GitHub run proof that the
+// results entry verifies. It leaves MintWorkflowToken's full-workflow fixture
+// unchanged and mints no broker grant or introspection answer itself.
+func (r *Rig) MintResultsWorkflowToken(t *testing.T, repository, workflow, ref, runID, sha, checkRunID string) string {
+	t.Helper()
+	claims := r.podIssuer.Claims("repo:"+repository+":ref:"+ref, githubAudience)
+	workflowRef := repository + "/" + workflow + "@" + ref
+	claims["repository"] = repository
+	claims["workflow_ref"] = workflowRef
+	claims["job_workflow_ref"] = workflowRef
+	claims["job_workflow_sha"] = sha
+	claims["sha"] = sha
+	claims["ref"] = ref
+	claims["event_name"] = "push"
+	claims["run_id"] = runID
+	claims["run_attempt"] = "1"
+	claims["runner_environment"] = "github-hosted"
+	claims["check_run_id"] = checkRunID
+	claims["jti"] = "results-run-" + runID + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	return r.podIssuer.Mint(t, r.podKey, claims)
 }

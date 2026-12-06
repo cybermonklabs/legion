@@ -87,6 +87,15 @@ func TestProjectRepositoriesClientReadsDispatchsList(t *testing.T) {
 	if got == nil || len(got) != 0 {
 		t.Fatalf("Repositories(EMPTY) = %#v, want an empty list that is not nil", got)
 	}
+	t.Run("closingRepositoryIDs", func(t *testing.T) {
+		server := standIn(t)
+		server.SetAnswer(http.StatusOK, `{"project":"PRIV","repositories":["acme/pub","acme/two"],"repository_ids":[{"repository":"acme/pub","repository_id":11},{"repository":"acme/pub","repository_id":12},{"repository":"acme/two","repository_id":21}]}`)
+		answer, err := clientOf(server).Answer(t.Context(), "PRIV")
+		want := []projectrepos.RepositoryIdentity{{Repository: "acme/pub", RepositoryID: 11}, {Repository: "acme/pub", RepositoryID: 12}, {Repository: "acme/two", RepositoryID: 21}}
+		if err != nil || !reflect.DeepEqual(answer.RepositoryIDs, want) || !reflect.DeepEqual(answer.Repositories, []string{"acme/pub", "acme/two"}) {
+			t.Fatalf("Answer = %+v, %v; want complete names and ids %v", answer, err, want)
+		}
+	})
 }
 
 // TestProjectRepositoriesClientAsksDispatchEveryTime: no answer is kept, so a list Dispatch changed
@@ -147,6 +156,14 @@ func TestProjectRepositoriesClientRefusesWhatIsNoWholeAnswer(t *testing.T) {
 		{"a key Dispatch does not write", http.StatusOK, `{"project":"PRIV","repositories":["acme/pub"],"owner":"alice"}`},
 		{"a list out of order", http.StatusOK, `{"project":"PRIV","repositories":["acme/two","acme/pub"]}`},
 		{"a repository named twice", http.StatusOK, `{"project":"PRIV","repositories":["acme/pub","acme/pub"]}`},
+		{"an entry without an id", http.StatusOK, `{"project":"PRIV","repositories":["acme/pub"],"repository_ids":[{"repository":"acme/pub"}]}`},
+		{"a nonpositive id", http.StatusOK, `{"project":"PRIV","repositories":["acme/pub"],"repository_ids":[{"repository":"acme/pub","repository_id":0}]}`},
+		{"a fractional id", http.StatusOK, `{"project":"PRIV","repositories":["acme/pub"],"repository_ids":[{"repository":"acme/pub","repository_id":1.5}]}`},
+		{"a name with no entry", http.StatusOK, `{"project":"PRIV","repositories":["acme/pub"],"repository_ids":[]}`},
+		{"an entry with no listed name", http.StatusOK, `{"project":"PRIV","repositories":[],"repository_ids":[{"repository":"acme/pub","repository_id":11}]}`},
+		{"ids out of order", http.StatusOK, `{"project":"PRIV","repositories":["acme/pub"],"repository_ids":[{"repository":"acme/pub","repository_id":12},{"repository":"acme/pub","repository_id":11}]}`},
+		{"a repeated entry", http.StatusOK, `{"project":"PRIV","repositories":["acme/pub"],"repository_ids":[{"repository":"acme/pub","repository_id":11},{"repository":"acme/pub","repository_id":11}]}`},
+		{"null repository ids", http.StatusOK, `{"project":"PRIV","repositories":[],"repository_ids":null}`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			server := standIn(t)

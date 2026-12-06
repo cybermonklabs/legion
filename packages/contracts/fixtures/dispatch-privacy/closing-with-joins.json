@@ -1,0 +1,68 @@
+{
+  "status": 200,
+  "code": "",
+  "body": {
+    "project": "PRIV",
+    "state": "closing",
+    "closing_since": "2026-01-01T00:00:00.000000000Z",
+    "confirmations": [
+      {
+        "stopper": "ci-exchange",
+        "closing_since": "2026-01-01T00:00:00.000000000Z",
+        "confirmed_at": "2026-01-01T00:00:00.000003000Z",
+        "repositories": [
+          "example/privacy-fixture"
+        ]
+      },
+      {
+        "stopper": "daemon",
+        "closing_since": "2026-01-01T00:00:00.000000000Z",
+        "confirmed_at": "2026-01-01T00:00:00.000001000Z"
+      },
+      {
+        "stopper": "scheduler",
+        "closing_since": "2026-01-01T00:00:00.000000000Z",
+        "confirmed_at": "2026-01-01T00:00:00.000002000Z",
+        "resources": 0
+      }
+    ],
+    "public_since": null,
+    "return_confirmations": [],
+    "admitted_repositories": [
+      {
+        "repository": "example/privacy-fixture",
+        "repository_id": 2375513209798212
+      },
+      {
+        "repository": "example/reused-fixture",
+        "repository_id": 810201
+      },
+      {
+        "repository": "example/reused-fixture",
+        "repository_id": 810202
+      }
+    ],
+    "repository_joins": [
+      {
+        "repository": "example/pending-fixture",
+        "repository_id": 3346467841461490,
+        "requested_at": "2026-01-01T00:00:00.000004000Z",
+        "state": "pending",
+        "confirmations": []
+      },
+      {
+        "repository": "example/ready-fixture",
+        "repository_id": 3634516959035677,
+        "requested_at": "2026-01-01T00:00:00.000005000Z",
+        "state": "ready",
+        "confirmations": [
+          {
+            "stopper": "ci-exchange",
+            "count": 0,
+            "confirmed_at": "2026-01-01T00:00:00.000006000Z"
+          }
+        ]
+      }
+    ]
+  }
+}

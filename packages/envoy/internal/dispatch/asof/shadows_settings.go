@@ -59,7 +59,7 @@ func ProjectSettingTypes() []string { return slices.Clone(projectSettingTypes) }
 //     the setting appends project.updated with the row, api/project_proven_sessions.go), false in
 //     a payload written before the column existed, when no project had it on; else the present
 //     value when no such event is later than the cut; else false.
-//   - owner, visibility, closing_since, closing_seen_at, private_since, slack_channels and
+//   - owner, visibility, closing_since, closing_seen_at, private_since, public_since, slack_channels and
 //     slack_channels_changed_at: the row's, as they stand now. They govern project access, which
 //     tokens can list a project, the form a project's messages are stored in, and where its
 //     credentials may post. No event records their values (project.access_changed names the
@@ -107,7 +107,8 @@ func projectsShadow(cut string) string {
 			from ` + settings + `) as proven_sessions,
 		p.closing_since as closing_since,
 		p.closing_seen_at as closing_seen_at,
-		p.private_since as private_since
+		p.private_since as private_since,
+		p.public_since as public_since
 	from public.projects p
 	where p.created_at <= ` + cut
 }

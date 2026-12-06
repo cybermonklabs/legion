@@ -150,7 +150,9 @@ type bootConfig struct {
 	// Admins are the canonical email addresses named by DISPATCH_ADMINS.
 	Admins []string
 	// AccessAccounts are the service-account subjects named by DISPATCH_ACCESS_ACCOUNTS.
-	AccessAccounts []string
+	AccessAccounts     []string
+	ClosingConfirmers  map[string]string
+	RepositoryStoppers []string
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE=on: main runs R25's one-time fix at boot
 	// (api.RunParentStatusFixAtBoot), and the server it builds refuses a write that leaves a
 	// parent's status out of line with its children's. Unset or off is false.
@@ -848,7 +850,6 @@ func main() {
 	publishRoomFigures(documentService)
 	restoreDecidedWordings(ctx, documentService, decidedWordingRestoreTimeout)
 	fillReviewContentHashes(ctx, database.Pool, reviewContentHashFillTimeout)
-	renameRepositories(ctx, database.Pool, renamePairs, renamesErr, repoRenamePassTimeout)
 	// session_projects holds the projects each session acted in once its fill has written
 	// session_projects_filled's row (access.FillSessionProjects); the append of each new act
 	// records its own pair. The fill runs beside the boot and the serving, which it never holds up:
@@ -1234,7 +1235,10 @@ func main() {
 	// here beside them that could leave a field out. It appends events and takes no copy lock, so
 	// it runs after restoreDecidedWordings, which takes the copy lock (see above), and after the
 	// parent status fix, before which nothing writes.
+	renameRepositories(ctx, database.Pool, renamePairs, renamesErr, repoRenamePassTimeout, appCtx.GitHub().RepositoryID)
 	repairIssueAsks(ctx, appCtx.APIDeps(), issueAskRepairBootTimeout)
+	go access.ReconcileRepositoryMembershipsEvery(systemWork, database.Pool, appCtx.GitHub())
+	go api.RunClosingCompletions(systemWork, appCtx.APIDeps())
 
 	// The outbox runs only with NATS, so a process with NATS disabled never publishes
 	// (outboxPublisher stays nil, and /healthz reports outbox_publisher false). outboxStopped is
@@ -2347,6 +2351,15 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 			boot.AccessAccounts = append(boot.AccessAccounts, subject)
 		}
 	}
+	confirmers, err := api.ParseClosingConfirmers(env.get("DISPATCH_CLOSING_CONFIRMERS"))
+	if err != nil {
+		return bootConfig{}, err
+	}
+	boot.ClosingConfirmers = confirmers
+	boot.RepositoryStoppers, err = api.ParseRepositoryStoppers(env.get("DISPATCH_REPOSITORY_STOPPERS"), confirmers)
+	if err != nil {
+		return bootConfig{}, err
+	}
 	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
 		return bootConfig{}, errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
 	}
@@ -2930,10 +2943,10 @@ const repoRenamePassTimeout = 30 * time.Second
 // every boot, at INFO when nothing failed and no old name is known to be left, and at ERROR
 // otherwise, with left=unknown where nothing counted it. Either way the start goes on, and the
 // next boot tries again.
-func renameRepositories(ctx context.Context, pool *store.Pool, pairs []store.RepoRename, readErr error, timeout time.Duration) {
+func renameRepositories(ctx context.Context, pool *store.Pool, pairs []store.RepoRename, readErr error, timeout time.Duration, readID store.RepositoryIDRead) {
 	const summary = "dispatch: rewrote renamed repositories' old names"
 	bootTask(ctx, clock.Real(), timeout, summary, summary, func(ctx context.Context) ([]any, error) {
-		pass := store.RewriteRenamedRepositories(ctx, pool, pairs)
+		pass := store.RewriteRenamedRepositories(ctx, pool, pairs, readID)
 		if readErr != nil {
 			pass.Failures++
 			pass.Left = store.RepoRenamesLeft{}
@@ -3045,6 +3058,8 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentTokens = boot.AgentTokens
 	built.Admins = boot.Admins
 	built.AccessAccounts = boot.AccessAccounts
+	built.ClosingConfirmers = boot.ClosingConfirmers
+	built.RepositoryStoppers = boot.RepositoryStoppers
 	built.NewIssueLabel = boot.NewIssueLabel
 	built.NewIssueSession = boot.NewIssueSession
 	built.ServedOrigins = boot.ServedOrigins

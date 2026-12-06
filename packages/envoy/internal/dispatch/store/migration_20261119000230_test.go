@@ -137,7 +137,7 @@ func TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepositoryAndThePassWrit
 	if err != nil {
 		t.Fatalf("read the pairs: %v", err)
 	}
-	if pass := RewriteRenamedRepositories(ctx, store.Pool, pairs); pass.Pairs != 1 || pass.Failures != 0 || pass.Left != noneLeft {
+	if pass := RewriteRenamedRepositories(ctx, store.Pool, pairs, nil); pass.Pairs != 1 || pass.Failures != 0 || pass.Left != noneLeft {
 		t.Fatalf("the pass = %+v, want one pair, no failure and nothing left", pass)
 	}
 	for query, want := range map[string]string{

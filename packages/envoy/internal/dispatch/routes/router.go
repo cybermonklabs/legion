@@ -142,7 +142,9 @@ type AppContextOptions struct {
 	// Admins are the administrator emails from DISPATCH_ADMINS. See api.Deps.
 	Admins []string
 	// AccessAccounts are the service-account subjects from DISPATCH_ACCESS_ACCOUNTS. See api.Deps.
-	AccessAccounts []string
+	AccessAccounts     []string
+	ClosingConfirmers  map[string]string
+	RepositoryStoppers []string
 	// NewIssueLabel and NewIssueSession configure the issue the search bar files from a person's
 	// typed words (cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION); empty
 	// where the deployment configured neither. See api.DepsInput.
@@ -316,6 +318,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentTokens:            opts.AgentTokens,
 		Admins:                 opts.Admins,
 		AccessAccounts:         opts.AccessAccounts,
+		ClosingConfirmers:      opts.ClosingConfirmers,
+		RepositoryStoppers:     opts.RepositoryStoppers,
 		NewIssueLabel:          opts.NewIssueLabel,
 		NewIssueSession:        opts.NewIssueSession,
 		SpecForm:               opts.SpecForm,
@@ -768,14 +772,14 @@ func (r *router) repositoryGate(ctx context.Context, login, repository string) (
 	if err != nil {
 		return githubapi.Gate{}, fmt.Errorf("resolve the viewer of %s: %w", login, err)
 	}
-	if viewer.SeesEveryProject() {
+	if viewer.SeesEveryProject() && !viewer.AnyAdmitted {
 		return githubapi.Gate{}, nil
 	}
 	var visible bool
 	if err := request.Pool.QueryRow(store.WithViewer(ctx, viewer), repositoryVisibleQuery, strings.ToLower(repository)).Scan(&visible); err != nil {
 		return githubapi.Gate{}, fmt.Errorf("read whether %s sees %s: %w", login, repository, err)
 	}
-	return githubapi.Gate{Hidden: !visible, Held: viewer.AnyPrivate || viewer.Restricted}, nil
+	return githubapi.Gate{Hidden: !visible, Held: viewer.AnyPrivate || viewer.AnyAdmitted || viewer.Restricted}, nil
 }
 
 // login is the signed-in person the request's cookie names, and the caller its access-log line
@@ -829,8 +833,8 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	normalized := filepath.Clean("/" + requestedPath)
 	if isReservedPath(normalized, serverRoots) {
 		// An unknown API path writes its access-log line too, so a client calling a route that
-		// does not exist is visible beside the callers of the routes that do (writeNoRoute).
-		accesslog.HandlerFunc(unmatchedRoute, writeNoRoute)(w, req)
+		// does not exist is visible beside the callers of the routes that do (api.WriteNoRoute).
+		accesslog.HandlerFunc(unmatchedRoute, api.WriteNoRoute)(w, req)
 		return
 	}
 	// No path of the static handler answers a source map, to any caller: a map is read at GET
@@ -1272,32 +1276,14 @@ func contentType(path string) string {
 
 // ───── helpers ──────────────────────────────────────────────────────────────
 
-// writeNoRoute answers the 404 a path under serverRoots that no route serves answers. A path under
-// /api/v2 answers that version's no-route code and points at its own index; every other root
-// answers as /api/v1 always has, and one under /api/v1 carries that version's Deprecation and Link
-// to /api/v2, and Sunset while an end is set and ahead, which endAPIV1 set before the mux ran. A
-// route's gate that answers as a path no route serves (googleSignInHere) writes it directly, so the
-// request's one access-log line is its route's own, as every request's is.
-func writeNoRoute(w http.ResponseWriter, req *http.Request) {
-	code, status, hint := apicode.NotFound.V1Name(), apicode.NotFound.V1Status(), "GET /api/v1 lists every route"
-	if isReservedPath(filepath.Clean("/"+req.URL.Path), apiV2Roots) {
-		code, status, hint = apicode.NoRoute.Name(), apicode.NoRoute.Status(), "GET /api/v2 lists every route"
-	}
-	api.WriteJSON(w, status, map[string]string{
-		"code":  code,
-		"error": "no route for " + req.Method + " " + req.URL.Path,
-		"hint":  hint,
-	})
-}
-
 // googleSignInHere serves next, the sign-in's start or callback, everywhere but on a former
 // address's host, at any port (hostOrigins.atFormer), where it answers the 404 a path no route
-// serves answers (writeNoRoute): a sign-in started there would end at another host, and the server
+// serves answers (api.WriteNoRoute): a sign-in started there would end at another host, and the server
 // no longer serves that address.
 func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		if r.ctx.hosts.atFormer(req) {
-			writeNoRoute(w, req)
+			api.WriteNoRoute(w, req)
 			return
 		}
 		next(w, req)

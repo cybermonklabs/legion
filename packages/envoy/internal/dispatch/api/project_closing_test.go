@@ -35,6 +35,9 @@ func TestSwitchRefusedWhileDevboxTokenLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	broker := &httptest.Server{Listener: listener, Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answerClosingRegressionFence(t, w, r, unavailable.Load()) {
+			return
+		}
 		project := r.URL.Query().Get("project")
 		switch project {
 		case key:
@@ -75,7 +78,8 @@ func TestSwitchRefusedWhileDevboxTokenLive(t *testing.T) {
 	broker.Start()
 	t.Cleanup(broker.Close)
 
-	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{store: database, agentSecretsURL: broker.URL})
+	confirmers := closingRegressionConfirmers()
+	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{store: database, agentSecretsURL: broker.URL, closingConfirmers: confirmers})
 	createSuggestionProject(t, handler, key)
 	createSuggestionProject(t, handler, other)
 	by := model.Actor{Kind: "user", ID: "alice", Proven: true, Credential: &model.Credential{Scopes: []string{model.ScopePerson}}}
@@ -123,7 +127,7 @@ func TestSwitchRefusedWhileDevboxTokenLive(t *testing.T) {
 	}
 	checkMembership(key, member.ID, false)
 
-	expectRefusal(t, "first switch "+key, switchPrivate(ownerCtx, key, by), http.StatusConflict, "DEVELOPER_BOX_TOKENS_LIVE", key)
+	expectRefusal(t, "first switch "+key, switchPrivate(ownerCtx, key, by), http.StatusConflict, "OUTSIDE_TOKENS_LIVE", key)
 	if readClosing(key, model.ProjectPublic) == nil {
 		t.Fatal("the first switch did not commit the closing start time")
 	}
@@ -134,10 +138,11 @@ func TestSwitchRefusedWhileDevboxTokenLive(t *testing.T) {
 	`, key); err != nil {
 		t.Fatalf("age the closing state: %v", err)
 	}
+	stageClosingRegressionProofs(t, database, key, confirmers)
 	live.Store(1)
-	expectRefusal(t, "switch with one live token", switchPrivate(ownerCtx, key, by), http.StatusConflict, "DEVELOPER_BOX_TOKENS_LIVE", key, "counts 1 live", expiry.Format(time.RFC3339))
+	expectRefusal(t, "switch with one live token", switchPrivate(ownerCtx, key, by), http.StatusConflict, "OUTSIDE_TOKENS_LIVE", key, "counts 1 live", expiry.Format(time.RFC3339))
 	unavailable.Store(true)
-	expectRefusal(t, "switch during broker outage", switchPrivate(ownerCtx, key, by), http.StatusServiceUnavailable, "DEVELOPER_BOX_TOKENS_UNAVAILABLE", key)
+	expectRefusal(t, "switch during broker outage", switchPrivate(ownerCtx, key, by), http.StatusServiceUnavailable, "OUTSIDE_TOKENS_UNAVAILABLE", key)
 	since := readClosing(key, model.ProjectPublic)
 	if since == nil {
 		t.Fatal("the broker outage cleared the closing state")
@@ -145,11 +150,12 @@ func TestSwitchRefusedWhileDevboxTokenLive(t *testing.T) {
 	unavailable.Store(false)
 	live.Store(0)
 	restartClosing.Store(true)
-	expectRefusal(t, "switch after the closing state changed during the broker count", switchPrivate(ownerCtx, key, by), http.StatusConflict, "DEVELOPER_BOX_TOKENS_LIVE", "the closing state of "+key+" changed")
+	expectRefusal(t, "switch after the closing state changed during the broker count", switchPrivate(ownerCtx, key, by), http.StatusConflict, "OUTSIDE_TOKENS_LIVE", "the closing state of "+key+" changed")
 	wantRestart := since.Add(time.Second)
 	if restarted := readClosing(key, model.ProjectPublic); restarted == nil || !restarted.Equal(wantRestart) {
 		t.Fatalf("the refused switch left closing_since for %s at %v, want the restarted closing time %s", key, restarted, wantRestart)
 	}
+	stageClosingRegressionProofs(t, database, key, confirmers)
 
 	response := switchPrivate(ownerCtx, key, by)
 	if response.Code != http.StatusOK {
@@ -164,7 +170,7 @@ func TestSwitchRefusedWhileDevboxTokenLive(t *testing.T) {
 	}
 	checkMembership(key, by.ID, true)
 
-	expectRefusal(t, "first switch "+other, switchPrivate(ownerCtx, other, by), http.StatusConflict, "DEVELOPER_BOX_TOKENS_LIVE")
+	expectRefusal(t, "first switch "+other, switchPrivate(ownerCtx, other, by), http.StatusConflict, "OUTSIDE_TOKENS_LIVE")
 	checkMembership(other, by.ID, true)
 	if err := access.WriteWithBucket(ownerCtx, deps.Store.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
 		_, _, err := access.SetVisibility(ownerCtx, tx, bucket, deps.Events, other, model.ProjectPublic, by)

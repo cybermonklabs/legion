@@ -1,0 +1,8 @@
+{
+  "status": 409,
+  "code": "CONFIRMED_REPOSITORIES_CHANGED",
+  "body": {
+    "code": "CONFIRMED_REPOSITORIES_CHANGED",
+    "error": "repository set changed: added [example/privacy-fixture]; removed []"
+  }
+}

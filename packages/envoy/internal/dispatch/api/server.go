@@ -116,6 +116,10 @@ type Deps struct {
 	Admins []string
 	// AccessAccounts are the verified service-account subjects allowed to read access answers.
 	AccessAccounts []string
+	// ClosingConfirmers binds each declared stopper to its projected-token subject.
+	ClosingConfirmers map[string]string
+	// RepositoryStoppers is the validated repository-scoped set, including ci-exchange.
+	RepositoryStoppers []string
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
 	// from the words a person typed when those words match nothing it found
 	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
@@ -372,7 +376,9 @@ type DepsInput struct {
 	// Admins is the administrator list from DISPATCH_ADMINS. See Deps.
 	Admins []string
 	// AccessAccounts is the service-account list from DISPATCH_ACCESS_ACCOUNTS. See Deps.
-	AccessAccounts []string
+	AccessAccounts     []string
+	ClosingConfirmers  map[string]string
+	RepositoryStoppers []string
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
 	NewIssueLabel   string
@@ -572,6 +578,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentTokens:            input.AgentTokens,
 		Admins:                 input.Admins,
 		AccessAccounts:         input.AccessAccounts,
+		ClosingConfirmers:      input.ClosingConfirmers,
+		RepositoryStoppers:     input.RepositoryStoppers,
 		NewIssueLabel:          newIssue.Label,
 		NewIssueSession:        newIssue.Session,
 		SpecForm:               *specForm,
@@ -1461,6 +1469,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// withinSessionScope, writeNeedsASignedInPerson).
 		handler = s.withinProjectScope(route, handler)
 		handler = s.withinSessionScope(route, handler)
+		handler = s.gatePrivacyConfirmer(route, handler)
 		// Outermost of the three, so a machine's credential that names a service and no person,
 		// and that no job entry and no personless account entry minted, is told it may make no
 		// write at all rather than which session the write it tried belongs to. The project check
@@ -1651,7 +1660,11 @@ func (s *server) withViewer(handler http.HandlerFunc) http.HandlerFunc {
 			}
 			if actor, _, err := s.optionalActor(r); err == nil {
 				if viewer, err = s.resolveViewer(r.Context(), actor); err != nil {
-					s.writeHandlerError(w, r, fmt.Errorf("resolve the viewer of the request's caller: %w", err))
+					if route, ok := mountedRoute(r.Context()); ok && strings.Contains(route.Pattern, "/projects/{key}/privacy") {
+						s.writePrivacyError(w, r, err)
+					} else {
+						s.writeHandlerError(w, r, fmt.Errorf("resolve the viewer of the request's caller: %w", err))
+					}
 					return
 				}
 			}

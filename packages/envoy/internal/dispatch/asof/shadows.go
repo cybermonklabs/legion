@@ -238,6 +238,12 @@ var MachineryTables = map[string]string{
 	"search_text_versions_fill": "It holds the cursor of the keyword table's fill and the time the fill reached. " +
 		"That reach decides whether a search at a cut is answered or refused (store.TextVersionsAt). " +
 		"It holds no Dispatch content.",
+	"project_closing_confirmations":         "Live authorization proofs of the current closing generation, never historical project content.",
+	"project_return_confirmations":          "Live handover proofs of the current returned-public generation, never historical project content.",
+	"project_repository_members":            "The current repository membership used by the admission fence, not historical content.",
+	"project_repository_admissions":         "Live name/id authorization fences that narrow current repository visibility, including reads at a cut.",
+	"project_repository_joins":              "Open authorization requests used by the current admission fence, not historical content.",
+	"project_repository_join_confirmations": "Live proofs of open repository joins; readiness is evaluated against the current stopper setting.",
 }
 
 // CutReadTables are the tables that a past-time read reads with no shadow, under a predicate of

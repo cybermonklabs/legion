@@ -774,6 +774,9 @@ func (c *Client) installation(ctx context.Context, owner, repo string) (Installa
 	if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
 		return Installation{}, limited
 	}
+	if status == http.StatusForbidden {
+		return Installation{}, fmt.Errorf("%w: %s/%s", ErrRepositoryUnreadable, owner, repo)
+	}
 	if status != http.StatusOK {
 		return Installation{}, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
 	}
@@ -1253,7 +1256,7 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 		}
 	}
 	if len(asked) == 0 {
-		return cachedToken{}, fmt.Errorf("installation %d grants none of the reads Dispatch asks for (%s), so no token is minted: GitHub answers a mint that names no permission with every permission the installation holds", installationID, strings.Join(slices.Sorted(maps.Keys(readPermissions)), ", "))
+		return cachedToken{}, fmt.Errorf("%w: installation %d grants none of the reads Dispatch asks for (%s), so no token is minted: GitHub answers a mint that names no permission with every permission the installation holds", ErrRepositoryUnreadable, installationID, strings.Join(slices.Sorted(maps.Keys(readPermissions)), ", "))
 	}
 	encoded, err := json.Marshal(struct {
 		Permissions map[string]string `json:"permissions"`
@@ -1268,6 +1271,10 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	}
 	if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
 		return cachedToken{}, limited
+	}
+	if status == http.StatusForbidden || status == http.StatusNotFound {
+		c.grants.forget(installationID)
+		return cachedToken{}, fmt.Errorf("%w: installation %d", ErrRepositoryUnreadable, installationID)
 	}
 	if status != http.StatusCreated {
 		c.grants.forget(installationID)

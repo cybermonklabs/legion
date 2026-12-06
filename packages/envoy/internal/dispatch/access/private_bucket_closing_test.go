@@ -62,7 +62,7 @@ func (r *bucketRig) closingState(key string) (string, *time.Time) {
 // startClosing is StartClosing of project key, as the switch's first transaction runs it.
 func (r *bucketRig) startClosing(key string) func(tx pgx.Tx, w *BucketWrite) error {
 	return func(tx pgx.Tx, w *BucketWrite) error {
-		_, _, err := StartClosing(r.ctx, tx, w, r.broker, key, r.by)
+		_, _, err := StartClosing(r.ctx, tx, w, r.broker, key, r.by, nil)
 		return err
 	}
 }
@@ -370,7 +370,7 @@ func TestTheClosingStateWritesTheBucketKeyBeforeItCommits(t *testing.T) {
 		} {
 			viewing := store.WithViewer(r.ctx, row.viewer)
 			err := WriteWithBucket(viewing, requests.Pool.Begin, r.bucket, func(tx pgx.Tx, w *BucketWrite) error {
-				_, _, err := StartClosing(viewing, tx, w, r.broker, "CLASH", r.by)
+				_, _, err := StartClosing(viewing, tx, w, r.broker, "CLASH", r.by, nil)
 				return err
 			})
 			if !errors.Is(err, ErrSlackChannelShared) || err.Error() != row.want {

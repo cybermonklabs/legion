@@ -64,26 +64,32 @@ func (s *server) putProjectDefaultRepository(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	repo = s.renamedRepo(repo)
+	repositoryID, err := s.repositoryWriteID(r.Context(), r.PathValue("key"), repo)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	project, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, r.PathValue("key"), s.renamedRepo(repo))
+	project, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, r.PathValue("key"), repo, repositoryID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	stored := projectDefaultRepository{Project: project.Key, Repo: project.DefaultRepo}
+	if err := tx.Commit(r.Context()); err != nil {
+		s.writeHandlerError(w, r, repositoryJoinNotReady(err))
+		return
+	}
 	if event == nil {
 		// The row holds this value already. Nothing changed, so nothing is written and no event
 		// is appended; the answer is still the stored value.
 		WriteJSON(w, http.StatusOK, stored)
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.publish(r.Context(), *event)
@@ -98,13 +104,16 @@ func (s *server) putProjectDefaultRepository(w http.ResponseWriter, r *http.Requ
 // The row is read in the transaction that wrote it, so the event carries the row as this write
 // left it, and a key no project carries is 404 PROJECT_NOT_FOUND. repo is the value parseIssueRepo
 // read, under the name renamedRepo gives it.
-func (s *server) writeProjectDefaultRepository(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, repo *string) (model.Project, *model.Event, error) {
+func (s *server) writeProjectDefaultRepository(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, repo *string, repositoryID int64) (model.Project, *model.Event, error) {
 	// The project's owner lock before its row's update, as every projects writer takes them
 	// (createIssue, writeProjectGatedSteps, lockEventOwner): taking the row first and the lock at
 	// the append below would wait, holding the row, on an issue create that holds the lock in its
 	// read phase and waits for the row to number the issue. The lock assigns no transaction id;
 	// the update is the first statement that writes.
 	if err := store.LockOwner(ctx, tx, store.ProjectOwner(key)); err != nil {
+		return model.Project{}, nil, err
+	}
+	if err := s.admitRepositoryWrite(ctx, tx, key, repo, repositoryID); err != nil {
 		return model.Project{}, nil, err
 	}
 	written, err := tx.Exec(ctx, `

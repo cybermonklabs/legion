@@ -1,0 +1,12 @@
+{
+  "status": 200,
+  "code": "",
+  "body": {
+    "project": "PRIV",
+    "state": "public",
+    "closing_since": null,
+    "confirmations": [],
+    "public_since": null,
+    "return_confirmations": []
+  }
+}

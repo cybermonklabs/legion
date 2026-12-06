@@ -1,0 +1,8 @@
+{
+  "status": 503,
+  "code": "DATABASE_UNAVAILABLE",
+  "body": {
+    "code": "DATABASE_UNAVAILABLE",
+    "error": "database unavailable"
+  }
+}

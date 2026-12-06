@@ -1,0 +1,8 @@
+{
+  "status": 404,
+  "code": "PROJECT_NOT_FOUND",
+  "body": {
+    "code": "PROJECT_NOT_FOUND",
+    "error": "project PRIV not found"
+  }
+}

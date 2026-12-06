@@ -38,7 +38,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"default_repository clears it), a blank default_assignee, a step that is none of the three or is named " +
 			"twice, and a default_repository that is not a repository GitHub could hold are 400 INVALID_PROJECT. Every field is " +
 			"written in one transaction. Answers the project as GET /api/v2/projects lists it, with default_assignee " +
-			"where the patch named it. 404 PROJECT_NOT_FOUND for a project that does not exist.",
+			"where the patch named it. 404 PROJECT_NOT_FOUND for a project that does not exist." + repositoryAdmissionDescription,
 		Handler:  s.patchProjectV2,
 		Resource: "projects", Kind: kindItem, Key: "{key}",
 		Body:  requestBody{Kind: bodyJSON, Type: patchProjectV2Input{}},
@@ -50,6 +50,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathProject,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, projectMissingRefusal, projectInputRefusal, assigneeNotSignedInRefusal,
+			repositoryJoinNotReadyRefusal, repositoryIDUnavailableRefusal,
 			{Condition: apicode.DeploymentMemberScoped, Code: apicode.ProjectScopeDeployment},
 		},
 	}

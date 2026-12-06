@@ -83,3 +83,18 @@ func (s *server) getPersonAccessAnswer(w http.ResponseWriter, r *http.Request) {
 	answer.Held = &held
 	WriteJSON(w, http.StatusOK, answer)
 }
+
+// getProjectRepositoriesAnswer uses exactly the access-answer admission check.
+// A confirmer's declaration alone grants no right to read this answer.
+func (s *server) getProjectRepositoriesAnswer(w http.ResponseWriter, r *http.Request) {
+	pool, _, ok := s.accessAnswerQuery(w, r, "", false)
+	if !ok {
+		return
+	}
+	answer, err := s.projectRepositories(r.Context(), pool, r.PathValue("key"))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, answer)
+}

@@ -107,7 +107,8 @@ const viewerSeesSetting = `set_config('dispatch.viewer_sees', `
 // each one's fail-closed default.
 const viewerSettingsSelect = viewerSeesSetting + `$1, true), set_config('dispatch.viewer_person', $2, true), ` +
 	`set_config('dispatch.viewer_open', $3, true), set_config('dispatch.viewer_session', $4, true), ` +
-	`set_config('dispatch.viewer_private', $5, true), set_config('dispatch.viewer_credential', $6, true)`
+	`set_config('dispatch.viewer_private', $5, true), set_config('dispatch.viewer_credential', $6, true), ` +
+	`set_config('dispatch.viewer_admitted', $7, true)`
 
 // ViewerSettingsStatement reports whether sql sends a viewer's settings (plan D2): the settings
 // statement of a request pool in any of its forms (settingsSQL), as a pipeline carries it
@@ -119,7 +120,7 @@ func ViewerSettingsStatement(sql string) bool {
 }
 
 // The index of each of the viewer's settings among the values of its settings statement
-// (viewerSettings.values), $1 to $6 in viewerSettingsSelect's order: settingValues writes each,
+// (viewerSettings.values), $1 to $7 in viewerSettingsSelect's order: settingValues writes each,
 // and queue sends each as its placeholder's argument.
 const (
 	settingSees = iota
@@ -128,6 +129,7 @@ const (
 	settingSession
 	settingPrivate
 	settingCredential
+	settingAdmitted
 	settingCount
 )
 
@@ -232,6 +234,7 @@ func settingValues(viewer model.Viewer) ([settingCount]string, error) {
 		settingSession:    viewer.Session,
 		settingPrivate:    strconv.FormatBool(viewer.AnyPrivate),
 		settingCredential: credential,
+		settingAdmitted:   strconv.FormatBool(viewer.AnyAdmitted),
 	}
 	for index, value := range values {
 		if strings.IndexByte(value, 0) >= 0 {
@@ -246,7 +249,7 @@ func settingValues(viewer model.Viewer) ([settingCount]string, error) {
 func (s *viewerSettings) queue(batch *pgx.Batch) {
 	values := &s.values
 	batch.Queue(settingsSQL[s.form], values[settingSees], values[settingPerson], values[settingOpen],
-		values[settingSession], values[settingPrivate], values[settingCredential])
+		values[settingSession], values[settingPrivate], values[settingCredential], values[settingAdmitted])
 }
 
 // beginWith is the begin query of a transaction a request pool opens with options under these

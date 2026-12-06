@@ -32,13 +32,17 @@ func TestTheSwitchFloorCountsFromTheClosingStatesVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	broker := &httptest.Server{Listener: listener, Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answerClosingRegressionFence(t, w, r, false) {
+			return
+		}
 		counts.Add(1)
 		WriteJSON(w, http.StatusOK, map[string]any{"project": key, "live_tokens": 0, "last_expires_at": nil, "counted": "outside", "daemon_listed": false})
 	})}}
 	broker.Start()
 	t.Cleanup(broker.Close)
 
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, agentSecretsURL: broker.URL})
+	confirmers := closingRegressionConfirmers()
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, agentSecretsURL: broker.URL, closingConfirmers: confirmers})
 	createSuggestionProject(t, handler, key)
 	by := model.Actor{Kind: "user", ID: "alice", Proven: true, Credential: &model.Credential{Scopes: []string{model.ScopePerson}}}
 	ownerCtx := store.WithViewer(ctx, personViewer(t, database, by.ID))
@@ -120,7 +124,7 @@ func TestTheSwitchFloorCountsFromTheClosingStatesVisibility(t *testing.T) {
 		t.Fatalf("closing_since = %v, closing_seen_at = %v; want a closing state stamped no earlier than the gate release at %s", since, seen, released)
 	}
 	wantEarliest := seen.Add(developerBoxSettle).UTC().Format(time.RFC3339Nano)
-	expectRefusal(t, "first switch after the closing commit", response, http.StatusConflict, "DEVELOPER_BOX_TOKENS_LIVE", key)
+	expectRefusal(t, "first switch after the closing commit", response, http.StatusConflict, "OUTSIDE_TOKENS_LIVE", key)
 	if count := counts.Load(); count != 0 {
 		t.Fatalf("the first switch asked the broker %d times before the floor, want none", count)
 	}
@@ -130,7 +134,7 @@ func TestTheSwitchFloorCountsFromTheClosingStatesVisibility(t *testing.T) {
 	`, key, oldSeconds); err != nil {
 		t.Fatalf("backdate the closing start but leave its visibility stamp young: %v", err)
 	}
-	expectRefusal(t, "switch with a young visibility stamp and an old closing start", switchPrivate(), http.StatusConflict, "DEVELOPER_BOX_TOKENS_LIVE", wantEarliest)
+	expectRefusal(t, "switch with a young visibility stamp and an old closing start", switchPrivate(), http.StatusConflict, "OUTSIDE_TOKENS_LIVE", wantEarliest)
 	readClosing(model.ProjectPublic)
 	if count := counts.Load(); count != 0 {
 		t.Fatalf("the switch with a young visibility stamp asked the broker %d times, want none", count)
@@ -141,6 +145,7 @@ func TestTheSwitchFloorCountsFromTheClosingStatesVisibility(t *testing.T) {
 	`, key, oldSeconds); err != nil {
 		t.Fatalf("age the visibility stamp past the floor: %v", err)
 	}
+	stageClosingRegressionProofs(t, database, key, confirmers)
 	if response := switchPrivate(); response.Code != http.StatusOK {
 		t.Fatalf("switch after the visibility stamp aged past the floor = %d %s, want 200", response.Code, response.Body.String())
 	}
@@ -169,7 +174,7 @@ func TestTheSwitchFloorCountsFromTheClosingStatesVisibility(t *testing.T) {
 	if since == nil || seen == nil || !seen.After(*since) {
 		t.Fatalf("retry left closing_since = %v, closing_seen_at = %v; want a stamp after the closing start", since, seen)
 	}
-	expectRefusal(t, "switch that found an unset visibility stamp", response, http.StatusConflict, "DEVELOPER_BOX_TOKENS_LIVE", seen.Add(developerBoxSettle).UTC().Format(time.RFC3339Nano))
+	expectRefusal(t, "switch that found an unset visibility stamp", response, http.StatusConflict, "OUTSIDE_TOKENS_LIVE", seen.Add(developerBoxSettle).UTC().Format(time.RFC3339Nano))
 	if count := counts.Load(); count != 1 {
 		t.Fatalf("the switch that found an unset visibility stamp raised the broker count requests to %d, want one", count)
 	}

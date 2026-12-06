@@ -1,0 +1,23 @@
+{
+  "status": 200,
+  "code": "",
+  "body": {
+    "project": "PRIV",
+    "state": "public",
+    "closing_since": null,
+    "confirmations": [],
+    "public_since": "2026-01-01T00:00:00.000000000Z",
+    "return_confirmations": [
+      {
+        "stopper": "daemon",
+        "public_since": "2026-01-01T00:00:00.000000000Z",
+        "confirmed_at": "2026-01-01T00:00:00.000001000Z"
+      },
+      {
+        "stopper": "store-fence",
+        "public_since": "2026-01-01T00:00:00.000000000Z",
+        "confirmed_at": "2026-01-01T00:00:00.000002000Z"
+      }
+    ]
+  }
+}

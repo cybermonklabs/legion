@@ -1,0 +1,8 @@
+{
+  "status": 409,
+  "code": "CLOSING_STATE_CHANGED",
+  "body": {
+    "code": "CLOSING_STATE_CHANGED",
+    "error": "project PRIV is not closing at 2026-01-01T00:00:00.000000000Z"
+  }
+}

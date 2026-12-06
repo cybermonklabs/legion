@@ -137,6 +137,23 @@ func (g *proxyGitHub) readsSince(n int) []string {
 	return slices.Clone(g.reads[n:])
 }
 
+// These are staged fixture identities, not a production admission path. Keep
+// the fixture's closed-period repository sources consistent before its deferred
+// membership triggers run at the end of the seed transaction.
+const proxyFixtureAdmissions = `
+	insert into project_repository_admissions(project_key,repository,repository_id,admitted_via)
+	select p.key, members.repository, abs(hashtextextended(members.repository,0) % 9007199254740991)+1, 'closing'
+	from projects p cross join lateral (
+		select p.default_repo as repository union select i.repo from issues i where i.project_key=p.key
+	) members where members.repository is not null and (p.visibility='private' or p.closing_since is not null)
+	on conflict do nothing;
+	insert into project_repository_members(project_key,repository)
+	select p.key,members.repository from projects p cross join lateral (
+		select p.default_repo as repository union select i.repo from issues i where i.project_key=p.key
+	) members where members.repository is not null and (p.visibility='private' or p.closing_since is not null)
+	on conflict do nothing;
+`
+
 // seedProxyProjects writes the proxy rows' people, projects and issues. With private, PRIV and
 // PRIV2 are private, PRIV's list names proxyListed, PUB's names proxyLimited, and proxyLimited is
 // a limited member; without it every project is public and every person a full member.
@@ -168,7 +185,7 @@ func seedProxyProjects(t *testing.T, private bool) *store.Store {
 			('PRIV-4', 'PRIV', 4, 'Names %[9]s', '{"kind":"user","id":"%[1]s"}', 'd', null, '%[9]s', 'done'),
 			('PRIV-5', 'PRIV', 5, 'Names %[12]s', '{"kind":"user","id":"%[1]s"}', 'e', null, '%[12]s', 'triage'),
 			('PRIV-6', 'PRIV', 6, 'Under PRIV-5', '{"kind":"user","id":"%[1]s"}', 'f', 'PRIV-5', null, 'triage');
-	`, proxyOwner, proxyOpen, proxyListed, proxyLimited, kind, visibility, repoPrivDefault, repoPub, repoBoth, repoPrivParent, repoPriv, repoPrivChain)); err != nil {
+	`, proxyOwner, proxyOpen, proxyListed, proxyLimited, kind, visibility, repoPrivDefault, repoPub, repoBoth, repoPrivParent, repoPriv, repoPrivChain)+proxyFixtureAdmissions); err != nil {
 		t.Fatalf("seed the proxy rows' projects: %v", err)
 	}
 	return database
@@ -253,7 +270,7 @@ func newProxyRows(t *testing.T, private bool, seeds ...string) proxyRows {
 	fake := &proxyGitHub{}
 	database := seedProxyProjects(t, private)
 	for _, seed := range seeds {
-		if _, err := database.Pool.Exec(context.Background(), seed); err != nil {
+		if _, err := database.Pool.Exec(context.Background(), seed+";\n"+proxyFixtureAdmissions); err != nil {
 			t.Fatalf("seed the row's own statements: %v", err)
 		}
 	}
@@ -360,4 +377,41 @@ func TestGitHubProxyEnforcesViewerRepositories(t *testing.T) {
 		rows.requireProxied(t, proxyLimited, repoPubChain, repoPubDefault)
 		rows.requireHidden(t, proxyLimited, repoPrivOnly)
 	})
+}
+
+func TestTheGitHubProxyHoldsAdmittedRepositoryNames(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"closing", "private", "reusedNameOfAnotherPrivateProject"} {
+		t.Run(state, func(t *testing.T) {
+			database := seedProxyProjects(t, false)
+			seed := `update projects set closing_since=statement_timestamp() where key='PRIV';
+				insert into project_repository_admissions(project_key,repository,repository_id,admitted_via)
+				values('PRIV','acme/none',810201,'closing');`
+			if state == "private" {
+				seed += `update projects set visibility='private',closing_since=null where key='PRIV';`
+			}
+			if state == "reusedNameOfAnotherPrivateProject" {
+				seed += `update projects set visibility='private',default_repo='acme/none' where key='PRIV2';
+					insert into project_repository_admissions(project_key,repository,repository_id,admitted_via)
+					values('PRIV2','acme/none',810202,'closing');`
+			}
+			if _, err := database.Pool.Exec(t.Context(), seed+proxyFixtureAdmissions); err != nil {
+				t.Fatal(err)
+			}
+			fake := &proxyGitHub{}
+			rows := proxyRows{handler: proxyRouter(t, database, fake), fake: fake}
+			rows.uninstalled = proxyRead(t, rows.handler, proxyOpen, repoUninstalled)
+			rows.requireHidden(t, proxyOpen, repoNone)
+			rows.requireProxied(t, proxyOpen, repoPub)
+			// Closing alone must hold an off-repository redirect too, without
+			// relying on AnyPrivate to turn on the held-repository transport.
+			if state == "closing" {
+				_, before := fake.asked()
+				got := proxyRead(t, rows.handler, proxyOpen, repoOld)
+				if read := fake.readsSince(before); got != rows.uninstalled || slices.Contains(read, "GET /repos/"+repoNew+"/pulls/1") {
+					t.Fatalf("closing admission did not hold redirect: %s, reads %v", got, read)
+				}
+			}
+		})
+	}
 }
