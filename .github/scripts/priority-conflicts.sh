@@ -15,20 +15,23 @@
 #     is stacked on gets the verdict its merge group will get (the test merge keeps the change's
 #     own commits, which a stacked priority pull request shares, and the squash does not). A
 #     commit that is no merge is refused.
-#   * merge_group: the commits from merge_group.base_sha, the group's parent, to GITHUB_SHA, the
-#     group's head. Main's queue squashes each pull request into one commit whose subject ends
-#     with ` (#<number>)`, and builds each group on the group in front of it, so a group holds one
-#     commit today; every commit of the range is read all the same. A commit whose subject names
-#     no pull request is refused, and so is a range that does not hold the pull request the
-#     group's branch (merge_group.head_ref) names.
+#   * merge_group: the commits from main's commit under the group, the merge base of GITHUB_SHA
+#     with origin's main, which .github/scripts/edited-migrations-base.sh finds in the fetched
+#     repository below, to GITHUB_SHA, the group's head. Main's queue squashes each pull request
+#     into one commit whose subject ends with ` (#<number>)`, and builds each group on the group in
+#     front of it, so the range holds the group's own pull request and every entry ahead of it that
+#     has not merged yet: the queue lands those with this group when this group passes, so each is
+#     checked here (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Every commit of
+#     the range is read. A commit whose subject names no pull request is refused, and so is a range
+#     that does not hold the pull request the group's branch (merge_group.head_ref) names.
 #   * any other event, a dispatched run: nothing lands from it, so it passes and reads nothing.
 #
 # What it is checked against: every open pull request labelled `priority` that is approved
 # (reviewDecision APPROVED) or in the merge queue, read through GitHub's GraphQL API, whose budget
 # is apart from the REST one the rest of CI spends, a page of 100 at a time until the last. A
-# change whose every pull request carries the label passes. One of the change's own pull requests
-# is passed over, and in a merge group so is a queued priority pull request that stands in a group
-# in front of this one (the queue's branches say which, below), since it lands first.
+# change whose every pull request carries the label passes. Each of the change's own pull requests
+# is passed over: in a merge group that is every pull request whose commit the range holds, a
+# priority one that is an entry ahead among them, since it lands with the group.
 #
 # What counts as the change's conflict with one of them, P, in up to four git merge-tree runs,
 # between refs named `change`, `priority` and `landed`, so git labels the conflicts of any two of
@@ -55,8 +58,12 @@
 #      too where step 1 lists other stages for it, each with its mode and blob, than step 2 lists
 #      for the same path and for the file the change renamed it from, where it did.
 # A conflict the change adds fails the check, naming P and the files; where git names no file, it
-# fails all the same. Every path is merged, so file/directory, rename and delete conflicts count as
-# content ones do. Where P is stale, step 3 errs toward failing in one known case, and the remedy
+# fails all the same. The remedy names the pull request that must merge main and resolve the
+# conflict: on a merge group of several pull requests, each whose own commit adds the conflict,
+# judged by the same steps on the commit before it in the range (`blame`, below), and every pull
+# request of the group where none adds it alone. Every path is merged, so file/directory, rename
+# and delete conflicts count as content ones do. Where P is stale, step 3 errs toward failing in
+# one known case, and the remedy
 # is the same as for a real conflict, to wait for P: a change that resolves one of P's conflicts
 # with the base by taking P's text (git cannot apply that edit to the conflict markers). A path
 # that really ends with `~change`, `~priority` or `~landed` is reported without that end.
@@ -67,9 +74,10 @@
 # history, at whatever depth it lies below a head that has not merged main for weeks, so the fetch
 # is not shallow; git merge-tree fetches the contents of the files it merges as it needs them.
 # Main's whole history read that way was 16 MB and took 1.8 s from a development machine on
-# 2026-11-26, and the job log prints the seconds the fetch and each pull request's merges took. A
-# run where no priority pull request but the one its event names is approved or queued fetches
-# nothing.
+# 2026-11-26, and the job log prints the seconds the fetch and each pull request's merges took. On
+# a merge group, edited-migrations-base.sh then fetches main's tip into the same repository to
+# find the range's base. A run where no priority pull request but the one its event names is
+# approved or queued fetches nothing.
 #
 # A read it could not make fails the check rather than pass it, saying what it could not read: a
 # label read GitHub refused at every attempt gh-read.sh's gh_read made, an answer that is not the
@@ -95,8 +103,9 @@ set -euo pipefail
 shopt -s inherit_errexit
 # sort compares the NUL-separated path lists byte for byte.
 export LC_ALL=C
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/gh-read.sh
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gh-read.sh"
+source "$script_dir/gh-read.sh"
 
 # error <text>: one ::error:: line, escaped as a workflow command's data must be, since a title or
 # a path can hold a percent sign.
@@ -126,8 +135,7 @@ temp=${RUNNER_TEMP:?RUNNER_TEMP must name the temporary directory of the runner}
 [[ $head =~ ^[0-9a-f]{40}$ ]] || fail "GITHUB_SHA '$head' is no commit"
 
 # The branch main's queue builds a group on, gh-readonly-queue/<base>/pr-<number>-<parent sha>,
-# whose one group names the pull request's number: read from the merge group's head_ref, and from
-# the queue's branches below.
+# whose one group names the pull request's number: read from the merge group's head_ref.
 queue_branch='gh-readonly-queue/.+/pr-([0-9]+)-[0-9a-f]{40}'
 
 if [ "$event_name" = pull_request ]; then
@@ -142,11 +150,9 @@ else
     fail "merge_group.head_ref '$head_ref' names no queued pull request (want refs/heads/gh-readonly-queue/<base>/pr-<number>-<40 hex>)"
   fi
   number=${BASH_REMATCH[2]}
-  base=$(jq -r '.merge_group.base_sha // ""' "$event")
-  [[ $base =~ ^[0-9a-f]{40}$ ]] || fail "merge_group.base_sha '$base' is no commit"
   target=$(jq -r '.merge_group.base_ref // "" | ltrimstr("refs/heads/")' "$event")
   change="the merge group of #$number"
-  remedy="merge ${target:-its base branch} into #$number's branch, resolve the conflict and queue #$number again"
+  # The remedy names the pull requests whose commits add the conflict (blame, below).
 fi
 unread="so this check cannot tell whether $change conflicts with a priority pull request, and fails rather than pass unread"
 
@@ -193,10 +199,9 @@ while :; do
   after=$next
 done
 # Each priority pull request, once, though a page boundary that moved between two reads lists it
-# twice: its number, title and head, whether it is in the merge queue, and whether it is approved
-# or queued.
+# twice: its number, title and head, and whether it is approved or queued.
 pulls=$(jq -s -c 'unique_by(.number)
-  | map({number, title, head: .headRefOid, queued: .isInMergeQueue,
+  | map({number, title, head: .headRefOid,
          landing: (.reviewDecision == "APPROVED" or .isInMergeQueue)})' \
   "$work/nodes")
 
@@ -248,17 +253,29 @@ if [ "$event_name" = pull_request ]; then
   change_commit=$(git -C "$repo" commit-tree -p "$base" -m "$change, squashed" "$head^{tree}") ||
     fail "git could not write $change as one commit on its base, $unread"
 else
-  git -C "$repo" merge-base --is-ancestor "$base" "$head" ||
-    fail "merge_group.base_sha $base is not below the group's head $head, so this check cannot tell which commits $change holds"
+  # Main's commit under the group: edited-migrations-base.sh run in the fetched repository, whose
+  # HEAD it reads as the group's head. What it says goes to stdout when it answers, and to stderr,
+  # its ::error:: line among it, when it does not.
+  git -C "$repo" update-ref --no-deref HEAD "$head" ||
+    fail "git could not point the fetched repository's HEAD at $head, $unread"
+  if ! base=$(cd "$repo" && GITHUB_EVENT_NAME=merge_group GITHUB_SHA="$head" \
+    "$script_dir/edited-migrations-base.sh" 2> "$work/base.log"); then
+    cat "$work/base.log" >&2
+    fail "edited-migrations-base.sh could not find main's commit under $change, $unread"
+  fi
+  cat "$work/base.log"
   change_commit=$head
   log=$(git -C "$repo" log --format='%H %s' "$base..$head")
   [ -n "$log" ] || fail "$change holds no commit between its base $base and its head $head"
   squash='\(#([0-9]+)\)$'
   own=()
+  # Each commit of the range and the pull request it squashes, as `<sha> <number>`, newest first.
+  entries=()
   while read -r sha subject; do
     [[ $subject =~ $squash ]] ||
       fail "commit $sha of $change, '$subject', names no pull request: main's queue squashes each pull request into a commit whose subject ends with (#<number>), so this check cannot tell which pull requests the group holds"
     own+=("${BASH_REMATCH[1]}")
+    entries+=("$sha ${BASH_REMATCH[1]}")
   done <<<"$log"
   [[ " ${own[*]} " == *" $number "* ]] ||
     fail "the commits of $change name ${own[*]/#/#} and not #$number, the pull request its branch $head_ref names"
@@ -471,29 +488,52 @@ judge() {
   cp "$work/caused.first" "$work/caused"
 }
 
-# In a merge group, the priority pull requests of the groups in front of this one, which land
-# first. The queue keeps each group's branch at the group's head while it builds it, and takes a
-# pull request out when its head moves. So a queued priority pull request whose branch's tip is
-# this group's base or below it, a squash commit whose subject ends with its number, stands in
-# front with the head read above. Read from the public repository with no credential, which
-# spends none of the API budget.
-ahead=()
-if [ "$event_name" = merge_group ]; then
-  if ! queue=$(gh_read git -C "$repo" ls-remote origin 'refs/heads/gh-readonly-queue/*'); then
-    fail "git could not list the merge queue's branches of $server/$repository.git, $unread"
+# blame <number> <head>: on a merge group of several pull requests, the pull requests whose own
+# commit adds the conflict with priority pull request <number> at <head>, each commit judged as
+# `judge` judges the change, on the commit before it in the range, oldest first; every pull
+# request of the group where none adds it alone. Sets `culprits`, and leaves the group's own
+# base, commit, renames and $work/caused as they were.
+blame() {
+  local pull=$1 pull_head=$2 i sha entry_pull
+  local group_base=$base group_commit=$change_commit group_change=$change
+  culprits=()
+  cp "$work/caused" "$work/caused.group"
+  for ((i = ${#entries[@]} - 1; i >= 0; i--)); do
+    sha=${entries[i]% *}
+    entry_pull=${entries[i]#* }
+    base=$(git -C "$repo" rev-parse --verify "$sha^1") ||
+      fail "git could not read the commit before $sha in $group_change, $unread"
+    change_commit=$sha
+    change="the commit of #$entry_pull"
+    renamed_from=()
+    renames_read=''
+    judge "$pull" "$pull_head"
+    [ "$verdict" = clean ] || culprits+=("$entry_pull")
+  done
+  base=$group_base
+  change_commit=$group_commit
+  change=$group_change
+  renamed_from=()
+  renames_read=''
+  cp "$work/caused.group" "$work/caused"
+  if [ "${#culprits[@]}" -eq 0 ]; then
+    for ((i = ${#entries[@]} - 1; i >= 0; i--)); do
+      culprits+=("${entries[i]#* }")
+    done
   fi
-  while read -r tip ref; do
-    [[ $tip =~ ^[0-9a-f]{40}$ && $ref =~ ^refs/heads/${queue_branch}$ ]] || continue
-    pull=${BASH_REMATCH[1]}
-    jq -e --argjson number "$pull" 'any(.[]; .number == $number and .queued)' <<<"$pulls" > /dev/null ||
-      continue
-    git -C "$repo" cat-file -e "$tip^{commit}" 2> /dev/null || continue
-    git -C "$repo" merge-base --is-ancestor "$tip" "$base" || continue
-    if [[ $(git -C "$repo" log -1 --format=%s "$tip") == *"(#$pull)" ]]; then
-      ahead+=("$pull")
-    fi
-  done <<<"$queue"
-fi
+}
+
+# listed_pulls <number>...: the numbers as `#a`, `#a and #b` or `#a, #b and #c`.
+listed_pulls() {
+  local text="#$1"
+  shift
+  while [ $# -gt 1 ]; do
+    text+=", #$1"
+    shift
+  done
+  [ $# -eq 0 ] || text+=" and #$1"
+  echo "$text"
+}
 
 checked=0
 conflicts=0
@@ -502,10 +542,6 @@ for candidate in "${candidates[@]}"; do
   pull_head=${candidate#* }
   if [[ " ${own[*]} " == *" $pull "* ]]; then
     echo "#$pull is a pull request of $change itself."
-    continue
-  fi
-  if [[ " ${ahead[*]} " == *" $pull "* ]]; then
-    echo "#$pull stands in a group in front of $change, so it lands first."
     continue
   fi
   checked=$((checked + 1))
@@ -522,7 +558,20 @@ for candidate in "${candidates[@]}"; do
   else
     where="in a conflict git names no file for"
   fi
-  error "$change conflicts with priority pull request #$pull ($(title_of "$pull")) $where. A priority pull request merges first: wait for #$pull to merge, then $remedy."
+  through=''
+  if [ "$event_name" = merge_group ]; then
+    culprits=("$number")
+    [ "${#entries[@]}" -le 1 ] || blame "$pull" "$pull_head"
+    them=$(listed_pulls "${culprits[@]}")
+    if [ "${#culprits[@]}" -eq 1 ]; then
+      [ "${culprits[0]}" = "$number" ] || through=", through the commit of $them"
+      remedy="merge ${target:-its base branch} into $them's branch, resolve the conflict and queue $them again"
+    else
+      through=", through the commits of $them"
+      remedy="merge ${target:-its base branch} into the branch of each of $them, resolve the conflict and queue each again"
+    fi
+  fi
+  error "$change conflicts with priority pull request #$pull ($(title_of "$pull")) $where$through. A priority pull request merges first: wait for #$pull to merge, then $remedy."
 done
 
 [ "$conflicts" -eq 0 ] || exit 1

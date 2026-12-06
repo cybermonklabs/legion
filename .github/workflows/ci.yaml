@@ -308,8 +308,11 @@ jobs:
       actions: read
       checks: write
     steps:
-      # The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources and
-      # the ci-ok-report action, so the .github cone is the whole checkout it needs.
+      # The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources, the
+      # edited-migrations-base.sh it runs on a merge group (for main's commit under the group, from
+      # which it reads the group's range: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against)
+      # with the fetch helper that script runs, and the ci-ok-report action, so the .github cone is
+      # the whole checkout it needs.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
@@ -1020,6 +1023,8 @@ jobs:
           sparse-checkout: .github
           persist-credentials: false
 
+      # pr-title-check.sh checks the text of every pull request the run lands: on a merge group the
+      # entries ahead of the group's own among them. The step fails when any fails.
       # why: .github/ci-notes/ci.md#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts
       # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       - name: Check the pull request's title, body, branch name, commits, comments and reviews
@@ -1027,9 +1032,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
-        run: |
-          payload=$("$GITHUB_WORKSPACE/.github/scripts/find-pr-payload.sh")
-          GITHUB_EVENT_PATH="$payload" "$GITHUB_WORKSPACE/.github/scripts/check-pr-text.sh"
+        run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'
 
   # why: .github/ci-notes/ci.md#the-private-names-job-on-a-merge-group
   private-names:

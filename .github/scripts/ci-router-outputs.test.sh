@@ -799,8 +799,8 @@ check "a scheduled run then keys on its commit, the group a dispatch of main at 
 
 echo "case: a generation step handed no merge base fails the branch, pull-request and merge-group cases"
 # The generation step's own line: the restore of the base's cached filters names the same
-# expression in its `if:` and its key. The copy reads the merge group event's own base, as main's
-# generation step read it before the base step ran on a merge group.
+# expression in its `if:` and its key. The copy is a generation step that reads the merge group
+# event's own base_sha and no step's commit.
 broken=$(copy_with "$work/no-merge-base" ci.yaml \
   'CI_FILTERS_BASE: ${{ steps.base.outputs.sha }}' \
   'CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha }}')
@@ -812,7 +812,7 @@ check "  and a merge group hands it the head of the group ahead" \
   "$(is "$(generate_step_of "$broken" --event merge_group --base "$merge_base" --group-base "$group_ahead")" "filters-base=$group_ahead")"
 
 echo "case: a generation step that reads the merge group event's base first fails the merge-group case"
-# The expression main's generation step held before a merge group was measured from main.
+# The copy is a generation step that reads the merge group event's own base_sha first.
 broken=$(copy_with "$work/group-event-base" ci.yaml \
   'CI_FILTERS_BASE: ${{ steps.base.outputs.sha }}' \
   'CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}')

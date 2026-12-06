@@ -21,8 +21,9 @@
 #   * a merge group: the merge base of HEAD with main, the commit of main's first-parent line
 #     under the group. The queue builds each group on the head of the group ahead of it, so the
 #     first parent would check the group's own entry alone; from main a group checks every entry
-#     ahead of it too, so a group that passes has checked every entry it lands, which the queue
-#     relies on when it merges the entries ahead of a passing group whose own groups failed
+#     ahead of it too, so a group that passes has checked every entry it lands. With the queue's
+#     `HEADGREEN` grouping, the queue merges the entries ahead of a passing group whose own groups
+#     failed, and this is what makes that safe
 #     (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Once the group ahead has
 #     merged, main's tip is that group's head, and that is the base.
 #   * a workflow_dispatch that names migration-base: that commit. The bypass check

@@ -68,9 +68,10 @@ queue's branch, or refs/heads/main for any other event; --sha to forty 1s; --run
 the run is measured against, forty 3s by default: the commit the `base` step finds - the first
 parent of a pull request's merge commit, the merge base with main on a merge group and on a
 dispatch. --pull-base is the pull request event's own base.sha, --base by default, which is older
-than the first parent when main has moved since the branch's base (98 of 149 pull-request runs on
-2026-11-26). --group-base is the merge group event's own base_sha, --base by default: the head of
-the group ahead of it, for any group behind the queue's front. --step-outputs gives the outputs of
+than the first parent whenever main has moved since the branch's base
+(.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). --group-base is the merge group
+event's own base_sha, --base by default: the head of the group ahead of it, for any group behind
+the queue's front. --step-outputs gives the outputs of
 the changes job's step <id> as that step wrote them, a GITHUB_OUTPUT file of `<name>=<value>`
 lines, in place of running or modelling it (the generate step's, for one: ci-filters-generate.sh
 writes every_filter=true there when it falls open). --filter-step prints whether the filter step
