@@ -538,7 +538,7 @@ Then it prints each measure, by the name this page gives it, with its mean over 
 These are the measures of the spec's R4, each over the window, in a run's output and in a window's own scorecard.
 
 - **`done`**: the issues that reach `done` in the window.
-  It counts only the issues of the window's project that stood in Legion's line at some moment of the window's reach, at `todo` with the `legion` label or entered with a tree in the workflow, in a run and in a window's record alike.
+  It counts only the issues of the window's project that stood in Legion's line at some moment of the window's reach, at `todo` with the `legion` label, entered with a tree in the workflow, or held by the daemon with no label of its own (a child that the daemon's lines show working or leaving the workflow), in a run and in a window's record alike.
   An issue that never reached the line is no work a rule could move, and another project's issue is in the window only as a blocker or a parent.
   An issue is done at the moment the daemon took it out of the workflow at `done` or moved it to `done`, and a later write of `done` in Dispatch is that same close.
   Where Dispatch shows the issue leaving `done` after that moment and reaching it again, the last close counts, and where the daemon shows no `done`, Dispatch's own moment does.

@@ -544,17 +544,20 @@ func recordedDone(in *window.Issue) time.Time {
 // stoodInLine says whether in is an issue of w's project that stood in Legion's line at some
 // moment of the window's reach: one the reader recorded entering the workflow
 // (window.IssueTimeline.Entries), at todo with the project's label or with a tree that stands in
-// the workflow, or one whose status course shows it at todo with that label (labelledTodo), which
-// a window written by hand gives in place of the entries. Only such an issue counts in the issues
-// done (Course.InLine), on the record and on a run alike: R2's input is each issue's arrival in
-// the line, so an issue that never arrived is no work the simulator runs and no rule moves it,
-// and another project's issue is in the window only as a blocker or a parent.
+// the workflow; one whose status course shows it at todo with that label (labelledTodo), which a
+// window written by hand gives in place of the entries; and one the daemon held with no entry of
+// the reader's, a child released with no label of its own, which the daemon's own lines show
+// working (window.IssueTimeline.Segments) or leaving the workflow (window.IssueTimeline.Leaves),
+// as a run's arrivals read it (arrivalOf). Only such an issue counts in the issues done
+// (Course.InLine), on the record and on a run alike: R2's input is each issue's arrival in the
+// line, so an issue that never arrived is no work the simulator runs and no rule moves it, and
+// another project's issue is in the window only as a blocker or a parent.
 func stoodInLine(w window.Window, in *window.Issue) bool {
 	if in.Project != w.Project {
 		return false
 	}
 	_, todo := labelledTodo(in)
-	return todo || len(in.Timeline.Entries) > 0
+	return todo || len(in.Timeline.Entries) > 0 || len(in.Timeline.Segments) > 0 || len(in.Timeline.Leaves) > 0
 }
 
 // leftDone says whether a leave of the workflow at status reaches done: a leave that puts the

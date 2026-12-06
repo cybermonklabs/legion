@@ -86,6 +86,22 @@ func TestDoneCountsTheIssuesThatStoodInTheLineAtTheirLastClose(t *testing.T) {
 			want: map[string]float64{"done": 3, "doneWithoutWork": 1},
 		},
 		{
+			// ACME-6 is a child released to todo at 10:00 with no label of its own, so the reader
+			// records no entry of it; the daemon held it all the same, and takes it out of the
+			// workflow at done at 10:30: the daemon's leave shows it stood in the line.
+			name: "a child the daemon held with no entry of the reader's",
+			issue: func(opens time.Time) *window.Issue {
+				return &window.Issue{
+					Key: "ACME-6", Project: "ACME",
+					Status:   []window.StatusAt{{At: opens, Status: "todo"}, {At: minutes(opens, 30), Status: "done"}},
+					Labels:   []window.LabelsAt{{At: opens, Labels: []string{}}},
+					Rank:     []window.RankAt{{At: opens, Rank: "z6"}},
+					Timeline: window.IssueTimeline{Leaves: []window.Leave{{At: minutes(opens, 30), Status: "done"}}},
+				}
+			},
+			want: map[string]float64{"done": 3, "doneWithoutWork": 1},
+		},
+		{
 			// The daemon takes ACME-7 out of the workflow at done at 11:00 and Dispatch shows
 			// done at 11:05, the daemon's own write arriving late: one close, at 11:00.
 			name: "a Dispatch write that lags the daemon's leave at done",
