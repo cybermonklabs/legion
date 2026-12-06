@@ -2751,6 +2751,15 @@ non-zero makes xargs exit 123, as does a `docker run` that cannot start its cont
 125); xargs exits 125 when a run is killed and 127 when it cannot start docker at all; each fails
 the step. With no changed `shell` file, xargs runs nothing and the step exits 0.
 
+The step before it, "Pull the actionlint image the ShellCheck gate runs", pulls that image
+through .github/actions/pull-test-images under the same condition, and this step's `IMAGE` is a
+YAML alias of that step's `images:` value, so the job writes the reference once. The action pulls
+again after a fault of the network for up to 120 s and stops at once on a permanent answer; its
+2-minute limit is that bound alone (.github/ci-notes/step-limits.md#the-reading). Each
+`docker run` here passes `--pull=never`, so a fault of ghcr.io fails the pull step, and a
+container then refuses to start (status 125) rather than pull the image a second time with no
+retry.
+
 ## The quality report in the lint job
 
 The last steps of the lint job build tools/quality/cmd/quality and run `quality report`: for each

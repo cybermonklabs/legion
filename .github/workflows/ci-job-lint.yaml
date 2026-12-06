@@ -377,6 +377,15 @@ jobs:
           nested=$(git ls-files ':(glob)**/.gitattributes' | grep -vx '.gitattributes' || true)
           [ -z "$nested" ] || { echo "::error file=.gitattributes::the census lives in the root .gitattributes alone; move these files' lines there:"; printf '%s\n' "$nested"; exit 1; }
 
+      # The image the ShellCheck step below runs, pulled through the action that pulls again after a
+      # fault of the network; that step's `docker run --pull=never` then asks no registry.
+      - name: Pull the actionlint image the ShellCheck gate runs
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+        uses: ./.github/actions/pull-test-images
+        timeout-minutes: 2 # 120 s
+        with:
+          images: &shellcheck-image ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+
       # why: .github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate
       # One ShellCheck process per file, 1 CPU each. A file of 400 KiB or more runs alone, capped
       # at the runner's available memory less 1 GiB; the rest run 32 to a container, capped at
@@ -387,7 +396,7 @@ jobs:
         env:
           STEP_TIMEOUT_MINUTES: 9
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-          IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+          IMAGE: *shellcheck-image
           CHECK: 'for f; do shellcheck --norc --severity=error --format=gcc -- "$f" || { s=$?; [ "$s" = 1 ] || echo "::error file=$f::ShellCheck exited $s on this file"; r=1; }; done; exit "${r:-0}"'
         run: |
           source .github/scripts/gh-read.sh && gh_read git fetch --no-tags --depth=1 --filter=blob:none origin "$BASE"
@@ -396,7 +405,7 @@ jobs:
           git "${scope[@]}" -- ':(attr:quality-class=shell)' > "$RUNNER_TEMP/shell-files"; echo "ShellCheck reads $(tr -cd '\0' < "$RUNNER_TEMP/shell-files" | wc -c) shell-class files"
           : > "$RUNNER_TEMP/alone"; : > "$RUNNER_TEMP/together"; while IFS=$'\t' read -r -d '' size f; do printf '%s\0' "$f" >> "$RUNNER_TEMP/$( [ "$size" -ge 409600 ] && echo alone || echo together )"; done < <(du -0b --files0-from="$RUNNER_TEMP/shell-files")
           read -r jobs cap < <(awk '/^MemAvailable:/ {j = int($2 / 4194304); c = int($2 / 1048576) - 1; print (j < 1 ? 1 : j), (c < 4 ? 4 : c)}' /proc/meminfo); jobs=$(( jobs > $(nproc) ? $(nproc) : jobs ))
-          sc=(docker run --rm --cpus 1 --mount "type=bind,src=$PWD,dst=/repo" -w /repo --entrypoint sh)
+          sc=(docker run --rm --pull=never --cpus 1 --mount "type=bind,src=$PWD,dst=/repo" -w /repo --entrypoint sh)
           a=0; xargs -0 -r -n 1 -a "$RUNNER_TEMP/alone" "${sc[@]}" --memory "${cap}g" --memory-swap "${cap}g" "$IMAGE" -c "$CHECK" sh || a=$?
           xargs -0 -r -n 32 -P "$jobs" -a "$RUNNER_TEMP/together" "${sc[@]}" --memory 4g --memory-swap 4g "$IMAGE" -c "$CHECK" sh && exit "$a"
 

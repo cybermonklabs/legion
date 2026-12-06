@@ -84,6 +84,7 @@ GATE = gate("ci_filters", "ci-filters", runs=[
                      "this check's own answer"),
 ) + reads(*((path, f"check-ci-filters.sh holds its on.push.paths equal to the {name} filter (PUSH_WORKFLOWS)")
             for name, path in PUSH_WORKFLOWS.items()))
+  + pull_test_images(at("ci-filters", "Pull the actionlint image"))
   + setup_go("ci-filters", f"{DAEMON}/go.mod"))
 GATE = with_reads(GATE, [
     Read('**/*.go', "filter ci_filters held **/*.go by hand before the filters were computed: it selected 78 file(s) no other read of this gate declares", but=('**/*_test.go',)),
