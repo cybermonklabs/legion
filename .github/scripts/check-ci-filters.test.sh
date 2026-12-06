@@ -224,6 +224,82 @@ esac
     print("fuzz cache: only deep main saves and prunes; cleanup keeps this attempt, other models, refs and newer entries")
 
 
+def check_merge_group_base(repo):
+    # A merge group's models are selected against main's commit under the group, the commit the
+    # router's filters are measured against (.github/scripts/edited-migrations-base.sh), and not
+    # against the entry ahead of it: main's queue merges every entry ahead of a group on that
+    # group's green (its grouping strategy is HEADGREEN), so a group whose own entry changes no
+    # model still runs the model an entry ahead of it changed. The job's own step runs the real
+    # models command in a queue fixture: main M, then entry A changing the fixture model, then
+    # this group's entry B changing only README.md.
+    select = next(s for s in yaml.safe_load((repo / ".github/workflows/ci-job-formal-models.yaml").read_text())
+                  ["jobs"]["formal-models"]["steps"] if s.get("id") == "select")
+
+    # The fixture is judged on git's defaults and the runner's inputs the case sets, wherever the
+    # harness runs: no inherited git, workspace or runner variable reaches git or the step (a Legion
+    # pod sets core.hooksPath through GIT_CONFIG_COUNT, and names its own workspace and GitHub
+    # credential), as edited-migrations-base.test.sh's fixtures are.
+    clean = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHUB_", "LEGION_", "JJ_", "GH_"))}
+    clean.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
+
+    def git(cwd, *args):
+        return subprocess.run(["git", "-c", "user.name=CI test", "-c", "user.email=ci-test@example.com", *args],
+                              cwd=cwd, env=clean, check=True, capture_output=True, text=True).stdout.strip()
+
+    with TemporaryDirectory() as scratch:
+        tmp = Path(scratch)
+        subprocess.run(["go", "-C", "tools", "build", "-buildvcs=false", "-o", str(tmp / "models"), "./models/cmd/models"],
+                       cwd=repo, check=True, capture_output=True, text=True)
+        origin, work = tmp / "origin.git", tmp / "work"
+        work.mkdir()
+        # The tree the models command reads: the manifest and its models, the modules the Go
+        # tests it names are listed in, and the scripts the step runs.
+        paths = ["README.md", "go.work", "go.work.sum", "tools", "tests/models", "packages/envoy",
+                 "packages/daemon/go.mod", "packages/daemon/go.sum", ".github/ci-tools.yaml", ".github/scripts"]
+        tree = subprocess.run(["git", "archive", "HEAD", "--", *paths], cwd=repo, env=clean, check=True,
+                              capture_output=True).stdout
+        subprocess.run(["tar", "-x", "-C", str(work)], input=tree, check=True)
+        git(work, "init", "-q", "-b", "main")
+        git(work, "add", "-A")
+        git(work, "commit", "-qm", "main")
+        main = git(work, "rev-parse", "HEAD")
+        git(tmp, "init", "-q", "--bare", str(origin))
+        # GitHub serves any commit reachable from a ref by its sha; a bare repository serves only
+        # its tips unless told otherwise.
+        git(origin, "config", "uploadpack.allowReachableSHA1InWant", "true")
+        git(work, "remote", "add", "origin", f"file://{origin}")
+        git(work, "push", "-q", "origin", "main")
+        qnt = work / "tests/models/fixture/fixture.qnt"
+        qnt.write_text(qnt.read_text() + "// entry A changes the fixture model\n")
+        git(work, "commit", "-qam", "entry A: the fixture model")
+        ahead = git(work, "rev-parse", "HEAD")
+        readme = work / "README.md"
+        readme.write_text(readme.read_text() + "\nentry B changes no model\n")
+        git(work, "commit", "-qam", "entry B: no model")
+        head = git(work, "rev-parse", "HEAD")
+        queue = f"refs/heads/gh-readonly-queue/main/pr-2-{ahead}"
+        git(work, "push", "-q", "origin", f"{head}:{queue}")
+        output = tmp / "output"
+        env = dict(clean, RUNNER_TEMP=scratch, GITHUB_OUTPUT=str(output), FUZZ_KEY_PREFIX="formal-models-fuzz-",
+                   MODELS_DEPTH="ci", GITHUB_EVENT_NAME="merge_group", GITHUB_SHA=head, GITHUB_REF=queue,
+                   MERGE_GROUP_BASE=ahead, GITHUB_RUN_ID="100", GITHUB_RUN_ATTEMPT="1")
+        for ids, want, unwanted in (("", "fixture", "airlock"), ("airlock", "airlock", "fixture")):
+            output.write_text("")
+            result = subprocess.run(["bash", "-e", "-c", select["run"]], cwd=work, capture_output=True, text=True,
+                                    env=dict(env, MODEL_IDS=ids))
+            if result.returncode != 0:
+                raise AssertionError(f"merge group, MODEL_IDS={ids!r}: the select step exited "
+                                     f"{result.returncode}: {result.stderr[-2000:]}")
+            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            models = {m["model"] for m in json.loads(outputs["models"])}
+            if want not in models or unwanted in models:
+                raise AssertionError(f"merge group, MODEL_IDS={ids!r}: entry B's matrix holds {sorted(models)}, "
+                                     f"not {want} without {unwanted}; main's commit under the group is {main}, "
+                                     f"the entry ahead {ahead}")
+    print("merge group: the select step measures a group against main's commit under it, so the model an "
+          "entry ahead changed stays in the matrix, and named models stay as named")
+
+
 def check_model_workspace_closure(reads, *, outside_workspace=False):
     with TemporaryDirectory() as scratch, chdir(scratch):
         imports = ["example.com/library/shared"]
@@ -362,6 +438,7 @@ def check_formal_models(filters):
 
     repo = Path.cwd()
     check_fuzz_cache(repo)
+    check_merge_group_base(repo)
     check_model_workspace_closure(reads)
     check_model_workspace_closure(reads, outside_workspace=True)
     check_missing_model_module(reads)
