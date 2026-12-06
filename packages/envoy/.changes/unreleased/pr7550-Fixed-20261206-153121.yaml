@@ -15,4 +15,4 @@ body: |-
   read does.
 time: 2026-12-06T15:31:21Z
 custom:
-    Issue: subjects-reread-waits-for-the-connection-lock
+    Issue: pr7550
