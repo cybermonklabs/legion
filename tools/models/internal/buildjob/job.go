@@ -117,10 +117,15 @@ func List(model manifest.Model, rows []manifest.Row, o Options) (map[string]any,
 			store = &checkpoints{bucket: o.CheckpointBucket, dir: path.Join(o.CheckpointPrefix, model.ID, o.Commit, Slug(r.Name)), options: o.CheckpointMountOptions}
 		}
 		j := job(model, o, r.Heap, d, run, args, store)
-		j["metadata"].(object)["annotations"] = map[string]string{"formal-model/row": r.Name}
-		j["metadata"].(object)["labels"] = map[string]string{"formal-model/row": Slug(r.Name)}
+		j["metadata"].(object)["annotations"] = map[string]string{"formal-model/row": r.Name, "formal-model/commit": o.Commit}
+		j["metadata"].(object)["labels"] = map[string]string{
+			"app.kubernetes.io/name": "formal-model", "formal-model/model": model.ID,
+			"formal-model/commit": o.Commit[:min(len(o.Commit), 40)], "formal-model/row": Slug(r.Name),
+		}
 		template := j["spec"].(object)["template"].(object)["metadata"].(object)
 		template["labels"].(map[string]string)["formal-model/row"] = Slug(r.Name)
+		template["labels"].(map[string]string)["formal-model/model"] = model.ID
+		template["labels"].(map[string]string)["formal-model/commit"] = o.Commit[:min(len(o.Commit), 40)]
 		annotations := map[string]string{"formal-model/row": r.Name}
 		if store != nil {
 			// The GKE Cloud Storage FUSE driver mounts a pod's bucket through a sidecar that this

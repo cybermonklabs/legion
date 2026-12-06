@@ -573,6 +573,61 @@ The caller leaves active Jobs alone and checks `Written` against the invocation 
 
 Who submits each Job, and when, is not the runner's: it starts no controller or service and holds no credential.
 
+#### Scheduled deep Jobs
+
+`models deep-jobs` submits and reconciles deep exhaustive Quint rows that do not run input families.
+It reuses the row Jobs above, with a required compute class, Job service account, ephemeral-storage request and checkpoint bucket, and no runtime class.
+Deployment values are required runtime flags; the command refuses missing or empty required values before any network request.
+For example, in a GitHub Actions job with `permissions: id-token: write`:
+
+```sh
+go -C tools run ./models/cmd/models deep-jobs --mode enroll \
+  --provider '<workload identity provider resource>' \
+  --gcp-service-account '<submitter account email>' \
+  --gcp-project '<manager project>' --cluster-location '<manager location>' \
+  --cluster '<manager cluster>' --namespace '<build namespace>' \
+  --compute-class '<compute class>' --job-service-account '<Job service account>' \
+  --ephemeral-storage '<scratch quantity>' --checkpoint-bucket '<checkpoint bucket>' \
+  --checkpoint-mount-option implicit-dirs --summary "$GITHUB_STEP_SUMMARY"
+```
+
+`enroll` targets `--commit SHA`, defaulting to `HEAD`.
+Omitting `--model` selects every eligible model; repeat it to select models, or add `--row NAME` with exactly one model.
+`reconcile --commit SHA` targets that commit.
+Without `--commit`, `reconcile` discovers commits from both Jobs and durable `row.json` / `outcome.json` objects, following both APIs' pagination.
+It inspects every discovered commit, newest first per model, and reads each older commit's manifest from a temporary archive, fetching that commit from the configured Git origin when a shallow checkout lacks it.
+The command caches each commit's parsed model metadata and removes its tar archive and extracted checkout as soon as manifest loading finishes, including on errors.
+Several models at one commit share that metadata; historical checkouts do not accumulate across the invocation.
+Durable bucket records keep a row discoverable after its Jobs have been removed.
+With no discovered commits, it exits successfully without enrolling `HEAD`.
+`--checkpoint-prefix PATH` optionally selects a relative bucket directory; `--dry-run` reads the APIs but creates and deletes no Job.
+Its summary reports proposed deletions and uses `would-submit`, not `submitted`, for proposed submissions.
+
+A queued or suspended Job remains active and is never duplicated.
+Only a durable `pass` is success; `fail`, `notrun` and `noresult` remain terminal non-passing states.
+An ended Job or durable row record without an outcome is an error that needs operator action, not an automatic retry.
+A row with neither a Job nor a durable record may receive its initial Job, including after a partially submitted enrollment.
+Only `continues` submits another Job automatically; the runner's checkpoint store enforces the remaining proof budget, without a separate Job-count cap.
+An ended Job newer than its outcome cannot inherit that old result.
+Scheduled Jobs omit `ttlSecondsAfterFinished`, so a failed or crashed invocation remains visible instead of expiring and exposing an older pass or continuation.
+The manual `job` renderer keeps its existing TTL default.
+The reconciler leaves every matching Job untouched while any is active, queued or suspended.
+With no active Job, it deletes only the named matching ended Jobs after recognizing an outcome whose `Written` is at or after every matching Job's creation time.
+Missing, unknown, stale or unreadable outcomes preserve the ended Jobs as failure evidence and need operator action.
+A deletion failure is an error and prevents a continuation submission; an already-deleted Job (HTTP 404) counts as retired.
+After retirement, `pass`, `fail`, `notrun` and `noresult` remain authoritative in the bucket, and only `continues` permits another Job.
+Independent rows are still inspected after a failure.
+The command prints every row's state, optionally appends a Markdown summary, and exits `1` for a failed or incomplete row or API error, `2` for usage errors, and `0` only for passing, active, submitted or `would-submit` rows (or empty discovery).
+
+`.github/workflows/formal-models-deep-jobs.yaml` runs enrollment daily at `05:17` UTC and reconciliation hourly at minute `47`, with one serialized submitter job.
+Its manual inputs select the mode, model, commit and row.
+The job itself requests its GitHub OIDC token, exchanges it through Google STS and IAM Credentials with both cloud-platform and userinfo.email scopes, discovers the cluster endpoint and CA, and calls only the Jobs and read-only object APIs.
+It reads no pod or log, writes no bucket object, uses no stored secret, and saves no cache.
+The workflow selects no GitHub Environment.
+Its required repository-level Actions variables are `FORMAL_MODELS_DEEP_WIF_PROVIDER`, `FORMAL_MODELS_DEEP_SERVICE_ACCOUNT`, `FORMAL_MODELS_DEEP_MANAGER_PROJECT`, `FORMAL_MODELS_DEEP_MANAGER_LOCATION`, `FORMAL_MODELS_DEEP_MANAGER_CLUSTER`, `FORMAL_MODELS_DEEP_NAMESPACE`, `FORMAL_MODELS_DEEP_COMPUTE_CLASS`, `FORMAL_MODELS_DEEP_JOB_SERVICE_ACCOUNT`, `FORMAL_MODELS_DEEP_CHECKPOINT_BUCKET` and `FORMAL_MODELS_DEEP_EPHEMERAL_STORAGE`.
+No bucket prefix variable is required; a caller may supply a public literal with the CLI flag.
+
+
 ## Add a model
 
 1. Use the [fixture](fixture/) as an example and put the new model in the directory that matches its scope.

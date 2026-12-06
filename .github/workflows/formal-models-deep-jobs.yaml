@@ -1,0 +1,86 @@
+name: Formal models deep jobs
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+    - cron: "47 * * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Enroll a commit or reconcile existing deep Jobs
+        type: choice
+        options: [enroll, reconcile]
+        default: enroll
+      model:
+        description: Optional model ID (empty selects all eligible models)
+        type: string
+        default: ""
+      commit:
+        description: Optional full commit SHA
+        type: string
+        default: ""
+      row:
+        description: Optional row (requires a model)
+        type: string
+        default: ""
+
+concurrency:
+  group: formal-models-deep-jobs
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  reconcile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    # This job must belong to this file: the identity requires job_workflow_ref == workflow_ref.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: tools/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Reconcile deep proof Jobs
+        env:
+          MODE: ${{ github.event_name == 'schedule' && (github.event.schedule == '47 * * * *' && 'reconcile' || 'enroll') || inputs.mode }}
+          PROVIDER: ${{ vars.FORMAL_MODELS_DEEP_WIF_PROVIDER }}
+          SERVICE_ACCOUNT: ${{ vars.FORMAL_MODELS_DEEP_SERVICE_ACCOUNT }}
+          MANAGER_PROJECT: ${{ vars.FORMAL_MODELS_DEEP_MANAGER_PROJECT }}
+          MANAGER_LOCATION: ${{ vars.FORMAL_MODELS_DEEP_MANAGER_LOCATION }}
+          MANAGER_CLUSTER: ${{ vars.FORMAL_MODELS_DEEP_MANAGER_CLUSTER }}
+          NAMESPACE: ${{ vars.FORMAL_MODELS_DEEP_NAMESPACE }}
+          COMPUTE_CLASS: ${{ vars.FORMAL_MODELS_DEEP_COMPUTE_CLASS }}
+          JOB_SERVICE_ACCOUNT: ${{ vars.FORMAL_MODELS_DEEP_JOB_SERVICE_ACCOUNT }}
+          CHECKPOINT_BUCKET: ${{ vars.FORMAL_MODELS_DEEP_CHECKPOINT_BUCKET }}
+          EPHEMERAL_STORAGE: ${{ vars.FORMAL_MODELS_DEEP_EPHEMERAL_STORAGE }}
+          MODEL: ${{ inputs.model }}
+          COMMIT: ${{ inputs.commit }}
+          ROW: ${{ inputs.row }}
+        run: |
+          args=(
+            --mode "$MODE"
+            --provider "$PROVIDER"
+            --gcp-service-account "$SERVICE_ACCOUNT"
+            --gcp-project "$MANAGER_PROJECT"
+            --cluster-location "$MANAGER_LOCATION"
+            --cluster "$MANAGER_CLUSTER"
+            --namespace "$NAMESPACE"
+            --compute-class "$COMPUTE_CLASS"
+            --job-service-account "$JOB_SERVICE_ACCOUNT"
+            --checkpoint-bucket "$CHECKPOINT_BUCKET"
+            --checkpoint-mount-option implicit-dirs
+            --ephemeral-storage "$EPHEMERAL_STORAGE"
+            --summary "$GITHUB_STEP_SUMMARY"
+          )
+          if [[ -n "$MODEL" ]]; then args+=(--model "$MODEL"); fi
+          if [[ -n "$COMMIT" ]]; then args+=(--commit "$COMMIT"); fi
+          if [[ -n "$ROW" ]]; then args+=(--row "$ROW"); fi
+          go -C tools run ./models/cmd/models deep-jobs "${args[@]}"
