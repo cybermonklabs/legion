@@ -11,10 +11,11 @@ import (
 )
 
 // holdSigningKey is the signing key fingerprint of the row HoldSpecVectors writes. Register needs
-// one; a process that registers within processes.LiveWindow of the row's insert is refused unless
-// its key set shares it (processes.ErrKeySetMismatch), since admit compares only live peers and the
-// row's heartbeat is never renewed, so a test that holds the pass registers no process of its own
-// meanwhile.
+// one. Within processes.LiveWindow of the row's insert, admit refuses a process whose key set does
+// not share it (processes.ErrKeySetMismatch), since it compares only live peers and the row's
+// heartbeat is never renewed; Register waits on that refusal until the row lapses, so a process
+// that registers meanwhile starts only once LiveWindow has passed since the insert. A test that
+// holds the pass registers no process of its own meanwhile.
 const holdSigningKey = "spec-vector-hold"
 
 // HoldSpecVectors holds the keyword table's pass in database, the switch a test turns the rule off
