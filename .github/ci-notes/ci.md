@@ -4876,22 +4876,14 @@ caller runs at the depth ci, and a branch's caller can ask for the depth deep. c
 has no push trigger of its own, since a push run of it would run the branch's copy, and its
 schedule runs main's newest commit once a day.
 
-No job of the pair holds a private input. The first form of the workflow wrote each result from
-the job, through the secrets broker: it read the private values that path needs (the tailnet
-identities, the broker's and Dispatch's addresses, the project) from one repository secret, masked
-each part of each value in the log before any step read one, joined the tailnet, and traded the
-job's GitHub ID token at the broker for a grant to write results. Its reasons held for that form:
-a push run runs the pushed branch's workflow files and code, and the log of a run of this public
-repository is public, so every value had to be masked, and rule 27 held each place a value could
-reach. .github/scripts/check-workflow-secrets.py refuses a repository secret for the same reason,
-that a push of any branch runs that branch's files: each stored secret lives in an Environment
-that admits main alone, which a push run of a branch cannot read, so the push could not carry the
-secret at all. With Dispatch reading the run, the private input stays on Dispatch's side, where no
-branch's code reaches, and the jobs need no secret, no ID token, no tailnet and no broker, so those
-reasons no longer apply. The mask, the script that checked and masked the secret, and the steps
-that joined the tailnet and wrote the results are gone. Rule 27 (q) refuses in either file a read
-of the secrets context, a grant of id-token: write, and a step of the Tailscale action or of the
-results action, and check-workflow-secrets.py passes over both files with no exemption.
+No job of the pair holds a private input.
+The first form of the workflow wrote each result from the job, through the secrets broker: it read the private values that path needs (the tailnet identities, the broker's and Dispatch's addresses, the project) from one repository secret, masked each part of each value in the log before any step read one, joined the tailnet, and traded the job's GitHub ID token at the broker for a grant to write results.
+Its reasons held for that form: a push run runs the pushed branch's workflow files and code, and the log of a run of this public repository is public, so every value had to be masked, and rule 27 held each place a value could reach.
+Each stored secret lives in an Environment that admits main alone because a push of any branch runs that branch's workflow files.
+A push run of another branch cannot read that Environment, so it could not carry the secret at all.
+With Dispatch reading the run, the private input stays on Dispatch's side, where no branch's code reaches, and the jobs need no secret, no ID token, no tailnet and no broker, so those reasons no longer apply.
+The mask, the script that checked and masked the secret, and the steps that joined the tailnet and wrote the results are gone.
+Rule 27 (q) refuses in either file a read of the secrets context, a grant of id-token: write, and a step of the Tailscale action or of the results action.
 
 What stays the same: a branch's test code still runs in the job that writes the report, and can
 still print a false verdict, as it could when the job wrote its results through the broker. The
