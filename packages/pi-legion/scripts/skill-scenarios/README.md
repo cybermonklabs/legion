@@ -104,3 +104,36 @@ The role prompts, skills and controls still come from the label. The label's `bu
 `plugin-launcher <launcher commit> parents=<its parents>` and
 `plugin-tool-text <sha256 of the applied patch>`, or `none` when the label changes neither file. A
 profile built without `--launcher` packs the label checkout's own plugins.
+
+## An own-work world's GitHub answers
+
+`case-world.ts build` writes an own-work world's `fixtures.json` for `gh-standin.ts`: the case's
+captured routes, and GitHub's answers to calls a pane makes that the case settles, each only for the
+case's own repository, pull request and base branch. A call no route answers is a rig error, which
+voids the run.
+
+- A reply on a captured review thread, at `pulls/<n>/comments/<id>/replies` or as a new review
+  comment whose `in_reply_to` names the thread's first comment, is answered as GitHub answers it. A
+  later read of the pull request's review comments shows it, and of its reviews the COMMENTED review
+  GitHub makes for it. A new review comment takes the place in the diff its fields give, without the
+  hunk GitHub works out.
+- GraphQL's `addPullRequestReviewThreadReply` is answered as its selection asks only when a captured
+  GraphQL answer identifies the repository by `nameWithOwner`, the pull request by `number`, and its
+  review thread by node id. The reply is not kept in the REST comment lists.
+- `resolveReviewThread` and `unresolveReviewThread` for those same captured thread ids get GitHub's
+  refusal of the review App, `Resource not accessible by integration`: every own-work role acts as
+  the review App, and only the pull request's author resolves its threads.
+  There is no generic refusal route: the case cannot establish an arbitrary thread's PR or infer
+  that GitHub gives the same refusal for it.
+  Unknown ids, ids captured under another repository or pull request, and ids without that captured
+  association remain unmatched.
+  The current dry-run cases hold no such association, so they get no derived GraphQL thread mutation
+  routes.
+- A review's comments, `pulls/<n>/reviews/<id>/comments`, are the captured review comments of that
+  review, for a query whose first page holds them all.
+- The base branch's ref, `git/ref/heads/<base>` or `git/refs/heads/<base>`, names the cut's base
+  commit.
+- `commits/<base>` is answered only where the case holds GitHub's answer for the base commit, and
+  `issues/<n>/labels` only where it holds the pull request's or the issue's REST answer with labels.
+- A GraphQL read of the pull request's state, such as `mergeable` or `mergeStateStatus`, has no
+  route: the captured `gh pr view` object does not hold those fields.

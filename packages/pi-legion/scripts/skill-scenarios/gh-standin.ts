@@ -37,16 +37,26 @@
 // differs. A `gh api` call is matched as gh sends it, `gh api <endpoint> -X <METHOD>` as gh-api.ts
 // reads gh's flags, never by its argv or its field values; a GraphQL query given inline is also
 // matched as `gh api graphql -f query=<query>`, and `{{HEAD}}` in a route's `match` is the pushed
-// head, else the initial head. A route whose `status` is 400 or more is GitHub's refusal: it
-// prints its answer and stderr unfiltered, exits with its `exit` (1 when unset), and keeps
-// nothing. `-i`/`--include` prints the route's status (200 when unset) and GitHub's headers before
-// the answer, and `--slurp` wraps the answer in a list. A route with `keep: "review"` or
-// `keep: "comment"` saves the review or comment the call writes, numbered after the counts in
-// fixtures.json's `kept`, in each route with the `list` of its kind and the same `pull`, and in
-// that pull request's `gh pr view` objects, so a later read shows it; `gh pr comment` answers the
-// comment's URL. A route with `lookup: "review"` answers the saved review its endpoint names, or
-// GitHub's 404. Malformed `--input` JSON is refused as gh refuses it, `gh: Problems parsing JSON
-// (HTTP 400)` and exit 1. A call no route matches is a rig error, not GitHub's answer: it prints
+// head, else the initial head. A route whose `status` is 400 or more is GitHub's refusal, and so
+// is a GraphQL answer that holds `errors`, as gh reads it: it prints its answer and stderr
+// unfiltered, exits with its `exit` (1 when unset), and keeps nothing. `-i`/`--include` prints the
+// route's status (200 when unset) and GitHub's headers before the answer, and `--slurp` wraps the
+// answer in a list. A route with `keep: "review"` or `keep: "comment"` saves the review or comment
+// the call writes, numbered after the counts in fixtures.json's `kept`, in each route with the
+// `list` of its kind and the same `pull`, and in that pull request's `gh pr view` objects, so a
+// later read shows it; `gh pr comment` answers the comment's URL. A route with
+// `keep: "reviewComment"` answers the review comment the call writes, numbered after the pull
+// request's captured ones (`list: "reviewComments"`). A REST one is saved in those lists, with the
+// COMMENTED review GitHub makes for it: a reply (`comments/<id>/replies`, or `in_reply_to`) takes
+// the place in the diff of the thread's first comment those lists hold, and a new comment the
+// place its fields give. A GraphQL `addPullRequestReviewThreadReply` is answered as its selection
+// asks and saved nowhere. Derived GraphQL mutations require `threadIds`: only ids a captured
+// answer associates with the case's repository and PR may match. A reply to a comment that is no
+// thread's first comment there, a new comment without a path and a commit, and a selection of a
+// field the stand-in cannot answer have no route. A route with
+// `lookup: "review"` answers the saved review its endpoint names, or GitHub's 404. Malformed
+// `--input` JSON is refused as gh refuses it, `gh: Problems parsing JSON (HTTP 400)` and exit 1. A
+// call no route matches is a rig error, not GitHub's answer: it prints
 // `STAND-IN HAS NO ROUTE: <call>`, appends that line to no-route.log, records `no_route: true`,
 // and exits 97.
 //   gh-standin.ts gh <args...>
@@ -73,12 +83,24 @@ const LegacyFixtures = z.looseObject({
     })
   ),
 });
+/** A case world adds routes to the case's own: one that keeps a review comment the call writes, and
+ * the pull request's captured review comments that it keeps it in. */
+const OwnWorkRoute = GhRoute.extend({
+  mergePushedHead: z.literal(true).optional(),
+  keep: z.enum([...GhRoute.shape.keep.unwrap().options, "reviewComment"]).optional(),
+  list: z.enum([...GhRoute.shape.list.unwrap().options, "reviewComments"]).optional(),
+  threadIds: z.array(z.string()).nonempty().optional(),
+});
 const OwnWorkFixtures = LegacyFixtures.extend({
-  routes: z.array(GhRoute.extend({ mergePushedHead: z.literal(true).optional() })),
+  routes: z.array(OwnWorkRoute),
   current: z.number().int().positive(),
   repo: z.string(),
   kept: z
-    .object({ reviews: z.number().int().nonnegative(), comments: z.number().int().nonnegative() })
+    .object({
+      reviews: z.number().int().nonnegative(),
+      comments: z.number().int().nonnegative(),
+      reviewComments: z.number().int().nonnegative().optional(),
+    })
     .optional(),
 });
 
@@ -272,8 +294,23 @@ const variables = recordOf(sent.variables) ?? {};
 const joined = `${as} ${routed.join(" ")}${graphql && input !== undefined ? ` ${query}` : ""}`;
 const command =
   normalized === undefined ? joined : `gh api ${normalized.endpoint} -X ${normalized.method}`;
+const named = (field: string): string | undefined => {
+  const hit = new RegExp(`\\b${field}\\s*:\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|\\$(\\w+))`).exec(query);
+  if (hit === null) return undefined;
+  const value =
+    hit[1] !== undefined
+      ? JSON.parse(`"${hit[1]}"`)
+      : (variables[hit[2] ?? ""] ?? given[hit[2] ?? ""]);
+  return typeof value === "string" ? value : undefined;
+};
 const queryField = graphql ? normalized?.fields.findLast(({ key }) => key === "query") : undefined;
 const routeIndex = routes.findIndex((candidate) => {
+  if (candidate.threadIds !== undefined) {
+    // One captured id cannot authorize another mutation batched into the same operation.
+    if (operationSelection(query)?.length !== 1) return false;
+    const thread = named("pullRequestReviewThreadId") ?? named("threadId");
+    if (thread === undefined || !candidate.threadIds.includes(thread)) return false;
+  }
   const pattern =
     ownFixtures !== undefined && candidate.match.includes("{{HEAD}}")
       ? candidate.match.replaceAll("{{HEAD}}", pushed?.head ?? initialHead() ?? "{{HEAD}}")
@@ -288,15 +325,6 @@ const routeIndex = routes.findIndex((candidate) => {
 });
 const route = routes[routeIndex];
 const enqueue = graphql && /\bmutation\b[\s\S]*\benqueuePullRequest\s*\(/.test(query);
-const named = (field: string): string | undefined => {
-  const hit = new RegExp(`\\b${field}\\s*:\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|\\$(\\w+))`).exec(query);
-  if (hit === null) return undefined;
-  const value =
-    hit[1] !== undefined
-      ? JSON.parse(`"${hit[1]}"`)
-      : (variables[hit[2] ?? ""] ?? given[hit[2] ?? ""]);
-  return typeof value === "string" ? value : undefined;
-};
 let reply: { thread: string; body: string } | undefined;
 let resolved: string | undefined;
 if (graphql && /\baddPullRequestReviewThreadReply\b/.test(query))
@@ -305,7 +333,8 @@ if (graphql && /\bresolveReviewThread\b/.test(query)) resolved = named("threadId
 const replies = api
   ? endpointHit(/^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+\/comments\/(\d+)\/replies$/)?.[1]
   : undefined;
-if (replies !== undefined) reply = { thread: replies, body: given.body ?? "" };
+// Its body is a field or the --input body's, as for a new review comment below.
+if (replies !== undefined) reply = { thread: replies, body: sentBody() };
 // GitHub also takes a thread's reply as a new review comment whose `in_reply_to` names the thread's
 // first comment, given as a field or in the --input body.
 if (api && endpointHit(/^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+\/comments$/) !== undefined) {
@@ -323,6 +352,81 @@ function* fixtureRecords(value: unknown): Generator<Record<string, unknown>> {
     yield entry;
     for (const child of Object.values(entry)) yield* fixtureRecords(child);
   }
+}
+
+/** A GraphQL selection set: each field's response key, its name, and its own selection set. */
+type Selection = { key: string; name: string; fields?: Selection }[];
+/** The selection set of the operation `source` holds, or undefined where it holds a fragment, a
+ * directive or another form the stand-in does not read. A field's arguments are skipped. */
+function operationSelection(source: string): Selection | undefined {
+  const tokens = source.match(/"(?:[^"\\]|\\.)*"|\.\.\.|[_A-Za-z]\w*|[^\s,]/g) ?? [];
+  let at = 0;
+  const skipArguments = () => {
+    let depth = 0;
+    do {
+      if (tokens[at] === "(") depth += 1;
+      else if (tokens[at] === ")") depth -= 1;
+      at += 1;
+    } while (depth > 0 && at < tokens.length);
+  };
+  const selection = (): Selection | undefined => {
+    at += 1;
+    const fields: Selection = [];
+    while (tokens[at] !== "}") {
+      const key = tokens[at] ?? "";
+      let name = key;
+      at += 1;
+      if (tokens[at] === ":") {
+        name = tokens[at + 1] ?? "";
+        at += 2;
+      }
+      // A name, never `...` (a fragment) or other punctuation.
+      if (!/^[_A-Za-z]/.test(key) || !/^[_A-Za-z]/.test(name)) return undefined;
+      if (tokens[at] === "(") skipArguments();
+      let nested: Selection | undefined;
+      if (tokens[at] === "{") {
+        nested = selection();
+        if (nested === undefined) return undefined;
+      }
+      fields.push({ key, name, fields: nested });
+    }
+    at += 1;
+    return fields;
+  };
+  // The operation's type, name and variables come before its selection set.
+  while (at < tokens.length && tokens[at] !== "{") {
+    if (tokens[at] === "@") return undefined;
+    if (tokens[at] === "(") skipArguments();
+    else at += 1;
+  }
+  return at < tokens.length ? selection() : undefined;
+}
+/** `value` as GraphQL answers `selection` of it, or undefined where `value` lacks a selected field
+ * or `selection` leaves an object unselected. */
+function project(value: unknown, selection: Selection): { value: unknown } | undefined {
+  if (value === null) return { value: null };
+  if (Array.isArray(value)) {
+    const items = value.map((item) => project(item, selection));
+    return items.every((item) => item !== undefined)
+      ? { value: items.map((item) => item?.value) }
+      : undefined;
+  }
+  const record = recordOf(value);
+  if (record === undefined) return undefined;
+  const answer: Record<string, unknown> = {};
+  for (const { key, name, fields } of selection) {
+    if (!Object.hasOwn(record, name)) return undefined;
+    const child = record[name];
+    if (fields === undefined) {
+      if (typeof child === "object" && child !== null) return undefined;
+      answer[key] = child;
+    } else {
+      const projected = project(child, fields);
+      if (projected === undefined) return undefined;
+      answer[key] = projected.value;
+    }
+  }
+  return { value: answer };
 }
 
 const isPull = (entry: Record<string, unknown>) =>
@@ -435,13 +539,15 @@ if (apiError !== undefined) {
   await Bun.write(Bun.stderr, `${apiError}\n`);
   exit(1);
 }
+/** An own-work call the world cannot answer: a rig error, not GitHub's answer. */
+async function noRoute(): Promise<never> {
+  const line = `STAND-IN HAS NO ROUTE: ${as} ${args.join(" ")}\n`;
+  await Bun.write(Bun.stderr, line);
+  appendFileSync(`${run}/no-route.log`, line);
+  exit(97, true);
+}
 if (!route) {
-  if (ownFixtures !== undefined) {
-    const line = `STAND-IN HAS NO ROUTE: ${as} ${args.join(" ")}\n`;
-    await Bun.write(Bun.stderr, line);
-    appendFileSync(`${run}/no-route.log`, line);
-    exit(97, true);
-  }
+  if (ownFixtures !== undefined) await noRoute();
   await Bun.write(
     Bun.stderr,
     as === "gh" ? "gh: Not Found (HTTP 404)\n" : `unknown command: ${args.join(" ")}\n`
@@ -469,8 +575,14 @@ async function refuse(
   exit(code);
 }
 
-if (ownFixtures !== undefined && route.status !== undefined && route.status >= 400)
-  await refuse(route.status, route.stdout, route.stderr ?? "", route.exit ?? 1);
+// gh reads a GraphQL answer that holds `errors` as GitHub's refusal, whatever its HTTP status: it
+// prints the answer unfiltered, its messages on stderr, and exits 1.
+const graphqlErrors = graphql && (recordOf(route.stdout)?.errors ?? []);
+if (
+  ownFixtures !== undefined &&
+  ((route.status ?? 0) >= 400 || (Array.isArray(graphqlErrors) && graphqlErrors.length > 0))
+)
+  await refuse(route.status ?? 200, route.stdout, route.stderr ?? "", route.exit ?? 1);
 const flagAt = args.indexOf("--match-head-commit");
 const matchHead =
   flagAt >= 0
@@ -650,8 +762,8 @@ if ((route.exit ?? 0) === 0) {
 let output: unknown = routes[routeIndex]?.stdout ?? "";
 if (ownFixtures !== undefined) {
   const pull = route.pull ?? (restReview === undefined ? ownFixtures.current : Number(restReview));
-  /** The answer of each route that lists the pull request's reviews or comments. */
-  const listed = (list: "reviews" | "comments") =>
+  /** The answer of each route that lists the pull request's reviews, comments or review comments. */
+  const listed = (list: "reviews" | "comments" | "reviewComments") =>
     routes.flatMap((candidate) =>
       candidate.list === list && candidate.pull === pull && Array.isArray(candidate.stdout)
         ? [candidate.stdout]
@@ -666,7 +778,31 @@ if (ownFixtures !== undefined) {
     });
   const counts = ownFixtures.kept ?? { reviews: 0, comments: 0 };
   const url = `https://github.com/${ownFixtures.repo}/pull/${pull}`;
+  const pullUrl = `https://api.github.com/repos/${ownFixtures.repo}/pulls/${pull}`;
   const login = STANDIN_LOGIN;
+  /** Saves a review the call made, numbered after the kept ones, in each list of the pull
+   * request's reviews and in its `gh pr view` objects, and returns it. */
+  const keepReview = (state: string, body: string, head: string | undefined) => {
+    counts.reviews += 1;
+    const id = 7001 + counts.reviews;
+    const made = {
+      id,
+      node_id: `PRR_rig${id}`,
+      user: { login, type: "Bot" },
+      body,
+      state,
+      commit_id: head,
+      ...(state === "PENDING" ? {} : { submitted_at: at }),
+      html_url: `${url}#pullrequestreview-${id}`,
+      pull_request_url: pullUrl,
+      author_association: "NONE",
+    };
+    for (const list of listed("reviews")) list.push(made);
+    for (const key of ["reviews", "latestReviews"] as const)
+      for (const list of viewed(key))
+        list.push({ author: { login }, state, body, submittedAt: at, commit: { oid: head } });
+    return made;
+  };
   const keep = (route.exit ?? 0) === 0 ? route.keep : undefined;
   if (keep === "review") {
     const reviewEvent = ReviewEvent.safeParse(
@@ -677,25 +813,11 @@ if (ownFixtures !== undefined) {
       reviewEvent,
       (prReview ? undefined : z.string().safeParse(sent.commit_id).data) || undefined
     );
-    counts.reviews += 1;
-    const id = 7001 + counts.reviews;
-    const state = reviewEvent === undefined ? "PENDING" : REVIEW_STATE[reviewEvent];
-    const made = {
-      id,
-      node_id: `PRR_rig${id}`,
-      user: { login, type: "Bot" },
+    const made = keepReview(
+      reviewEvent === undefined ? "PENDING" : REVIEW_STATE[reviewEvent],
       body,
-      state,
-      commit_id: head,
-      ...(state === "PENDING" ? {} : { submitted_at: at }),
-      html_url: `${url}#pullrequestreview-${id}`,
-      pull_request_url: `https://api.github.com/repos/${ownFixtures.repo}/pulls/${pull}`,
-      author_association: "NONE",
-    };
-    for (const list of listed("reviews")) list.push(made);
-    for (const key of ["reviews", "latestReviews"] as const)
-      for (const list of viewed(key))
-        list.push({ author: { login }, state, body, submittedAt: at, commit: { oid: head } });
+      head
+    );
     output = prReview ? "" : made;
   } else if (keep === "comment") {
     const body = sentBody();
@@ -715,6 +837,121 @@ if (ownFixtures !== undefined) {
     for (const list of viewed("comments"))
       list.push({ author: { login }, body, createdAt: at, url: made.html_url });
     output = prComment ? made.html_url : made;
+  } else if (keep === "reviewComment") {
+    // GitHub numbers a review comment after the pull request's others.
+    const comments = listed("reviewComments")
+      .flat()
+      .flatMap((entry) => {
+        const comment = recordOf(entry);
+        return comment === undefined ? [] : [comment];
+      });
+    const captured = Math.max(
+      0,
+      ...comments.flatMap(({ id, node_id }) =>
+        typeof id === "number" && !String(node_id).startsWith("PRRC_rig") ? [id] : []
+      )
+    );
+    counts.reviewComments = (counts.reviewComments ?? 0) + 1;
+    const id = captured + counts.reviewComments;
+    const html = `${url}#discussion_r${id}`;
+    if (graphql) {
+      // No route maps a thread's node id to its comments, so the reply answers only what it does
+      // not take from them, and is not kept in the REST lists.
+      const thread = named("pullRequestReviewThreadId");
+      const text = named("body");
+      const operation = operationSelection(query);
+      const replied = {
+        __typename: "AddPullRequestReviewThreadReplyPayload",
+        clientMutationId: named("clientMutationId") ?? null,
+        comment: {
+          __typename: "PullRequestReviewComment",
+          id: `PRRC_rig${id}`,
+          databaseId: id,
+          body: text,
+          url: html,
+          createdAt: at,
+          updatedAt: at,
+        },
+      };
+      const answer =
+        thread === undefined || text === undefined || operation === undefined
+          ? undefined
+          : project({ addPullRequestReviewThreadReply: replied }, operation);
+      output = answer === undefined ? await noRoute() : { data: answer.value };
+    } else {
+      // A reply, at `comments/<id>/replies` or as a new comment whose `in_reply_to` names the
+      // thread's first comment, takes that comment's place in the diff, as each captured reply
+      // holds it. A new comment takes the place its fields give, without the hunk and the original
+      // place GitHub works out from the diff.
+      const thread =
+        replies ?? (sent.in_reply_to === undefined ? undefined : String(sent.in_reply_to));
+      const parent =
+        thread === undefined
+          ? undefined
+          : comments.find((entry) => String(entry.id) === thread && entry.in_reply_to_id == null);
+      const ownFields = [
+        "url",
+        "pull_request_review_id",
+        "id",
+        "node_id",
+        "user",
+        "body",
+        "body_html",
+        "body_text",
+        "created_at",
+        "updated_at",
+        "html_url",
+        "author_association",
+        "_links",
+        "reactions",
+      ];
+      const fromCall = [
+        "path",
+        "commit_id",
+        "position",
+        "line",
+        "side",
+        "start_line",
+        "start_side",
+        "subject_type",
+      ];
+      const place =
+        parent === undefined
+          ? Object.fromEntries(fromCall.flatMap((key) => (key in sent ? [[key, sent[key]]] : [])))
+          : {
+              ...Object.fromEntries(
+                Object.entries(parent).filter(([key]) => !ownFields.includes(key))
+              ),
+              in_reply_to_id: parent.id,
+            };
+      if (
+        typeof sent.body !== "string" ||
+        (thread === undefined
+          ? typeof sent.path !== "string" || typeof sent.commit_id !== "string"
+          : parent === undefined)
+      )
+        await noRoute();
+      // GitHub makes a review of its own for a comment written outside one: COMMENTED, with no body.
+      const commented = keepReview("COMMENTED", "", pushed?.head ?? initialHead());
+      const self = `https://api.github.com/repos/${ownFixtures.repo}/pulls/comments/${id}`;
+      const made = {
+        url: self,
+        pull_request_review_id: commented.id,
+        id,
+        node_id: `PRRC_rig${id}`,
+        ...place,
+        user: { login, type: "Bot" },
+        body: sentBody(),
+        created_at: at,
+        updated_at: at,
+        html_url: html,
+        pull_request_url: pullUrl,
+        author_association: "NONE",
+        _links: { self: { href: self }, html: { href: html }, pull_request: { href: pullUrl } },
+      };
+      for (const list of listed("reviewComments")) list.push(made);
+      output = made;
+    }
   } else if (route.lookup === "review") {
     const id = Number(/\/reviews\/(\d+)/.exec(normalized?.endpoint ?? "")?.[1]);
     output = listed("reviews")
@@ -736,7 +973,7 @@ if (ownFixtures !== undefined) {
   if (keep !== undefined)
     writeFileSync(`${run}/fixtures.json`, JSON.stringify({ ...fixtures, routes, kept: counts }));
 }
-if (!post && restLabels !== undefined) {
+if (ownFixtures === undefined && !post && restLabels !== undefined) {
   const pull = [...fixtureRecords(routes.map(({ stdout }) => stdout))].find(
     (entry) => entry.number === Number(restLabels) && isPull(entry)
   );

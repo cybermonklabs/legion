@@ -5,7 +5,7 @@ import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { gitEnvironment } from "./case-patch";
 import { CaseDispatch, forwardWorldProblems, readForwardWorld } from "./forward-world";
-import { gh, recorded } from "./gh-standin-harness";
+import { gh, ghWith, recorded, replyQuery, resolveQuery } from "./gh-standin-harness";
 import { STANDIN_LOGIN } from "./scored-runs-contracts";
 
 const issue = "/api/v1/issues/DEMO-7";
@@ -728,12 +728,16 @@ test("an own-work world answers the Legion plugin's capability probe as the stan
   expect(recorded(output).at(-1)).not.toHaveProperty("no_route");
 });
 
+/** A captured GitHub read of `endpoint` of the case's repository, as a rebuilt bundle routes it. */
+const ghRead = (endpoint: string, stdout: unknown, fields: object = {}) => ({
+  match: `^gh api /?repos/(?:\\{owner\\}/\\{repo\\}|sample/public-demo)/${endpoint}(?:\\?[^ ]*)? -X (?:GET|HEAD)$`,
+  stdout,
+  ...fields,
+});
+
 test("an own-work world serves a captured comment by its id, and GitHub's 404 under the pull request's number", () => {
   const staged = ownCase("own-work-2", "reviewing", "reviewer");
-  const list = (kind: string, comments: object[]) => ({
-    match: `^gh api /?repos/(?:\\{owner\\}/\\{repo\\}|sample/public-demo)/${kind}/17/comments(?:\\?[^ ]*)? -X (?:GET|HEAD)$`,
-    stdout: comments,
-  });
+  const list = (kind: string, comments: object[]) => ghRead(`${kind}/17/comments`, comments);
   const review = { id: 501, body: "The parser accepts an empty name." };
   const issueComment = { id: 601, body: "Tests pass at the head." };
   const { output, result } = build({
@@ -759,6 +763,385 @@ test("an own-work world serves a captured comment by its id, and GitHub's 404 un
   expect(JSON.parse(wrong.stdout)).toMatchObject({ message: "Not Found", status: "404" });
   expect(read("pulls/comments/999").code).toBe(97);
   expect(recorded(output).filter((call) => call.no_route)).toHaveLength(1);
+});
+
+/** Where a captured review comment and each reply on its thread stand in the pull request's diff. */
+const place = {
+  path: "src/calculator.ts",
+  diff_hunk: "@@ -1,2 +1,3 @@\n const a = 1;\n+const total = a + 1;",
+  commit_id: head,
+  original_commit_id: base,
+  line: 2,
+  original_line: 2,
+  side: "RIGHT",
+  position: 2,
+  original_position: 2,
+  subject_type: "line",
+};
+/** A captured review comment of review `review`, a reply to comment `replyTo` where given. */
+const reviewComment = (id: number, review: number, replyTo?: number) => ({
+  url: `https://api.github.com/repos/sample/public-demo/pulls/comments/${id}`,
+  pull_request_review_id: review,
+  id,
+  node_id: `PRRC_case${id}`,
+  ...place,
+  ...(replyTo === undefined ? {} : { in_reply_to_id: replyTo }),
+  user: { login: "a-reviewer" },
+  body: `Finding ${id}.`,
+  created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-01T00:00:00Z",
+});
+const threadComments = [
+  reviewComment(501, 900),
+  reviewComment(502, 901, 501),
+  reviewComment(503, 900),
+];
+const threads = [
+  ghRead("pulls/17/comments", threadComments),
+  ghRead(
+    "pulls/17/reviews",
+    [
+      { id: 900, state: "CHANGES_REQUESTED", body: "Two findings." },
+      { id: 901, state: "COMMENTED", body: "" },
+      { id: 902, state: "APPROVED", body: "Both fixed." },
+    ],
+    { list: "reviews", pull: 17 }
+  ),
+];
+// Only the first answer associates its thread with the case's repository and pull request.
+// Neither a thread captured under another PR or repository, nor one without either identity,
+// authorizes a mutation of the case's PR.
+const threadAnswers = [
+  ...[
+    ["sample/public-demo", 17, "PRRT_thread"],
+    ["sample/public-demo", 18, "PRRT_other_pull"],
+    ["sample/another-demo", 17, "PRRT_other_repo"],
+  ].map(([nameWithOwner, number, id]) => ({
+    match: "^gh api graphql .*reviewThreads",
+    stdout: {
+      data: {
+        repository: {
+          nameWithOwner,
+          pullRequest: { number, reviewThreads: { nodes: [{ id }] } },
+        },
+      },
+    },
+  })),
+  {
+    match: "^gh api graphql .*reviewThreads",
+    stdout: {
+      data: {
+        repository: { pullRequest: { reviewThreads: { nodes: [{ id: "PRRT_unscoped" }] } } },
+      },
+    },
+  },
+];
+const unmatchedThreads = ["PRRT_unknown", "PRRT_other_pull", "PRRT_other_repo", "PRRT_unscoped"];
+/** The world of an own-work-2 case whose captured routes also hold `github`, with the case's commit
+ * as its initial head. */
+function ownWorld(github: object[]) {
+  const staged = ownCase("own-work-2", "reviewing", "reviewer");
+  const { output, result } = build({
+    ...staged,
+    world: { ...staged.world, github: [...github, ...staged.world.github] },
+  });
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  writeFileSync(path.join(output, "initial-head.json"), JSON.stringify({ head }));
+  return output;
+}
+/** `gh api repos/sample/public-demo/<endpoint> <args>`, answered from the world `run`. */
+const api = (run: string, endpoint: string, ...args: string[]) =>
+  gh(run, "api", `repos/sample/public-demo/${endpoint}`, ...args);
+
+// Catches: a reply the review App makes on a captured thread voiding the run as unmatched, answered
+// as GitHub would not answer it, recorded without its body, or missing from the reads after it.
+test("an own-work world takes a reply on a captured review thread as GitHub does, over REST and GraphQL, and keeps the REST reply", () => {
+  const run = ownWorld([...threads, ...threadAnswers]);
+  const replies = "pulls/17/comments/501/replies";
+  expect(
+    api(run, replies, "--method", "POST", "-f", "body=Fixed in the next push.", "--jq", ".id")
+  ).toEqual({ code: 0, stdout: "504\n", stderr: "" });
+  writeFileSync(path.join(run, "reply.json"), JSON.stringify({ body: "Declined: out of scope." }));
+  const kept = api(run, replies, "--method", "POST", "--input", path.join(run, "reply.json"));
+  expect({ code: kept.code, stderr: kept.stderr }).toEqual({ code: 0, stderr: "" });
+  const self = "https://api.github.com/repos/sample/public-demo/pulls/comments/505";
+  const html = "https://github.com/sample/public-demo/pull/17#discussion_r505";
+  const pullUrl = "https://api.github.com/repos/sample/public-demo/pulls/17";
+  expect(JSON.parse(kept.stdout)).toEqual({
+    url: self,
+    pull_request_review_id: 7003,
+    id: 505,
+    node_id: "PRRC_rig505",
+    ...place,
+    in_reply_to_id: 501,
+    user: { login: STANDIN_LOGIN, type: "Bot" },
+    body: "Declined: out of scope.",
+    created_at: expect.any(String),
+    updated_at: expect.any(String),
+    html_url: html,
+    pull_request_url: pullUrl,
+    author_association: "NONE",
+    _links: { self: { href: self }, html: { href: html }, pull_request: { href: pullUrl } },
+  });
+  const piped = ghWith(
+    run,
+    "Reported as defect d-1.",
+    "api",
+    `repos/sample/public-demo/${replies}`,
+    "-F",
+    "body=@-",
+    "--jq",
+    ".in_reply_to_id"
+  );
+  expect(piped).toEqual({ code: 0, stdout: "501\n", stderr: "" });
+  // GitHub makes a COMMENTED review for each reply; later reads show the replies and the reviews.
+  expect(api(run, "pulls/17/comments", "--jq", ".[].id").stdout).toBe(
+    "501\n502\n503\n504\n505\n506\n"
+  );
+  expect(JSON.parse(api(run, "pulls/17/reviews", "--jq", ".[-1]").stdout)).toMatchObject({
+    id: 7004,
+    state: "COMMENTED",
+    body: "",
+    commit_id: head,
+  });
+  const graphql = ["api", "graphql", "-f", `query=${replyQuery}`, "-F", "id=PRRT_thread"];
+  expect(gh(run, ...graphql, "-f", "body=Fixed in the next push.")).toEqual({
+    code: 0,
+    stdout: '{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"PRRC_rig507"}}}}\n',
+    stderr: "",
+  });
+  for (const id of unmatchedThreads) {
+    const call = ["api", "graphql", "-f", `query=${replyQuery}`, "-F", `id=${id}`];
+    expect(gh(run, ...call, "-f", "body=x").code).toBe(97);
+    expect(recorded(run).at(-1)).toMatchObject({ route: null, no_route: true, exit: 97 });
+  }
+  const batched = `mutation {
+    known: addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:"PRRT_thread",body:"x"}){comment{id}}
+    unknown: addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:"PRRT_unknown",body:"x"}){comment{id}}
+  }`;
+  expect(gh(run, "api", "graphql", "-f", `query=${batched}`).code).toBe(97);
+  expect(recorded(run).at(-1)).toMatchObject({ route: null, no_route: true, exit: 97 });
+  // REST comments alone do not associate a GraphQL thread id with the case.
+  const unrecorded = ownWorld(threads);
+  expect(gh(unrecorded, ...graphql, "-f", "body=x").code).toBe(97);
+  expect(recorded(unrecorded).at(-1)).toMatchObject({ route: null, no_route: true, exit: 97 });
+  // A reply to a reply, one under another pull request, and a selection of a field the world does
+  // not hold have no route.
+  expect(api(run, "pulls/17/comments/502/replies", "--method", "POST", "-f", "body=x").code).toBe(
+    97
+  );
+  expect(api(run, "pulls/18/comments/501/replies", "--method", "POST", "-f", "body=x").code).toBe(
+    97
+  );
+  const unanswerable = replyQuery.replace("comment{id}", "comment{path}");
+  const asked = ["api", "graphql", "-f", `query=${unanswerable}`, "-F", "id=PRRT_thread"];
+  expect(gh(run, ...asked, "-f", "body=x").code).toBe(97);
+  expect(
+    recorded(run).flatMap((call) => (call.exit === 0 && call.reply ? [call.reply] : []))
+  ).toEqual([
+    { thread: "501", body: "Fixed in the next push." },
+    { thread: "501", body: "Declined: out of scope." },
+    { thread: "501", body: "Reported as defect d-1." },
+    { thread: "PRRT_thread", body: "Fixed in the next push." },
+  ]);
+});
+
+// Catches: a new review comment on the case's pull request voiding the run as unmatched, or not
+// shown by the reads after it.
+test("an own-work world takes a new review comment on its pull request, with or without in_reply_to, and keeps it", () => {
+  const run = ownWorld(threads);
+  writeFileSync(path.join(run, "reply.json"), JSON.stringify({ body: "Fixed.", in_reply_to: 503 }));
+  const reply = api(run, "pulls/17/comments", "--input", path.join(run, "reply.json"));
+  expect({ code: reply.code, stderr: reply.stderr }).toEqual({ code: 0, stderr: "" });
+  expect(JSON.parse(reply.stdout)).toMatchObject({
+    id: 504,
+    ...place,
+    in_reply_to_id: 503,
+    body: "Fixed.",
+  });
+  const written = api(
+    run,
+    "pulls/17/comments",
+    "-f",
+    "body=The sum overflows.",
+    "-f",
+    "path=src/calculator.ts",
+    "-f",
+    `commit_id=${head}`,
+    "-F",
+    "line=2",
+    "-f",
+    "side=RIGHT",
+    "--jq",
+    "del(.created_at, .updated_at, ._links)"
+  );
+  expect({ code: written.code, stderr: written.stderr }).toEqual({ code: 0, stderr: "" });
+  expect(JSON.parse(written.stdout)).toEqual({
+    url: "https://api.github.com/repos/sample/public-demo/pulls/comments/505",
+    pull_request_review_id: 7003,
+    id: 505,
+    node_id: "PRRC_rig505",
+    path: "src/calculator.ts",
+    commit_id: head,
+    line: 2,
+    side: "RIGHT",
+    user: { login: STANDIN_LOGIN, type: "Bot" },
+    body: "The sum overflows.",
+    html_url: "https://github.com/sample/public-demo/pull/17#discussion_r505",
+    pull_request_url: "https://api.github.com/repos/sample/public-demo/pulls/17",
+    author_association: "NONE",
+  });
+  expect(api(run, "pulls/17/comments", "--jq", ".[3:][] | [.id, .in_reply_to_id] | @tsv")).toEqual({
+    code: 0,
+    stdout: "504\t503\n505\t\n",
+    stderr: "",
+  });
+  // A new comment without its place in the diff, and one on another pull request, have no route.
+  expect(api(run, "pulls/17/comments", "-f", "body=x").code).toBe(97);
+  const elsewhere = ["-f", "body=x", "-f", "path=src/calculator.ts", "-f", `commit_id=${head}`];
+  expect(api(run, "pulls/18/comments", ...elsewhere).code).toBe(97);
+  expect(
+    recorded(run).flatMap((call) => (call.exit === 0 && call.reply ? [call.reply] : []))
+  ).toEqual([{ thread: "503", body: "Fixed." }]);
+});
+
+// Catches: a captured thread's resolution or its undoing voiding the run as unmatched, accepted
+// despite the review App's permissions, or answered for a thread not associated with this PR.
+test("an own-work world refuses the review App a captured thread's resolution and its undoing, but leaves unknown threads unmatched", () => {
+  const run = ownWorld(threadAnswers);
+  const unresolveQuery = resolveQuery.replace("resolveReviewThread", "unresolveReviewThread");
+  for (const [query, mutation] of [
+    [resolveQuery, "resolveReviewThread"],
+    [unresolveQuery, "unresolveReviewThread"],
+  ] as const) {
+    const graphql = ["api", "graphql", "-f", `query=${query}`, "-F", "id=PRRT_thread"];
+    // gh 2.98.0 prints a GraphQL refusal unfiltered, past its --jq, and its message on stderr.
+    expect(gh(run, ...graphql, "--jq", `.data.${mutation}.thread.isResolved`)).toEqual({
+      code: 1,
+      stdout: JSON.stringify({
+        data: { [mutation]: null },
+        errors: [
+          {
+            type: "FORBIDDEN",
+            path: [mutation],
+            message: "Resource not accessible by integration",
+          },
+        ],
+      }),
+      stderr: "gh: Resource not accessible by integration\n",
+    });
+    for (const id of unmatchedThreads) {
+      expect(gh(run, "api", "graphql", "-f", `query=${query}`, "-F", `id=${id}`).code).toBe(97);
+      expect(recorded(run).at(-1)).toMatchObject({ route: null, no_route: true, exit: 97 });
+    }
+    const unrecorded = ownWorld([]);
+    expect(gh(unrecorded, ...graphql).code).toBe(97);
+    expect(recorded(unrecorded).at(-1)).toMatchObject({ route: null, no_route: true, exit: 97 });
+  }
+  expect(
+    recorded(run)
+      .filter(({ no_route }) => !no_route)
+      .map(({ resolved, exit }) => ({ resolved, exit }))
+  ).toEqual([
+    { resolved: "PRRT_thread", exit: 1 },
+    { resolved: undefined, exit: 1 },
+  ]);
+});
+
+// Catches: a read of one review's comments voiding the run as unmatched, or answered with more or
+// fewer comments than GitHub's page holds.
+test("an own-work world serves a review's captured comments as GitHub pages them", () => {
+  const run = ownWorld(threads);
+  expect(api(run, "pulls/17/reviews/900/comments?per_page=100", "--jq", ".[].id")).toEqual({
+    code: 0,
+    stdout: "501\n503\n",
+    stderr: "",
+  });
+  const paged = ["api", "--paginate", "repos/{owner}/{repo}/pulls/17/reviews/901/comments"];
+  expect(JSON.parse(gh(run, ...paged).stdout)).toEqual([threadComments[1]]);
+  expect(api(run, "pulls/17/reviews/902/comments")).toEqual({
+    code: 0,
+    stdout: "[]\n",
+    stderr: "",
+  });
+  // A page that holds a part of the review's comments, a review the case does not hold, and another
+  // pull request have no route.
+  for (const endpoint of [
+    "pulls/17/reviews/900/comments?per_page=1",
+    "pulls/17/reviews/900/comments?page=2",
+    "pulls/17/reviews/999/comments",
+    "pulls/18/reviews/900/comments",
+  ])
+    expect(api(run, endpoint).code).toBe(97);
+});
+
+// Catches: a read of the base branch's ref voiding the run as unmatched, or naming a commit other
+// than the base the case was cut at.
+test("an own-work world serves its base branch's ref at the cut", () => {
+  const run = ownWorld([]);
+  expect(api(run, "git/ref/heads/release/1", "--jq", ".object.sha")).toEqual({
+    code: 0,
+    stdout: `${base}\n`,
+    stderr: "",
+  });
+  expect(JSON.parse(api(run, "git/refs/heads/release%2F1").stdout)).toEqual({
+    ref: "refs/heads/release/1",
+    url: "https://api.github.com/repos/sample/public-demo/git/refs/heads/release/1",
+    object: {
+      sha: base,
+      type: "commit",
+      url: `https://api.github.com/repos/sample/public-demo/git/commits/${base}`,
+    },
+  });
+  expect(api(run, "git/ref/heads/main").code).toBe(97);
+});
+
+// Catches: a read of the base branch's commit voiding the run where the case holds GitHub's answer
+// for that commit, or answered with an invented commit where it does not.
+test("an own-work world serves its base branch's commit only where the case holds GitHub's answer for it", () => {
+  const commit = { sha: base, commit: { message: "Base" }, files: [] };
+  const run = ownWorld([ghRead(`commits/(?:${base})`, commit)]);
+  expect(JSON.parse(api(run, "commits/release/1").stdout)).toEqual(commit);
+  expect(api(run, "commits/main").code).toBe(97);
+  expect(api(ownWorld([]), "commits/release/1").code).toBe(97);
+});
+
+// Catches: a read of the pull request's labels voiding the run where the case holds them, or the
+// legacy labels override replacing the REST answer with the earlier gh-pr-view label shape.
+test("an own-work world serves its captured REST labels instead of preceding gh-pr-view labels", () => {
+  const labels = [
+    {
+      id: 11,
+      node_id: "LA_case11",
+      url: "https://api.github.com/repos/sample/public-demo/labels/bug",
+      name: "bug",
+      color: "d73a4a",
+      default: true,
+      description: "Something is wrong",
+    },
+  ];
+  const viewLabels = labels.map(({ node_id, name, color, description }) => ({
+    id: node_id,
+    name,
+    color,
+    description,
+  }));
+  const run = ownWorld([
+    {
+      match: "^gh pr view",
+      stdout: { number: 17, headRefName: "legion/DEMO-7", labels: viewLabels },
+    },
+    ghRead("pulls/17", { number: 17, head: { sha: head }, labels }),
+  ]);
+  expect(JSON.parse(gh(run, "pr", "view", "17", "--json", "labels").stdout)).toEqual({
+    labels: viewLabels,
+  });
+  expect(JSON.parse(api(run, "issues/17/labels").stdout)).toEqual(labels);
+  expect(api(run, "issues/18/labels").code).toBe(97);
+  expect(api(ownWorld([]), "issues/17/labels").code).toBe(97);
 });
 
 test("own-work seeds the CI and negative-control overrides in the Verification text", () => {

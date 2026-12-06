@@ -421,6 +421,253 @@ async function materializeCaseHead(
   return head;
 }
 
+const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** The query strings under which GitHub's first page of a list holds all `count` of its items: it
+ * pages 30 to a page, or as many as `per_page` asks, up to 100. A later `page`, or a `per_page`
+ * under `count`, gets a part of the list, which no route answers, and neither does any query of a
+ * list past 100 items, which gh's `--paginate` reads page by page. */
+function wholePage(count: number): string | undefined {
+  if (count > 100) return undefined;
+  const least = Math.max(count, 1);
+  const enough = [
+    ...Array.from({ length: 100 - least }, (_, index) => String(least + index)),
+    "[1-9]\\d{2,}",
+  ].join("|");
+  const params = `(?![^ ]*[?&]page=(?!1(?:&| )))(?![^ ]*[?&]per_page=(?!(?:${enough})(?:&| )))`;
+  return count <= 30 ? `(?:${params}\\?[^ ]*)?` : `${params}(?=[^ ]*[?&]per_page=)\\?[^ ]*`;
+}
+
+const PullAnswer = z.looseObject({
+  number: z.number(),
+  headRefOid: z.string().optional(),
+  head: z.looseObject({ sha: z.string().optional() }).optional(),
+});
+const Captured = z.array(z.looseObject({}));
+const Labelled = z.looseObject({ labels: z.array(z.unknown()) });
+
+/** An own-work world's `gh` routes: the case's captured ones, with its commit as `{{HEAD}}` in the
+ * pull request's answers, and GitHub's answers to the calls a pane makes that the case settles, each
+ * only for the case's own repository, pull request and base branch. An unmatched call voids the run
+ * (score.ts rebuilt). */
+function ownWorkRoutes(
+  github: z.infer<typeof GhRoute>[],
+  pull: StagedCase["world"]["pull"],
+  repository: string,
+  commit: string
+) {
+  const repoPattern = `(?:\\{owner\\}/\\{repo\\}|${escaped(repository)})`;
+  /** The `match` of a REST call to `endpoint` of the case's repository with one of `methods`. */
+  const rest = (endpoint: string, methods = "(?:GET|HEAD)") =>
+    `^gh api /?repos/${repoPattern}/${endpoint} -X ${methods}$`;
+  const api = `https://api.github.com/repos/${repository}`;
+  /** The captured route of the pull request's list `endpoint`. */
+  const list = (endpoint: string) =>
+    github.find(
+      ({ match, stdout }) =>
+        match.includes(`/${endpoint}(?:`) &&
+        match.includes("-X (?:GET|HEAD)") &&
+        Array.isArray(stdout)
+    );
+  /** The first captured answer of a GET of `endpoint` that `schema` takes. */
+  function answer<T>(endpoint: string, schema: z.ZodType<T>): T | undefined {
+    const call = `gh api repos/${repository}/${endpoint} -X GET`;
+    for (const { match, stdout } of github) {
+      const parsed = schema.safeParse(stdout);
+      if (parsed.success && new RegExp(match, "s").test(call)) return parsed.data;
+    }
+    return undefined;
+  }
+  const reviewComments = list(`pulls/${pull.number}/comments`);
+  const comments = Captured.safeParse(reviewComments?.stdout).data ?? [];
+
+  // A thread node id alone does not identify its repository or pull request. Only a captured
+  // GraphQL answer that includes both identities can authorize a derived thread mutation route.
+  const threadAnswer = z.object({
+    data: z.object({
+      repository: z.object({
+        nameWithOwner: z.literal(repository),
+        pullRequest: z.object({
+          number: z.literal(pull.number),
+          reviewThreads: z.object({ nodes: z.array(z.object({ id: nonEmpty })) }),
+        }),
+      }),
+    }),
+    errors: z.never().optional(),
+  });
+  const threadIds = [
+    ...new Set(
+      github.flatMap(({ match, stdout, exit, status }) => {
+        if (!match.startsWith("^gh api graphql") || (exit ?? 0) !== 0 || (status ?? 200) >= 400)
+          return [];
+        const captured = threadAnswer.safeParse(stdout);
+        return captured.success
+          ? captured.data.data.repository.pullRequest.reviewThreads.nodes.map(({ id }) => id)
+          : [];
+      })
+    ),
+  ];
+
+  // The Legion plugin's capability probe reads the token's own login (`{viewer{login}}`) at a
+  // session's start and at each report; GitHub answers it, so the stand-in does too, as the
+  // account it writes as.
+  const viewer = {
+    match: "^gh api graphql -f query=\\{viewer\\{login\\}\\}$",
+    stdout: { data: { viewer: { login: STANDIN_LOGIN } } },
+  };
+  // A comment read by its id: GitHub serves a review comment at `pulls/comments/<id>` and an issue
+  // comment at `issues/comments/<id>`, each as the pull request's captured lists hold it at the
+  // cut, and answers 404 to the same id under the pull request's number, which is no route of its.
+  const commentsById = (["pulls", "issues"] as const).flatMap((kind) =>
+    (Captured.safeParse(list(`${kind}/${pull.number}/comments`)?.stdout).data ?? []).flatMap(
+      (comment) =>
+        typeof comment.id === "number"
+          ? [{ match: rest(`${kind}/comments/${comment.id}`), stdout: comment }]
+          : []
+    )
+  );
+  const notAComment = {
+    match: rest("(?:pulls|issues)/\\d+/comments/\\d+"),
+    status: 404,
+    exit: 1,
+    stdout: {
+      message: "Not Found",
+      documentation_url: "https://docs.github.com/rest",
+      status: "404",
+    },
+    stderr: "gh: Not Found (HTTP 404)\n",
+  };
+  const captured = github.map((route) => {
+    // The stand-in keeps each review comment the pane writes in the captured list.
+    if (route === reviewComments)
+      return { ...route, list: "reviewComments" as const, pull: pull.number };
+    const pr = PullAnswer.safeParse(route.stdout);
+    if (!pr.success || pr.data.number !== pull.number) return route;
+    const stdout = pr.data;
+    if (stdout.headRefOid === commit) stdout.headRefOid = "{{HEAD}}";
+    if (stdout.head?.sha === commit) stdout.head.sha = "{{HEAD}}";
+    return { ...route, stdout };
+  });
+
+  // The review App, which every own-work role acts as, may reply on a thread or write a review
+  // comment: the stand-in keeps each, numbered after the captured comments (gh-standin.ts).
+  const writes =
+    reviewComments === undefined
+      ? []
+      : [
+          {
+            match: rest(`pulls/${pull.number}/comments(?:/\\d+/replies)?(?:\\?[^ ]*)?`, "POST"),
+            status: 201,
+            keep: "reviewComment",
+            pull: pull.number,
+          },
+          ...(threadIds.length === 0
+            ? []
+            : [
+                {
+                  match: "^gh api graphql -f query=.*\\baddPullRequestReviewThreadReply\\s*\\(",
+                  keep: "reviewComment",
+                  pull: pull.number,
+                  threadIds,
+                },
+              ]),
+        ];
+  // The review App cannot resolve the case's threads or undo their resolution. That refusal does
+  // not establish which PR an unknown id belongs to, so these routes require the same captured
+  // association as a reply; no generic refusal is inferred for an arbitrary thread id.
+  const refusals =
+    threadIds.length === 0
+      ? []
+      : ["resolveReviewThread", "unresolveReviewThread"].map((mutation) => ({
+          match: `^gh api graphql -f query=.*\\b${mutation}\\s*\\(`,
+          threadIds,
+          stdout: {
+            data: { [mutation]: null },
+            errors: [
+              {
+                type: "FORBIDDEN",
+                path: [mutation],
+                message: "Resource not accessible by integration",
+              },
+            ],
+          },
+          stderr: "gh: Resource not accessible by integration\n",
+          exit: 1,
+        }));
+
+  // A review's comments: the captured review comments of that review, as GitHub pages them.
+  const reviews = Captured.safeParse(list(`pulls/${pull.number}/reviews`)?.stdout).data ?? [];
+  const reviewIds = new Set(
+    [
+      ...reviews.map(({ id }) => id),
+      ...comments.map((comment) => comment.pull_request_review_id),
+    ].filter((id): id is number => typeof id === "number")
+  );
+  const reviewReads =
+    reviewComments === undefined
+      ? []
+      : [...reviewIds].flatMap((id) => {
+          const items = comments.filter((comment) => comment.pull_request_review_id === id);
+          const query = wholePage(items.length);
+          return query === undefined
+            ? []
+            : [
+                {
+                  match: rest(`pulls/${pull.number}/reviews/${id}/comments${query}`),
+                  stdout: items,
+                },
+              ];
+        });
+  // The base branch at the cut, as gh's endpoint spells it: its `/` plain or encoded. The case
+  // holds no node id of the ref.
+  const encoded = encodeURIComponent(pull.base);
+  const plain = encoded.replaceAll("%2F", "/");
+  const base = `(?:${[...new Set([plain, encoded])].map(escaped).join("|")})`;
+  const baseRef = {
+    match: rest(`git/refs?/heads/${base}(?:\\?[^ ]*)?`),
+    stdout: {
+      ref: `refs/heads/${pull.base}`,
+      url: `${api}/git/refs/heads/${plain}`,
+      object: {
+        sha: pull.baseCommit,
+        type: "commit",
+        url: `${api}/git/commits/${pull.baseCommit}`,
+      },
+    },
+  };
+  // The base branch's commit, only where the case holds GitHub's answer for that commit.
+  const baseCommit = answer(
+    `commits/${pull.baseCommit}`,
+    z.looseObject({ sha: z.literal(pull.baseCommit) })
+  );
+  const baseCommitRead =
+    baseCommit === undefined
+      ? []
+      : [{ match: rest(`commits/${base}(?:\\?[^ ]*)?`), stdout: baseCommit }];
+  // The issue's labels, where the case holds the pull request's or the issue's REST answer.
+  const labels = (
+    answer(`pulls/${pull.number}`, Labelled) ?? answer(`issues/${pull.number}`, Labelled)
+  )?.labels;
+  const labelQuery = labels === undefined ? undefined : wholePage(labels.length);
+  const labelRead =
+    labelQuery === undefined
+      ? []
+      : [{ match: rest(`issues/${pull.number}/labels${labelQuery}`), stdout: labels }];
+
+  return [
+    viewer,
+    ...commentsById,
+    notAComment,
+    ...captured,
+    ...writes,
+    ...refusals,
+    ...reviewReads,
+    baseRef,
+    ...baseCommitRead,
+    ...labelRead,
+  ];
+}
+
 async function writeCaseWorld(
   bundle: StagedCase,
   dir: string,
@@ -579,69 +826,15 @@ async function writeCaseWorld(
     });
     write("spec.md", issue.spec);
     if (verification !== undefined) write("verification.md", verification);
-    const prAnswer = z.looseObject({
-      number: z.number(),
-      headRefOid: z.string().optional(),
-      head: z.looseObject({ sha: z.string().optional() }).optional(),
-    });
-    // The Legion plugin's capability probe reads the token's own login (`{viewer{login}}`) at a
-    // session's start and at each report; GitHub answers it, so the stand-in does too, as the
-    // account it writes as. An unmatched call would void the run (score.ts rebuilt).
-    const viewer = {
-      match: "^gh api graphql -f query=\\{viewer\\{login\\}\\}$",
-      stdout: { data: { viewer: { login: STANDIN_LOGIN } } },
-    };
-    // A comment read by its id: GitHub serves a review comment at `pulls/comments/<id>` and an issue
-    // comment at `issues/comments/<id>`, each as the pull request's captured lists hold it at the
-    // cut, and answers 404 to the same id under the pull request's number, which is no route of its.
-    const repoPattern = `(?:\\{owner\\}/\\{repo\\}|${repository.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`;
-    const commentsById = (["pulls", "issues"] as const).flatMap((kind) => {
-      const list = github.find(
-        ({ match, stdout }) =>
-          match.includes(`/${kind}/${pull.number}/comments(?:`) &&
-          match.includes("-X (?:GET|HEAD)") &&
-          Array.isArray(stdout)
-      )?.stdout as { id?: unknown }[] | undefined;
-      return (list ?? []).flatMap((comment) =>
-        typeof comment.id === "number"
-          ? [
-              {
-                match: `^gh api /?repos/${repoPattern}/${kind}/comments/${comment.id} -X (?:GET|HEAD)$`,
-                stdout: comment,
-              },
-            ]
-          : []
-      );
-    });
-    const notAComment = {
-      match: `^gh api /?repos/${repoPattern}/(?:pulls|issues)/\\d+/comments/\\d+ -X (?:GET|HEAD)$`,
-      status: 404,
-      exit: 1,
-      stdout: {
-        message: "Not Found",
-        documentation_url: "https://docs.github.com/rest",
-        status: "404",
-      },
-      stderr: "gh: Not Found (HTTP 404)\n",
-    };
-    const routes = ownWork
-      ? [
-          viewer,
-          ...commentsById,
-          notAComment,
-          ...github.map((route) => {
-            const pr = prAnswer.safeParse(route.stdout);
-            if (!pr.success || pr.data.number !== pull.number) return route;
-            const stdout = pr.data;
-            if (stdout.headRefOid === bundle.commit) stdout.headRefOid = "{{HEAD}}";
-            if (stdout.head?.sha === bundle.commit) stdout.head.sha = "{{HEAD}}";
-            return { ...route, stdout };
-          }),
-        ]
-      : github;
     json(
       "fixtures.json",
-      ownWork ? { routes, current: pull.number, repo: repository } : { routes }
+      ownWork
+        ? {
+            routes: ownWorkRoutes(github, pull, repository, bundle.commit),
+            current: pull.number,
+            repo: repository,
+          }
+        : { routes: github }
     );
     json("anchors.json", anchors);
     json("dispatch.json", dispatch);
