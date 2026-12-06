@@ -1,12 +1,15 @@
 package main
 
+//ci:reads packages/envoy/listenerwire/*.go TestEveryListenerAnswerThatCarriesSessionTextIsScoped parses the non-test wire declarations through listenerwireTypes
+
 // text_reads_test.go holds the listener's reads that answer a session's text - its title, its
 // directory and the names of its tmux place, and a Legion agent's title - to the caller's scope
 // (textScope, R8), on the private rig (private_rig_test.go): a caller that is not scoped to a
 // closing, private or unknown project is answered only identifiers of that project's sessions, and
 // a caller scoped to it, its broker token or its own daemon's principal, reads them as on main. Its
-// last test holds every answer of listenerwire that carries such text to a row naming the read
-// that answers it and the subtest here that holds that read.
+// last test inventories listenerwire types and non-test listener field reads, including reads that
+// feed formatted capability refusals. Each row names its textScope boundary and behavior tests,
+// or explains why no answer exposes the text to another caller.
 
 import (
 	"encoding/json"
@@ -14,6 +17,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -47,7 +51,8 @@ const (
 )
 
 // The subtests of TestTheListenerAnswersAnUnscopedCallerOnlyIdentifiersOfAPrivateProject and
-// TestAScopedCallerSeesItsPrivateProjectsText, which the inventory's rows name.
+// TestAScopedCallerSeesItsPrivateProjectsText, and the routes of
+// TestCapabilityRefusalsKeepPrivateSessionTitlesScoped, which the inventory's rows name.
 const (
 	textReadsRoleRead          = "roleRead"
 	textReadsSessionList       = "sessionList"
@@ -64,6 +69,9 @@ const (
 	textReadsBrokerToken       = "brokerToken"
 	textReadsOwnDaemonSubtest  = "ownDaemonPrincipal"
 	textReadsPublicProject     = "publicProject"
+	textReadsLiveSend          = "liveSend"
+	textReadsStoppedSend       = "stoppedSend"
+	textReadsRolePublish       = "rolePublish"
 )
 
 // textReadsSubtests is every subtest above, which an inventory row may name.
@@ -71,7 +79,7 @@ var textReadsSubtests = []string{
 	textReadsRoleRead, textReadsSessionList, textReadsFullRegistration, textReadsStopped, textReadsTitleFilter,
 	textReadsDirFilter, textReadsRegistrationView, textReadsBeforeFirstAnswer, textReadsAfterLosingHub,
 	textReadsInterestRead, textReadsLegionAgents, textReadsOlderRecord, textReadsBrokerToken,
-	textReadsOwnDaemonSubtest, textReadsPublicProject,
+	textReadsOwnDaemonSubtest, textReadsPublicProject, textReadsLiveSend, textReadsStoppedSend, textReadsRolePublish,
 }
 
 // textSession is a session the rig registers with text of its own: a title, a directory and the
@@ -674,9 +682,16 @@ func TestAScopedCallerSeesItsPrivateProjectsText(t *testing.T) {
 	}
 }
 
-// Capability errors must not provide another way to read a hidden title. Exercise both refusal
-// strings through HTTP: a live send, a stopped send and a role publish. Refusals still name the
-// target and explain the mode failure, but only a scoped caller or a public target keeps its title.
+// Capability errors must not provide another way to read a hidden title. Each refusal
+// deliveryModeVerdictFor formats, for a delivery mode the target does not advertise and for one
+// that cannot be read, is made through HTTP on a live send, a stopped send and a role publish, by
+// each caller to a private and a public target. Each is a 403 whose error names the target's id,
+// whatever its wording, and a role publish's keeps its capability reason and names the holder. An
+// unscoped caller's refusal about the private target carries none of that session's text; an
+// authorized caller's, and every caller's about the public target, keeps the target's title.
+//
+// The negative control is textScope.title answering the title whatever the caller's scope: every
+// row of an unscoped caller and the private target fails, its refusal carrying PRIV's title.
 func TestCapabilityRefusalsKeepPrivateSessionTitlesScoped(t *testing.T) {
 	t.Parallel()
 	x := newTextReadsRig(t)
@@ -702,16 +717,16 @@ func TestCapabilityRefusalsKeepPrivateSessionTitlesScoped(t *testing.T) {
 						name, path, field, destination string
 						session                        textSession
 					}{
-						{"liveSend", sendRoute, "target_session", target.live.id, target.live},
-						{"stoppedSend", sendRoute, "target_session", target.stopped.id, target.stopped},
-						{"rolePublish", publishRoute, "topic", "notifications.role." + target.live.role(), target.live},
+						{textReadsLiveSend, sendRoute, "target_session", target.live.id, target.live},
+						{textReadsStoppedSend, sendRoute, "target_session", target.stopped.id, target.stopped},
+						{textReadsRolePublish, publishRoute, "topic", "notifications.role." + target.live.role(), target.live},
 					} {
 						t.Run(route.name, func(t *testing.T) {
 							for _, mode := range []struct {
-								name, payload, reason string
+								name, payload string
 							}{
-								{"unadvertised", `{"delivery":{"mode":"steer"}}`, "does not advertise steer"},
-								{"unreadable", `{"delivery":{"mode":123}}`, "sent a delivery mode that cannot be read unambiguously"},
+								{"unadvertised", `{"delivery":{"mode":"steer"}}`},
+								{"unreadable", `{"delivery":{"mode":123}}`},
 							} {
 								t.Run(mode.name, func(t *testing.T) {
 									body := actsBody(t, map[string]any{
@@ -724,22 +739,29 @@ func TestCapabilityRefusalsKeepPrivateSessionTitlesScoped(t *testing.T) {
 										answer = x.callBearer(t, http.MethodPost, caller.credential, route.path, body)
 									}
 									requireStatus(t, answer, http.StatusForbidden, "a capability refusal through "+caller.name)
+									answered := answer.Body.String()
 									var refusal listenerwire.APIError
 									if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil {
-										t.Fatalf("decode the refusal %s: %v", answer.Body.String(), err)
+										t.Fatalf("decode the refusal %s: %v", answered, err)
 									}
-									title := ""
+									if !strings.Contains(refusal.Error, route.session.id) {
+										t.Errorf("the capability refusal %s names no target %s", answered, route.session.id)
+									}
 									if caller.scoped || target.name == "public" {
-										title = route.session.title
-									}
-									want := fmt.Sprintf("session %s (%s) %s", route.session.id, title, mode.reason)
-									if refusal.Error != want {
-										t.Errorf("the capability refusal = %q; want %q", refusal.Error, want)
+										if !strings.Contains(refusal.Error, route.session.title) {
+											t.Errorf("the capability refusal %s drops %q, the title of a target the caller is scoped to read", answered, route.session.title)
+										}
+									} else {
+										for _, sentinel := range route.session.sentinels() {
+											if strings.Contains(answered, sentinel) {
+												t.Errorf("the capability refusal %s carries %q, text of a session the caller is not scoped to", answered, sentinel)
+											}
+										}
 									}
 									if route.path == publishRoute {
 										var published listenerwire.CapabilityRefusal
 										if err := json.Unmarshal(answer.Body.Bytes(), &published); err != nil || published.Reason != "capability" || published.Holder != route.session.id {
-											t.Errorf("the role publish changed its refusal or holder: %s (%v)", answer.Body.String(), err)
+											t.Errorf("the role publish changed its refusal or holder: %s (%v)", answered, err)
 										}
 									}
 								})
@@ -764,8 +786,12 @@ type textAnswer struct {
 // textFields are the names of the fields that carry a session's text.
 var textFields = []string{"Title", "Dir", "Cwd", "TmuxPlace"}
 
-// senderStamp is why no read answers the text of a message envelope's sender stamp to a caller it
-// is not the text of.
+// textTypes are the listenerwire types that are a session's text whatever the field holding one is
+// named: a TmuxPlace's session and window names.
+var textTypes = []string{"TmuxPlace"}
+
+// senderStampWhy is why no read answers the text of a message envelope's sender stamp to a caller
+// it is not the text of.
 const senderStampWhy = "the message envelope's sender stamp (contracts.EnvelopeSender, senderStamp): the sending session's own title and directory, " +
 	"which an answer gives back to the message's own sender, whose stored copy of a closing, private or unknown project goes whole only to a broker token " +
 	"that sees the project (requestSender.mayRead), and which a delivery carries only to sessions that see the project's private subjects"
@@ -800,44 +826,188 @@ var listenerTextAnswers = map[string]textAnswer{
 	"LegionHandoff":    {answeredBy: "the hand-off a stopped Legion agent's daemon reads", why: senderStampWhy},
 }
 
-// The inventory: every struct of packages/envoy/listenerwire that has a field named Title, Dir, Cwd
-// or TmuxPlace, directly or through an embedded or named field of a type of the package (through a
-// pointer, a slice, an array or a map's value too), has a row in listenerTextAnswers naming the
-// route that answers it and either the subtests that hold that read to the caller's scope, or why
-// no read answers its text to a caller it is not the text of; and every row is such a type, names
-// only subtests of the two tests above, and names subtests or a reason, never both or neither.
+// textFieldRead is a row of the second walk: one read, in cmd/listener's sources, of a field named
+// one of textFields, and either each boundary at which the text it reads is held to the caller's
+// scope on its way to an answer, with the subtests that hold those answers (heldBy), or why no
+// answer carries it to a caller it is not the text of.
+type textFieldRead struct {
+	scopedAt []textBoundary
+	heldBy   []string
+	why      string
+}
+
+// textBoundary names the function that scopes a read and the textScope method it uses.
+type textBoundary struct {
+	in, by string
+}
+
+// The reasons the second walk's rows give for the text a registration writes, which no answer
+// carries where it is read: an answer takes it back only through a read with a row of its own here
+// or a listenerwire type with a row in listenerTextAnswers.
+const (
+	registryEntryWhy = "it writes the session's registry entry (session.SessionEntry), which no route answers whole: " +
+		"an answer takes the entry's text only through a read with a row of its own here"
+	knownRecordWhy = "it writes the session's known-session record (session.KnownSession.Title), which no route answers whole: " +
+		"an answer takes the record's title only through a read with a row of its own here, the stopped view's (sessionEntryHandler) " +
+		"and the stopped send's (sendHandler)"
+	interestRecordWhy = "it writes the session's interest record (store.Interest.Dir), which senderStamp reads back with a row of its own " +
+		"and which is answered as listenerwire.InterestRow, whose directory interestRowFor holds to textScope.sees (interestRead), and to the " +
+		"session acting as itself alone (sessionNotBound): as listenerwire.SubscribeResponse to its registration and as roleSetResponse to its role claim"
+)
+
+// listenerTextReads is every read of a session's text in the non-test sources of cmd/listener
+// (listenerSourceTextReads), by the function it is in and the expression it reads.
+var listenerTextReads = map[string]textFieldRead{
+	"senderStamp: entry.Title":  {why: senderStampWhy},
+	"senderStamp: interest.Dir": {why: senderStampWhy},
+	"senderStamp: entry.Dir":    {why: senderStampWhy},
+	// deliveryModeVerdictFor formats the title into both its refusals (forwardVerdict.refusal), and
+	// only sendHandler's 403 and roleSend.settledBeforeForward's answer that text, each about an
+	// entry whose title textScope.title has held. The role lane (roleTopicDelivery) and the kept
+	// lane's walk, beforeForward's other callers, read the verdict's kind and mode alone.
+	"deliveryModeVerdict: entry.Title": {
+		scopedAt: []textBoundary{{in: "sendHandler", by: "title"}, {in: "roleSend.settledBeforeForward", by: "title"}},
+		heldBy:   []string{textReadsLiveSend, textReadsRolePublish},
+	},
+	// The same refusals about a known-session record, whose one caller, sendHandler, has held the
+	// record's title.
+	"stoppedDeliveryModeVerdict: record.Title": {scopedAt: []textBoundary{{in: "sendHandler", by: "title"}}, heldBy: []string{textReadsStoppedSend}},
+	// The titles textScope.title takes before a capability judgement.
+	"sendHandler: target.Title":                  {scopedAt: []textBoundary{{in: "sendHandler", by: "title"}}, heldBy: []string{textReadsLiveSend}},
+	"sendHandler: known.Title":                   {scopedAt: []textBoundary{{in: "sendHandler", by: "title"}}, heldBy: []string{textReadsStoppedSend}},
+	"roleSend.settledBeforeForward: entry.Title": {scopedAt: []textBoundary{{in: "roleSend.settledBeforeForward", by: "title"}}, heldBy: []string{textReadsRolePublish}},
+	// sessionInfoWith's row is built by sessionInfoFor, for sessionEntryHandler, and by
+	// listedSessionInfo, for sessionsHandler, alone, each from an entry textScope.blank has held.
+	"sessionInfoWith: entry.TmuxPlace": {scopedAt: sessionInfoBoundaries, heldBy: sessionInfoHeldBy},
+	"sessionInfoWith: entry.Dir":       {scopedAt: sessionInfoBoundaries, heldBy: sessionInfoHeldBy},
+	"sessionInfoWith: entry.Title":     {scopedAt: sessionInfoBoundaries, heldBy: sessionInfoHeldBy},
+	// The list's filters match the entry textScope.blank has held, so hidden text matches nothing.
+	"sessionsHandler: entry.Dir": {
+		scopedAt: []textBoundary{{in: "sessionsHandler", by: "blank"}},
+		heldBy:   []string{textReadsDirFilter, textReadsBeforeFirstAnswer, textReadsAfterLosingHub},
+	},
+	"sessionsHandler: entry.Title": {
+		scopedAt: []textBoundary{{in: "sessionsHandler", by: "blank"}},
+		heldBy:   []string{textReadsTitleFilter, textReadsBeforeFirstAnswer, textReadsAfterLosingHub},
+	},
+	"sessionEntryHandler: known.Title": {
+		scopedAt: []textBoundary{{in: "sessionEntryHandler", by: "sees"}},
+		heldBy:   []string{textReadsStopped, textReadsBeforeFirstAnswer, textReadsAfterLosingHub, textReadsOlderRecord},
+	},
+	"roleGetHandler: result.Entry.Dir": {
+		scopedAt: []textBoundary{{in: "roleGetHandler", by: "blank"}},
+		heldBy:   []string{textReadsRoleRead, textReadsBeforeFirstAnswer, textReadsAfterLosingHub},
+	},
+	"roleGetHandler: result.Entry.Title": {
+		scopedAt: []textBoundary{{in: "roleGetHandler", by: "blank"}},
+		heldBy:   []string{textReadsRoleRead, textReadsBeforeFirstAnswer, textReadsAfterLosingHub},
+	},
+	// What a registration and an interest change write.
+	"listenerDeps.registerPass: body.Dir":       {why: interestRecordWhy},
+	"subscribeHandler: body.Dir":                {why: "the listener's own INFO line of the registration (listener subscribe), which no answer carries"},
+	"subscribeHandler: body.Title":              {why: knownRecordWhy},
+	"recordFollowedTopics: entry.Title":         {why: knownRecordWhy},
+	"sessionEntryFromSubscribe: body.Dir":       {why: registryEntryWhy},
+	"sessionEntryFromSubscribe: body.Title":     {why: registryEntryWhy},
+	"sessionEntryFromSubscribe: body.TmuxPlace": {why: registryEntryWhy},
+	"textScope.blank: entry.TmuxPlace": {why: "textScope.blank's own read, which copies a hidden place to blank its session and window names on the copy, " +
+		"never in the session cache"},
+}
+
+// sessionInfoBoundaries and sessionInfoHeldBy hold the reads of sessionInfoWith: the two routes
+// that answer its row, and the subtests that read them.
+var (
+	sessionInfoBoundaries = []textBoundary{{in: "sessionsHandler", by: "blank"}, {in: "sessionEntryHandler", by: "blank"}}
+	sessionInfoHeldBy     = []string{textReadsSessionList, textReadsFullRegistration, textReadsBeforeFirstAnswer, textReadsAfterLosingHub, textReadsOlderRecord}
+)
+
+// The inventory, in two walks.
 //
-// The negative control is a new answer type with a Title field and no row: the test fails naming
-// it.
+// The first: every struct of packages/envoy/listenerwire that has a field named Title, Dir, Cwd or
+// TmuxPlace, or a field of type TmuxPlace (textTypes), directly or through an embedded or named
+// field of a type of the package (through a pointer, a slice, an array or a map's value too), has a
+// row in listenerTextAnswers naming the route that answers it and either the subtests that hold
+// that read to the caller's scope, or why no read answers its text to a caller it is not the text
+// of; and every row is such a type, names only subtests of the tests above, and names subtests or
+// a reason, never both or neither.
+//
+// The second: every read of a field named Title, Dir, Cwd or TmuxPlace in the non-test sources of
+// cmd/listener, whatever the value it is read from (a registry entry, a known-session record, a
+// registration or any other), has a row in listenerTextReads naming each textScope boundary and
+// the subtests that hold its answers, or why no answer exposes the text. Rows name real functions
+// and textScope methods; the behavior tests, not this inventory, check that they scope the answer.
+// This includes the title reads that feed deliveryModeVerdictFor's two formatted refusals.
+//
+// The negative controls are a new answer type with a Title field, another with a field of type
+// TmuxPlace, and a new read of a known-session record's title formatted into a refusal, each with
+// no row: the test fails naming each of them.
 func TestEveryListenerAnswerThatCarriesSessionTextIsScoped(t *testing.T) {
 	t.Parallel()
-	types := listenerwireTypes(t, filepath.Join("..", "..", "listenerwire"))
-	carriers := textCarriers(types)
-	if len(carriers) == 0 {
-		t.Fatalf("no struct of listenerwire carries a session's text; the inventory reads the wrong package")
-	}
-	for _, name := range slices.Sorted(slices.Values(carriers)) {
-		if _, listed := listenerTextAnswers[name]; !listed {
-			t.Errorf("listenerwire.%s carries a session's text (a field named one of %v, or a field of a type that does) and has no row in listenerTextAnswers: name the read that answers it and the subtest that holds it to the caller's scope, or why no read answers it", name, textFields)
+	t.Run("listenerwireTypes", func(t *testing.T) {
+		types := listenerwireTypes(t, filepath.Join("..", "..", "listenerwire"))
+		carriers := textCarriers(types)
+		if len(carriers) == 0 {
+			t.Fatalf("no struct of listenerwire carries a session's text; the inventory reads the wrong package")
 		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(listenerTextAnswers)) {
-		row := listenerTextAnswers[name]
-		if !slices.Contains(carriers, name) {
-			t.Errorf("listenerTextAnswers has a row for %s, which is no listenerwire struct carrying a session's text", name)
-		}
-		if (len(row.heldBy) > 0) == (row.why != "") {
-			t.Errorf("the row of %s names %d subtests and reason %q; want subtests or a reason", name, len(row.heldBy), row.why)
-		}
-		for _, subtest := range row.heldBy {
-			if !slices.Contains(textReadsSubtests, subtest) {
-				t.Errorf("the row of %s names %q, no subtest of the text reads' tests", name, subtest)
+		for _, name := range slices.Sorted(slices.Values(carriers)) {
+			if _, listed := listenerTextAnswers[name]; !listed {
+				t.Errorf("listenerwire.%s carries a session's text (a field named one of %v, a field of type %v, or a field of a type that does) and has no row in listenerTextAnswers: name the read that answers it and the subtest that holds it to the caller's scope, or why no read answers it", name, textFields, textTypes)
 			}
 		}
-		if row.answeredBy == "" && row.why == "" {
-			t.Errorf("the row of %s names no route", name)
+		for _, name := range slices.Sorted(maps.Keys(listenerTextAnswers)) {
+			row := listenerTextAnswers[name]
+			if !slices.Contains(carriers, name) {
+				t.Errorf("listenerTextAnswers has a row for %s, which is no listenerwire struct carrying a session's text", name)
+			}
+			if (len(row.heldBy) > 0) == (row.why != "") {
+				t.Errorf("the row of %s names %d subtests and reason %q; want subtests or a reason", name, len(row.heldBy), row.why)
+			}
+			for _, subtest := range row.heldBy {
+				if !slices.Contains(textReadsSubtests, subtest) {
+					t.Errorf("the row of %s names %q, no subtest of the text reads' tests", name, subtest)
+				}
+			}
+			if row.answeredBy == "" && row.why == "" {
+				t.Errorf("the row of %s names no route", name)
+			}
 		}
-	}
+	})
+	t.Run("listenerSourceReads", func(t *testing.T) {
+		reads, functions := listenerSourceTextReads(t)
+		if len(reads) == 0 {
+			t.Fatalf("no source of cmd/listener reads a field named one of %v; the inventory reads the wrong package", textFields)
+		}
+		for _, read := range reads {
+			if _, listed := listenerTextReads[read]; !listed {
+				t.Errorf("cmd/listener reads a session's text at %s (a field named one of %v) and listenerTextReads has no row for it: name each function that holds what it answers to the caller's scope through textScope and the subtests that hold that answer, or why no answer carries it", read, textFields)
+			}
+		}
+		for _, read := range slices.Sorted(maps.Keys(listenerTextReads)) {
+			row := listenerTextReads[read]
+			if !slices.Contains(reads, read) {
+				t.Errorf("listenerTextReads has a row for %s, which is no read of a session's text in cmd/listener's sources", read)
+			}
+			if (len(row.scopedAt) > 0) == (row.why != "") {
+				t.Errorf("the row of %s names %d boundaries and reason %q; want boundaries or a reason", read, len(row.scopedAt), row.why)
+			}
+			if (len(row.scopedAt) > 0) != (len(row.heldBy) > 0) {
+				t.Errorf("the row of %s names %d boundaries and %d subtests; subtests hold each boundary, and none a reason", read, len(row.scopedAt), len(row.heldBy))
+			}
+			for _, subtest := range row.heldBy {
+				if !slices.Contains(textReadsSubtests, subtest) {
+					t.Errorf("the row of %s names %q, no subtest of the text reads' tests", read, subtest)
+				}
+			}
+			for _, boundary := range row.scopedAt {
+				if _, declared := functions[boundary.in]; !declared {
+					t.Errorf("the row of %s names %s, no function of cmd/listener's sources", read, boundary.in)
+				}
+				if _, declared := functions["textScope."+boundary.by]; !declared {
+					t.Errorf("the row of %s names %q, no method of textScope", read, boundary.by)
+				}
+			}
+		}
+	})
 }
 
 // listenerwireTypes reads the package's type declarations, including aliases so that a named
@@ -881,7 +1051,7 @@ func textCarriers(types map[string]ast.Expr) []string {
 	typeCarries = func(expr ast.Expr) bool {
 		switch typed := expr.(type) {
 		case *ast.Ident:
-			return carries[typed.Name]
+			return carries[typed.Name] || slices.Contains(textTypes, typed.Name)
 		case *ast.StarExpr:
 			return typeCarries(typed.X)
 		case *ast.ArrayType:
@@ -932,4 +1102,73 @@ func embeddedName(expr ast.Expr) *ast.Ident {
 		return typed.Sel
 	}
 	return nil
+}
+
+// listenerSourceTextReads is every read of a field named one of textFields in the non-test sources
+// of cmd/listener (listenerSources), whatever the value it is read from, and every function of
+// those sources. A read is a selector of that name, a method call's or a method value's too, that
+// is not the target of a plain assignment, which writes rather than reads. Each read is named
+// "<function>: <expression>", the function by declarationName, and the nth read of one expression
+// in one function after its first with " #n", so a read beside a listed one of the same
+// expression is a read of its own; each function is named by declarationName.
+func listenerSourceTextReads(t *testing.T) (reads []string, functions map[string]*ast.FuncDecl) {
+	t.Helper()
+	sources := listenerSources(t)
+	functions = map[string]*ast.FuncDecl{}
+	seen := map[string]int{}
+	for _, file := range slices.Sorted(maps.Keys(sources)) {
+		for _, declaration := range sources[file].Decls {
+			name := declarationName(file, declaration)
+			if fn, ok := declaration.(*ast.FuncDecl); ok {
+				functions[name] = fn
+			}
+			written := map[*ast.SelectorExpr]bool{}
+			ast.Inspect(declaration, func(node ast.Node) bool {
+				switch node := node.(type) {
+				case *ast.AssignStmt:
+					if node.Tok == token.ASSIGN {
+						for _, target := range node.Lhs {
+							if selector, ok := target.(*ast.SelectorExpr); ok && slices.Contains(textFields, selector.Sel.Name) {
+								written[selector] = true
+							}
+						}
+					}
+				case *ast.SelectorExpr:
+					if slices.Contains(textFields, node.Sel.Name) && !written[node] {
+						read := name + ": " + types.ExprString(node)
+						seen[read]++
+						if seen[read] > 1 {
+							read += fmt.Sprintf(" #%d", seen[read])
+						}
+						reads = append(reads, read)
+					}
+				}
+				return true
+			})
+		}
+	}
+	return reads, functions
+}
+
+// declarationName names a declaration of file: a function by its name, a method by its receiver's
+// type and its name, an init function by its file too, since a package may have one in each file,
+// and any other declaration by its keyword and its file.
+func declarationName(file string, declaration ast.Decl) string {
+	switch declaration := declaration.(type) {
+	case *ast.FuncDecl:
+		if declaration.Recv != nil && len(declaration.Recv.List) == 1 {
+			receiver := declaration.Recv.List[0].Type
+			if name := embeddedName(receiver); name != nil {
+				return name.Name + "." + declaration.Name.Name
+			}
+			return types.ExprString(receiver) + "." + declaration.Name.Name
+		}
+		if declaration.Name.Name == "init" {
+			return "init of " + file
+		}
+		return declaration.Name.Name
+	case *ast.GenDecl:
+		return declaration.Tok.String() + " declarations of " + file
+	}
+	return "declarations of " + file
 }
