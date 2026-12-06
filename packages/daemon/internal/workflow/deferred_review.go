@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -66,19 +67,24 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, issue reco
 	if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 		return err
 	}
-	return e.tellStuckReview(ctx, tx, issue, e.reviewRound(issue, row, pr), by)
+	return e.tellStuckReview(ctx, tx, issue, row, e.reviewRound(issue, row, pr), by)
 }
 
 // tellStuckReview tells the architect a stuck review round, in a notice whose summary is by and
-// whose topic is the topic of the claim of the worker on the reviewer's step (workerClaim), which
-// the architect asks the decision on.
-func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, issue record.Issue, r round, by string) error {
-	reviewer, err := e.workerClaim(ctx, tx, issue, claim.RoleReviewer)
+// whose topic is the topic of the claim of the worker on the reviewer's step whose round it is,
+// read from that step's own row, reviewer (record.StepClaim), which the architect asks the decision
+// on.
+func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, issue record.Issue, reviewer record.PhaseRow, r round, by string) error {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return err
+	}
+	token, err := record.StepClaim(project, issue.Key, reviewer)
 	if err != nil {
 		return err
 	}
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing,
-		Summary: by, Reason: r.reason, Topic: notify.RoleTopicPrefix + string(reviewer)})
+		Summary: by, Reason: r.reason, Topic: notify.RoleTopicPrefix + string(token)})
 }
 
 // HasDeferredReviewDue lets the daemon skip an entry sweep when no review needs it.
@@ -91,7 +97,11 @@ func deferredReviewCutoff(at time.Time) time.Time {
 }
 
 // expireDeferredReviews runs on the entry sweep. GitHub need not give an answer, and
-// neither the wait nor its deadline is lost on restart.
+// neither the wait nor its deadline is lost on restart. Each due row is the reviewer's latest row in
+// one task (record.Store.DeferredReviewRows), judged against that task's own pull request among the
+// issue's rows (record.Store.TaskPullRequestRows, pullRequestOfTaskIn on the row's step task: ""
+// for a run with no plan rows, whose pull request is the issue's own), never the pull request of
+// another task.
 func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 	due, err := e.store.DeferredReviewRows(ctx, tx, e.cfg.Project, deferredReviewCutoff(e.now()))
 	if err != nil || len(due) == 0 {
@@ -99,13 +109,11 @@ func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 	}
 	keys := make([]string, 0, len(due))
 	for _, row := range due {
-		keys = append(keys, row.Issue)
+		if !slices.Contains(keys, row.Issue) {
+			keys = append(keys, row.Issue)
+		}
 	}
 	issues, err := e.store.IssuesOf(ctx, tx, e.cfg.Project, keys)
-	if err != nil {
-		return err
-	}
-	pulls, err := e.store.PullRequestsOf(ctx, tx, keys)
 	if err != nil {
 		return err
 	}
@@ -113,16 +121,22 @@ func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 	for i := range issues {
 		byKey[issues[i].Key] = &issues[i]
 	}
+	pulls := make(map[string][]record.PullRequest, len(keys))
+	for _, key := range keys {
+		if pulls[key], err = e.store.TaskPullRequestRows(ctx, tx, key); err != nil {
+			return err
+		}
+	}
 	for _, row := range due {
 		issue := byKey[row.Issue]
-		pr := pulls[row.Issue]
-		if issue == nil || !record.InWorkflow(*issue) || deferredReviewOf(row, &pr) == nil {
+		pr := pullRequestOfTaskIn(pulls[row.Issue], row.StepTask)
+		if issue == nil || !record.InWorkflow(*issue) || deferredReviewOf(row, pr) == nil {
 			if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := e.finishDeferredReview(ctx, tx, *issue, row, &pr, "the wait for a merge-state answer expired"); err != nil {
+		if err := e.finishDeferredReview(ctx, tx, *issue, row, pr, "the wait for a merge-state answer expired"); err != nil {
 			return err
 		}
 	}

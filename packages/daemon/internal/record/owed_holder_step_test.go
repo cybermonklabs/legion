@@ -47,7 +47,7 @@ func (s owedHoldersStore) RoleRuns(_ context.Context, _ pgx.Tx, keys []RoleRunKe
 // issue's standing (PhaseHoldsNamingNoTask).
 //
 // The fault it catches is ReadOwedHolders reading the plan task from the role's row now, the row
-// with the highest entry (PhaseRowOf, b's retro's row), under which the start of a plan of two tasks
+// with the highest entry (latestRowOf, b's retro's row), under which the start of a plan of two tasks
 // names task b at a's implementing and HoldsStart drops it, though no hold holds anything.
 func TestTheNewsStartOfAHolderNamesTheTaskOfItsOwnStep(t *testing.T) {
 	t.Parallel()

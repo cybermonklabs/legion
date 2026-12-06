@@ -147,18 +147,24 @@ func startsWork(request record.SuperviseRequest) bool {
 	return request.Op == "start" && !request.News
 }
 
-// OwedEntry is whether a role is owed the work the entry its phases row names stands for: entry
-// is that number (record.PhaseRow.Entry), run the role's queued rows and claim for the issue's
+// OwedEntry is whether a role is owed the work the entry of its step's phases row names: entry is
+// that number (record.PhaseRow.Entry of the step's own row, which admission weighs each step's
+// worker against, admit's holderRow), run the role's queued rows and claim for the issue's
 // generation, and root the issue's tree root as recorded, which StopActs reads for a tree close.
-// Admission asks it of every role of an issue at work and sends the ones it answers true for the
+// Admission asks it of every step of an issue at work and sends the ones it answers true for the
 // work of that entry (admit's owedEntryRoles and resumeSlottedWorkers, SendOwedEntry).
 //
 // It answers true when the entry the claim was given (GivenEntry: record.RoleClaim.GivenEntry,
 // and 0 for a role the daemon holds no claim row of at all, which was given nothing) is below
-// entry, and no queued start of the role carries an entry at or above it. That second term is
-// what keeps one entry to one start row: the given number moves when the outbox queues the
-// delivery, not when the transition writes the row, and more than one reading of the entries can
-// come between the two — an admission pass on each fact that writes a record, the tick's and a
+// entry, and no queued start of the role carries an entry at or above it. GivenEntry is the role's
+// one claim's, whatever task's step its last entry was of, and entries rise per role (each start
+// raises its entry above every row of its role), so a claim given an entry at or above the step's
+// is read as given it: the claim's own queue holds the same number, and queues nothing for a
+// request at or below it (supervise.Claim.GivenEntry), so a start sent for the step then would
+// give nothing and be owed again at every pass. The second term, no queued start at or above
+// entry, is what keeps one entry to one start row: the given number moves when the outbox queues
+// the delivery, not when the transition writes the row, and more than one reading of the entries
+// can come between the two — an admission pass on each fact that writes a record, the tick's and a
 // hold release's (the pass rule on admit's Admission.Apply), and the entry sweep's every minute —
 // so without it each of them would write another start for the same entry. A stop that still
 // acts (actingStop) undoes the start it outlives, which may run first, so past one only a queued

@@ -206,7 +206,7 @@ func TestClearGenerationClearsTheWaitTheArchitectsEntryKept(t *testing.T) {
 			seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleArchitect, Claim: "architect", Entry: 3,
 				EntryTask: resumed, EntryAwaiting: &record.Awaiting{Ask: "ask-1", AnsweredBy: record.AnsweredByAsk}, EntryRaisedAt: raised})
 			seedRecord(t, pool, func(tx pgx.Tx) error { return tc.clear(tx, issue) })
-			got := record.PhaseRowOf(issuePhases(t, pool, issue.Key), claim.RoleArchitect)
+			got := record.ArchitectRowOf(issuePhases(t, pool, issue.Key))
 			if got.EntryTask != "" || got.EntryAwaiting != nil {
 				t.Fatalf("the architect's row after %s = task %q, wait %+v; want no task and no wait: both were the generation's that ended",
 					tc.name, got.EntryTask, got.EntryAwaiting)

@@ -318,7 +318,7 @@ func (r *idleWakeRig) moveBack(issue idleRigIssue) {
 		if err != nil {
 			return err
 		}
-		row := record.PhaseRowOf(rows, issue.role)
+		row := record.NoPlanRowsRowOf(rows, issue.role)
 		row.Issue, row.Role, row.Claim = issue.key, issue.role, r.token(issue)
 		row.HandoffRecord, row.HandoffVersion, row.HandoffCommit = "", 0, ""
 		row.Entry, row.EntryRaisedAt, row.EntryMovedBack = given+1, time.Now().UTC(), true
@@ -338,7 +338,7 @@ func (r *idleWakeRig) recordCompletion(issue idleRigIssue) {
 		if err != nil {
 			return err
 		}
-		row := record.PhaseRowOf(rows, issue.role)
+		row := record.NoPlanRowsRowOf(rows, issue.role)
 		row.Issue, row.Role, row.Claim = issue.key, issue.role, r.token(issue)
 		row.HandoffRecord, row.HandoffVersion = "tester-completion", 1
 		return r.records.PutPhase(ctx, tx, row)

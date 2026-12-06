@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -982,22 +983,25 @@ func TestAKeptRoleMessageHoldsThePodOnlyWhileItsRoleHasAClaimThisPodAnswers(t *t
 	}
 }
 
-// A hook prompt or a phase-ended message is for the claim record.WorkerClaim gives its role: the
-// claim of the role's phases row while that row runs a step of the plan, else the role's own
-// claim, whose token is the role's own (claim.NewToken), whatever role that claim is on now. Two
-// claims can hold one role - a keyed agent on a step of that role beside the role's own claim from
-// an earlier version of the plan - and a claim takes the role of each step its agent runs. So the
-// row holds the pod, and cancels a release at its boundary, only while the claim it is for is one
-// this pod answers (heldMessageForNoClaimThisPodAnswers), whichever other claim holds its role. A
-// phases row a new generation cleared (its step_task empty, its claim kept) gives no claim, as
-// WorkerClaim reads it.
+// A hook prompt or a phase-ended message is for its role's own claim, whose token is the role's own
+// (claim.NewToken), whatever role that claim is on now: the outbox publishes such a row to that
+// claim's topic alone (the daemon's roleToken). Two claims can hold one role - a keyed agent on a
+// step of that role beside the role's own claim - and a claim takes the role of each step its agent
+// runs. So the row holds the pod, and cancels a release at its boundary, only while the role's own
+// claim is one this pod answers (heldMessageForNoClaimThisPodAnswers), whichever other claim holds
+// its role and whatever claim a phases row of the role names on its step.
 //
-// The cases are each other's control. A predicate that matched any claim on the row's role, as the
-// predicate before this one did, holds the pod where the claim the row is for failed while another
-// claim of its role is idle (the first, the second and the last case), and holds nothing where the
-// role's own claim is idle on another role's step (the third). The last two turn on the phases row
-// of the role's step: a predicate that read the role's own token alone fails both.
-func TestAKeptRowNamingNoClaimIsDecidedByTheWorkerClaimOfItsRole(t *testing.T) {
+// The cases are each other's control. A predicate that matched any claim on the row's role holds
+// the pod where the role's own claim failed while another claim of its role is idle (the first, the
+// second and the fourth case), and holds nothing where the role's own claim is idle on another
+// role's step (the third). The last two turn on a phases row of the role's step that names the keyed
+// agent: the fault they catch is the claim of the role's newest phases row read in place of the
+// role's own (its control: the predicate's subquery taking the claim of the role's phases row with
+// the highest entry where that row runs a step and names a claim, `order by p.entry desc ... limit
+// 1`, coalesced with the role's own token, as the predicate before this change did), under which
+// the fourth holds the pod for a claim the row is never published to and the fifth holds none
+// though the role's own claim is idle in it.
+func TestAKeptRowNamingNoClaimIsHeldByItsRolesOwnClaim(t *testing.T) {
 	t.Parallel()
 	for _, message := range keptRoleMessageRows {
 		own := claim.Token("legion-legion-legion-208-" + string(message.role))
@@ -1019,10 +1023,10 @@ func TestAKeptRowNamingNoClaimIsDecidedByTheWorkerClaimOfItsRole(t *testing.T) {
 				ownRole: message.role, ownState: supervise.StateFailed, keyed: supervise.StateIdle, phased: true},
 			{name: "the role's own claim is idle on a reviewer's step and the keyed agent's claim on the role failed",
 				ownRole: claim.RoleReviewer, ownState: supervise.StateIdle, keyed: supervise.StateFailed, holds: true},
-			{name: "the role's step is the keyed agent's, whose claim is idle, and the role's own claim failed",
-				ownRole: message.role, ownState: supervise.StateFailed, keyed: supervise.StateIdle, phased: true, stepTask: "a", holds: true},
-			{name: "the role's step is the keyed agent's, whose claim failed, and the role's own claim is idle",
-				ownRole: message.role, ownState: supervise.StateIdle, keyed: supervise.StateFailed, phased: true, stepTask: "a"},
+			{name: "the role's step names the keyed agent, whose claim is idle, and the role's own claim failed",
+				ownRole: message.role, ownState: supervise.StateFailed, keyed: supervise.StateIdle, phased: true, stepTask: "a"},
+			{name: "the role's step names the keyed agent, whose claim failed, and the role's own claim is idle",
+				ownRole: message.role, ownState: supervise.StateIdle, keyed: supervise.StateFailed, phased: true, stepTask: "a", holds: true},
 		} {
 			t.Run(message.kind+": "+tc.name, func(t *testing.T) {
 				st := migratedStore(t)
@@ -1066,20 +1070,17 @@ func TestAKeptRowNamingNoClaimIsDecidedByTheWorkerClaimOfItsRole(t *testing.T) {
 	}
 }
 
-// Under the key by step a role can hold a phases row for each step it runs, so the idle view reads
-// each role's row now — the one record.PhaseRowOf picks over the rows — for both readers that weigh
-// a role's phases row: heldMessageForNoClaimThisPodAnswers, whose claim decides whether a kept
-// message holds the pod (view.Waiting, the claim record.WorkerClaim reads off that row), and
-// phasesOf, which carries each role's claim and step (view.Phases). This holds both readers to
-// record.PhaseRowOf over rows of contrasting claims, including a highest-entry row a new generation
-// cleared above an older row that still runs a step.
-func TestTheIdleViewReadsAnImplementersRowNowForBothReaders(t *testing.T) {
+// Under the key by step a role can hold a phases row for each step it runs, so the idle view carries
+// every row of the implementer (phasesOf, view.Phases: each row's role, step and claim, its reader
+// taking the row of the step it asks about), and a kept message holds the pod by the role's own
+// claim alone (heldMessageForNoClaimThisPodAnswers), whatever claim any row of the role names: here
+// the implementer's own claim has failed, and a keyed agent's claim the rows name is idle, so the
+// kept hook prompt holds no pod over rows of contrasting claims, a highest-entry row a new
+// generation cleared above an older row that still runs a step among them.
+func TestTheIdleViewCarriesEveryRowAndAKeptRowHoldsByItsRolesOwnClaim(t *testing.T) {
 	t.Parallel()
 	own := claim.Token("legion-legion-legion-208-implementer")
 	keyed := claim.Token("legion-legion-legion-208-implementer-2")
-	// live keeps the claims that run in this pod: the keyed agent's. The implementer's own claim
-	// has failed, so a row whose record.WorkerClaim is that token holds no pod.
-	live := map[claim.Token]bool{keyed: true, own: false}
 	// row is one phases row of the implementer, by its step, its claim and its entry.
 	type row struct {
 		stepTask  string
@@ -1091,17 +1092,17 @@ func TestTheIdleViewReadsAnImplementersRowNowForBothReaders(t *testing.T) {
 		name string
 		rows []row
 	}{
-		{name: "the highest-entry row's live claim decides over an older row of the failed own claim",
+		{name: "the highest-entry row names the live keyed claim over an older row of the failed own claim",
 			rows: []row{
 				{stepTask: "a", stepPlace: 1, claim: keyed, entry: 2},
 				{stepTask: "a", stepPlace: 0, claim: own, entry: 1},
 			}},
-		{name: "rows level on one entry: the later step decides",
+		{name: "rows level on one entry",
 			rows: []row{
 				{stepTask: "b", stepPlace: 1, claim: keyed, entry: 2},
 				{stepTask: "a", stepPlace: 1, claim: own, entry: 2},
 			}},
-		{name: "a highest-entry row a new generation cleared holds no pod above an older row that runs a step",
+		{name: "a highest-entry row a new generation cleared above an older row that runs a step",
 			rows: []row{
 				{stepTask: "", stepPlace: 0, claim: keyed, entry: 2},
 				{stepTask: "a", stepPlace: 1, claim: keyed, entry: 1},
@@ -1121,31 +1122,25 @@ func TestTheIdleViewReadsAnImplementersRowNowForBothReaders(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			rows := make([]record.PhaseRow, len(tc.rows))
-			for i, r := range tc.rows {
-				rows[i] = record.PhaseRow{Issue: rootIssue, Role: claim.RoleImplementer, Claim: r.claim,
-					StepTask: r.stepTask, StepPlace: r.stepPlace, Entry: r.entry}
+			var want []pods.IdlePhase
+			for _, r := range tc.rows {
 				if _, err := st.Pool().Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, step_task, step_place, entry)
 					values ($1, 'implementer', $2, '', 0, '', $3, $4, $5)`, rootIssue, string(r.claim), r.stepTask, r.stepPlace, r.entry); err != nil {
 					t.Fatal(err)
 				}
+				want = append(want, pods.IdlePhase{Role: claim.RoleImplementer, StepTask: r.stepTask, StepPlace: r.stepPlace, Claim: r.claim})
 			}
+			slices.SortFunc(want, func(a, b pods.IdlePhase) int {
+				return cmp.Or(cmp.Compare(a.StepTask, b.StepTask), cmp.Compare(a.StepPlace, b.StepPlace))
+			})
 			queueWaitingKeptRow(t, st, keptRoleMessageRows[0].payload)
 
-			now := record.PhaseRowOf(rows, claim.RoleImplementer)
-			wc, err := record.WorkerClaim("legion", rootIssue, claim.RoleImplementer, rows)
-			if err != nil {
-				t.Fatal(err)
-			}
 			view := idleViewOf(t, st, rootIssue)
-			// phasesOf takes the row now, so view.Phases carries that row's claim and step.
-			if got := view.Phases[claim.RoleImplementer]; got.Claim != now.Claim || got.StepTask != now.StepTask {
-				t.Fatalf("view.Phases[implementer] = %+v, want {Claim:%q StepTask:%q}, record.PhaseRowOf's row", got, now.Claim, now.StepTask)
+			if !slices.Equal(view.Phases, want) {
+				t.Fatalf("view.Phases = %+v, want every row of the implementer, %+v", view.Phases, want)
 			}
-			// The kept hook prompt holds the pod only while the row now's record.WorkerClaim is a
-			// claim this pod answers, so view.Waiting reads the liveness of that one claim.
-			if view.Waiting != live[wc] {
-				t.Fatalf("view.Waiting = %t, want %t: the hook prompt's row holds the pod while the row now's claim %q is live", view.Waiting, live[wc], wc)
+			if view.Waiting {
+				t.Fatalf("view.Waiting = true, want false: the hook prompt is for the implementer's own claim %q, which failed, whatever claim its rows name", own)
 			}
 		})
 	}

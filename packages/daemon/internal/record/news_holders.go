@@ -358,7 +358,7 @@ func holderPlanTask(rows []PhaseRow, holder NewsHolder) string {
 	if holder.Task.String() == "" {
 		return ""
 	}
-	row, found := StepRowOf(rows, holder.Role, holder.Task.String(), holder.Place.Position)
+	row, found := StepRowOf(rows, holder.Role, holder.Task, holder.Place.Position)
 	if found != RowOfTheStep {
 		return ""
 	}

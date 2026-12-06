@@ -923,13 +923,13 @@ func TestAMergeWithNoMergedAtWaitsForTheMergersCompletion(t *testing.T) {
 	rig.started(waitRoot, changeGeneration, 1)
 }
 
-// issuePhaseRow is role's phases row of key.
+// issuePhaseRow is role's latest phases row of key (latestRow).
 func issuePhaseRow(t *testing.T, rig *waitRig, key string, role claim.Role) record.PhaseRow {
 	t.Helper()
 	var row record.PhaseRow
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		rows, err := record.NewStore().Phases(t.Context(), tx, key)
-		row = record.PhaseRowOf(rows, role)
+		row = latestRow(rows, role)
 		return err
 	})
 	return row

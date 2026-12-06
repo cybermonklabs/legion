@@ -4,30 +4,53 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// keyedTester records LEGION-209, a child of LEGION-208 testing, and its tester row as the
-// tester's step of `implementer:a tester:a reviewer` leaves it: it names key a's claim,
-// `…-implementer`, and runs step 2 of task a.
+// keyedTester records LEGION-209, a child of LEGION-208 testing, its plan `implementer:a tester:a
+// reviewer` with task a running at its tester's step, and its tester row as that step leaves it:
+// it names key a's claim, `…-implementer`, and runs step 2 of task a. The worker of the tester's
+// step is read from that step's own row (record.RoleStepsClaim over the running steps), so the
+// plan is what makes the row the step's.
 func keyedTester(t *testing.T, h *harness, keyed claim.Token) {
 	t.Helper()
 	ctx := context.Background()
 	parent := "LEGION-208"
 	h.recordIssue(record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parent,
 		Project: testProject, Title: "LEGION-209", Parent: &parent, Phase: phase.Testing, Generation: 1, Status: "in_progress"})
+	architect, err := claim.NewToken(testProject, parent, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roles := plan.BuiltinRoles()
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: keyed,
+		records := record.NewStore()
+		v := record.PlanVersion{Issue: "LEGION-209", Generation: 1, Version: 1, ArtifactID: planDoc, Source: record.PlanSourceOwner,
+			GivenBy: architect, GivenAt: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)}
+		task := record.PlanTask{Issue: "LEGION-209", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
+		var steps []record.PlanStep
+		for i, role := range []string{"implementer", "tester", "reviewer"} {
+			steps = append(steps, record.PlanStep{Issue: "LEGION-209", Generation: 1, Task: "a", Position: i + 1, Role: role, Type: roles[role].Type})
+		}
+		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, "LEGION-209", 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+			return err
+		}
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: keyed,
 			StepTask: "a", StepPlace: 2, Entry: 2})
 	}); err != nil {
-		t.Fatalf("seed the tester's row of LEGION-209: %v", err)
+		t.Fatalf("seed the plan and the tester's row of LEGION-209: %v", err)
 	}
 }
 

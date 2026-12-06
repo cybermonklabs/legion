@@ -78,8 +78,8 @@ func RetroWakeHoldsSQL(root, now string) string {
 // read again.
 type IdleClaim struct {
 	// Token is the claim's token, which names its agent. The rule reads it to tell the worker of a
-	// role's step, the claim record.WorkerClaim gives the role over IdleView.Phases, from another
-	// claim of that role.
+	// step, the claim the step's own row of IdleView.Phases names (record.StepClaim), from another
+	// claim of that step's role.
 	Token          claim.Token
 	Role           claim.Role
 	State          supervise.ClaimState
@@ -211,11 +211,14 @@ type IdleRoot struct {
 	Answered       bool
 }
 
-// IdlePhase is one role's phases row as the idle view reads it: the claim the row names and the
-// task of the plan's step the row runs, "" for none (record.PhaseRow.Claim and StepTask).
+// IdlePhase is one phases row as the idle view reads it: its role, the step it runs, the plan's
+// task and the step's place in it ("" and 0 for none), and the claim it names (record.PhaseRow's
+// Role, StepTask, StepPlace and Claim).
 type IdlePhase struct {
-	Claim    claim.Token
-	StepTask string
+	Role      claim.Role
+	StepTask  string
+	StepPlace int
+	Claim     claim.Token
 }
 
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
@@ -378,19 +381,20 @@ type IdleView struct {
 	LingerUntil *time.Time
 	Root        IdleRoot
 	Claims      []IdleClaim
-	// Phases is each role's phases row of the issue as the record holds it, keyed by the row's
-	// role: the claim the row names and the task of the plan's step it runs, nil where the issue
-	// has none. The worker of a role's step is read from it as every reader of a role's worker
-	// reads it, through record.WorkerClaim with Project: two claims of one issue can hold one role
-	// (the agent of a key on a step of another role, beside that role's own claim of an earlier
-	// version of the plan), and only one of them works the role's step. This package sits below
-	// record, so the view carries the row's fields rather than the rule.
-	Phases map[claim.Role]IdlePhase
+	// Phases is every phases row of the issue as the record holds it, in the order of role, task
+	// and place, nil where the issue has none: the role, the step and the claim of each. The worker
+	// of a step is read from that step's own row as every reader of a step's worker reads it,
+	// through record.StepRowOf and record.StepClaim with Project: two claims of one issue can hold
+	// one role (the agent of a key on a step of another role, beside that role's own claim of an
+	// earlier version of the plan), and two tasks' steps of one role run on its one claim, so only
+	// a step's own row names its worker. This package sits below record, so the view carries the
+	// rows' fields rather than the rule.
+	Phases []IdlePhase
 	// Waiting is whether a task, notice, message or start of the issue waits for delivery to a
 	// role of its pod. A start queued for news of the approved design alone is not counted, and
 	// neither is a worker start that waits for an admission slot its issue does not hold: each
 	// wakes the claim a release suspends when it runs. Nor is a hook prompt or a phase-ended
-	// message whose claim, the one record.WorkerClaim gives its role, is no claim this pod answers:
+	// message whose claim, its role's own (the one the outbox publishes it to), is no claim this pod answers:
 	// such a claim comes back only by a start or a resume, the operator's or the controller's, which
 	// brings a pod of its own (store's idleWaitingRow). A start that waits for the pod, built before
 	// its role or unable to adopt its task's branch (StartWaitsForPodSQL), is no such delivery

@@ -149,6 +149,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	for _, task := range planTasks {
 		taskCounts[task.Issue] = task.Counts
 	}
+	tasks := stateTasksOf(planTasks)
 	place := declaredPlaces(in.Experiments)
 	slots, err := in.Store.Slots(ctx, in.Tx)
 	if err != nil {
@@ -190,8 +191,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// (record.Store.AllPhases beside Phases, PullRequestsOf beside PullRequest, Gates beside
 	// GatesOf), and leaves the rest out: the phase rows are read for the issues of project alone,
 	// as the assignments above are, with only the columns this state reads of them
-	// (record.Store.AllPhases), the claim and the step's task among them, which name the worker on
-	// each role's step (record.WorkerClaim, below), and PullRequestsOf loads none of what each
+	// (record.Store.AllPhases), the claim and the step among them, which name the worker on each
+	// step (record.StepClaim, record.RoleStepsClaim below), and PullRequestsOf loads none of what each
 	// pull request remembers of its settled heads, since the state shows none of it and writes no
 	// record back. An issue holding no row has no entry, which reads as the empty list, the nil
 	// pull request and the empty gates.
@@ -224,12 +225,12 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// The entry each claim was last queued a task of, by its token (supervise.Claim.GivenEntry),
 	// and beside it the claim's handshake of the last entry it was queued a task of
 	// (supervise.Claim.Handshake): the numbers and the two times an issue's view shows beside the
-	// entry its phases row names. An issue's view reads them off the claim of the worker on the
-	// role's step (record.WorkerClaim over the issue's phases rows): the claim the role's row names
-	// while that row runs a step of the issue's plan, and otherwise the role's own claim, which is
-	// the claim the admission pass weighs. Two claims can hold one role — the agent of a key on a
-	// step of another role, beside that role's own claim of an earlier version of the plan — so
-	// the issue and the role do not name the claim, and the worker's token does.
+	// entry its phases row names. An issue's view reads them off the claim of the role as a whole
+	// (record.RoleStepsClaim over the issue's phases rows): the claim the rows of the role's running
+	// steps name, each step's own row, where they name one, and otherwise the role's own claim. Two
+	// claims can hold one role — the agent of a key on a step of another role, beside that role's
+	// own claim of an earlier version of the plan — so the issue and the role do not name the claim,
+	// and the worker's token does.
 	entries := make(map[claim.Token]claimEntry, len(in.Claims))
 	for _, current := range in.Claims {
 		entries[current.Token] = claimEntry{given: current.GivenEntry, handshake: current.Handshake}
@@ -267,7 +268,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// and for the observed view of the state (Observe) alike, by the one definition both read
 	// (listIssues), and put on both views' issues by one function (putListed): the two views cannot
 	// disagree about what Dispatch observes.
-	listed, unrecorded := listIssues(issues, phases, slots, in.Claims)
+	listed, unrecorded := listIssues(issues, phases, slots, in.Claims, tasks)
 
 	// The wakes the pacing holds, as the state names them beside the claim views that name
 	// their own: one list, set here, so the two readings come from one place.
@@ -369,10 +370,12 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		}
 
 		rows := phases[issue.Key]
-		// The reviewer's row now (record.PhaseRowOf), the row of the step the reviewer works now or
-		// worked last: the round's decision is read from it, and so is what the round waits on from
-		// GitHub (mergeWaitView). The zero row is an issue whose reviewer has never had one.
-		reviewer := record.PhaseRowOf(rows, claim.RoleReviewer)
+		// The reviewer's row of the task the issue's view is of (stateTask.row: its latest row in
+		// that task, record.TaskRowOf, and the one row of a run with no plan rows): the round's
+		// decision is read from it, and so is what the round waits on from GitHub (mergeWaitView),
+		// both of the pull request the view shows. The zero row is an issue whose reviewer has never
+		// had one there.
+		reviewer := tasks[issue.Key].row(rows, claim.RoleReviewer)
 		// The entry the role of this issue's current phase stands on and the entry that role was
 		// given: what a reader tells a role holding the work its row names from one the daemon has
 		// still to send that work to (api.Issue.PhaseEntry and GivenEntry). The role is the one of
@@ -383,24 +386,23 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// neither, where no row would be read and a difference written for one would never close. No
 		// row of a role the issue has moved past is read either, since that role keeps its entry and
 		// is sent nothing.
-		// The entry is 0 where the rows hold none of that role (record.PhaseRowOf), a role no
-		// transition has ever handed work on, which is the number admit's owedEntryRoles weighs
-		// the same role's claim against, so the state shows what the admission pass weighs. It reads
-		// the role's row now, the issue's standing, on purpose: the state carries one entry of the
-		// issue beside the one entry the role's one claim was given, and where that row is a held or
-		// a stopped task's, raised after the step that takes work, the admission pass weighs that
-		// step's own row instead (admit's stepRowOf), which only a second entry of the issue, a change
-		// of the state's contract, would show.
+		// The two are the role's one claim's comparison, which the state carries once for the issue:
+		// the entry is the role's highest (record.RoleEntryNow), 0 where the rows hold none of that
+		// role, a role no transition has ever handed work on, whatever task's step raised it; and the
+		// given entry is that of the role's claim as a whole (record.RoleStepsClaim), the one claim
+		// every start of the role runs on. Neither reads one task's step for the role: the admission
+		// pass weighs each step's own row (admit's holderRow), which only an entry of each task, a
+		// change of the state's contract, would show.
 		role := issue.WorkerAt(issue.Phase)
 		workerEntry := func(role claim.Role) claimEntry {
-			token, err := record.WorkerClaim(projectToken, issue.Key, role, rows)
+			token, err := record.RoleStepsClaim(projectToken, issue, role, rows)
 			if err != nil {
 				return claimEntry{}
 			}
 			return entries[token]
 		}
 		if role != "" {
-			view.PhaseEntry, view.GivenEntry = record.PhaseRowOf(rows, role).Entry, workerEntry(role).given
+			view.PhaseEntry, view.GivenEntry = record.RoleEntryNow(rows, role), workerEntry(role).given
 		}
 		// Beside them the two times of a handshake: when a task of an entry was first queued to a
 		// claim and when a turn of its worker first confirmed one (api.Issue.EntryQueuedAt and
@@ -713,7 +715,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 // out. The issues are every issue the full state lists, each with the members the definition of
 // the full state's views decides (listIssues), put on by the function that puts them on the full
 // state's issues (putListed), and each claim view as api.ClaimViewOf builds it. Every other member
-// of an issue is empty. It reads the issues, the project's phase rows in one statement, the slots
+// of an issue is empty. It reads the issues, the project's phase rows and its plans' tasks in one
+// statement each (the plans say which task's rows each issue's view shows, stateTasksOf), the slots
 // and what the admission judgement reads, and it makes no statement for any one issue.
 func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 	issues, err := in.Store.Issues(ctx, in.Tx)
@@ -721,6 +724,10 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 		return api.State{}, err
 	}
 	phases, err := in.Store.AllPhases(ctx, in.Tx, in.Project)
+	if err != nil {
+		return api.State{}, err
+	}
+	planTasks, err := in.Store.PlanTasksOf(ctx, in.Tx, in.Project)
 	if err != nil {
 		return api.State{}, err
 	}
@@ -732,7 +739,7 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	listed, _ := listIssues(issues, phases, slots, in.Claims)
+	listed, _ := listIssues(issues, phases, slots, in.Claims, stateTasksOf(planTasks))
 	views := make(map[claim.Token]api.ClaimView, len(in.Claims))
 	for _, current := range in.Claims {
 		views[current.Token] = api.ClaimViewOf(current)
@@ -774,20 +781,23 @@ type shownWorker struct {
 // listIssues is the one definition of what both views of the state show of each issue Dispatch
 // observes (Project, Observe): every issue of issues, by key, and every issue a claim names that
 // issues does not hold, whose keys unrecorded lists in the order of their first claim. phases is
-// each issue's phases rows (record.Store.AllPhases), slots every slot the store holds and claims the
-// project's claims, all read in the caller's one snapshot.
+// each issue's phases rows (record.Store.AllPhases), slots every slot the store holds, claims the
+// project's claims and tasks the task each issue's view is of (stateTasksOf), all read in the
+// caller's one snapshot.
 //
 // The rule, in the order it is applied:
 //
 //   - an issue's own record decides its phase, its tree and its wait (record.ObservationOf);
 //   - an issue the record holds shows the slot it holds, and a slot of a key the record does not
 //     hold is shown nowhere;
-//   - each role's phases row now (record.PhaseRowOf), whose claim token names a claim of claims,
-//     shows that claim: the architect's row as the issue's `architect`, which is no worker of its
-//     `workers`, and every other role's row as that role's entry of `workers`. Rows that hold
-//     several of one role show the claim of its row now alone, the row the admission pass weighs
-//     it against. A row whose claim is not among claims shows nothing, so a worker's view, and the
-//     counts its row carries, exist only while its claim does;
+//   - each role's phases row of the task the issue's view is of (stateTask.row: the role's latest
+//     row in that task, record.TaskRowOf; the one row of a run with no plan rows; the architect's
+//     one row), whose claim token names a claim of claims, shows that claim: the architect's row as
+//     the issue's `architect`, which is no worker of its `workers`, and every other role's row as
+//     that role's entry of `workers`. A row of another task's step is shown nowhere: the state shows
+//     one worker of each role, of the task whose pull request it shows. A row whose claim is not
+//     among claims shows nothing, so a worker's view, and the counts its row carries, exist only
+//     while its claim does;
 //   - then each claim, in claims' order, that no row showed: on its issue's `architect` where that
 //     is empty, and on its role's entry of `workers` where that is empty. The daemon's own
 //     controller (`controller: daemon`) holds a claim on no issue and is skipped: the state shows it
@@ -795,7 +805,8 @@ type shownWorker struct {
 //     whole document at every client;
 //   - a claim on an issue the record does not hold lists that issue at api.Unrecorded, with no
 //     tree, no slot and no wait.
-func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, slots []record.Slot, claims []supervise.Claim) (map[string]listedIssue, []string) {
+func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, slots []record.Slot, claims []supervise.Claim,
+	tasks map[string]stateTask) (map[string]listedIssue, []string) {
 	byToken := make(map[claim.Token]*supervise.Claim, len(claims))
 	for i := range claims {
 		byToken[claims[i].Token] = &claims[i]
@@ -804,17 +815,23 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, slot
 	for _, issue := range issues {
 		entry := listedIssue{observed: record.ObservationOf(issue)}
 		rows := phases[issue.Key]
-		for i := range rows {
-			row := &rows[i]
+		var roles []claim.Role
+		for _, row := range rows {
+			if !slices.Contains(roles, row.Role) {
+				roles = append(roles, row.Role)
+			}
+		}
+		for _, role := range roles {
+			row := tasks[issue.Key].row(rows, role)
 			shown, live := byToken[row.Claim]
-			if !live || record.PhaseRowIndex(rows, row.Role) != i {
+			if !live {
 				continue
 			}
-			if row.Role == claim.RoleArchitect {
+			if role == claim.RoleArchitect {
 				entry.architect = shown
 				continue
 			}
-			entry.showWorker(row.Role, shownWorker{claim: shown, row: row})
+			entry.showWorker(role, shownWorker{claim: shown, row: &row})
 		}
 		listed[issue.Key] = entry
 	}
@@ -847,6 +864,57 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, slot
 		listed[current.Issue] = entry
 	}
 	return listed, unrecorded
+}
+
+// stateTask is the task an issue's view of the state is of, and whether the issue's run has plan
+// rows at its generation (record.Store.PlanTasksOf). The state shows one worker of each role and
+// one pull request of each issue (api.Issue.Workers and PullRequest), so a view is of one task:
+// the plan's one task (record.StoredPlan.OneTask), else the task that merges
+// (record.StoredPlan.MergingTask), whose pull request the view shows (record.Store.PullRequestsOf);
+// and no task, the zero TaskID, for a plan of several tasks with no one task that merges, whose
+// view shows each role's claim with no row.
+type stateTask struct {
+	planned bool
+	task    record.TaskID
+}
+
+// stateTasksOf is the task of each issue's view (stateTask), by issue, from tasks, every task of
+// the plan of each issue at its generation, by issue and then task. An issue with no plan rows has
+// none, which reads as the zero stateTask: a run with no plan rows.
+func stateTasksOf(tasks []record.PlanTask) map[string]stateTask {
+	plans := make(map[string]*record.StoredPlan)
+	for _, task := range tasks {
+		if plans[task.Issue] == nil {
+			plans[task.Issue] = &record.StoredPlan{}
+		}
+		plans[task.Issue].Tasks = append(plans[task.Issue].Tasks, task)
+	}
+	views := make(map[string]stateTask, len(plans))
+	for issue, stored := range plans {
+		view := stateTask{planned: true}
+		if one, ok := stored.OneTask(); ok {
+			view.task = one
+		} else if merging, ok := stored.MergingTask(); ok {
+			view.task, _ = record.TaskOf(merging)
+		}
+		views[issue] = view
+	}
+	return views
+}
+
+// row is role's row among rows, an issue's phases rows, as the issue's view of the state shows it:
+// the architect's one row (record.ArchitectRowOf), which works no step; for a run with plan rows
+// the role's latest row in the view's task (record.TaskRowOf), its row of no step where it has
+// none there, the zero row stamped with role where it has neither or the view is of no task; and
+// for a run with no plan rows the role's one row (record.NoPlanRowsRowOf).
+func (s stateTask) row(rows []record.PhaseRow, role claim.Role) record.PhaseRow {
+	switch {
+	case role == claim.RoleArchitect:
+		return record.ArchitectRowOf(rows)
+	case s.planned:
+		return record.TaskRowOf(rows, role, s.task)
+	}
+	return record.NoPlanRowsRowOf(rows, role)
 }
 
 // showWorker makes worker the claim role shows in the issue's `workers`.
@@ -1080,8 +1148,8 @@ func quietTrees(own []record.Issue, claims []supervise.Claim, now time.Time) map
 // claimEntry is what one claim says of its entry: the entry it was last queued a task of
 // (supervise.Claim.GivenEntry), and its handshake of the last entry it was queued a task of
 // (supervise.Claim.Handshake), the zero handshake where it was queued none. The projection holds
-// one per claim, by its token, and reads the one of the claim that works a role's step
-// (record.WorkerClaim).
+// one per claim, by its token, and reads the one of the claim of a role as a whole
+// (record.RoleStepsClaim).
 type claimEntry struct {
 	given     int64
 	handshake supervise.EntryHandshake

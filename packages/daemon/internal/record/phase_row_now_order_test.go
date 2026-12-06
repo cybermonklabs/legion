@@ -11,16 +11,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// The statements that pick a role's row now (phaseRowNowOrder) put first the row PhaseRowOf picks
-// in Go, whatever collation the database sorts text in by default. The rows stand level on one
-// entry, so the task decides, and their tasks sort one way in Go's byte order, which rowAbove
-// compares, and another in a collation of a language: en_US passes over `-` and `_` at its first
-// level, and it and ICU sort `B` after `a`. Two rows stand level on entry and task at two places,
-// so the later place decides between them, and a row on a lower entry with a task above every
-// other keeps the entry first. The same rows ordered with the task in such a collation pick another
-// row, which this test would catch: so it fails on any server where the order drops its
+// The statements that order a role's rows by its latest row (phaseRowNowOrder) put first the row
+// latestRowOf picks in Go, whatever collation the database sorts text in by default. The rows stand
+// level on one entry, so the task decides, and their tasks sort one way in Go's byte order, which
+// rowAbove compares, and another in a collation of a language: en_US passes over `-` and `_` at its
+// first level, and it and ICU sort `B` after `a`. Two rows stand level on entry and task at two
+// places, so the later place decides between them, and a row on a lower entry with a task above
+// every other keeps the entry first. The same rows ordered with the task in such a collation pick
+// another row, which this test would catch: so it fails on any server where the order drops its
 // collation, and not only where the database's default is not byte order.
-func TestThePhaseRowNowOrderPicksPhaseRowOfsRowInTheDatabase(t *testing.T) {
+func TestThePhaseRowNowOrderPicksLatestRowOfsRowInTheDatabase(t *testing.T) {
 	t.Parallel()
 	rows := []PhaseRow{{Role: claim.RoleImplementer, StepTask: "zz", StepPlace: 9, Entry: 4}}
 	for place, task := range []string{"ab", "a-c", "a-b", "A", "a_b", "B"} {
@@ -32,7 +32,7 @@ func TestThePhaseRowNowOrderPicksPhaseRowOfsRowInTheDatabase(t *testing.T) {
 		task  string
 		place int
 	}
-	now := PhaseRowOf(rows, claim.RoleImplementer)
+	now := latestRowOf(rows, claim.RoleImplementer)
 	want := step{now.StepTask, now.StepPlace}
 	values := make([]string, len(rows))
 	args := make([]any, 0, 3*len(rows))
@@ -56,7 +56,7 @@ func TestThePhaseRowNowOrderPicksPhaseRowOfsRowInTheDatabase(t *testing.T) {
 			coalesce(to_jsonb(d)->>'datlocale', to_jsonb(d)->>'daticulocale'), d.datcollate)
 			from pg_database d where d.datname = current_database()`).Scan(&collation))
 		if got := first(t, tx, phaseRowNowOrder); got != want {
-			t.Fatalf("the statements' order puts first %+v in a database of collation %s, want %+v, the row PhaseRowOf picks", got, collation, want)
+			t.Fatalf("the statements' order puts first %+v in a database of collation %s, want %+v, the row latestRowOf picks", got, collation, want)
 		}
 		// A collation of a language the server holds, in the database's encoding, preferring CI's.
 		var language string
@@ -74,9 +74,9 @@ func TestThePhaseRowNowOrderPicksPhaseRowOfsRowInTheDatabase(t *testing.T) {
 			t.Fatalf("the order %q names no step_task collate \"C\" to replace", phaseRowNowOrder)
 		}
 		if got := first(t, tx, faulty); got == want {
-			t.Fatalf("the order with the task in collation %s puts first %+v, the row PhaseRowOf picks: these rows would not catch an order that drops its collation",
+			t.Fatalf("the order with the task in collation %s puts first %+v, the row latestRowOf picks: these rows would not catch an order that drops its collation",
 				language, got)
 		}
-		t.Logf("the database's collation is %s; in %s the order would put first another row than PhaseRowOf's %+v", collation, language, want)
+		t.Logf("the database's collation is %s; in %s the order would put first another row than latestRowOf's %+v", collation, language, want)
 	})
 }

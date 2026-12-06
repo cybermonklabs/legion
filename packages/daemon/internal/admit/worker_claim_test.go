@@ -46,20 +46,42 @@ func seedStoredClaim(t *testing.T, pool *pgxpool.Pool, tree, issue string, token
 	}
 }
 
+// seedTesterStep records the plan `implementer:a tester:a reviewer` of key at generation 1 with
+// task a running at its tester's step, and the tester's row of that step naming token: the row
+// the worker of the step is read from (record.StepRowOf, record.StepClaim).
+func seedTesterStep(t *testing.T, pool *pgxpool.Pool, key string, token claim.Token) {
+	t.Helper()
+	version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "artifact-plan-310", Source: record.PlanSourceOwner,
+		GivenBy: "legion-legion-legion-310-architect", GivenAt: fixedNow.Add(-time.Hour)}
+	task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskRunning,
+		Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
+	steps := []record.PlanStep{
+		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
+		{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "tester", Type: "testing"},
+		{Issue: key, Generation: 1, Task: "a", Position: 3, Role: "reviewer", Type: "review"},
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		records := record.NewStore()
+		if err := records.PutPlan(context.Background(), tx, version, []record.PlanTask{task}, steps); err != nil {
+			t.Fatalf("seed the plan of %s: %v", key, err)
+		}
+		if err := records.PutPhase(context.Background(), tx,
+			record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: token, StepTask: "a", StepPlace: 2, Entry: 2}); err != nil {
+			t.Fatalf("seed the tester's row: %v", err)
+		}
+	})
+}
+
 // A slot holder testing on `implementer:a tester:a reviewer` is read as the claim of its step's
-// agent, `…-implementer`, which the tester's row names: the repair over phase workers weighs the
-// run of the agent that works the step, not the run of the role's own token, which holds no claim.
+// agent, `…-implementer`, which the tester's step's own row names: the repair over phase workers
+// weighs the run of the agent that works the step, not the run of the role's own token, which
+// holds no claim.
 func TestASlotHolderIsReadAsTheClaimOfItsStepsAgent(t *testing.T) {
 	pool := migratedPool(t)
 	const key = "LEGION-310"
 	seedSlottedInPhase(t, pool, testProject, key, "A", phase.Testing, nil)
 	keyed := keyedToken(t, key, "implementer")
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPhase(context.Background(), tx,
-			record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2, Entry: 2}); err != nil {
-			t.Fatalf("seed the tester's row: %v", err)
-		}
-	})
+	seedTesterStep(t, pool, key, keyed)
 	seedStoredClaim(t, pool, key, key, keyed, claim.RoleTester, "ready", "")
 	admission := newAdmission(t, 1, nil)
 
@@ -85,10 +107,12 @@ func TestASlotHolderIsReadAsTheClaimOfItsStepsAgent(t *testing.T) {
 	})
 }
 
-// A start the tester of `implementer:a tester:a reviewer` owes, held for its slot, would reach key
-// a's claim `…-implementer`, which the tester's row names. That claim was stopped after the row was
-// written, so the row would only start a stopped worker, and the repair finishes it. A repair that
-// weighed the claim of the role's own token, `…-tester`, finds no claim and keeps the row.
+// A start the tester owes, held for its slot, that names key a's claim `…-implementer` reaches that
+// claim (record.SuperviseRequest.ClaimOf, the claim the outbox starts). That claim was stopped
+// after the start was written, so the start would only start a stopped worker, and the repair
+// finishes it. A repair that weighed the claim of the role's own token, `…-tester`, finds no claim
+// and keeps the row. The claim is read off the start itself (record.OwedStart.Claim), whatever
+// claim a phases row of the role names.
 func TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished(t *testing.T) {
 	pool := migratedPool(t)
 	const key = "LEGION-310"
@@ -100,7 +124,7 @@ func TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished(t *testing.T) {
 			t.Fatalf("seed the tester's row: %v", err)
 		}
 		if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), key, record.SuperviseRequest{Op: "start", Tree: key,
-			Role: claim.RoleTester, Generation: 1, Phase: phase.Testing, Task: "Test the widget.", NeedsSlot: true}, fixedNow); err != nil {
+			Role: claim.RoleTester, Claim: keyed, Generation: 1, Phase: phase.Testing, Task: "Test the widget.", NeedsSlot: true}, fixedNow); err != nil {
 			t.Fatalf("queue the tester's held start: %v", err)
 		}
 	})

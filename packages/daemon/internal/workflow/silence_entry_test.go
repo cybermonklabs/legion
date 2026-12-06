@@ -77,7 +77,7 @@ func TestASilentWorkerIsSentTheWorkOfTheEntryItIsBehind(t *testing.T) {
 			var row record.PhaseRow
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				rows, err := record.NewStore().Phases(t.Context(), tx, silenceIssue)
-				row = record.PhaseRowOf(rows, claim.RoleTester)
+				row = record.NoPlanRowsRowOf(rows, claim.RoleTester)
 				return err
 			})
 			if row.Entry != silenceEntry || row.EntryTask != silenceEntryTask {

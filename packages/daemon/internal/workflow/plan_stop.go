@@ -108,11 +108,11 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 
 // stoppedStepClaim is the claim the step_stop of s's stopped task names beside role, the role of
 // its step (StoppedStepRole): the claim of the agent that works that task's step, read from role's
-// phases row at the task's own place (phaseRowIn, record.WorkerClaim), named only where it is not
+// phases row at the task's own place (phaseRowIn, record.StepClaim), named only where it is not
 // role's own token (record.SuperviseClaimNamed). So a stop of a task whose step a keyed agent works
 // on the claim of another role reaches that claim, and a stop of a task whose step the role's own
-// claim works names none, as it did. The row is the task's own, never the role's row now
-// (PhaseRowOf), which can be another task's step of the same role. s is the stopped task's copy,
+// claim works names none, as it did. The row is the task's own, never the role's latest row of
+// any task, which can be another task's step of the same role. s is the stopped task's copy,
 // which stands held for its stop from the phase of its place.
 func (e *Engine) stoppedStepClaim(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role) (claim.Token, error) {
 	project, err := claim.ProjectToken(s.issue.Project)
@@ -123,7 +123,7 @@ func (e *Engine) stoppedStepClaim(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	if err != nil {
 		return "", err
 	}
-	token, err := record.WorkerClaim(project, s.issue.Key, role, []record.PhaseRow{phaseRowIn(rows, s.issue, s.walk, role)})
+	token, err := record.StepClaim(project, s.issue.Key, phaseRowIn(rows, s.issue, s.walk, role))
 	if err != nil {
 		return "", err
 	}

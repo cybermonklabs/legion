@@ -205,11 +205,11 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 		}
 		// Each running step's worker is an owner of its own, read at the phase its step runs as
 		// (IssueAtStep), and one role that works two of them is answered once (OpenRoleSteps). The
-		// worker is the claim the record gives the role's step (record.WorkerClaim, over one read
-		// of the issue's phases rows), so a suspended agent on a step of another role is found
-		// under its own claim, and one claim that works the steps of two roles is answered once,
-		// for the first. The plan of the issue's run is read once, at its first suspended owner, for
-		// the scope of each.
+		// worker is the claim the step's own phases row names (stepWorkers.ofStep, over one read of
+		// the issue's phases rows), so a suspended agent on a step of another role is found under its
+		// own claim, and one claim that works the steps of two roles is answered once, for the first.
+		// The plan of the issue's run is read once, at its first suspended owner, for the scope of
+		// each.
 		workers, err := e.workersOf(ctx, tx, issue)
 		if err != nil {
 			return phaseOwners{}, err
@@ -218,7 +218,7 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 		var stored *record.StoredPlan
 		planRead := false
 		for _, step := range steps {
-			token, err := workers.of(step.Role)
+			token, err := workers.ofStep(step)
 			if err != nil {
 				return phaseOwners{}, err
 			}

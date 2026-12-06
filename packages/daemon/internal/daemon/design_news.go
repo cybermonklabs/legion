@@ -623,7 +623,7 @@ func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload r
 			return nil
 		}
 		if payload.News && payload.Role == claim.RoleReviewer && !roundNamed {
-			if carried.Task, err = workflow.ReviewerTask(ctx, tx, r.records, issue.Key, carried.Task); err != nil {
+			if carried.Task, err = workflow.ReviewerTask(ctx, tx, r.records, issue.Key, payload.PlanTask, carried.Task); err != nil {
 				return err
 			}
 			roundNamed = true

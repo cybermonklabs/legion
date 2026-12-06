@@ -1145,13 +1145,14 @@ func (e *Engine) tellPullRequestAtAnotherHead(ctx context.Context, tx pgx.Tx, is
 			pr.HeadSHA, row.HandoffCommit, pr.Branch, pr.HeadSHA, row.HandoffCommit, issue.Key, issue.Key, issue.Key)})
 }
 
-// implementerWorker is the claim that works issue's implementer step, whose phases row is row
-// (record.WorkerClaim): the topic a notice tells the architect to reach the implementer on, not a
+// implementerWorker is the claim that works issue's implementer step, whose own phases row is row
+// (record.StepClaim): the topic a notice tells the architect to reach the implementer on, not a
 // topic spelled from the role.
 func implementerWorker(issue record.Issue, row record.PhaseRow) (claim.Token, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return "", err
 	}
-	return record.WorkerClaim(project, issue.Key, claim.RoleImplementer, []record.PhaseRow{row})
+	row.Role = claim.RoleImplementer
+	return record.StepClaim(project, issue.Key, row)
 }

@@ -47,13 +47,13 @@ func reviewsReject(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string,
 	}
 }
 
-// implementerCounts is the counts of returns key's implementer's phases row holds.
+// implementerCounts is the counts of returns key's implementer's latest phases row holds (latestRow).
 func implementerCounts(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) record.ReturnCounts {
 	t.Helper()
 	var row record.PhaseRow
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := engine.store.Phases(ctx, tx, key)
-		row = record.PhaseRowOf(rows, claim.RoleImplementer)
+		row = latestRow(rows, claim.RoleImplementer)
 		return err
 	})
 

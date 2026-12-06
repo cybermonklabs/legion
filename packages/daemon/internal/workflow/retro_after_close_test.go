@@ -1161,18 +1161,20 @@ func TestTheStartOfARetroAfterACloseNamesNoPhaseAndItsRun(t *testing.T) {
 	}
 }
 
-// The retro after a close is run by the claim of the worker on the implementer's step
-// (record.WorkerClaim), the claim the close spares and the run's record names (retroAtClose), as
-// retroHoldsRole reads it: here the implementer's phases row names the planner's claim on its
-// step, an agent that started as the planner, so that claim's is the retro's step start and the
-// run's record. The control is the implementer's row on no step, whose own claim runs the retro.
+// The retro after a close is run by the claim of the worker on the implementer's step, the claim
+// the close spares and the run's record names (retroAtClose), as retroHoldsRole reads it. LEGION-209
+// runs with no plan rows, whose role keeps one row of no step and whose worker is the role's own
+// claim (record.NoPlanRowsClaim, by its name): so the implementer's own claim runs the retro and is
+// the run's record, also where its phases row names the planner's claim on a step of task a, a row
+// no step of such a run writes, which a reader of the role's row now would take for the worker.
+// The control is the implementer's row as the run left it.
 func TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		one  bool
 	}{
-		{name: "the planner's claim on the implementer's step", one: true},
+		{name: "a row naming the planner's claim on a step", one: true},
 		{name: "the implementer's own claim"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1182,9 +1184,9 @@ func TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 			r.runTo(t, "LEGION-209", phase.Implementing)
 			agent := treeRoleToken(t, "LEGION-209", claim.RoleImplementer)
 			if tc.one {
-				agent = treeRoleToken(t, "LEGION-209", claim.RolePlanner)
-				if _, err := r.pool.Exec(t.Context(), `update phases set claim = $1, step_task = 'a' where issue = 'LEGION-209' and role = 'implementer'`, agent); err != nil {
-					t.Fatalf("name the planner's claim on the implementer's step: %v", err)
+				planner := treeRoleToken(t, "LEGION-209", claim.RolePlanner)
+				if _, err := r.pool.Exec(t.Context(), `update phases set claim = $1, step_task = 'a', step_place = 1 where issue = 'LEGION-209' and role = 'implementer'`, planner); err != nil {
+					t.Fatalf("name the planner's claim on a step of the implementer's row: %v", err)
 				}
 			}
 			mark := r.mark(t)

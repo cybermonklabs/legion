@@ -138,16 +138,17 @@ func TestTheArchitectWakeReadsTheEntryAndTheMomentItWasRaised(t *testing.T) {
 			EntryAwaiting: &Awaiting{Ask: "ask-q", AnsweredBy: AnsweredByAsk, Since: EventMark{Seq: 4}}}))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		entries, err := records.PhaseEntries(ctx, tx, []string{raised.Key, unraised.Key, resumed.Key})
+		phases, err := records.PhasesOfIssues(ctx, tx, []string{raised.Key, unraised.Key, resumed.Key})
 		must(t, err)
-		got := entries[PhaseRole{Issue: raised.Key, Role: claim.RoleArchitect}]
+		entryOf := func(key string) PhaseEntry { return ArchitectRowOf(phases[key]).EntryOf() }
+		got := entryOf(raised.Key)
 		if got.Entry != 4 || !got.RaisedAt.Equal(at) || got.Resumed {
 			t.Fatalf("the architect's entry of %s = %+v, want entry 4 raised at %s, no resume's", raised.Key, got, at)
 		}
-		if empty := entries[PhaseRole{Issue: unraised.Key, Role: claim.RoleArchitect}]; empty.Entry != 0 || !empty.RaisedAt.IsZero() || empty.Resumed {
+		if empty := entryOf(unraised.Key); empty.Entry != 0 || !empty.RaisedAt.IsZero() || empty.Resumed {
 			t.Fatalf("the architect's entry of the row nothing raised = %+v, want the zero entry at the zero moment, no resume's", empty)
 		}
-		if mark := entries[PhaseRole{Issue: resumed.Key, Role: claim.RoleArchitect}]; mark.Entry != 5 || !mark.Resumed {
+		if mark := entryOf(resumed.Key); mark.Entry != 5 || !mark.Resumed {
 			t.Fatalf("the architect's entry of %s = %+v, want entry 5 read as a resume's, as the resume raises it", resumed.Key, mark)
 		}
 	})

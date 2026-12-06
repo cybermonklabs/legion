@@ -32,9 +32,10 @@ func servingReleasedClaim(t *testing.T, st *Store, role claim.Role) {
 	}
 }
 
-// implementingWorkers is the claims of the open steps' workers as workflow.OpenWorkers and
-// record.WorkerClaim name them for the phases these tests use, read from the issue in tx: the
-// implementer's own claim while the issue implements, and nobody otherwise.
+// implementingWorkers is the claims of the open steps' workers as workflow.OpenStepsOf and
+// record.StepClaim, over each open step's own row, name them for the phases these tests use,
+// read from the issue in tx: the implementer's own claim while the issue implements, and nobody
+// otherwise.
 func implementingWorkers(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error) {
 	var stands string
 	if err := tx.QueryRow(ctx, `select phase from issues where key = $1`, issue).Scan(&stands); err != nil {

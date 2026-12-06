@@ -134,7 +134,7 @@ func TestTheArchitectEntryWaitRoundTrips(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
 			rows, err := records.Phases(ctx, tx, key)
 			must(t, err)
-			row = PhaseRowOf(rows, claim.RoleArchitect)
+			row = ArchitectRowOf(rows)
 		})
 		return row
 	}

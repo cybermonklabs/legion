@@ -235,7 +235,7 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, hold
 		return err
 	}
 	if dropped != nil && hold.Ended != dropped.Role {
-		addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{{issue: issue.Key, role: dropped.Role, row: issue.Key}}, nil, nil)
+		addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{{issue: issue.Key, role: dropped.Role, row: issue.Key, task: s.pullRequestTask()}}, nil, nil)
 		if err != nil {
 			return err
 		}

@@ -5,12 +5,14 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Two claims of one issue can hold the tester's role: the claim the tester's phases row names on
-// its step (pods.IdleView.Phases), an agent that started as the implementer, and the tester's own
-// claim. Only the claim the record gives the step works the phase (record.WorkerClaim), so a
+// Two claims of one issue can hold the tester's role: the claim the tester's step's own phases row
+// names (pods.IdleView.Phases), an agent that started as the implementer, and the tester's own
+// claim. Only the claim the step's own row gives the step works the phase (record.StepClaim), so a
 // reminder due on the tester's own claim holds no pod (IdleHoldReminder). A role whose row runs no
 // step, or that has no row, works its phase in its own claim alone, the role's own token, so the
 // other claim, which holds the role, works no phase there.
@@ -19,8 +21,11 @@ func TestAPhaseReminderIsArmedOnlyForTheClaimTheStepNames(t *testing.T) {
 	const keyed, own = claim.Token("legion-legion-legion-209-implementer"), claim.Token("legion-legion-legion-209-tester")
 	unnamed := pods.IdleView{Issue: "LEGION-209", Project: "legion", StepStanding: pods.StepStanding{Phase: phase.Testing}, Generation: 3}
 	named, stepless := unnamed, unnamed
-	named.Phases = map[claim.Role]pods.IdlePhase{claim.RoleTester: {Claim: keyed, StepTask: "a"}}
-	stepless.Phases = map[claim.Role]pods.IdlePhase{claim.RoleTester: {Claim: keyed}}
+	// The run has no plan rows, so its open step is the tester's of plan.DefaultTask at testing's
+	// place on today's line (record.RunningOf).
+	at, _ := record.PlaceOn(phase.Order, phase.Testing)
+	named.Phases = []pods.IdlePhase{{Role: claim.RoleTester, StepTask: plan.DefaultTask, StepPlace: at.Position, Claim: keyed}}
+	stepless.Phases = []pods.IdlePhase{{Role: claim.RoleTester, Claim: keyed}}
 	for _, c := range []struct {
 		name  string
 		view  pods.IdleView

@@ -64,7 +64,10 @@ type completionPosition struct {
 }
 
 // roleRow is role's row where the task stands (record.PhaseRowAt, on the task's place, its steps
-// and the phase the issue stands in for that task, by the rule of record.RoleRowAt). The routes
+// and the phase the issue stands in for that task, by the rule of record.RoleRowAt), and the role's
+// one row of an issue with no plan rows (record.NoPlanRowsRowOf). A claim whose work names no task
+// of the plan (noStep) reads the role's latest row (record.RowNamingNoTask), which the owed route
+// reads and the completion route never reaches, since it refuses such a completion. The routes
 // read from it the phase entry the role's current phase is on (record.PhaseRow.Entry, 0 on a row
 // no start has stamped) and whether the start that raised it moved the issue back
 // (record.PhaseRow.EntryMovedBack), whether the row records its completion of that phase
@@ -72,7 +75,13 @@ type completionPosition struct {
 // of the implementer's row, the handoff record it last named for a file-backed phase
 // (record.PhaseRow.LastHandoff). p holds an issue.
 func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
-	return record.PhaseRowAt(p.rows, role, p.task, p.at, p.steps, p.merges, record.StandsAt(*p.issue))
+	switch task, named := record.TaskOf(p.task); {
+	case named:
+		return record.PhaseRowAt(p.rows, role, task, p.at, p.steps, p.merges, record.StandsAt(*p.issue))
+	case p.noStep:
+		return record.RowNamingNoTask(p.rows, role)
+	}
+	return record.NoPlanRowsRowOf(p.rows, role)
 }
 
 // handoffPosition reads the task of the step claim c's completion is of (completingTask), from c

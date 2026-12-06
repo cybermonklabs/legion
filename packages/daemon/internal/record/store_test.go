@@ -1403,7 +1403,7 @@ func TestTwoStepsOfOneRoleKeepTwoRows(t *testing.T) {
 }
 
 // A new generation clears the step each row ran, so the rows of one role's steps would share one
-// key: the clear folds them first, keeping the row PhaseRowOf picks, the highest entry and of two
+// key: the clear folds them first, keeping the row latestRowOf picks, the highest entry and of two
 // on one entry the later step, which holds the number the role's next entry rises above, and then
 // clears its step and its report. The other rows are the last generation's steps, whose reports go
 // with the generation. A tree's new generation folds the rows of each of its issues the same way.
@@ -1464,16 +1464,18 @@ func TestANewGenerationFoldsTheRowsOfARole(t *testing.T) {
 	}
 }
 
-// A pass over many issues reads each role's row as PhaseRowOf reads it from one issue's rows, the
-// row with the highest entry, whichever row the statement reads last: here the implementer's row
-// of step 1, raised above its retro's row by a move back out of the retro, and the claim of the
-// role's worker is that row's (WorkerClaimOf).
-func TestPhaseEntriesReadARolesRowNow(t *testing.T) {
+// A pass over many issues reads every row of each issue (PhasesOfIssues), whichever row the
+// statement reads last, and each step's worker from that step's own row (StepRowOf, StepClaim):
+// here the implementer's row of step 1, raised above its retro's row by a move back out of the
+// retro, names first, and the retro's row names retro, so the claim of each step is its own row's,
+// and the role's entry is the highest of them (RoleEntryNow).
+func TestAPassOverManyIssuesReadsEachStepsClaimFromItsOwnRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
 	issue := issueFixture("LEGION-295")
+	task, _ := TaskOf("t")
 	const first, retro claim.Token = "legion-legion-legion-295-implementer", "legion-legion-legion-295-reviewer"
 	for _, order := range [][]int{{1, 0}, {0, 1}} {
 		inTx(t, st, func(tx pgx.Tx) {
@@ -1485,13 +1487,17 @@ func TestPhaseEntriesReadARolesRowNow(t *testing.T) {
 				}
 				must(t, records.PutPhase(ctx, tx, row))
 			}
-			entries, err := records.PhaseEntries(ctx, tx, []string{issue.Key})
+			phases, err := records.PhasesOfIssues(ctx, tx, []string{issue.Key})
 			must(t, err)
-			if got := entries[PhaseRole{Issue: issue.Key, Role: claim.RoleImplementer}]; got.Entry != 4 || got.Claim != first {
-				t.Fatalf("written in place order %v, PhaseEntries(implementer) = %+v, want step 1's row at entry 4", order, got)
+			rows := phases[issue.Key]
+			if got := RoleEntryNow(rows, claim.RoleImplementer); got != 4 {
+				t.Fatalf("written in place order %v, RoleEntryNow(implementer) = %d, want step 1's entry 4", order, got)
 			}
-			if got, err := WorkerClaimOf("legion", issue.Key, claim.RoleImplementer, entries); err != nil || got != first {
-				t.Fatalf("written in place order %v, WorkerClaimOf(implementer) = %q, %v, want %q", order, got, err, first)
+			for place, want := range map[int]claim.Token{1: first, 0: retro} {
+				row, _ := StepRowOf(rows, claim.RoleImplementer, task, place)
+				if got, err := StepClaim("legion", issue.Key, row); err != nil || got != want {
+					t.Fatalf("written in place order %v, the claim of the implementer's step at place %d = %q, %v, want %q", order, place, got, err, want)
+				}
 			}
 			_, err = tx.Exec(ctx, "delete from phases where issue = $1", issue.Key)
 			must(t, err)
@@ -1515,7 +1521,7 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
 			rows, err := NewStore().Phases(ctx, tx, issue)
 			must(t, err)
-			row = PhaseRowOf(rows, claim.RoleReviewer)
+			row = NoPlanRowsRowOf(rows, claim.RoleReviewer)
 		})
 		if row.Role != claim.RoleReviewer {
 			t.Fatalf("%s holds no reviewer's row, want the one the test wrote", issue)
@@ -4135,7 +4141,7 @@ func TestAChangeGenerationKeepsTheGate(t *testing.T) {
 // A next change clears the step each phases row of the issue ran (ClearChangeGeneration), and a
 // role keeps a row for each step it ran, the implementer one for its retro beside its step's, so
 // the cleared rows of one role would share one key: the clear folds the rows of each role it
-// clears first, keeping the row PhaseRowOf picks, the highest entry and of two on one entry the
+// clears first, keeping the row latestRowOf picks, the highest entry and of two on one entry the
 // later step, and then clears its step and its report, as a new generation's clear does
 // (TestANewGenerationFoldsTheRowsOfARole). A tree root's architect runs on the tree's generation,
 // which the change leaves, so the clear keeps every row of it as it stands, each with its step

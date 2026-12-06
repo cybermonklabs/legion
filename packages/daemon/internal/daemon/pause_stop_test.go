@@ -1284,7 +1284,7 @@ func (r *pauseRig) putPhaseRow(role claim.Role, entry int64, completed bool) {
 		if err != nil {
 			return err
 		}
-		row := record.PhaseRowOf(rows, role)
+		row := record.NoPlanRowsRowOf(rows, role)
 		row.Issue, row.Role, row.Claim, row.Entry = pauseIssue, role, mustClaimToken(r.t, pauseIssue, role), entry
 		if completed {
 			row.HandoffRecord, row.HandoffVersion = "implementer-completion", 1

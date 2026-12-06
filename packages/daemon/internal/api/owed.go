@@ -225,6 +225,8 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     phase, to one no role works (awaiting_person, awaiting_children, done, held), or its tree
 //     closed. A merger in merging whose pull request is not merged owes the merge, since the
 //     merger merges.
+//   - For a claim of a plan whose work names no task of it (completionPosition.noStep), the row
+//     read is the role's latest row (record.RowNamingNoTask), the row its last entry raised.
 //   - The claim is neither behind nor above the entry its role's phases row stands on
 //     (record.PhaseRow.Entry), where both are set; where either is 0 nothing is compared. The
 //     route's entry fence (intake.EntryFence) compares them the same way (record.EntriesDiffer).

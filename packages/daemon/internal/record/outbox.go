@@ -338,6 +338,10 @@ type OwedStart struct {
 	Phase      phase.Phase
 	Generation uint64
 	LeaseToken string
+	// Claim is the claim the start names (SuperviseRequest.Claim), "" where it names none, as every
+	// start of a role's own claim does: the start starts SuperviseRequest.ClaimOf of it, which
+	// admission's repair of a fenced start weighs a stop against (admit's finishFencedStarts).
+	Claim claim.Token
 }
 
 // OutboxPayload is the sealed vocabulary of payloads a workflow may enqueue.

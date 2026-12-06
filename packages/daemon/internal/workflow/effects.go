@@ -201,21 +201,26 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 	return stop == 0 && c.Tree == root.Key && !queuedStartActs(run, stop, issue.Phase)
 }
 
-// PhaseWorkerOwedTurn is whether role's worker of issue's phase is still owed a turn, the half of
-// a silence only the store can answer: false for a phase its terminating fact has met
-// (PhaseFinished) and for a role whose completion of this phase entry the workflow accepted (the
+// PhaseWorkerOwedTurn is whether the worker of step, a running step of issue, is still owed a
+// turn, the half of a silence only the store can answer: false for a phase its terminating fact has
+// met (PhaseFinished) and for a step whose completion of this phase entry the workflow accepted (the
 // phase row's CompletedAt, which the next phase's start clears in clearHandoff). The row is the
-// role's row now, read with no walk (phaseRowNow). It answers that row too, so the silence repair
-// reads it once.
-func PhaseWorkerOwedTurn(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, role claim.Role) (record.PhaseRow, bool, error) {
+// step's own row (record.StepRowOf, on its task and its place), stamped with the issue and the
+// step's role also where the record holds none, never another task's step of the role whose row
+// stands above it; a run with no plan rows runs plan.DefaultTask, whose role's one row of no step
+// stands for its step's row. It answers that row too, so the silence repair reads it once. issue is
+// the issue at the phase step runs as (IssueAtStep).
+func PhaseWorkerOwedTurn(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, step record.RunningStep) (record.PhaseRow, bool, error) {
 	finished, err := PhaseFinished(ctx, store, tx, issue)
 	if err != nil || finished {
 		return record.PhaseRow{}, false, err
 	}
-	row, err := phaseRowNow(ctx, store, tx, issue, role)
+	rows, err := store.Phases(ctx, tx, issue.Key)
 	if err != nil {
 		return record.PhaseRow{}, false, err
 	}
+	row, _ := record.StepRowOf(rows, step.Role, step.TaskID(), step.Place.Position)
+	row.Issue, row.Role = issue.Key, step.Role
 	return row, row.CompletedAt.IsZero(), nil
 }
 
@@ -277,7 +282,7 @@ func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue st
 		}
 	}
 	if start.Task != "" && start.Role == claim.RoleReviewer && !start.RoundNamed {
-		named, err := ReviewerTask(ctx, tx, store, issue, start.Task)
+		named, err := ReviewerTask(ctx, tx, store, issue, start.PlanTask, start.Task)
 		if err != nil {
 			return record.OutboxRow{}, err
 		}
@@ -288,11 +293,14 @@ func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue st
 
 // ReviewerTask is task as the reviewer of issue is given it now: task followed by the daemon's two
 // sentences of its review round (namingTheReviewRound), read from the phase the issue stands in and
-// the reviewer's phases row as tx holds them. The queue names each reviewer's start it queues
-// through it (queuedRow), and the daemon's start executor names a start of the reviewer queued for
-// news alone through it, which carries no task for the queue to name and is composed only when it
-// runs (the daemon's newsForStart).
-func ReviewerTask(ctx context.Context, tx pgx.Tx, store record.Store, issue, task string) (string, error) {
+// the reviewer's phases row of the plan task planTask the start names, as tx holds them: its latest
+// row in that task (record.TaskRowOf), and for a start that names no plan task, of a run with no
+// plan rows or a release before starts named one, the reviewer's row such a start reads
+// (record.RowNamingNoTask). The queue names each reviewer's start it queues through it (queuedRow),
+// and the daemon's start executor names a start of the reviewer queued for news alone through it,
+// which carries no task for the queue to name and is composed only when it runs (the daemon's
+// newsForStart).
+func ReviewerTask(ctx context.Context, tx pgx.Tx, store record.Store, issue, planTask, task string) (string, error) {
 	standing, err := store.Issue(ctx, tx, issue)
 	if err != nil {
 		return "", err
@@ -306,7 +314,12 @@ func ReviewerTask(ctx context.Context, tx pgx.Tx, store record.Store, issue, tas
 		if err != nil {
 			return "", err
 		}
-		standsIn, row = standing.Phase, record.PhaseRowOf(rows, claim.RoleReviewer)
+		standsIn = standing.Phase
+		if named, ok := record.TaskOf(planTask); ok {
+			row = record.TaskRowOf(rows, claim.RoleReviewer, named)
+		} else {
+			row = record.RowNamingNoTask(rows, claim.RoleReviewer)
+		}
 	}
 	return namingTheReviewRound(task, claim.RoleReviewer, standsIn, row), nil
 }
@@ -1488,14 +1501,16 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 // (stepRunRow): a step that ran before raises the row its earlier runs wrote, and a step's first
 // run raises a row of its own, so the report of every other step of the role, the implementer's
 // step beside its retro among them, stands for the task text that names it (reportsBefore). The
-// entry is one above the role's row now (record.PhaseRowOf), the highest entry of every row of the
-// role, so the row it raises is the role's row now and every other run of the role is behind it,
-// which a reader with no walk, the fold of a new generation and the key's way back read; that row
-// is the one where the task stands while the role works there. A role the task gives no place, and
-// every role of an issue with no plan rows, raises its row now on the step that row names
-// (record.RowNow): no task and place 0, one row for each role, for an issue with no plan rows. The
-// architect's entry is no step of the issue's task. s is the scope of the step's task as the
-// caller read it, after any move of its task (moveTask), which only a phase worker's raise reads;
+// entry is one above the role's highest entry (record.RoleEntryNow), the entry of the role's latest
+// row whatever task's step it runs, so the row it raises stands above every other row of the role
+// and every other run of the role is behind it, which the one claim of the role is compared with
+// (supervise.Claim.GivenEntry), the fold of a new generation keeps and the key's way back reads;
+// that row is the one where the task stands while the role works there. A role the task gives no
+// place raises its latest row in the task on the step that row names (record.RowOfTheTask), and
+// every role of an issue with no plan rows its one row (record.RowOfNoPlanRows): no task and place
+// 0, one row for each role. The architect's entry is no step of the issue's task: it raises the
+// architect's one row (record.ArchitectRowOf). s is the scope of the step's task as the caller read
+// it, after any move of its task (moveTask), which only a phase worker's raise reads;
 // EnterArchitect gives the root's no-plan scope, whose walk its raise does not read.
 func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.Role, work string, from phase.Phase,
 	movedBack bool, awaiting *record.Awaiting,
@@ -1505,16 +1520,15 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	if err != nil {
 		return 0, "", err
 	}
-	now := record.PhaseRowOf(rows, role)
-	row := now
+	row := record.ArchitectRowOf(rows)
 	worker := role != claim.RoleArchitect
 	if worker {
-		if row, err = e.stepRunRow(ctx, tx, issue, s.walk, rows, now, role); err != nil {
+		if row, err = e.stepRunRow(ctx, tx, issue, s.walk, rows, role); err != nil {
 			return 0, "", err
 		}
 	}
 	row.Issue, row.Role = issue.Key, role
-	row.Entry = now.Entry + 1
+	row.Entry = record.RoleEntryNow(rows, role) + 1
 	row.EntryAwaiting, row.EntryRaisedAt, row.EntryMovedBack, row.EntryFrom = awaiting, e.now(), movedBack, from
 	sent := work
 	if worker {
@@ -1562,29 +1576,31 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 }
 
 // stepRunRow is the row an entry of role raises on issue, among rows, w being the walk of issue's
-// run and now the role's row now (record.PhaseRowOf): the row every read of role where w's task
-// stands reads (roleRowIn), as it was found. The row the role's step there wrote in its earlier
-// runs (record.RowOfTheStep) takes the record the role named last from now, since a return to an
-// earlier step of the role comes after the role named a record at a later one, and the next
-// completion must name one written anew (HANDOFF_NOT_NEW). The role's row of no step
-// (record.RowOfNoStep), which stands for the step's row until the step's own row stands, is moved
-// to the step (record.Store.MovePhaseToStep), so the role keeps one row. For a step's first run
-// (record.NoRowOfTheStep) it is now with no handoff (phaseHandoff), stamped with the step, so the
-// new row carries the record the role named last and the counts of its rounds, and the row of the
-// role's other step keeps its report. The role's row now (record.RowNow) is raised as it stands,
-// on the step it names.
-func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, rows []record.PhaseRow, now record.PhaseRow,
-	role claim.Role,
-) (record.PhaseRow, error) {
+// run: the row every read of role where w's task stands reads (roleRowIn), as it was found. The row
+// the role's step there wrote in its earlier runs (record.RowOfTheStep) takes the record the role
+// named last in w's task from its latest row there (record.TaskRowOf), since a return to an earlier
+// step of the role comes after the role named a record at a later one, and the next completion
+// must name one written anew (HANDOFF_NOT_NEW). The role's row of no step (record.RowOfNoStep),
+// which stands for the step's row until the step's own row stands, is moved to the step
+// (record.Store.MovePhaseToStep), so the role keeps one row. For a step's first run
+// (record.NoRowOfTheStep) it is the role's latest row in w's task with no handoff (phaseHandoff),
+// stamped with the step, so the new row carries the record the role named last in the task and the
+// counts of its rounds there, and the row of the role's other step keeps its report; a role's first
+// step of a task starts from the zero row, since its rows of another task's steps are that task's
+// runs, whose claim, records and rounds are no part of this one. The role's latest row in the task,
+// for a role the task gives no place (record.RowOfTheTask), and the one row of a run with no plan
+// rows (record.RowOfNoPlanRows), are raised as they stand, on the step they name.
+func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, rows []record.PhaseRow, role claim.Role) (record.PhaseRow, error) {
 	row, place, found := roleRowIn(rows, issue, w, role)
+	task, _ := record.TaskOf(w.Task)
 	switch found {
 	case record.RowOfTheStep:
-		row.LastHandoff = now.LastHandoff
+		row.LastHandoff = record.TaskRowOf(rows, role, task).LastHandoff
 	case record.RowOfNoStep:
 		row.StepTask, row.StepPlace = w.Task, place
 		return row, e.store.MovePhaseToStep(ctx, tx, issue.Key, role, w.Task, place)
 	case record.NoRowOfTheStep:
-		row = phaseHandoff{}.onto(now)
+		row = phaseHandoff{}.onto(record.TaskRowOf(rows, role, task))
 		row.StepTask, row.StepPlace = w.Task, place
 	}
 	return row, nil

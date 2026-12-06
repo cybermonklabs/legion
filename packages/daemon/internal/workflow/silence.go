@@ -161,7 +161,7 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 		return nil, err
 	}
 	issue = &scope.issue
-	row, owed, err := PhaseWorkerOwedTurn(ctx, e.store, tx, *issue, role)
+	row, owed, err := PhaseWorkerOwedTurn(ctx, e.store, tx, *issue, step)
 	if err != nil || !owed {
 		return nil, err
 	}
@@ -174,9 +174,9 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if err != nil {
 		return nil, err
 	}
-	// The run is the run of the agent that works the role's step (record.WorkerClaim over the role's
+	// The run is the run of the agent that works the step (record.StepClaim over the step's own
 	// row PhaseWorkerOwedTurn read).
-	token, err := record.WorkerClaim(project, issue.Key, role, []record.PhaseRow{row})
+	token, err := record.StepClaim(project, issue.Key, row)
 	if err != nil {
 		return nil, nil
 	}

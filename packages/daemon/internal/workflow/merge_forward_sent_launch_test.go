@@ -24,9 +24,10 @@ import (
 
 // askRowEnds is the daemon's executor ending LEGION-208's queued ask row, whatever role it asks:
 // under the fact lock (intake.SerializeFacts) the row leaves the outbox, and the workflow settles
-// its end (MergeForwardAskEnded) with the claim the row reached, the worker on its role's step,
-// delivered and told, the launch the delivery reached (0 for an undelivered row), and launch, the
-// claim's launch as the executor reads it at the end.
+// its end (MergeForwardAskEnded) with the claim the row reached, its role's own claim, the one the
+// executor publishes the row to (the daemon's roleToken, claim.NewToken), delivered and told, the
+// launch the delivery reached (0 for an undelivered row), and launch, the claim's launch as the
+// executor reads it at the end.
 func askRowEnds(t *testing.T, pool *pgxpool.Pool, engine *Engine, delivered bool, told, launch uint64) {
 	t.Helper()
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -42,7 +43,7 @@ func askRowEnds(t *testing.T, pool *pgxpool.Pool, engine *Engine, delivered bool
 		if err := json.Unmarshal(payload, &ask); err != nil {
 			return err
 		}
-		reached, err := engine.workerClaim(ctx, tx, record.Issue{Key: "LEGION-208", Project: "LEGION"}, ask.Role)
+		reached, err := claim.NewToken("legion", "LEGION-208", ask.Role)
 		if err != nil {
 			return err
 		}

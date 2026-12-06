@@ -407,7 +407,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 // where the deployment releases no pod), the claim of the worker of each of an issue's steps that
 // take work, read in the cancel's transaction (OpenWorkers: each such step, the workflow's
 // workflow.OpenStepsOf, and the claim that step's own phases row names, record.StepRowOf and
-// record.WorkerClaim, each claim once), and whether such a worker gets a backstop (GetsBackstop),
+// record.StepClaim, each claim once), and whether such a worker gets a backstop (GetsBackstop),
 // neither of which the store restates.
 // At is required of every cancel, since whether the project is paused is read inside the cancel's
 // own transaction; a cancel made while the project runs reads nothing else of it. For the same

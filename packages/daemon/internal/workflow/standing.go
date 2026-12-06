@@ -525,7 +525,7 @@ func reportsBefore(rows []record.PhaseRow, w Walk, words []string, place int) st
 		if role == "" || role == claim.RoleArchitect {
 			continue
 		}
-		if row, _ := record.StepRowOf(rows, role, w.Task, j); row.HandoffRecord != "" {
+		if row, _ := record.StepRowOf(rows, role, w.taskID(), j); row.HandoffRecord != "" {
 			fmt.Fprintf(&text, " Step %d (%s) %s: %s version %d.", j, words[j-1], reportedLabel, handoffWord(role), row.HandoffVersion)
 		}
 	}

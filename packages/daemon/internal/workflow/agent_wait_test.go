@@ -916,7 +916,8 @@ func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T
 			seedClaimSession(t, pool, k, "ses-reviewer")
 			assertRound := func(when string, entry int64) {
 				t.Helper()
-				row, _ := record.StepRowOf(issuePhases(t, pool, root.Key), claim.RoleReviewer, "c", 2)
+				c, _ := record.TaskOf("c")
+				row, _ := record.StepRowOf(issuePhases(t, pool, root.Key), claim.RoleReviewer, c, 2)
 				switch {
 				case row.Entry != entry:
 					t.Fatalf("c's reviewer's row %s stands at entry %d, want %d", when, row.Entry, entry)

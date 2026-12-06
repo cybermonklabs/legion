@@ -172,8 +172,8 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 // phase, a held one, or one whose record lets the implementation move, is told nothing, and only
 // then is the handoff commit read, in a read-only transaction of its own, off the row of the
 // implementer's step the task runs (issueRecords.implementing, record.StepRowOf), or the
-// implementer's row now for a run with no plan rows (record.PhaseRowOf): an implementer that has
-// recorded no handoff commit there is told nothing either. The event id names the issue's
+// implementer's one row for a run with no plan rows (record.NoPlanRowsRowOf): an implementer that
+// has recorded no handoff commit there is told nothing either. The event id names the issue's
 // generation and the handoff commit, so the architect is told once per handoff commit, whichever
 // read finds it, and again only for a completion at another commit. A failed apply is logged, and
 // the next read of the issue tells it.
@@ -194,9 +194,9 @@ func (w *workflowRuntime) tellMissing(ctx context.Context, recorded issueRecords
 		}
 		return
 	}
-	implementer := record.PhaseRowOf(rows, claim.RoleImplementer)
+	implementer := record.NoPlanRowsRowOf(rows, claim.RoleImplementer)
 	if recorded.planned {
-		implementer, _ = record.StepRowOf(rows, claim.RoleImplementer, step.Task, step.Place.Position)
+		implementer, _ = record.StepRowOf(rows, claim.RoleImplementer, step.TaskID(), step.Place.Position)
 	}
 	commit := implementer.HandoffCommit
 	if commit == "" {
@@ -302,7 +302,8 @@ func implementerDecides(stored *record.StoredPlan, named string) bool {
 // transaction, for the task named (judgedTask; "" for the task the record judges): what the
 // per-issue read and the merge-state ladder read before they read GitHub (issuePullRequest,
 // readMergeState, readBase). The implementer's phases row is read only where it can change the
-// task judged (implementerDecides). The pull requests are their rows alone
+// task judged (implementerDecides), and only for a read that names no task, whose row is the
+// implementer's latest (record.RowNamingNoTask, which lists this read among its readers). The pull requests are their rows alone
 // (record.Store.TaskPullRequestRows), with none of what they remember of their settled heads: each
 // caller reads their columns to decide what to read of GitHub and builds the facts it applies from
 // them, and none writes the record back.
@@ -323,7 +324,7 @@ func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, ke
 			if err != nil {
 				return err
 			}
-			implementer = record.PhaseRowOf(rows, claim.RoleImplementer)
+			implementer = record.RowNamingNoTask(rows, claim.RoleImplementer)
 		}
 		task, judged := judgedTask(stored, implementer, named)
 		read.task, read.branch, read.judged, read.planned = task.Task, task.BranchOf(key), judged, stored != nil

@@ -739,7 +739,9 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // settlement woke nobody. The recipients are resolved to claims first (addressRoles) and the woken
 // ones left out then, so a woken claim that also works another recipient role's step is told
 // nothing either, and every other claim — a live one, and one the wake did not reach — is told as
-// before.
+// before. Each recipient's claim is read on the task of the step it works: a running step's own
+// task, the stopped step's, and for the implementer outside merging the pull request's task
+// (record.PullRequest.Task, roleRecipient.task); the architect works no step.
 //
 // A holder this daemon cannot name is an error here, and with it the settlement's whole
 // transaction: the settlement moves no issue, so there is nothing kept by telling the rest, and
@@ -773,25 +775,22 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	}
 	recipients := []roleRecipient{{issue: owner, role: claim.RoleArchitect, row: issue.Key}}
 	at := record.StandsAt(issue)
-	var roles []claim.Role
-	for _, step := range ownSteps(issue.RunningAt(at), task) {
-		roles = append(roles, step.Role)
-	}
+	steps := slices.Clip(ownSteps(issue.RunningAt(at), task))
 	stopped, ok, err := e.store.StoppedStep(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
 	if ok {
-		roles = append(roles, stopped.Role)
+		steps = append(steps, stopped)
 	}
 	if !record.StandsIn(issue, phase.Merging) {
-		roles = append(roles, claim.RoleImplementer)
+		steps = append(steps, record.RunningStep{Task: pr.Task, Role: claim.RoleImplementer})
 	}
-	for _, role := range roles {
-		if role == claim.RoleArchitect {
+	for _, step := range steps {
+		if step.Role == claim.RoleArchitect {
 			continue
 		}
-		recipients = append(recipients, roleRecipient{issue: issue.Key, role: role, row: issue.Key})
+		recipients = append(recipients, roleRecipient{issue: issue.Key, role: step.Role, row: issue.Key, task: step.Task})
 	}
 	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil, nil)
 	if err != nil {
@@ -983,29 +982,40 @@ func (e *Engine) refusesRound(review intake.PullRequestReview, pr record.PullReq
 // session is empty, in which case no review-App review is the reviewer's, and each waits
 // (RefusedWhileNoSession). The daemon's read of a pull request's reviews reads it before it judges
 // one (RefusesRound), as review does, so both judge a review-App review alike, in the reviewer's
-// first round as in every later one.
-func (e *Engine) ReviewerSession(ctx context.Context, tx pgx.Tx, issue string) (string, error) {
-	recorded, err := e.store.Issue(ctx, tx, issue)
-	if err != nil || recorded == nil {
+// first round as in every later one. pr is the pull request whose reviews are read: the reviewer is
+// the worker on the reviewer's step of pr's task, where that task stands (issueOfPullRequest,
+// phaseRowOn).
+func (e *Engine) ReviewerSession(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (string, error) {
+	s, ok, err := e.issueOfPullRequest(ctx, tx, pr)
+	if err != nil || !ok {
 		return "", err
 	}
-	_, session, err := e.reviewersClaim(ctx, tx, *recorded)
+	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+	if err != nil {
+		return "", err
+	}
+	_, session, err := e.reviewersClaim(ctx, tx, s.issue, reviewer)
 	return session, err
 }
 
-// reviewersClaim is the claim of the worker on issue's reviewer's step (workerClaim) and the
-// session the claims record holds for it (record.Store.ClaimSession), the session of that claim's
-// current launch: the one reading of who issue's reviewer is, for every judgement of a review-App
-// review (byReviewer). The claim is the one the reviewer's row names where the row runs a step of
-// the plan (record.WorkerClaim), and the reviewer role's own token where it names none: the
-// completion handler is the one writer of record.PhaseRow.Claim, and the reviewer submits the
-// review of its first round before it completes, so a row no completion has written reads as the
-// role's own token, the claim the daemon starts the reviewer under, and a review of round 1 is
-// judged on it; so is a row with no step, and an issue with no plan rows. The session is "" when
-// the claim has no row or records none: the outbox makes the claim with none, and only the
-// registration of the reviewer's agent writes one.
-func (e *Engine) reviewersClaim(ctx context.Context, tx pgx.Tx, issue record.Issue) (claim.Token, string, error) {
-	token, err := e.workerClaim(ctx, tx, issue, claim.RoleReviewer)
+// reviewersClaim is the claim of the worker on issue's reviewer's step, whose own phases row is
+// reviewer (record.StepClaim), and the session the claims record holds for it
+// (record.Store.ClaimSession), the session of that claim's current launch: the one reading of who
+// issue's reviewer is, for every judgement of a review-App review (byReviewer). The claim is the
+// one the reviewer's row names where the row runs a step of the plan, and the reviewer role's own
+// token where it names none: the completion handler is the one writer of record.PhaseRow.Claim,
+// and the reviewer submits the review of its first round before it completes, so a row no
+// completion has written reads as the role's own token, the claim the daemon starts the reviewer
+// under, and a review of round 1 is judged on it; so is a row with no step, and an issue with no
+// plan rows. The session is "" when the claim has no row or records none: the outbox makes the
+// claim with none, and only the registration of the reviewer's agent writes one.
+func (e *Engine) reviewersClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, reviewer record.PhaseRow) (claim.Token, string, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", "", err
+	}
+	reviewer.Role = claim.RoleReviewer
+	token, err := record.StepClaim(project, issue.Key, reviewer)
 	if err != nil {
 		return "", "", err
 	}
@@ -1043,7 +1053,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	var reviewerSession string
 	byApp := e.byReviewApp(fact.Author)
 	if byApp {
-		reviewerClaim, reviewerSession, err = e.reviewersClaim(ctx, tx, *issue)
+		reviewerClaim, reviewerSession, err = e.reviewersClaim(ctx, tx, *issue, reviewer)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -1660,7 +1670,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return false, err
 		}
-		return false, e.tellStuckReview(ctx, tx, issue, r, by)
+		return false, e.tellStuckReview(ctx, tx, issue, row, r, by)
 	}
 	return false, nil
 }
@@ -1690,7 +1700,7 @@ func (e *Engine) tellStuckMergeState(ctx context.Context, tx pgx.Tx, issue recor
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	reviewer, err := e.workerClaim(ctx, tx, issue, claim.RoleReviewer)
+	reviewer, err := stepClaimOf(issue, row)
 	if err != nil {
 		return err
 	}

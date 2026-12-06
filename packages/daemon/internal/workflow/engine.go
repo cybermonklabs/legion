@@ -4471,9 +4471,12 @@ type claimTarget struct {
 //
 // A claim can also come up after this read: a start already past its fences when the request's
 // fact commits brings its claim up later, with no row of its own. So each role the issue can hold
-// (record.IssueRoles: Legion's own and each role of the deployment that ran on it) whose worker
-// claim (record.WorkerClaim) is none of the stored claims and none of except is a target by the
-// role alone, and the executor treats a request for a claim that does not exist as done.
+// (record.IssueRoles: Legion's own and each role of the deployment that ran on it) is a target by
+// the role alone where the claim of a step of it, each step's own row's (stepWorkers.ofEveryStep),
+// is none of the stored claims and none of except, and the executor treats a request for a claim
+// that does not exist as done. A role reads every step's row and no one of them: two tasks' steps
+// of one role run on the role's one claim, and a keyed agent's claim on one of them is no claim of
+// the other.
 func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue, except ...claim.Token) ([]claimTarget, error) {
 	workers, err := e.workersOf(ctx, tx, issue)
 	if err != nil {
@@ -4503,27 +4506,15 @@ func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue
 	for _, role := range record.IssueRoles(workers.rows) {
 		// Every issue the record holds has a key of Dispatch's shape, so each of its roles names a
 		// claim token (claim.NewToken): a failure here is a record the daemon did not write.
-		worker, err := workers.of(role)
+		steps, err := workers.ofEveryStep(role)
 		if err != nil {
 			return nil, fmt.Errorf("the %s of %s: %w", role, issue.Key, err)
 		}
-		if !named[worker] {
+		if slices.ContainsFunc(steps, func(worker claim.Token) bool { return !named[worker] }) {
 			targets = append(targets, claimTarget{role: role})
 		}
 	}
 	return targets, nil
-}
-
-// phaseRowNow is role's row now among issue's phases rows (record.PhaseRowOf), read with no walk and
-// stamped with the issue and the role, also where the record holds none.
-func phaseRowNow(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, role claim.Role) (record.PhaseRow, error) {
-	rows, err := store.Phases(ctx, tx, issue.Key)
-	if err != nil {
-		return record.PhaseRow{}, err
-	}
-	row := record.PhaseRowOf(rows, role)
-	row.Issue, row.Role = issue.Key, role
-	return row, nil
 }
 
 // phaseRow is role's phases row of issue where its task stands (roleRowIn, record.RoleRowAt),
@@ -4563,38 +4554,30 @@ func phaseRowIn(rows []record.PhaseRow, issue record.Issue, w Walk, role claim.R
 // roleRowIn is role's row among rows, issue's phases rows, where the task of w, the walk of
 // issue's run, stands, with its place in the task and how it was found (record.RoleRowAt): the one
 // rule of the row every read and write of a role on a walk reads and every entry of a role raises.
-// A walk with no plan rows reads no task, so each role reads its one row (record.RowNow).
+// A walk with no plan rows reads no task, so each role reads its one row (record.NoPlanRowsRowOf,
+// record.RowOfNoPlanRows), at place 0.
 func roleRowIn(rows []record.PhaseRow, issue record.Issue, w Walk, role claim.Role) (record.PhaseRow, int, record.RowFound) {
-	var task string
-	if w.Stored {
-		task = w.Task
+	if !w.Stored {
+		return record.NoPlanRowsRowOf(rows, role), 0, record.RowOfNoPlanRows
 	}
+	task, _ := record.TaskOf(w.Task)
 	return record.RoleRowAt(rows, role, task, w.Place, w.Steps, w.Merges, record.StandsAt(issue))
 }
 
-// workerClaim is the claim of the agent that works role's step of issue now, read from the issue's
-// phases rows in tx under issue's project token (record.ReadWorkerClaim over the engine's store):
-// what the engine tells a role's worker reaches that agent, a keyed agent on a step of another role
-// included. Where the role's row runs no step of the plan, it is the role's own token.
-func (e *Engine) workerClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return "", err
-	}
-	return record.ReadWorkerClaim(ctx, e.store, tx, project, issue.Key, role)
-}
-
-// stepWorkers is one read of an issue's phases rows under its project token, what
-// record.WorkerClaim reads of the issue: each reader that asks for the workers of several roles of
-// one issue, or for a role's worker and its row, in one fact, reads the rows once under the fact
-// lock (the ready of a claim, claimReady, hands its read to each reader of it).
+// stepWorkers is one read of an issue's phases rows under its project token, what a reader of the
+// claim that works a step of the issue reads (record.StepClaim): each reader that asks for the
+// workers of several steps of one issue, or for a step's worker and its row, in one fact, reads the
+// rows once under the fact lock (the ready of a claim, claimReady, hands its read to each reader of
+// it). issue is the record the rows were read for, whose running steps a reader of a role's claim
+// as a whole reads (ofRole).
 type stepWorkers struct {
-	issue   string
+	issue   record.Issue
 	project string
 	rows    []record.PhaseRow
 }
 
-// workersOf reads issue's phases rows in tx (stepWorkers), failing as record.ReadWorkerClaim fails.
+// workersOf reads issue's phases rows in tx (stepWorkers), failing where issue's project yields no
+// claim token.
 func (e *Engine) workersOf(ctx context.Context, tx pgx.Tx, issue record.Issue) (stepWorkers, error) {
 	return readStepWorkers(ctx, e.store, tx, issue)
 }
@@ -4610,12 +4593,78 @@ func readStepWorkers(ctx context.Context, phases record.PhaseReader, tx pgx.Tx, 
 	if err != nil {
 		return stepWorkers{}, fmt.Errorf("read the phases rows of %s: %w", issue.Key, err)
 	}
-	return stepWorkers{issue: issue.Key, project: project, rows: rows}, nil
+	return stepWorkers{issue: issue, project: project, rows: rows}, nil
 }
 
-// of is the claim of the worker on role's step (record.WorkerClaim over the rows read).
-func (w stepWorkers) of(role claim.Role) (claim.Token, error) {
-	return record.WorkerClaim(w.project, w.issue, role, w.rows)
+// ofStep is the claim of the worker on step, a running step of the issue, read from that step's own
+// row (record.StepRowOf, record.StepClaim): the step's place names its row, whichever other task's
+// step of the role stands above it.
+func (w stepWorkers) ofStep(step record.RunningStep) (claim.Token, error) {
+	row, _ := record.StepRowOf(w.rows, step.Role, step.TaskID(), step.Place.Position)
+	return record.StepClaim(w.project, w.issue.Key, row)
+}
+
+// ofScope is the claim of role's worker on the task of s, a scope of the issue: the claim of the
+// role's latest row in that task (record.TaskClaim), and for a run with no plan rows the role's one
+// claim (record.NoPlanRowsClaim).
+func (w stepWorkers) ofScope(s TaskScope, role claim.Role) (claim.Token, error) {
+	if task, named := record.TaskOf(s.walk.Task); named && s.walk.Stored {
+		return record.TaskClaim(w.project, w.issue.Key, role, task, w.rows)
+	}
+	return record.NoPlanRowsClaim(w.project, w.issue.Key, role)
+}
+
+// ofPullRequestTask is the claim of role's worker on the task of a pull request of the issue, task
+// being its record.PullRequest.Task: the claim of the role's latest row in that task
+// (record.TaskClaim); and where task is "", a pull request of a run with no plan rows or on a branch
+// no one task of a plan of several holds, which names no task, the role's own claim
+// (record.ClaimNamingNoTask).
+func (w stepWorkers) ofPullRequestTask(role claim.Role, task string) (claim.Token, error) {
+	if id, named := record.TaskOf(task); named {
+		return record.TaskClaim(w.project, w.issue.Key, role, id, w.rows)
+	}
+	return record.ClaimNamingNoTask(w.project, w.issue.Key, role)
+}
+
+// ofRole is the claim of role's worker as a whole, for a reader that holds the role alone: the claim
+// the rows of the role's running steps name (record.RoleStepsClaim), where they name one, and the
+// role's own token otherwise.
+func (w stepWorkers) ofRole(role claim.Role) (claim.Token, error) {
+	return record.RoleStepsClaim(w.project, w.issue, role, w.rows)
+}
+
+// ofEveryStep is the claim of the worker on each step of role the issue's rows hold, each read from
+// that step's own row (record.StepClaim), and the role's own token where the role holds no row
+// (record.ClaimNamingNoTask), for a reader that reaches every claim of the role (claimTargets).
+func (w stepWorkers) ofEveryStep(role claim.Role) ([]claim.Token, error) {
+	var claims []claim.Token
+	for _, row := range w.rows {
+		if row.Role != role {
+			continue
+		}
+		token, err := record.StepClaim(w.project, w.issue.Key, row)
+		if err != nil {
+			return nil, err
+		}
+		claims = append(claims, token)
+	}
+	if len(claims) > 0 {
+		return claims, nil
+	}
+	own, err := record.ClaimNamingNoTask(w.project, w.issue.Key, role)
+	return []claim.Token{own}, err
+}
+
+// stepClaimOf is the claim of the worker on the step whose own phases row of issue is row
+// (record.StepClaim), under issue's project token: a reader that holds the row of the step its
+// message is about (a review round's reviewer row, the implementer's step row of a completion)
+// reads its claim from that row and from no other.
+func stepClaimOf(issue record.Issue, row record.PhaseRow) (claim.Token, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", err
+	}
+	return record.StepClaim(project, issue.Key, row)
 }
 
 // issueForBranch is the issue whose branch branch is (claim.BranchIssue): the issue's own branch

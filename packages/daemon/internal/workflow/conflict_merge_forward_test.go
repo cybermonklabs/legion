@@ -42,7 +42,7 @@ func readsAfter(d time.Duration) *Engine { return mergingEngineAt(firstConflictR
 // phases row, and the phases row of the phase's own worker where that is another role, as the
 // issue stands when GitHub first answers its head CONFLICTING. Each row names its role's own claim
 // (seededClaim), as a completion of that role wrote it: the claim a later entry of a plan's step
-// on that row is read as working it (record.WorkerClaim).
+// on that row is read as working it (record.StepClaim).
 func seedConflictIssue(t *testing.T, at phase.Phase, status string, pr record.PullRequest) *pgxpool.Pool {
 	t.Helper()
 	pool := migratedPool(t)
@@ -112,20 +112,36 @@ func mergeForwardMessages(t *testing.T, pool *pgxpool.Pool) []record.MergeForwar
 
 // seededClaim is the claim of role's step that seedConflictIssue leaves, the claim a merge-forward
 // message to role reaches: the issue runs no step of a plan, so the claim the record gives each
-// role's step is the role's own (record.WorkerClaim).
+// role's step is the role's own (record.NoPlanRowsClaim).
 func seededClaim(t *testing.T, role claim.Role) claim.Token {
 	t.Helper()
 	return wakeTokenOf(t, "LEGION-208", role)
 }
 
+// seedOneTaskPlan gives LEGION-208 the plan of one task id, `implementer tester reviewer`, running
+// at its tester's step, and gives that task the issue's branch (record.Store.AssignTaskBranch: a
+// plan of one task goes on on the issue's branch), so pull request #42 is that task's
+// (record.PullRequest.Task) and the claim of each role's worker on it is read from the role's row
+// in the task (stepWorkers.ofPullRequestTask, record.TaskClaim).
+func seedOneTaskPlan(t *testing.T, pool *pgxpool.Pool, id string) {
+	t.Helper()
+	seedKeyed(t, pool, "LEGION-208", 1, keyedTask{id: id, steps: []string{"implementer", "tester", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		_, err := record.NewStore().AssignTaskBranch(t.Context(), tx, "LEGION-208", 1, id)
+		return err
+	})
+}
+
 // A merge-forward message is addressed to the claim of the agent that works its role's step, read
-// when the workflow writes the row, and each claim is told once. Where the tester's row names
-// another claim on its step, `…-reviewer`, the hold is still the tester's: its role is the
-// recipient's, never the one the claim's token spells. Where one claim works the implementer's
-// and the tester's steps it is told once, by the ask, which covers the hold. The control is the
-// tester's row on no step, whose hold goes to the tester's own claim beside the implementer's ask.
-// No conflict asks a merge in the tester's round (classify.ConflictDefersForRound), so the ask in
-// testing is the one a daemon before this one made (legacyRoundAsk).
+// when the workflow writes the row, and each claim is told once. LEGION-208 runs the plan of one
+// task b, at its tester's step, whose pull request #42 is. Where the tester's row in b names
+// another claim, `…-reviewer`, the hold is still the tester's: its role is the recipient's, never
+// the one the claim's token spells. Where one claim works the implementer's and the tester's steps
+// it is told once, by the ask, which covers the hold. The control is the tester's row on no step,
+// which stands for its row in b and whose hold goes to the tester's own claim beside the
+// implementer's ask. No conflict asks a merge in the tester's round
+// (classify.ConflictDefersForRound), so the ask in testing is the one a daemon before this one
+// made (legacyRoundAsk).
 func TestAMergeForwardTellsTheWorkerOfEachRolesStepOnce(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictCheckNotGreen
@@ -142,6 +158,7 @@ func TestAMergeForwardTellsTheWorkerOfEachRolesStepOnce(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
+			seedOneTaskPlan(t, pool, "b")
 			row := tc.row
 			row.Issue, row.Role, row.Entry = "LEGION-208", claim.RoleTester, 1
 			seedPhase(t, pool, row)
@@ -157,10 +174,11 @@ func TestAMergeForwardTellsTheWorkerOfEachRolesStepOnce(t *testing.T) {
 // The ready of a launch asks the merge forward again where its claim is the claim of the asked
 // role's worker (askAgain), and holds that claim for the merge only where it is no such claim
 // (holdStartedWorker), so one agent is never asked to merge and told to stop writing at once. The
-// ask here is the implementer's, told launch 1, and the ready is of the tester's role at launch 2:
-// where one claim works the implementer's and the tester's steps, a launch of it is a launch of
-// the asked role's, and the ready queues the ask again to the implementer at launch 2 and no hold.
-// The control is the tester's own claim, whose ready queues no ask and the tester's hold again.
+// ask here is the implementer's, told launch 1, and the ready is of the tester's role at launch 2,
+// LEGION-208 running the plan of one task a at its tester's step: where one claim works a's
+// implementer's and tester's steps, a launch of it is a launch of the asked role's, and the ready
+// queues the ask again to the implementer at launch 2 and no hold. The control is the tester's own
+// claim, whose ready queues no ask and the tester's hold again.
 func TestAReadyOfTheClaimThatAlsoWorksTheAskedRolesStepAsksTheMergeAgain(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictRequiresCurrent
@@ -176,8 +194,10 @@ func TestAReadyOfTheClaimThatAlsoWorksTheAskedRolesStepAsksTheMergeAgain(t *test
 		t.Run(tc.name, func(t *testing.T) {
 			pool := testerHeldWhileTheImplementerMerges(t)
 			asksDelivered(t, pool, 1)
+			seedOneTaskPlan(t, pool, "a")
 			if tc.one {
-				if _, err := pool.Exec(t.Context(), `update phases set claim = $1, step_task = 'a' where issue = 'LEGION-208' and role in ('implementer', 'tester')`,
+				if _, err := pool.Exec(t.Context(), `update phases set claim = $1, step_task = 'a',
+					step_place = case role when 'implementer' then 1 else 2 end where issue = 'LEGION-208' and role in ('implementer', 'tester')`,
 					string(seededClaim(t, claim.RoleImplementer))); err != nil {
 					t.Fatalf("name one claim on both steps: %v", err)
 				}
@@ -192,7 +212,7 @@ func TestAReadyOfTheClaimThatAlsoWorksTheAskedRolesStepAsksTheMergeAgain(t *test
 }
 
 // phasesReads is a store that counts its reads of issues' phases rows, one issue's
-// (record.Store.Phases) and a batch's (record.Store.PhaseEntries).
+// (record.Store.Phases) and a batch's (record.Store.PhasesOfIssues).
 type phasesReads struct {
 	record.Store
 	reads int
@@ -203,9 +223,9 @@ func (s *phasesReads) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]re
 	return s.Store.Phases(ctx, tx, issue)
 }
 
-func (s *phasesReads) PhaseEntries(ctx context.Context, tx pgx.Tx, issues []string) (map[record.PhaseRole]record.PhaseEntry, error) {
+func (s *phasesReads) PhasesOfIssues(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]record.PhaseRow, error) {
 	s.reads++
-	return s.Store.PhaseEntries(ctx, tx, issues)
+	return s.Store.PhasesOfIssues(ctx, tx, issues)
 }
 
 // A worker's ready reads the issue's phases rows once under the fact lock: the claim it is of, the

@@ -710,7 +710,7 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder(t *testing.T) {
 			name: "a reminder of a merger in merging whose pull request is merged",
 			view: func() pods.IdleView {
 				v := idleChild()
-				// The merger's own claim, which the record gives its phase (record.WorkerClaim).
+				// The merger's own claim, which the record gives its phase (record.StepClaim).
 				v.Phase, v.Claims[0].Role, v.Claims[0].Token = phase.Merging, claim.RoleMerger, "legion-legion-legion-209-merger"
 				v.Claims[0].MergedInMerging = true
 				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)

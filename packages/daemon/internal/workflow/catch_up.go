@@ -47,8 +47,10 @@ import (
 // a row of the ask was last delivered at (askAgainAtLaunch), the worker another role's open merge
 // holds is held again (holdSentWorker), and it is given its phase's task again when it holds that
 // phase with no work pending (supervise.HoldsWork, readyWorkerTask). The ask and the task are the
-// work of the claim that works the role's step (record.WorkerClaim), read once here for both, so
-// the worker on a step is asked and given its task by the claim its row names.
+// work of the claim whose ready it is, read once here for both: a ready names its role alone, so
+// it is the claim the rows of the role's running steps name (stepWorkers.ofRole,
+// record.RoleStepsClaim), else the role's own claim, and each reader names that claim's task from
+// its work (record.ClaimTaskOf).
 //
 // The catch-up a start writes in place of a launch (intake.ClaimReady.Paced) is a wake of the
 // architect — it reads its whole context when the catch-up arrives, which is what the per-minute
@@ -76,15 +78,16 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 			return intake.Result{}, err
 		}
 	} else {
-		// The ready is of the claim of the worker on its role's step (record.WorkerClaim), read
-		// from one read of the issue's phases rows, which the conflict notice, the ask and the hold,
-		// each for the task that claim works (agentTask), and the phase's task (readyWorkerTask) each
-		// take from here, so a ready reads the rows once under the fact lock.
+		// The ready is of the claim of the worker on its role's steps (stepWorkers.ofRole,
+		// record.RoleStepsClaim: a ready names its role alone), read from one read of the issue's
+		// phases rows, which the conflict notice, the ask and the hold, each for the task that claim
+		// works (agentTask), and the phase's task (readyWorkerTask) each take from here, so a ready
+		// reads the rows once under the fact lock.
 		workers, err := e.workersOf(ctx, tx, *issue)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		token, err := workers.of(fact.Role)
+		token, err := workers.ofRole(fact.Role)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -257,8 +260,8 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 //
 // The conditions are the ones a resume by rule already uses (resume.go's booted), read for this
 // one claim: the issue is recorded and in the workflow, the worker of one of its steps that take
-// work is this claim's (readyStep) - token, the claim of the worker on the role the ready names
-// (record.WorkerClaim), and workers, the issue's phases rows, which claimReady read once for the
+// work is this claim's (readyStep) - token, the claim of the worker on the steps of the role the
+// ready names (record.RoleStepsClaim), and workers, the issue's phases rows, which claimReady read once for the
 // ready - its tree does not linger, and its phase's own terminating fact has not arrived
 // (PhaseFinished) —
 // a root whose pull request merged into another issue's branch stands in merging, since that

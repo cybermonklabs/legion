@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"reflect"
 	"testing"
@@ -34,11 +35,26 @@ func rolesRows(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) ma
 	return rows
 }
 
-// roleRowNow is role's row of key now, the one with the highest entry (record.PhaseRowOf), read
-// with no walk: where an entry of the role rose since, whichever step's, it is the row that rose.
+// roleRowNow is role's row of key now, the one with the highest entry (latestRow), read with no
+// walk: where an entry of the role rose since, whichever step's, it is the row that rose.
 func roleRowNow(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) record.PhaseRow {
 	t.Helper()
-	return record.PhaseRowOf(issuePhases(t, pool, key), role)
+	return latestRow(issuePhases(t, pool, key), role)
+}
+
+// latestRow is role's row among rows with the highest entry, of rows level on one entry the later
+// step, and the zero row where rows hold none of role: a test's read of the row the role's last
+// entry raised, whatever task's step it runs, which a test asserts an entry's raise on.
+func latestRow(rows []record.PhaseRow, role claim.Role) record.PhaseRow {
+	var latest record.PhaseRow
+	found := false
+	for _, row := range rows {
+		if row.Role == role && (!found || cmp.Or(cmp.Compare(row.Entry, latest.Entry), cmp.Compare(row.StepTask, latest.StepTask),
+			cmp.Compare(row.StepPlace, latest.StepPlace)) > 0) {
+			latest, found = row, true
+		}
+	}
+	return latest
 }
 
 // A role's row of no step, the row a new generation cleared, is the row its first step's entry
@@ -94,8 +110,8 @@ func TestAWriteBeforeARolesFirstStepLandsOnThatStepsRow(t *testing.T) {
 // step, and no other row of the implementer stands, a row of no step among them: the retro's entry
 // is raised on that row, above the step's, and the step's row keeps its report, which the engine
 // reads where the task stands. A move back out of the retro to the implementer's step raises that
-// step's row above the retro's, so the row with the highest entry, which every reader with no walk
-// reads (record.PhaseRowOf), is the row where the task stands.
+// step's row above the retro's, so the row with the highest entry, which a reader of the role's
+// latest row reads (latestRow), is the row where the task stands.
 func TestTheRetroKeepsARowOfItsOwnBesideTheImplementersStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -175,7 +191,8 @@ func readsOfRole(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 			return err
 		}
 		merging, ok := stored.MergingTask()
-		routeRow = record.PhaseRowAt(rows, role, running.Task, running.Place, stored.Steps[running.Task], ok && running.Task == merging, record.StandsAt(issue))
+		task, _ := record.TaskOf(running.Task)
+		routeRow = record.PhaseRowAt(rows, role, task, running.Place, stored.Steps[running.Task], ok && running.Task == merging, record.StandsAt(issue))
 		return nil
 	})
 	return engineRow, routeRow
@@ -202,13 +219,14 @@ func readsTheRaisedRow(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 // its steps, a promotion of the role at its step, moves back out of the retro, the retro and the
 // merge; a restart of a stopped task at its first step; and a return out of awaiting_children.
 // After the retro's move back to the reviewer's step, the implementer's row where the task stands
-// is its step's row, before the reviewer's, while its row now (record.PhaseRowOf) is the retro's:
+// is its step's row, before the reviewer's, while its latest row (latestRow) is the retro's:
 // the two rules give one row only while the role works where the task stands.
 //
 // A role the task gives no place, entered while the task waits at no act or while it stands at
-// another role's step, raises its row now, stamped with no step, the zero row of no step where it
-// has none: that is the row the engine and the route read of it before the entry, and so the row a
-// reader writes back before it, as well as after it.
+// another role's step, raises its row in the task (record.TaskRowOf, RowOfTheTask): here it has
+// no row at all, so the zero row stamped with task a at place 0, never a row of no step another
+// task's step could take for its own. That is the row the engine and the route read of it before
+// the entry, and so the row a reader writes back before it, as well as after it.
 func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 	t.Parallel()
 	retro, merge := record.TaskPlace{Kind: record.PlaceRetro}, record.TaskPlace{Kind: record.PlaceMerge}
@@ -333,8 +351,8 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 					return err
 				})
 			})
-			if raised.StepTask != "" || raised.StepPlace != 0 || before.StepTask != raised.StepTask || before.StepPlace != raised.StepPlace {
-				t.Fatalf("the tester's entry raised its row of step (%q, %d), and the engine read its row of step (%q, %d) before it; want both the row of no step",
+			if raised.StepTask != "a" || raised.StepPlace != 0 || before.StepTask != raised.StepTask || before.StepPlace != raised.StepPlace {
+				t.Fatalf("the tester's entry raised its row of step (%q, %d), and the engine read its row of step (%q, %d) before it; want both task a's row at place 0",
 					raised.StepTask, raised.StepPlace, before.StepTask, before.StepPlace)
 			}
 			readsTheRaisedRow(t, pool, engine, root.Key, claim.RoleTester, raised, "the tester's entry")

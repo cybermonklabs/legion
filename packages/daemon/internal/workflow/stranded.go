@@ -171,9 +171,11 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 	if err != nil {
 		return nil, err
 	}
-	// The worker of a role's step is the claim the record gives it (record.WorkerClaimOf over the
-	// phases rows of the issues whose phase workers this pass can report, read once here): only
-	// the worker is a claim a start of the phase brings back.
+	// The worker of a role's step is the claim that step's own phases row names (record.StepClaim
+	// over the phases rows of the issues whose phase workers this pass can report, read once here
+	// in one statement, record.Store.PhasesOfIssues): only a step's worker is a claim a start of the
+	// phase brings back. The rows read here are the rows each step of a claim is read from below
+	// (strandedStep), so no issue's rows are read twice.
 	var keys []string
 	seen := make(map[string]bool, len(claims))
 	for _, c := range claims {
@@ -182,10 +184,14 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 			keys = append(keys, c.Issue)
 		}
 	}
-	var entries map[record.PhaseRole]record.PhaseEntry
+	reads := strandedReads{stopped: map[string][]claim.Role{}, rows: map[string][]record.PhaseRow{}}
 	if len(keys) > 0 {
-		if entries, err = s.PhaseEntries(ctx, tx, keys); err != nil {
+		phases, err := s.PhasesOfIssues(ctx, tx, keys)
+		if err != nil {
 			return nil, err
+		}
+		for _, key := range keys {
+			reads.rows[key] = phases[key]
 		}
 	}
 	type candidate struct {
@@ -195,7 +201,6 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		currents []phase.Phase
 	}
 	candidates := make([]candidate, 0, len(claims))
-	reads := strandedReads{stopped: map[string][]claim.Role{}, rows: map[string][]record.PhaseRow{}}
 	for _, c := range claims {
 		if !mayStrand(c) {
 			continue
@@ -242,7 +247,7 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		switch {
 		case claim.IsTreeArchitect(c.Role, issue.Key, issue.Tree):
 		case c.Role != claim.RoleArchitect:
-			if c.State == supervise.StateSuspended && c.SuspendedBy.ByRule() || !worksItsRolesStep(c, entries) {
+			if c.State == supervise.StateSuspended && c.SuspendedBy.ByRule() || !worksItsRolesStep(c, issue, reads.rows[c.Issue]) {
 				continue
 			}
 			at, works, err := strandedStep(ctx, tx, s, issue, c, &reads)
@@ -301,19 +306,21 @@ func mayStrand(c supervise.Claim) bool {
 	return c.State == supervise.StateSuspended || c.State == supervise.StateFailed || c.State == supervise.StateRetired
 }
 
-// worksItsRolesStep is whether c is the worker of its role's step on its issue, the claim the
-// record gives that step (record.WorkerClaimOf over entries): the claim the role's phases row names
-// while that row runs a step of the plan, and otherwise the role's own claim. Another claim of the
-// role works nothing a start of the phase brings back.
-func worksItsRolesStep(c supervise.Claim, entries map[record.PhaseRole]record.PhaseEntry) bool {
-	worker, err := record.WorkerClaimOf(c.Project, c.Issue, c.Role, entries)
-	return err == nil && worker == c.Token
+// worksItsRolesStep is whether c is the worker of a step of its role on issue, among rows, the
+// issue's phases rows: the claim one of the role's rows names for the step it runs
+// (stepWorkers.ofEveryStep, record.StepClaim), which is the role's own claim where that row runs no
+// step of the plan, and the role's own claim where the role holds no row. Another claim of the role
+// works nothing a start of the phase brings back. It reads every row of the role and no one of
+// them, as strandedStep reads every step of the claim.
+func worksItsRolesStep(c supervise.Claim, issue record.Issue, rows []record.PhaseRow) bool {
+	workers, err := stepWorkers{issue: issue, project: c.Project, rows: rows}.ofEveryStep(c.Role)
+	return err == nil && slices.Contains(workers, c.Token)
 }
 
 // strandedStep is the phase each start that would wake c, the worker of its role's steps on
 // issue, names, and whether c works a step of issue at all (Stranded). c works each running step
 // of its role (record.Issue.Running, held or not) whose claim is c: the claim that step's own
-// phases row names (record.StepRowOf, read through record.WorkerClaim, which gives the role's own
+// phases row names (record.StepRowOf, read through record.StepClaim, which gives the role's own
 // token for a row that runs no step or names no claim of the project), which is the role's own
 // claim for every step this release names. One claim serves each role of an issue
 // (claim.NewToken), and record.NameAgents gives the role's own name to the first agent of a role
@@ -341,8 +348,8 @@ func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.I
 		if step.Role != c.Role {
 			continue
 		}
-		row, _ := record.StepRowOf(rows, c.Role, step.Task, step.Place.Position)
-		if worker, err := record.WorkerClaim(c.Project, c.Issue, c.Role, []record.PhaseRow{row}); err != nil || worker != c.Token {
+		row, _ := record.StepRowOf(rows, c.Role, step.TaskID(), step.Place.Position)
+		if worker, err := record.StepClaim(c.Project, c.Issue, row); err != nil || worker != c.Token {
 			continue
 		}
 		at := step.Phase

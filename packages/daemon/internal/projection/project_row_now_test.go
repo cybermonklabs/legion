@@ -11,12 +11,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Rows that hold several of one role are served from the role's row now, the one with the highest
-// entry (record.PhaseRowOf), as the admission pass weighs it: the served entry is that row's, and
-// so is the served worker's handoff record, whichever of the rows comes first or last. Here the
-// implementer's row of step 3 is its row now, with no report yet, and then its row of step 1, whose
-// entry stands above step 3's, which holds a report. The rows are handed to the state as the
-// store's AllPhases would answer them.
+// Rows that hold several of one role, of an issue whose run has no plan rows, are served from the
+// role's one row, of several the one with the highest entry (record.NoPlanRowsRowOf): the served
+// entry is that row's, and so is the served worker's handoff record, whichever of the rows comes
+// first or last. Here the implementer's row of step 3 is its latest row, with no report yet, and
+// then its row of step 1, whose entry stands above step 3's, which holds a report. The rows are
+// handed to the state as the store's AllPhases would answer them.
 func TestTheStateServesARolesRowNow(t *testing.T) {
 	t.Parallel()
 	implementer := claim.Token("legion-legion-legion-208-implementer")

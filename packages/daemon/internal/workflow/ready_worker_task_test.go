@@ -82,10 +82,10 @@ func TestAReadyWorkerHoldingItsPhaseWithNothingPendingIsGivenItsPhaseTask(t *tes
 }
 
 // A ready of a role is answered from the run of the claim that works the role's step
-// (record.WorkerClaim: the claim the step's phases row names). Here the tester's row names
-// `…-reviewer` on the tester's step, beside the tester's own claim: the step's worker is given the
-// phase's resume task where it holds nothing, whatever the tester's own claim holds, and nothing
-// where it holds a task, though the tester's own claim holds none.
+// (record.RoleStepsClaim: the claim the phases rows of the role's running steps name). Here the
+// tester's row names `…-reviewer` on the tester's step, beside the tester's own claim: the step's
+// worker is given the phase's resume task where it holds nothing, whatever the tester's own claim
+// holds, and nothing where it holds a task, though the tester's own claim holds none.
 func TestAReadyIsAnsweredFromTheRunOfTheClaimThatWorksTheStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -101,6 +101,7 @@ func TestAReadyIsAnsweredFromTheRunOfTheClaimThatWorksTheStep(t *testing.T) {
 			pool := migratedPool(t)
 			seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+			seedKeyed(t, pool, "LEGION-209", 1, keyedTask{id: "a", steps: []string{"implementer", "tester", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)})
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
 			agent := seedPhaseWorker(t, pool, "LEGION-209", claim.RoleReviewer, tc.worker)
 			seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, tc.own)

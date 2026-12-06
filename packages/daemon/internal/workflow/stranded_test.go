@@ -21,13 +21,12 @@ import (
 
 // strandedStore is the issue record, the admission slots, the phases rows, the queued supervise
 // rows and the plans Stranded reads; every claim's stored row is the one its role run reads back.
-// entries is the role-now read of the phases rows (PhaseEntries), and phases each issue's rows
-// whole (Phases), which the step of a claim's given entry reads.
+// phases is each issue's rows whole, which the batched read (PhasesOfIssues) and the read of one
+// issue (Phases) answer, and from which each step's worker is read from its own row.
 type strandedStore struct {
 	record.Store
 	issues        []record.Issue
 	slots         []record.Slot
-	entries       map[record.PhaseRole]record.PhaseEntry
 	phases        map[string][]record.PhaseRow
 	queued        map[claim.Token][]record.QueuedSupervise
 	claims        map[claim.Token]supervise.Claim
@@ -62,10 +61,16 @@ func (s *strandedStore) Plan(_ context.Context, _ pgx.Tx, key string, _ uint64) 
 	return s.plans[key], nil
 }
 
-// PhaseEntries is the fixture's phases rows; a fixture that gives none has issues with no plan
-// rows, whose worker of each role is the role's own claim.
-func (s *strandedStore) PhaseEntries(context.Context, pgx.Tx, []string) (map[record.PhaseRole]record.PhaseEntry, error) {
-	return s.entries, nil
+// PhasesOfIssues is the fixture's phases rows of issues; a fixture that gives none has issues with
+// no plan rows, whose worker of each role is the role's own claim.
+func (s *strandedStore) PhasesOfIssues(_ context.Context, _ pgx.Tx, issues []string) (map[string][]record.PhaseRow, error) {
+	read := make(map[string][]record.PhaseRow, len(issues))
+	for _, issue := range issues {
+		if rows, ok := s.phases[issue]; ok {
+			read[issue] = rows
+		}
+	}
+	return read, nil
 }
 
 // Phases is the fixture's phases rows of key, none where it gives none.
@@ -219,9 +224,9 @@ func TestStrandedNamesAReleasedClaimOnlyWhenItsWakeNeverBroughtThePodBack(t *tes
 // Two claims of the tester's role on an issue at testing, both failed: the claim the tester's
 // phases row names while it runs the plan's step, task-1's tester's step, an agent that started as
 // the implementer, and the tester's own claim. Only the step's worker is a worker a start of the
-// phase brings back, so only it is stranded; the other works nothing. The step's own row is the
-// row the entries read as the role's row now, which names the step's worker (strandedStep reads a
-// step's worker from its own row, record.StepRowOf).
+// phase brings back, so only it is stranded; the other works nothing. Every row of the role is
+// read (worksItsRolesStep), and each step's worker from its own row (strandedStep,
+// record.StepRowOf).
 func TestStrandedNamesTheStepsWorkerAndNotAnotherClaimOfItsRole(t *testing.T) {
 	t.Parallel()
 	issue := strandedIssue("LEGION-1", "LEGION-1", phase.Testing)
@@ -237,9 +242,6 @@ func TestStrandedNamesTheStepsWorkerAndNotAnotherClaimOfItsRole(t *testing.T) {
 	s := &strandedStore{
 		issues: []record.Issue{issue},
 		slots:  slotsOf("LEGION-1"),
-		entries: map[record.PhaseRole]record.PhaseEntry{
-			{Issue: "LEGION-1", Role: claim.RoleTester}: {Entry: 1, Claim: keyedToken, StepTask: "task-1"},
-		},
 		phases: map[string][]record.PhaseRow{"LEGION-1": {{Issue: "LEGION-1", Role: claim.RoleTester, Claim: keyedToken, Entry: 1,
 			StepTask: "task-1", StepPlace: 1}}},
 		claims: map[claim.Token]supervise.Claim{own.Token: own, keyed.Token: keyed},

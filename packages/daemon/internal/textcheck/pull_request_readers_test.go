@@ -141,6 +141,10 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest"},
 	{file: "internal/workflow/cutover_merger_repair.go", fn: "Engine.cutoverStoppedMerger"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "P4",
 		test: "TestTheMergeOfAnIssueIsItsMergingTasksPullRequest"},
+	// The pull request of the task whose reviewer's step the due row is (its StepTask), among each
+	// task's rows; the issue's own for a run with no plan rows, whose row names no task.
+	{file: "internal/workflow/deferred_review.go", fn: "Engine.expireDeferredReviews"}: {reads: []string{"TaskPullRequestRows"}, class: itsAgent, part: "round 5",
+		test: "TestDeferredTechnicalReviewWaitExpiresWithoutGitHub"},
 	{file: "internal/workflow/effects.go", fn: "phaseFinishedBy"}: {reads: []string{"TaskPullRequestRows", "MergePullRequestRow"}, class: itsScope, part: "slice 9 part 3",
 		test: "TestPhaseFinishedReadsTheMergingTasksPullRequest"},
 	{file: "internal/workflow/engine.go", fn: "Engine.handoff"}: {reads: []string{"TaskPullRequestRows"}, class: itsAgent, part: "slice 9 part 3",

@@ -215,9 +215,10 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	}
 	// The close spares the claims that still work the issue after it: the agent of the retro the
 	// close starts or keeps, the agent of a retro after an earlier close that is still open, and
-	// the claim of the worker on the checking role's step of a merged child whose close opens a
-	// production check or records a wait for one (Engine.workerClaim, the claim the check's close
-	// reaches). A spared retro agent holds the pod. The checking role's claim holds it while the
+	// the claim a merged child's production check's close reaches, whose close opens a production
+	// check or records a wait for one: the check's rows name its role alone (closeCheck), so the
+	// role's own claim (claimNamingNoTask). A spared retro agent holds the pod. The checking role's
+	// claim holds it while the
 	// child's check of this generation and merge is still to open or open, or while the check waits
 	// for its base to merge; a check that closed already, as one that closed while the child waited
 	// in verifying, closed the checking role's claim and deleted nothing of the pod, so the close
@@ -244,7 +245,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 			})
 			podFree = podFree && hasCheck && !slices.ContainsFunc(checks, record.ProductionCheck.Open)
 		}
-		checking, err := e.workerClaim(ctx, tx, issue, e.checkRole())
+		checking, err := claimNamingNoTask(issue, e.checkRole())
 		if err != nil {
 			return err
 		}

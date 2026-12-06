@@ -79,6 +79,14 @@ type Walk struct {
 	Version record.PlanVersion
 }
 
+// taskID is the TaskID of w's task, the task whose steps' rows a reader of w reads: a task of the
+// plan, or defaultTask where the run has no plan rows, whose rows of no step stand for its steps'
+// (record.StepRowOf).
+func (w Walk) taskID() record.TaskID {
+	task, _ := record.TaskOf(w.Task)
+	return task
+}
+
 // todaysSteps is the steps of the task default of a run with no plan rows, which walks today's
 // line, phase.Order: the default steps of a project that names none (config.Project.RunsByDefault),
 // never the configured project's, so such a run walks today's line whatever `default_steps` says,

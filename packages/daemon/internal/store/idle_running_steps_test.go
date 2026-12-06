@@ -2,8 +2,8 @@ package store
 
 import (
 	"context"
-	"maps"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -112,12 +112,12 @@ func TestTheIdleViewReadsEachRunningStep(t *testing.T) {
 	}
 }
 
-// The idle view carries each role's phases row as the record holds it (pods.IdleView.Phases), the
-// claim it names and the task of the step it runs, and the project it was read under, so the worker
-// of a role is read from it by record.WorkerClaim, the one rule: here the tester's row names key
-// a's agent on step 2, which works the tester's step, and the implementer's names another agent
-// with no step, so the implementer's worker is the role's own token.
-func TestTheIdleViewCarriesEachRolesPhasesRow(t *testing.T) {
+// The idle view carries every phases row as the record holds it (pods.IdleView.Phases), the role,
+// the step it runs and the claim it names, and the project it was read under, so the worker of a
+// step is read from that step's own row by record.StepClaim, the one rule: here the tester's row
+// names key a's agent on step 2, which works the tester's step, and the implementer's names another
+// agent with no step, so the implementer's worker is the role's own token.
+func TestTheIdleViewCarriesEachPhasesRow(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -136,15 +136,24 @@ func TestTheIdleViewCarriesEachRolesPhasesRow(t *testing.T) {
 		t.Fatalf("seed the issue and its rows: %v", err)
 	}
 	view := idleViewOf(t, st, "LEGION-208")
-	want := map[claim.Role]pods.IdlePhase{claim.RoleTester: {Claim: keyed, StepTask: "a"}, claim.RoleImplementer: {Claim: stepless}}
-	if !view.Found || view.Project != "legion" || !maps.Equal(view.Phases, want) {
+	want := []pods.IdlePhase{{Role: claim.RoleImplementer, Claim: stepless}, {Role: claim.RoleTester, StepTask: "a", StepPlace: 2, Claim: keyed}}
+	if !view.Found || view.Project != "legion" || !slices.Equal(view.Phases, want) {
 		t.Fatalf("the idle view of project %q carries the phases rows %v, want %v under legion", view.Project, view.Phases, want)
 	}
-	for role, worker := range map[claim.Role]claim.Token{claim.RoleTester: keyed, claim.RoleImplementer: "legion-legion-legion-208-implementer"} {
-		row := view.Phases[role]
-		got, err := record.WorkerClaim(view.Project, view.Issue, role, []record.PhaseRow{{Issue: view.Issue, Role: role, Claim: row.Claim, StepTask: row.StepTask}})
-		if err != nil || got != worker {
-			t.Errorf("the %s's worker read from the idle view = %q, %v; want %s", role, got, err, worker)
+	rows := make([]record.PhaseRow, 0, len(view.Phases))
+	for _, row := range view.Phases {
+		rows = append(rows, record.PhaseRow{Issue: view.Issue, Role: row.Role, Claim: row.Claim, StepTask: row.StepTask, StepPlace: row.StepPlace})
+	}
+	task, _ := record.TaskOf("a")
+	for _, tc := range []struct {
+		role   claim.Role
+		place  int
+		worker claim.Token
+	}{{claim.RoleTester, 2, keyed}, {claim.RoleImplementer, 1, "legion-legion-legion-208-implementer"}} {
+		row, _ := record.StepRowOf(rows, tc.role, task, tc.place)
+		got, err := record.StepClaim(view.Project, view.Issue, row)
+		if err != nil || got != tc.worker {
+			t.Errorf("the worker of the %s's step read from the idle view = %q, %v; want %s", tc.role, got, err, tc.worker)
 		}
 	}
 }

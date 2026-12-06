@@ -811,7 +811,8 @@ func migrateThrough(t *testing.T, store *Store, version int) {
 }
 
 // phaseRowOf is the phases row of role on issue, read through st as the record reads it, and the
-// zero row where it holds none (record.PhaseRowOf). The migration tests read a row through the
+// zero row stamped with role where it holds none: the role's one row of the migration fixtures,
+// which hold no plan rows (record.NoPlanRowsRowOf). The migration tests read a row through the
 // store they migrated and through one reopened as a daemon restart reopens it.
 func phaseRowOf(t *testing.T, st *Store, issue string, role claim.Role) record.PhaseRow {
 	t.Helper()
@@ -824,7 +825,7 @@ func phaseRowOf(t *testing.T, st *Store, issue string, role claim.Role) record.P
 	}); err != nil {
 		t.Fatalf("read the phases rows of %s: %v", issue, err)
 	}
-	return record.PhaseRowOf(rows, role)
+	return record.NoPlanRowsRowOf(rows, role)
 }
 
 // A daemon upgraded in place has workers holding tasks delivered before the delivery carried its

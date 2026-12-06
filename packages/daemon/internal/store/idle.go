@@ -73,7 +73,7 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 // the pod nor cancels the release.
 //
 // A hook prompt (record.HookPrompt) or a phase-ended message (record.PhaseEnded) whose claim — the
-// claim that works the step of the row's role, as record.WorkerClaim gives it — the issue does not
+// role's own claim, the one the outbox publishes the row to (the daemon's roleToken) — the issue does not
 // have, or whose claim failed, was retired or was suspended for any cause but an idle
 // release (heldMessageForNoClaimThisPodAnswers). Such a claim comes back only by a start or a
 // resume, the operator's or the controller's, and either brings a pod of its own, so a release
@@ -106,30 +106,22 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 
 // heldMessageForNoClaimThisPodAnswers is the predicate, over an outbox row the statement names
 // `outbox`, of a hook prompt or a phase-ended message with no claim on the issue that runs, is
-// starting, or was suspended by an idle release, of the one claim the row is for: the claim
-// record.WorkerClaim gives the row's role, which is the claim of the role's phases row while that
-// row runs a step of the plan (step_task set), else the role's own claim, whose token names the
-// role's own agent (claim.NewToken, `legion-<project>-<issue, lower case>-<role>`), whatever role
-// that claim is on now. A claim takes the role of each step its agent runs, so a claim on the
-// row's role need not be the claim the row reaches: a row whose role's own claim has failed holds
-// no pod, though a keyed agent's claim on that role runs. The phases table keys a row by issue,
-// role and step, so a role can hold several rows; the subquery takes the role's row now, the
-// first in record's phaseRowNowOrder, and tests that one row's step and claim, as
-// record.WorkerClaim reads it. The claims it reads are the issue's own
-// project's, the project the issue's key names, in the spelling claims.project holds
-// (claim.ProjectToken of a Dispatch key): `c.project = lower(split_part(outbox.issue, '-', 1))`,
-// the part of the key the outbox's own scope reads (record's dueRowsSQL, claim.KeyOfProject).
-// Another project's operator spawn can make a claim of the issue under that project's token,
-// which this pod does not answer, so such a claim holds no pod. A phases row of the issue is its
-// own project's daemon's, and names only a claim of that project, so the subquery takes the row's
-// claim without the check of its project that record.WorkerClaim makes for a row of another
-// project's issue. The idle rule leaves such a row out (idleWaitingRow).
+// starting, or was suspended by an idle release, of the one claim the row is for: the row's role's
+// own claim, whose token names the role's own agent (claim.NewToken,
+// `legion-<project>-<issue, lower case>-<role>`), since the outbox publishes such a row to that
+// claim's topic and to no other (the daemon's roleToken, for phaseEnded and hookPrompt). The row
+// names its role alone and no task, and one claim serves each role of an issue, so no phases row,
+// of whatever task's step, names its claim: a keyed agent's claim named on one step's row is not the
+// claim the row is published to, and a row whose role's own claim has failed holds no pod though
+// such a claim runs. The claims it reads are the issue's own project's, the project the issue's key
+// names, in the spelling claims.project holds (claim.ProjectToken of a Dispatch key):
+// `c.project = lower(split_part(outbox.issue, '-', 1))`, the part of the key the outbox's own scope
+// reads (record's dueRowsSQL, claim.KeyOfProject). Another project's operator spawn can make a
+// claim of the issue under that project's token, which this pod does not answer, so such a claim
+// holds no pod. The idle rule leaves such a row out (idleWaitingRow).
 const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'phase_ended') and not exists (select 1 from claims c
 	where c.issue = outbox.issue and c.project = lower(split_part(outbox.issue, '-', 1))
-		and c.token = coalesce((select case when p.step_task <> '' and p.claim <> '' then p.claim end
-				from phases p where p.issue = outbox.issue and p.role = outbox.payload->>'role'
-				order by p.entry desc, p.step_task collate "C" desc, p.step_place desc limit 1),
-			'legion-' || c.project || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role'))
+		and c.token = 'legion-' || c.project || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role')
 		and (c.state not in ('suspended', 'failed', 'retired') or (c.state = 'suspended' and c.suspended_by = 'released')))`
 
 // retroHoldsPod is the predicate, over an issue row aliased i, of a pod a retro Legion runs after
@@ -1121,28 +1113,28 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	return view, nil
 }
 
-// phasesOf is issue's phases rows as tx reads them, keyed by role: each role's claim and the task
-// of the plan step its row runs (phases.claim and phases.step_task), what record.WorkerClaim reads
-// of a row, and nil where the issue has none. The idle view carries them (pods.IdleView.Phases).
-// The phases table keys a row by issue, role and step, so a role can hold several rows; the read
-// takes each role's row now, the first in record's phaseRowNowOrder, as record.WorkerClaim reads it.
-func phasesOf(ctx context.Context, tx pgx.Tx, issue string) (map[claim.Role]pods.IdlePhase, error) {
-	rows, err := tx.Query(ctx, `select distinct on (role) role, claim, step_task from phases where issue = $1
-		order by role, entry desc, step_task collate "C" desc, step_place desc`, issue)
+// phasesOf is issue's phases rows as tx reads them, in the order of role, task and place: each
+// row's role, the step it runs (phases.step_task and step_place) and the claim it names
+// (phases.claim), what record.StepRowOf and record.StepClaim read of a row, and nil where the issue
+// has none. The idle view carries them (pods.IdleView.Phases). The phases table keys a row by
+// issue, role and step, so a role can hold several rows, and the worker of each step is its own
+// row's: the read takes every row, and its reader takes the row of the step it asks about.
+func phasesOf(ctx context.Context, tx pgx.Tx, issue string) ([]pods.IdlePhase, error) {
+	rows, err := tx.Query(ctx, `select role, step_task, step_place, claim from phases where issue = $1
+		order by role, step_task, step_place`, issue)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var phases map[claim.Role]pods.IdlePhase
+	var phases []pods.IdlePhase
 	for rows.Next() {
-		var role, token, stepTask string
-		if err := rows.Scan(&role, &token, &stepTask); err != nil {
+		var phase pods.IdlePhase
+		var role, token string
+		if err := rows.Scan(&role, &phase.StepTask, &phase.StepPlace, &token); err != nil {
 			return nil, err
 		}
-		if phases == nil {
-			phases = map[claim.Role]pods.IdlePhase{}
-		}
-		phases[claim.Role(role)] = pods.IdlePhase{Claim: claim.Token(token), StepTask: stepTask}
+		phase.Role, phase.Claim = claim.Role(role), claim.Token(token)
+		phases = append(phases, phase)
 	}
 	return phases, rows.Err()
 }

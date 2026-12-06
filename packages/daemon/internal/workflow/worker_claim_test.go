@@ -19,11 +19,12 @@ import (
 )
 
 // While the reviewer's step runs, the reviewer's phases row names the claim that works it, here
-// `…-tester`, an agent that started as the tester. What the engine tells the reviewer reaches that
-// claim: a role message the engine addresses to the reviewer is addressed to it, the stuck message
-// of a round GitHub will not merge from is a role message to it, the stuck notice names its topic,
-// and the session a review-App review is judged by is its session. A reviewer's token derived from
-// the role names `…-reviewer`, which is not the claim on the step.
+// `…-tester`, an agent that started as the tester. What the engine tells the reviewer of that
+// step's task reaches that claim: a role message the engine addresses to the reviewer of task a is
+// addressed to it, the stuck message of a round GitHub will not merge from is a role message to it,
+// the stuck notice names its topic, and the session a review-App review is judged by is its
+// session, each read from the step's own row. A reviewer's token derived from the role names
+// `…-reviewer`, which is not the claim on the step.
 func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -37,21 +38,21 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 	stuck := round{outcome: roundStuck, cause: stuckMergeState, head: "head-42", state: "blocked", reason: "GitHub answers blocked for head head-42"}
 
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		addressed, err := engine.addressRoles(ctx, tx, root.Project, []roleRecipient{{issue: root.Key, role: claim.RoleReviewer, row: root.Key}}, nil, nil)
+		addressed, err := engine.addressRoles(ctx, tx, root.Project, []roleRecipient{{issue: root.Key, role: claim.RoleReviewer, row: root.Key, task: "a"}}, nil, nil)
 		if err != nil {
 			return err
 		}
 		if len(addressed) != 1 || addressed[0].token != keyed || addressed[0].role != claim.RoleReviewer {
 			t.Errorf("a role message to the reviewer is addressed to %+v, want %s as the reviewer", addressed, keyed)
 		}
-		held, _, err := engine.reviewersClaim(ctx, tx, root)
+		held, _, err := engine.reviewersClaim(ctx, tx, root, reviewer)
 		if err != nil {
 			return err
 		}
 		if held != keyed {
 			t.Errorf("the reviewer's claim is read as %s, want %s", held, keyed)
 		}
-		if err := engine.tellStuckReview(ctx, tx, root, stuck, "the reviewer"); err != nil {
+		if err := engine.tellStuckReview(ctx, tx, root, reviewer, stuck, "the reviewer"); err != nil {
 			return err
 		}
 		return engine.tellStuckMergeState(ctx, tx, root, reviewer, stuck, "the reviewer")
@@ -73,12 +74,12 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 	}
 }
 
-// While the tester's step runs, the tester's phases row names the claim that works it, here
-// `…-implementer`, whose stored role is tester. The three reads of a phase worker's claim by the
-// engine reach that claim: the boot's resume of a suspended phase owner starts it, the silence
-// watch reads its run, and the catch-up of its ready sends it the work of the entry it stands
-// behind. A token derived from the role names `…-tester`, a claim that does not exist, so none of
-// the three finds a run.
+// While the tester's step of task a, `implementer tester reviewer`, runs, the tester's step's own
+// phases row names the claim that works it, here `…-implementer`, whose stored role is tester. The
+// three reads of a phase worker's claim by the engine reach that claim: the boot's resume of a
+// suspended phase owner starts it, the silence watch reads its run, and the catch-up of its ready
+// sends it the work of the entry it stands behind. A token derived from the role names
+// `…-tester`, a claim that does not exist, so none of the three finds a run.
 func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: entryIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -88,6 +89,7 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 		t.Helper()
 		pool := migratedPool(t)
 		seedIssue(t, pool, issue)
+		seedKeyed(t, pool, entryIssue, 1, keyedTask{id: "a", steps: []string{"implementer", "tester", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)})
 		seedSlot(t, pool, record.Slot{Issue: entryIssue, Index: 0})
 		seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleImplementer, Claim: keyed, StepTask: "a", StepPlace: 1, Entry: 1})
 		seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2,
@@ -158,12 +160,13 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 	})
 }
 
-// The reviewer's phases row names the claim that works its step, `…-tester`, with the stored role
-// reviewer, beside the reviewer's own claim `…-reviewer`, which stands released and sorts first. A
-// CI settlement wakes the reviewer only where the claim that works the step is the one released:
-// while that claim runs, the settlement wakes nothing, though another claim of the role stands
-// released. A wake that took the first released claim of the role would start the role with the
-// settlement's task while its worker is in a turn.
+// The reviewer's step's own phases row (task a, `implementer tester reviewer`, at its reviewer's
+// step) names the claim that works the step, `…-tester`, with the stored role reviewer, beside the
+// reviewer's own claim `…-reviewer`, which stands released and sorts first. A CI settlement wakes
+// the reviewer only where the claim that works the step is the one released: while that claim
+// runs, the settlement wakes nothing, though another claim of the role stands released. A wake
+// that took the first released claim of the role would start the role with the settlement's task
+// while its worker is in a turn.
 func TestAWakeStartsTheWorkerOfTheRolesStep(t *testing.T) {
 	t.Parallel()
 	agent := wakeToken(t, claim.RoleTester)
@@ -171,6 +174,8 @@ func TestAWakeStartsTheWorkerOfTheRolesStep(t *testing.T) {
 		t.Helper()
 		rig := newWakeRig(t)
 		setWakeIssuePhase(t, rig.pool, phase.Reviewing)
+		seedKeyed(t, rig.pool, "LEGION-208", wakeIssueGeneration, keyedTask{id: "a", steps: []string{"implementer", "tester", "reviewer"},
+			state: record.TaskRunning, place: stepPlace(3)})
 		seedReleasedClaim(t, rig.pool, claim.RoleReviewer, "session-reviewer")
 		suspendedBy := "released"
 		if agentState != "suspended" {
@@ -211,12 +216,13 @@ func TestAWakeStartsTheWorkerOfTheRolesStep(t *testing.T) {
 
 // A settlement wakes the claim of the worker on each released step's role and tells the rest of
 // its recipients, each resolved to its claim first (tellChecks): a claim the settlement woke is told
-// nothing, whichever recipient role it works. Here the implementer's claim, released, works the
-// tester's step too, so the settlement wakes it once, as the tester's worker, and the implementer,
-// a recipient of every settlement outside merging, is that same claim and is told nothing; the
-// architect alone gets the role message. The control is the tester's own claim, which holds no
-// claim the wake could bring back: the architect, the tester and the released implementer are each
-// told once.
+// nothing, whichever recipient role it works. Here task a, `implementer tester reviewer`, stands at
+// its tester's step, and the implementer's claim, released, works the tester's step too (the
+// step's own row names it), so the settlement wakes it once, as the tester's worker, and the
+// implementer, a recipient of every settlement outside merging, is that same claim and is told
+// nothing; the architect alone gets the role message. The control is the tester's own claim, which
+// holds no claim the wake could bring back: the architect, the tester and the released implementer
+// are each told once.
 func TestASettlementTellsNoRecipientWhoseClaimItWoke(t *testing.T) {
 	t.Parallel()
 	implementer := wakeToken(t, claim.RoleImplementer)
@@ -231,6 +237,8 @@ func TestASettlementTellsNoRecipientWhoseClaimItWoke(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newWakeRig(t)
 			setWakeIssuePhase(t, rig.pool, phase.Testing)
+			seedKeyed(t, rig.pool, "LEGION-208", wakeIssueGeneration, keyedTask{id: "a", steps: []string{"implementer", "tester", "reviewer"},
+				state: record.TaskRunning, place: stepPlace(2)})
 			if tc.one {
 				seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: implementer, StepTask: "a", StepPlace: 2, Entry: 1})
 			}
@@ -244,15 +252,17 @@ func TestASettlementTellsNoRecipientWhoseClaimItWoke(t *testing.T) {
 
 // The stored idle view gives each claim the run it serves by its own row, joined by token: here two
 // claims of the reviewer's role, the old `…-reviewer`, which served an earlier run, and `…-tester`,
-// which the reviewer's phases row names on its step and which serves the issue's run. Sorted by
-// token the old claim comes first, and a join by role would give the step's worker the earlier run,
-// so its phase reminder would hold no pod (idlePhaseOpen). Read through the store, the worker
-// serves its own run and its reminder holds, and the old claim's holds nothing.
+// which the phases row of the reviewer's step of task a names and which serves the issue's run.
+// Sorted by token the old claim comes first, and a join by role would give the step's worker the
+// earlier run, so its phase reminder would hold no pod (idlePhaseOpen). Read through the store,
+// the worker serves its own run and its reminder holds, and the old claim's holds nothing.
 func TestTheStoredIdleViewGivesEachClaimOfARoleItsOwnServingRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newWakeRig(t)
 	setWakeIssuePhase(t, rig.pool, phase.Reviewing)
+	seedKeyed(t, rig.pool, "LEGION-208", wakeIssueGeneration, keyedTask{id: "a", steps: []string{"implementer", "tester", "reviewer"},
+		state: record.TaskRunning, place: stepPlace(3)})
 	old, worker := wakeToken(t, claim.RoleReviewer), wakeToken(t, claim.RoleTester)
 	for _, c := range []struct {
 		token   claim.Token

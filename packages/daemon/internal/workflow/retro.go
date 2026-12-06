@@ -138,7 +138,7 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return retroClosePlan{}, err
 	}
 	role := e.retroAgentRole(issue)
-	agent, err := e.workerClaim(ctx, tx, issue, role)
+	agent, err := e.retroClaim(ctx, tx, rs, role)
 	if err != nil {
 		return retroClosePlan{}, err
 	}
@@ -364,20 +364,42 @@ func spareClaim(spared []claim.Token, agent claim.Token) []claim.Token {
 	return spared
 }
 
-// retroHoldsRole says whether the claim a row of role on issue reaches, the claim of the worker on
-// role's step (Engine.workerClaim), is the agent of the issue's open retro after a close: the close
-// or end of another work of the same role, a production check under `production_check:
-// implementer`, then stops nothing of it, since the retro's end does (finishRetroAfterClose).
+// retroHoldsRole says whether the claim a row of role on issue reaches is the agent of the issue's
+// open retro after a close: the close or end of another work of the same role, a production check
+// under `production_check: implementer`, then stops nothing of it, since the retro's end does
+// (finishRetroAfterClose). Such a row names its role alone, so it reaches the role's own claim
+// (record.ClaimNamingNoTask, record.SuperviseRequest.ClaimOf).
 func (e *Engine) retroHoldsRole(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (bool, error) {
 	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
 	if err != nil || open == nil {
 		return false, err
 	}
-	worker, err := e.workerClaim(ctx, tx, issue, role)
+	worker, err := claimNamingNoTask(issue, role)
 	if err != nil {
 		return false, err
 	}
 	return worker == open.Agent, nil
+}
+
+// retroClaim is the claim of the agent that runs the retro after the close on rs, the scope of the
+// run's retro (retroScope): role's worker on rs's task, its latest row in that task
+// (stepWorkers.ofScope, record.TaskClaim), and for a run with no plan rows the role's one claim.
+func (e *Engine) retroClaim(ctx context.Context, tx pgx.Tx, rs TaskScope, role claim.Role) (claim.Token, error) {
+	workers, err := e.workersOf(ctx, tx, rs.issue)
+	if err != nil {
+		return "", err
+	}
+	return workers.ofScope(rs, role)
+}
+
+// claimNamingNoTask is the claim a supervise row of role on issue that names no claim reaches, the
+// role's own (record.ClaimNamingNoTask), under issue's project token.
+func claimNamingNoTask(issue record.Issue, role claim.Role) (claim.Token, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", err
+	}
+	return record.ClaimNamingNoTask(project, issue.Key, role)
 }
 
 // retroReported takes the report of a retro after a close (intake.RetroReport, which the
@@ -546,8 +568,8 @@ func (e *Engine) finishRetroAfterClose(ctx context.Context, tx pgx.Tx, issue rec
 // stopIssueAfterRetro stops what the retro after issue's close kept of issue, once ended ended it
 // by its report or its bound, root being the tree's root. The retro's agent is done with the
 // issue, so its claim is closed (retired, its session kept), by a row naming its role, unless it
-// is the claim of the worker on the step of the role of the issue's open production check
-// (Engine.workerClaim), the claim the check's close stops (closeCheck). The pod goes with an
+// is the claim the close of the issue's open production check reaches (closeCheck), whose rows
+// name the check's role alone and so reach its own claim (claimNamingNoTask). The pod goes with an
 // IssueSuspend, unless the check is still open: its close writes the suspension.
 func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root record.Issue, ended record.RunRetro) error {
 	open, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
@@ -556,7 +578,7 @@ func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root
 	}
 	checks := false
 	for _, check := range open {
-		worker, err := e.workerClaim(ctx, tx, issue, check.Role)
+		worker, err := claimNamingNoTask(issue, check.Role)
 		if err != nil {
 			return err
 		}

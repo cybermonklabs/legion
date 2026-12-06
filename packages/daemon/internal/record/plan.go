@@ -1270,10 +1270,10 @@ func (s *Postgres) ReturnCounts(ctx context.Context, tx pgx.Tx, issue string, ge
 }
 
 // ImplementerCounts is the counts of returns of an issue with no plan rows, on its implementer's
-// phases row among rows, where they lived before plans; the zero counts where rows hold no such
-// row. An issue with plan rows keeps them on its task instead (PlanTask.Counts).
+// one phases row among rows (NoPlanRowsRowOf), where they lived before plans; the zero counts where
+// rows hold no such row. An issue with plan rows keeps them on its task instead (PlanTask.Counts).
 func ImplementerCounts(rows []PhaseRow) ReturnCounts {
-	row := PhaseRowOf(rows, claim.RoleImplementer)
+	row := NoPlanRowsRowOf(rows, claim.RoleImplementer)
 	return ReturnCounts{Pass: row.Pass, Rounds: row.Rounds, ConflictRounds: row.ConflictRounds, BackwardMoves: row.BackwardMoves, CapTold: row.CapTold}
 }
 
@@ -1292,8 +1292,8 @@ func (s *Postgres) PutReturnCounts(ctx context.Context, tx pgx.Tx, issue string,
 		if err != nil {
 			return fmt.Errorf("%s: %w", describe, err)
 		}
-		row := PhaseRowOf(rows, claim.RoleImplementer)
-		row.Issue, row.Role = issue, claim.RoleImplementer
+		row := NoPlanRowsRowOf(rows, claim.RoleImplementer)
+		row.Issue = issue
 		row.Pass, row.Rounds, row.ConflictRounds, row.BackwardMoves, row.CapTold = c.Pass, c.Rounds, c.ConflictRounds, c.BackwardMoves, c.CapTold
 		return s.PutPhase(ctx, tx, row)
 	}

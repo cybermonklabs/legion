@@ -116,7 +116,7 @@ func TestTheIssuePlansMigrationLeavesEveryRowItFindsWithNoStep(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		implementer = record.PhaseRowOf(rows, claim.RoleImplementer)
+		implementer = record.NoPlanRowsRowOf(rows, claim.RoleImplementer)
 		return nil
 	}); err != nil {
 		t.Fatalf("read LEGION-208 after the migration: %v", err)

@@ -27,8 +27,8 @@ func (r phaseRowsRecords) Phases(context.Context, pgx.Tx, string) ([]record.Phas
 }
 
 // Of a run with no plan rows, the missing pull request is told at the commit of the implementer's
-// row now (record.PhaseRowOf), the row with the highest entry, and at no commit another row of the
-// role holds, whether that row comes before it or after it.
+// one row (record.NoPlanRowsRowOf), of several the row with the highest entry, and at no commit
+// another row of the role holds, whether that row comes before it or after it.
 func TestAMissingPullRequestIsToldAtTheImplementersRowNow(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -57,14 +57,14 @@ func TestAMissingPullRequestIsToldAtTheImplementersRowNow(t *testing.T) {
 // row of the role stands above it. CAPTURE-1's tasks a and b stand at their implementer's steps:
 // b's implementer completed at handoff-b with no pull request recorded on b's branch
 // legion/CAPTURE-1.b, where GitHub lists none either, and a's implementer started since, so a's
-// row, which holds no commit, is the implementer's row now (record.PhaseRowOf). The read of b's
+// row, which holds no commit, is the implementer's latest row. The read of b's
 // pull request after b's completion, and the daemon's start read, each list b's branch alone and
 // tell the architect pull-request-missing naming legion/CAPTURE-1.b and handoff-b.
 //
 // The faults it catches are the read telling the commit of the implementer's row now, a's, which
 // holds none, so no fact is applied and nobody is told that b's pull request is missing (its
 // control: `if false {` in place of `if recorded.planned {` in tellMissing in
-// internal/daemon/issue_reads.go, so the commit is read off `record.PhaseRowOf(rows,
+// internal/daemon/issue_reads.go, so the commit is read off `record.NoPlanRowsRowOf(rows,
 // claim.RoleImplementer)` for every run, under which neither read tells anything); and the start
 // reading the task of the implementer's row now, a's, in b's place (its control: the read the
 // start makes of each task that handed off with no task named, `taskRead{issue:
@@ -110,9 +110,9 @@ func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIs
 	}
 }
 
-// A conflicting head's read weighs the reviewer's row now (record.PhaseRowOf), the row with the
-// highest entry, and no other row of the role: the whole answer is needed where that row reviewed
-// the head, and not where only another row did.
+// A conflicting head's read for a pull request that names no task weighs the reviewer's latest row
+// (record.RowNamingNoTask), the row with the highest entry, and no other row of the role: the whole
+// answer is needed where that row reviewed the head, and not where only another row did.
 func TestAConflictingHeadIsWeighedAgainstTheReviewersRowNow(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

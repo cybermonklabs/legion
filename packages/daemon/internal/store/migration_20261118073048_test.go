@@ -73,22 +73,24 @@ func TestThePhaseEntryAwaitingMigrationKeepsAResumesEntryAndItsWayBackPutsTheMar
 				other.role, other.issue, row.Entry, row.EntryAwaiting)
 		}
 	}
-	entries := func(st *Store) map[record.PhaseRole]record.PhaseEntry {
+	// readsAsResumed is whether the one row of role on issue reads as raised by a resume, as the
+	// batched read of many issues' rows answers it (record.Store.PhasesOfIssues,
+	// record.PhaseRow.EntryOf): the migration's fixtures hold no plan rows.
+	readsAsResumed := func(st *Store, issue string, role claim.Role) bool {
 		t.Helper()
-		var read map[record.PhaseRole]record.PhaseEntry
+		var read map[string][]record.PhaseRow
 		if err := TransactWith(ctx, st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			read, err = record.NewStore().PhaseEntries(ctx, tx, []string{"LEGION-208", "LEGION-209"})
+			read, err = record.NewStore().PhasesOfIssues(ctx, tx, []string{"LEGION-208", "LEGION-209"})
 			return err
 		}); err != nil {
-			t.Fatalf("read the phase entries: %v", err)
+			t.Fatalf("read the phases rows: %v", err)
 		}
-		return read
+		return record.NoPlanRowsRowOf(read[issue], role).EntryOf().Resumed
 	}
-	if read := entries(store); !read[record.PhaseRole{Issue: "LEGION-208", Role: claim.RoleArchitect}].Resumed ||
-		read[record.PhaseRole{Issue: "LEGION-208", Role: claim.RolePlanner}].Resumed ||
-		read[record.PhaseRole{Issue: "LEGION-209", Role: claim.RoleArchitect}].Resumed {
-		t.Fatalf("the phase entries after the migration = %+v, want the resumed architect's alone read as a resume's", read)
+	if !readsAsResumed(store, "LEGION-208", claim.RoleArchitect) || readsAsResumed(store, "LEGION-208", claim.RolePlanner) ||
+		readsAsResumed(store, "LEGION-209", claim.RoleArchitect) {
+		t.Fatal("the phase entries after the migration read another row than the resumed architect's as a resume's, want it alone")
 	}
 	if columnStands(t, store, "entry_verbatim") {
 		t.Fatal("phases.entry_verbatim stands after the migration, want it dropped: nothing reads it, and the wait replaced it")
@@ -111,7 +113,7 @@ func TestThePhaseEntryAwaitingMigrationKeepsAResumesEntryAndItsWayBackPutsTheMar
 		if got.Entry != 2 || got.EntryAwaiting == nil || !sameWait(*got.EntryAwaiting, wait) {
 			t.Fatalf("the architect's row = entry %d, wait %+v; want entry 2 holding %+v, as it was put", got.Entry, got.EntryAwaiting, wait)
 		}
-		if !entries(st)[record.PhaseRole{Issue: "LEGION-209", Role: claim.RoleArchitect}].Resumed {
+		if !readsAsResumed(st, "LEGION-209", claim.RoleArchitect) {
 			t.Fatal("the phase entry of the architect a resume raised is not read as a resume's, want it read so")
 		}
 	}

@@ -123,7 +123,7 @@ func spPhaseRow(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) r
 		if err != nil {
 			t.Fatalf("read the phases rows of %s: %v", key, err)
 		}
-		row = record.PhaseRowOf(rows, role)
+		row = latestRow(rows, role)
 	})
 	return row
 }

@@ -127,8 +127,9 @@ func (e *Engine) RepairOpenChecks(ctx context.Context, tx pgx.Tx) (looks, genera
 // current id (record.LookHolds), which is when the boot gives the look a new id and a new task
 // (RepairOpenChecks). The tasks are each start row of the look queued for check's role on issue,
 // which carries its id and which the fence finishes unrun where the id does not hold (the
-// outbox's checkLookHolds), and the task held by the claim the look's start reaches, the claim of
-// the worker on the step of the check's role (record.WorkerClaim), whose delivery holds its id
+// outbox's checkLookHolds), and the task held by the claim the look's start reaches: the start
+// names the check's role alone, so it reaches the role's own claim (record.ClaimNamingNoTask,
+// record.SuperviseRequest.ClaimOf), whose delivery holds its id
 // and which the send drops where the id does not hold. A task that gives the current id reaches
 // the claim and takes the place of any other, as the boot's new task would, so a second boot
 // before such a row runs gives the look no other id. A task of no look, of another look or of the
@@ -154,11 +155,7 @@ func (e *Engine) lookTaskGivesAnotherID(ctx context.Context, tx pgx.Tx, issue *r
 	if err != nil {
 		return false, err
 	}
-	rows, err := e.store.Phases(ctx, tx, issue.Key)
-	if err != nil {
-		return false, err
-	}
-	token, err := record.WorkerClaim(project, issue.Key, check.Role, rows)
+	token, err := record.ClaimNamingNoTask(project, issue.Key, check.Role)
 	if err != nil {
 		return other, nil
 	}

@@ -17,7 +17,7 @@ import (
 // a claim the daemon suspended behind it, a retired claim behind it, and a role the daemon holds
 // no claim row of at all, which was given nothing. The given number is the claim's and not the
 // phases row's: LEGION-30's row names a token of an earlier run, and the number served is the
-// one held by the claim of the worker on that role's step (record.WorkerClaim), here the role's
+// one held by the claim of the worker on that role's steps (record.RoleStepsClaim), here the role's
 // own claim, since no row runs a step of a plan; that is the claim the admission pass weighs
 // (admit's resumeSlottedWorkers).
 //
@@ -301,7 +301,7 @@ func TestARootCarriesItsArchitectHandshakeOfThisRunInEveryPhase(t *testing.T) {
 
 // realToken is the token of the claim of role on issue key of the project LEGION, as the record
 // spells it (claim.NewToken): an issue's view reads its entries off the claim of the worker on its
-// role's step (record.WorkerClaim), so a fixture's claim must carry the token that rule gives.
+// role's steps (record.RoleStepsClaim), so a fixture's claim must carry the token that rule gives.
 func realToken(key string, role claim.Role) claim.Token {
 	token, err := claim.NewToken("legion", key, role)
 	if err != nil {
@@ -311,9 +311,10 @@ func realToken(key string, role claim.Role) claim.Token {
 }
 
 // Two claims hold the tester's role of a child at testing: the agent of a key, whose claim the
-// tester's phases row names while it runs the plan's step, and the tester's own claim of an earlier
-// version of the plan, listed after it. The entry given and the handshake the view shows are the
-// step's worker's, whichever claim of the role comes last.
+// phases row of the tester's running step of task-2 names, and the tester's own claim of an
+// earlier version of the plan, listed after it. The entry given and the handshake the view shows
+// are the step's worker's (record.RoleStepsClaim, over the issue's running steps and each one's own
+// row), whichever claim of the role comes last.
 func TestAnIssueShowsTheEntryItsStepsWorkerWasGiven(t *testing.T) {
 	const project = "LEGION"
 	queued, confirmed := projectedAt.Add(-6*time.Minute), projectedAt.Add(-5*time.Minute)
@@ -326,11 +327,15 @@ func TestAnIssueShowsTheEntryItsStepsWorkerWasGiven(t *testing.T) {
 			{Key: "LEGION-10", Project: project, Tree: "LEGION-10", Phase: phase.Testing, Generation: 1,
 				Status: "testing", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: "a"},
 			{Key: "LEGION-20", Project: project, Tree: "LEGION-10", Phase: phase.Testing, Generation: 1,
-				Status: "testing", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: "b"},
+				Status: "testing", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: "b",
+				Running: []record.RunningStep{{Task: "task-2", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2},
+					Role: claim.RoleTester, Phase: phase.Testing}}},
 		},
 		phases: map[string][]record.PhaseRow{
-			"LEGION-20": {{Issue: "LEGION-20", Role: claim.RoleTester, Claim: keyed, Entry: 5, StepTask: "task-2"}},
+			"LEGION-20": {{Issue: "LEGION-20", Role: claim.RoleTester, Claim: keyed, Entry: 5, StepTask: "task-2", StepPlace: 2}},
 		},
+		planTasks: []record.PlanTask{{Issue: "LEGION-20", Generation: 1, Task: "task-2", State: record.TaskRunning,
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}},
 	}
 	claims := []supervise.Claim{
 		{Token: keyed, Issue: "LEGION-20", Role: claim.RoleTester, State: supervise.StateWorking, Session: "ses_keyed",

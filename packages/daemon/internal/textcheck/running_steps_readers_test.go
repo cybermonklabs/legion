@@ -78,6 +78,12 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep", "TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames"}},
 	{file: "internal/record/record.go", fn: "IssueStanding"}:   {calls: 1, tests: []string{"TestTheIdleViewReadsEachRunningStep"}},
 	{file: "internal/record/record.go", fn: "Issue.RunningAt"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
+	// Every running step of the role, each read from its own phases row: the claim the steps' rows
+	// name where they name one claim, else the role's own token, for a reader that holds the role
+	// alone (a ready, an operator's spawn, the state's entry given).
+	{file: "internal/record/record.go", fn: "RoleStepsClaim"}: {calls: 1, tests: []string{
+		"TestRoleStepsClaimReadsEachRunningStepsOwnRow", "TestAnOperatorsSpawnOfARoleReachesTheClaimOfItsStepsAgent",
+		"TestAnIssueShowsTheEntryItsStepsWorkerWasGiven"}},
 	{file: "internal/record/record.go", fn: "Issue.RunsAt"}: {calls: 1, tests: []string{
 		"TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused", "TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed"}},
 	{file: "internal/record/record.go", fn: "Issue.RolesAt"}: {calls: 1, tests: []string{
@@ -177,6 +183,10 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// ownSteps), every step of the issue where no one task holds the branch.
 	{file: "internal/workflow/wake.go", fn: "settlementWakeRoles"}: {calls: 1, tests: []string{
 		"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker", "TestASettlementOfOneTasksPullRequestWakesThatTaskAlone"}},
+	// The open steps of the task whose branch the settled pull request is on (settlementReach,
+	// ownSteps), each woken by the claim its own phases row names.
+	{file: "internal/workflow/wake.go", fn: "Engine.wakeOnSettlement"}: {calls: 1, tests: []string{
+		"TestAWakeStartsTheWorkerOfTheRolesStep", "TestASettlementTellsNoRecipientWhoseClaimItWoke"}},
 	// The owner's acceptance the settled pull request's task stands at, by the one rule of a task's
 	// work at a phase (TaskWorksAt), which a CI settlement wakes its owner for; any task's that no hold
 	// holds, where no one task holds the pull request's branch.

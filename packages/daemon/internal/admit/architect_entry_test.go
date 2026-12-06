@@ -1,6 +1,7 @@
 package admit
 
 import (
+	"cmp"
 	"context"
 	"reflect"
 	"strings"
@@ -19,7 +20,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// phaseRow is role's phases row of issue, and the zero row where the record holds none.
+// phaseRow is role's phases row of issue, and the zero row where the record holds none: the row
+// its last entry raised (latestRow), the one row of each role of the fixtures here, which hold no
+// plan rows or a plan of one task.
 func phaseRow(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) record.PhaseRow {
 	t.Helper()
 	var rows []record.PhaseRow
@@ -29,7 +32,22 @@ func phaseRow(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) r
 			t.Fatalf("read the phase rows of %s: %v", issue, err)
 		}
 	})
-	return record.PhaseRowOf(rows, role)
+	return latestRow(rows, role)
+}
+
+// latestRow is role's row among rows with the highest entry, of rows level on one entry the later
+// step, and the zero row where rows hold none of role: a test's read of the row the role's last
+// entry raised, which a fixture of no plan rows or of a plan of one task asserts on.
+func latestRow(rows []record.PhaseRow, role claim.Role) record.PhaseRow {
+	var latest record.PhaseRow
+	found := false
+	for _, row := range rows {
+		if row.Role == role && (!found || cmp.Or(cmp.Compare(row.Entry, latest.Entry), cmp.Compare(row.StepTask, latest.StepTask),
+			cmp.Compare(row.StepPlace, latest.StepPlace)) > 0) {
+			latest, found = row, true
+		}
+	}
+	return latest
 }
 
 // architectRow is root's architect phases row (phaseRow).
