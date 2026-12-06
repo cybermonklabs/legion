@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -110,11 +112,15 @@ func newestVersionNumber(t *testing.T, database *store.Store, artifactID string)
 // leaves the document owed; the reopen's follow, which the ask repair runs after a reopen
 // (followVersion), refuses it as newer content, writing nothing; the edit notices
 // (serverStateOnly) send the notice of two versions that differ in server-owned attributes alone,
-// with its raw diff, since such a version is not judged; and the stored-order check
-// (judgeRespelledVersions) keeps the version's mismatch in its report. Each differs from what the
-// same known elements get declaring nothing or this build's version, which each row asserts too,
-// so a row fails where the admission is taken out; an unknown element gets the same outcome by its
-// parse. The routes' branches are api's TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse.
+// with its raw diff, since such a version is not judged; the stored-order check
+// (judgeRespelledVersions) keeps the version's mismatch in its report; the block index's dating of
+// a block's text across the versions one pass covers (refs' textSince) dates no text to it; the
+// decisions step's conversion (issueRestore.keptAcrossRenderers) carries no Keep of a section
+// across a renderer change at it; and the decisions census (ReadDecisionsCensus) counts it as one
+// unconverted section. Each differs from what the same known elements get declaring nothing or
+// this build's version, which each row asserts too, so a row fails where the admission is taken
+// out; an unknown element gets the same outcome by its parse. The routes' branches are api's
+// TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse.
 func TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent(t *testing.T) {
 	t.Parallel()
 	for _, pass := range []struct {
@@ -126,6 +132,9 @@ func TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent(t *testi
 		{"the reopen's follow (followVersion)", declaredClosedIssueFollow},
 		{"the edit notices (serverStateOnly)", declaredEditNotice},
 		{"the stored-order check (judgeRespelledVersions)", declaredStoredOrder},
+		{"the block index's dating of a block's text (refs' textSince)", declaredBlockTextSince},
+		{"the decisions step's carry of a Keep across a renderer change (issueRestore.keptAcrossRenderers)", declaredKeptAcrossRenderers},
+		{"the decisions census (ReadDecisionsCensus)", declaredDecisionsCensus},
 	} {
 		for _, v := range backgroundVariants() {
 			t.Run(pass.name+", "+v.name, func(t *testing.T) {
@@ -341,5 +350,129 @@ func declaredStoredOrder(t *testing.T, v backgroundVariant) {
 	}
 	if report.Refused != "" || len(report.Mismatches) != 1 || report.Mismatches[0].Kind != StoredOrderVersion || report.Mismatches[0].Version != 2 {
 		t.Errorf("the check over %s = %+v, want version 2's mismatch kept in the report", v.name, report)
+	}
+}
+
+// declaredBlockTextSince is the block index's dating of a block's text across the versions one
+// pass covers (refs' textSince, versionBlockTexts), as TestAnOlderBuildsVersionWriteIsIndexedWithNoCommand
+// builds its versions: CORE-1's spec, indexed at version 1, gains two versions an older build
+// writes, which no pass indexes: version 2 rewrites the callout, and version 3 the paragraph after
+// it. The tick indexes version 3 alone and dates the callout's text to version 2, the earliest of
+// the versions it covers from which every version holds that text; over a version 2 this build
+// cannot read it dates the text to version 3, as over a version that holds no such block.
+func declaredBlockTextSince(t *testing.T, v backgroundVariant) {
+	database, service := blockIndexService(t)
+	spec := indexedSpec(t, database, service)
+	writeAsAnOlderBuild(t, database, service, spec, "Ship it.", "Ship it now.")
+	third, _ := writeAsAnOlderBuild(t, database, service, spec, "Other paragraph.", "Other paragraph, edited.")
+	declareVersion(t, database, spec, 2, v)
+	if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 {
+		t.Fatalf("the tick over %s = %#v, want the spec indexed", v.name, tick)
+	}
+	if indexed := blockIndexAt(t, database, spec); indexed == nil || *indexed != third.Number {
+		t.Fatalf("the tick over %s indexed the spec at %v, want version %d", v.name, indexed, third.Number)
+	}
+	want := 2
+	if v.newer {
+		want = third.Number
+	}
+	var changed int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select changed_version from document_blocks where artifact_id = $1 and block_id = 'ship_it'
+	`, spec).Scan(&changed); err != nil || changed != want {
+		t.Errorf("the tick over %s dates the callout's text to version %d (%v), want version %d", v.name, changed, err, want)
+	}
+}
+
+// declaredKeptAcrossRenderers is the decisions step's conversion of a Keep recorded on a section
+// before a renderer change (issueRestore.keptAcrossRenderers), as
+// TestTheConversionCarriesAKeepOfASectionAnotherRendererVersionSpelled builds it: the version the
+// Keep names, stamped as another renderer version stored it, holds the section's loose list in
+// another spelling, and the Keep holds the sum of the section's text in that spelling. The
+// conversion reads that version and carries the Keep: the decision holds alice's kept_by and a
+// kept_text_sum. Over a version this build cannot read it carries the kept_by alone, and the
+// decision holds no kept_text_sum, as over a version this renderer version stored.
+func declaredKeptAcrossRenderers(t *testing.T, v backgroundVariant) {
+	ctx := context.Background()
+	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
+	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
+		"# Decisions\n\n## The corpus lists three sources\n\nThe sources are these:\n\n"+looseList)
+	sections := decisionSectionsOf(liveTree(t, issue.service, decisions))
+	if len(sections) != 1 {
+		t.Fatalf("the decisions document's sections are %+v, want one", sections)
+	}
+	heading := sections[0].headingID()
+	list, respelledList := strings.TrimSuffix(looseList, "\n"), strings.TrimSuffix(respelledLooseList, "\n")
+	section, found, err := issue.service.DecisionHeading(ctx, issue.database.Pool, decisions, heading)
+	if err != nil || !found || !strings.Contains(section.Text, list) {
+		t.Fatalf("the heading %s reads the section %+v (%t, %v), want one holding its loose list", heading, section, found, err)
+	}
+	var number int
+	var stored string
+	if err := issue.database.Pool.QueryRow(ctx, `
+		select number, markdown from artifact_versions where artifact_id = $1 order by number desc limit 1
+	`, decisions).Scan(&number, &stored); err != nil {
+		t.Fatalf("read the decisions document's latest version: %v", err)
+	}
+	respelled := strings.Replace(stored, looseList, respelledLooseList, 1)
+	if respelled == stored {
+		t.Fatalf("the decisions document's version %d holds no loose list to respell:\n%s", number, stored)
+	}
+	if _, err := issue.database.Pool.Exec(ctx, `
+		update artifact_versions set markdown = $3, renderer_version = $4 where artifact_id = $1 and number = $2
+	`, decisions, number, respelled, pmdoc.RendererVersion-1); err != nil {
+		t.Fatalf("store version %d in another spelling of its loose list: %v", number, err)
+	}
+	declareVersion(t, issue.database, decisions, number, v)
+	kept := strings.Replace(section.Text, list, respelledList, 1)
+	if _, err := issue.database.Pool.Exec(ctx, `
+		insert into decision_keeps (artifact_id, block_id, text_sha256, changed_version, kept_by)
+		values ($1::uuid, $2, $3, $4, 'alice')
+	`, decisions, heading, decisionread.TextSum(kept), number); err != nil {
+		t.Fatalf("write alice's Keep of %s: %v", heading, err)
+	}
+
+	if result := issue.run(true); result.Decisions != 1 || !result.Retired {
+		t.Fatalf("the conversion over %s did %+v, want the section a decision and the document retired", v.name, result)
+	}
+	address := issue.movedTo(decisions)[issue.refKey(decisions)+"#"+heading]
+	if address == "" {
+		t.Fatalf("the conversion over %s stated no move from the heading %s", v.name, heading)
+	}
+	keptBy, err := graphstore.History(ctx, issue.database.Pool, refs.BlockNodeKind, address, refs.TupleKeptBy)
+	if err != nil || len(keptBy) != 1 || keptBy[0].ToID != "alice" {
+		t.Errorf("the decision %s over %s holds the kept_by tuples %+v (%v), want one to alice", address, v.name, keptBy, err)
+	}
+	want := 1
+	if v.newer {
+		want = 0
+	}
+	keptSum, err := graphstore.History(ctx, issue.database.Pool, refs.BlockNodeKind, address, refs.ValueKeptTextSum)
+	if err != nil || len(keptSum) != want {
+		t.Errorf("the decision %s over %s holds the kept_text_sum values %+v (%v), want %d", address, v.name, keptSum, err, want)
+	}
+}
+
+// declaredDecisionsCensus is the decisions census (ReadDecisionsCensus), as the census of
+// `census --store` reads it: a standing decisions document whose newest version holds two
+// sections, each one a section no rule has converted yet. The census counts both; over a version
+// this build cannot read it counts one unconverted section, as over a version outside the Proof
+// schema.
+func declaredDecisionsCensus(t *testing.T, v backgroundVariant) {
+	issue := newRestoreIssue(t, "# Spec\n\nThe spec.\n")
+	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
+		"# Decisions\n\n## The corpus lists three sources\n\nThree.\n\n## The store keeps every source\n\nEvery one.\n")
+	sections := len(decisionSectionsOf(liveTree(t, issue.service, decisions)))
+	if sections < 2 {
+		t.Fatalf("the decisions document holds %d sections, want two or more", sections)
+	}
+	declareVersion(t, issue.database, decisions, 1, v)
+	want := int64(sections)
+	if v.newer {
+		want = 1
+	}
+	census, err := ReadDecisionsCensus(context.Background(), issue.database.Pool)
+	if err != nil || census.Documents != 1 || census.UnconvertedSections != want {
+		t.Errorf("the census over %s reads %+v (%v), want one document holding %d unconverted sections", v.name, census, err, want)
 	}
 }

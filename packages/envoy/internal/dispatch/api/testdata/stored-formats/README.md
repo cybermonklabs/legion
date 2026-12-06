@@ -50,7 +50,7 @@ Each line gives the fixture, the tag, the tag's commit, the (manifest, renderer)
 
 ## The recorded answers
 
-`<fixture>/answers.json` holds the answers of the base commit `5273c550e7a7d3c1280d9857ee3099dc906ab573` to the fixture's document, and `TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase` (`stored_formats_test.go`) holds this build's answers to them.
+`<fixture>/answers.json` holds the answers of the base commit, main at `0b8d586f9ea30a216ca00f29d2a7c1418cae5e60`, to the fixture's document, and `TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase` (`stored_formats_test.go`) holds this build's answers to them.
 The test stores the three rows over the versions a server of its own writes, reads them through each read that serves or parses a stored version, and writes each id and time the server makes as a placeholder; it compares every other member of each answer whole.
-The answers are recorded at the base commit, in `git archive 5273c550e7a7d3c1280d9857ee3099dc906ab573 packages/envoy` with only `stored_formats_test.go` and this directory copied in, from its `packages/envoy`, with `DISPATCH_TEST_DATABASE_URL` naming a database of its own: `go test -count=1 -run '^TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase$' ./internal/dispatch/api/ -update-stored-formats`.
+The answers are recorded at the base commit, in `git archive 0b8d586f9ea30a216ca00f29d2a7c1418cae5e60 packages/envoy` with only `stored_formats_test.go` and this directory copied in, from its `packages/envoy`, with `DISPATCH_TEST_DATABASE_URL` naming a database of its own: `go test -count=1 -run '^TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase$' ./internal/dispatch/api/ -update-stored-formats`.
 Each `answers.json` that run writes is then copied back here.

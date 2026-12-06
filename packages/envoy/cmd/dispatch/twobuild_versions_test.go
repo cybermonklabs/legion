@@ -451,7 +451,7 @@ type previousWorld struct {
 	cut                     asof.Cut
 	documents               []*servedDocument
 	spec, chain, handbook   *servedDocument
-	decisions               *servedDocument
+	notes                   *servedDocument
 	chainRef, blockRef      string
 	approvals               []*servedApproval
 }
@@ -482,7 +482,7 @@ func approvalHash(t *testing.T, builds *twoBuilds, artifactID string, number int
 // writePreviousWorld writes, through the previous build alone, the documents the read-back reads:
 // the issue's spec, with a task, and its second version after the cut, citing the chain; the chain,
 // two uploads and an edit before the cut and an upload, an edit and a named version after it; a
-// project document with a version on each side of the cut; the decisions document, with a named
+// project document with a version on each side of the cut; the notes document, with a named
 // version equal to the version before it; the Verification document, with a version on each side
 // of the cut; the plan, whose first version an older upload stored as a file (seedFileUnderRoleName)
 // and which a Markdown upload made a document, with a version after the cut; a file in two
@@ -506,10 +506,10 @@ func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 	uploadText(t, p, issueArtifacts, "chain.md", readBackChainText(2, readBackEarlierWord), p.uploadBase(t, issueArtifacts, "chain.md"))
 	appendParagraph(t, p, chainID, "The edit that writes the chain's version 3.")
 	handbookID, _ := uploadText(t, p, projectArtifacts, "handbook.md", "# Handbook\n\nThe handbook of the read-back.\n", nil)
-	decisionsID, _ := uploadText(t, p, issueArtifacts, "decisions.md", "## Read each version back\n\nThe decision as first written.\n", nil)
-	nameVersion(t, p, decisionsID, "The decision as first written")
-	uploadText(t, p, issueArtifacts, "decisions.md", "## Read each version back\n\nThe decision as first written, then kept.\n",
-		p.uploadBase(t, issueArtifacts, "decisions.md"))
+	notesID, _ := uploadText(t, p, issueArtifacts, "notes.md", "## Read each version back\n\nThe note as first written.\n", nil)
+	nameVersion(t, p, notesID, "The note as first written")
+	uploadText(t, p, issueArtifacts, "notes.md", "## Read each version back\n\nThe note as first written, then kept.\n",
+		p.uploadBase(t, issueArtifacts, "notes.md"))
 	verificationID, _ := uploadText(t, p, issueArtifacts, "verification.md", readBackChecks, nil)
 	planID := seedFileUnderRoleName(t, builds.database, w.issue, "plan.md", readBackPlanType, []byte(readBackPlanFile))
 	if _, number := uploadText(t, p, issueArtifacts, "plan.md", "# Plan\n\nThe plan as Markdown.\n", nil); number != 2 {
@@ -543,9 +543,9 @@ func writePreviousWorld(t *testing.T, builds *twoBuilds) *previousWorld {
 
 	w.spec = readServedDocument(t, p, specID, issueTwin, issueTwinRoute)
 	w.handbook = readServedDocument(t, p, handbookID, projectArtifacts, "/api/v1/projects/{key}/artifacts")
-	w.decisions = readServedDocument(t, p, decisionsID, issueTwin, issueTwinRoute)
+	w.notes = readServedDocument(t, p, notesID, issueTwin, issueTwinRoute)
 	w.documents = []*servedDocument{
-		w.spec, w.chain, w.handbook, w.decisions,
+		w.spec, w.chain, w.handbook, w.notes,
 		readServedDocument(t, p, verificationID, issueTwin, issueTwinRoute),
 		readServedDocument(t, p, planID, issueTwin, issueTwinRoute),
 		readServedDocument(t, p, diagramID, issueTwin, issueTwinRoute),
@@ -596,8 +596,8 @@ func (w *previousWorld) reads(t *testing.T) []versionRead {
 	add(w.chain.name+" version 2", "GET /api/v1/artifacts/{id}/spec-form", "/api/v1/artifacts/"+w.chain.id+"/spec-form?version=2", false)
 	add(w.spec.name+" version 1", "GET /api/v1/artifacts/{id}/spec-form", "/api/v1/artifacts/"+w.spec.id+"/spec-form?version=1", false)
 	add("the project's spec sources", "GET /api/v1/projects/{key}/spec-sources", project+"/spec-sources", false)
-	add(w.decisions.name, "GET /api/v1/issues/{key}/decisions", issue+"/decisions", false)
-	add(w.decisions.name, "GET /api/v2/issues/{key}/decisions", "/api/v2/issues/"+w.issue+"/decisions", false)
+	add("the issue's decisions", "GET /api/v1/issues/{key}/decisions", issue+"/decisions", false)
+	add("the issue's decisions", "GET /api/v2/issues/{key}/decisions", "/api/v2/issues/"+w.issue+"/decisions", false)
 	add("the project's issues", "GET /api/v1/issues", "/api/v1/issues?"+url.Values{"project": {w.project}}.Encode(), false)
 	add("the issue", "GET /api/v1/issues/{key}", issue, false)
 	add("the issue's results", "GET /api/v1/issues/{key}/results", issue+"/results", false)

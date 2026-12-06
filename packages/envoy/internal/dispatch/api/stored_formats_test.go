@@ -6,10 +6,9 @@
 // The test reaches each read only through a seam the base commit has - a route and a database
 // write - so the same file runs at the base, which records the answers each fixture is held to
 // (-update-stored-formats), and fails there only on the declared version, which the base parses
-// as the known content it holds. The one function of the package it calls beside the routes,
-// decisionCuts, which gives a keep the text a stored version holds, is the base's own, unchanged.
-// It adds the schema_version column itself, which changes nothing at the head and at the base
-// gives the declaration a column to stand in.
+// as the known content it holds. It calls no function of the package beside the routes. It adds
+// the schema_version column itself, which changes nothing at the head and at the base gives the
+// declaration a column to stand in.
 package api
 
 import (
@@ -56,9 +55,8 @@ const (
 	storedFormatProject = "FMT"
 	// storedFormatSpec is the spec of each fixture's issue, which no read of the test reads.
 	storedFormatSpec = "The issue that holds a stored format.\n"
-	// storedFormatDeclaredDecision is the decision of the declared version's keep: the section of
-	// the captured document whose lists that version respells.
-	storedFormatDeclaredDecision = "Lists"
+	// storedFormatDocumentName is the name each fixture's document is uploaded under.
+	storedFormatDocumentName = "notes.md"
 )
 
 // storedFormatRow is one captured row of artifact_versions, each column as the capture's to_jsonb
@@ -207,12 +205,11 @@ type storedFormatDocument struct {
 
 // writeStoredFormat stores rows as the versions of a document on a server and database of its own,
 // in the steps the capture took on the release that wrote them, each version written by this
-// build's route and then given the captured row (storeCapturedRow): the issue's decisions.md
-// uploaded (version 1), which alice approves, then, after the cut, its replacement uploaded
-// (version 2) and a version named (version 3). The document is the issue's decisions.md, so the
-// decisions read reads its sections. Each write's settlement, which indexes the document's ask
-// blocks as their asks, runs before the row is replaced (awaitSettled), and no write after it
-// leaves the document a settlement to owe, so every version is one these steps wrote.
+// build's route and then given the captured row (storeCapturedRow): the document uploaded
+// (version 1), which alice approves, then, after the cut, its replacement uploaded (version 2) and
+// a version named (version 3). Each write's settlement, which indexes the document's ask blocks as
+// their asks, runs before the row is replaced (awaitSettled), and no write after it leaves the
+// document a settlement to owe, so every version is one these steps wrote.
 func writeStoredFormat(t *testing.T, rows [3]storedFormatRow) *storedFormatDocument {
 	t.Helper()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -246,12 +243,13 @@ func writeStoredFormat(t *testing.T, rows [3]storedFormatRow) *storedFormatDocum
 	return d
 }
 
-// upload uploads the captured text of version number as the issue's decisions.md, as alice, naming
-// no token as the capture's upload did, and fails t unless it wrote that version.
+// upload uploads the captured text of version number as the issue's document
+// (storedFormatDocumentName), as alice, naming no token as the capture's upload did, and fails t
+// unless it wrote that version.
 func (d *storedFormatDocument) upload(t *testing.T, number int) uploadedArtifact {
 	t.Helper()
 	response := dispatchRequest(t, d.handler, http.MethodPost, "/api/v1/issues/"+d.issue+"/artifacts",
-		map[string]string{"name": decisionsDocumentName, "content": d.rows[number-1].text(t, "markdown")}, "alice")
+		map[string]string{"name": storedFormatDocumentName, "content": d.rows[number-1].text(t, "markdown")}, "alice")
 	if response.Code != http.StatusCreated && response.Code != http.StatusOK {
 		t.Fatalf("upload version %d: status=%d body=%s", number, response.Code, response.Body.String())
 	}
@@ -260,38 +258,6 @@ func (d *storedFormatDocument) upload(t *testing.T, number int) uploadedArtifact
 		t.Fatalf("the upload of version %d wrote version %d: %s", number, uploaded.Version.Number, response.Body.String())
 	}
 	return uploaded
-}
-
-// keepEachDecision keeps each decision of the document as a person kept it while the release that
-// stored its versions served: through the Keep route, at the text the view shows, then, by SQL, at
-// the sum of the decision's text as the version its keep names stores it (decisionCuts), which is
-// the text that release's view showed, since it showed the decision in the spelling it stored. A
-// keep whose stored text is the view's own is read from no version; any other is read from the
-// version it names (markKeptAcrossRenderers).
-func (d *storedFormatDocument) keepEachDecision(t *testing.T) {
-	t.Helper()
-	occurrences := map[string]int{}
-	for _, decision := range readIssueDecisions(t, d.handler, d.issue).Decisions {
-		occurrence := occurrences[decision.Heading]
-		occurrences[decision.Heading]++
-		if decision.Replaced || decision.Kind != "agent" {
-			continue
-		}
-		kept := keepBlock(t, d.handler, d.id, decision.BlockID, decision.TextSHA256)
-		if kept.ChangedVersion < 1 || kept.ChangedVersion > len(d.rows) {
-			t.Fatalf("the keep of %q names version %d, want one of versions 1 to %d", decision.Heading, kept.ChangedVersion, len(d.rows))
-		}
-		cuts, read := decisionCuts(d.rows[kept.ChangedVersion-1].text(t, "markdown"))
-		cut, held := cuts[sectionKey{heading: decision.Heading, occurrence: occurrence}]
-		if !read || !held {
-			t.Fatalf("version %d stores no text of the decision %q to keep it at", kept.ChangedVersion, decision.Heading)
-		}
-		if _, err := d.database.Pool.Exec(t.Context(),
-			`update decision_keeps set text_sha256 = $3 where artifact_id = $1::uuid and block_id = $2`,
-			d.id, decision.BlockID, cut.sum); err != nil {
-			t.Fatalf("keep %q at its text in version %d: %v", decision.Heading, kept.ChangedVersion, err)
-		}
-	}
 }
 
 // get reads target as alice, with Dispatch-Trees: 1 where trees is set.
@@ -342,9 +308,8 @@ func storedFormatAnswerOf(t *testing.T, response *httptest.ResponseRecorder) sto
 // name in answers.json, which writes the document as {id} and the issue as {key}: for each version
 // the raw download, the version JSON without and with its blocks and with its tree, and the
 // spec-form read; the text at the cut, where version 1 stands; the changes from each version to
-// the next; the decisions read, whose keeps name the versions that stored them
-// (keepEachDecision); and the approval carry: the agent uploads version 1's stored text again,
-// which restores the text alice approved, and the reviews after it.
+// the next; the issue's decisions read; and the approval carry: the agent uploads version 1's
+// stored text again, which restores the text alice approved, and the reviews after it.
 func (d *storedFormatDocument) answers(t *testing.T) map[string]storedFormatAnswer {
 	t.Helper()
 	answers := map[string]storedFormatAnswer{}
@@ -366,7 +331,7 @@ func (d *storedFormatDocument) answers(t *testing.T) map[string]storedFormatAnsw
 	answers["GET /api/v1/issues/{key}/decisions"] = d.get(t, "/api/v1/issues/"+d.issue+"/decisions", false)
 	answers["POST /api/v1/issues/{key}/artifacts with version 1's stored text"] = storedFormatAnswerOf(t,
 		sessionRequest(t, d.handler, http.MethodPost, "/api/v1/issues/"+d.issue+"/artifacts", map[string]any{
-			"actor": sessionActor(), "name": decisionsDocumentName, "content": d.rows[0].text(t, "markdown"),
+			"actor": sessionActor(), "name": storedFormatDocumentName, "content": d.rows[0].text(t, "markdown"),
 		}))
 	awaitSettled(t, d.database, d.id)
 	answers["GET /api/v1/artifacts/{id}/reviews"] = d.get(t, document+"/reviews", false)
@@ -520,31 +485,28 @@ func storedFormatDifference(recorded, answered []byte) string {
 
 // TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase writes the document of each fixture f01
 // to f17 into a database of its own (writeStoredFormat), its three versions each the row a release
-// of that format captured, and keeps its decisions at their stored text (keepEachDecision). It
-// reads them through the raw download, the version JSON without and with its blocks and its tree,
-// the text at a cut between two versions, the changes, the decisions read, the spec-form read and
-// an upload that restores the approved text (answers). Each fixture's answers, each id and time
-// the server makes placed and every other member held whole (stableStoredFormatAnswers), equal its
-// answers.json, which this file wrote at the base commit under -update-stored-formats: so each
-// format is admitted and reads back as at the base. No captured row records a schema version, as
-// no row before the record does, so each is admitted by its parse, as at the base.
+// of that format captured. It reads them through the raw download, the version JSON without and
+// with its blocks and its tree, the text at a cut between two versions, the changes, the issue's
+// decisions read, the spec-form read and an upload that restores the approved text (answers).
+// Each fixture's answers, each id and time the server makes placed and every other member held
+// whole (stableStoredFormatAnswers), equal its answers.json, which this file wrote at the base
+// commit under -update-stored-formats: so each format is admitted and reads back as at the base.
+// No captured row records a schema version, as no row before the record does, so each is
+// admitted by its parse, as at the base.
 //
 // Beside them, the previous release's document (f17, the format of legion-envoy-v35.126.0) with
 // its version 1 respelled in its lists, as a build of another renderer version could store it,
 // stamped with that renderer version, and declaring the schema version after this build's
 // (pmdoc.SchemaVersion()+1) over text this build reads, which the declaration alone refuses: its
-// blocks and the changes from it answer 409 DOC_NEWER_CONTENT, the decisions read does not carry
-// the keep its lists' decision holds at that version, which reads as the decision's text but for
-// the declaration, and the raw download and the version JSON without blocks give its stored bytes.
-// The base parses it as the known content it holds, answers its blocks and changes 200 and carries
-// the keep, so there this row fails.
+// blocks and the changes from it answer 409 DOC_NEWER_CONTENT, and the raw download and the
+// version JSON without blocks give its stored bytes. The base parses it as the known content it
+// holds and answers its blocks and changes 200, so there this row fails.
 func TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase(t *testing.T) {
 	t.Parallel()
 	for _, fixture := range storedFormatFixtures {
 		t.Run(fixture, func(t *testing.T) {
 			t.Parallel()
 			d := writeStoredFormat(t, readStoredFormatRows(t, fixture))
-			d.keepEachDecision(t)
 			holdStoredFormatAnswers(t, fixture, d.answers(t))
 		})
 	}
@@ -574,7 +536,6 @@ func TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase(t *testing.T) {
 		}
 		storeCapturedRow(t, d.database, d.id, 1, declared)
 		d.rows[0] = declared
-		d.keepEachDecision(t)
 
 		document := "/api/v1/artifacts/" + d.id
 		for _, target := range []string{document + "/versions/1?blocks=true", document + "/changes?from=1&to=2"} {
@@ -583,11 +544,6 @@ func TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase(t *testing.T) {
 			if answer.Status != http.StatusConflict || code != "DOC_NEWER_CONTENT" {
 				t.Errorf("GET %s over the declared version 1 answers %d %v, want 409 DOC_NEWER_CONTENT", target, answer.Status, answer.Body)
 			}
-		}
-		decision := decisionNamed(t, readIssueDecisions(t, d.handler, d.issue), storedFormatDeclaredDecision)
-		if decision.Kept == nil || decision.Kept.ChangedVersion != 1 || !decision.WaitingReview {
-			t.Errorf("GET /api/v1/issues/%s/decisions reads %q kept %+v and waiting for review %t, want its keep at the declared version 1 not carried: waiting for review",
-				d.issue, storedFormatDeclaredDecision, decision.Kept, decision.WaitingReview)
 		}
 		if answer := d.get(t, document+"/versions/1?download=true", false); answer.Status != http.StatusOK || answer.Text == nil || *answer.Text != respelled {
 			t.Errorf("GET %s/versions/1?download=true over the declared version 1 answers %d, want 200 and its stored bytes %q", document, answer.Status, respelled)

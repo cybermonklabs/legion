@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -148,16 +149,18 @@ func declaredIssue(t *testing.T, handler http.Handler, project, spec string) mod
 // (approvedVersion), the reopen's follow (changesAskAttributesAlone, followVersion), the text
 // routes over a history that does not load (storedAskedText) and the rebuilds (RebuildDocument);
 // and the answer for unknown content from the branches that read past it: a pinned tree drawn
-// without footnote labels (footnoteParseOf), a keep not carried across a renderer change
-// (decisionCuts), an approval not restored (restoresApprovedText), a new version written from the
-// live tree (SnapshotVersion, settlement.commitVersion), and the spec-form reads' unreadable
-// finding and unread records (specFormJudge.read, approvedSpecTexts, definitionJoins). Each of
-// those differs from what the same known elements get declaring nothing or this build's version,
-// which each row asserts too, so a row fails where the admission is taken out. An unknown element
-// gets the same outcomes by its parse, declared or not. The raw download, the version JSON without
-// blocks and the text at a cut of a version holding no ask block parse nothing, and give every
-// variant its stored bytes. The background passes (the settlement's carry, the ask repair's
-// follow, the block index's window pass, the edit notices and the stored-order check) are docs'
+// without footnote labels (footnoteParseOf), a decision's version read past the block index that
+// stops at a version it cannot read (decisionread's walker.version), an approval not restored
+// (restoresApprovedText), a new version written from the live tree (SnapshotVersion,
+// settlement.commitVersion), and the spec-form reads' unreadable finding and unread records
+// (specFormJudge.read, approvedSpecTexts, definitionJoins). Each of those differs from what the
+// same known elements get declaring nothing or this build's version, which each row asserts too,
+// so a row fails where the admission is taken out. An unknown element gets the same outcomes by
+// its parse, declared or not. The raw download, the version JSON without blocks and the text at a
+// cut of a version holding no ask block parse nothing, and give every variant its stored bytes.
+// The background passes (the settlement's carry, the ask repair's follow, the block index's
+// window pass and its dating of a block's text, the edit notices, the stored-order check, the
+// decisions step's carry of a Keep across a renderer change and its census) are docs'
 // TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent, and the sizing census's
 // replay is TestTheSizingCensusCountsADeclaredNewerVersionUnreadable.
 func TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse(t *testing.T) {
@@ -168,7 +171,7 @@ func TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse(t *testing.T) {
 	}{
 		{"the reads of a stored version (readCutVersion, serveArtifactVersion, artifactBlocksAtTheCut, VersionAskedText, checkBlocksAtTheCut)", declaredStoredReads},
 		{"the tree of a pinned reference (footnoteParseOf)", declaredPinnedFootnotes},
-		{"the decisions read (decisionCuts)", declaredDecisionKeeps},
+		{"the decisions read's walk past the block index (decisionread's walker.version)", declaredDecisionWalk},
 		{"a version write that carries an approval (approvedVersion)", declaredApprovedCarry},
 		{"a named version restoring an approved text (restoresApprovedText)", declaredRestoredApproval},
 		{"the reopen's follow (changesAskAttributesAlone, followVersion)", declaredReopenFollow},
@@ -296,34 +299,53 @@ func declaredPinnedFootnotes(t *testing.T) {
 	}
 }
 
-// declaredDecisionKeeps walks the decisions read (decisionCuts): a decision kept at a version
-// another renderer version stored stays kept across the renderer change, its link up to date,
-// where that version reads as the decision's text (keptAcrossARendererChange); a version whose cut
-// is refused leaves the decision waiting for review and its link as it was.
-func declaredDecisionKeeps(t *testing.T) {
+// declaredDecisionWalk walks the decisions read's walk past where the block index stands
+// (decisionread's walker.version), as TestADecisionsWordsAndVersionAreReadPastWhereTheBlockIndexStands
+// builds it: an agent's document indexed at its first version by its own write, then owed its
+// index by a version that changes its decision's words and a later one that writes a reading under
+// it. The walk reads the owed versions off their stored text, newest first, and answers the
+// earliest that holds the decision's words: version 2. A version 2 the walk cannot read ends the
+// walk at version 3, as a version that holds no such block does.
+func declaredDecisionWalk(t *testing.T) {
+	const before, after = "The walk decides one way.", "The walk decides another way."
+	document := func(items int, words, reading string) string {
+		var body strings.Builder
+		for range items {
+			body.WriteString("- x\n")
+		}
+		if reading == "" {
+			body.WriteString("\n:::decision{#d1}\n" + words + "\n:::\n")
+		} else {
+			body.WriteString("\n::::decision{#d1}\n" + words + "\n\n:::reading{#g1}\n" + reading + "\n:::\n::::\n")
+		}
+		return body.String()
+	}
 	for _, v := range declaredVariants() {
 		t.Run(v.name, func(t *testing.T) {
 			t.Parallel()
-			another := pmdoc.RendererVersion - 1
-			fixture, kept := keptAcrossARendererChange(t, &another)
-			storeDeclaredVersion(t, fixture.database, fixture.decisions.ID, kept.Kept.ChangedVersion, v)
-			decision := decisionNamed(t, readIssueDecisions(t, fixture.handler, fixture.issue.Key), listDecision)
-			if decision.WaitingReview != v.newer {
-				t.Errorf("GET /api/v1/issues/%s/decisions (decisionCuts) over %s reads the kept decision waiting for review %t, want %t", fixture.issue.Key, v.name, decision.WaitingReview, v.newer)
+			handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+			addSchemaVersionColumn(t, database)
+			createReferenceAPIProject(t, handler, "SVD")
+			issue := createSpecIssue(t, handler, "SVD", "A spec.\n")
+			agentUploadAs(t, handler, issue.Key, "walk.md", document(itemsUnderTheBlockBound-8, before, ""), nil)
+			walk := readDecisionDocument(t, database, issue.Key, "walk-md")
+			if indexed := blockIndexVersion(t, database, walk.id); indexed == nil || *indexed != 1 {
+				t.Fatalf("the first version of walk.md is indexed at %v, want 1, by its own write", indexed)
 			}
-			if stale := staleTargets(decision); len(stale) != 0 {
-				t.Errorf("GET /api/v1/issues/%s/decisions (decisionCuts) over %s marks %v out of date, want its link as it was", fixture.issue.Key, v.name, stale)
+			agentUploadAs(t, handler, issue.Key, "walk.md", document(itemsOverTheBlockBound, after, ""), nil)
+			agentUploadAs(t, handler, issue.Key, "walk.md", document(itemsOverTheBlockBound, after, "The agent reads it the other way."), nil)
+			if indexed := blockIndexVersion(t, database, walk.id); indexed != nil {
+				t.Fatalf("the later versions of walk.md left its blocks indexed at %d, want them owed", *indexed)
 			}
-			response := dispatchRequest(t, fixture.handler, http.MethodGet, "/api/v2/issues/"+fixture.issue.Key+"/decisions", nil, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("GET /api/v2/issues/%s/decisions: status=%d body=%s", fixture.issue.Key, response.Code, response.Body.String())
+			storeDeclaredVersion(t, database, walk.id, 2, v)
+			want := 2
+			if v.newer {
+				want = 3
 			}
-			page := decodeBody[struct {
-				Items []model.Decision `json:"items"`
-			}](t, response)
-			at := slices.IndexFunc(page.Items, func(decision model.Decision) bool { return decision.Heading == listDecision })
-			if at < 0 || page.Items[at].WaitingReview != v.newer {
-				t.Errorf("GET /api/v2/issues/%s/decisions (decisionCuts) over %s reads %+v, want %q waiting for review %t", fixture.issue.Key, v.name, page.Items, listDecision, v.newer)
+			entry := requireEntry(t, readEntries(t, handler, issue.Key), "the decision of walk.md", refs.BlockNodeKind+":"+walk.address("d1"))
+			if !strings.Contains(entry.Text, after) || entry.ChangedVersion != want {
+				t.Errorf("GET /api/v1/issues/%s/decisions (decisionread's walker.version) over %s reads the decision %q at changed_version %d, want its words %q, changed in version %d",
+					issue.Key, v.name, entry.Text, entry.ChangedVersion, after, want)
 			}
 		})
 	}

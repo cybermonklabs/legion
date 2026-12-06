@@ -302,7 +302,7 @@ type deltaWorld struct {
 	cut                  asof.Cut
 	artifacts            []*deltaArtifact
 	chain, handbook      *deltaArtifact
-	decisions, multibyte *deltaArtifact
+	notes, multibyte     *deltaArtifact
 	chainRef, blockRef   string
 }
 
@@ -310,7 +310,7 @@ type deltaWorld struct {
 // each version whole: the issue's spec, whose second version comes after the cut; the chain of 16
 // versions, 7 of them before the cut; two documents written turn about, so each has versions 1 to
 // 3 and the other's rows lie between its own; an empty text; the multibyte text; a project
-// document and the decisions document, each with a named version that is equal to the version
+// document and the notes document, each with a named version that is equal to the version
 // before it; a document whose first version is stamped by an older renderer (renderer_version 3);
 // the plan, whose first version a file upload stored before Markdown made it a document; the
 // Verification document with a result, whose second version comes after the cut; a real file in
@@ -355,11 +355,11 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 	named(handbook.ID, "The handbook as first written")
 	w.handbook = add("a project document whose named version equals the version before it (one copy)", handbook, projectArtifacts, 1, 2)
 
-	// The decisions document: a named version equal to the version before it, then a third.
-	decisions := asOfUpload(t, handler, owner, "decisions.md", "## Read each version whole\n\nThe decision as first written.\n")
-	named(decisions.ID, "The decision as first written")
-	asOfUpload(t, handler, owner, "decisions.md", "## Read each version whole\n\nThe decision as first written, then kept.\n")
-	w.decisions = add("the decisions document, whose named version equals the version before it", decisions, issueArtifacts, 1, 2)
+	// The notes document: a named version equal to the version before it, then a third.
+	notes := asOfUpload(t, handler, owner, "notes.md", "## Read each version whole\n\nThe note as first written.\n")
+	named(notes.ID, "The note as first written")
+	asOfUpload(t, handler, owner, "notes.md", "## Read each version whole\n\nThe note as first written, then kept.\n")
+	w.notes = add("the notes document, whose named version equals the version before it", notes, issueArtifacts, 1, 2)
 
 	// The Verification document with a result; its second version comes after the cut.
 	verification := asOfUpload(t, handler, owner, "verification.md", twoChecks)
@@ -530,8 +530,8 @@ func (w *deltaWorld) reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	add(chain.row, "/api/v2/artifacts/"+chain.id+"/changes?version_from=3&version_to=9", false, "")
 	add(chain.row, "/api/v1/artifacts/"+chain.id+"/spec-form?version=5", false, "")
 	add("the issue's spec", "/api/v1/artifacts/"+w.spec+"/spec-form?version=1", false, "")
-	add(w.decisions.row, issue+"/decisions", false, "")
-	add(w.decisions.row, "/api/v2/issues/"+w.issue+"/decisions", false, "")
+	add("the issue", issue+"/decisions", false, "")
+	add("the issue", "/api/v2/issues/"+w.issue+"/decisions", false, "")
 	add(handbook.row, "/api/v1/artifacts/"+handbook.id+"/events", false, "")
 	add("the issue", "/api/v1/issues?project="+deltaProject, false, "")
 	add("the issue", issue, false, "")
@@ -927,7 +927,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		if utf8.RuneLen(before) < 2 || utf8.RuneLen(after) < 2 {
 			t.Errorf("the multibyte row's copies end after %q and start at %q; want each beside a multibyte character", before, after)
 		}
-		for _, artifact := range []*deltaArtifact{world.handbook, world.decisions} {
+		for _, artifact := range []*deltaArtifact{world.handbook, world.notes} {
 			if first, second := artifact.version(t, 1).text, artifact.version(t, 2).text; first == nil || second == nil || *first != *second {
 				t.Fatalf("%s: version 1 is %q and version 2 %q; want the named version equal to the version before it", artifact.row, deref(first), deref(second))
 			}

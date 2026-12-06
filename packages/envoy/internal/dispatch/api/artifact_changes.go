@@ -41,7 +41,7 @@ const (
 // between two of its stored versions, read off their markdown. It names what it compared - the
 // document and the two versions - so a caller that keeps it can check what it holds.
 //
-// Both versions are compared with their decision blocks cut out (docs.WithoutAskBlocks), so an
+// Both versions are compared with their ask blocks cut out (docs.WithoutAskBlocks), so an
 // answer a person gave, or an ask added, reworded or moved, changes no section and no block.
 //
 // Exactly one of three things is true of a change set, and compareVersions decides which in one
@@ -185,7 +185,7 @@ func (s *server) twoVersions(ctx context.Context, artifactID string, from, to in
 }
 
 // cutVersion is one stored version as a change set compares it: the text it cuts to once its
-// decision blocks are left out, that cut text's top-level units in document order (cutUnits),
+// ask blocks are left out, that cut text's top-level units in document order (cutUnits),
 // and its typed blocks.
 type cutVersion struct {
 	text   string
@@ -238,6 +238,14 @@ type placeKey struct {
 	run        string
 	placed     bool
 	at         sectionKey
+	occurrence int
+}
+
+// sectionKey names one `##` section of a cut version across its versions: its heading, and how
+// many sections before it carry that heading (cutUnits). The zero key is no section's, since a
+// `##` heading with no words is keyed from occurrence 1.
+type sectionKey struct {
+	heading    string
 	occurrence int
 }
 
@@ -357,12 +365,12 @@ func keyRuns(earlier, later []cutUnit) {
 
 // readCutVersion reads one stored version back into a tree as every read of a stored version that
 // can refuse it does (docs.ReadStoredVersion: admitted by the schema version it declares, then
-// parsed with pmdoc.ParseRendering, as typedBlocksIn and docs.CutDecisionBlocks parse), cuts its
-// decision blocks out of the tree and renders what is left once, which is the text
-// docs.CutDecisionBlocks answers for it, with the offset of every block in that text. A version a
-// newer build wrote - it declares a schema version this build does not read, or holds an element
-// it does not know - is refused 409 DOC_NEWER_CONTENT, as every read of a document refuses it; any
-// other refusal is the parser's own error, which the route answers as it always has.
+// parsed with pmdoc.ParseRendering, as typedBlocksIn parses), cuts its ask blocks out of the tree
+// (docs.WithoutAskBlocks) and renders what is left once, with the offset of every block in that
+// text. A version a newer build wrote - it declares a schema version this build does not read, or
+// holds an element it does not know - is refused 409 DOC_NEWER_CONTENT, as every read of a
+// document refuses it; any other refusal is the parser's own error, which the route answers as it
+// always has.
 func readCutVersion(stored versions.Stored) (cutVersion, error) {
 	tree, err := docs.ReadStoredVersion(stored)
 	if err != nil {

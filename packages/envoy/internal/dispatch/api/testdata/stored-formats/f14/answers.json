@@ -123,7 +123,7 @@
       "findings": [],
       "findings_total": 0,
       "in_scope": false,
-      "name": "decisions.md",
+      "name": "notes.md",
       "plays": "",
       "refuses_approval": false,
       "root": null,
@@ -165,7 +165,7 @@
       "findings": [],
       "findings_total": 0,
       "in_scope": false,
-      "name": "decisions.md",
+      "name": "notes.md",
       "plays": "",
       "refuses_approval": false,
       "root": null,
@@ -207,7 +207,7 @@
       "findings": [],
       "findings_total": 0,
       "in_scope": false,
-      "name": "decisions.md",
+      "name": "notes.md",
       "plays": "",
       "refuses_approval": false,
       "root": null,
@@ -1162,7 +1162,7 @@
         "private, no-cache"
       ],
       "Content-Disposition": [
-        "attachment; filename=\"decisions-v1.md\"; filename*=UTF-8''decisions-v1.md"
+        "attachment; filename=\"notes-v1.md\"; filename*=UTF-8''notes-v1.md"
       ],
       "Content-Length": [
         "1372"
@@ -2079,7 +2079,7 @@
         "private, no-cache"
       ],
       "Content-Disposition": [
-        "attachment; filename=\"decisions-v2.md\"; filename*=UTF-8''decisions-v2.md"
+        "attachment; filename=\"notes-v2.md\"; filename*=UTF-8''notes-v2.md"
       ],
       "Content-Length": [
         "1410"
@@ -2996,7 +2996,7 @@
         "private, no-cache"
       ],
       "Content-Disposition": [
-        "attachment; filename=\"decisions.md\"; filename*=UTF-8''decisions.md"
+        "attachment; filename=\"notes.md\"; filename*=UTF-8''notes.md"
       ],
       "Content-Length": [
         "1410"
@@ -3020,141 +3020,60 @@
   },
   "GET /api/v1/issues/{key}/decisions": {
     "body": {
-      "decisions": [
+      "decisions": [],
+      "document": null,
+      "entries": [
         {
-          "asks": [],
-          "block_id": "<id 4>",
+          "answer": null,
+          "answer_state": "open",
+          "answered_at": null,
+          "answered_by": null,
           "changed_at": "<time 4>",
           "changed_version": 1,
-          "heading": "Marks and links",
-          "kept": {
+          "decided_by": null,
+          "declined": false,
+          "declined_note": null,
+          "document": {
             "artifact_id": "<id 1>",
-            "block_id": "<id 4>",
-            "changed_version": 1,
-            "kept_at": "<time 7>",
-            "kept_by": "alice"
+            "block": "FMT-1/notes-md#tb-ask",
+            "block_id": "tb-ask",
+            "ref": "dispatch://FMT-1/artifact/notes-md"
           },
-          "kind": "agent",
-          "links": [],
-          "ref": "dispatch://FMT-1/artifact/decisions-md#b-<id 4>",
-          "replaced": false,
-          "text": "## Marks and links\n\nA paragraph with **strong text**, *emphasis*, `inline code`, ~~struck text~~ and a [link](https://example.com/stored-formats).",
-          "text_sha256": "be356093d3b354e4c448afba50e69de0d2bc5623ff0635905f75921359a421fd",
-          "unsure": false,
-          "waiting_review": false
-        },
-        {
-          "asks": [],
-          "block_id": "<id 5>",
-          "changed_at": "<time 4>",
-          "changed_version": 1,
-          "heading": "Lists",
-          "kept": {
-            "artifact_id": "<id 1>",
-            "block_id": "<id 5>",
-            "changed_version": 1,
-            "kept_at": "<time 8>",
-            "kept_by": "alice"
+          "from_ask": [],
+          "kept": null,
+          "kept_by": null,
+          "kept_text_sum": null,
+          "kind": "person",
+          "multiple": false,
+          "node": {
+            "id": "<id 4>",
+            "kind": "ask"
           },
-          "kind": "agent",
-          "links": [],
-          "ref": "dispatch://FMT-1/artifact/decisions-md#b-<id 5>",
+          "options": [
+            {
+              "description": "The first choice.",
+              "label": "First"
+            },
+            {
+              "description": "The second choice.",
+              "label": "Second"
+            }
+          ],
+          "question": "The ask block says one thing.",
+          "readings": [],
+          "ref": "dispatch://FMT-1/ask/<id 4>",
           "replaced": false,
-          "text": "## Lists\n\n- The first item\n- The second item\n  - A nested item\n\n1. The first step\n2. The second step",
-          "text_sha256": "8422837a6dae293fbf7547270014fac5fec4ca3df126cb68652a542d10c0b4c9",
-          "unsure": false,
-          "waiting_review": false
-        },
-        {
-          "asks": [],
-          "block_id": "<id 6>",
-          "changed_at": "<time 4>",
-          "changed_version": 1,
-          "heading": "Table",
-          "kept": {
-            "artifact_id": "<id 1>",
-            "block_id": "<id 6>",
-            "changed_version": 1,
-            "kept_at": "<time 9>",
-            "kept_by": "alice"
-          },
-          "kind": "agent",
-          "links": [],
-          "ref": "dispatch://FMT-1/artifact/decisions-md#b-<id 6>",
-          "replaced": false,
-          "text": "## Table\n\n| Element | Kind |\n| --- | --- |\n| heading | block |\n| emphasis | mark |",
-          "text_sha256": "0784ab342aa13882cd9dbd562ce240500adcce2390329ab297faa590ec144c57",
-          "unsure": false,
-          "waiting_review": false
-        },
-        {
-          "asks": [],
-          "block_id": "<id 7>",
-          "changed_at": "<time 4>",
-          "changed_version": 1,
-          "heading": "Code",
-          "kept": {
-            "artifact_id": "<id 1>",
-            "block_id": "<id 7>",
-            "changed_version": 1,
-            "kept_at": "<time 10>",
-            "kept_by": "alice"
-          },
-          "kind": "agent",
-          "links": [],
-          "ref": "dispatch://FMT-1/artifact/decisions-md#b-<id 7>",
-          "replaced": false,
-          "text": "## Code\n\n```go\nfunc stored() string { return \"format\" }\n```",
-          "text_sha256": "9b19fc41b6383de6fa017a458da804589c87b7859ea172b151ba390a999afa18",
-          "unsure": false,
-          "waiting_review": false
-        },
-        {
-          "asks": [],
-          "block_id": "<id 8>",
-          "changed_at": "<time 4>",
-          "changed_version": 1,
-          "heading": "Quote",
-          "kept": {
-            "artifact_id": "<id 1>",
-            "block_id": "<id 8>",
-            "changed_version": 1,
-            "kept_at": "<time 11>",
-            "kept_by": "alice"
-          },
-          "kind": "agent",
-          "links": [],
-          "ref": "dispatch://FMT-1/artifact/decisions-md#b-<id 8>",
-          "replaced": false,
-          "text": "## Quote\n\n> A quoted line of synthetic text.",
-          "text_sha256": "def1c18b72660c097e68739da046f68e67014c047021d938ca67e99ccd8d96ba",
-          "unsure": false,
-          "waiting_review": false
-        },
-        {
-          "asks": [],
-          "block_id": "<id 9>",
-          "changed_at": "<time 4>",
-          "changed_version": 1,
-          "heading": "More elements",
-          "kept": {
-            "artifact_id": "<id 1>",
-            "block_id": "<id 9>",
-            "changed_version": 1,
-            "kept_at": "<time 12>",
-            "kept_by": "alice"
-          },
-          "kind": "agent",
-          "links": [],
-          "ref": "dispatch://FMT-1/artifact/decisions-md#b-<id 9>",
-          "replaced": false,
-          "text": "## More elements\n\nBefore the rule.\n\n---\n\nAfter the rule.\n\nA line that ends in a hard break\\\nand the line after it.\n\n![A synthetic image](https://example.com/stored-formats.png)\n\nInline <kbd>HTML</kbd> stays as written.\n\nA claim with a footnote.[^note]\n\n[^note]: The footnote of the synthetic document.",
-          "text_sha256": "e555d791c85e30b3b3ab3981035640c3d8f3bc6a1f1e74ab0e35d49cbc8a4372",
-          "unsure": false,
+          "resolution": null,
+          "selected": null,
+          "shaped": [],
+          "text": "The ask block says one thing.",
+          "text_sha256": "33efce235fcb437ad5598c9c72bc5741ee24b073a5e447c7517bc4d0ff357a47",
+          "uncertainty": null,
+          "uncertainty_reason": null,
+          "urgency": "med",
           "waiting_review": false
         }
       ],
-      "document": "dispatch://FMT-1/artifact/decisions-md",
       "open_questions": []
     },
     "header": {
@@ -3184,7 +3103,7 @@
         "your_open_asks": []
       },
       "artifact": {
-        "created_at": "<time 13>",
+        "created_at": "<time 7>",
         "created_by": {
           "id": "alice",
           "kind": "user",
@@ -3193,13 +3112,12 @@
         "id": "<id 1>",
         "issue_key": "FMT-1",
         "kind": "doc",
-        "name": "decisions.md",
+        "name": "notes.md",
         "primary": false,
         "project": "FMT",
-        "ref_key": "FMT-1/decisions-md",
-        "role": "decisions",
+        "ref_key": "FMT-1/notes-md",
         "session_id": null,
-        "slug": "decisions-md",
+        "slug": "notes-md",
         "versions": [
           {
             "authors": [

@@ -23,8 +23,8 @@ import (
 // blockTreeSource is what one block's tree is read with beside its markdown, which
 // registerBlockTree takes on its own: the content typedBlocksIn hands over for the block, the one
 // GET /api/v1/reference-targets cuts from the block's stored text (blockTextContent), a
-// decision's section of decisions.md, or a text of a document's block the reference graph's read
-// draws, an edge's excerpt among them. labels is the footnotes that markdown calls that its
+// decision's `decision` block's content, or a text of a document's block the reference graph's
+// read draws, an edge's excerpt among them. labels is the footnotes that markdown calls that its
 // document defines outside it: the ones the block's node calls (pmdoc.CalledFootnoteLabels), or,
 // for a text no node of the document's parse holds, the ones it writes as a call
 // (footnotesCalledIn).
@@ -328,8 +328,8 @@ func (s *server) documentVersionAt(ctx context.Context, artifactID string, versi
 // drawnText is the text of a document's block that a read draws a tree of, as calledFootnotes and
 // footnotesCalledIn read the footnotes it calls: block, where the block stands, the id of its
 // document and its own block id; text, the text itself, a block's stored text, a decision's
-// section of decisions.md, or a text of a document's block the reference graph's read draws, an
-// edge's excerpt among them; ambiguous, whether text is a block's whole stored text whose bytes
+// `decision` block's content, or a text of a document's block the reference graph's read draws,
+// an edge's excerpt among them; ambiguous, whether text is a block's whole stored text whose bytes
 // stand at two or more starts that container syntax allows in its outermost container's text,
 // where two of those starts write different prefixes; and unplaced, whether text is a block's
 // whole stored text whose prefix its placement leaves to its document's parse with no answer of
@@ -533,14 +533,15 @@ type footnoteParseKey struct {
 	ranged bool
 }
 
-// footnoteParses is the footnoteParse of each markdown that calledFootnotes or the decisions read
-// (decisionFootnotes) has read, by its SHA-256, the schema version it was parsed under and whether
-// the parse worked out the ranges of its nested blocks (footnoteParseKey). What an entry holds is
-// read from the markdown its key hashes under the block schema installed when it was read: whether
-// the parser refuses the markdown, which of its nodes are typed blocks, and how the renderer
-// writes its blocks back, follow that schema. The server can install the schema again while it
-// runs (pmdoc/manifest.go): an entry read under an earlier schema version is not served under a
-// later one, so a refusal of an element a newer manifest reads is not kept past its install, and
-// it stays until it is dropped to make room for another. A version that declares a schema version
-// this build does not read is refused before this cache is read (calledFootnotes).
+// footnoteParses is the footnoteParse of each markdown that calledFootnotes has read, for a read
+// of reference targets, of the graph or of the decisions' entries (entryFootnotes), by its
+// SHA-256, the schema version it was parsed under and whether the parse worked out the ranges of
+// its nested blocks (footnoteParseKey). What an entry holds is read from the markdown its key
+// hashes under the block schema installed when it was read: whether the parser refuses the
+// markdown, which of its nodes are typed blocks, and how the renderer writes its blocks back,
+// follow that schema. The server can install the schema again while it runs (pmdoc/manifest.go):
+// an entry read under an earlier schema version is not served under a later one, so a refusal of
+// an element a newer manifest reads is not kept past its install, and it stays until it is
+// dropped to make room for another. A version that declares a schema version this build does not
+// read is refused before this cache is read (calledFootnotes).
 var footnoteParses = bytelru.New[footnoteParseKey, []byte](footnoteParsesBytes)
