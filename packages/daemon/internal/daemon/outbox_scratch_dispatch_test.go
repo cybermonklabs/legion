@@ -553,9 +553,11 @@ type scratchDispatchOptions struct {
 	// root is the checkout whose packages/envoy the server runs in and whose
 	// packages/dispatch/web/dist it serves; empty is four directories above the working directory,
 	// which is this checkout when go test runs the package in its own directory. root does not
-	// choose the binary: testbuild.EnvoyBinary builds the checkout testbuild.RootEnv names, else
-	// the one holding the working directory.
+	// choose the binary: unless binary is set, testbuild.EnvoyBinary builds the checkout
+	// testbuild.RootEnv names, else the one holding the working directory.
 	root string
+	// binary is the executable of an archived checkout, or empty to build for this process.
+	binary string
 	// log, when set, receives the server's output as well.
 	log io.Writer
 	// env is settings of the caller's own, each NAME=value, set after every setting the server
@@ -574,10 +576,10 @@ type scratchDispatchOptions struct {
 	github string
 }
 
-// scratchDispatch is a real Dispatch server a test runs: its binary (which this process builds
-// once), its own database, the port it serves on (kept across a restart, since whatever the test
-// pointed at the server names it), and the running process. stop and start take it down and bring
-// it back on the same port and database; the test's end stops it and drops the database.
+// scratchDispatch is a real Dispatch server a test runs: its binary, its own database, the
+// port it serves on (kept across a restart, since whatever the test pointed at the server
+// names it), and the running process. stop and start reuse the port and database. The test's
+// end stops it and drops the database.
 type scratchDispatch struct {
 	t        *testing.T
 	binary   string
@@ -601,13 +603,22 @@ type scratchDispatch struct {
 	github string
 }
 
-// startScratchDispatchOn gives the server a database of its own on the test DSN's Postgres, a
-// clone of the Dispatch template testbuild keeps as the plain URL a child process reads
-// (testbuild.DispatchDatabase), and starts the cmd/dispatch this process built.
+// startScratchDispatchOn gives the server a database of its own on the test DSN's Postgres, as the
+// plain URL a child process reads, and starts its Dispatch binary. The cmd/dispatch this process
+// built runs on a clone of the Dispatch template testbuild keeps (testbuild.DispatchDatabase); an
+// archived checkout's binary (scratchDispatchOptions.binary) runs on a scratch database
+// (testdb.PlainDatabase) that it migrates at its first start, since the template holds this
+// checkout's migrations, not that checkout's.
 func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
 	t.Helper()
-	binary := testbuild.EnvoyBinary(t, "./cmd/dispatch")
-	database := testbuild.DispatchDatabase(t)
+	binary := options.binary
+	var database string
+	if binary == "" {
+		binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
+		database = testbuild.DispatchDatabase(t)
+	} else {
+		database = testdb.PlainDatabase(t, "dispatch_scratch_test")
+	}
 	root := options.root
 	if root == "" {
 		root = filepath.Join("..", "..", "..", "..")
@@ -632,8 +643,8 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	if err := os.MkdirAll(d.home, 0o700); err != nil {
 		t.Fatalf("create scratch Dispatch home: %v", err)
 	}
-	// Registered after the clone, so it runs before the clone's drop: the server lets go of its
-	// database before testdb drops it, and the test's own stop and start in between keep both.
+	// Registered after the database, so it runs before the database's drop: the server lets go of
+	// it before testdb drops it, and the test's own stop and start in between keep both.
 	t.Cleanup(d.stop)
 	d.start()
 	return d
@@ -714,7 +725,8 @@ func (d *scratchDispatch) start() {
 	go func() { exited <- command.Wait() }()
 	d.command, d.exited, d.output = command, exited, output
 	// Readiness is a server process starting on a database that already holds Dispatch's schema
-	// (testbuild.DispatchDatabase), whose boot's migration finds nothing left to apply. The wait has
+	// (testbuild.DispatchDatabase), whose boot's migration finds nothing left to apply, or, for an
+	// archived checkout's binary, on a scratch database its first boot migrates. The wait has
 	// no span of its own: it ends at testwait.Remaining, the test binary's deadline less testwait's
 	// margin, so a start the machine's load makes slow still passes, and a server that never
 	// answers fails the test with its output while its cleanups have the margin to run in.

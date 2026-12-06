@@ -18,11 +18,11 @@ import (
 func TestAServedCheckInstalledWhileTheProcessForksRuns(t *testing.T) {
 	t.Parallel()
 	body := served(t, wholeCheck(t, answersItsHelp))
-	parent := t.TempDir()
+	parent, build := t.TempDir(), t.TempDir()
 	ctx := bound(t)
 	testexec.RunsBeside(t, 300, func(index int) error {
 		dir := filepath.Join(parent, fmt.Sprintf("leak-check-%d", index))
-		installed := InstallServed(ctx, ServedInstall{Dir: dir, Tag: theTag, Body: body, Start: procgroup.NoReaper})
+		_, installed := InstallServed(ctx, ServedInstall{Dir: dir, BuildDir: build, Tag: theTag, Body: body, Start: procgroup.NoReaper})
 		if err := os.RemoveAll(dir); err != nil {
 			return fmt.Errorf("remove the install: %w", err)
 		}

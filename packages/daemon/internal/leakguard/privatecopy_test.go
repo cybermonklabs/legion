@@ -96,19 +96,16 @@ func watchInstall(t *testing.T, dir string) int {
 	return fd
 }
 
-// swapper is that writer, reading the watch fd holds of the install dir. Once armed, the moment a
-// reader has closed README.md and then must-pass-lines.txt — the last two files of the manifest,
-// in the order the guard reads them, so the guard's digest of the install has just held — it
-// renames its own program over public_leak_check.py, makes the file go names, counts the swap and
-// disarms. The row restores the deployment's program and removes go before it arms the next round.
-// With no event to read it waits on fd's readiness, for at most 50 ms at a time so that it sees
-// ctx end.
-func swapper(t *testing.T, ctx context.Context, fd int, dir, evil, goFile string, armed *atomic.Bool, swaps *atomic.Int64) {
+// readClosed reads the watch fd holds (watchInstall) until ctx ends or each answers false, handing
+// each the name of every file a reader closed there, in the order the kernel queued them. A read
+// that finds no event yet (EAGAIN, the descriptor being non-blocking) waits on fd's readiness, for
+// at most 50 ms at a time so that it sees ctx end, and is asked again, as is a read that a signal
+// interrupted (EINTR); any other failure is the test's error and ends the read.
+func readClosed(t *testing.T, ctx context.Context, fd int, each func(name string) bool) {
 	buf := make([]byte, 64<<10)
-	prev := ""
 	for ctx.Err() == nil {
 		n, err := unix.Read(fd, buf)
-		if errors.Is(err, unix.EAGAIN) {
+		if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EINTR) {
 			_, _ = unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, 50)
 			continue
 		}
@@ -120,17 +117,32 @@ func swapper(t *testing.T, ctx context.Context, fd int, dir, evil, goFile string
 			event := (*unix.InotifyEvent)(unsafe.Pointer(&buf[off]))
 			raw := buf[off+unix.SizeofInotifyEvent : off+unix.SizeofInotifyEvent+int(event.Len)]
 			off += unix.SizeofInotifyEvent + int(event.Len)
-			name := strings.TrimRight(string(raw), "\x00")
-			if name == "must-pass-lines.txt" && prev == "README.md" && armed.CompareAndSwap(true, false) {
-				swapPlace(t, dir, checkProgram, evil)
-				if err := os.WriteFile(goFile, nil, 0o600); err != nil {
-					t.Error(err)
-				}
-				swaps.Add(1)
+			if !each(strings.TrimRight(string(raw), "\x00")) {
+				return
 			}
-			prev = name
 		}
 	}
+}
+
+// swapper is that writer, reading the watch fd holds of the install dir (readClosed). Once armed,
+// the moment a reader has closed README.md and then must-pass-lines.txt — the last two files of the
+// manifest, in the order the guard reads them, so the guard's digest of the install has just held
+// — it renames its own program over public_leak_check.py, makes the file go names, counts the swap
+// and disarms. The row restores the deployment's program and removes go before it arms the next
+// round.
+func swapper(t *testing.T, ctx context.Context, fd int, dir, evil, goFile string, armed *atomic.Bool, swaps *atomic.Int64) {
+	prev := ""
+	readClosed(t, ctx, fd, func(name string) bool {
+		if name == "must-pass-lines.txt" && prev == "README.md" && armed.CompareAndSwap(true, false) {
+			swapPlace(t, dir, checkProgram, evil)
+			if err := os.WriteFile(goFile, nil, 0o600); err != nil {
+				t.Error(err)
+			}
+			swaps.Add(1)
+		}
+		prev = name
+		return true
+	})
 }
 
 // A writer of the shared install replaces public_leak_check.py the moment the guard's manifest
