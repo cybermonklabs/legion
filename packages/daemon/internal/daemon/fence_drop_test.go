@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -115,7 +116,7 @@ func TestAFenceAFactPutsAgainOutlivesTheDropOfTheCancelledOne(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
-	racing := &factPutsTheFenceAgain{Store: records, pool: pool}
+	racing := &factPutsTheFenceAgain{Store: records, pool: pool, t: t}
 	runner := &outbox{pool: pool, records: racing, log: quietLogger(), handlers: []intake.Handler{engine}}
 
 	lingered := time.Now().Add(time.Hour)
@@ -164,10 +165,12 @@ func TestAFenceAFactPutsAgainOutlivesTheDropOfTheCancelledOne(t *testing.T) {
 // factPutsTheFenceAgain is the store, but for its first read of a hand-over fence: right after
 // that read it starts a fact, on a connection of its own under the lock every fact applies under,
 // that puts the fence it read again, not cancelled, and goes on once that fact has committed or
-// waits for the lock. put answers the fact's result.
+// waits for the lock, which it waits for on t's own deadline (testwait.Until): the outbox's check
+// reads the fence on the test's goroutine. put answers the fact's result.
 type factPutsTheFenceAgain struct {
 	record.Store
 	pool *store.Pool
+	t    *testing.T
 	put  chan error
 }
 
@@ -193,23 +196,26 @@ func (s *factPutsTheFenceAgain) Handover(ctx context.Context, tx pgx.Tx, issue s
 		})
 	}()
 	pid := <-backend
-	for {
+	var readErr error
+	testwait.Until(s.t, "the fact that puts the fence again to commit or to wait for the lock every fact applies under", func() (string, bool) {
 		select {
 		case done := <-s.put:
 			s.put <- done
-			return read, nil
+			return fmt.Sprintf("the fact ended: %v", done), true
 		default:
 		}
 		var waiting bool
 		if err := s.pool.QueryRow(context.Background(), `select exists (select 1 from pg_locks
 			where pid = $1 and locktype = 'advisory' and not granted)`, pid).Scan(&waiting); err != nil {
-			return nil, fmt.Errorf("read whether the fact waits for the lock: %w", err)
+			readErr = err
+			return err.Error(), true
 		}
-		if waiting {
-			return read, nil
-		}
-		time.Sleep(5 * time.Millisecond)
+		return fmt.Sprintf("backend %d waits on an advisory lock: %t", pid, waiting), waiting
+	})
+	if readErr != nil {
+		return nil, fmt.Errorf("read whether the fact waits for the lock: %w", readErr)
 	}
+	return read, nil
 }
 
 // mergeEndsOf is the result of each queued step record of issue's merge that ends it, in the

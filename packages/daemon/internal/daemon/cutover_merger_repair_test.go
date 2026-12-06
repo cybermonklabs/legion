@@ -486,7 +486,7 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	ctx := context.Background()
 	st, dsn := cutoverReleaseStore(t)
 	cfg := workflowConfigWithDSN(t, workflowNATS(t), dsn)
-	cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
+	cfg.Runtime = kubernetesConfigWithDSN(t, "https://127.0.0.1:1", dsn).Runtime
 	// A pod quiet for ten minutes is released, and no backstop of one comes due while the test
 	// runs: the test deletes the one the release of G arms.
 	cfg.Runtime.Kubernetes.IdleRelease = config.IdleReleaseConfig{IdleMinutes: 10, BackstopMinutes: 24 * 60}

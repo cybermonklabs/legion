@@ -127,7 +127,12 @@ func takeProjectHold(ctx context.Context, st *store.Store, project string, o ove
 // daemon of the project waits on the hold. The hold's statements run on its own connection,
 // outside the pool, so the check takes no hold mark of the pool's.
 func (h *projectHold) watch(ctx context.Context) {
-	defer close(h.done)
+	defer func() {
+		if h.holdStep != nil {
+			h.holdStep("checked")
+		}
+		close(h.done)
+	}()
 	ticker := time.NewTicker(h.every)
 	defer ticker.Stop()
 	for {

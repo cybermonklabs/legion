@@ -46,7 +46,15 @@ import (
 // configuration holds them.
 func kubernetesConfig(t *testing.T, server string) config.Config {
 	t.Helper()
-	cfg := testConfig(t)
+	return kubernetesConfigWithDSN(t, server, testDSN(t))
+}
+
+// kubernetesConfigWithDSN is kubernetesConfig on dsn, a database the caller holds itself
+// (testConfigWithDSN): a test that runs on another database, or takes the runtime alone, clones
+// none it would not use.
+func kubernetesConfigWithDSN(t *testing.T, server, dsn string) config.Config {
+	t.Helper()
+	cfg := testConfigWithDSN(t, dsn)
 	cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
 		Namespace: "legion", Image: "ghcr.io/cybermonklabs/legion-worker@sha256:" + strings.Repeat("a", 64),
 		StorageClass: "gp2", IssueVolume: "20Gi", Kubeconfig: writeKubeconfig(t, server, "test"),
@@ -183,8 +191,7 @@ func TestAKubernetesDaemonRefusesALegacyPerClaimSandboxBeforeItOpensItsStore(t *
 		_ = json.NewEncoder(w).Encode(body)
 	}))
 	defer apiServer.Close()
-	cfg := kubernetesConfig(t, apiServer.URL)
-	cfg.PostgresDSN = "postgres://legion:legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=1"
+	cfg := kubernetesConfigWithDSN(t, apiServer.URL, "postgres://legion:legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=1")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -249,9 +256,8 @@ func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget
 		_ = json.NewEncoder(w).Encode(body)
 	}))
 	defer apiServer.Close()
-	cfg := kubernetesConfig(t, apiServer.URL)
 	database := testdb.Database(t, "legion_daemon_late_open")
-	cfg.PostgresDSN = testdb.Outage(t, database, testdb.Silent).DSN
+	cfg := kubernetesConfigWithDSN(t, apiServer.URL, testdb.Outage(t, database, testdb.Silent).DSN)
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
@@ -372,7 +378,7 @@ func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t
 			}
 		})
 	})
-	cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
+	cfg.Runtime = kubernetesConfigWithDSN(t, "https://127.0.0.1:1", cfg.PostgresDSN).Runtime
 	tokens := &workflowTokenRecorder{}
 	record := &built{}
 	o := fakeRuntime(fake.NewRuntime(), record)
@@ -522,7 +528,7 @@ func TestShimAddressSubstitutesAdvertiseHostsHostKeepingTheBoundPort(t *testing.
 func TestOpenSupervisionAdvertisesAdvertiseHostNotTheWildcardBind(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
-	cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
+	cfg.Runtime = kubernetesConfigWithDSN(t, "https://127.0.0.1:1", cfg.PostgresDSN).Runtime
 	cfg.Bind, cfg.AdvertiseHost = "0.0.0.0", "legion-daemon-legsmoke.legion.svc"
 	cfg.Port = holdPortOn(t, "0.0.0.0")
 	cfg.DaemonURL = "http://127.0.0.1:" + strconv.Itoa(cfg.Port)

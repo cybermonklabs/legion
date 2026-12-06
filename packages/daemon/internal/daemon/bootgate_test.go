@@ -1140,28 +1140,31 @@ func TestTheLoadProbeStopsWithTheDaemon(t *testing.T) {
 	gate, _ := gateUnder(t, f, contractCurrent)
 	gate.timeout = time.Minute
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	verified := make(chan error, 1)
+	go func() { verified <- gate.verify(ctx) }()
 	// The cancellation this test is about is one that lands on a probe in flight, so it waits for
 	// the probe to be running rather than for a span: a fixed delay on a loaded machine fires
 	// before the probe starts, and the gate then cancels having run nothing.
-	go func() {
-		defer cancel()
-		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
-			// Read here rather than through attempts: a helper that fails the test belongs to the
-			// test's own goroutine, and this one only needs to know the probe started.
-			if raw, err := os.ReadFile(filepath.Join(f.dir, "count")); err == nil && strings.TrimSpace(string(raw)) == "1" {
-				return
-			}
-			time.Sleep(5 * time.Millisecond)
+	testwait.Until(t, "the gate's probe to start (the fake Oh My Pi's count file to read 1)", func() (string, bool) {
+		select {
+		case err := <-verified:
+			t.Fatalf("the gate answered %v before its probe started", err)
+		default:
 		}
-	}()
+		raw, err := os.ReadFile(filepath.Join(f.dir, "count"))
+		count := strings.TrimSpace(string(raw))
+		return count, err == nil && count == "1"
+	})
 
-	started := time.Now()
-	err := gate.verify(ctx)
+	stopped := time.Now()
+	cancel()
+	err := testwait.Receive(t, "the gate's answer once the daemon stopped", verified)
 
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want the daemon's cancellation", err)
 	}
-	if elapsed := time.Since(started); elapsed > 5*time.Second {
+	if elapsed := time.Since(stopped); elapsed > 5*time.Second {
 		t.Errorf("the gate took %s to stop", elapsed)
 	}
 	if n := f.attempts(t); n != 1 {

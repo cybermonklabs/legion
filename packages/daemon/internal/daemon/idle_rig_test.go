@@ -106,8 +106,11 @@ const idleRigOutboxSweep = time.Second
 //   - the real Envoy listener, built from packages/envoy/cmd/listener and run as its own process
 //     (idle_rig_listener_test.go).
 type idleWakeRig struct {
-	t        *testing.T
-	cfg      config.Config
+	t   *testing.T
+	cfg config.Config
+	// wakes counts the passes of the daemon's wake tick (overrides.wakeTicked), which writes
+	// nothing when nothing is due.
+	wakes    *passCount
 	pool     *store.Pool
 	natsURL  string
 	js       jetstream.JetStream
@@ -239,7 +242,7 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	cfg.DispatchURL = board.url
 	rig := &idleWakeRig{t: t, cfg: cfg, board: board, pool: pool, natsURL: natsURL, js: workflowJetStream(t, natsURL),
 		kube: newIssueSandboxAPI(), agents: newIdleRigAgents(t, pool), listener: listener, listenerEnv: opts.ListenerEnv,
-		records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}}
+		records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, wakes: &passCount{}}
 	rig.pods = newIdleRigPods(t, func(string, string) (string, bool, bool) { return rig.address(), false, true },
 		cfg.Runtime.Kubernetes.SessionStore.Database,
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
@@ -517,6 +520,7 @@ func (r *idleWakeRig) boot() {
 		done <- run(ctx, r.cfg, logger, overrides{
 			listen: heldListen, runtime: r.newRuntime, clock: stillClock{}, idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep,
 			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t),
+			wakeTicked: func(time.Time) { r.wakes.pass() },
 		})
 	}()
 	r.stopMu.Lock()

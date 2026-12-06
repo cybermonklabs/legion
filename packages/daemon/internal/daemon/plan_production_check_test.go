@@ -65,10 +65,11 @@ func TestAProductionCheckFollowsAPlan(t *testing.T) {
 		r.givePlan("implementer", "tester")
 		r.openGate(phase.Implementing)
 		r.walkSteps([]string{"implementer", "tester"})
-		for deadline := time.Now().Add(liveSettle); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-			if r.checkOpened() {
-				t.Fatalf("%s's merge opened a production check under production_check: off", r.key)
-			}
+		// The merge fact that moves the issue to done (walkSteps' last wait) writes a check
+		// openCheck opens in its own transaction, so a check opened under production_check: off is
+		// in production_checks by now.
+		if r.checkOpened() {
+			t.Fatalf("%s's merge opened a production check under production_check: off", r.key)
 		}
 	})
 }

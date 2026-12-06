@@ -47,9 +47,8 @@ func (r *bootSweepToItsBudget) ReconcileOrphans(ctx context.Context, known []run
 // (catchUpPacing.join), and the outbox holds every notice row, so the row is not delivered and
 // stays to be read.
 //
-// The reconciliation waits out the real boot budget (bootTimeout), as
-// TestALiveTerminalFactQueuedPastTheBootBudgetDoesNotStopTheWorkflow waits out the replay's, so
-// the test takes a little longer than that.
+// The reconciliation waits out the real boot budget (bootTimeout), so the test takes a little
+// longer than that.
 func TestABootWhoseOrphanSweepSpendsItsBudgetStillRestoresItsHeldCatchUps(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))

@@ -609,8 +609,9 @@ type stopSteps struct {
 	steps []string
 	// failed is each read a step could not make, which the row reports.
 	failed []error
-	// heldAfterStop is the session holding the project's key three checks after the "stop" step
-	// ended the hold's session; tookAtRelease is whether a foreign take succeeded at "release";
+	// heldAfterStop is the session holding the project's key at the "stop" step, once the step had
+	// ended the hold's session: the hold's check has returned ("checked" before "stop"), so none
+	// takes the key again; tookAtRelease is whether a foreign take succeeded at "release";
 	// stampedAtRelease whether the boot was stamped by then.
 	heldAfterStop    int32
 	tookAtRelease    bool
@@ -658,7 +659,7 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 				case <-time.After(10 * time.Second):
 					return errors.New("the foreign session did not take the key within 10 s of the daemon's session's end")
 				}
-				time.Sleep(3 * check)
+				// The hold's check returned before this step ("checked"), so no check reads the loss.
 				return nil
 			}},
 		{name: "at the release the boot is stamped and the hold is the daemon's", heldAtRelease: true},
@@ -667,7 +668,8 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 				if err := endBackend(observer, holder); err != nil {
 					return err
 				}
-				time.Sleep(3 * check)
+				// The hold's check returned before this step ("checked"), so no check takes the key
+				// again: the holder is read at once.
 				pid, _, err := readKeyHolder(observer, project)
 				steps.mu.Lock()
 				steps.heldAfterStop = pid
@@ -746,8 +748,8 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 
 			steps.mu.Lock()
 			defer steps.mu.Unlock()
-			if strings.Join(steps.steps, ", ") != "stop, release" {
-				t.Fatalf("the stop's steps = %v, want stop, then release", steps.steps)
+			if strings.Join(steps.steps, ", ") != "checked, stop, release" {
+				t.Fatalf("the stop's steps = %v, want the check's return, then stop, then release", steps.steps)
 			}
 			for _, err := range steps.failed {
 				t.Error(err)
@@ -765,7 +767,7 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 				t.Error("a foreign take of the key succeeded at the step before the release, want it the daemon's until then")
 			}
 			if row.servesEnd && steps.heldAfterStop != 0 {
-				t.Errorf("server session %d took the key again three checks after the stop's first step, want the check stopped", steps.heldAfterStop)
+				t.Errorf("server session %d took the key again after the stop's first step, want the check stopped", steps.heldAfterStop)
 			}
 		})
 	}

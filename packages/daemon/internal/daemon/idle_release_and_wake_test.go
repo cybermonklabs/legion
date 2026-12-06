@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -992,24 +993,16 @@ func (r *idleWakeRig) awaitTask(issue idleRigIssue, want string) {
 	})
 }
 
-// idleRigSettle runs check now and again for the whole of within, so a test that must see
-// nothing happen watches for it rather than reading once and moving on. Its span is the watch
-// itself, where every other wait of the row has no span of its own: it has one caller, the
-// backstop of an issue that waits on another issue, whose claim is that nothing was woken. Each
-// wake tick of the span reads that backstop due and passes over it, and a pass that wakes
-// nothing leaves nothing positive to wait for. Every other wait of the row is for something that
-// does happen, and gives up only at the test binary's deadline less testwait's margin
-// (idleRigWaiting).
-func idleRigSettle(t *testing.T, within time.Duration, check func()) {
+// idleRigSettle runs check once two passes of the daemon's wake tick have ended after the call
+// (rig.wakes, overrides.wakeTicked), so a test that must see nothing happen reads it once the
+// tick has read the state it set and passed over it, where a wake would already be recorded. It
+// has one caller, the backstop of an issue that waits on another issue, whose claim is that
+// nothing was woken. Every other wait of the row is for something that does happen, and gives up
+// only at the test binary's deadline less testwait's margin (idleRigWaiting).
+func idleRigSettle(t *testing.T, rig *idleWakeRig, check func()) {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for {
-		check()
-		if t.Failed() || time.Now().After(deadline) {
-			return
-		}
-		time.Sleep(idleRigPoll)
-	}
+	testwait.Receive(t, "two wake ticks of the daemon", rig.wakes.reached(rig.wakes.count()+2))
+	check()
 }
 
 // idleRigTexts is what a failure prints of the messages a role recorded.
@@ -1414,8 +1407,8 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsNotWokenByItsBackstopUnderA
 	started := rig.pods.starts(issue.pod)
 	rig.dueBackstop(issue)
 
-	// Every wake tick of this span reads the row due and passes over it.
-	idleRigSettle(t, 12*idleRigTick, func() {
+	// The wake ticks after the backstop came due read the row due and pass over it.
+	idleRigSettle(t, rig, func() {
 		state := rig.api.claim(token)
 		if state.State != string(supervise.StateSuspended) || state.SuspendedBy != string(supervise.SuspendedByReleased) {
 			t.Fatalf("%s is %s (suspended by %q) with its backstop due, want it still released: its issue waits on another issue and the backstop was armed under a day ago",

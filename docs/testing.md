@@ -1373,9 +1373,9 @@ about a commit over any other `TxPool`, a test's wrapper of a `*Pool` included, 
 logger.
 `internal/daemon`'s tests boot daemons, which migrate the database they are given: each test's
 daemons write in a clone of the package's template (`testDSN`, or a clone the test takes itself and
-hands to `testConfigWithDSN` or `workflowConfigWithDSN`, so its configuration clones no second
-database), so a boot there finds the schema in place, and the tests run beside each other on
-databases of their own. So do `internal/workflow`'s,
+hands to `testConfigWithDSN`, `workflowConfigWithDSN` or `kubernetesConfigWithDSN`, so its
+configuration clones no second database), so a boot there finds the schema in place, and the
+tests run beside each other on databases of their own. So do `internal/workflow`'s,
 each driving its engine over a clone of its own (`migratedPool`), four at a time unless the command
 line names a `-parallel` (`workflowTestParallelism`).
 Each scratch Dispatch an `internal/daemon` test starts (`startScratchDispatchOn`) runs on a clone of

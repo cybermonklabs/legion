@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -393,18 +394,14 @@ func TestABootServesHealthzWhileTheStrandedReportStoreReadWaits(t *testing.T) {
 	})
 
 	base := "http://127.0.0.1:" + strconv.Itoa(cfg.Port)
-	deadline := time.Now().Add(3 * time.Second)
-	for !answersHealthz(base) {
+	testwait.Eventually(t, "/healthz to answer while the stranded report read waits on the store", func() bool {
 		select {
 		case err := <-done:
 			t.Fatalf("the daemon exited before /healthz answered: %v", err)
 		default:
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("/healthz did not answer while the stranded report read waited on the store")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return answersHealthz(base)
+	})
 	if err := lock.Rollback(ctx); err != nil {
 		t.Fatalf("release the report lock: %v", err)
 	}

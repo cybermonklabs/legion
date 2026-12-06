@@ -191,8 +191,11 @@ type mergeStateRun struct {
 // request, hands it to its base's reads at once instead (queueMergeStateFollow) - hands the pull
 // request a climb ended on `unknown` for to its base's reads (followOnBase), and climbs again for
 // as long as something asked for another climb (mergeStateEnds); it leaves the issue unmarked as
-// running when it returns.
+// running when it returns. A test's ladderEnded hears it return.
 func (w *workflowRuntime) mergeStateLadder(ctx context.Context, issue string, follow *record.PullRequest) {
+	if w.ladderEnded != nil {
+		defer w.ladderEnded(issue)
+	}
 	for {
 		if follow == nil {
 			follow = w.climbMergeState(ctx, issue)

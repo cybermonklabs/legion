@@ -194,6 +194,16 @@ type overrides struct {
 	environ []string
 	// orphanSweep is how often orphans are reconciled; zero is orphanSweepInterval.
 	orphanSweep time.Duration
+	// controllerKept and controllerSweepPass, when not nil, are called at the end of each pass
+	// of the controller keeper's loop (controllerKeeper.run, after its keep) and of the liveness
+	// sweep's (watchController); nil calls nothing. Only a test sets them, to count those passes
+	// rather than wait out a span of their tickers.
+	controllerKept, controllerSweepPass func()
+	// bootSettled, when not nil, is called once the boot's supervision has made its first pass
+	// over the launches it relaunches (relaunchUnfinished's first launchUnfinished), or at the
+	// end of supervision.start when it has none to make; nil calls nothing. Only a test sets it,
+	// to read what the boot launched once the boot has asked for it, rather than wait a span out.
+	bootSettled func()
 	// outboxSweep is how often the outbox sweeps its lanes (outbox.sweepEvery, which attach hands
 	// it); zero is outboxLease.
 	outboxSweep time.Duration
@@ -215,6 +225,12 @@ type overrides struct {
 	// that came due (workflowRuntime.idleTick, both ticks); zero is the production minute. A test
 	// of release and wake shortens it, so it waits out its own period rather than the daemon's.
 	idleTick time.Duration
+	// wakeTicked and outboxLanePass, when not nil, are called at the end of each tick of the wake
+	// pass (tickWakes, with the moment it read) and of each drain of an outbox lane (with the lane's
+	// key); nil calls nothing. Only a test sets them, to count those passes rather than wait out
+	// spans of their ticker and of the outbox sweep.
+	wakeTicked     func(now time.Time)
+	outboxLanePass func(record.LaneKey)
 	// mergeStateRetry is how long the merge-state ladder, the merge-queue read and the second read
 	// of a conflicting head wait between two reads of GitHub, and the unit the reads after a
 	// ladder wait in (workflowRuntime.mergeStateRetry, read through mergeStateWait); zero is the
@@ -270,9 +286,10 @@ type overrides struct {
 	// os.Exit(code). A test reads the call in its place.
 	exitProcess func(code int, holder string)
 	// holdStep is told each step of the stop around the project's hold, on the goroutine that runs
-	// it: "stop" once the stop has begun and the hold's check has stopped, before the drain
-	// (supervision.halt), and "release" just before the hold is let go, last of all
-	// (projectHold.release). nil, in production, tells no one. A step waits for it to return.
+	// it: "checked" as the hold's check returns (projectHold.watch), "stop" once the stop has begun
+	// and the hold's check has stopped, before the drain (supervision.halt), and "release" just
+	// before the hold is let go, last of all (projectHold.release). nil, in production, tells no
+	// one. A step waits for it to return.
 	holdStep func(step string)
 	// workflowTokens replaces the GitHub App token manager in a workflow integration test. The
 	// production daemon always mints through appauth.New.
@@ -388,6 +405,12 @@ type overrides struct {
 	// the decision would hold the machine's lock, which an agent's request waits on at its grant
 	// check (supervise.Machine.Claim).
 	beforeDecision func(claim.Token, supervise.Event)
+	// halted, when not nil, is called at the end of supervision's halt, after its cancel of the
+	// machines' context (supervision.halt); helloParked, when not nil, as a hello whose boot token
+	// was real parks until the boot has restored its claims (supervisor.helloResolver). nil calls
+	// nothing. Only a test sets them, to act at those moments of a stop and of a boot rather than
+	// after a span of the wall clock.
+	halted, helloParked func()
 	// experimentSource is the random source admission and the workflow draw every `random`
 	// experiment with: admission's draw of each tree and issue it records, and the workflow's of
 	// each child it records (experiment.Draw). nil, in production, is experiment.CryptoSource; a
@@ -689,6 +712,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		defer cancelAfterMint()
 		workflow.controllerFirstWake, workflow.idleTick, workflow.mergeStateRetry, workflow.entrySweep = o.controllerFirstWake, o.idleTick, o.mergeStateRetry, o.entrySweep
 		workflow.outboxSweep = o.outboxSweep
+		workflow.wakeTicked, workflow.outboxLanePass = o.wakeTicked, o.outboxLanePass
 		workflow.catchUpRetryDelay = o.catchUpRetry
 		workflow.controllerTicks = o.controllerTicks
 		// The reads of the agents' totals before each fact run on their own clock, and a test's
@@ -1688,8 +1712,8 @@ type plan struct {
 	// enqueueOnce also marks an event in processed_events, for adoption notices across restarts.
 	enqueueOnce func(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error)
 	// holdOutbox, beforeStartTask, gateRegistrationRead, statusWriteRead, afterSignOffStatusWrite,
-	// beforeOutboxStatusWrite and dropConsumedEvent are the overrides of those names; nil holds,
-	// runs, tells and drops nothing.
+	// beforeOutboxStatusWrite, dropConsumedEvent, controllerKept, controllerSweepPass and
+	// bootSettled are the overrides of those names; nil holds, runs, tells, drops and calls nothing.
 	holdOutbox              func(record.OutboxRow) bool
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	gateRegistrationRead    func(ctx context.Context, issue string)
@@ -1697,10 +1721,15 @@ type plan struct {
 	afterSignOffStatusWrite func(ctx context.Context, issue string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
+	controllerKept          func()
+	controllerSweepPass     func()
+	bootSettled             func()
 	// streamWaitBegan is overrides.streamWaitBegan; nil runs nothing.
 	streamWaitBegan func(claim.Token)
 	// beforeDecision is overrides.beforeDecision; nil runs nothing.
 	beforeDecision func(claim.Token, supervise.Event)
+	// halted and helloParked are the overrides of those names; nil runs nothing.
+	halted, helloParked func()
 	// streamListen is overrides.streamListen; nil binds the worker stream's address.
 	streamListen func(network, address string) (net.Listener, error)
 	// fleetAlerts is overrides.fleetAlerts; nil runs nothing.
@@ -1891,8 +1920,9 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
+		controllerKept: o.controllerKept, controllerSweepPass: o.controllerSweepPass, bootSettled: o.bootSettled,
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite,
-		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
+		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen, halted: o.halted, helloParked: o.helloParked,
 		fleetAlerts: o.fleetAlerts,
 		totalsClock: totalsClock,
 	}
@@ -2580,6 +2610,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	tokens := api.NewBootTokens(st)
 	sup := newSupervisor(supervising, st, p.project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
+	sup.helloParked = p.helloParked
 	listener, err := stream.Listen(draining, p.stream,
 		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen})
 	if err != nil {
@@ -3082,6 +3113,8 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 	}
 	if len(unfinished) > 0 || len(deaths) > 0 {
 		s.relaunchUnfinished(unfinished, deaths, reconciled)
+	} else if s.plan.bootSettled != nil {
+		s.plan.bootSettled()
 	}
 	return nil
 }
@@ -3567,6 +3600,9 @@ func (s *supervision) halt(cause error) {
 		s.supervisor.halt()
 		s.stream.Narrow(s.decided.Holds)
 		s.cancel()
+		if s.plan.halted != nil {
+			s.plan.halted()
+		}
 	})
 }
 
@@ -3689,6 +3725,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var keeper *controllerKeeper
 	if cfg.ControllerLaunch == config.ControllerLaunchDaemon {
 		keeper = newControllerKeeper(s.supervisor.ctx, s.supervisor, p.project, p.controllerRetry, cfg.ControllerTurnBound, s.log)
+		keeper.kept = p.controllerKept
 	}
 	// The readiness latch the API's /readyz answers from. It is built here, unset: by the time
 	// this runs the runtime is built and the launcher acceptor installed, and what is left of the

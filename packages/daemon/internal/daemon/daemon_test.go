@@ -453,7 +453,8 @@ func (stopped) Stop() bool { return true }
 
 // built is what the daemon handed the runtime it built: the connection directory, the address
 // every pane's shim dials, the workflow's App tokens and repository rule, the store it reads, and
-// the cache set, the repositories the Sandbox runtime keeps a repository cache of.
+// the cache set, the repositories the Sandbox runtime keeps a repository cache of. set is closed
+// once the runtime override has recorded them (addressed).
 type built struct {
 	mu         sync.Mutex
 	conns      runtime.Conns
@@ -462,6 +463,7 @@ type built struct {
 	repository func(context.Context, string) (ghrepo.Repository, string, error)
 	store      *store.Store
 	cached     func() []ghrepo.Repository
+	set        chan struct{}
 }
 
 // connected is whether the daemon's connection directory holds a connection of token's claim.
@@ -473,6 +475,21 @@ func (b *built) connected(token claim.Token) bool {
 	return ok
 }
 
+// addressed is a channel closed once the daemon has built its runtime, and so address is set.
+func (b *built) addressed() <-chan struct{} {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.setLocked()
+}
+
+// setLocked is addressed's channel, made at its first use. Under mu.
+func (b *built) setLocked() chan struct{} {
+	if b.set == nil {
+		b.set = make(chan struct{})
+	}
+	return b.set
+}
+
 // fakeRuntime is a daemon whose runtime is rt — the fake, or a test's runtime built over it: the
 // real stream listener, store, and machines, with nothing launched for real.
 func fakeRuntime(rt runtime.Runtime, record *built) overrides {
@@ -482,10 +499,23 @@ func fakeRuntime(rt runtime.Runtime, record *built) overrides {
 			record.mu.Lock()
 			defer record.mu.Unlock()
 			record.conns, record.address, record.apps, record.repository, record.store, record.cached = listener, address, apps, repository, st, cached
+			if set := record.setLocked(); !closedYet(set) {
+				close(set)
+			}
 			return rt, nil
 		},
 		clock:  stillClock{},
 		listen: heldListen,
+	}
+}
+
+// closedYet is whether ch is closed, for a channel nothing sends on.
+func closedYet(ch chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -2209,20 +2239,7 @@ func TestWorkflowBootLogsItsDependencyOrder(t *testing.T) {
 		}
 	})
 
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		response, err := pollClient.Get("http://127.0.0.1:" + strconv.Itoa(cfg.Port) + "/healthz")
-		if err == nil {
-			response.Body.Close()
-			if response.StatusCode == http.StatusOK {
-				break
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("daemon did not answer /healthz: %v", err)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	awaitHealthz(t, cfg, done)
 
 	// This boot mints no App token: the key proof under the App's JWT mints no token for an owner
 	// (proveAppKeys), and the project's records name no repository for another step to read.
@@ -2331,40 +2348,29 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 	awaitHealthz(t, cfg, done)
 	// The move reaches admission through the consumer once supervision serves; on a loaded machine
 	// that takes seconds, not milliseconds.
-	var active []string
-	deadline := time.Now().Add(60 * time.Second)
-	for {
+	testwait.Until(t, "admission to hold "+key+", moved to todo while boot listed Dispatch", func() ([]string, bool) {
 		var state struct {
 			Admission struct {
 				Active []string `json:"active"`
 			} `json:"admission"`
 		}
-		if response, err := pollClient.Get("http://127.0.0.1:" + strconv.Itoa(cfg.Port) + "/legion/v1/state"); err == nil {
-			err = json.NewDecoder(response.Body).Decode(&state)
-			response.Body.Close()
-			if err == nil && response.StatusCode == http.StatusOK {
-				active = state.Admission.Active
-				if slices.Contains(active, key) {
-					break
-				}
-			}
+		response, err := pollClient.Get("http://127.0.0.1:" + strconv.Itoa(cfg.Port) + "/legion/v1/state")
+		if err != nil {
+			return nil, false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("admission is %v, want %s, moved to todo while boot listed Dispatch", active, key)
+		err = json.NewDecoder(response.Body).Decode(&state)
+		response.Body.Close()
+		if err != nil || response.StatusCode != http.StatusOK {
+			return nil, false
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	for deadline := time.Now().Add(60 * time.Second); ; {
-		if creates := github.created(); len(creates) > 0 {
-			if want := "refs/heads/legion/" + key; creates[0].ref != want {
-				t.Fatalf("the GitHub stand-in's first create is of %s, want %s", creates[0].ref, want)
-			}
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the GitHub stand-in saw no create of %s's branch", key)
-		}
-		time.Sleep(50 * time.Millisecond)
+		return state.Admission.Active, slices.Contains(state.Admission.Active, key)
+	})
+	creates := testwait.Until(t, "the GitHub stand-in to see a create of "+key+"'s branch", func() ([]branchCreate, bool) {
+		creates := github.created()
+		return creates, len(creates) > 0
+	})
+	if want := "refs/heads/legion/" + key; creates[0].ref != want {
+		t.Fatalf("the GitHub stand-in's first create is of %s, want %s", creates[0].ref, want)
 	}
 }
 

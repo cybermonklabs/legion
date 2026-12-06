@@ -200,6 +200,10 @@ type outbox struct {
 	// backoff it makes due — sets it short through overrides.outboxSweep (attach), so the row runs
 	// at the next sweep rather than up to outboxLease of the wall clock later.
 	sweepEvery time.Duration
+	// lanePassed, when not nil, is called with a lane's key after each drain of the lane's rows
+	// (runLane): workflowRuntime.outboxLanePass, which attach hands it. nil, in production, calls
+	// nothing; only a test sets it, to count a lane's passes rather than wait out sweeps.
+	lanePassed func(record.LaneKey)
 	provision  func(context.Context, workspace.Request) (workspace.Workspace, error)
 	// remove removes a workspace from the daemon's host, handed its repository's store lock, which
 	// it holds for every step on the shared clone and lets go before it deletes the workspace's
@@ -218,6 +222,10 @@ type outbox struct {
 	// git configuration and its bookmarks corrupt or refuse when two write at once. Lanes and
 	// launches run issues side by side, so several issues' provisions are in flight together.
 	provisions provisionLocks
+	// beforeIssueTurn, when not nil, is called with the issue's key as a provision is about to take
+	// its issue's turn (provisionIn). nil, in production, calls nothing; only a test sets it, to
+	// hold one provision until another has come to the same issue's turn.
+	beforeIssueTurn func(key string)
 	// githubAPI is the GitHub REST root a row's GitHub call is made under — an issue_branch row's
 	// create: the workflow's (workflowRuntime.githubAPI), which empty, in production, is
 	// https://api.github.com.
@@ -5294,6 +5302,9 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 	}
 	issue, releaseIssue := r.provisions.issues.take(located.Dir)
 	defer releaseIssue()
+	if r.beforeIssueTurn != nil {
+		r.beforeIssueTurn(key)
+	}
 	issue.Lock()
 	defer issue.Unlock()
 	if onlyMissing {

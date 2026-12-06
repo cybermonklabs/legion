@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // answeringBroker is POST /v1/oauth/exchange/pod-sessions answering every write at once, as the
@@ -96,16 +97,26 @@ func (r *firedRenewals) fire() {
 }
 
 // renewingRegistrar is the daemon's Registrar over the agent-secrets client's own renewer, as
-// newRegistrar wires it, renewing on the test's fired renewals.
+// newRegistrar wires it, renewing on the test's fired renewals. stopping, when set, is called as a
+// registration's stop begins, before the client's own stop: the machine calls the stop inside the
+// decision that lets the process go, under its lock (Machine.stopRegistration).
 type renewingRegistrar struct {
 	client   *cipher.Client
 	renewals *firedRenewals
+	stopping func()
 }
 
 func (r renewingRegistrar) KeepPodSession(ctx context.Context, s supervise.PodSession) (func(), error) {
-	return r.client.KeepPodSession(ctx, cipher.PodSessionRenewal{
+	stop, err := r.client.KeepPodSession(ctx, cipher.PodSessionRenewal{
 		PodUID: s.PodUID, Session: s.Session, Thumbprint: s.Thumbprint, Generation: int64(s.Generation), Token: s.Token, After: r.renewals.after, Bound: s.Bound,
 	})
+	if err != nil || r.stopping == nil {
+		return stop, err
+	}
+	return func() {
+		r.stopping()
+		stop()
+	}, nil
 }
 
 func (r renewingRegistrar) ReleasePodSessions(ctx context.Context, names []string) error {
@@ -136,10 +147,12 @@ func TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken(t *testi
 		thumbprint = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"
 		bootToken  = "boot-stopwait"
 		rpc        = 5 * time.Second
-		// hold is how long the shim sits on the renewal's token request once the stopping decision
-		// holds the lock, before it answers: long enough that the pump is parked on the lock.
-		hold = 300 * time.Millisecond
 	)
+	// stopping closes once the stopping decision, holding the machine's lock, calls the
+	// registration's stop, which waits for the renewal's write in flight: the shim answers the
+	// token only after it, so the pump is parked on the lock the stop holds.
+	stopping := make(chan struct{})
+	var stoppingOnce sync.Once
 	// The pump's state, which the broker reads as the renewal's write (the second) arrives:
 	// waitingOnStep is when the pump called Handle with the first tool step, and leftStep when
 	// that call returned; later steps change neither. parkedAtRenewal is whether, as the
@@ -194,6 +207,7 @@ func TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken(t *testi
 		Registrar: renewingRegistrar{
 			client:   &cipher.Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile, Log: quietLogger()},
 			renewals: renewals,
+			stopping: func() { stoppingOnce.Do(func() { close(stopping) }) },
 		},
 		RefreshGate: supervise.NewRefreshGate(0),
 	}
@@ -289,9 +303,9 @@ func TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken(t *testi
 					held <- frame.ID
 					<-answer
 					send(shimwire.ToolExecutionStart{ToolCallID: "call-1", ToolName: "bash"})
-					for deadline := time.Now().Add(rpc); waitingOnStep.Load() == 0 && time.Now().Before(deadline); {
-						time.Sleep(5 * time.Millisecond)
-					}
+					// The shim's goroutine never touches t: Holds answers rather than fails, and the
+					// test goroutine reads whether the pump got there (entered, below).
+					testwait.Holds(rpc, testwait.Poll, func() bool { return waitingOnStep.Load() != 0 })
 					// A second frame behind the one the pump holds: the reader has it to hand on
 					// while the pump is parked, before it reads the token's answer.
 					send(shimwire.ToolExecutionEnd{ToolCallID: "call-1", ToolName: "bash"})
@@ -337,7 +351,7 @@ func TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken(t *testi
 		_ = machine.Handle(ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator})
 		stopped <- time.Since(stopStart)
 	}()
-	time.Sleep(hold)
+	testwait.Receive(t, "the stop holds the machine's lock (the registration's stop called)", stopping)
 	close(answer)
 	var waited time.Duration
 	select {

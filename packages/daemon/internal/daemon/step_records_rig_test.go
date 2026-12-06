@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -84,6 +85,26 @@ type stepRecordsRig struct {
 	// confirmations is each fact that a role's agent took its work, once a boot of the daemon has
 	// applied it (overrides.taskConfirmedApplied), which startTurn waits on.
 	confirmations taskConfirmations
+	// sup is the supervisor of the boot running now (overrides.supervising), which settled waits
+	// on.
+	sup atomic.Pointer[supervisor]
+}
+
+// settled waits, to the test binary's deadline, until every send a machine of the running boot
+// started has had its outcome handled (supervisor.wait): a launch an outbox start began has
+// reached the runtime by then.
+func (r *stepRecordsRig) settled() {
+	r.t.Helper()
+	sup := r.sup.Load()
+	if sup == nil {
+		r.t.Fatal("the daemon has not handed its supervisor over")
+	}
+	waited := make(chan struct{})
+	go func() {
+		sup.wait()
+		close(waited)
+	}()
+	testwait.Receive(r.t, "the running boot's machines to end their sends", waited)
 }
 
 // taskConfirmations counts, by claim and delivery, each fact that a role's agent took its work
@@ -330,6 +351,9 @@ func (r *stepRecordsRig) boot() {
 	}
 	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
+	o.supervising = func(sup *supervisor, _ func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		r.sup.Store(sup)
+	}
 	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }

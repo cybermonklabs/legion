@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A review decides a round only from an account with write access or higher, which the daemon
@@ -270,9 +271,10 @@ func TestAReviewersPermissionIsReadOncePerWindow(t *testing.T) {
 		limitFirst, calls = false, 0
 		w := reviewPermissionRuntime(pool, server.URL, quietLogger())
 		w.permissionTTL = time.Millisecond
+		reader := permissionKey{repository: "acme/widgets", login: "a-reader"}
 		for range 2 {
 			read(t, w, "a-reader", false)
-			time.Sleep(2 * w.permissionTTL)
+			testwait.Eventually(t, "a-reader's permission window to pass", func() bool { return !w.noWriteAccess(reader) })
 		}
 		if calls != 2 {
 			t.Fatalf("GitHub was asked %d times for two reviews a window apart, want twice", calls)
@@ -302,7 +304,7 @@ func TestAReviewersPermissionIsReadOncePerWindow(t *testing.T) {
 		if calls != 1 {
 			t.Fatalf("GitHub was asked %d times while its limit stood, want once: the limit itself", calls)
 		}
-		time.Sleep(1100 * time.Millisecond)
+		testwait.Eventually(t, "GitHub's rate limit to pass", func() bool { return w.rateLimitLeft() <= 0 })
 		read(t, w, "a-writer", true)
 		if calls != 2 {
 			t.Fatalf("GitHub was asked %d times once the wait had passed, want twice", calls)

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,6 +24,55 @@ import (
 
 // syncBuffer is a log sink a daemon writes while the test reads it.
 type syncBuffer = testlog.Buffer
+
+// passCount counts the passes of a daemon loop through a test's hook (pass, which the test sets as
+// overrides.controllerSweepPass or controllerKept before the daemon starts): reached(n) is a
+// channel closed once n passes have been made in all, so a test receives the passes a negative
+// window stood for rather than wait out a span of the loop's ticker.
+type passCount struct {
+	mu      sync.Mutex
+	n       int
+	waiters []passWaiter
+}
+
+// passWaiter is a channel reached answered, closed once n passes have been made.
+type passWaiter struct {
+	n    int
+	done chan struct{}
+}
+
+func (c *passCount) pass() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.n++
+	c.waiters = slices.DeleteFunc(c.waiters, func(waiter passWaiter) bool {
+		if c.n < waiter.n {
+			return false
+		}
+		close(waiter.done)
+		return true
+	})
+}
+
+// count is how many passes have been made.
+func (c *passCount) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.n
+}
+
+// reached is a channel closed once n passes have been made in all.
+func (c *passCount) reached(n int) <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	done := make(chan struct{})
+	if c.n >= n {
+		close(done)
+		return done
+	}
+	c.waiters = append(c.waiters, passWaiter{n: n, done: done})
+	return done
+}
 
 // notRegisteredLine is what the daemon logs, at most once per worker boot timeout, while no live
 // controller holds the project's controller record. It is the whole line under `controller:
@@ -112,11 +162,14 @@ func TestTheDaemonSaysWhenNoControllerIsRegistered(t *testing.T) {
 			logs := &syncBuffer{}
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			o.orphanSweep = 20 * time.Millisecond
+			sweeps := &passCount{}
+			o.controllerSweepPass = sweeps.pass
 			d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 			// The first sweep runs as the daemon starts serving, and a due line comes from it. The
 			// count then waits out further sweeps, where a second line would show: a registered
 			// controller is looked up in the role registry on every sweep, so three more lookups are
-			// three more sweeps; with none registered nothing is looked up, and ten intervals pass.
+			// three more sweeps; with none registered nothing is looked up, and the sweep's own pass
+			// hook (overrides.controllerSweepPass) counts three more.
 			if tc.want > 0 {
 				testwait.Eventually(t, "the not-registered line", func() bool { return strings.Contains(logs.String(), notRegisteredLine) })
 			}
@@ -124,7 +177,7 @@ func TestTheDaemonSaysWhenNoControllerIsRegistered(t *testing.T) {
 				seen := lookups.Load()
 				testwait.Eventually(t, "three more sweeps", func() bool { return lookups.Load() >= seen+3 })
 			} else {
-				time.Sleep(10 * o.orphanSweep)
+				testwait.Receive(t, "three more sweeps", sweeps.reached(sweeps.count()+3))
 			}
 			d.stop()
 			lines := loggedLines(t, logs.String(), notRegisteredLine)
@@ -200,6 +253,8 @@ func TestTheDaemonSaysWhenItsOwnControllerIsNotRegistered(t *testing.T) {
 			var record built
 			o := fakeRuntime(rt, &record)
 			o.orphanSweep = 20 * time.Millisecond
+			sweeps := &passCount{}
+			o.controllerSweepPass = sweeps.pass
 			d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 			launch := controllerLaunched(t, rt, claim.ControllerToken(project))
 			if tc.register {
@@ -227,7 +282,7 @@ func TestTheDaemonSaysWhenItsOwnControllerIsNotRegistered(t *testing.T) {
 				seen := lookups.Load()
 				testwait.Eventually(t, "three more sweeps", func() bool { return lookups.Load() >= seen+3 })
 			} else {
-				time.Sleep(10 * o.orphanSweep)
+				testwait.Receive(t, "three more sweeps", sweeps.reached(sweeps.count()+3))
 			}
 			d.stop()
 			warns := loggedLines(t, logs.String(), notRegisteredLine)
