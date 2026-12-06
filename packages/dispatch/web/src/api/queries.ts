@@ -14,7 +14,7 @@ import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import {
   api,
-  isFinalGitHubProxyError,
+  isGitHubTokenUnavailable,
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
@@ -547,14 +547,15 @@ const LIVE = {
  *  No Dispatch event changes GitHub's answer, so `meta.github` keeps the event feed's whole-cache
  *  refresh away from it (`api/query-refresh.ts`), and a shown read asks again on its own
  *  interval instead, which TanStack runs only while the page is visible. The page's `staleTime`
- *  (`APP_QUERY_DEFAULTS`), 30 s like the interval, keeps a remount inside it from asking again.
- *  If the App is not installed on the repository or the deployment has no App key,
- *  `isFinalGitHubProxyError` stops interval reads and the shared retry rule stops retries:
- *  another read cannot change either answer. */
+ *  (`APP_QUERY_DEFAULTS`), 30 s like the interval, keeps a remount inside it from asking again. A
+ *  repository Dispatch holds no App installation for (`isGitHubTokenUnavailable`) is not asked
+ *  again on the interval, and the shared retry rule does not retry it (`isRetryableQueryError`):
+ *  no read changes it until a person installs the App, and each read costs an installation
+ *  lookup on the App's own rate limit. */
 const GITHUB = {
   meta: { github: true },
   refetchInterval: (query: { readonly state: { readonly error: unknown } }) =>
-    isFinalGitHubProxyError(query.state.error) ? false : 30_000,
+    isGitHubTokenUnavailable(query.state.error) ? false : 30_000,
 } as const;
 
 /** The body each delivery view's kind is answered with: the GET route's it mirrors. */

@@ -1155,7 +1155,7 @@ const githubUnread: Mount = {
       }
       if (path === "repos/acme/private/pulls/9") {
         return Promise.reject(
-          new ApiError(404, { code: "GITHUB_APP_NOT_INSTALLED", error: "no installation" })
+          new ApiError(503, { code: "GITHUB_TOKEN_UNAVAILABLE", error: "no installation" })
         );
       }
       return Promise.reject(new Error(`no GitHub answer for ${path}`));

@@ -146,12 +146,9 @@ func (a *rulesAnswers) serve(w http.ResponseWriter, r *http.Request) {
 		a.answers = a.answers[1:]
 	}
 	a.mu.Unlock()
+	// The captured Link names GitHub's host, which the read never asks: it reads the next page at
+	// its own path (readRules), and only reads whether the Link names one.
 	for name, value := range answer.headers {
-		if name == "Link" {
-			// The captured Link names GitHub's host; the read follows the fake's own.
-			githubtest.LinkNextPage(w, r, 2)
-			continue
-		}
 		w.Header().Set(name, value)
 	}
 	w.WriteHeader(answer.status)

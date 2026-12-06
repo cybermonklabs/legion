@@ -4,10 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strconv"
 	"time"
-
-	"github.com/google/go-github/v93/github"
 )
 
 // IssueEvent is the part of a GitHub issue event that identifies its action, actor and time.
@@ -30,34 +29,78 @@ func (c *Client) NewestIssueCloseEventSince(ctx context.Context, token, owner, r
 	if c == nil {
 		return IssueEvent{}, false, ErrNoAppKey
 	}
-	path := repoPath(owner, repo) + "/issues/" + strconv.Itoa(number) + "/events"
-	options := restOptions{scope: c.TokenScope(token)}
-	var newest IssueEvent
-	var found bool
-	var page []IssueEvent
-	err := c.walkPagesBackward(path, "issue events", 100, issueCloseEventPageLimit, func(target string) ([]byte, *github.Response, error) {
-		body, status, _, response, err := c.readListPage(ctx, token, target, options, nil)
-		if err == nil {
-			err = checkStatus(status, body)
+	scope, authorization := c.TokenScope(token), "Bearer "+token
+	pages := 0
+	readPage := func(target string) ([]byte, string, error) {
+		if pages == issueCloseEventPageLimit {
+			return nil, "", fmt.Errorf("issue events exceed the %d-page limit", issueCloseEventPageLimit)
 		}
-		return body, response, err
-	}, func(body []byte) (bool, error) {
-		// JSON leaves absent fields alone when it reuses elements in a slice.
-		clear(page)
+		pages++
+		body, status, header, err := c.do(ctx, scope, http.MethodGet, target, authorization)
+		if err != nil {
+			return nil, "", err
+		}
+		if err := checkResponseAt(status, header, body, c.limitNow()); err != nil {
+			return nil, "", err
+		}
+		return body, header.Get("Link"), nil
+	}
+	initial := c.base + repoPath(owner, repo) + "/issues/" + strconv.Itoa(number) + "/events?per_page=100"
+	body, links, err := readPage(initial)
+	if err != nil {
+		return IssueEvent{}, false, err
+	}
+	last, err := pageLink(links, c.base, "last")
+	if err != nil {
+		return IssueEvent{}, false, err
+	}
+	var firstBody []byte
+	if last != "" {
+		firstBody = body
+		body, links, err = readPage(last)
+		if err != nil {
+			return IssueEvent{}, false, err
+		}
+	} else if next, err := nextLink(links, c.base); err != nil {
+		return IssueEvent{}, false, err
+	} else if next != "" {
+		return IssueEvent{}, false, fmt.Errorf("issue events link names a next page but no last page")
+	}
+
+	var page []IssueEvent
+	for {
 		if err := json.Unmarshal(body, &page); err != nil {
-			return false, fmt.Errorf("decode issue events: %w", ShownErr(err))
+			return IssueEvent{}, false, fmt.Errorf("decode issue events: %w", ShownErr(err))
 		}
 		for i := len(page) - 1; i >= 0; i-- {
 			event := &page[i]
 			if event.CreatedAt.Before(since) {
-				return true, nil
+				return IssueEvent{}, false, nil
 			}
 			if event.Event == "closed" && match(*event) {
-				newest, found = *event, true
-				return true, nil
+				return *event, true, nil
 			}
 		}
-		return false, nil
-	})
-	return newest, found, err
+		prev, err := pageLink(links, c.base, "prev")
+		if err != nil {
+			return IssueEvent{}, false, err
+		}
+		if prev == "" {
+			return IssueEvent{}, false, nil
+		}
+		first, err := pageLink(links, c.base, "first")
+		if err != nil {
+			return IssueEvent{}, false, err
+		}
+		if firstBody != nil && prev == first {
+			body, links = firstBody, ""
+		} else {
+			body, links, err = readPage(prev)
+			if err != nil {
+				return IssueEvent{}, false, err
+			}
+		}
+		// JSON leaves absent fields alone when it reuses elements in a slice.
+		clear(page)
+	}
 }

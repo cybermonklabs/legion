@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 )
 
 // TestATargetNeverWidensAWord: a dotted App's access word carries the App's github-owners accounts
@@ -57,7 +57,7 @@ func TestATargetNeverWidensAWord(t *testing.T) {
 	})
 	service.AnswerWith(stand.Answer)
 
-	_, pemText := githubtest.Key(t)
+	_, pemText := githubapptest.Key(t)
 	appValue, err := json.Marshal(map[string]string{"app_id": "123456", "private_key": pemText})
 	if err != nil {
 		t.Fatalf("encode the github-app secret: %v", err)

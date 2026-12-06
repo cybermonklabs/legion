@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -728,7 +729,7 @@ func (h *Harness) Posted() []PostedCheckRun {
 // appClient is a GitHub App client, signed with a key made for the test, of the fake gh.
 func appClient(t *testing.T, gh *GitHub, options ...githubapp.Option) *githubapp.Client {
 	t.Helper()
-	_, pemText := githubtest.Key(t)
+	_, pemText := githubapptest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.mergewindow", PEM: pemText}, githubtest.Server(t, githubtest.Spec{Handle: gh.serve}), options...)
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)
@@ -826,9 +827,6 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		start := min(max(page-1, 0)*100, total)
 		end := min(start+100, total)
-		if filter == "all" && end < total {
-			githubtest.LinkNextPage(w, r, max(page, 1)+1)
-		}
 		runs := []any{}
 		for _, id := range ids[start:end] {
 			run := accepted[id]

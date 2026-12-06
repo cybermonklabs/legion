@@ -33,7 +33,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -605,29 +608,104 @@ func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch
 	if scope == "" || scope != cached.scope || branch != cached.branch {
 		cached = windowRulesRead{}
 	}
-	result, err := r.github.BranchRuleChecks(ctx, token, repo.owner, repo.name, branch, windowRulePages, cached.etag, func() {
-		r.rulesMu.Lock()
-		delete(r.rulesCache, repo.full)
-		r.rulesMu.Unlock()
-	})
-	if err != nil {
-		return branchRules{}, err
+	const pageSize = 100
+	var validator string
+	var names map[string]bool
+	var answer branchRules
+	for page := 1; ; page++ {
+		if page > windowRulePages {
+			return branchRules{}, fmt.Errorf("branch rules of %s: more than %d pages", branch, windowRulePages)
+		}
+		path := fmt.Sprintf("/repos/%s/rules/branches/%s?per_page=%d&page=%d", repo.full, url.PathEscape(branch), pageSize, page)
+		var etag string
+		if page == 1 {
+			etag = cached.etag
+		}
+		body, status, header, err := r.github.ReadConditionalWithin(ctx, token, path, etag, 1<<20)
+		if err != nil {
+			return branchRules{}, err
+		}
+		if status == http.StatusNotModified {
+			if etag == "" {
+				return branchRules{}, fmt.Errorf("branch rules of %s: 304 without a validator", branch)
+			}
+			if header.Get("Link") == "" {
+				return cached.rules, nil
+			}
+			// The page may no longer stand alone. Discard the validator and read once
+			// without it, so this pass can discover and read the rest.
+			r.rulesMu.Lock()
+			delete(r.rulesCache, repo.full)
+			r.rulesMu.Unlock()
+			body, status, header, err = r.github.Read(ctx, token, path)
+			if err != nil {
+				return branchRules{}, err
+			}
+		}
+		if err := githubapp.CheckResponse(status, header, body); err != nil {
+			return branchRules{}, fmt.Errorf("branch rules of %s: %w", branch, err)
+		}
+		var rules []struct {
+			Type       string `json:"type"`
+			Parameters struct {
+				Checks []struct {
+					Context       string `json:"context"`
+					IntegrationID int64  `json:"integration_id"`
+				} `json:"required_status_checks"`
+				Tools []struct {
+					Tool string `json:"tool"`
+				} `json:"code_scanning_tools"`
+			} `json:"parameters"`
+		}
+		if err := json.Unmarshal(body, &rules); err != nil {
+			return branchRules{}, fmt.Errorf("branch rules of %s: %w", branch, err)
+		}
+		if rules == nil {
+			return branchRules{}, fmt.Errorf("branch rules of %s: expected a rules array", branch)
+		}
+		// A full page can acquire a successor without its own content changing. Revalidate
+		// only a complete short first page, never rely on a 304 to prove pagination.
+		if page == 1 && len(rules) < pageSize && header.Get("Link") == "" {
+			validator = header.Get("ETag")
+		}
+		if names == nil {
+			names = make(map[string]bool)
+		}
+		for _, rule := range rules {
+			switch rule.Type {
+			case "required_status_checks":
+				for _, check := range rule.Parameters.Checks {
+					names[check.Context] = true
+					answer.addStatusCheck(check.Context, check.IntegrationID)
+				}
+			case "code_scanning":
+				for _, tool := range rule.Parameters.Tools {
+					names[tool.Tool] = true
+				}
+			}
+		}
+		if !strings.Contains(header.Get("Link"), `rel="next"`) {
+			break
+		}
 	}
-	if result.NotModified {
-		return cached.rules, nil
+	delete(names, "")
+	required := make([]string, 0, len(names))
+	for name := range names {
+		required = append(required, name)
 	}
-	rules := branchRulesOf(result)
+	sort.Strings(required)
+	answer.required = required
 	r.rulesMu.Lock()
-	if scope != "" && result.ETag != "" {
+	if scope != "" && validator != "" {
 		if r.rulesCache == nil {
 			r.rulesCache = make(map[string]windowRulesRead, len(r.repos))
 		}
-		r.rulesCache[repo.full] = windowRulesRead{branch: branch, scope: scope, etag: result.ETag, rules: rules}
+		r.rulesCache[repo.full] = windowRulesRead{branch: branch, scope: scope, etag: validator, rules: answer}
 	} else {
 		delete(r.rulesCache, repo.full)
 	}
 	r.rulesMu.Unlock()
-	return rules, nil
+	return answer, nil
 }
 
 // windowReviewArgs are the arguments of every read of a pull request's opinionated reviews, its

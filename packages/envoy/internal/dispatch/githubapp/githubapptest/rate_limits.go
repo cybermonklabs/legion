@@ -1,4 +1,4 @@
-package ratelimittest
+package githubapptest
 
 import (
 	"context"

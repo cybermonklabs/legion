@@ -341,6 +341,66 @@ func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 	}
 }
 
+// Two repositories of one installation share its hourly cap, so a pass posts every failure of both
+// before a success of either, and then their successes in one delivery-rank order. The pass's
+// first repository, o/r, has only successes, at P1 and P2; its second, o/q, has two failures, pull
+// requests whose Dispatch issue was not read, and successes at P0 and P3. No pull request is ready
+// (ci-ok failed at each head), so none holds another and the conflict worker is asked nothing. The
+// heads run against the ranks and o/q's name sorts before o/r's, so neither the heads' order, the
+// repositories' order in the pass nor their names' order is the delivery order. With four posts
+// left in the hour, the pass posts o/q's two failures, its P0 and o/r's P1, and the pass an hour
+// later o/r's P2 and then o/q's P3. Negative control: posting each repository's own plan in turn
+// posts o/r's P1 and P2 before o/q's failures, and the test fails.
+func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	w := &writes{h: h}
+	base := h.Origin.SHA("main")
+	head := func(digit string) string { return strings.Repeat(digit, 40) }
+	holdA, holdB, p3, p2, p1, p0 := head("a"), head("b"), head("c"), head("d"), head("e"), head("f")
+	label := map[string]string{holdA: "o/q #1", holdB: "o/q #2", p0: "o/q #3 (P0)", p1: "o/r #1 (P1)", p2: "o/r #2 (P2)", p3: "o/q #4 (P3)"}
+	issue := func(p int) mergewindow.DeliveryRank {
+		return mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: fmt.Sprintf("ACME-%d", p), Project: "ACME", Priority: &p, BoardRank: "M"}
+	}
+	unread := func(n int) mergewindow.DeliveryRank {
+		return mergewindow.DeliveryRank{Unread: fmt.Sprintf("the Dispatch issue of #%d", n)}
+	}
+	failed := func(p *mergewindow.PullRequest) { p.FailedChecks = []string{"ci-ok"} }
+	open := func(n int, rank mergewindow.DeliveryRank, at string) mergewindow.PullRequest {
+		return pull(n, rank, atHead(at), failed)
+	}
+	prs := map[string][]mergewindow.PullRequest{
+		"o/r": {open(1, issue(1), p1), open(2, issue(2), p2)},
+		"o/q": {open(1, unread(1), holdA), open(2, unread(2), holdB), open(3, issue(0), p0), open(4, issue(3), p3)},
+	}
+	h.Evaluator.Repos = []string{"o/r", "o/q"}
+	h.Evaluator.Load = func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
+		return mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base, RequiredChecks: []string{"ci-ok"}, PullRequests: prs[repo]}, nil
+	}
+	if _, err := h.Store.Pool.Exec(t.Context(), `insert into merge_window_post_attempts (installation, attempted_at)
+		select 'installation:1', $1 from generate_series(1, $2)`, h.Clock.Now().Add(-30*time.Minute), mergewindow.PostsPerHour-4); err != nil {
+		t.Fatalf("spend all but four of the hour's posts: %v", err)
+	}
+	// posts is each create since the last read, in order, as its conclusion and its pull request.
+	posts := func() []string {
+		var lines []string
+		for _, p := range w.since() {
+			lines = append(lines, p.Method+" "+p.Conclusion+" "+label[p.Head])
+		}
+		return lines
+	}
+	h.Pass()
+	if got, want := posts(), []string{"POST failure o/q #1", "POST failure o/q #2", "POST success o/q #3 (P0)", "POST success o/r #1 (P1)"}; !slices.Equal(got, want) {
+		t.Fatalf("the pass with four posts left in the hour posted\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+	h.Clock.Advance(time.Hour)
+	h.Pass()
+	if got, want := posts(), []string{"POST success o/r #2 (P2)", "POST success o/q #4 (P3)"}; !slices.Equal(got, want) {
+		t.Fatalf("the pass an hour later posted\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
 func TestATokenThatCannotWriteChecksPostsNothing(t *testing.T) {
 	t.Parallel()
 	x := newPair(t)

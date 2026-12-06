@@ -1,4 +1,4 @@
-package githubtest
+package githubapptest
 
 import (
 	"strings"

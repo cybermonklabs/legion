@@ -13,8 +13,9 @@ const mergeWindowWatchedAtVersion = 20261205120502
 // TestMigrationAddsMergeWindowWatchedAt runs the shipped files: a pass row stored before the
 // migration takes the migration's time as its watched_at; the release before's statements, which
 // name none of it, still insert, update and read a row, and an insert of theirs gets the insert's
-// time from the default; an evaluator's insert that names watched_at keeps the first time stored,
-// and no later write of either release moves it.
+// time from the default; the evaluator's pending upsert, which names watched_at in its insert
+// alone, keeps the first time stored over a later pass's upsert, and no later write of either
+// release moves it.
 func TestMigrationAddsMergeWindowWatchedAt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -63,11 +64,17 @@ func TestMigrationAddsMergeWindowWatchedAt(t *testing.T) {
 		t.Fatalf("the release before's read: completed %q pending %q (%v), want done and next", completed, pending, err)
 	}
 
-	// The evaluator's insert of its first pass: the first time stored wins.
+	// The evaluator's pending upsert (mergewindow, evaluator.go's repository) at two passes of two
+	// inputs: the first time stored wins.
 	first := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
-	for _, at := range []time.Time{first, first.Add(10 * time.Minute)} {
-		if _, err := store.Pool.Exec(ctx, `insert into merge_window_passes (repo, watched_at) values ('acme/watched', $1) on conflict (repo) do nothing`, at); err != nil {
-			t.Fatalf("the evaluator's insert at %v: %v", at, err)
+	for _, pass := range []struct {
+		pending string
+		at      time.Time
+	}{{"first input", first}, {"second input", first.Add(10 * time.Minute)}} {
+		if _, err := store.Pool.Exec(ctx, `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
+			on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
+			failures = case when merge_window_passes.pending = excluded.pending then merge_window_passes.failures else 0 end`, "acme/watched", pass.pending, pass.at); err != nil {
+			t.Fatalf("the evaluator's pending upsert at %v: %v", pass.at, err)
 		}
 	}
 	if _, err := store.Pool.Exec(ctx, `insert into merge_window_passes (repo, pending) values ('acme/watched', 'input')

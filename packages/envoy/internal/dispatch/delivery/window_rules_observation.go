@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -28,19 +27,17 @@ type branchRules struct {
 	windowApps     []int64
 }
 
-// branchRulesOf is the answer of a read GitHub answered with result.
-func branchRulesOf(result githubapp.BranchRuleResult) branchRules {
-	rules := branchRules{required: result.Required}
-	for _, check := range result.StatusChecks {
-		if check.Context != mergewindow.CheckRunName {
-			continue
-		}
-		rules.windowRequired = true
-		if check.IntegrationID != 0 {
-			rules.windowApps = append(rules.windowApps, check.IntegrationID)
-		}
+// addStatusCheck notes one required_status_checks entry of a rules read (readRules): the context
+// it requires (check) and the App it binds that context to (integration_id), 0 where it names
+// none, which GitHub's schema allows. Only an entry that requires the merge-window check changes b.
+func (b *branchRules) addStatusCheck(check string, integrationID int64) {
+	if check != mergewindow.CheckRunName {
+		return
 	}
-	return rules
+	b.windowRequired = true
+	if integrationID != 0 {
+		b.windowApps = append(b.windowApps, integrationID)
+	}
 }
 
 // recordRulesStatement writes a repository's rules half: $1 the repository, $2 the trunk read, $3
