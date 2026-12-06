@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/reearth/ygo/crdt"
 
@@ -17,7 +18,7 @@ import (
 
 // A document whose stored tree holds a task item whose first paragraph is empty and that holds a
 // block after it loads, the tree written straight into its stored history with no editor, as a
-// document stored before LINUX-2858 holds it: every read answers its text, the item written as
+// document already stored holds it: every read answers its text, the item written as
 // the plain item, the same list with the emptied item's box removed, and the blocks under it and
 // its sibling keep their text and their own boxes, before the room loads and after. A tree the
 // store still refuses, as a crafted client writes it, is still refused.
@@ -26,6 +27,9 @@ func TestAStoredEmptiedTaskHoldingABlockLoads(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service := newSchemaRepairService(database)
+	// A settlement stamps the id the refused callout lacks, which repairs it: it waits an hour,
+	// past every read here, none of which needs one.
+	service.settle = time.Hour
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)

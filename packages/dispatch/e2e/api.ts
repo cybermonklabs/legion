@@ -1404,8 +1404,8 @@ export function quiesceDocuments(options: ApiOptions = {}) {
 
 /**
  * Appends to the document, with no editor, a task item whose first paragraph is empty and that
- * holds a list, `B` under it, as a document stored before LINUX-2858 holds one. Test-only
- * endpoint (mounted when DISPATCH_TEST_HOOKS=1, see run-server.sh).
+ * holds a list, `B` under it, as a document already stored holds one. Test-only endpoint
+ * (mounted when DISPATCH_TEST_HOOKS=1, see run-server.sh).
  */
 export function injectEmptiedTask(id: string, options: ApiOptions = {}) {
   return post("/api/v1/artifacts/{id}/_test/emptied-task", { params: { id } }, options);

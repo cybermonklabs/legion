@@ -111,7 +111,7 @@ func (s *server) injectArtifactNewerContent(w http.ResponseWriter, r *http.Reque
 
 // injectArtifactEmptiedTask appends to the document, with no editor, a task item whose first
 // paragraph is empty and holds a list (docs.InjectEmptiedTaskForTest), so a browser test opens a
-// document whose stored tree already holds one, as a document stored before LINUX-2858 holds it.
+// document whose stored tree already holds one.
 func (s *server) injectArtifactEmptiedTask(w http.ResponseWriter, r *http.Request) {
 	s.injectArtifactForTest(w, r, s.deps.Docs.InjectEmptiedTaskForTest)
 }

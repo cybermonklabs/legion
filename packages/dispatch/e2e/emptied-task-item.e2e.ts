@@ -11,7 +11,7 @@ import { asUser, withAlice } from "./users";
 const PROBE = { intervals: [50, 50, 100, 200, 500] };
 
 /** The list the document's stored text holds once the emptied item is stored: the plain item, the
- *  same list with the emptied item's box removed, with `B` under it keeping its box (LINUX-2858). */
+ *  same list with the emptied item's box removed, with `B` under it keeping its box. */
 const STORED_LIST = "- - [ ] B\n";
 
 /** The document's text as its text route answers it, or the route's refusal: a refused read is

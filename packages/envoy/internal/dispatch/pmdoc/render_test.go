@@ -1065,8 +1065,8 @@ func TestRenderWritesAnEmptyTaskItemAsAnEmptyItem(t *testing.T) {
 // item, checked or not: the same list with the emptied item's box removed, its empty paragraph
 // written as nothing and the next block on its marker's line, since no markdown reads a box before
 // anything but words as a task. Its blocks and its sibling keep their text and their own boxes
-// when the markdown is read back, and every nearby shape keeps the bytes it was written with
-// before (LINUX-2858).
+// when the markdown is read back, and every nearby shape keeps the bytes the renderer writes for
+// it.
 func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 	t.Parallel()
 	sublist := func() *Node {
@@ -1116,7 +1116,7 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 			})
 		}
 	}
-	// Every other shape near it keeps the bytes it was written with before LINUX-2858.
+	// Every other shape near it, at the bytes the renderer writes for each.
 	for _, test := range []struct {
 		name string
 		doc  *Node

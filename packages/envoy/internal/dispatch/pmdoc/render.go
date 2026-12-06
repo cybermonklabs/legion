@@ -639,8 +639,7 @@ func itemWritesOnly(item, block *Node) bool {
 }
 
 func opensWithUnwrittenParagraph(item *Node) bool {
-	children := item.Children
-	return len(children) > 1 && children[0].Type == "paragraph" && len(children[0].Children) == 0
+	return len(item.Children) > 1 && opensWithEmptyParagraph(item)
 }
 
 // opensWithEmptyParagraph reports whether list item item's first paragraph is empty, alone or

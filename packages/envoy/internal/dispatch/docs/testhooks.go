@@ -54,9 +54,9 @@ func (s *Service) InjectUnknownElementForTest(ctx context.Context, artifactID st
 // InjectEmptiedTaskForTest appends to artifactID's live document, with no editor, a task list
 // whose one item's first paragraph is empty and holds a list after it, a task `B` under it: the
 // item Tab, Backspace over a task's words or a paste leaves in the browser editor, written as a
-// document stored before LINUX-2858 holds it. Each block it writes carries an id, so a browser
-// that opens the document stamps none and writes nothing. It is mounted only through Dispatch's
-// test-hook route.
+// document already stored holds it. Each block it writes carries an id, so a browser that opens
+// the document stamps none and writes nothing. It is mounted only through Dispatch's test-hook
+// route.
 func (s *Service) InjectEmptiedTaskForTest(ctx context.Context, artifactID string) error {
 	list := &pmdoc.Node{Type: "bullet_list", Attrs: pmdoc.Attrs{"spread": false}, Children: []*pmdoc.Node{{
 		Type:  "list_item",
