@@ -349,6 +349,52 @@ export const issueStatusScale: Record<IssueStatus, string> = {
 };
 for (const [status, [, background, foreground]] of Object.entries(ISSUE_STATUS_SCALE))
   registerText(`issue status scale: ${status}`, foreground, background);
+/**
+ * One fixed fill for each phase Time per phase draws (`WORK_PHASES` in
+ * `features/project/issues-legion.ts`), in the board's order with Other last: eight from
+ * the Okabe-Ito palette, which readers with each common colour-vision deficiency can tell apart
+ * (https://jfly.uni-koeln.de/color/#pallet), three grays, Retro, Held and Other, and for
+ * Deployment step, Waiting on children and Verifying, the columns #6139, #4592 and #5975 added,
+ * the green, the wine and the olive of Paul Tol's muted palette
+ * (https://sronpersonalpages.nl/~pault/data/colourschemes.pdf).
+ * No two phases share a fill. Each fill is a token of `styles.css`, `--color-phase-<phase>`,
+ * whose swatch in each scheme `PHASE_COLORS` names: the same in both colour schemes but Waiting
+ * on a person's, black on a light page and white on a dark one. Queue holds no hours, so it has
+ * no fill. No text is drawn on these fills - every name stands beside its swatch - so no contrast
+ * pair is registered for them.
+ */
+export const PHASE_COLORS = {
+  "phase-design": pair(P.PHASE_DESIGN),
+  "phase-planning": pair(P.PHASE_PLANNING),
+  "phase-implementing": pair(P.PHASE_IMPLEMENTING),
+  "phase-testing": pair(P.PHASE_TESTING),
+  "phase-reviewing": pair(P.PHASE_REVIEWING),
+  "phase-step": pair(P.PHASE_STEP),
+  "phase-accepting": pair(P.PHASE_ACCEPTING),
+  "phase-retro": pair(P.PHASE_RETRO),
+  "phase-merging": pair(P.PHASE_MERGING),
+  "phase-verifying": pair(P.PHASE_VERIFYING),
+  "phase-awaiting-children": pair(P.PHASE_AWAITING_CHILDREN),
+  "phase-awaiting-person": pair(P.PURE_BLACK, P.PURE_WHITE),
+  "phase-held": pair(P.PHASE_HELD),
+  "phase-other": pair(P.PHASE_OTHER),
+} as const satisfies Readonly<Record<string, ColorPair>>;
+export const legionPhaseFill = {
+  design: "bg-phase-design",
+  planning: "bg-phase-planning",
+  implementing: "bg-phase-implementing",
+  testing: "bg-phase-testing",
+  reviewing: "bg-phase-reviewing",
+  step: "bg-phase-step",
+  accepting: "bg-phase-accepting",
+  retro: "bg-phase-retro",
+  merging: "bg-phase-merging",
+  verifying: "bg-phase-verifying",
+  awaiting_children: "bg-phase-awaiting-children",
+  awaiting_person: "bg-phase-awaiting-person",
+  held: "bg-phase-held",
+  other: "bg-phase-other",
+} as const;
 export const tableFilterActive = "bg-badge-info-raised text-filter-active-ink";
 registerText(
   "active table filter",

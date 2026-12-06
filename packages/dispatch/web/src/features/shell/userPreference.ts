@@ -9,7 +9,10 @@ import { whoAmIQuery } from "../../api/queries";
  *  ordered, how wide the reading pane is, and which bands they folded shut
  *  (`inbox.folded-groups`, one set per grouping). Its filters, sort, grouping and the switch
  *  between the Inbox and what they have dismissed out of it are in the address instead, so a
- *  link carries them. */
+ *  link carries them. The Issues tab keeps the views the person saved, each project's under its
+ *  key (`project.saved-views`, read by `readSavedViews` in `features/project/issues-views.ts`),
+ *  and whether Time per phase draws each phase's share or its hours (`project.phase-hours`:
+ *  `share` or `hours`). */
 export type UserPreference =
   | "inbox.folded-groups"
   | "inbox.pane-width"
@@ -23,6 +26,8 @@ export type UserPreference =
   | "project.board-lanes"
   | "project.issue-filters"
   | "project.issue-view"
+  | "project.phase-hours"
+  | "project.saved-views"
   | "search.recents"
   | "shell.margin"
   | "shell.margin-width"
@@ -156,7 +161,10 @@ interface Held<T> {
  * A write whose value is the one already stored is not made, so a caller whose `read` folds
  * several stored values into one never writes a value over itself. With no signed-in login a
  * write stores nothing and reaches the readers of this tab alone. A write the browser refuses
- * throws from `setItem` and changes nothing.
+ * throws from `setItem` and changes nothing. A value that two tabs of the browser each change a
+ * part of is read as stored at the moment of the write, and handed whole to the setter, as
+ * `useSavedViews` (`features/project/issues-views.ts`) does: a value made from the copy a reader
+ * holds would drop what another tab wrote meanwhile.
  */
 export function useUserPreference<T>(
   preference: UserPreference,

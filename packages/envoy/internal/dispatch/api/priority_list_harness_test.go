@@ -26,15 +26,20 @@ import (
 // TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill,
 // TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns,
 // TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant,
-// TestNoListingRequestReadsMoreOnTheGenericPlan and TestNoListingShapeReadsMoreThanMainsText, and
-// TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart.
+// TestNoListingRequestReadsMoreOnTheGenericPlan and TestNoListingShapeReadsMoreThanMainsText,
+// TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart and
+// TestAPriorityListSortedByClosedAtAnswersInCloseOrderOnEitherSideOfTheFill.
 
-// listingStatements are the statement texts the issue listings of the present send: each
-// version's twelve (listingTextsV1, listingTextsV2), the four shapes walked, as read from
-// priority_members (the stored texts, which the server sends once that fill is done, and only for
-// a request that names an `advances` key), and as read from priority_members and issue_resolved
-// (the resolved texts, which it sends in their place once the fill of issue_resolved is done too).
-var listingStatements = slices.Concat(listingTextsV1.statements(), listingTextsV2.statements())
+// listingStatements are the statement texts the issue listings of the present send that these
+// tests read: each version's twelve of the listing's own order (listingTextsV1, listingTextsV2),
+// the four shapes walked, as read from priority_members (the stored texts, which the server sends
+// once that fill is done, and only for a request that names an `advances` key), and as read from
+// priority_members and issue_resolved (the resolved texts, which it sends in their place once the
+// fill of issue_resolved is done too), and the twelve of /api/v1's Done order, newest close first
+// (issueListTextsBySort[issueSortClosedAtDescending], which the Issues tab's Done reads a page
+// of).
+var listingStatements = slices.Concat(listingTextsV1.statements(), listingTextsV2.statements(),
+	issueListTextsBySort[issueSortClosedAtDescending].statements())
 
 // statements are texts' twelve texts, the four shapes of each source.
 func (texts listingTexts) statements() []string {

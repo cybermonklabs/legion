@@ -1889,7 +1889,7 @@ What the two processes share, and what each keeps to itself:
   — finds the period already served and logs the same skip: each runs once per period across the processes.
   A row per lease and period is what keeps two builds whose interval for one loop differs from each running on every tick after the other's pass: the processes at one period make one pass per period between them, whatever the processes at another period do.
 
-- The three leased woken loops, the reference excerpts, the edit notices and the Legion facts (lease `legion-facts`), take their lease with no period:
+- The four leased woken loops, the reference excerpts, the edit notices, the Legion facts (lease `legion-facts`) and the eval day rows (lease `eval-days`, `evals.Store.RunRefresher`, whose first pass in a process also seeds every project's evals), take their lease with no period:
   a process that finds it held tries again until a pass of its own runs, since the other process's pass may have read before the change that woke this one.
   The suggestion outcome sweep takes no lease at all:
   each of its pages holds the `suggestion_outcome_cursor` row `for update`, which serialises two processes by itself (Background loops, below).
@@ -1898,7 +1898,7 @@ What the two processes share, and what each keeps to itself:
 - The embeddings `project_key` fill (lease `embeddings-project-key-fill`, `api.RunEmbeddingProjectKeyFill`) is leased and is no loop of a cadence: it is one pass of one to two hours that labels the rows stored before migration `20261109120000`, started once at boot, and it takes its lease with no period because the cursor row of `20261109120100` says when there is nothing left to do, so the process of a roll that finds the lease held logs the skip and fills nothing.
   That process then tries for the lease again every five minutes until that cursor row reads done, so a holder killed mid-pass costs the labelling one wait rather than lasting until something next boots, and each process's goroutine and its lease-pool connection go back for good once the rows are labelled.
   The search items fill (lease `search-items-fill`, `api.RunSearchItemsFill`, Search below) is leased the same way and for the same reason: it is one pass that writes the row of every searchable item stored before migration `20261201082432`'s triggers, and the record of `search_items_fill` says when it is done.
-  Twenty-five names are leased in all: the sixteen leased loops of the two items above, the CI reconcile among them, the CI verify loop (`ci-verify`, taken only by a verify pass that lists a request to answer), one per durable for its intake's take-over (the two delivery durables and the Legion state intake's `legion-state-events`), the two fills, the boot's one-time parent status fix (lease `parent-status-fix`, `api.RunParentStatusFixAtBoot`), the merge window reconcile (lease `merge-window-reconcile`, Merge window, above) and the merge window's evaluator (lease `merge-window`, The `merge-window` check run, above), and the lease pool holds a connection for each of those callers, for each of the six callers of the three intakes' holds and for each of the two callers of the keyword fill's hold, thirty-three (`store.LeasePoolSize`'s comment in `internal/dispatch/store/pool.go` lists the names; every caller reserves its connection by name at boot and `store.LeaseCallers.Complete` refuses to serve unless the reservations are exactly the pool's size).
+  Twenty-six names are leased in all: the seventeen leased loops of the two items above, the CI reconcile among them, the CI verify loop (`ci-verify`, taken only by a verify pass that lists a request to answer), one per durable for its intake's take-over (the two delivery durables and the Legion state intake's `legion-state-events`), the two fills, the boot's one-time parent status fix (lease `parent-status-fix`, `api.RunParentStatusFixAtBoot`), the merge window reconcile (lease `merge-window-reconcile`, Merge window, above) and the merge window's evaluator (lease `merge-window`, The `merge-window` check run, above), and the lease pool holds a connection for each of those callers, for each of the six callers of the three intakes' holds and for each of the two callers of the keyword fill's hold, thirty-four (`store.LeasePoolSize`'s comment in `internal/dispatch/store/pool.go` lists the names; every caller reserves its connection by name at boot and `store.LeaseCallers.Complete` refuses to serve unless the reservations are exactly the pool's size).
   The delivery live hub, the event-stream relay, the process's shared listener connection, with the document rooms' room sync and the woken loops' wakes on it, the document rooms' timers and the GitHub rate reading stay per-process by design (below), the embedding queue and the task progress reconciliation claim their own work, the outbox publishes under its hold (above), and the keyword fill writes under a hold of its own (Background loops, below);
   the embedding queue's coverage pass runs in every process with no lease, each of its steps safe beside another process's, and only the processes whose embedder has the one active identity embed or drop a vector (Search, below);
   the search items worker runs in every process with no lease, since each of its batches takes the one transaction lock every writer of `search_items` takes (Background loops, below);
@@ -2106,12 +2106,12 @@ During the roll that releases this behaviour, processes of the earlier build beh
 Every change this build writes still notifies `dispatch_doc_changed`, which the earlier build reads, and an issue that the earlier build closes still closes this build's rooms through the trigger.
 
 **Each process holds its own connections, so a second process doubles them.**
-Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a serving process opens at most 64 + 33 + 8 + 4 + 2 + 2 + 1 + 2 + 2 + 1 + 5 = 124 connections to Postgres (`store.ConnectionsPerProcess`):
+Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a serving process opens at most 64 + 34 + 8 + 4 + 2 + 2 + 1 + 2 + 2 + 1 + 5 = 125 connections to Postgres (`store.ConnectionsPerProcess`):
 
 | Pool | Connections | What takes them |
 | --- | --- | --- |
 | Shared (`sharedPoolSize`) | 64 | Requests, settlements, and the document writers that hold a room's lock on a connection of their own (`lockRoom` through `withRoomLock`: snapshots, prunes, deletions). |
-| Leases (`store.LeasePoolSize`) | 33 | The periodic maintenance loops' once-overall leases (`duty.Exclusive`), the Legion facts, the CI verify loop's lease, the merge window reconcile's and the merge window evaluator's leases, the embeddings `project_key` fill, the search items fill, the display tree fill and the boot's one-time parent status fix among them, the intakes' holds (`duty.Hold`), the two delivery intakes' and the Legion state intake's, and the keyword fill's hold with the fill's batches, one per caller that can be inside a lease or a hold statement at once (`store.LeaseCallers`). |
+| Leases (`store.LeasePoolSize`) | 34 | The periodic maintenance loops' once-overall leases (`duty.Exclusive`), the Legion facts, the eval day rows, the CI verify loop's lease, the merge window reconcile's and the merge window evaluator's leases, the embeddings `project_key` fill, the search items fill, the display tree fill and the boot's one-time parent status fix among them, the intakes' holds (`duty.Hold`), the two delivery intakes' and the Legion state intake's, and the keyword fill's hold with the fill's batches, one per caller that can be inside a lease or a hold statement at once (`store.LeaseCallers`). |
 | Room appends (`roomAppendsPoolSize`) | 8 | The document rooms' batches of browser updates; `application_name=dispatch-room-appends`. |
 | Rooms (`RoomsPoolSize`) | 4 | Document loads; `application_name=dispatch-rooms`. |
 | Compaction (`compactionPoolSize`) | 2 | A document's compaction: the read transaction of the rows it folds, and its write back under the document's lock (`Pool.Compaction`); `application_name=dispatch-compaction`. |
@@ -2122,7 +2122,7 @@ Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a se
 | Registry (`registryPoolSize`) | 1 | Held for the life of the process: the heartbeat that stamps its row in the registry of live server processes every 5 seconds (`processes.Register`). |
 | Listeners (`listenerConnections`) | 5 | What the process may hold at once, each on a connection of its own: the events outbox's `LISTEN` on `dispatch_events` and `dispatch_duty_holds`, the shared listener hub the document rooms' room sync and the woken background loops wait on, and the document rooms' NOTIFY sender, each held for the life of the process, and the delivery hub's and the event stream relay's, each held only while something subscribes to them. |
 
-Two processes at their ceiling hold 248, past a default Postgres's `max_connections` of 100, so size the database's limit for both, with whatever else uses that database counted in, before the second process starts.
+Two processes at their ceiling hold 250, past a default Postgres's `max_connections` of 100, so size the database's limit for both, with whatever else uses that database counted in, before the second process starts.
 
 **A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
 the server stamps each connection's accept time and answers the first request it reads at that age or later with `Connection: close`, and a request carrying an `Upgrade` header, a websocket handshake, keeps its connection.
@@ -2377,7 +2377,7 @@ Dispatch's background loops come in three shapes, so that a database nobody writ
 
 **Woken loops** run a pass at start and then only when a Postgres notification says their work may have changed, or when a due time their last pass asked for comes round.
 With nothing written and nothing due they hold no timer and send no statement.
-The loops that run passes (`duty.RunWoken`) start two passes no closer together than a gap of their own: for the four that replaced a ticker (the embedding queue, the reference excerpts, the edit notices and the suggestion outcomes) the period of that ticker, so under load each runs no more often than it did; the Legion facts consumer, which replaced none, states its own below and in its package.
+The loops that run passes (`duty.RunWoken`) start two passes no closer together than a gap of their own: for four of them (the embedding queue, the reference excerpts, the edit notices and the suggestion outcomes) the gap its bullet below states, so under load each runs no more often than once a gap; the Legion facts consumer and the eval day-row refresher state theirs below and in their packages.
 
 - The embedding queue (`embedqueue.Run`) scans when a write enqueues a row:
   the issue trigger's `embeddings_enqueue` (migration `0151`) and each indexer's `embeddings_enqueue_window` (migration `20261102233625`) notify `dispatch_embeddings` for a new row or a text whose hash changed, and a write that leaves the text as it was notifies nothing.
@@ -2420,10 +2420,17 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   The second process's page waits on the row and then reads the cursor the first advanced, so it judges what the first did not rather than the same page twice, and no wake is given up to another process's pass.
 
 - The delivery settings both GitHub intakes route by are one cache per process (`delivery.SettingsCache`), read at start and again when `delivery_settings` changes:
-  `delivery_settings_changed` notifies `dispatch_delivery_settings` (`0156`) for a change to any column but the freshness ones every GitHub event and reconcile pass rewrite.
+  `delivery_settings_changed` notifies `dispatch_delivery_settings` (`0156`, `20261120111107`) for a change to any column but the freshness ones every GitHub event and reconcile pass rewrite and who saved the settings and when (`updated_by`, `updated_at`).
   A settings change reaches a running intake without a restart, and neither intake reads the row per message or on a timer;
   a read that fails is tried again 30 s later.
-  The release before this one polls the row every 30 s and may run beside it during a roll.
+
+- The eval day-row refresher (`evals.Store.RunRefresher`, lease `eval-days`) keeps every project's `eval_days` true to its inputs.
+  It is woken by `delivery_changes`, which every delivery table's trigger notifies (`0100`), and the triggers of `issue_facts`, `issue_filings` and the eval tables notify as they record their changes in the change log's outbox (`20261117100001`), and by `dispatch_events`.
+  No gap holds a pass a change woke: at most one pass runs and at most one is owed, so a change that commits while a pass runs earns the one pass after it, which starts as soon as the running one ends, and any number of changes during a pass earn that one pass.
+  The background work no change asks for, a batch of the walks, the daily tick and the prune of the change log, runs in a pass that starts at least 10 s after the last one that began a batch (`evals.RefresherGap`); a pass in between does its changes' work alone and asks for one at the gap's end.
+  A batch's walks stop between two days whenever a wake is owed, once the pass has built a day, so a change waits behind one day's build rather than a whole batch; the owed pass builds the days the batch has left after its changes' work, so each walk still builds up to a whole batch per 10 s, whether the wake was a change's or the echo of the refresher's own writes.
+  The first pass of each process seeds every project's evals (`evals.Store.Ensure`, the catalogue this build states), and each later pass every project no seed has reached (one made by SQL), each project whose seed failed, and each whose seed was refused because its `evals-md` is a file once that artifact is a document again.
+  A pass first moves the outbox's pending changes into the change log (`delivery.DrainPending`), then reads the changes and the events after its two cursors (`eval_days_cursor`, `20261117100021`), the events at or below the safe horizon as the suggestion outcome sweep reads them, and rewrites each day they name (`internal/dispatch/evals/refresher_work.go` lists what each change touches).
 
 - The Legion facts consumer (`legionfacts.Run`, lease `legion-facts`) keeps each project's `issue_facts` and `issue_filings` true to their inputs, and holds no timer that rewrites a row.
   It is woken by `dispatch_events`, by `dispatch_legion_state`, which the Legion state intake sends for each batch of state events it applies and each whole read, by `delivery_changes`, by `dispatch_workflow_plans` and by `dispatch_workflow_runs` (below), and reads the events after its cursor up to the safe horizon it reads once (`events.Horizon.SafeOrAwait`, which waits on no open transaction past a process's first pass), the intake's observations and the delivery changes (`issue_facts_cursor`).
@@ -2475,16 +2482,16 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
 
 The leased woken loops take their lease with no period.
 A process that finds it held tries again
-— every 2 s for the excerpts, every 5 s for the edit notices, every 10 s for the Legion facts, plus up to a tenth again (`duty.WokenLoop.Retry`)
+— every 2 s for the excerpts, every 5 s for the edit notices, every 10 s for the Legion facts, every 10 s for the eval day rows, plus up to a tenth again (`duty.WokenLoop.Retry`)
 — until a pass of its own runs, because the other process's pass may have read before the change that woke this one.
 
 **Boot passes** run once at start:
 
 - The drain of the delivery change log's outbox (`delivery.DrainPending`, `20261117100001`) runs once, before the process serves, with no lease: two drains take turns on the change log's lock and move each pending change once.
-  A Legion facts pass moves every pending change right after its commit, and the delivery live hub drains before each read of the change log.
+  An eval write records its changes in the outbox and moves one batch of it, the lowest ids first, right after its commit, a Legion facts pass moves every pending change right after its commit, and the delivery live hub drains before each read of the change log.
   A pending row left by a writer killed between its commit and its drain is moved by the next drain of any process, or else by the next process's boot before it serves (`delivery.DrainPending` states the bound).
-  This drain is that boot's: it moves what such a write left while no process was alive, logs `dispatch: moved the delivery changes left pending into the change log` with `moved=<n>` when it moved any, and its own notification wakes every hub listening by then.
-  A drain that fails is logged and the boot goes on, since the hub and the Legion facts passes drain again.
+  This drain is that boot's: it moves what such a write left while no process was alive, logs `dispatch: moved the delivery changes left pending into the change log` with `moved=<n>` when it moved any, and its own notification wakes every hub listening by then; this process's refresher reads the moved changes on its first pass.
+  A drain that fails is logged and the boot goes on, since the hub, the refresher, the eval writes and the Legion facts passes drain again.
 
 - The embedding coverage pass (`embedqueue.Cover`, Search below) runs once, with no lease.
   Its identity steps and the step that records each issue's inputs (`recordIssueSources`) run again after it:
@@ -3741,9 +3748,65 @@ Migration `20261117100000_issue_facts` creates `issue_facts`, one row of each is
 Migration `20261117100003_issue_facts_computed` creates `issue_facts_computed`, the build that last read each project whole (`main.buildCommit`, or the process's own build name where the image build stamped none).
 Migration `20261117100007_issue_filings` creates `issue_filings`, each issue a Legion session filed, with its filer's role, issue and phase, its class and its current tree root, and `issue_filings_day`, `issue_filings_filer` and `issue_filings_written_build`.
 Migration `20261117100001_delivery_changes_pending` creates the change log's outbox, `delivery_changes_pending`, with the function `delivery_changes_drain` that moves its rows into `delivery_changes` under the change log's lock, a batch at a time, and the plain function `delivery_change_log_pending` that the tables' trigger functions call to record a change there: it inserts one pending row, notifies `delivery_changes` and answers the row's id as a `bigint`, taking no lock.
-It widens `delivery_changes_kind_check` to the kinds `issue_facts` and `issue_filings`, and to the three eval kinds, whose triggers a later release adds, in two statements of its one transaction, which drop the check and add it again `not valid`, so no moment passes with the column unchecked.
+It widens `delivery_changes_kind_check` to the kinds `issue_facts` and `issue_filings`, and to the three eval kinds, whose triggers migrations `20261117100012` to `20261117100014` add (below), in two statements of its one transaction, which drop the check and add it again `not valid`, so no moment passes with the column unchecked.
 Migrations `20261117100002_issue_facts_changes` and `20261117100019_issue_filings_changes` add the triggers `issue_facts_changed` and `issue_filings_changed`, which record each changed row as one pending change (`issue_facts`: the project, the issue and its close time before and after; `issue_filings`: the project, the filed issue and its filing time before and after), and record none for an update that moves only `updated_at`.
 New tables and triggers on them, and a check constraint dropped and added again `not valid` on `delivery_changes`, which scans no row, so the migration holds `ACCESS EXCLUSIVE` on the table for the catalogue change alone: the previous release neither reads nor writes the new tables, writes only the kinds the old constraint admitted, and each census answers `0`.
+
+Migration `20261117100005_eval_registry` creates the eval registry's three tables, where an eval's id is `<project_key>/<slug>`:
+`eval_versions`, one row per version of an eval's definition, keyed by `(eval_id, version)`, with `eval_versions_project` on `(project_key, eval_id, version desc)`, a foreign key to `projects` that deletes a project's versions with the project, and the view `evals_current`, the newest version of each eval;
+`eval_series`, one row per version of one series of an eval, keyed by `(eval_id, series, version)`, with the view `eval_series_current`, the newest version of each series;
+and `eval_readings`, one row per value logged under an eval, keyed by `id`, with `eval_readings_row` on `(eval_id, row_kind, row_key, measured_at desc)` over the readings no correction replaced, and the unique `eval_readings_replaces` on `replaces`, so a correction names a stored reading and a reading is corrected once.
+No write updates a version: a change of a definition or of a series writes the next version.
+The one update of a reading is the `superseded_at` that its correction sets, and a check refuses a reading with neither a value nor the reason it has none (`eval_readings_value_or_reason`).
+The package `internal/dispatch/evals` writes these tables (`Store.Register`, `Store.WriteReadings` and the catalogue seed, `Store.Ensure`) and reads them.
+The seed runs in the transaction that creates a project and in the eval day-row refresher's passes (Background loops, above), so every project holds the catalogue's computed evals; no route of this build registers an eval or writes a reading, and `GET /api/v1/projects/{key}/evals/{slug}/items` reads them.
+The foreign key takes `SHARE ROW EXCLUSIVE` on `projects` for the migration's short transaction, so a project write waits for it and a project read does not.
+Nothing existing is read or rewritten, the previous release neither reads nor writes the new tables, and the census answers `0`.
+
+Migration `20261117100006_eval_days` creates the stored per-day aggregates of every eval, which a window read of an eval folds:
+`eval_days`, one row per owner, eval, writer, deploy repository, series, repository and day, keyed by `(project_key, eval_id, writer, deploy_repo, series, repo, day)`, with `eval_days_window` on `(project_key, repo, day)` and `eval_days_stamps` on `(project_key, eval_id, writer, day)`, both over the listed rows, and a check that each `eval_id` starts with its `project_key` and `/`;
+`eval_day_members`, the day and the repository each item a family of day rows counted was last counted in, keyed by `(project_key, family, deploy_repo, row_key)`, with `eval_day_members_day` on `(project_key, family, day)` and the partial `eval_day_members_shipped` on `(project_key, shipped_by)`;
+`eval_days_owed`, each project's day of a family whose rows count an item that a write of another day took from them, keyed by `(project_key, family, day)`;
+`eval_day_owners`, one row per owner key the day rows have held (the key, its repository, its sharers and its lists, with `eval_day_owners_repo` on `lower(repo)`), which the `eval_days` change trigger (`20261117100014`) records the first time a statement writes a row of the key;
+and `eval_days_defaults`, each project's published default repository, with a foreign key to `projects` that deletes the row with its project.
+It also creates the function `eval_owner_readers`, the readers of a key that carries lists under the published defaults, each with whether it reads the key through the repository, and the two views every read of a project's day rows takes its keys from: `eval_project_repos` (today the project's published default) and `eval_project_owners` (the project's own key, the plain owner key of each sharers set of the repository it publishes less those that hold the project, and each key that carries lists whose readers hold it, each with `via`).
+`eval_days`, `eval_day_members` and `eval_days_owed` hold an owner key as well as project keys, so none of the three references `projects`: the trigger `eval_days_project_deleted` deletes a project's own rows of them when the project goes, and leaves a repository's, which belong to no project.
+No project key starts with `:` (`projects_key_check`, `^[A-Z][A-Z0-9]{1,9}$`, `0001`), so an owner key never names a project.
+`eval_days` is stored with `fillfactor = 80`, and autovacuum vacuums it after every 1,000 inserts with its index cleanup on.
+The migration's header gives the measurements behind both settings.
+The day builders of `internal/dispatch/evals` (`delivery_days.go`, `legion_days.go`, `Store.WriteUnownedP0Day`) and its readings write store rows in the first four tables, and its window reads read them (`DayWindowIn`, `EvalDaysIn`, `CountedIn`): the eval day-row refresher runs the day builders (Background loops, above), and `GET /api/v1/projects/{key}/evals/{slug}/items` reads the rows and their members.
+The refresher publishes each project's default repository in `eval_days_defaults` in a page's commit (`internal/dispatch/evals/defaults.go`), so a person's write of a default repository moves no read until that commit, and a read of a project folds its own rows and the owner keys the published defaults make it read (`eval_project_owners`).
+The foreign key and the trigger take `SHARE ROW EXCLUSIVE` on `projects` for the migration's short transaction, so a project write waits for it and a project read does not.
+Nothing existing is read or rewritten, the previous release neither reads nor writes the new tables, and the census answers `0`.
+
+Migrations `20261117100012_eval_readings_changes`, `20261117100013_eval_versions_changes` and `20261117100014_eval_days_changes` add the triggers that record each write of an eval's readings, versions and day rows as a pending change in the change log's outbox, `delivery_changes_pending`, through `delivery_change_log_pending` (`20261117100001`), which takes no lock.
+The kinds are `eval_readings`, `eval_versions` and `eval_days`, with the project key in `repo` and the eval id in `ref`.
+`eval_readings_changed`, a statement trigger after insert on `eval_readings`, records one change of each eval a transaction writes readings of, spanning their `measured_at`: every later statement of the transaction widens the same pending row, whose id the transaction-local setting `dispatch.eval_readings_pending` keeps.
+`eval_versions_changed` and `eval_series_changed`, row triggers after insert on `eval_versions` and `eval_series`, record one `eval_versions` change of each version, with no span.
+On `eval_days`, three statement triggers, after insert, update and delete, record through `eval_days_change_log` one change of each eval a transaction writes or deletes day rows of, spanning midnight UTC of the first and the last day those rows hold.
+They ignore `updated_at` and `built_by` when they compare an updated row with the row before it, and they record the cause the transaction names in `dispatch.eval_days_cause` as `run_kind`.
+The change of an owner key's row is recorded once for each project whose read folds that row, under the project's key, and the first write of a key records the key in `eval_day_owners`.
+Only `20261117100001` defines `delivery_changes_kind_check`, and it admits the three kinds already, so these migrations change no constraint.
+Only `internal/dispatch/evals` inserts rows into these tables: the seed writes versions and the eval day-row refresher writes day rows, whose triggers record their changes, and no route of this build writes a reading.
+No live view reads the three kinds (`touchedBy`, `internal/dispatch/api/delivery_live_hub_intake.go`).
+Each `create trigger` takes `SHARE ROW EXCLUSIVE` on its table for the migration's short transaction, which holds the table's writes and no read.
+The three migrations read and rewrite no stored row, the previous release writes none of these tables, and each census answers `0`.
+
+Migration `20261117100021_eval_days_refresher` creates twelve tables that hold the state of a day-row refresher of the eval registry and of its rebuilds:
+`eval_days_cursor`, keyed by `name`, a position in a log (`position`, with `at` and `updated_at`);
+`eval_days_walks`, keyed by `(family, project_key)`, the first day a walk over a family's days has not built (`next_day`) and the build that last moved the walk;
+`eval_days_serving`, keyed by `(family, project_key)`, the build whose rules built a family's stored day rows and the first day those rows are not whole through;
+`eval_days_settings`, at most one row (`singleton`), the delivery settings the stored delivery and CI day rows stand built under, the deploy repository, and the repositories whose rows are kept, each with its start day;
+`eval_rebuilds`, keyed by a generated `id`, each rebuild's reason, build and state, with the unique partial index `eval_rebuilds_building`, so at most one rebuild is `building`;
+`eval_rebuild_walks`, `eval_rebuild_firsts` and `eval_rebuild_reverify`, each keyed by the rebuild's id first: how far each walk of a rebuild has built, each series' first input day a walk found, and each day the rebuild must build again;
+and `eval_rebuild_days`, `eval_rebuild_members`, `eval_rebuild_range_figures` and `eval_rebuild_day_figures`, each keyed by the rebuild's id and the key of the row it stands for, with `op` `u` for a row to write and `d` for one to delete.
+It also creates two functions and seven statement triggers, three on `eval_days` and four on `eval_day_members`, that record in `eval_rebuild_reverify` each day of computed rows or members that a statement wrote, deleted or moved, where a walk of the `building` rebuild has built that day already.
+While no rebuild is `building`, a trigger costs its statement one probe of `eval_rebuilds_building` and writes nothing.
+The eval day-row refresher writes these tables and begins and flips the rebuilds (`internal/dispatch/evals/refresher.go`, `rebuild.go`), but for `eval_rebuild_range_figures` and `eval_rebuild_day_figures`, which no code of this build writes.
+The window reads of `internal/dispatch/evals` read two of them, `eval_days_serving` (`BuiltIn`) and `eval_days_settings` (`DeployRepoIn`, and `BuiltSettingsIn`, which the items route reads).
+None of the tables holds a foreign key.
+The triggers take `SHARE ROW EXCLUSIVE` on `eval_days` and `eval_day_members` for the migration's short transaction, which holds the two tables' writes and no read.
+Nothing existing is read or rewritten, the previous release neither reads nor writes the new tables, and the census answers `0`.
 
 Migration `20261127133240_delivery_changes_drain_at` replaces `delivery_changes_drain` so each moved row takes its `at` from the database clock under the change log's lock.
 This keeps a delayed outbox row from aging out before a change with an earlier sequence.
@@ -3751,6 +3814,13 @@ The migration changes one function without reading or rewriting any stored row, 
 
 Migration `20261128041128_issue_facts_plan_tuples` adds `issue_facts.plan_tuples` and `issue_facts.run_tuples`, each `bigint not null default 0`: the counts of the tuples of the issue's plans and of its runs that the row's computation read, which the Legion facts consumer compares with the counts now to find a plan or run write whose `dispatch_workflow_plans` or `dispatch_workflow_runs` notification it never heard (Background loops, above).
 A column with a constant default is a catalogue change that rewrites no row, so the migration holds `ACCESS EXCLUSIVE` on `issue_facts` for its one `alter table` alone; a row it leaves at `0` is written again by the first whole read of each project under the new build, and its census answers `0`.
+
+Migration `20261120111107_delivery_settings_bookkeeping` replaces the body of `delivery_settings_changed` (`0100`, `0156`) so that it ignores `updated_by` as it ignores the freshness columns and `updated_at`:
+a save of the delivery settings with the same values by another person logs no settings change and sends nothing on `dispatch_delivery_settings`, since no day row, delivery window or intake reads who saved them.
+Every other column logs and announces as before, and every insert and update still sends `delivery_freshness`.
+Both builds of a roll read the change log as before: a settings change is still a `settings` row with no repository, which the release before this one, which keeps no eval day rows, answers by marking every delivery view of its live hub, and this one by marking its views too and rewriting what the change moves, and a save of `updated_by` alone moved nothing either reads.
+`0106`'s trigger calls the function by name, so every save by either build runs the new body once it commits.
+It locks no table and rewrites no row, and its census answers `0`.
 
 Migration `20261120222732_block_refs_to_source` creates `block_refs_to_source` on `block_refs (to_kind, to_id, ((artifact_id)::text))`, and `20261120222733_drop_block_refs_to` drops `0121`'s `block_refs_to` on `(to_kind, to_id)` behind it.
 `heldByABlock`'s probe of `block_refs` (`refs/graph.go`) compares all three columns, and through `block_refs_to` it read every block link into the node once for each document that mentions it and filtered the source document: 999,000 rows removed for an issue that 1,000 documents mention in their text and in two blocks each.
@@ -3964,6 +4034,13 @@ Migration `20261117100023_delivery_run_jobs_named` builds `delivery_run_jobs_nam
 `delivery.ListRunJobsForRuns` reads deploy jobs by name through this index in an index-only scan, which skips heap pages that the visibility map marks all-visible.
 The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), so ordinary reads and writes of jobs can continue.
 If a failed build leaves an INVALID index of that name on `delivery_run_jobs`, the runner drops it with `DROP INDEX CONCURRENTLY` before it builds the index again on the next attempt or boot.
+Its census answers `0`: this non-unique index refuses and rewrites no row.
+
+Migration `20261117100020_delivery_runs_pull_request` builds `delivery_runs_pull_request` on `delivery_runs (repo, pr_number) where pr_number is not null`, the PR-checks runs alone, so a deploy run writes nothing to it.
+A PR-checks run counts for the project its pull request counts for, so a change of the pull request (its first row, a new `issue_key`, an issue deleted under it) moves which project counts each of its runs, on whatever day the run started: the eval day-row refresher reads those runs by the pull request's repository and number (`evals.Store.deliveryItemDays`), one descent of this index for each pull request a page of changes names, where the read without it was every PR-checks run the repository holds, through `delivery_runs_kind_started_at`.
+At ten times INFRA's run rate, 160,000 runs of which about three in four are PR-checks runs, it holds about 120,000 entries, 1,168 kB as measured on Postgres 18.
+The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), because the intake and the reconcile write `delivery_runs` for every run they store: a concurrent build takes `SHARE UPDATE EXCLUSIVE`, which no ordinary read or write of a run waits for.
+If a failed build leaves an INVALID index of that name on `delivery_runs`, the runner drops it with `DROP INDEX CONCURRENTLY` before it builds the index again on the next attempt or boot.
 Its census answers `0`: this non-unique index refuses and rewrites no row.
 
 Migration `20261101182508_search_term_queue` creates `search_term_queue`, the items whose search text has changed since each project's word counts were last written.
@@ -4504,8 +4581,8 @@ It gives that one value, which nothing changes after the read (`refs.Renames`), 
 A read that fails is logged at ERROR and counted as a failure of the pass below, and the server then serves with no pairs.
 
 Before it serves, the boot writes the new name of each pair in place of the old name in every stored repository field of Dispatch (`store.RewriteRenamedRepositories`, a boot task bounded at 30 s), but for the fields it never writes (below).
-It writes twenty-three lines of fields in this order, each line in one transaction:
-`issues.repo`, `projects.default_repo`, `issue_facts.repo`, `check_results.commit_repo`, `issue_external_links.url`, `pull_request_heads.repo` and `.url`, `pull_request_closes.repo`, `pull_request_reads_owed.repo`, `pull_request_link_reads.repo`, `pull_request_attribution_moves.repo`, `commit_pull_reads.repo`, `branch_commits.repo`, `commit_holds.repo`, `deploys.repo`, `delivery_pull_requests.repo`, `.url` and `.attribution_cited_issues`, `delivery_runs.repo` and `.url` with `delivery_run_jobs.repo`, `delivery_run_warnings.repo`, `delivery_changes.repo`, `delivery_settings.deploy_repo` and `.excluded_repos`, `delivery_reconcile_progress.scope`, `architecture_sources.repo`, `ci_reconcile_passes.cursor_repository` and `spec_check_run_reads.repository`.
+It writes twenty-four lines of fields in this order, each line in one transaction:
+`issues.repo`, `projects.default_repo`, `issue_facts.repo`, the owner keys of the eval day rows (`eval_days.project_key` and `.eval_id`, `eval_day_members.project_key`, `eval_days_owed.project_key`) with `eval_day_owners.owner` and `.repo` and `eval_days_defaults.repo`, `check_results.commit_repo`, `issue_external_links.url`, `pull_request_heads.repo` and `.url`, `pull_request_closes.repo`, `pull_request_reads_owed.repo`, `pull_request_link_reads.repo`, `pull_request_attribution_moves.repo`, `commit_pull_reads.repo`, `branch_commits.repo`, `commit_holds.repo`, `deploys.repo`, `delivery_pull_requests.repo`, `.url` and `.attribution_cited_issues`, `delivery_runs.repo` and `.url` with `delivery_run_jobs.repo`, `delivery_run_warnings.repo`, `delivery_changes.repo`, `delivery_settings.deploy_repo` and `.excluded_repos`, `delivery_reconcile_progress.scope`, `architecture_sources.repo`, `ci_reconcile_passes.cursor_repository` and `spec_check_run_reads.repository`.
 A `pull_request_texts` row names its head row by a foreign key with `on update cascade` and `on delete cascade`, so it follows that row's new name, and goes with a head row the pass deletes.
 A name matches when its lower case is the pair's old name.
 A URL matches when its host is `github.com` or `www.github.com` and its first two path segments are the old `owner/name` in any case, and the pass writes the new `owner/name` there and keeps every other character.
@@ -4534,6 +4611,12 @@ From the same release on, every write of such a field stores the new name (`refs
 an issue's own repository and its external link URLs on a create and a patch, a project's default repository, the delivery settings' repositories, an architecture source's repository, and the issue URLs a pull request's body cites.
 The attribution of pull requests, the results read, the writers of `pull_request_heads`, the issue reference read (`GET /api/v1/issues/resolve`) and the CI reconcile still read the pairs (`refs.Renames`, `refs.CanonicalRepoSQL`).
 So a row that a failed pass left on an old name still attaches its pull requests.
+
+The eval registry's computed rows name repositories too: the day rows' `repo` and `deploy_repo` (`eval_days`), their members' (`eval_day_members`, whose row keys and `shipped_by` name a pull request's or a run's repository) and the repository of each issue's stored Legion facts (`issue_facts.repo`).
+A row that stores a repository is computed from the stored rows the pass writes, never from a name a person gives, so it holds the name those rows hold.
+The pass writes `issue_facts.repo` itself, and the repository inside the owner keys of what a repository attributes, which no read finds under the old name; the rows the refresher computes it does not write in place, since two of them can fold into one under the new name.
+The pass's writes of the delivery rows, the settings and `issue_facts.repo` are changes their triggers log (`issue_facts_changed` also logs the filing of an issue whose repository moved, migration `20261117100002`), so the refresher's next pass writes the days and members of those rows again under the new name and deletes those it held under the old one (`TestARenamedRepositorysRowsAreStoredAndReadUnderItsNewName`).
+The pass writes the published default in the same line as the owner keys, so the refresher sees no move of a default, and it locks the published defaults it moves in the byte order of their keys before it writes them, the order the refresher's commit of a move takes them in, so the two wait for each other in turn rather than deadlock.
 
 Migration `20261105112616_pull_request_heads_repo_head` creates `pull_request_heads_repo_head` on `pull_request_heads (lower(repo), head_sha)`, the index behind the question the results read asks before it reads GitHub about a commit:
 has any open or merged stored pull request this commit of this repository as its head, whatever issue it is attributed to (`delivery.HeadStoredAt`)?
@@ -7189,7 +7272,8 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/projects/{key}/legion/board` (GET; cookie, trusted header, or bearer)
 
-  The Legion board of the project its path names, from what Dispatch recorded of that project's daemon (the Legion state intake, Background loops above) and from the per-issue Legion facts the facts consumer stored; the `/ws/live` `legion` view carries the same body and pushes each change, and no page draws it.
+  The Legion board of the project its path names, from what Dispatch recorded of that project's daemon (the Legion state intake, Background loops above) and from the per-issue Legion facts the facts consumer stored; the `/ws/live` `legion` view carries the same body and pushes each change.
+  The project's Issues tab reads that view for its Legion columns, its Board by Legion phase and its (i) hint, in a project whose daemon setting names a daemon.
   Fourteen columns (`queue`, `design`, `planning`, `implementing`, `testing`, `reviewing`, `step`, `accepting`, `retro`, `merging`, `verifying`, `awaiting_children`, `awaiting_person`, `held`), each card naming its issue's key, title, own priority, the priority it resolves to and the issue that priority comes from (`priority`, `resolved_priority`, `priority_from`), phase and when that phase began, the slot it holds and what that slot is used for (`slot_use`: `working`, `between_turns`, `held_children`, `held_person` or `held_idle`, null for an issue holding no slot of its own), the roles in a turn now, the issues a blocker link holds it on (for a parent in `awaiting_children`, the open children the daemon lists it as blocked on, not blocker links), what it waits on from a person, why it waits (`waiting`: `ready`, `slot`, `blocked` or `person`, with the time since and the blocking issues) with its place in the daemon's line (`waiting_place`), its tree root and the children of its tree that have not started; both rules and the line are the `legion` package's (`SlotUse`, `CardWaiting`, `WaitingLine`), which the stored facts read too.
   The `step` column holds an issue at a step of a role the Legion deployment defines, and the `verifying` column a merged issue whose close waits for the checks of its Verification document.
 
@@ -7206,6 +7290,17 @@ Each item below names a path with its method and identity, then its purpose.
   The cursor age is of the deployment's one consumer and not of the project, so it says how fresh the facts are and is null on a deployment whose consumer has never run.
   While the consumer holds an observation stamped after its pass's moment, which a daemon whose clock leads Dispatch's writes, `facts_cursor_age_seconds` is the time since its last pass that held none, so it grows with the hold until a pass reads that observation.
   `404 LEGION_NOT_CONFIGURED` when the project names no daemon, `400 INVALID_PROJECT` for a key that is not a project key, `404 PROJECT_NOT_FOUND` for a project that does not exist.
+
+- `/api/v1/projects/{key}/evals/{slug}/items?from=&to=&compare_from=&compare_to=&series=&row_kind=&row=&repo=&sort=&limit=&offset=` (GET; cookie, trusted header, or bearer)
+
+  The rows behind an eval's numbers, `{items, total, limit, offset}`, every row `{row_key, row_kind, cols, measured_at, source, href, links, range}` whatever its kind, `range: compare` for a row of the compare range.
+  Every eval answers its readings (a reading logged under a computed eval's slug among them) and its stored day rows (`day`); a computed eval answers the rows its numbers count, as its project's day rows counted them: a Legion eval's issues closed in the range and `legion-splitting`'s filings (`issue`, with the issue's title and priority), a delivery eval's pull requests and deploy runs (`pull_request`, `deploy`), a CI eval's runs (`run`) and `pr-ci`'s jobs (`job`), and `unowned-p0`'s open P0 issues with no owner (`issue`).
+  `series` narrows every row kind to one series, as `row_kind` narrows them to a row kind, so a series no row holds answers no row (`total` 0): the readings and the day rows of that series, and the computed rows that series counts, each kind under the series of its eval that count it (`internal/dispatch/api/evals_items.go`, `evalComputedItems`): a delivery eval's pull requests or deploy runs under the series that counts them (`change-fail-rate`'s deploys under `per_deploy` and `upper_bound`, its pull requests under `per_pr`), a CI eval's runs under `minutes`, `unowned-p0`'s issues under `issues`, a Legion eval's issues under a series the eval holds, those of the series' `:roots` or `:children` cut and a `filed:<class>` series' filings of that class, and each of `pr-ci`'s jobs under its `job:<name>`.
+  `row_kind` and `row` narrow to a row kind and a row key, `repo` to those repositories; `sort=median` answers `pr-ci`'s jobs with their series' `min_n` timed results, slowest first, and `sort=failures` the jobs that failed in the 24 hours before the range's end.
+  Each row's `measured_at` is when its value was measured, the moment its eval dates it by: a reading's own, a pull request's merge, a deploy run's and a CI run's start, a Legion issue's close, a filing's filing, a day row's day, a job's newest day and a failing job's latest failure; an open P0 issue with no owner is measured at the read.
+  `400 INVALID_QUERY` names a malformed key, one the route does not take, or a `limit` outside 1 to 200; `404 PROJECT_NOT_FOUND` names a project that does not exist, and `404 EVAL_NOT_FOUND` a slug no eval of the project holds.
+  Every read of one answer, the project, the eval, the settings the rows stand built under, its day rows, the items they counted and the pull requests, runs, issues and readings behind them, runs in one read-only repeatable-read transaction, so a refresher pass that commits while the answer reads is in the whole answer or in none of it.
+  One route row serves it at this path and at `/api/v2/projects/{key}/evals/{slug}/items`, with the same answer.
 
 - `/api/v1/issues/{key}/legion` (GET; cookie, trusted header, or bearer)
 
@@ -7361,14 +7456,11 @@ Each item below names a path with its method and identity, then its purpose.
   `503 SOURCE_MAPS_BUSY` with `Retry-After: 1` for a read that cannot start within 3 seconds while the process runs 4 map reads at once, which hold at most 32 MiB, half of what the static handler holds for another build's assets, and for one whose read of the database does not end within 3 seconds while its caller waits, the bound the static handler sets on its own read of an asset there.
   `/api/v1` serves no map, and no static path does (above).
 
-- `/api/v1/issues?project=&status=&parent=&priority=&advances=&own=&updated_since=&closed_since=&closed_before=&route_status=&moved=&limit=&offset=` (GET; cookie, trusted header, or bearer)
+- `/api/v1/issues?project=&status=&parent=&priority=&advances=&own=&updated_since=&closed_since=&closed_before=&route_status=&moved=&limit=&offset=&sort=` (GET; cookie, trusted header, or bearer)
 
   List issue summaries: every matching issue as an array, or, with `limit` (1–250) or `offset` (0 or more;
   alone it pages 50), one page `{issues, total, limit, offset}` cut after every filter, `total` counting the issues they match.
   A repeated, blank, non-integer or out-of-range `limit` or `offset`, or any `cursor`, is `400 INVALID_QUERY` naming the parameter.
-  The order is status, rank, creation time and key, so consecutive offsets cover the listing once while it does not change between reads;
-  an issue that enters or leaves what the filters match, or whose status or rank changes, between two reads shifts rows across a page boundary, so one issue is served twice and another never.
-  Only the unpaged array is an exact set in one read.
   Filters are optional; `updated_since` is RFC3339 and inclusive, matching issue changes and later issue events.
   `closed_since` and `closed_before` are RFC3339 bounds on the time an issue was closed, `closed_since` inclusive and `closed_before` exclusive, so `closed_since=2026-11-03T00:00:00Z&closed_before=2026-11-04T00:00:00Z` keeps an issue closed at midnight on the 3rd and not one closed at midnight on the 4th, and an open issue matches neither bound.
   A malformed `updated_since`, `closed_since` or `closed_before` is `400 INVALID_UPDATED_SINCE`, `400 INVALID_CLOSED_SINCE` or `400 INVALID_CLOSED_BEFORE`, and a `closed_before` at or before `closed_since` is `400 INVALID_CLOSED_WINDOW`.
@@ -7387,6 +7479,13 @@ Each item below names a path with its method and identity, then its purpose.
     `advances=none&status=in_progress&status=testing&status=needs_review&status=retro` and `advances=any&own=true&status=backlog&status=icebox` are the two fault lists of `GET /api/v1/priorities` whole and uncut.
     `moved=true` adds `moved_at` and `moved_by` to each summary standing in `backlog` or `icebox`: when the issue was moved there and who moved it, read from its newest `issue.updated` event that set one of the two statuses, as the second fault of `GET /api/v1/priorities` reads them;
     a summary standing elsewhere, or whose events do not reach back to the move, carries neither field, and a listing without `moved=true` reads no event and carries neither on any summary.
+
+  - The order is status, rank, creation time and key, so consecutive offsets cover the listing once while it does not change between reads;
+    an issue that enters or leaves what the filters match, or whose status or rank changes, between two reads shifts rows across a page boundary, so one issue is served twice and another never.
+    Only the unpaged array is an exact set in one read.
+    `sort=closed_at` and `sort=-closed_at` order the listing by `closed_at`, oldest or newest close first, with the issues that have no `closed_at` last in both, then by status, rank, creation time and key, paged or not, so a sorted listing's offsets cover it once in the same way;
+    a paged answer names the sort it applied in `sort`, as the request sent it, and names none where the request sent none;
+    a blank, repeated or any other `sort` is `400 INVALID_QUERY` naming the parameter, and with no `sort` the order is the listing's own.
 
   - Summaries contain `key`, `title`, `status`, `priority`, `resolved_priority`, `priority_from`, `parent`, `assignee`, `route`, `route_status`, `route_holder`, `route_status_reason`, `updated_at`, `closed_at` (when the issue was closed, null while it is open), `last_seq`, and `open_asks`.
     Every issue read (this list, `?pinned=true`, and `GET /api/v1/issues/{key}`) resolves `route_status` against the process's one copy of the listener's `GET /v1/sessions`, stored in no table:

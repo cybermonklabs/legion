@@ -753,11 +753,9 @@ column that can scroll where it stood, whose row the Dismiss takes away, its fiv
 held under the reader's press keeps the keyboard focus - the Inbox's Decline dialog, a
 references Retry on the Artifacts tab, the Inbox card's Referenced by Retry, Unfollow and
 Unsubscribe on an Inbox card's recipients, and a group card's Rename in the Session groups
-dialog - which a native `disabled` takes the focus from, its row that offline, Take out
-of epic hands the focus to the marked row's checkbox in the render the bar goes, whose bar
-and rows the action takes away and whose frames each engine paces its own way, and its row
-that an epic group's Merge hands the focus to the Epic actions of the heading line now at
-their place, whose heading line the merge takes away with the focused Epic actions.
+dialog - which a native `disabled` takes the focus from, and its row that offline, the bar's
+Start next hands the focus to the marked row's checkbox in the render the bar goes, whose bar
+the action takes away and whose frames each engine paces its own way.
 Measured in WebKit as well as Firefox:
 neither fires a `focusout` for it. And a table scrolled while one of its rows holds the
 focus, whose row the virtual list takes away out of sight: `table-controls`'s
@@ -784,7 +782,7 @@ The rows the round-25 tester pinned, each measured in this engine: the
 rows that the issue header's Status list keeps the option its arrows mark active inside its
 box, that a second Enter on the held Snooze selected asks leaves the focus where the pick
 alone puts it, that the Delivery page's Filter panel and the Inbox's Type list draw no count
-before the read they count answers, that a Move with only closed issues marked keeps no
+before the read they count answers, that a Start next with no issue of its set marked keeps no
 press live, that each chip Tab reaches in the Inbox's Filter panel stands wholly inside it,
 and that taking off the Inbox's only narrowing at 390 leaves the focus on a control in sight.
 The rows the round-26 tester pinned, each measured in this engine: the
@@ -805,14 +803,15 @@ rows that with the agent list refused the project List's header filters keep eac
 list does not decide while a later poll of the list is out, and that the selection bar's
 return shows its landing whole by the least scroll: on the Inbox after Dismiss with the row
 marked last cut by 30%, after Dismiss with it cut by 70% and after Snooze with it cut by 70%,
-and at 390 on the List after Take out of epic with the rows marked last far below the view.
+and at 390 on the List after the bar's Start next with the rows marked last far below the view.
 The rows the round-29 tester pinned, each measured in this engine: the
 rows that with the agent list refilling from the start the project List still says the list is
 refilling while a poll is out five minutes on; that a `j` while the selection bar's landing is
 owed leaves the focus on a control of the Inbox list once the rows the bar took have gone; that
 after the Inbox bar's Snooze lands with the pointer travelling the list's box scrolls by
-nothing; that the project List's box keeps its frame after Take out of epic lands; and that with
-Take out of epic's writes held and both marks unticked the List keeps the focus on the list.
+nothing; that the project List's box keeps its frame after the bar's Start next lands; and that
+with the bar's Start next's writes held and both marks unticked the List keeps the focus on the
+list.
 The Inbox's reading view (INFRA-5200): `table-controls-interactions` covers Clear selection at
 390 with one row marked and another row's reading view open. Focus lands on the view's scroller.
 HTML drag and drop, which the engine dispatches to the element under the pointer by its own
@@ -904,10 +903,10 @@ The reload line a read-only admission names: `doc-reload-line`'s one row.
 A focused control taken away, itself or with a parent, for which this engine fires no
 `focusout`, as measured in the paragraph of `webkit`: the rows of `table-controls` and
 `table-controls-interactions` that the `webkit` clause names
-for it, from its page-own focus row to its row that offline, Take out of epic hands the focus
-to the marked row's checkbox, and its scrolling-table row, whose focused row a scroll takes
-away. Each of those rows carries `@firefox` as well as `@webkit`, and its own comment names
-this clause.
+for it, from its page-own focus row to its row that offline, the bar's Start next hands the
+focus to the marked row's checkbox, and its scrolling-table row, whose focused row a scroll
+takes away. Each of those rows carries `@firefox` as well as `@webkit`, and its own comment
+names this clause.
 The order in which the engine fires a text box's blur and lets React commit the save the blur
 made, which takes the box away: `issue`'s row that Enter in the title's editor, and a click
 outside it, close it and leave the next key to the page, as in the paragraph of `webkit`.
@@ -926,7 +925,7 @@ The rows the round-25 tester pinned, each measured in this engine: the
 rows that the issue header's Status list keeps the option its arrows mark active inside its
 box, that a second Enter on the held Snooze selected asks leaves the focus where the pick
 alone puts it, that the Delivery page's Filter panel and the Inbox's Type list draw no count
-before the read they count answers, that a Move with only closed issues marked keeps no
+before the read they count answers, that a Start next with no issue of its set marked keeps no
 press live, that each chip Tab reaches in the Inbox's Filter panel stands wholly inside it,
 and that taking off the Inbox's only narrowing at 390 leaves the focus on a control in sight.
 The rows the round-26 tester pinned, each measured in this engine: the
@@ -946,14 +945,15 @@ rows that with the agent list refused the project List's header filters keep eac
 list does not decide while a later poll of the list is out, and that the selection bar's
 return shows its landing whole by the least scroll: on the Inbox after Dismiss with the row
 marked last cut by 30%, after Dismiss with it cut by 70% and after Snooze with it cut by 70%,
-and at 390 on the List after Take out of epic with the rows marked last far below the view.
+and at 390 on the List after the bar's Start next with the rows marked last far below the view.
 The rows the round-29 tester pinned, each measured in this engine: the
 rows that with the agent list refilling from the start the project List still says the list is
 refilling while a poll is out five minutes on; that a `j` while the selection bar's landing is
 owed leaves the focus on a control of the Inbox list once the rows the bar took have gone; that
 after the Inbox bar's Snooze lands with the pointer travelling the list's box scrolls by
-nothing; that the project List's box keeps its frame after Take out of epic lands; and that with
-Take out of epic's writes held and both marks unticked the List keeps the focus on the list.
+nothing; that the project List's box keeps its frame after the bar's Start next lands; and that
+with the bar's Start next's writes held and both marks unticked the List keeps the focus on the
+list.
 The Inbox's reading view (INFRA-5200): `table-controls-interactions` covers Clear selection at
 390 with one row marked and another row's reading view open. Focus lands on the view's scroller.
 HTML drag and drop, where Firefox starts no drag whose `dragstart` carries no data, so the

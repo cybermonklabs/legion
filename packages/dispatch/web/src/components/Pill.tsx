@@ -48,6 +48,14 @@ const pagePillTones: Record<PillTone, string> = {
 export const pillShapeClassName =
   "inline-flex shrink-0 items-center rounded-full px-2 py-1 text-xs font-medium whitespace-nowrap";
 
+/** A pill's colours alone, for a host that keeps the tone but not the one-line shape: a claim
+ *  chip stacked on a Board card, and a claim chip whose age and state stand under its holder.
+ *  `onPage` is a host's inside `NoTooltips`, which draws the tone in the new issue page's
+ *  colours, as `pillClassName`'s does. */
+export function pillToneClassName(tone: PillTone, onPage = false): string {
+  return onPage ? pagePillTones[tone] : pillTones[tone];
+}
+
 /** The pill's full class string, for a host that must stay one interactive element (a parent
  *  link with a border) while looking identical - a border on a wrapper around a `Pill` would
  *  outline a bigger shape than the fill. `onPage` is a host's inside `NoTooltips`, which draws
@@ -57,11 +65,13 @@ export const pillShapeClassName =
  *  The shape that wraps is `pillShapeClassName` for a pill that holds a value which must be read
  *  whole (a label, a claim's holder): it keeps `max-w-full`, wraps and breaks anywhere, and
  *  neither keeps its width nor holds its line. Every pill inside `NoTooltips` (the new issue
- *  page) is drawn so, and so is every claim (`ClaimChip`), whose age moves under its holder where
- *  the two do not fit on one line. On one line it is a pill, its corners the full radius; on more
- *  than one (`wrapped`, `usePillWrapped`) its corners are 8 px (`rounded-lg`), since the full
- *  radius of a box several lines tall draws an oval, which leaves the words of its first and last
- *  lines outside its fill. */
+ *  page) is drawn so, and so is a claim's pill (`ClaimChip`) while its holder and its age stand
+ *  in one box: the pill that holds its line, whose age moves under its holder where the two do
+ *  not fit on one line, and the pill that wraps until it splits. A claim stacked on a Board card,
+ *  and one split into its holder over its age, take the tone alone (`pillToneClassName`). On one
+ *  line it is a pill, its corners the full radius; on more than one (`wrapped`, `usePillWrapped`)
+ *  its corners are 8 px (`rounded-lg`), since the full radius of a box several lines tall draws
+ *  an oval, which leaves the words of its first and last lines outside its fill. */
 export function pillClassName(
   tone: PillTone,
   onPage = false,
@@ -71,19 +81,41 @@ export function pillClassName(
   const shape = wraps
     ? `inline-flex min-w-0 max-w-full flex-wrap items-center ${wrapped ? "rounded-lg" : "rounded-full"} px-2 py-1 text-xs font-medium [overflow-wrap:anywhere]`
     : pillShapeClassName;
-  return `${shape} ${onPage ? pagePillTones[tone] : pillTones[tone]}`;
+  return `${shape} ${pillToneClassName(tone, onPage)}`;
+}
+
+/** A computed length in pixels, and 0 where none is computed (happy-dom, which lays nothing out). */
+export function pixels(value: string): number {
+  return Number.parseFloat(value) || 0;
+}
+
+/** Whether `element`'s own words take more than one line, read off the drawn element: no CSS
+ *  reads how many lines an element's words take, so its content box's height - its box's
+ *  (`box`, read here where the caller has not read it), less its padding and borders above and
+ *  below - is read against one of its lines, and more than one and a half lines is more than
+ *  one. Where nothing is laid out (happy-dom) it is one line. */
+export function takesMoreThanOneLine(
+  element: HTMLElement,
+  box: DOMRect = element.getBoundingClientRect()
+): boolean {
+  const style = getComputedStyle(element);
+  const edges = [
+    style.paddingTop,
+    style.paddingBottom,
+    style.borderTopWidth,
+    style.borderBottomWidth,
+  ].reduce((sum, value) => sum + pixels(value), 0);
+  return box.height - edges > Number.parseFloat(style.lineHeight) * 1.5;
 }
 
 /**
  * Whether a pill drawn in the shape that wraps (`pillClassName`'s `wraps`) takes more than one
- * line, for its corners, read off the drawn pill (`ref`): no CSS reads how many lines an
- * element's own words take, so its content box's height is read against one of its lines, and
- * more than one and a half lines is more than one. Read before the first paint, and again each
- * time the pill's size changes - its column narrowed or widened, a name or an age arrived - in
- * the render that change schedules, batched with the page's own rather than forced inside the
- * frame: forcing it would draw, in that frame, every other update the page has waiting too. A
- * pill not in that shape (`wraps` false) is on one line, and so is one where nothing is laid
- * out: happy-dom, which has no `ResizeObserver` either.
+ * line, for its corners, read off the drawn pill (`ref`, `takesMoreThanOneLine`). Read before the
+ * first paint, and again each time the pill's size changes - its column narrowed or widened, a
+ * name or an age arrived - in the render that change schedules, batched with the page's own
+ * rather than forced inside the frame: forcing it would draw, in that frame, every other update
+ * the page has waiting too. A pill not in that shape (`wraps` false) is on one line, and so is
+ * one where nothing is laid out: happy-dom, which has no `ResizeObserver` either.
  */
 export function usePillWrapped(wraps: boolean): {
   readonly ref: RefObject<HTMLSpanElement | null>;
@@ -94,18 +126,7 @@ export function usePillWrapped(wraps: boolean): {
   useLayoutEffect(() => {
     const pill = ref.current;
     if (!wraps || pill === null) return;
-    const measure = () => {
-      const style = getComputedStyle(pill);
-      const edges = [
-        style.paddingTop,
-        style.paddingBottom,
-        style.borderTopWidth,
-        style.borderBottomWidth,
-      ].reduce((sum, value) => sum + (Number.parseFloat(value) || 0), 0);
-      setWrapped(
-        pill.getBoundingClientRect().height - edges > Number.parseFloat(style.lineHeight) * 1.5
-      );
-    };
+    const measure = () => setWrapped(takesMoreThanOneLine(pill));
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const sizes = new ResizeObserver(measure);

@@ -183,6 +183,8 @@ const ALICE_KEYS: Record<UserPreference, string> = {
   "project.board-lanes": "dispatch.project.board-lanes:alice",
   "project.issue-filters": "dispatch.project.issue-filters:alice",
   "project.issue-view": "dispatch.project.issue-view:alice",
+  "project.phase-hours": "dispatch.project.phase-hours:alice",
+  "project.saved-views": "dispatch.project.saved-views:alice",
   "search.recents": "dispatch.search.recents:alice",
   "shell.margin": "dispatch.shell.margin:alice",
   "shell.margin-width": "dispatch.shell.margin-width:alice",

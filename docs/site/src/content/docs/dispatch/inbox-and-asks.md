@@ -140,7 +140,7 @@ message.
 When the bar is at least 640 px wide, the values you pick appear as chips after **Filter · N**, and a **+N more** chip holds any that do not fit.
 Use **Clear filters**, the × beside **Filter** on the wide bar, to remove all five field filters and any agent narrowing at once.
 It leaves the search text, sort, grouping, view and switch as they are.
-Below 640 px, the chips leave the bar, **Filter** shows their count on its icon, and **Clear filters** is not shown.
+Below 640 px, the chips leave the bar, **Filter** shows their count on its icon, and **Clear filters** moves into the **Filter** panel, under the chips; on a phone it is not shown.
 At any width, open **Filter** to see every chip and remove one at a time with its ×.
 The filters are in the address as well, so you can link to the narrowed list.
 

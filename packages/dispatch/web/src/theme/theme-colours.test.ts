@@ -7,6 +7,7 @@ import { stripComments } from "../__tests__/strip-comments";
 import { type ThemeTokenDeclaration, themeTokenDeclarations } from "./built-css-tokens";
 import * as classes from "./classes";
 import { classStringsOf, SHELL_CLASS_FUNCTION_BRANCHES } from "./classes-in-build-css";
+import { oklchToSrgb8 } from "./contrast";
 import { type CssBlock, ruleDeclarations, topLevelBlocks, withoutComments } from "./css-source";
 import { COLOR_FAMILIES } from "./raw-color-pattern";
 import * as shellClasses from "./shell-classes";
@@ -17,7 +18,8 @@ import * as shellClasses from "./shell-classes";
  * token no class names) and its dark value in the dark scheme's `:root`, and `classes.ts` says
  * which swatch each token renders in each scheme (`THEME_COLORS`), which its `ColorPair`
  * constants and so its contrast checks read. `page-colours.test.ts` holds the issue page's own
- * tokens (`--color-page-*`, `--color-icon-rail*`) and `PAGE_COLORS` the same way.
+ * tokens (`--color-page-*`, `--color-icon-rail*`) and `PAGE_COLORS` the same way. The Time per
+ * phase fills (`--color-phase-*`) are the Design's hexes, held here to `PHASE_COLORS`'s swatches.
  *
  * The two modules of classes are held to a baseline: every export name each keeps exporting, and
  * for each colour export each colour it draws in each scheme, so a class string drawn through
@@ -310,6 +312,25 @@ const RULE_TOKENS: readonly TokenRow[] = [
   ["mark-insert", "var(--color-green-500)"],
   ["mark-delete", "var(--color-red-500)"],
   ["mark-delete-ink", "var(--color-slate-500)"],
+];
+
+/** The phase tokens: the fixed fills of the Issues tab's Time per phase, in `@theme`, each the
+ *  Design's hex and the same in both schemes but Waiting on a person's (`PHASE_COLORS`). */
+const PHASE_TOKENS: readonly TokenRow[] = [
+  ["phase-design", "#e69f00"],
+  ["phase-planning", "#56b4e9"],
+  ["phase-implementing", "#009e73"],
+  ["phase-testing", "#f0e442"],
+  ["phase-reviewing", "#0072b2"],
+  ["phase-step", "#117733"],
+  ["phase-accepting", "#d55e00"],
+  ["phase-retro", "#666666"],
+  ["phase-merging", "#cc79a7"],
+  ["phase-verifying", "#999933"],
+  ["phase-awaiting-children", "#882255"],
+  ["phase-awaiting-person", "#000000", "#ffffff"],
+  ["phase-held", "#999999"],
+  ["phase-other", "#d9d9d9"],
 ];
 
 /** Each colour declaration of `styles.css`'s own rules and the rule token it reads. */
@@ -1326,6 +1347,14 @@ const PAGE_COLOR_NAMES: ReadonlyMap<string, SwatchNames> = new Map(
   ])
 );
 
+/** `PHASE_COLORS` of `classes.ts`: each Time per phase fill token's swatch names in each scheme. */
+const PHASE_COLOR_NAMES: ReadonlyMap<string, SwatchNames> = new Map(
+  Object.entries(classes.PHASE_COLORS).map(([token, pair]) => [
+    token,
+    { dark: pair.dark.name, light: pair.light.name },
+  ])
+);
+
 // ------------------------------------------------------------------------------------------
 // Reading the colours of a class string.
 // ------------------------------------------------------------------------------------------
@@ -1427,6 +1456,7 @@ interface Resolution extends SwatchNames {
 
 interface ColourTables {
   readonly page: ReadonlyMap<string, SwatchNames>;
+  readonly phase: ReadonlyMap<string, SwatchNames>;
   readonly theme: ReadonlyMap<string, SwatchNames>;
   readonly tints: ReadonlySet<string>;
 }
@@ -1439,8 +1469,8 @@ function resolveColour(
 ): Resolution | undefined {
   const theme = tables.theme.get(value);
   if (theme !== undefined) return { ...theme, resolved: true, token: value };
-  const page = tables.page.get(value);
-  if (page !== undefined) return { ...page, resolved: true };
+  const swatches = tables.page.get(value) ?? tables.phase.get(value);
+  if (swatches !== undefined) return { ...swatches, resolved: true };
   if (tables.tints.has(value)) return { dark: value, light: value, resolved: true, token: value };
   if (/^(?:transparent|current|inherit)$/.test(value)) {
     return { dark: value, light: value, resolved: true };
@@ -1754,6 +1784,40 @@ describe("the colour tokens of the web app's classes", () => {
     expect(problems).toEqual([]);
   });
 
+  test("every Time per phase fill token matches styles.css light and dark declarations, and its PHASE_COLORS swatch draws it", () => {
+    expect(PHASE_TOKENS).toHaveLength(14);
+    const swatches = new Map<string, classes.ColorPair>(Object.entries(classes.PHASE_COLORS));
+    const problems = PHASE_TOKENS.flatMap(([token, light, dark]) =>
+      tokenProblems(token, "@theme", light, dark)
+    );
+    for (const [token, light, dark = light] of PHASE_TOKENS) {
+      const pair = swatches.get(token);
+      if (pair === undefined) {
+        problems.push(`PHASE_COLORS has no "${token}", the table has ${light}/${dark}`);
+        continue;
+      }
+      for (const [scheme, swatch, hex] of [
+        ["light", pair.light, light],
+        ["dark", pair.dark, dark],
+      ] as const) {
+        const drawn = `#${oklchToSrgb8(swatch.oklch)
+          .map((channel) => channel.toString(16).padStart(2, "0"))
+          .join("")}`;
+        if (drawn !== hex) {
+          problems.push(
+            `PHASE_COLORS["${token}"] draws ${drawn} in the ${scheme} scheme (${swatch.name}), the table has ${hex}`
+          );
+        }
+      }
+    }
+    const tokens = new Set(PHASE_TOKENS.map(([token]) => token));
+    for (const token of swatches.keys()) {
+      if (!tokens.has(token))
+        problems.push(`PHASE_COLORS has "${token}", which the table has no row for`);
+    }
+    expect(problems).toEqual([]);
+  });
+
   test("no unmapped, duplicate, or extra non-page --color-* token exists in styles.css", () => {
     const expected = new Map<string, { block: LightBlock; dark: boolean }>();
     for (const [token, , dark] of THEME_TOKENS) {
@@ -1762,7 +1826,12 @@ describe("the colour tokens of the web app's classes", () => {
     for (const [token, , dark] of SCRIPT_READ_TOKENS) {
       expected.set(`--color-${token}`, { block: "@theme static", dark: dark !== undefined });
     }
-    for (const [token, , dark] of [...TINT_TOKENS, ...PROSE_TOKENS, ...RULE_TOKENS]) {
+    for (const [token, , dark] of [
+      ...TINT_TOKENS,
+      ...PROSE_TOKENS,
+      ...RULE_TOKENS,
+      ...PHASE_TOKENS,
+    ]) {
       expected.set(`--color-${token}`, { block: "@theme", dark: dark !== undefined });
     }
     const problems: string[] = [];
@@ -1809,6 +1878,7 @@ describe("the colour tokens of the web app's classes", () => {
   test("every colour export of classes.ts and shell-classes.ts resolves every colour utility and matches styles.css light and dark declarations", () => {
     const tables: ColourTables = {
       page: PAGE_COLOR_NAMES,
+      phase: PHASE_COLOR_NAMES,
       theme: THEME_COLOR_NAMES,
       tints: THEME_TINT_NAMES,
     };
@@ -1821,7 +1891,7 @@ describe("the colour tokens of the web app's classes", () => {
       for (const token of reading.tokens) tokens.add(token);
       if (reading.unresolved.length > 0) {
         problems.push(
-          `${path}: ${reading.unresolved.join(", ")} name no THEME_COLORS, PAGE_COLORS or THEME_TINTS token`
+          `${path}: ${reading.unresolved.join(", ")} name no THEME_COLORS, PAGE_COLORS, PHASE_COLORS or THEME_TINTS token`
         );
       }
       const base = BASE_COLOUR_ENTRIES[path];

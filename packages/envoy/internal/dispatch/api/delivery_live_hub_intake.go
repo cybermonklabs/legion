@@ -474,12 +474,13 @@ func (view *deliveryView) countMark(mark string) {
 
 // touchedBy is whether a delivery change can move the view's answer (plan v4 Task 7 Step 7's
 // table), by the change's kind: a write of the stored facts or of a filing is answered by its own
-// arm, and every other kind is a delivery row, which moves only a view that reads the delivery
-// rows (touchedByDeliveryRow, behind that test).
+// arm, as is a write of the eval registry's rows (an eval's readings, versions or day rows), and
+// every other kind is a delivery row, which moves only a view that reads the delivery rows
+// (touchedByDeliveryRow, behind that test).
 func (view *deliveryView) touchedBy(change delivery.Change, now time.Time) bool {
 	switch change.Kind {
 	case delivery.ChangeKindIssueFacts:
-		// One issue's stored Legion facts, which the Legion board is the one reader of
+		// One issue's stored Legion facts, which the Legion board is the one view to read
 		// (legionfacts.ReadOpen and legionfacts.ReadShownClosed). The board's reads take the rows
 		// of every open issue and of the issues it shows, every issue of each tree a card stands
 		// in among them, so a row of an issue the board names nowhere yet - a new member of a shown
@@ -496,6 +497,11 @@ func (view *deliveryView) touchedBy(change delivery.Change, now time.Time) bool 
 		// stored facts (legionfacts.ReadOpen and legionfacts.ReadShownClosed) and the daemon's
 		// state, a legion_issue view its project's daemon and its runs, and the delivery views
 		// read the delivery rows alone.
+		return false
+	case delivery.ChangeKindEvalReadings, delivery.ChangeKindEvalVersions, delivery.ChangeKindEvalDays:
+		// One eval's readings, a new version of its definition, or its day rows. No live view
+		// reads the eval registry's rows yet: there is no evals view, and the delivery views read
+		// the delivery rows alone.
 		return false
 	default:
 		// A delivery row. A view that reads none moves by other things: a Legion board by a read

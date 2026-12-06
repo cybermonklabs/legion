@@ -118,8 +118,9 @@ export interface MoreMenuProps {
    *  of the bar's width every action of the bar. */
   readonly actions: readonly BarActionProps[];
   /** The display menu, as its first item, where the page sets the bar's narrow display rule and
-   *  the bar is narrower than 640 px (the Inbox and its drawer, `ControlRow`). It opens its panel
-   *  over the menu, which stays open under it, and keeps its own `data-control`. */
+   *  the bar is narrower than 640 px (the Inbox, its drawer and the Issues tab's List,
+   *  `ControlRow`). It opens its panel over the menu, which stays open under it, and keeps its own
+   *  `data-control`. */
   readonly display?: DisplayMenuProps;
   readonly size?: ControlSize;
 }
@@ -127,12 +128,12 @@ export interface MoreMenuProps {
 /**
  * The control bar's **More** (⋯): the menu of the page's actions that have no place in the bar's
  * line - the ones the page keeps there (`more`), as the Inbox keeps **Mark all read**, and below
- * 640 px of the bar's width every action of the bar, and there the Inbox's display menu too. It
- * is a quiet button, its glyph alone and named **More**, that opens a `menu` whose items are
- * buttons (`menuitem`), a check item where the action carries a checked state
- * (`menuitemcheckbox`), and a trigger of its own panel where the item opens one - an action's,
- * as **Save view**'s, or the display menu. The bar draws it only while it holds an item
- * (`ControlRow`).
+ * 640 px of the bar's width every action of the bar, and there the display menu of a bar that
+ * sets the narrow display rule too. It is a quiet button, its glyph alone and named **More**,
+ * that opens a `menu` whose items are buttons (`menuitem`), a check item where the action carries
+ * a checked state (`menuitemcheckbox`), and a trigger of its own panel where the item opens one -
+ * an action's, as **Save view**'s, or the display menu. The bar draws it only while it holds an
+ * item (`ControlRow`).
  */
 export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuProps): ReactNode {
   const [open, setOpen] = useState(false);

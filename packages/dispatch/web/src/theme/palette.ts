@@ -202,3 +202,25 @@ export const ICON_RAIL = swatch("icon-rail", 0.1889, 0.0369, 264.087);
 export const ICON_RAIL_TEXT = swatch("icon-rail-text", 0.869, 0.0198, 252.894);
 export const ICON_RAIL_ACCENT = swatch("icon-rail-accent", 0.7535, 0.139, 232.661);
 export const ICON_RAIL_ACTIVE = swatch("icon-rail-active", 0.2695, 0.0316, 266.051);
+
+/**
+ * The fixed fills of the Issues tab's Time per phase (`PHASE_COLORS` and `legionPhaseFill` of
+ * `classes.ts`), each named for its phase: seven of the Okabe-Ito palette, Waiting on a person's
+ * black being `pure-black`, the green, the olive and the wine of Paul Tol's muted palette for
+ * Deployment step, Verifying and Waiting on children, and three grays for Retro, Held and Other.
+ * Each is the same in both schemes. Each OKLCH value renders its hex exactly (`oklchToSrgb8`), so
+ * `styles-css-pin.test.ts` holds each literal of `styles.css` to it.
+ */
+export const PHASE_DESIGN = swatch("phase-design", 0.753, 0.158, 76.768);
+export const PHASE_PLANNING = swatch("phase-planning", 0.7345, 0.1174, 236.177);
+export const PHASE_IMPLEMENTING = swatch("phase-implementing", 0.62, 0.13, 165.459);
+export const PHASE_TESTING = swatch("phase-testing", 0.902, 0.172, 105.04);
+export const PHASE_REVIEWING = swatch("phase-reviewing", 0.5319, 0.1313, 244.05);
+export const PHASE_STEP = swatch("phase-step", 0.4993, 0.1354, 148.616);
+export const PHASE_ACCEPTING = swatch("phase-accepting", 0.6213, 0.1705, 47.515);
+export const PHASE_RETRO = swatch("phase-retro", 0.51, 0, 0);
+export const PHASE_MERGING = swatch("phase-merging", 0.679, 0.118, 346.324);
+export const PHASE_VERIFYING = swatch("phase-verifying", 0.6634, 0.1226, 109.322);
+export const PHASE_AWAITING_CHILDREN = swatch("phase-awaiting-children", 0.432, 0.145, 354.46);
+export const PHASE_HELD = swatch("phase-held", 0.683, 0, 0);
+export const PHASE_OTHER = swatch("phase-other", 0.885, 0, 0);

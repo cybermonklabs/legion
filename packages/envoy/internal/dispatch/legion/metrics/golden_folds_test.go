@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -150,7 +151,7 @@ func TestTheLegionFoldsAnswerTheBaseHeadsReports(t *testing.T) {
 // daemon publisher that publishes only the last value of each issue's field per batch of
 // observations moves Dispatch's Legion metrics. It runs
 // TestTheLegionFoldsAnswerTheBaseHeadsReports's comparison over the same history with its
-// observations coalesced per batch of 1, 10 and 100 (legiontest.Spec.Coalesce), each on a
+// observations coalesced per batch of 1, 10 and 100 (legionseed.Spec.Coalesce), each on a
 // database of its own, and each logs how many of the sampler's observations the coalesced history
 // kept.
 //
@@ -191,13 +192,13 @@ func TestTheFoldsOfAHistoryCoalescedPerPublisherBatchAnswerTheBaseHeadsReports(t
 
 // seedGoldenHistory seeds the history the golden reports were recorded over (legiontest.Seed of
 // the files' spec) on a database of its own, its observations coalesced per batch of coalesce
-// (legiontest.Spec.Coalesce, off at zero), and builds the parts of every day from ReadProject at
+// (legionseed.Spec.Coalesce, off at zero), and builds the parts of every day from ReadProject at
 // the files' now (windowOf).
-func seedGoldenHistory(t *testing.T, windows []goldenReports, coalesce int) (legiontest.Fixture, window) {
+func seedGoldenHistory(t *testing.T, windows []goldenReports, coalesce int) (legionseed.Fixture, window) {
 	t.Helper()
 	spec := windows[0].Spec
 	database := storetest.Open(t)
-	fixture := legiontest.Seed(t, database.Pool, legiontest.Spec{Project: spec.Project, Trees: spec.Trees, Now: spec.Now, Coalesce: coalesce})
+	fixture := legiontest.Seed(t, database.Pool, legionseed.Spec{Project: spec.Project, Trees: spec.Trees, Now: spec.Now, Coalesce: coalesce})
 	population, err := ReadProject(t.Context(), database.Pool, fixture.Project, spec.Now)
 	if err != nil {
 		t.Fatalf("read %s: %v", fixture.Project, err)

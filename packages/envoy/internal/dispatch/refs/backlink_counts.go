@@ -675,6 +675,17 @@ func heldMentionsArm(target backlinkTarget, exclude string) string {
 // (currentRelations), and kept while their newest tuple asserts: a test of each tuple for its
 // relation's newest sorts that relation's history once for each tuple, and its generic plan reads
 // every tuple pointing at the node again for each block citing it.
+//
+// The read is keyed on the far end, through graph_tuples_as_of_in, whatever the planner's
+// statistics say. Its block test is written as `(t.from_kind = 'block') is true`, which no index
+// can serve, so graph_tuples_as_of_out (from_kind first) cannot be chosen for it. Written as a
+// plain equality, a test on statistics taken before any block was written priced it at one row,
+// and the planner read every block tuple through graph_tuples_as_of_out once for each live block
+// (TestBacklinkCountReadsBlockTuplesByTheFarEndUnderStaleStatistics). The test keeps the same
+// rows: a null from_kind fails both spellings. It keeps the words `from_kind = 'block'`, which the
+// count's controls find the arm by (refstest.WithBlockTupleArmTwice), and the planner's estimate of
+// the equality: written over from_kind with the empty string appended, the issue's count of
+// TestIssueBacklinkCountReadsInProportionToItsSources read 21,384 buffers, over its 18,000.
 func blockTupleArm(target backlinkTarget, excludeKinds []string) string {
 	exclude := ""
 	if len(excludeKinds) > 0 {
@@ -684,7 +695,7 @@ func blockTupleArm(target backlinkTarget, excludeKinds []string) string {
 		and (r.kind = 'mentions' or block_ref_listed(block_pointer_targets(r.from_id, r.kind), r.to_id))
 		and ` + blockRefCarries("r") + ` and ` + liveVisibleNode("block", `r.from_id`)
 	return target.readOnce(func(toIDIs string) string {
-		return currentRelations(target.kind, toIDIs, `t.from_kind = 'block'
+		return currentRelations(target.kind, toIDIs, `(t.from_kind = 'block') is true
 			and t.kind <> '`+TupleInDocument+`' and t.kind <> '`+graphstore.TuplePartOf+`'`+exclude)
 	}, where)
 }

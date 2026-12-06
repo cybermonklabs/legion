@@ -4,7 +4,7 @@
  *  @stack real seeds enough live rows to fill and scroll the lists and their pickers, then checks
  *  focus and layout as writes, held reads, and live updates change the rows and controls the
  *  reader can reach */
-import { IDEMPOTENCY_KEY_COMMITTED, ISSUE_STATUSES } from "@legion/contracts";
+import { ISSUE_STATUSES } from "@legion/contracts";
 import type { Locator, Request, Route } from "@playwright/test";
 import { CONTROL, NARROW_BELOW } from "../web/src/components/control-names";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
@@ -41,8 +41,10 @@ import {
   openFilterPanel,
   pickFromList,
   rowControls,
+  setBoardToggle,
 } from "./filters";
 import { focusHolder } from "./focus";
+import { refuseChanges } from "./foot-floats";
 import { nextFrames, settledScrollTop } from "./frames";
 import { drawer, peekTrigger, seedAsk } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
@@ -80,7 +82,6 @@ import {
   SURFACE_SESSION,
   seedPhoneBar,
   seedSurfaces,
-  setBoardLanes,
   topOf,
 } from "./table-controls";
 import {
@@ -502,7 +503,8 @@ test("Clear filters stays in view in the Inbox's bar however many narrowings are
   // R8: Clear filters stays in the bar wherever the bar is 640 px wide or wider, and it is the
   // one press that takes nine narrowings off. A mouse's own wheel does not scroll a strip
   // sideways, so a control scrolled out of view is one a pointer reader cannot find. Below 640 px
-  // no Clear filters is drawn: the reader takes the narrowings off in the Filter panel.
+  // no Clear filters is drawn in the bar: it stands in the Filter panel with the chips, where the
+  // page gives one at all (the phone's Inbox gives none).
   expect(hidden, hidden.join("; ")).toEqual([]);
 });
 
@@ -1509,32 +1511,42 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
       await expect(button, `${where}: ${step} on page ${last} is still pressable`).toBeDisabled();
     }
 
-    // A bar action: Take out of epic, held busy while its write is out and through the list's
-    // re-read, and pressable by nobody meanwhile. The focus stays on it while it is busy, and once
-    // the re-read settles and the bar goes with the selection it hands the focus to the row marked.
-    const first = await page.locator("[data-issue-row]").first().getAttribute("data-issue-row");
+    // A bar action: Start next, held busy while its write is out and through the list's re-read,
+    // and pressable by nobody meanwhile. The focus stays on it while it is busy, and once the
+    // re-read settles and the bar goes with the selection it hands the focus to the row marked,
+    // which Start next keeps listed. The row marked is one that offers a Start next of its own,
+    // so the bar's has an issue to move up. Ported from main's step on Take out of epic, which
+    // went with the epic tools (dispatch://INFRA-3221).
+    const startable = page
+      .locator("[data-issue-row]")
+      .filter({ has: page.getByRole("button", { exact: true, name: "Start next" }) });
+    await expect(
+      startable.first(),
+      `${where}: no row offers a Start next of its own`
+    ).toBeAttached();
+    const first = await startable.first().getAttribute("data-issue-row");
     const box = page.getByRole("checkbox", { exact: true, name: `Select ${first}` });
     await box.focus();
     await page.keyboard.press("Space");
     await expect(box, `${where}: Space did not mark ${first}`).toBeChecked();
     const bar = page.getByRole("toolbar", { name: "Selected issues" });
-    const takeOut = bar.getByRole("button", { exact: true, name: "Take out of epic" });
+    const barStartNext = bar.getByRole("button", { exact: true, name: "Start next" });
     const writes = await holdIssueWrites();
-    await takeOut.focus();
+    await barStartNext.focus();
     await page.keyboard.press("Enter");
     await expect(
-      takeOut,
-      `${where}: Take out of epic is pressable while its write is out`
+      barStartNext,
+      `${where}: the bar's Start next is pressable while its write is out`
     ).toBeDisabled();
     await focusOn(
       where,
-      "Enter on Take out of epic, while its write is out",
-      takeOut,
-      `"Take out of epic"`
+      "Enter on the bar's Start next, while its write is out",
+      barStartNext,
+      `the bar's "Start next"`
     );
     writes.release();
     await expect(bar, `${where}: the write landed and left the bar up`).toHaveCount(0);
-    await focusOn(where, "Take out of epic's write landed", box, `"Select ${first}"`);
+    await focusOn(where, "the bar's Start next's write landed", box, `"Select ${first}"`);
     await writes.stop();
 
     // A row's own Start next: held while its write is out, then gone once its issue starts next,
@@ -1647,8 +1659,15 @@ test("no page-own press on the project List, the Delivery page, the Artifacts ta
     content: "# plan.md\n\nThe rollout plan.\n",
     name: "plan.md",
   });
-  const listFirst = await createIssue({ project: "CORE", title: "Epic member one" });
-  const listSecond = await createIssue({ project: "CORE", title: "Epic member two" });
+  // Two issues of Start next's set, the Todo issues labelled legion, made one after the other, so
+  // the second stands second in the queue and the bar's Start next has a move to make for it.
+  const queued: string[] = [];
+  for (const title of ["Queued first", "Queued second"]) {
+    const made = await createIssue({ project: "CORE", title });
+    await patchIssue(made.key, { labels: ["legion"], status: "todo" });
+    queued.push(made.key);
+  }
+  const refused = queued[1] ?? "";
   const main = page.getByTestId("main-content");
   const lost: string[] = [];
   /** Reads where the focus went once a press settles, and keeps the ones it lost. */
@@ -1700,34 +1719,27 @@ test("no page-own press on the project List, the Delivery page, the Artifacts ta
       await after(inbox, "a Snooze pick in the reading column's head");
     }
 
-    // The project List's unanswered-epic notice: its Dismiss goes with it. The epic's create is
-    // answered as one Dispatch made and kept no answer for (`409 KEY_COMMITTED`), which is what
-    // draws the notice.
+    // The project List's interrupted-action notice: its Dismiss goes with it. The notice is the
+    // record a refused Start next leaves: the bar's Start next of the second issue of Start next's
+    // set, whose write the server refuses (`refuseChanges`), as `openWithFloats` presses it
+    // (`foot-floats.ts`). The selection is cleared first, so no part of the bar stands over the
+    // notice. Ported from main's step on the unanswered-epic notice, which New epic from these
+    // drew: the epic tools went (dispatch://INFRA-3221).
     let where = `project List at ${at}`;
-    const keyCommitted = async (route: Route) => {
-      if (route.request().method() !== "POST") return route.fallback();
-      return route.fulfill({
-        json: { code: IDEMPOTENCY_KEY_COMMITTED, error: "the key's write was made" },
-        status: 409,
-      });
-    };
-    await page.route("**/api/v1/issues", keyCommitted);
-    await openIssuesTab(page, "CORE", "List");
-    await main.getByRole("checkbox", { exact: true, name: `Select ${listFirst.key}` }).check();
-    await main.getByRole("checkbox", { exact: true, name: `Select ${listSecond.key}` }).check();
-    await page.getByRole("button", { exact: true, name: "New epic from these" }).click();
-    await page
-      .getByRole("dialog", { name: "Name the new epic" })
-      .getByRole("textbox", { name: "Name" })
-      .fill(`The unanswered epic at ${at}`);
-    await page.getByRole("button", { exact: true, name: "Create epic" }).click();
-    const epicNotice = main.getByText(/The selected issues have not been moved/);
-    await expect(epicNotice, `${where}: no unanswered-epic notice`).toBeVisible();
-    await epicNotice.getByRole("button", { exact: true, name: "Dismiss" }).focus();
+    await refuseChanges(page, refused);
+    await openIssuesTab(page, "CORE", "Table");
+    await main.getByRole("checkbox", { exact: true, name: `Select ${refused}` }).check();
+    const bar = page.getByRole("toolbar", { name: "Selected issues" });
+    await bar.getByRole("button", { exact: true, name: "Start next" }).click();
+    const interrupted = main.getByRole("region", { name: "Interrupted table action" });
+    await expect(interrupted, `${where}: no interrupted-action notice`).toBeVisible();
+    await bar.getByRole("button", { exact: true, name: "Clear selection" }).click();
+    await expect(bar).toHaveCount(0);
+    await interrupted.getByRole("button", { exact: true, name: "Dismiss" }).focus();
     await page.keyboard.press("Enter");
-    await expect(epicNotice).toHaveCount(0);
-    await after(where, "Enter on the unanswered epic's Dismiss");
-    await page.unroute("**/api/v1/issues", keyCommitted);
+    await expect(interrupted).toHaveCount(0);
+    await after(where, "Enter on the interrupted action's Dismiss");
+    await page.unroute(`**/api/v1/issues/${refused}`);
 
     // The Delivery page's Window: Apply on a custom range sets a new window.
     where = `Delivery page at ${at}`;
@@ -1810,7 +1822,7 @@ test("Tab and Escape never leave a panel for the page behind it, in a dialog or 
   // The drawer's bar takes the narrow layout in every window 768 px wide or wider, where its
   // display menu is an item of More (R8): the menu opens from that item, and Tab from its last
   // choice puts the focus back on it, in More, which stays open under the menu it opened.
-  await openIssuesTab(page, "CORE", "List");
+  await openIssuesTab(page, "CORE", "Table");
   await expect(page.locator("[data-issue-row]").first()).toBeVisible();
   await peekTrigger(page).click();
   const viewTrigger = await displayTrigger(page, "View", drawer(page));
@@ -2323,45 +2335,53 @@ test("a Snooze pick in the reading column's head takes none of the reader's next
 // No engine tag: the rule reads the element the key is pressed on, which is the focused element in
 // every engine, and the row reads that the focus is on the menu's radio before it presses `j`, so
 // another engine would repeat what Chromium shows (e2e/README.md, "The Playwright configuration",
-// the paragraph of `phoneTagged`).
+// the paragraph of `phoneTagged`). Each page's display menu is read by the name the page gives it:
+// Group by on the priority pages (INFRA-3221's spec, R13), View on the Inbox.
 test("a page's single-key shortcuts do not act from inside an open panel", async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   // Written one after another, since each takes the last place of the one order.
   for (const title of ["Ship the daemon", "Cut the review queue", "Retire the old ledger"]) {
     await createPriority({ owner: "alice", title });
   }
-  const menu = page.getByRole("dialog", { name: "View" });
-  /** Opens the View menu from its trigger with the keyboard, and checks the focus went to one of
-   *  its radios. */
-  const openFromKeyboard = async (trigger: Locator) => {
+  /** Opens the display menu named `name` from its trigger with the keyboard, checks the focus
+   *  went to one of its radios, and returns the menu. */
+  const openFromKeyboard = async (trigger: Locator, name: "Group by" | "View") => {
+    const menu = page.getByRole("dialog", { name });
     await trigger.focus();
     await page.keyboard.press("Enter");
     await expect(menu).toHaveCount(1);
     await expect(menu.getByRole("radio").first()).toBeFocused();
+    return menu;
   };
-  /** Presses `j` and reads, two frames later, whether the focus is still in the View menu and
-   *  whether it is in a row `rows` names. */
-  const pressJ = async (rows: string) => {
+  /** Presses `j` and reads, two frames later, whether the focus is still in the display menu
+   *  named `name` and whether it is in a row `rows` names. */
+  const pressJ = async (name: "Group by" | "View", rows: string) => {
     await page.keyboard.press("j");
     await nextFrames(page);
     return page.evaluate(
-      (selector) => ({
-        inPanel: document.activeElement?.closest('[role="dialog"][aria-label="View"]') != null,
+      ({ panel, selector }) => ({
+        inPanel: document.activeElement?.closest(`[role="dialog"][aria-label="${panel}"]`) != null,
         inRow: document.activeElement?.closest(selector) != null,
       }),
-      rows
+      { panel: name, selector: rows }
     );
   };
 
   await page.goto("/priorities");
   const priorities = page.locator('section[aria-label="Priorities"]');
   await expect(priorities.locator("[data-priority-row]")).toHaveCount(3);
-  await openFromKeyboard(control(controlRow(priorities), CONTROL.displayMenu));
-  expect(await pressJ("[data-priority-row]"), "Priorities: j on the View menu's radio").toEqual({
+  const groupBy = await openFromKeyboard(
+    control(controlRow(priorities), CONTROL.displayMenu),
+    "Group by"
+  );
+  expect(
+    await pressJ("Group by", "[data-priority-row]"),
+    "Priorities: j on the Group by menu's radio"
+  ).toEqual({
     inPanel: true,
     inRow: false,
   });
-  await expect(menu, "Priorities: j closed the View menu").toHaveCount(1);
+  await expect(groupBy, "Priorities: j closed the Group by menu").toHaveCount(1);
 
   const { issueKey } = await seedAsk("Which lease holds?");
   await createAsk(issueKey, { question: "Which mirror replays first?" }, asSession());
@@ -2373,8 +2393,8 @@ test("a page's single-key shortcuts do not act from inside an open panel", async
   if (top === null) throw new Error("the Inbox's first row carries no id");
   await selectRow(page, top);
   const main = page.getByTestId("main-content");
-  await openFromKeyboard(control(controlRow(main), CONTROL.displayMenu));
-  expect(await pressJ("[data-inbox-row]"), "Inbox: j on the View menu's radio").toEqual({
+  const view = await openFromKeyboard(control(controlRow(main), CONTROL.displayMenu), "View");
+  expect(await pressJ("View", "[data-inbox-row]"), "Inbox: j on the View menu's radio").toEqual({
     inPanel: true,
     inRow: false,
   });
@@ -2382,7 +2402,7 @@ test("a page's single-key shortcuts do not act from inside an open panel", async
     "data-inbox-row",
     top
   );
-  await expect(menu, "Inbox: j closed the View menu").toHaveCount(1);
+  await expect(view, "Inbox: j closed the View menu").toHaveCount(1);
 });
 
 /** What a text box is, in the count R3 reads inside a list's own panel: each kind of field a
@@ -2426,8 +2446,6 @@ interface PickList {
 interface PickListSeed {
   /** One question waiting on alice for each width, since a width's pick hands its own on. */
   readonly asks: readonly string[];
-  /** The one member of the first epic, which the List's selection marks. */
-  readonly member: string;
   /** The issue whose spec, and whose `notes.md`, are each in two versions. */
   readonly documented: string;
   /** The issue whose header's Assignee, Repository and Edit priorities are read, assigned to
@@ -2450,8 +2468,8 @@ interface PickListSeed {
  *  (`seedAgents`); a second project, OPS, which carol makes, so the search bar's and the Create
  *  issue dialog's Project lists and the Settings page's Source project list hold more than one
  *  project, OPS names carol as its default assignee, and the people a question can be handed to,
- *  an issue assigned to, or a project named by, are alice, bob and carol; three epics, the first
- *  with a member; a spec and a second document of one issue, each in two versions; a question for
+ *  an issue assigned to, or a project named by, are alice, bob and carol; a spec and a second
+ *  document of one issue, each in two versions; a question for
  *  each width; CORE's default repository, acme/widgets; three priorities; an issue of CORE
  *  assigned to alice, which names no repository of its own and advances no priority; for each
  *  width an issue of CORE at P3 with a question; the Delivery page's fixture
@@ -2460,13 +2478,6 @@ interface PickListSeed {
 async function seedPickLists(): Promise<PickListSeed> {
   await seedAgents();
   await createProject({ key: "OPS", name: "Ops" }, { login: "carol" });
-  const epics: string[] = [];
-  for (const title of ["Lease epic", "Mirror epic", "Ledger epic"]) {
-    const epic = await createIssue({ project: "CORE", title });
-    await patchIssue(epic.key, { labels: ["epic"] });
-    epics.push(epic.key);
-  }
-  const member = await createIssue({ project: "CORE", parent: epics[0], title: "Handover step" });
   const documented = await createIssue({
     project: "CORE",
     spec: "The lease passes at noon.\n",
@@ -2532,13 +2543,12 @@ async function seedPickLists(): Promise<PickListSeed> {
     asks,
     documented: documented.key,
     header: header.key,
-    member: member.key,
     priorities,
     snoozes,
   };
 }
 
-/** The twenty-five single-pick lists, in the order the row reads them at one width; `step` is the
+/** The twenty-three single-pick lists, in the order the row reads them at one width; `step` is the
  *  width's place, which picks the question it hands on, the issue it addresses, and the person
  *  and the repository the issue header's lists and the Settings page's people lists pick. */
 function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
@@ -2562,8 +2572,6 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       .join("; ");
   const project = listTrigger(filters, "Project");
   const status = listTrigger(filters, "Status");
-  const moveTo = listTrigger(page, "Move to epic");
-  const mergeInto = listTrigger(page, "Merge into another epic");
   const question = seed.asks[step];
   const handOn = listTrigger(page.getByTestId(`ask-${question}`), "Hand this question to");
   const agent = agentRow(page, plannerSession.session_id);
@@ -2694,37 +2702,9 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       }),
     },
     {
-      name: "the List's Move to epic",
-      reach: async () => {
-        await openIssuesTab(page, "CORE", "List");
-        await main.getByRole("checkbox", { exact: true, name: `Select ${seed.member}` }).check();
-      },
-      trigger: moveTo,
-      value: shown(moveTo),
-      word: "mirr",
-      left: ["Mirror epic"],
-      picked: /^Mirror epic$/,
-    },
-    {
-      name: "an epic's Merge into another epic",
-      reach: async () => {
-        await page.goto("/projects/CORE/issues?group=epic");
-        await page
-          .getByRole("row")
-          .filter({ has: page.getByRole("button", { name: /Lease epic/ }) })
-          .getByRole("button", { name: "Epic actions ▾" })
-          .click();
-      },
-      trigger: mergeInto,
-      value: shown(mergeInto),
-      word: "ledg",
-      left: ["Ledger epic"],
-      picked: /^Ledger epic$/,
-    },
-    {
       name: "the List's Rows per page",
       reach: async () => {
-        await openIssuesTab(page, "CORE", "List");
+        await openIssuesTab(page, "CORE", "Table");
       },
       trigger: rowsPerPage,
       value: shown(rowsPerPage),
@@ -2744,7 +2724,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       name: "the Board's Priority of a card",
       reach: async () => {
         await openIssuesTab(page, "CORE", "Board");
-        await setBoardLanes(page, "hidden");
+        await setBoardToggle(page, "Lanes", false);
       },
       trigger: cardPriority,
       value: shown(cardPriority),
@@ -3002,11 +2982,11 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
   ];
 }
 
-// SLOW(>=2s): twenty-six lists on nine pages, each list opened three times at each of two widths.
+// SLOW(>=2s): twenty-four lists on nine pages, each list opened three times at each of two widths.
 // R3: "Every list of options a reader picks from holds a text box that narrows the options."
-// The row covers the twenty-five single picks of the shared list (`components/MultiSelect.tsx`),
+// The row covers the twenty-three single picks of the shared list (`components/MultiSelect.tsx`),
 // the lists whose options grow with the project among them: the search bar's Project and Status,
-// the List's Move to epic and Rows per page (`Pager`), an epic's Merge into another epic, the
+// the List's Rows per page (`Pager`), the
 // priority of a List row, a Board card and an Inbox question (`PriorityControl`), the Inbox's
 // Hand this question to (`AskHandOn`), a row's Snooze (`SnoozeControl`) and the selection bar's
 // Snooze selected asks (`Inbox`), the Agents composer's Issue, the Agents page's Delivery mode
@@ -3041,6 +3021,8 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
 // and bob, Tab and Escape leave the value alone, and Enter picks the person. The other lists use
 // the same component. Firefox keeps the cheaper keyboard checks in `keyboard-agents-picker` and
 // the Tab and Escape panel row: this full sweep took 2.1 min per engine in run 44206548149.
+// Main's row read the List's Move to epic and an epic's Merge into another epic too, which went
+// with the epic tools (dispatch://INFRA-3221).
 test("every list of options a reader picks from holds a text box that narrows it, at 1440 and 390 @webkit", async ({
   page,
 }) => {
@@ -3317,8 +3299,8 @@ test("every list of options a reader picks from holds a text box that narrows it
   expect(keyed, keyed.join("; ")).toEqual([]);
 });
 
-/** A title wider than any list's trigger is at 1024x768, given to an epic and a named version,
- *  each of which a list then picks. */
+/** A title wider than any list's trigger is at 1024x768, given to a named version, which a list
+ *  then picks. */
 const LONG_TITLE =
   "Retire the ledger mirror and hand every lease it still holds to the regional daemons";
 
@@ -3375,28 +3357,21 @@ function longValueDrawing(trigger: Locator): Promise<string[]> {
   });
 }
 
-// SLOW(>=2s): three pages and a document version, four lists each picked from at 1024x768.
+// SLOW(>=2s): one document version named and picked from at 1024x768.
 // INFRA-3135, round 12: below 1280 px `styles.css` makes every button a flex box, whose own text
 // ends in no ellipsis (`TruncatedText`), so a list's trigger cut a long picked value mid-word; no
 // trigger showed that it opens a list, as a `<select>`'s arrow did. At 1024x768, between `md`
-// and `xl`, three lists of the shared list (`components/MultiSelect.tsx`) each pick a value
-// longer than their trigger - the List's Move to epic, an epic's Merge into another epic, and
-// the Spec tab's Version: the element holding the value cuts it and ends it in an ellipsis, and
-// the chevron is whole at the trigger's end. (Priority to advance became the fixed `+` multi-pick
-// Edit priorities trigger in main's #4316, which displays no picked title and has no chevron.)
+// and `xl`, a list of the shared list (`components/MultiSelect.tsx`) picks a value longer than
+// its trigger - the Spec tab's Version: the element holding the value cuts it and ends it in an
+// ellipsis, and the chevron is whole at the trigger's end. (Priority to advance became the fixed
+// `+` multi-pick Edit priorities trigger in main's #4316, which displays no picked title and has
+// no chevron. Main's row read the List's Move to epic and an epic's Merge into another epic too,
+// which went with the epic tools, dispatch://INFRA-3221.)
 test("a picked value too long for its list's trigger ends in an ellipsis before a whole chevron, at 1024x768", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 768, width: 1024 });
   await createProject({ key: "CORE", name: "Core" });
-  const longEpic = await createIssue({ project: "CORE", title: LONG_TITLE });
-  const shortEpic = await createIssue({ project: "CORE", title: "Short epic" });
-  for (const epic of [longEpic, shortEpic]) await patchIssue(epic.key, { labels: ["epic"] });
-  const member = await createIssue({
-    project: "CORE",
-    parent: shortEpic.key,
-    title: "Handover step",
-  });
   const documented = await createIssue({
     project: "CORE",
     spec: "The lease passes at noon.\n",
@@ -3420,25 +3395,6 @@ test("a picked value too long for its list's trigger ends in an ellipsis before 
     // before it measures, so the drawing read is the settled one.
     for (const what of await longValueDrawing(trigger)) wrong.push(`${name}: ${what}`);
   };
-
-  await openIssuesTab(page, "CORE", "List");
-  await page
-    .getByTestId("main-content")
-    .getByRole("checkbox", { exact: true, name: `Select ${member.key}` })
-    .check();
-  const moveTo = listTrigger(page, "Move to epic");
-  await pick(moveTo, "regional");
-  await read("the List's Move to epic", moveTo);
-
-  await page.goto("/projects/CORE/issues?group=epic");
-  await page
-    .getByRole("row")
-    .filter({ has: page.getByRole("button", { name: /Short epic/ }) })
-    .getByRole("button", { name: "Epic actions ▾" })
-    .click();
-  const mergeInto = listTrigger(page, "Merge into another epic");
-  await pick(mergeInto, "regional");
-  await read("an epic's Merge into another epic", mergeInto);
 
   await page.goto(`/issues/${documented.key}/spec`);
   const version = listTrigger(page, "Version");
@@ -3792,182 +3748,6 @@ function nearestEdgeTop(top: number, height: number, viewTop: number, viewBottom
   return top < viewTop === fits ? viewTop : viewBottom - height;
 }
 
-// SLOW(>=2s): at each of two widths, an epic of ninety issues and an epic of two seeded, each merged
-// into another epic from the project List with its close held until the List has drawn the moves.
-// INFRA-3135, the architect's census (dispatch://INFRA-3135/comment/329916e9-0496-4bd9-afcf-
-// 63d27d2f8d70, item 2), and builds Job infra-3135-m32-p09i-8smhv at 75c2e232, which logged the
-// loss in Chromium and WebKit at 1440 and 390, the same each time: on the project List grouped by
-// epic, the reader picks another epic in an epic group's Merge into another epic and confirms the
-// merge, which hands the focus back to the group's Epic actions. The merge moves the source's
-// issues under the target, and the List draws each move as its live update reads the list again,
-// so the source's heading line still stands when they have all moved, with the source epic's own
-// row under it. The read after the source's close takes that line and that row away together. At
-// 75c2e232 the focus then landed above the table's rows, on 'Epic' at 1440 and 'Priority' at 390
-// by the architect's count, in Chromium, Firefox and WebKit, never on a heading line: the table's
-// hand-off walked back over the main content from the place the line left, over the column head's
-// controls, and took no control at that place, since none stood in the lost line. The architect's
-// rule: a group's heading line that leaves under the reader's press hands the focus to the heading
-// line now at its place among the table's heading lines, at the lost control's place in its own
-// line, else to the heading line before it, each only while the reader can see it, else to the
-// list's own stop with no scroll.
-// The close is held here until the List draws the source epic's own row, which it draws only once
-// no issue is under the source, so each run reads the order the probe logged. Two cases, each
-// failing at 75c2e232. The source drawn first, with the target's line after it: that line moves up
-// into the place, and at 75c2e232 the walk back passed over it, at the place but no line of the
-// source's, to the column head, the nearest controls before the place. The source drawn last, with
-// the target's line before it: no line stands at the place, and at 75c2e232 the walk back reached
-// the controls of the last issue moved under the target first, the nearest before the place.
-// At 95febf16 the source drawn last failed at 390 alone, 3 of 3, the same in Chromium and WebKit:
-// the focus ended on the page's body. Builds Jobs infra-3135-m33-p09c-l66gj and
-// infra-3135-m33-p09d-wqwm8 logged why. Playwright's click scrolled the source's Epic actions into
-// view, the page's `scrollY` at 513 and the table's box's `scrollTop` at 20, and the press noted
-// them in sight at 347..391 px. The List's draw of the moves - the source's two issues under the
-// target's heading line, above the source's line, and the source epic's own row under the
-// source's line - then took them 153 px down, to 500..544 px, below the bottom of the table's box
-// (-8..392 px), with `scrollY` still 513 and `scrollTop` still 20; the press read that move as the
-// reader's scroll out of their sight, and the hand-off moved nothing. The rule: an element the
-// press watches counts as scrolled out of the reader's sight only where the window's scroll
-// position, or that of a box that clips it, differs from what it was at the last read that found
-// it in sight (`focus-place.ts`'s `readSight`), so a move of the page's own draw is handed on.
-// Its engines: a focused control taken away with a parent, for which WebKit fires no `focusout`:
-// the clause of the `webkit` project that names the page-own focus row (e2e/README.md, "The
-// Playwright configuration").
-test("an epic group's Merge hands the focus from its Epic actions to the Epic actions of the heading line now at their place once its line goes, or of the line before it where the group was drawn last, never the column head or the body, at 1440 and 390 @webkit", async ({
-  page,
-}) => {
-  test.setTimeout(240_000);
-  // The close of the epic `holding` names is held until the row lets it through.
-  let holding = "";
-  const held: Route[] = [];
-  await page.route(/\/api\/v1\/issues\/[^/?]+$/, async (route) => {
-    const request = route.request();
-    if (
-      request.method() !== "PATCH" ||
-      holding === "" ||
-      new URL(request.url()).pathname !== `/api/v1/issues/${holding}`
-    ) {
-      return route.fallback();
-    }
-    held.push(route);
-  });
-  const headings = page.getByTestId("issues-table-scroll").locator("[data-hand-off-container]");
-  const lineOf = (name: string) =>
-    page.locator("tr", { has: page.getByRole("link", { exact: true, name }) });
-  /** What holds the focus: its name, the epic whose heading line holds it, whether it is in the
-   *  table's head, and whether its box lies whole inside the window and the table's box, below the
-   *  table's sticky head. */
-  const landing = () =>
-    page.evaluate(() => {
-      const focused = document.activeElement;
-      if (!(focused instanceof HTMLElement) || focused === document.body) {
-        return { inHead: false, line: null, name: "the body", whole: false };
-      }
-      const scroller = document.querySelector('[data-testid="issues-table-scroll"]');
-      const frame = scroller?.getBoundingClientRect();
-      const head = scroller?.querySelector("thead th")?.getBoundingClientRect();
-      const own = focused.getBoundingClientRect();
-      const top = Math.max(0, frame?.top ?? 0, head?.bottom ?? 0);
-      const bottom = Math.min(window.innerHeight, frame?.bottom ?? window.innerHeight);
-      const left = Math.max(0, frame?.left ?? 0);
-      const right = Math.min(window.innerWidth, frame?.right ?? window.innerWidth);
-      return {
-        inHead: focused.closest("thead") !== null,
-        line:
-          focused
-            .closest("[data-hand-off-container]")
-            ?.querySelector("a[href]")
-            ?.textContent?.trim() ?? null,
-        name:
-          focused.getAttribute("aria-label") ||
-          focused.textContent?.trim().slice(0, 40) ||
-          focused.tagName.toLowerCase(),
-        whole:
-          own.top >= top - 1 &&
-          own.bottom <= bottom + 1 &&
-          own.left >= left - 1 &&
-          own.right <= right + 1,
-      };
-    });
-  const wrong: string[] = [];
-  for (const [step, size] of [
-    { height: 900, width: 1440 },
-    { height: 664, width: 390 },
-  ].entries()) {
-    for (const merge of [
-      { drawn: "first", issues: 90, prefix: "MF" },
-      { drawn: "last", issues: 2, prefix: "ML" },
-    ] as const) {
-      const where = `project List at ${size.width}x${size.height}, the source drawn ${merge.drawn}`;
-      // One project per width and case. The epic made first takes the lower key, and the List
-      // draws its group first.
-      const key = `${merge.prefix}${step === 0 ? "A" : "B"}`;
-      await createProject({ key, name: `Merge ${merge.drawn} ${size.width}` });
-      const keys: Record<string, string> = {};
-      for (const title of merge.drawn === "first"
-        ? ["Table epic", "Other epic"]
-        : ["Other epic", "Table epic"]) {
-        const epic = await createIssue({ labels: ["epic"], project: key, title });
-        keys[title] = epic.key;
-      }
-      const source = keys["Table epic"] ?? "";
-      const target = keys["Other epic"] ?? "";
-      for (let batch = 0; batch < merge.issues; batch += 10) {
-        await Promise.all(
-          Array.from({ length: Math.min(10, merge.issues - batch) }, (_, offset) =>
-            createIssue({ parent: source, project: key, title: `Merged row ${batch + offset}` })
-          )
-        );
-      }
-      const sourceName = `${source} · Table epic`;
-      const targetName = `${target} · Other epic`;
-      const sourceLine = lineOf(sourceName);
-      const sourceActions = sourceLine.getByRole("button", { name: "Epic actions ▾" });
-      await page.setViewportSize(size);
-      await page.goto(`/projects/${key}/issues?group=epic`);
-      await sourceActions.click();
-      await pickFromList(listTrigger(page, "Merge into another epic"), "Other epic");
-      await page.getByRole("button", { name: "Merge…" }).click();
-      holding = source;
-      await page
-        .getByRole("dialog", { name: "Merge this epic?" })
-        .getByRole("button", { exact: true, name: "Merge" })
-        .click();
-      await expect(sourceActions, `${where}: the confirm kept no focus there`).toBeFocused();
-      // The List draws the source epic's own row once no issue is under it: every move is drawn,
-      // and the source's line still stands, ahead of the target's or after it.
-      await expect(page.locator(`[data-issue-row="${source}"]`)).toBeAttached({ timeout: 60_000 });
-      await expect(headings).toHaveCount(2);
-      await expect(headings.nth(merge.drawn === "first" ? 0 : 1)).toContainText(sourceName);
-      await expect(headings.nth(merge.drawn === "first" ? 1 : 0)).toContainText(targetName);
-      await expect(sourceActions, `${where}: the focus left before the close`).toBeFocused();
-      await expect
-        .poll(() => held.length, { message: `${where}: the source's close was never sent` })
-        .toBeGreaterThan(0);
-      holding = "";
-      for (const route of held.splice(0)) await route.continue().catch(() => undefined);
-      await expect(sourceLine).toHaveCount(0, { timeout: 30_000 });
-      await expect(
-        page.getByRole("region", { name: "Project issues" }).getByRole("status")
-      ).toContainText("Merged “Table epic” into “Other epic”.");
-      // The List lets its controls go once the read after the merge has settled.
-      await expect(
-        lineOf(targetName).getByRole("button", { name: "Epic actions ▾" })
-      ).not.toHaveAttribute("aria-disabled", "true");
-      await nextFrames(page);
-      await nextFrames(page);
-      // One read is the answer: the merge and the read after it are over, and nothing moves now.
-      const now = await landing();
-      const said = `the focus is on ${now.name}${now.line === null ? "" : ` in the heading line of ${now.line}`}`;
-      if (now.inHead || now.name !== "Epic actions ▾" || now.line !== targetName) {
-        wrong.push(`${where}: ${said}, not on the Epic actions of ${targetName}`);
-      } else if (!now.whole) {
-        wrong.push(`${where}: ${said}, not wholly in sight`);
-      }
-    }
-  }
-  expect(wrong, wrong.join("; ")).toEqual([]);
-});
-
 // SLOW(>=2s): eight pages opened at two widths over three seeded fixtures, with rows marked, the
 // reading column drawn and the Agents page's broadcast composer open.
 // INFRA-3135, round 24 (the tester's, from the architect's goal red team of 2026-11-22T11:06Z;
@@ -4107,7 +3887,7 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
   }
   await page.setViewportSize({ height: 664, width: 390 });
   // The List is the view the project page opens on from here on: the reader's stored choice.
-  await openIssuesTab(page, "CORE", "List");
+  await openIssuesTab(page, "CORE", "Table");
   const row = controlRow(page.getByTestId("main-content"));
   const wrong: string[] = [];
   for (const [name, address, narrowed, rows] of [
@@ -5436,7 +5216,7 @@ test("the shared list keeps the option it marks active wholly inside its box whe
       word: "1",
       narrowed: 11,
       reach: async () => {
-        await openIssuesTab(page, "CORE", "List");
+        await openIssuesTab(page, "CORE", "Table");
         await expect(page.locator("[data-issue-row]").first()).toBeVisible();
         return filterPicker(page, "Labels");
       },
@@ -5573,7 +5353,7 @@ test("at 390 the selection bar's return to the row marked last, with its checkbo
   const issueBar = page.getByRole("toolbar", { name: "Selected issues" });
   const box = page.getByTestId("issues-table-scroll");
   const issueRows = page.locator("[data-issue-row]");
-  await openIssuesTab(page, "WIN", "List");
+  await openIssuesTab(page, "WIN", "Table");
   await expect.poll(() => issueRows.count()).toBeGreaterThanOrEqual(12);
   await box.evaluate((node) => {
     window.scrollBy(0, node.getBoundingClientRect().top - 60);
@@ -7093,7 +6873,7 @@ test("a column filter is visible and removable from the row even while its colum
   const chip = row.getByRole("button", { exact: true, name: "Remove Label: frontend filter" });
 
   // A link narrowing by a label: one row, one chip, and the trigger counts it.
-  await openIssuesTab(page, "CORE", "List");
+  await openIssuesTab(page, "CORE", "Table");
   await page.goto("/projects/CORE/issues?label=frontend");
   await expect(rows).toHaveCount(1);
   await expect(chip).toBeVisible();

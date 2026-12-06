@@ -306,7 +306,7 @@ const projectWideReaders = (project: string): QueryKey[] => [
   documentSummaryQuery(project, "a").queryKey,
   ["related", project, "A title"],
   ["issue-ancestors", project, "CORE-9"],
-  projectIssuesQuery(project, []).queryKey,
+  projectIssuesQuery(project).queryKey,
 ];
 const projectOthers = [
   ...projectReaders("OPS"),

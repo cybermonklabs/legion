@@ -2,8 +2,14 @@ import { TextSelection } from "@legion/proof-editor/testing";
 import { within } from "@testing-library/react";
 
 import { loadDocumentTransport } from "../features/doc/connection";
-import { type CreateEditor, createEditor, type EditorHandle } from "../features/doc/editor";
+import {
+  type CreateEditor,
+  createEditor,
+  type EditorHandle,
+  editorAttributes,
+} from "../features/doc/editor";
 import type { DocumentRuntimeValue } from "../features/doc/runtime";
+import { onRealTurns } from "./fake-clock";
 
 /** The documents' own editor, each handle it built, and the lookup of one by its name. */
 export interface RecordedEditors {
@@ -38,6 +44,27 @@ export function recordedEditors(): RecordedEditors {
     },
     runtime: { createEditor: recording, loadTransport: loadDocumentTransport },
   };
+}
+
+/**
+ * Lets the real event loop turn, each turn inside act (`onRealTurns`), until each priority
+ * description the page draws holds its editor under the name the page gives it
+ * (`PriorityDescription`). While it is built the editor's text box has no name, then the
+ * documents' own (`editorAttributes`), and the page names it in the commit its build's end sets,
+ * so a build that ends in these turns sets the page's state inside act. `each` runs before each
+ * turn, as a page that holds its editor's build until a test lets it go lets it go there. With no
+ * description drawn it answers at once and runs nothing.
+ */
+export async function descriptionsDrawn(each?: () => void): Promise<void> {
+  await onRealTurns(
+    () =>
+      [...document.querySelectorAll(".dispatch-description")].every((box) => {
+        const name = box.querySelector('[role="textbox"]')?.getAttribute("aria-label");
+        return typeof name === "string" && name !== editorAttributes["aria-label"];
+      }),
+    "each description the page draws holds its editor",
+    each === undefined ? {} : { each }
+  );
 }
 
 /** Where the editor's last text block ends: the caret a click after its last word leaves. */

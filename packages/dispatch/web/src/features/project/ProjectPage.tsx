@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
 import { Link, useNavigate } from "react-router-dom";
 
@@ -13,24 +13,16 @@ import {
   textMutedOnCanvas,
   textSecondaryHoverToPrimary,
 } from "../../theme/classes";
-import {
-  borderDefault,
-  dangerText,
-  surfaceMutedBg,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { dangerText, textPrimaryOnCanvas, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
 import { buildProjectPath, parseProjectPath } from "../refs/page-routes";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
+import { useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { useUserPreference } from "../shell/userPreference";
 import { DocumentList } from "./DocumentList";
-import { IssueBoard } from "./IssueBoard";
 import { IssuesTable } from "./IssuesTable";
+import { IssueViewHeader } from "./IssueViewTabs";
 
 type ProjectTab = "architecture" | "issues" | "documents";
 
@@ -40,35 +32,24 @@ const tabs: readonly TabDefinition<ProjectTab>[] = [
   { id: "documents", label: "Documents" },
 ];
 
-type IssueView = "list" | "board";
-
 /**
  * A project's page. Its header's groups, in this order: Identity (the project's name and its
  * key), Attention (the questions on this project that wait on the reader), Navigation (the tabs,
- * and beside them, while the read of the project's architecture sources is pending or failed, that
- * read's state, since the Architecture tab exists only once it says there is a source) and View
- * (list or board, and the board's two toggles). A row too narrow for them all moves the last
- * group that does not fit to the next line whole. Below `md` Identity and Attention share the
- * first line and the rest start the next; from `md` Attention goes last, after the view controls.
+ * and beside them, while the read of the project's architecture sources is pending or failed,
+ * that read's state, since the Architecture tab exists only once it says there is a source) and,
+ * on the Issues tab, View: the Table and Board switch and the Board's two toggles, which the tab
+ * draws there (`IssueLayoutControls`, through `IssueViewHeader`), as `main` draws List and Board.
+ * The tab draws its views and its control bar under the header (`IssueViewTabs`). Identity takes
+ * the width its whole name needs; the title truncates, with its whole name as `title`, only when
+ * it alone outgrows the row. A row too narrow for them all moves the last group that does not
+ * fit to the next line whole. Below `md` Identity and Attention share the first line and the rest
+ * start the next; from `md` Attention goes last, after the view controls.
  */
 export function ProjectPage(): ReactNode {
   const address = usePageAddress();
   const navigate = useNavigate();
-  const [issueView, setIssueView] = useUserPreference<IssueView>(
-    "project.issue-view",
-    (stored) => (stored === "board" ? "board" : "list"),
-    (view) => view
-  );
-  const [showEdges, setShowEdges] = useUserPreference(
-    "project.board-edges",
-    (stored) => stored === "shown",
-    (shown) => (shown ? "shown" : "hidden")
-  );
-  const [lanes, setLanes] = useUserPreference(
-    "project.board-lanes",
-    (stored) => stored === "shown",
-    (shown) => (shown ? "shown" : "hidden")
-  );
+  // The header's View group, once it is drawn, where the Issues tab draws its layout controls.
+  const [viewGroup, setViewGroup] = useState<HTMLDivElement | null>(null);
   const route = parseProjectPath(address.pathname, address.search);
   const projectKey = route?.project;
   const inbox = useQuery({
@@ -89,17 +70,6 @@ export function ProjectPage(): ReactNode {
   });
   const hasSource = (sources.data?.length ?? 0) > 0;
   useKeymapScope("project");
-  useKeymap("project", [
-    {
-      // Swaps the view under the reader for the other one, as a tab switch does.
-      effect: "moves the reader",
-      id: "toggle-view",
-      keys: "v",
-      label: "Toggle List / Board",
-      run: () => setIssueView(issueView === "list" ? "board" : "list"),
-      when: () => route?.kind === "issues",
-    },
-  ]);
   useDocumentTitle(
     project === undefined || route === undefined
       ? "Not found · Dispatch"
@@ -170,7 +140,7 @@ export function ProjectPage(): ReactNode {
   return (
     <section>
       <header className="flex flex-wrap items-center gap-2 md:min-h-12">
-        <div className="flex min-w-0 max-w-full items-center gap-2 md:max-w-[50%]">
+        <div className="flex min-w-0 max-w-full items-center gap-2">
           <h1
             className={`min-w-0 truncate text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
             title={project.name}
@@ -222,48 +192,9 @@ export function ProjectPage(): ReactNode {
           ) : null}
         </div>
         {activeTab === "issues" ? (
-          <div className="flex flex-wrap items-center gap-2 md:ml-auto">
-            <fieldset className={`inline-flex shrink-0 rounded-xl border p-1 ${borderDefault}`}>
-              <legend className="sr-only">Issue view</legend>
-              {(["list", "board"] as const).map((view) => (
-                <button
-                  aria-pressed={issueView === view}
-                  className={`min-h-11 rounded-lg px-3 text-sm font-medium md:min-h-9 md:px-2 ${
-                    issueView === view ? surfaceMutedStrongBg : surfaceMutedBg
-                  } ${textSecondaryOnCanvas}`}
-                  key={view}
-                  onClick={() => setIssueView(view)}
-                  type="button"
-                >
-                  {view === "list" ? "List" : "Board"}
-                </button>
-              ))}
-            </fieldset>
-            {issueView === "board" ? (
-              <button
-                aria-pressed={showEdges}
-                className={`min-h-11 shrink-0 rounded-xl border px-3 text-sm font-medium md:min-h-9 md:px-2 ${borderDefault} ${
-                  showEdges ? surfaceMutedStrongBg : surfaceMutedBg
-                } ${textSecondaryOnCanvas}`}
-                onClick={() => setShowEdges(!showEdges)}
-                type="button"
-              >
-                {showEdges ? "Hide Icebox & Done" : "Show Icebox & Done"}
-              </button>
-            ) : null}
-            {issueView === "board" ? (
-              <button
-                aria-pressed={lanes}
-                className={`min-h-11 shrink-0 rounded-xl border px-3 text-sm font-medium md:min-h-9 md:px-2 ${borderDefault} ${
-                  lanes ? surfaceMutedStrongBg : surfaceMutedBg
-                } ${textSecondaryOnCanvas}`}
-                onClick={() => setLanes(!lanes)}
-                type="button"
-              >
-                {lanes ? "Hide lanes" : "Show lanes"}
-              </button>
-            ) : null}
-          </div>
+          // View: the Issues tab draws its Table and Board switch here, and on the Board its two
+          // toggles beside it (`IssueLayoutControls`).
+          <div className="flex flex-wrap items-center gap-2 md:ml-auto" ref={setViewGroup} />
         ) : null}
       </header>
       {hasSource ? (
@@ -287,19 +218,12 @@ export function ProjectPage(): ReactNode {
         role="tabpanel"
       >
         {activeTab === "issues" ? (
-          issueView === "list" ? (
-            <IssuesTable key={route.project} listing={{ project: route.project }} />
-          ) : (
-            // Keyed by the project, as the list is: the board holds what became of its last move,
-            // and a refusal of one project's move names that project's issue, so another
-            // project's board is drawn with none of it.
-            <IssueBoard
-              key={route.project}
-              lanes={lanes}
-              project={route.project}
-              showEdges={showEdges}
-            />
-          )
+          // The Issues tab's views, in the table or the Board, with their controls. Keyed by the
+          // project: the Board holds what became of its last move, and a refusal of one project's
+          // move names that project's issue, so another project's Board is drawn with none of it.
+          <IssueViewHeader.Provider value={viewGroup}>
+            <IssuesTable key={route.project} project={route.project} />
+          </IssueViewHeader.Provider>
         ) : null}
       </div>
       <div

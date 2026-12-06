@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 )
 
@@ -27,7 +27,7 @@ func TestTheConsumerStoresEachLegionFilingAsMetricsClassesItAndMovesItsRootWithI
 	if len(whole) == 0 {
 		t.Fatal("the rig's history holds no Legion filing, so this check has nothing to compare")
 	}
-	// The rig's own filings, written out from its trees (legion/legiontest) rather than from the
+	// The rig's own filings, written out from its trees (legion/legionseed) rather than from the
 	// classification the consumer runs: in each tree the root's architect files the implemented,
 	// reviewed and open children, the three keys after the root, at hours 2, 5 and 8, under the
 	// root and before any implementer works it, so each is in the tree at design and stands under
@@ -58,9 +58,9 @@ func TestTheConsumerStoresEachLegionFilingAsMetricsClassesItAndMovesItsRootWithI
 		`insert into projects (key, name, default_assignee, next_number) values ('OTHER', 'OTHER', 'alice', 2)`)
 	controller := `{"kind":"session","id":"s-controller","origin":{"session_title":"Legion controller · ` + project + `"}}`
 	byController := run.fileIssue(t, project, 901, "", controller, at(9))
-	later := run.fileIssue(t, project, 902, root, legiontest.SessionActor("implementer", implemented), at(10))
-	outside := run.fileIssue(t, project, 903, "", legiontest.SessionActor("reviewer", reviewed), at(27))
-	across := run.fileIssue(t, "OTHER", 1, "", legiontest.SessionActor("implementer", otherImplemented), at(12))
+	later := run.fileIssue(t, project, 902, root, legionseed.SessionActor("implementer", implemented), at(10))
+	outside := run.fileIssue(t, project, 903, "", legionseed.SessionActor("reviewer", reviewed), at(27))
+	across := run.fileIssue(t, "OTHER", 1, "", legionseed.SessionActor("implementer", otherImplemented), at(12))
 	run.pass(t)
 	added := run.filings(t)
 	compareFilings(t, run, project, "the pass that read the new filings", added)

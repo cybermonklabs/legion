@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,17 +28,22 @@ import (
 // read, which names any row left without a node, with no project, or with another than its row's.
 //
 // A POST row needs a request the route takes. postCalls holds one for every row. A route that can
-// create an issue, a document, an ask or a message gets a body that makes one, which the test
-// holds to a 2xx: a create gets the body that makes its object, and a write of a document's text -
-// a document edit, a suggestion's accept, the rebuild of a document whose stored history does not
-// load - writes a new ask block, whose ask the document's settlement opens (docs'
+// create an issue, a document, an ask, a message or a project gets a body that makes one, which the
+// test holds to a 2xx: a create gets the body that makes its object, and a write of a document's
+// text - a document edit, a suggestion's accept, the rebuild of a document whose stored history
+// does not load - writes a new ask block, whose ask the document's settlement opens (docs'
 // createAskBlock). The rig's own document service never settles a document of itself inside the
-// test, so the test settles every document the calls left owing a settlement at once, and
-// requires each new block's ask before it reads the census. A named version writes no text and
-// opens no ask, but it gets the body the route takes too, and is held to a 2xx. Every other row
-// gets the empty body, whose answer the test does not read, since it can create nothing of these
-// kinds. A POST row of the table postCalls does not name fails the test by name: a create route
-// added later is caught there and called once its request is written down.
+// test, so the test settles every document the calls left owing a settlement at once, and requires
+// each new block's ask before it reads the census. A named version writes no text and opens no ask,
+// but it gets the body the route takes too, and is held to a 2xx. Every other row gets the empty
+// body, whose answer the test does not read, since it can create nothing of these kinds. A POST row
+// of the table postCalls does not name fails the test by name: a create route added later is caught
+// there and called once its request is written down.
+//
+// A project's create seeds its `evals-md` document (evals.Store.EnsureTx). So the project create is
+// called with a new project's key (seedingProject), and once the calls are made the test requires
+// that project to hold its `evals-md`, so a create that answered 2xx and made none leaves the
+// census nothing to check.
 //
 // The controls are the ask create's node write skipped (api/asks.go) and the settled ask block's
 // node write skipped (docs/ask_blocks.go createAskBlock): either way the test fails, naming the
@@ -76,6 +82,16 @@ func TestEveryCreateStoresItsNode(t *testing.T) {
 		}
 	}
 	asks := settledAskBlocks(t, rig, blocks)
+	var held int
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select count(*) from artifacts where project_key = $1 and issue_key is null and slug = $2
+	`, seedingProject, evals.DocumentSlug).Scan(&held); err != nil {
+		t.Fatalf("count the %s documents of project %s: %v", evals.DocumentSlug, seedingProject, err)
+	}
+	if held != 1 {
+		t.Errorf("project %s holds %d %s documents after the calls, want the one its create made",
+			seedingProject, held, evals.DocumentSlug)
+	}
 
 	incomplete, err := graphcensus.ProjectComplete(ctx, rig.database.Pool)
 	if err != nil {
@@ -104,6 +120,10 @@ const acceptedAskBlock = "every-create-accepted"
 
 // rebuiltAskBlock is the ask block the rebuild of the fixture's unloadable document writes.
 const rebuiltAskBlock = "every-create-rebuilt"
+
+// seedingProject is the key of the project the project create makes, whose seed creates its
+// evals-md.
+const seedingProject = "SEEDED"
 
 // seedEveryKind writes the objects postCalls' paths name, through the API.
 func seedEveryKind(t *testing.T, rig *storeWriterRig) everyKindFixture {
@@ -303,8 +323,8 @@ func settledAskBlocks(t *testing.T, rig *storeWriterRig, blocks []string) map[st
 // postCalls is how every POST route that declares a write class is called. The creates make one
 // object each of the kinds whose node names its project, the writes of a document's text one ask
 // block each, and the status change, whose include_children moves the fixture's child, a comment
-// of Dispatch's system actor on the child and one on the issue it names; every other route
-// creates none.
+// of Dispatch's system actor on the child and one on the issue it names; the project create makes
+// the project's evals-md; every other route creates none.
 var postCalls = map[string]postCall{
 	"POST /api/v1/issues":                       {succeeds: true, body: map[string]any{"project": "LOCK", "title": "Every create stores its node", "spec": "A spec.\n"}},
 	"POST /api/v1/issues/{key}/artifacts":       {succeeds: true, body: map[string]any{"name": "notes.md", "content": "# Notes\n"}},
@@ -323,6 +343,10 @@ var postCalls = map[string]postCall{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "All green."}},
 	"POST /api/v1/artifacts/{id}/approval-requests": {succeeds: true, session: true, body: map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}}},
 	"POST /api/v1/agents/{session_id}/artifacts":    {succeeds: true, upload: true},
+
+	// The project create, whose seed creates the project's evals-md.
+	"POST /api/v1/projects": {succeeds: true, body: map[string]any{
+		"key": seedingProject, "name": "A project whose create seeds its evals-md"}},
 
 	"POST /api/v1/artifacts/{id}/edits":                  askBlockEdit("every-create-document-edit", "Does an edited document's ask name its project?"),
 	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":   askBlockEdit("every-create-spec-edit", "Does an edited spec's ask name its project?"),
@@ -365,7 +389,6 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/me/agent-tokens":                                         noObject,
 	"POST /api/v1/me/inbox/read":                                           noObject,
 	"POST /api/v1/me/inbox/dismiss":                                        noObject,
-	"POST /api/v1/projects":                                                noObject,
 	"POST /api/v1/priorities":                                              noObject,
 	"POST /api/v1/deploys":                                                 noObject,
 	"POST /api/v1/delivery/session-groups":                                 noObject,

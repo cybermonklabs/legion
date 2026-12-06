@@ -37,12 +37,14 @@ const (
 // production's counts (seedListCorpus): the priorities page's parked list as the page sends it
 // (`?advances=any&own=true&status=backlog&status=icebox&moved=true`, the page's BACKLOG, which
 // reads the stored text's advances_originating arm) and as advancesIssuesParams builds it for an
-// API caller (no `own`, with `open`), the second also as GET /api/v2/issues answers it, and the
+// API caller (no `own`, with `open`), the second also as GET /api/v2/issues answers it, the
 // largest priority's pinned issues of two projects updated before a bound, which only /api/v2 can
-// ask (a project named twice, updated_to). The /api/v2 two run the texts of GET /api/v2/issues a
-// request with no route_status sends (listIssuesV2PageQuery, listPinnedIssuesV2PageQuery), which
-// no /api/v1 request sends. The test writes nothing to the seeded database but what a test server
-// writes when it starts: its two people.
+// ask (a project named twice, updated_to), and the first page of a project's done issues, newest
+// close first, as the Issues tab's Done reads it (`status=done&sort=-closed_at&limit=50`), which
+// runs the paged walking text of that order (issueListTextsBySort). The /api/v2 two run the texts
+// of GET /api/v2/issues a request with no route_status sends (listIssuesV2PageQuery,
+// listPinnedIssuesV2PageQuery), which no /api/v1 request sends. The test writes nothing to the
+// seeded database but what a test server writes when it starts: its two people.
 //
 // Each request goes through a server whose pool holds one connection under the plan named
 // (newForcedPlan), warmed (forcedPlan.warm, within planStableWarmBudget), and then the statement it
@@ -85,7 +87,9 @@ func TestNoListingRequestReadsMoreOnTheGenericPlan(t *testing.T) {
 		planStableRequest{"the priorities page's parked list on /api/v2", corpus.database,
 			"/api/v2/issues?advances=any&status=backlog&status=icebox&moved=true&open=true"},
 		planStableRequest{"a priority's pinned issues of two projects on /api/v2", corpus.database,
-			"/api/v2/issues?advances=" + corpus.priorities[0] + "&pinned=true&project=PRD01&project=PRD02&updated_to=2100-01-01T00:00:00Z"})
+			"/api/v2/issues?advances=" + corpus.priorities[0] + "&pinned=true&project=PRD01&project=PRD02&updated_to=2100-01-01T00:00:00Z"},
+		planStableRequest{"Done's first page, newest close first", corpus.database,
+			"/api/v1/issues?project=PRD01&status=done&sort=-closed_at&limit=50"})
 
 	for _, request := range requests {
 		t.Run(request.name, func(t *testing.T) {
