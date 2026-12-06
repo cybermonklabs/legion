@@ -156,7 +156,7 @@ jobs:
     # 1,080 + 120 + 120 + 120 + 120 + 486 + 180 + 120 + 240 + 900 + 3 + 1 = 3,490 s, 58 min 10 s, rounded up to the 59 minutes below.
     timeout-minutes: 59
     env:
-      JOB_TIMEOUT_MINUTES: 59 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 59 # this job's timeout-minutes, as check-workflow-files.sh requires; gh-read.sh does not wait in a container job
     strategy:
       fail-fast: false
       # why: .github/ci-notes/dispatch-browser.md#where-the-leg-count-is-written-and-how-it-was-chosen
@@ -299,7 +299,7 @@ jobs:
         timeout-minutes: 4
         env:
           GH_TOKEN: ${{ github.token }}
-          STEP_TIMEOUT_MINUTES: 4 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 4 # this step's timeout-minutes, as check-workflow-files.sh requires; gh-read.sh does not wait in a container job
         run: .github/scripts/dispatch-browser-leg-check.sh own "shard-${{ matrix.shard }}" "${{ inputs.job }}"
       - name: Compare the shard legs' row ids
         if: always()
@@ -308,7 +308,7 @@ jobs:
         timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
-          STEP_TIMEOUT_MINUTES: 15 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 15 # this step's timeout-minutes, as check-workflow-files.sh requires; gh-read.sh does not wait in a container job
         run: .github/scripts/dispatch-browser-leg-check.sh rows "${{ inputs.job }}"
       # why: .github/ci-notes/dispatch-browser.md#the-ci-ok-report-step-on-every-job-of-this-workflow
       - name: Report ci-ok when this job decides a merge-group run
@@ -335,7 +335,7 @@ jobs:
     # 180 + 120 + 120 + 120 + 120 + 408 + 240 + 900 + 1 = 2,209 s, 36 min 49 s, rounded up to the 37 minutes below.
     timeout-minutes: 37
     env:
-      JOB_TIMEOUT_MINUTES: 37 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 37 # this job's timeout-minutes, as check-workflow-files.sh requires; gh-read.sh does not wait in a container job
     strategy:
       fail-fast: false
       matrix:
@@ -443,7 +443,7 @@ jobs:
         timeout-minutes: 4
         env:
           GH_TOKEN: ${{ github.token }}
-          STEP_TIMEOUT_MINUTES: 4 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 4 # this step's timeout-minutes, as check-workflow-files.sh requires; gh-read.sh does not wait in a container job
         run: .github/scripts/dispatch-browser-leg-check.sh own "alone-${{ matrix.project }}" "${{ inputs.job }}"
       - name: Compare the shard legs' row ids
         if: always()
@@ -452,7 +452,7 @@ jobs:
         timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
-          STEP_TIMEOUT_MINUTES: 15 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 15 # this step's timeout-minutes, as check-workflow-files.sh requires; gh-read.sh does not wait in a container job
         run: .github/scripts/dispatch-browser-leg-check.sh rows "${{ inputs.job }}"
       # why: .github/ci-notes/dispatch-browser.md#the-ci-ok-report-step-on-every-job-of-this-workflow
       - name: Report ci-ok when this job decides a merge-group run

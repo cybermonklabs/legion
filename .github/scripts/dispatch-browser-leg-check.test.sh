@@ -833,9 +833,26 @@ complete_f1a1
 set_job 'dispatch-browser / shard (3)' '.conclusion = "failure"'
 drop_artifact dispatch-browser-rows-shard-3-1
 rows 1
+check "exits 0" "$(is "$status" 0)"
+check "naming shard (3), failure and its artifact in a ::notice::" \
+  "$(contains "$out" '^::notice::shard (3) ended completed (conclusion: failure) with no usable rows artifact (expected dispatch-browser-rows-shard-3-1)')"
+check "which says its own result decides the call" \
+  "$(contains "$out" "^::notice::shard (3) .*shard (3)'s own result decides the call")"
+check "prints no ::error:: line" "$(is "$(errors)" 0)"
+check "compares nothing" "$(is "$(fetches)/$(leg_rows_ran)" 0/false)"
+
+echo "case: S16b attempt 2, shard (1) carried success and shard (3) run again failure, neither with lists"
+f1a2_base
+rows_from_blob shard-4-2
+drop_artifact dispatch-browser-rows-shard-1-1
+set_job 'dispatch-browser / shard (3)' '.conclusion = "failure" | .started_at = "2026-11-28T19:53:30Z"'
+rows 2
 check "fails" "$(is "$status" 1)"
-check "naming shard (3), failure and its artifact" \
-  "$(contains "$out" '^::error::shard (3) ended completed (conclusion: failure) with no usable rows artifact .*dispatch-browser-rows-shard-3-1')"
+check "naming shard (1) in the one ::error::" \
+  "$(is "$(errors)/$(contains "$out" '^::error::shard (1) ended completed (conclusion: success) with no usable rows artifact .*dispatch-browser-rows-shard-1-1')" 1/true)"
+check "and shard (3) in a ::notice::, with the artifact of either attempt" \
+  "$(contains "$out" '^::notice::shard (3) ended completed (conclusion: failure) with no usable rows artifact (expected dispatch-browser-rows-shard-3-2, or dispatch-browser-rows-shard-3-1 created at or after 2026-11-28T19:53:30Z)')"
+check "compares nothing" "$(is "$(fetches)/$(leg_rows_ran)" 0/false)"
 
 echo "case: S17 attempt 2, shard (5) in_progress and shard (1) carried with no rows artifact"
 f1a2_base

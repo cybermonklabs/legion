@@ -310,9 +310,10 @@ placed by an estimate.
 
 Each leg also writes two row lists into the rows/ directory its blob upload carries: every row
 of the selection it read, and the rows Playwright gave it to run
-(DISPATCH_E2E_LEG_ROWS_DIR in .github/scripts/dispatch-browser-shard-suite.sh). The merge
-job's reading one holds the legs' lists against each other and fails by name on a row of
-the selection that no leg ran or that two ran. Its row count cannot see either: a planted
+(DISPATCH_E2E_LEG_ROWS_DIR in .github/scripts/dispatch-browser-shard-suite.sh). Each leg's step
+"Compare the shard legs' row ids" holds the legs' lists against each other and fails by name on
+a row of the selection that no leg ran or that two ran: that is the required comparison, and
+the report's reading one repeats it and blocks nothing. A row count cannot see either: a planted
 reporter that put the selection's last file on no leg ran 1,616 of the 1,617 rows, and the legs'
 count and the merged report both read 1,616.
 
@@ -499,10 +500,12 @@ maxima of their nearest kin, the upload of the merged report (3 s) and the ci-ok
 (1 s) of the job that made the report before this change
 ([the report jobs' section](#the-report-jobs-measured-steps-and-their-budget)). So
 2,346 + 240 + 900 + 3 + 1 = 3,490 s, or 58 min 10 s, and the job allows 59 minutes. Its `env:`
-passes that number as JOB_TIMEOUT_MINUTES, which gh-read.sh's waits in the two checks and in the
-report step stay within (check-workflow-files.sh holds the two equal). On the full-lane run
-47452478870 the four took at most 2 s (the rows upload), 6 s (the own check), 4 s (the
-comparison) and 1 s (the report step), each within what the job counts for it.
+passes that number as JOB_TIMEOUT_MINUTES, which check-workflow-files.sh requires equal to the
+job's limit. In this container job gh-read.sh finds no Runner.Worker among its parents, so it sets
+no deadline and does not wait for a spent API budget: a spent budget fails the two checks or the
+report step after the ladder's attempts. On the full-lane run 47452478870 the four took at most
+2 s (the rows upload), 6 s (the own check), 4 s (the comparison) and 1 s (the report step), each
+within what the job counts for it.
 
 The rows behind those seconds were the suite of the head those runs measured. Listed
 again at this change's head, the suite holds 1,427 rows in 194 files, which is two
@@ -1013,8 +1016,10 @@ else, so every leg of both jobs runs it whatever the steps before it did, and no
 line, as every `run:` of these container jobs is
 ([the shell rule](#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget)). GH_TOKEN is
 the run's token for the read; STEP_TIMEOUT_MINUTES is its own `timeout-minutes`, which
-check-workflow-files.sh holds equal, so gh-read.sh's wait for a spent API budget stays within the
-step, as JOB_TIMEOUT_MINUTES keeps it within the job.
+check-workflow-files.sh requires equal, as it requires JOB_TIMEOUT_MINUTES equal to the job's. In
+these container jobs gh-read.sh finds no Runner.Worker among its parents, so it sets no deadline
+and does not wait for a spent API budget: a spent budget fails the step after the ladder's
+attempts.
 
 Its budget is a bound and its work. The artifacts read goes through gh-read.sh's ladder, 210 s at
 most, as [the report jobs' section](#the-report-jobs-measured-steps-and-their-budget) derives it,
@@ -1046,11 +1051,16 @@ carries attempt 1's, 2026-11-08T09:41:30Z), so its older artifact counts; a leg 
 again has a new started_at, so its older artifact does not; and a leg that has not started has not
 uploaded in this attempt, whatever its started_at holds. Of a leg's usable artifacts the highest
 attempt is taken, and of two of one attempt the highest id. A leg that has not uploaded and whose
-job is completed will not upload in this attempt, so no leg could compare: the step fails naming
-it, its conclusion and the artifact it lacks. Where every leg that has not uploaded is still open,
-the step prints one notice naming each and the artifact it waits for, compares nothing and exits
-0. So the comparison runs in each leg that finds every list uploaded: at least the last leg to
-upload, and any other that sees the last upload at once. That is why every shard and alone leg
+job is completed will not upload in this attempt. Where its conclusion is success, it was carried
+from an earlier attempt and runs no own check in this one, so nothing else fails for it: the step
+fails naming it, its conclusion and the artifact it lacks. Where its conclusion is any other, the
+leg's own result already fails the call and its own check, where it ran, names what it lacks: the
+step prints a notice naming it, its conclusion and that artifact, saying that its own result
+decides the call, and does not fail for it, so a re-run of the failed jobs re-runs only the leg at
+fault. Where no leg fails the step but a leg has not uploaded, the step compares nothing and exits
+0, with one notice naming each leg still open and the artifact it waits for. So the comparison
+runs in each leg that finds every list uploaded: at least the last leg to upload, and any other
+that sees the last upload at once. That is why every shard and alone leg
 runs the step under `if: always()` and nothing else: a comparison held to one leg, such as
 shard (6), would compare nowhere on a run where that leg finished first. A leg that ends without
 its lists between the two reads is read as open, and its own check fails it.
@@ -2196,6 +2206,10 @@ Each job's budget counts the step at 1 s, the measured maximum of the ci-ok repo
 job that made the report before this change
 ([the report jobs' section](#the-report-jobs-measured-steps-and-their-budget)). On the full-lane
 run 47452478870 the step took at most 1 s in every job. On a merge group the job's result decides,
-the step reads the run's jobs and posts through gh-read.sh, whose wait stays within the job's
-JOB_TIMEOUT_MINUTES where the job sets it. In the shard and alone jobs it runs the gh and yq
-their containers mount ([that section](#the-gh-and-yq-the-shard-and-alone-containers-mount)).
+the step reads the run's jobs and posts through gh-read.sh. Only the shard and alone jobs set
+JOB_TIMEOUT_MINUTES, which check-workflow-files.sh requires equal to the job's limit, and they run
+in a container, where gh-read.sh finds no Runner.Worker, sets no deadline and does not wait; the
+other jobs set no limit, so it does not wait there either. In every job of this workflow, then, a
+spent API budget fails the step after the ladder's attempts. In the shard and alone jobs the step
+runs the gh and yq their containers mount
+([that section](#the-gh-and-yq-the-shard-and-alone-containers-mount)).

@@ -96,8 +96,9 @@ export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$project.zip"
 # one project, one row at a time, on a machine with nothing else on it.
 #
 # `list` beside `blob`: the blob reporter prints nothing, and this leg's row count is
-# read from the list reporter's `Running N tests using M workers` line, which the merge
-# job reports against the merged report's own count. No `--shard`: these projects are
+# read from the list reporter's `Running N tests using M workers` line, which the leg's
+# own check (`dispatch-browser-leg-check.sh own`) holds against the leg's own blob, and
+# the report's reading one against the merged report. No `--shard`: these projects are
 # not sharded, which is the whole reason they have a job.
 #
 # `./e2e/failure-reporter.ts` beside them, named here for the reason dispatch-browser-shard-suite.sh
