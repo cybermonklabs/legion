@@ -207,10 +207,8 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if err != nil {
 		return err
 	}
-	// A done of a child whose pull request merged is its close; a park of it keeps a check that
-	// still runs (the exception above). Only the close reads the path the check takes
-	// (checkPathAtClose), since only the close opens the check or records its wait: a park spares a
-	// check that still runs whatever the recorded merges say, so it follows no stacked merge.
+	// A done of a child whose pull request merged is its close. Only the close reads the path the
+	// check takes (checkPathAtClose), since only the close opens the check or records its wait.
 	merged := pr != nil && pr.State == record.PullRequestMerged
 	closing := status == "done" && merged
 	var path stackedCheckPath
@@ -232,8 +230,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	// child's check of this generation and merge is still to open or open, or while the check waits
 	// for its base to merge; a check that closed already, as one that closed while the child waited
 	// in verifying, closed the checking role's claim and deleted nothing of the pod, so the close
-	// writes the one IssueSuspend (podFree). That is the first branch below; a park's is the second,
-	// which reads no path.
+	// writes the one IssueSuspend (podFree).
 	var spared []claim.Token
 	if plan.kind != retroCloseNone {
 		spared = spareClaim(spared, plan.agent)
@@ -257,7 +254,8 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		spared = spareClaim(spared, checking)
 	}
 	// A park of a merged child keeps a check that still runs: it spares the checking role's claim
-	// and the pod only while the check is open, and follows no stacked merge.
+	// and the pod only while the check is open, whatever the recorded merges say. It reads no path
+	// the check takes (checkPathAtClose), so it follows no stacked merge.
 	if merged && !closing && e.checkRole() != "" {
 		check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
 		if err != nil {
