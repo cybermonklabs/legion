@@ -708,7 +708,7 @@ const handedOffPullRequest = "p.issue = issues.key and p.state = any($2) and not
 // handedOffNowSQL lists an issue in implementing of a run with no plan rows or of a plan of one
 // task once, with no task, at the commit of the implementer's row now (phaseRowNowOrder), where
 // no pull request of the issue is open or merged as the issue's own merge (handedOffPullRequest).
-var handedOffNowSQL = "select now_row.handoff_commit, '' from (select f.handoff_commit from phases f" +
+const handedOffNowSQL = "select now_row.handoff_commit, '' from (select f.handoff_commit from phases f" +
 	" where f.issue = issues.key and f.role = '" + string(claim.RoleImplementer) + "' order by " + phaseRowNowOrder + " limit 1) now_row" +
 	" where issues.phase = '" + string(phase.Implementing) + "' and " + handedOffTaskCount + " <= 1" +
 	" and not exists (select 1 from pull_requests p where " + handedOffPullRequest + ")"

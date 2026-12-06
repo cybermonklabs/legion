@@ -49,8 +49,14 @@ const (
 // architect back to read it.
 const RetroWakeWindow = time.Hour
 
-// retroWakeInterval is RetroWakeWindow as a PostgreSQL interval.
-var retroWakeInterval = "interval '" + strconv.FormatInt(int64(RetroWakeWindow/time.Second), 10) + " seconds'"
+// retroWakeInterval is RetroWakeWindow as a PostgreSQL interval, built once at init. The linker
+// cannot set a variable whose initializer calls a function; the claims walk reads its initializer.
+var retroWakeInterval = secondsInterval(RetroWakeWindow)
+
+// secondsInterval writes d in seconds as a PostgreSQL interval.
+func secondsInterval(d time.Duration) string {
+	return "interval '" + strconv.FormatInt(int64(d/time.Second), 10) + " seconds'"
+}
 
 // RetroWakeHoldsSQL is the predicate of a tree whose root's architect takes the wake of a retro's
 // finding, over root, an SQL expression of the tree root's key, and now, one of the moment it is
