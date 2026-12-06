@@ -1,0 +1,521 @@
+{
+  "subscriptions": [
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "agents": [],
+            "total": 0,
+            "complete": true,
+            "listener": "answered",
+            "last_seen": {},
+            "last_activity": {},
+            "open_asks": {},
+            "tmux_place": {}
+          },
+          "revs": {
+            "items": {
+              "agents": {}
+            },
+            "maps": {
+              "last_activity": {},
+              "last_seen": {},
+              "open_asks": {},
+              "tmux_place": {}
+            },
+            "counts": {},
+            "fields": {
+              "complete": "5b5c98ef514dbfa5",
+              "listener": "4539379743e73c34",
+              "total": "af63ad4c86019caf"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "agents",
+        "query": "id=e2e-inbox-grouping"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "pending": [],
+            "total": 0,
+            "broker": "answered"
+          },
+          "revs": {
+            "items": {
+              "pending": {}
+            },
+            "maps": {},
+            "counts": {},
+            "fields": {
+              "broker": "4539379743e73c34",
+              "total": "af63ad4c86019caf"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "credential_requests"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "events_start",
+          "since": "12",
+          "replay_complete": false
+        }
+      ],
+      "view": {
+        "kind": "events"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "events_start",
+          "since": "12",
+          "replay_complete": true
+        }
+      ],
+      "resume": {
+        "since": "12"
+      },
+      "view": {
+        "kind": "events"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "asks": [
+              {
+                "id": "65f44c96-e1cb-4e2b-9220-e5c4dc509696",
+                "issue_key": "CORE-1",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-inbox-grouping"
+                },
+                "kind": "question",
+                "question": "Urgent ask",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 6,
+                "created_at": "2026-12-06T18:49:41.31624Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Urgent ask"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "CORE-1",
+                  "title": "Urgent issue",
+                  "assignee": "alice"
+                },
+                "priority": 0,
+                "resolved_priority": 0,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-inbox-grouping",
+                      "since": "2026-12-06T18:49:41.31624Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "fc530e8b-1ac2-4a93-8b64-d7b4bd120442",
+                "issue_key": "CORE-2",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-inbox-grouping"
+                },
+                "kind": "question",
+                "question": "Steady second",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 8,
+                "created_at": "2026-12-06T18:49:41.390749Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Steady second"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "CORE-2",
+                  "title": "Steady issue",
+                  "assignee": "alice"
+                },
+                "priority": 2,
+                "resolved_priority": 2,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-inbox-grouping",
+                      "since": "2026-12-06T18:49:41.390749Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "ffbcf7c4-b93f-4a11-aeae-d2696850bea4",
+                "issue_key": "CORE-2",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-inbox-grouping"
+                },
+                "kind": "question",
+                "question": "Steady first",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 7,
+                "created_at": "2026-12-06T18:49:41.361011Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Steady first"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "CORE-2",
+                  "title": "Steady issue",
+                  "assignee": "alice"
+                },
+                "priority": 2,
+                "resolved_priority": 2,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-inbox-grouping",
+                      "since": "2026-12-06T18:49:41.361011Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "0a104393-6a65-42d2-bdc8-e332920bb871",
+                "issue_key": "CORE-2",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-inbox-grouping"
+                },
+                "kind": "question",
+                "question": "Handed back",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 9,
+                "created_at": "2026-12-06T18:49:41.423599Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "agent",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Handed back"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "CORE-2",
+                  "title": "Steady issue",
+                  "assignee": "alice"
+                },
+                "priority": 2,
+                "resolved_priority": 2,
+                "priority_from": null,
+                "last_reply": {
+                  "author": {
+                    "kind": "user",
+                    "id": "alice",
+                    "proven": true
+                  },
+                  "created_at": "2026-12-06T18:49:41.504752Z"
+                },
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [
+                    {
+                      "id": "28acf804-0b59-4cfb-9fcc-0f93f34d29da",
+                      "issue_key": "CORE-2",
+                      "artifact_id": null,
+                      "author": {
+                        "kind": "user",
+                        "id": "alice",
+                        "proven": true
+                      },
+                      "body": "Which widths matter?",
+                      "anchor": null,
+                      "reply_to": null,
+                      "answers": null,
+                      "ask_id": "0a104393-6a65-42d2-bdc8-e332920bb871",
+                      "turn": "agent",
+                      "resolved": false,
+                      "resolved_by": null,
+                      "resolved_at": null,
+                      "edited_at": null,
+                      "deleted_at": null,
+                      "deleted_by": null,
+                      "suggestion": null,
+                      "created_at": "2026-12-06T18:49:41.504752Z",
+                      "mentions": [],
+                      "deliveries": [],
+                      "body_tree": {
+                        "type": "doc",
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "Which widths matter?"
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      "reply_block": null
+                    }
+                  ],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-inbox-grouping",
+                      "since": "2026-12-06T18:49:41.423599Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "952ed041-864b-495f-be34-5c15c515e026",
+                "issue_key": null,
+                "artifact_id": "3af1c118-4e28-4fb3-8097-ea71c87bd0fa",
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-inbox-grouping"
+                },
+                "kind": "question",
+                "question": "Document ask",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 12,
+                "created_at": "2026-12-06T18:49:41.569668Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Document ask"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "document": {
+                  "project": "CORE",
+                  "slug": "banded-document",
+                  "name": "Banded document"
+                },
+                "priority": null,
+                "resolved_priority": null,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-inbox-grouping",
+                      "since": "2026-12-06T18:49:41.569668Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              }
+            ],
+            "total": 5
+          },
+          "revs": {
+            "items": {
+              "asks": {
+                "0a104393-6a65-42d2-bdc8-e332920bb871": "3b7a57aea182d4f3",
+                "65f44c96-e1cb-4e2b-9220-e5c4dc509696": "e07145e9ed51a708",
+                "952ed041-864b-495f-be34-5c15c515e026": "76a3bbbbae0f7207",
+                "fc530e8b-1ac2-4a93-8b64-d7b4bd120442": "ed5ab373f041eee6",
+                "ffbcf7c4-b93f-4a11-aeae-d2696850bea4": "9af79012b3c2d941"
+              }
+            },
+            "maps": {},
+            "counts": {},
+            "fields": {
+              "total": "af63a84c86019430"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "inbox"
+      }
+    }
+  ]
+}

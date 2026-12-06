@@ -1,0 +1,443 @@
+{
+  "subscriptions": [
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "agents": [],
+            "total": 0,
+            "complete": true,
+            "listener": "answered",
+            "last_seen": {},
+            "last_activity": {},
+            "open_asks": {},
+            "tmux_place": {}
+          },
+          "revs": {
+            "items": {
+              "agents": {}
+            },
+            "maps": {
+              "last_activity": {},
+              "last_seen": {},
+              "open_asks": {},
+              "tmux_place": {}
+            },
+            "counts": {},
+            "fields": {
+              "complete": "5b5c98ef514dbfa5",
+              "listener": "4539379743e73c34",
+              "total": "af63ad4c86019caf"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "agents",
+        "query": "id=e2e-table-controls&id=019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "agents": [],
+            "total": 0,
+            "complete": true,
+            "listener": "answered",
+            "last_seen": {},
+            "last_activity": {},
+            "open_asks": {},
+            "tmux_place": {}
+          },
+          "revs": {
+            "items": {
+              "agents": {}
+            },
+            "maps": {
+              "last_activity": {},
+              "last_seen": {},
+              "open_asks": {},
+              "tmux_place": {}
+            },
+            "counts": {},
+            "fields": {
+              "complete": "5b5c98ef514dbfa5",
+              "listener": "4539379743e73c34",
+              "total": "af63ad4c86019caf"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "agents",
+        "query": "id=e2e-table-controls"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "pending": [],
+            "total": 0,
+            "broker": "answered"
+          },
+          "revs": {
+            "items": {
+              "pending": {}
+            },
+            "maps": {},
+            "counts": {},
+            "fields": {
+              "broker": "4539379743e73c34",
+              "total": "af63ad4c86019caf"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "credential_requests"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "events_start",
+          "since": "9",
+          "replay_complete": false
+        }
+      ],
+      "view": {
+        "kind": "events"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "events_start",
+          "since": "9",
+          "replay_complete": true
+        }
+      ],
+      "resume": {
+        "since": "9"
+      },
+      "view": {
+        "kind": "events"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "asks": [
+              {
+                "id": "3d9b8416-60ba-4da9-9d20-ac78f5fa2024",
+                "issue_key": "CORE-1",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-table-controls"
+                },
+                "kind": "question",
+                "question": "Check rollout 3?",
+                "multiple": false,
+                "urgency": "high",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 9,
+                "created_at": "2026-12-06T19:25:12.578804Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Check rollout 3?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "CORE-1",
+                  "title": "Phone rollout",
+                  "assignee": "alice"
+                },
+                "priority": 0,
+                "resolved_priority": 0,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-table-controls",
+                      "since": "2026-12-06T19:25:12.578804Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "4727029b-c15b-4a86-93b2-470ff107d7bd",
+                "issue_key": "CORE-1",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-table-controls"
+                },
+                "kind": "question",
+                "question": "Check rollout 2?",
+                "multiple": false,
+                "urgency": "high",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 8,
+                "created_at": "2026-12-06T19:25:12.548103Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Check rollout 2?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "CORE-1",
+                  "title": "Phone rollout",
+                  "assignee": "alice"
+                },
+                "priority": 0,
+                "resolved_priority": 0,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-table-controls",
+                      "since": "2026-12-06T19:25:12.548103Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "6b0ebc2f-8ce8-48d0-9f08-972a42b6142d",
+                "issue_key": "CORE-1",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-table-controls"
+                },
+                "kind": "question",
+                "question": "Check rollout 1?",
+                "multiple": false,
+                "urgency": "high",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 7,
+                "created_at": "2026-12-06T19:25:12.511526Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Check rollout 1?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "CORE-1",
+                  "title": "Phone rollout",
+                  "assignee": "alice"
+                },
+                "priority": 0,
+                "resolved_priority": 0,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-table-controls",
+                      "since": "2026-12-06T19:25:12.511526Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "98420857-203d-4670-8ea1-972ce3fdd09b",
+                "issue_key": "CORE-1",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-table-controls"
+                },
+                "kind": "question",
+                "question": "Which rollout starts first?",
+                "multiple": false,
+                "urgency": "high",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 6,
+                "created_at": "2026-12-06T19:25:12.463935Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Which rollout starts first?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "CORE-1",
+                  "title": "Phone rollout",
+                  "assignee": "alice"
+                },
+                "priority": 0,
+                "resolved_priority": 0,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-table-controls",
+                      "since": "2026-12-06T19:25:12.463935Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              }
+            ],
+            "total": 4
+          },
+          "revs": {
+            "items": {
+              "asks": {
+                "3d9b8416-60ba-4da9-9d20-ac78f5fa2024": "39c190d56a4fec8d",
+                "4727029b-c15b-4a86-93b2-470ff107d7bd": "95313ba6267c3bf3",
+                "6b0ebc2f-8ce8-48d0-9f08-972a42b6142d": "7583512866a225da",
+                "98420857-203d-4670-8ea1-972ce3fdd09b": "70e50a5dce0ff1aa"
+              }
+            },
+            "maps": {},
+            "counts": {},
+            "fields": {
+              "total": "af63a94c860195e3"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "inbox"
+      }
+    }
+  ]
+}

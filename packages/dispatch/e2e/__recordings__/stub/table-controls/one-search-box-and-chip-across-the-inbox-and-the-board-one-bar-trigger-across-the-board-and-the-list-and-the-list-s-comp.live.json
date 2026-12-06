@@ -1,0 +1,541 @@
+{
+  "subscriptions": [
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "agents": [],
+            "total": 0,
+            "complete": true,
+            "listener": "answered",
+            "last_seen": {},
+            "last_activity": {},
+            "open_asks": {},
+            "tmux_place": {}
+          },
+          "revs": {
+            "items": {
+              "agents": {}
+            },
+            "maps": {
+              "last_activity": {},
+              "last_seen": {},
+              "open_asks": {},
+              "tmux_place": {}
+            },
+            "counts": {},
+            "fields": {
+              "complete": "5b5c98ef514dbfa5",
+              "listener": "4539379743e73c34",
+              "total": "af63ad4c86019caf"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "agents",
+        "query": "id=e2e-table-controls"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "pending": [],
+            "total": 0,
+            "broker": "answered"
+          },
+          "revs": {
+            "items": {
+              "pending": {}
+            },
+            "maps": {},
+            "counts": {},
+            "fields": {
+              "broker": "4539379743e73c34",
+              "total": "af63ad4c86019caf"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "credential_requests"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "events_start",
+          "since": "32",
+          "replay_complete": false
+        }
+      ],
+      "view": {
+        "kind": "events"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "events_start",
+          "since": "32",
+          "replay_complete": true
+        }
+      ],
+      "resume": {
+        "since": "32"
+      },
+      "view": {
+        "kind": "events"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "asks": [
+              {
+                "id": "adf67178-c212-49e6-99e1-40102cd1521d",
+                "issue_key": "CORE-6",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-table-controls"
+                },
+                "kind": "question",
+                "question": "Lease handover: what is the rule?",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 21,
+                "created_at": "2026-12-06T19:19:38.567333Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Lease handover: what is the rule?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "CORE-6",
+                  "title": "Lease handover",
+                  "assignee": "alice"
+                },
+                "priority": null,
+                "resolved_priority": null,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-table-controls",
+                      "since": "2026-12-06T19:19:38.567333Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "e5bd982b-b4cf-4546-962d-39522ec41951",
+                "issue_key": "CORE-5",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-table-controls"
+                },
+                "kind": "question",
+                "question": "Replay window: what is the rule?",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 18,
+                "created_at": "2026-12-06T19:19:38.512864Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Replay window: what is the rule?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "CORE-5",
+                  "title": "Replay window",
+                  "assignee": "alice"
+                },
+                "priority": null,
+                "resolved_priority": null,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-table-controls",
+                      "since": "2026-12-06T19:19:38.512864Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "5532b035-0ea0-480d-8b33-6f5f9db20fcc",
+                "issue_key": "CORE-4",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-table-controls"
+                },
+                "kind": "question",
+                "question": "Clock drift: what is the rule?",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 15,
+                "created_at": "2026-12-06T19:19:38.442276Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Clock drift: what is the rule?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "CORE-4",
+                  "title": "Clock drift",
+                  "assignee": "alice"
+                },
+                "priority": null,
+                "resolved_priority": null,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-table-controls",
+                      "since": "2026-12-06T19:19:38.442276Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "da943a2f-dbb9-4a41-88f3-ed8152b2d410",
+                "issue_key": "CORE-3",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-table-controls"
+                },
+                "kind": "question",
+                "question": "Ledger mirror: what is the rule?",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 12,
+                "created_at": "2026-12-06T19:19:38.3553Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Ledger mirror: what is the rule?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "CORE-3",
+                  "title": "Ledger mirror",
+                  "assignee": "alice"
+                },
+                "priority": null,
+                "resolved_priority": null,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-table-controls",
+                      "since": "2026-12-06T19:19:38.3553Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "ebda1654-e794-4da2-aebb-72f8ecc85280",
+                "issue_key": "CORE-2",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-table-controls"
+                },
+                "kind": "question",
+                "question": "Rollout budget: what is the rule?",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 9,
+                "created_at": "2026-12-06T19:19:38.235848Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Rollout budget: what is the rule?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "CORE-2",
+                  "title": "Rollout budget",
+                  "assignee": "alice"
+                },
+                "priority": null,
+                "resolved_priority": null,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-table-controls",
+                      "since": "2026-12-06T19:19:38.235848Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "3640f7c7-bda3-45f7-bcf2-ae43be6357df",
+                "issue_key": "CORE-1",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-table-controls"
+                },
+                "kind": "question",
+                "question": "Rollout order: what is the rule?",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 6,
+                "created_at": "2026-12-06T19:19:38.144498Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Rollout order: what is the rule?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "CORE-1",
+                  "title": "Rollout order",
+                  "assignee": "alice"
+                },
+                "priority": null,
+                "resolved_priority": null,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-table-controls",
+                      "since": "2026-12-06T19:19:38.144498Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              }
+            ],
+            "total": 6
+          },
+          "revs": {
+            "items": {
+              "asks": {
+                "3640f7c7-bda3-45f7-bcf2-ae43be6357df": "9d474e9f69199700",
+                "5532b035-0ea0-480d-8b33-6f5f9db20fcc": "6bb1b82cca7aaea5",
+                "adf67178-c212-49e6-99e1-40102cd1521d": "9bc21e1b3c0a3226",
+                "da943a2f-dbb9-4a41-88f3-ed8152b2d410": "7cf7f2e43d681826",
+                "e5bd982b-b4cf-4546-962d-39522ec41951": "4a7a6222836327e8",
+                "ebda1654-e794-4da2-aebb-72f8ecc85280": "9c405dfe271e45b9"
+              }
+            },
+            "maps": {},
+            "counts": {},
+            "fields": {
+              "total": "af63ab4c86019949"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "inbox"
+      }
+    }
+  ]
+}

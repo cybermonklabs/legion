@@ -1,0 +1,888 @@
+{
+  "subscriptions": [
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "agents": [],
+            "total": 0,
+            "complete": true,
+            "listener": "answered",
+            "last_seen": {},
+            "last_activity": {},
+            "open_asks": {},
+            "tmux_place": {}
+          },
+          "revs": {
+            "items": {
+              "agents": {}
+            },
+            "maps": {
+              "last_activity": {},
+              "last_seen": {},
+              "open_asks": {},
+              "tmux_place": {}
+            },
+            "counts": {},
+            "fields": {
+              "complete": "5b5c98ef514dbfa5",
+              "listener": "4539379743e73c34",
+              "total": "af63ad4c86019caf"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "agents",
+        "query": "id=e2e-reading-pane"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "delta",
+          "seq": "2",
+          "changed_at": null,
+          "set": {},
+          "items": {},
+          "maps": {},
+          "counts": {},
+          "revs": {}
+        }
+      ],
+      "resume": {
+        "seq": "1",
+        "revs": {
+          "items": {
+            "agents": {}
+          },
+          "maps": {
+            "last_activity": {},
+            "last_seen": {},
+            "open_asks": {},
+            "tmux_place": {}
+          },
+          "counts": {},
+          "fields": {
+            "complete": "5b5c98ef514dbfa5",
+            "listener": "4539379743e73c34",
+            "total": "af63ad4c86019caf"
+          }
+        }
+      },
+      "view": {
+        "kind": "agents",
+        "query": "id=e2e-reading-pane"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "pending": [],
+            "total": 0,
+            "broker": "answered"
+          },
+          "revs": {
+            "items": {
+              "pending": {}
+            },
+            "maps": {},
+            "counts": {},
+            "fields": {
+              "broker": "4539379743e73c34",
+              "total": "af63ad4c86019caf"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "credential_requests"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "events_start",
+          "since": "24",
+          "replay_complete": false
+        }
+      ],
+      "view": {
+        "kind": "events"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "events_start",
+          "since": "24",
+          "replay_complete": true
+        }
+      ],
+      "resume": {
+        "since": "24"
+      },
+      "view": {
+        "kind": "events"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "asks": [
+              {
+                "id": "5a0e66f2-325f-49f0-8e85-1c240256f167",
+                "issue_key": "PANE-4",
+                "artifact_id": null,
+                "block_id": "rollout-order",
+                "block_artifact": {
+                  "id": "4b6c82a2-faec-4b8a-a150-e80afd8ad91f",
+                  "slug": "spec",
+                  "primary": true
+                },
+                "author": {
+                  "kind": "user",
+                  "id": "alice",
+                  "proven": true
+                },
+                "kind": "question",
+                "question": "Which service moves first?",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 24,
+                "created_at": "2026-12-06T18:50:12.432454Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Which service moves first?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [
+                  {
+                    "id": "b2",
+                    "label": "Ledger first",
+                    "label_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Ledger first"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "id": "b3",
+                    "label": "Mirror first",
+                    "label_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Mirror first"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ],
+                "answer": null,
+                "issue": {
+                  "key": "PANE-4",
+                  "title": "Rollout order",
+                  "assignee": "alice"
+                },
+                "priority": 0,
+                "resolved_priority": 0,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "f7d128b3-7d7d-432b-84ec-6f543f1d56a9",
+                "issue_key": "PANE-3",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-reading-pane"
+                },
+                "kind": "approval",
+                "question": "Approve spec.md (version 4)? The mirror-first rollout.",
+                "multiple": false,
+                "urgency": "high",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 23,
+                "created_at": "2026-12-06T18:50:12.339846Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "approval": {
+                  "artifact_id": "6cef7b64-88b4-4494-a156-647bf25142d3",
+                  "name": "spec.md",
+                  "version": 4,
+                  "requested_version": 4,
+                  "approved": {
+                    "version": 3,
+                    "at": "2026-12-06T18:50:12.247041Z",
+                    "by": {
+                      "kind": "user",
+                      "id": "alice",
+                      "proven": true
+                    }
+                  },
+                  "documents": [
+                    {
+                      "artifact_id": "6cef7b64-88b4-4494-a156-647bf25142d3",
+                      "name": "spec.md",
+                      "version": 4,
+                      "requested_version": 4
+                    }
+                  ]
+                },
+                "approval_artifact": {
+                  "project": "PANE",
+                  "slug": "spec",
+                  "name": "spec.md",
+                  "primary": true
+                },
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Approve spec.md (version 4)? The mirror-first rollout."
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [
+                  {
+                    "id": "b2",
+                    "label": "Approve",
+                    "description": "Approve this version of the document.",
+                    "label_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Approve"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    "description_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Approve this version of the document."
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "id": "b3",
+                    "label": "Request changes",
+                    "description": "Say what must change before it can be approved.",
+                    "label_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Request changes"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    "description_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Say what must change before it can be approved."
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ],
+                "answer": null,
+                "issue": {
+                  "key": "PANE-3",
+                  "title": "Ledger rollout",
+                  "assignee": "alice"
+                },
+                "priority": 1,
+                "resolved_priority": 1,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-reading-pane",
+                      "since": "2026-12-06T18:50:12.339846Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "a33d7bd1-a1d7-4834-9431-457b51350558",
+                "issue_key": "PANE-1",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-reading-pane"
+                },
+                "kind": "approval",
+                "question": "Approve spec.md (version 1)? The first handover draft.",
+                "multiple": false,
+                "urgency": "high",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 6,
+                "created_at": "2026-12-06T18:50:12.037868Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "approval": {
+                  "artifact_id": "1875762b-1ac6-4322-b3eb-d447df996430",
+                  "name": "spec.md",
+                  "version": 1,
+                  "requested_version": 1,
+                  "documents": [
+                    {
+                      "artifact_id": "1875762b-1ac6-4322-b3eb-d447df996430",
+                      "name": "spec.md",
+                      "version": 1,
+                      "requested_version": 1
+                    }
+                  ]
+                },
+                "approval_artifact": {
+                  "project": "PANE",
+                  "slug": "spec",
+                  "name": "spec.md",
+                  "primary": true
+                },
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Approve spec.md (version 1)? The first handover draft."
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [
+                  {
+                    "id": "b2",
+                    "label": "Approve",
+                    "description": "Approve this version of the document.",
+                    "label_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Approve"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    "description_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Approve this version of the document."
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "id": "b3",
+                    "label": "Request changes",
+                    "description": "Say what must change before it can be approved.",
+                    "label_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Request changes"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    "description_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Say what must change before it can be approved."
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ],
+                "answer": null,
+                "issue": {
+                  "key": "PANE-1",
+                  "title": "Lease handover",
+                  "assignee": "alice"
+                },
+                "priority": 2,
+                "resolved_priority": 2,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-reading-pane",
+                      "since": "2026-12-06T18:50:12.037868Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "b4e045ff-fa19-4e39-8c46-da8bb019460a",
+                "issue_key": "PANE-5",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-reading-pane"
+                },
+                "kind": "question",
+                "question": "Should the mirror keep retrying after a refused lease?",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 20,
+                "created_at": "2026-12-06T18:50:12.261498Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Should the mirror keep retrying after a refused lease?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [
+                  {
+                    "id": "b2",
+                    "label": "Yes",
+                    "label_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Yes"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "id": "b3",
+                    "label": "No",
+                    "label_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "No"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ],
+                "answer": null,
+                "issue": {
+                  "key": "PANE-5",
+                  "title": "Retry budget",
+                  "assignee": "alice"
+                },
+                "priority": 3,
+                "resolved_priority": 3,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-reading-pane",
+                      "since": "2026-12-06T18:50:12.261498Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "3b99077f-ac66-47c8-8817-f76e27a48fd7",
+                "issue_key": "PANE-2",
+                "artifact_id": null,
+                "block_id": null,
+                "anchor_artifact": {
+                  "project": "PANE",
+                  "slug": "spec",
+                  "name": "spec.md",
+                  "primary": true
+                },
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-reading-pane"
+                },
+                "kind": "question",
+                "question": "Does a cold start replay the whole ledger?",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": {
+                  "artifact_id": "87c8634b-6599-4f6a-aaeb-92d432110988",
+                  "block_id": "d541a499-615e-45ac-894d-98c7693908d7",
+                  "mark_id": "3b99077f-ac66-47c8-8817-f76e27a48fd7",
+                  "version": 1,
+                  "quote": "replays the ledger",
+                  "orphaned": false
+                },
+                "state": "open",
+                "opened_event_id": 11,
+                "created_at": "2026-12-06T18:50:12.105231Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Does a cold start replay the whole ledger?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "PANE-2",
+                  "title": "Cold start",
+                  "assignee": "alice"
+                },
+                "priority": 3,
+                "resolved_priority": 3,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-reading-pane",
+                      "since": "2026-12-06T18:50:12.105231Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "6b4b71b4-0cda-4ba6-9ab6-964e99c43caa",
+                "issue_key": null,
+                "artifact_id": "cbd864bf-30a2-42f1-8ec6-88ffc8ce7732",
+                "block_id": "mirror-window",
+                "block_artifact": {
+                  "id": "cbd864bf-30a2-42f1-8ec6-88ffc8ce7732",
+                  "slug": "mirror-runbook-md",
+                  "primary": false
+                },
+                "author": {
+                  "kind": "user",
+                  "id": "alice",
+                  "proven": true
+                },
+                "kind": "question",
+                "question": "Which window does the mirror replay?",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 21,
+                "created_at": "2026-12-06T18:50:12.268766Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Which window does the mirror replay?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [
+                  {
+                    "id": "b2",
+                    "label": "The last hour",
+                    "label_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "The last hour"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "id": "b3",
+                    "label": "The last day",
+                    "label_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "The last day"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ],
+                "answer": null,
+                "document": {
+                  "project": "PANE",
+                  "slug": "mirror-runbook-md",
+                  "name": "mirror-runbook.md"
+                },
+                "priority": null,
+                "resolved_priority": null,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              }
+            ],
+            "total": 6
+          },
+          "revs": {
+            "items": {
+              "asks": {
+                "3b99077f-ac66-47c8-8817-f76e27a48fd7": "80a614d37cb5d5f7",
+                "5a0e66f2-325f-49f0-8e85-1c240256f167": "0a0d0b4fc367a787",
+                "6b4b71b4-0cda-4ba6-9ab6-964e99c43caa": "c6e17fa369a2d901",
+                "a33d7bd1-a1d7-4834-9431-457b51350558": "d4549b8cda3dbfbb",
+                "b4e045ff-fa19-4e39-8c46-da8bb019460a": "76c0cc2757b5306a",
+                "f7d128b3-7d7d-432b-84ec-6f543f1d56a9": "0733b91fc6043ab3"
+              }
+            },
+            "maps": {},
+            "counts": {},
+            "fields": {
+              "total": "af63ab4c86019949"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "inbox"
+      }
+    }
+  ]
+}

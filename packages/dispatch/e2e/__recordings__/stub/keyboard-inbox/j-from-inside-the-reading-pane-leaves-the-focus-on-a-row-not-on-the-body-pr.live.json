@@ -1,0 +1,389 @@
+{
+  "subscriptions": [
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "agents": [],
+            "total": 0,
+            "complete": true,
+            "listener": "answered",
+            "last_seen": {},
+            "last_activity": {},
+            "open_asks": {},
+            "tmux_place": {}
+          },
+          "revs": {
+            "items": {
+              "agents": {}
+            },
+            "maps": {
+              "last_activity": {},
+              "last_seen": {},
+              "open_asks": {},
+              "tmux_place": {}
+            },
+            "counts": {},
+            "fields": {
+              "complete": "5b5c98ef514dbfa5",
+              "listener": "4539379743e73c34",
+              "total": "af63ad4c86019caf"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "agents",
+        "query": "id=e2e-keyboard-inbox"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "pending": [],
+            "total": 0,
+            "broker": "answered"
+          },
+          "revs": {
+            "items": {
+              "pending": {}
+            },
+            "maps": {},
+            "counts": {},
+            "fields": {
+              "broker": "4539379743e73c34",
+              "total": "af63ad4c86019caf"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "credential_requests"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "events_start",
+          "since": "7",
+          "replay_complete": false
+        }
+      ],
+      "view": {
+        "kind": "events"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "events_start",
+          "since": "7",
+          "replay_complete": true
+        }
+      ],
+      "resume": {
+        "since": "7"
+      },
+      "view": {
+        "kind": "events"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "asks": [
+              {
+                "id": "b537f8f5-ab25-42b4-9b7c-401d7b5e9841",
+                "issue_key": "PANE-1",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-keyboard-inbox"
+                },
+                "kind": "approval",
+                "question": "Approve spec.md (version 1)? The handover draft.",
+                "multiple": false,
+                "urgency": "high",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 4,
+                "created_at": "2026-12-06T18:54:33.58744Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "approval": {
+                  "artifact_id": "c1270b5a-1369-451d-90a7-74f6d6d78f22",
+                  "name": "spec.md",
+                  "version": 1,
+                  "requested_version": 1,
+                  "documents": [
+                    {
+                      "artifact_id": "c1270b5a-1369-451d-90a7-74f6d6d78f22",
+                      "name": "spec.md",
+                      "version": 1,
+                      "requested_version": 1
+                    }
+                  ]
+                },
+                "approval_artifact": {
+                  "project": "PANE",
+                  "slug": "spec",
+                  "name": "spec.md",
+                  "primary": true
+                },
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Approve spec.md (version 1)? The handover draft."
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [
+                  {
+                    "id": "b2",
+                    "label": "Approve",
+                    "description": "Approve this version of the document.",
+                    "label_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Approve"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    "description_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Approve this version of the document."
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "id": "b3",
+                    "label": "Request changes",
+                    "description": "Say what must change before it can be approved.",
+                    "label_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Request changes"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    "description_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Say what must change before it can be approved."
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ],
+                "answer": null,
+                "issue": {
+                  "key": "PANE-1",
+                  "title": "Ledger handover",
+                  "assignee": "alice"
+                },
+                "priority": 0,
+                "resolved_priority": 0,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-keyboard-inbox",
+                      "since": "2026-12-06T18:54:33.58744Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "2868c28c-33b4-42bf-b161-c114d797a878",
+                "issue_key": "PANE-2",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-keyboard-inbox"
+                },
+                "kind": "question",
+                "question": "Should the mirror keep retrying after a refused lease?",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 7,
+                "created_at": "2026-12-06T18:54:33.651678Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Should the mirror keep retrying after a refused lease?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [
+                  {
+                    "id": "b2",
+                    "label": "Yes",
+                    "label_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Yes"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "id": "b3",
+                    "label": "No",
+                    "label_tree": {
+                      "type": "doc",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "No"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ],
+                "answer": null,
+                "issue": {
+                  "key": "PANE-2",
+                  "title": "Retry budget",
+                  "assignee": "alice"
+                },
+                "priority": 1,
+                "resolved_priority": 1,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-keyboard-inbox",
+                      "since": "2026-12-06T18:54:33.651678Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              }
+            ],
+            "total": 2
+          },
+          "revs": {
+            "items": {
+              "asks": {
+                "2868c28c-33b4-42bf-b161-c114d797a878": "e1892fad8b2ea564",
+                "b537f8f5-ab25-42b4-9b7c-401d7b5e9841": "a500433a564cad4d"
+              }
+            },
+            "maps": {},
+            "counts": {},
+            "fields": {
+              "total": "af63af4c8601a015"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "inbox"
+      }
+    }
+  ]
+}

@@ -1,0 +1,367 @@
+{
+  "subscriptions": [
+    {
+      "frames": [
+        {
+          "type": "error",
+          "code": "SESSION_ID_INPUT",
+          "message": "session_id must be a session uuid"
+        }
+      ],
+      "view": {
+        "kind": "agent",
+        "session_id": "e2e-run-agent"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "agents": [
+              {
+                "session_id": "e2e-run-agent",
+                "title": "Running agent (current)",
+                "dir": "",
+                "machine_id": "",
+                "host": "",
+                "roles": [],
+                "capabilities": [],
+                "state": "live",
+                "last_seen": null
+              }
+            ],
+            "total": 1,
+            "complete": true,
+            "listener": "answered",
+            "last_seen": {
+              "e2e-run-agent": 1796582403071
+            },
+            "last_activity": {
+              "e2e-run-agent": "2026-12-06T18:39:57.265363Z"
+            },
+            "open_asks": {
+              "e2e-run-agent": 1
+            },
+            "tmux_place": {}
+          },
+          "revs": {
+            "items": {
+              "agents": {
+                "e2e-run-agent": "2a1d7ea069d24904"
+              }
+            },
+            "maps": {
+              "last_activity": {
+                "e2e-run-agent": "1f83f07917516a78"
+              },
+              "last_seen": {
+                "e2e-run-agent": "f948ef36ef608424"
+              },
+              "open_asks": {
+                "e2e-run-agent": "af63ac4c86019afc"
+              },
+              "tmux_place": {}
+            },
+            "counts": {},
+            "fields": {
+              "complete": "5b5c98ef514dbfa5",
+              "listener": "4539379743e73c34",
+              "total": "af63ac4c86019afc"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "agents",
+        "query": "id=e2e-run-agent",
+        "seen": true
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "agents": [
+              {
+                "session_id": "e2e-run-agent",
+                "title": "Running agent (current)",
+                "dir": "",
+                "machine_id": "",
+                "host": "",
+                "roles": [],
+                "capabilities": [],
+                "state": "live",
+                "last_seen": null
+              }
+            ],
+            "total": 1,
+            "complete": true,
+            "listener": "answered",
+            "last_seen": {},
+            "last_activity": {},
+            "open_asks": {},
+            "tmux_place": {}
+          },
+          "revs": {
+            "items": {
+              "agents": {
+                "e2e-run-agent": "2a1d7ea069d24904"
+              }
+            },
+            "maps": {
+              "last_activity": {},
+              "last_seen": {},
+              "open_asks": {},
+              "tmux_place": {}
+            },
+            "counts": {},
+            "fields": {
+              "complete": "5b5c98ef514dbfa5",
+              "listener": "4539379743e73c34",
+              "total": "af63ac4c86019afc"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "agents",
+        "query": "id=e2e-run-agent"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "delta",
+          "seq": "2",
+          "changed_at": null,
+          "set": {},
+          "items": {},
+          "maps": {},
+          "counts": {},
+          "revs": {}
+        }
+      ],
+      "resume": {
+        "seq": "1",
+        "revs": {
+          "items": {
+            "agents": {
+              "e2e-run-agent": "2a1d7ea069d24904"
+            }
+          },
+          "maps": {
+            "last_activity": {},
+            "last_seen": {},
+            "open_asks": {},
+            "tmux_place": {}
+          },
+          "counts": {},
+          "fields": {
+            "complete": "5b5c98ef514dbfa5",
+            "listener": "4539379743e73c34",
+            "total": "af63ac4c86019afc"
+          }
+        }
+      },
+      "view": {
+        "kind": "agents",
+        "query": "id=e2e-run-agent"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "delta",
+          "seq": "3",
+          "changed_at": null,
+          "set": {},
+          "items": {},
+          "maps": {},
+          "counts": {},
+          "revs": {}
+        }
+      ],
+      "resume": {
+        "seq": "2",
+        "revs": {
+          "items": {
+            "agents": {
+              "e2e-run-agent": "2a1d7ea069d24904"
+            }
+          },
+          "maps": {
+            "last_activity": {},
+            "last_seen": {},
+            "open_asks": {},
+            "tmux_place": {}
+          },
+          "counts": {},
+          "fields": {
+            "complete": "5b5c98ef514dbfa5",
+            "listener": "4539379743e73c34",
+            "total": "af63ac4c86019afc"
+          }
+        }
+      },
+      "view": {
+        "kind": "agents",
+        "query": "id=e2e-run-agent"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "agents": [
+              {
+                "session_id": "e2e-run-agent",
+                "title": "Running agent (current)",
+                "dir": "",
+                "machine_id": "",
+                "host": "",
+                "roles": [],
+                "capabilities": [],
+                "state": "live",
+                "last_seen": null
+              }
+            ],
+            "total": 1,
+            "complete": true,
+            "listener": "answered",
+            "last_seen": {},
+            "last_activity": {},
+            "open_asks": {},
+            "tmux_place": {}
+          },
+          "revs": {
+            "items": {
+              "agents": {
+                "e2e-run-agent": "2a1d7ea069d24904"
+              }
+            },
+            "maps": {
+              "last_activity": {},
+              "last_seen": {},
+              "open_asks": {},
+              "tmux_place": {}
+            },
+            "counts": {},
+            "fields": {
+              "complete": "5b5c98ef514dbfa5",
+              "listener": "4539379743e73c34",
+              "total": "af63ac4c86019afc"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "agents",
+        "query": "id=e2e-run-agent&id=e2e-stop-agent"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "delta",
+          "seq": "2",
+          "changed_at": null,
+          "set": {},
+          "items": {},
+          "maps": {},
+          "counts": {},
+          "revs": {}
+        }
+      ],
+      "resume": {
+        "seq": "1",
+        "revs": {
+          "items": {
+            "agents": {
+              "e2e-run-agent": "2a1d7ea069d24904"
+            }
+          },
+          "maps": {
+            "last_activity": {},
+            "last_seen": {},
+            "open_asks": {},
+            "tmux_place": {}
+          },
+          "counts": {},
+          "fields": {
+            "complete": "5b5c98ef514dbfa5",
+            "listener": "4539379743e73c34",
+            "total": "af63ac4c86019afc"
+          }
+        }
+      },
+      "view": {
+        "kind": "agents",
+        "query": "id=e2e-run-agent&id=e2e-stop-agent"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "pending": [],
+            "total": 0,
+            "broker": "answered"
+          },
+          "revs": {
+            "items": {
+              "pending": {}
+            },
+            "maps": {},
+            "counts": {},
+            "fields": {
+              "broker": "4539379743e73c34",
+              "total": "af63ad4c86019caf"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "credential_requests"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "events_start",
+          "since": "14",
+          "replay_complete": false
+        }
+      ],
+      "view": {
+        "kind": "events"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "events_start",
+          "since": "14",
+          "replay_complete": true
+        }
+      ],
+      "resume": {
+        "since": "14"
+      },
+      "view": {
+        "kind": "events"
+      }
+    }
+  ]
+}
