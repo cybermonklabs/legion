@@ -850,6 +850,26 @@ test("a held role is linked with no read of the record's issue's collaborators",
   }
 });
 
+// An answer from a view that withheld a session (`complete` false) can hide the role's holder, so
+// its "no holder" sends the reference to the record's issue's collaborators all the same: a role
+// they record reads as its token, linked, though no whole view of the registry answered.
+test("a role an incomplete view lists no holder of reads as its token when the record's issue's collaborators record it", async () => {
+  const read = answerCollaborators();
+  const client = clientWithParties();
+  serveRegistry([renamed, reviewing, stalled]).agents.complete(false);
+  const view = draw(
+    <MarkdownBody markdown={`Ask dispatch://role/${STOPPED_ROLE}.`} source={COMMENT} />,
+    client
+  );
+  try {
+    const role = await within(view.container).findByRole("link", { name: STOPPED_ROLE });
+    expect(role).toHaveAttribute("href", `/agents?role=${STOPPED_ROLE}`);
+    expect(read).toHaveBeenCalledWith("CORE-1");
+  } finally {
+    view.unmount();
+  }
+});
+
 // A collaborators answer made while Legion's registry did not answer (`legion_registry:
 // "unavailable"`) records no Legion role of anyone, so it says nothing about this one: the role
 // keeps its link in the words its writer wrote, as it does while any read is out, rather than

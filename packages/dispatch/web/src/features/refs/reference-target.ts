@@ -825,13 +825,17 @@ export function useReferenceData(
   // the issue the record is on record it: the issue's stopped roles, which the picker offers
   // under "Not running". Those collaborators are read only for a role the registry answered no
   // holder for, on a record of an issue, from the one entry the picker and the Collaborators tab
-  // read. A role neither answer knows is no target: it reads as the words its writer wrote,
-  // with no link. A collaborators answer made while the Legion registry did not answer holds no
-  // role of anyone, so it is no answer about this one.
+  // read. That answer need not be complete: a view that withheld a session (`complete` false) can
+  // hide the role's holder, so its "no holder" sends the reference to the collaborators too, and
+  // a role the issue records is named on such a page. A role neither answer knows is no target
+  // only once a complete view lists no holder of it, since an incomplete view says nothing of a
+  // role nobody it lists holds: it then reads as the words its writer wrote, with no link. A
+  // collaborators answer made while the Legion registry did not answer holds no role of anyone,
+  // so it is no answer about this one.
   const recordIssue = useContext(RecordIssue);
   const roleHeld =
     roleRoute !== undefined && roleHolders(registry.rows ?? EMPTY_AGENTS).has(roleRoute.role);
-  const roleUnheld = roleRoute !== undefined && registry.known && registry.complete && !roleHeld;
+  const roleUnheld = roleRoute !== undefined && registry.known && !roleHeld;
   const collaborators = useReferenceQuery(
     roleUnheld && recordIssue !== undefined ? issueCollaboratorsQuery(recordIssue) : undefined
   );
@@ -840,6 +844,7 @@ export function useReferenceData(
     (roleRoute !== undefined && recordedRoles(collaborators?.data?.agents).has(roleRoute.role));
   const roleUnknown =
     roleUnheld &&
+    registry.complete &&
     !roleKnown &&
     (collaborators === undefined ||
       collaborators.data?.legion_registry === "ok" ||
