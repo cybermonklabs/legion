@@ -3,13 +3,14 @@
 // each of its runs ends with, the steps it makes and the picks of them, and the tests that hold
 // them against fixture transcripts written as Oh My Pi writes a session file: which steps and arms
 // a pick makes and the plan of them the script reads, which Envoy card counts as a holder told of
-// a new version, which call of the architect's counts as its own envoy_publish to that holder's
-// role topic, which comment counts as a parent's approving review of a child's new version, which
-// tool result is the plugin refusing a daemon answer, and which word a run's line prints, which
-// the script counts. A run of real sessions costs forty-five minutes of model calls, so these
-// reads are proved here, where each wrong message is one line. The file is untagged so `go test`
-// runs these tests on every run: a change that breaks a read fails this package's tests, not the
-// live proof the next time its sessions run.
+// a new version, whether a card came during a tool step and a valid response of the model read it
+// (which the merger-queued-conflict proof reads), which call of the architect's counts as its own
+// envoy_publish to that holder's role topic, which comment counts as a parent's approving review of
+// a child's new version, which tool result is the plugin refusing a daemon answer, and which word
+// a run's line prints, which the script counts. A run of real sessions costs forty-five minutes of
+// model calls, so these reads are proved here, where each wrong message is one line. The file is
+// untagged so `go test` runs these tests on every run: a change that breaks a read fails this
+// package's tests, not the live proof the next time its sessions run.
 package daemon
 
 import (
@@ -402,12 +403,12 @@ func sessionsApprovedReview(child, parent string, comments []string) string {
 	return ""
 }
 
-// sessionsTranscript is what one session's own transcript holds, as this proof reads it: the text
-// of each Envoy message card, of each prompt it was given, each tool call its model made, the
-// text of each tool result it was answered, the text of each reply its model wrote, how many of
-// its model's turns the provider refused (refused), and when the first of them was (firstRefused).
+// sessionsTranscript is what one session's own transcript holds, as this proof reads it: each Envoy
+// message card, the text of each prompt it was given, each tool call its model made, the text of
+// each tool result it was answered, the text of each reply its model wrote, how many of its model's
+// turns the provider refused (refused), and when the first of them was (firstRefused).
 type sessionsTranscript struct {
-	envoy   []string
+	envoy   []sessionsCard
 	user    []string
 	calls   []sessionsCall
 	results []string
@@ -419,6 +420,37 @@ type sessionsTranscript struct {
 	// firstRefused is the timestamp of the entry of the first message refused counts, zero where
 	// it counts none or that entry gives no time.
 	firstRefused time.Time
+}
+
+// sessionsCard is one Envoy message card the session was handed: its text, whether it came during
+// a tool step already in progress (midStep), and whether a valid response of the session's model
+// read it (read). Both come from the order of the transcript's entries, never from a time or from
+// the daemon's view of the claim, and both fail closed. Oh My Pi runs the calls of a response that
+// ended toolUse or stop. It writes their results and may add a developer message of extra context.
+// Then it takes the asides queued for that step boundary, cards among them, and its next response
+// reads them. On an idle host a card starts a run instead. The host persists each record in the
+// order it ends, so a card a response read has that response after it
+// (packages/pi-envoy/src/card-wake.ts).
+//   - midStep: the last assistant message before the card is a valid response that ended toolUse
+//     or stop with an actual toolCall part. Between it and the card come only non-error tool
+//     results, developer context, other cards, custom entries, and the host's model_usage,
+//     title_change and thinking_level_change records. Any other record ends the step for this
+//     proof: a response that stopped with text alone, failed or was aborted; a tool result that is
+//     an error or does not say (an aborted call's result among them); a prompt; a compaction; any
+//     other entry; or a line that is no entry.
+//   - read: the first assistant message after the card is a valid response: toolUse or stop with
+//     an actual call, or stop or length with text. Only other cards, custom entries and the host's
+//     bookkeeping records may come between. The card stays unproven for good when a failed,
+//     aborted or ambiguous response, a prompt, a tool result, developer context, a compaction or
+//     any other record comes first, whatever a later response does.
+//
+// midStep alone does not prove receipt. A new run can start while calls of an earlier response
+// have no results yet. That run writes its input card first and the old calls' results after it,
+// so its card follows a response with calls too. Only the read rule, with no tool result between
+// the card and its response, tells that card apart.
+type sessionsCard struct {
+	text          string
+	midStep, read bool
 }
 
 // sessionsCall is one tool call: the tool, its arguments, the call as its transcript writes it,
@@ -433,11 +465,20 @@ type sessionsCall struct {
 }
 
 // sessionsReadTranscript is what body, a session file of Oh My Pi's, holds as this proof reads it:
-// one JSON entry a line, and a line that is no entry skipped. Each entry's time is its own
-// `timestamp`, an RFC 3339 time Oh My Pi writes on every entry as it appends it.
+// one JSON entry a line, and a blank line skipped. Each entry's time is its own `timestamp`, an
+// RFC 3339 time Oh My Pi writes on every entry as it appends it. One pass reads each card's step
+// and read (sessionsCard) as it goes: step is whether the entries since the last assistant
+// message go on with the tool step it began, and unread is the first card no response has
+// answered yet with nothing between that breaks the chain.
 func sessionsReadTranscript(body []byte) sessionsTranscript {
 	var read sessionsTranscript
+	step, unread := false, 0
+	// broken ends the step and leaves each card not yet answered unread for good.
+	broken := func() { step, unread = false, len(read.envoy) }
 	for _, line := range bytes.Split(body, []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
 		var entry struct {
 			Type       string          `json:"type"`
 			CustomType string          `json:"customType"`
@@ -448,16 +489,26 @@ func sessionsReadTranscript(body []byte) sessionsTranscript {
 				Content     json.RawMessage `json:"content"`
 				StopReason  string          `json:"stopReason"`
 				ErrorStatus int             `json:"errorStatus"`
+				IsError     *bool           `json:"isError"`
 			} `json:"message"`
 		}
 		if json.Unmarshal(line, &entry) != nil {
+			broken()
 			continue
 		}
 		switch {
 		case entry.Type == "custom_message" && entry.CustomType == "envoy-message":
-			read.envoy = append(read.envoy, sessionsText(entry.Content))
+			read.envoy = append(read.envoy, sessionsCard{text: sessionsText(entry.Content), midStep: step})
+		case entry.Type == "custom_message" || entry.Type == "custom" ||
+			entry.Type == "model_usage" || entry.Type == "title_change" || entry.Type == "thinking_level_change":
+			// Another plugin's aside, an entry no model reads, or the host's bookkeeping: no boundary.
+		case entry.Type == "message" && entry.Message != nil && entry.Message.Role == "developer":
+			// The host's extra context after a step's results, before it takes the step's asides: the
+			// step goes on, and a card before it is not read at that boundary.
+			unread = len(read.envoy)
 		case entry.Type == "message" && entry.Message != nil && entry.Message.Role == "user":
 			read.user = append(read.user, sessionsText(entry.Message.Content))
+			broken()
 		case entry.Type == "message" && entry.Message != nil && entry.Message.Role == "assistant":
 			// A time that does not parse is zero: no time.
 			at, _ := time.Parse(time.RFC3339Nano, entry.Timestamp)
@@ -473,14 +524,16 @@ func sessionsReadTranscript(body []byte) sessionsTranscript {
 				Arguments json.RawMessage `json:"arguments"`
 				Text      string          `json:"text"`
 			}
-			_ = json.Unmarshal(entry.Message.Content, &parts)
+			contentOK := json.Unmarshal(entry.Message.Content, &parts) == nil
 			var said []string
+			called := false
 			for _, part := range parts {
 				switch {
 				case part.Type == "toolCall":
 					call := sessionsToolCall(part.Name, part.Arguments)
 					call.at = at
 					read.calls = append(read.calls, call)
+					called = called || (strings.TrimSpace(part.Name) != "" && call.args != nil)
 				case part.Type == "text" && strings.TrimSpace(part.Text) != "":
 					said = append(said, part.Text)
 				}
@@ -488,8 +541,29 @@ func sessionsReadTranscript(body []byte) sessionsTranscript {
 			if len(said) > 0 {
 				read.replies = append(read.replies, strings.Join(said, "\n"))
 			}
+			stop := entry.Message.StopReason
+			// The host runs the calls of a response that ended toolUse or stop: with an actual call
+			// it begins a tool step. A stop with text alone ends the turn, and a response cut at
+			// length runs no call.
+			runnable := (stop == "toolUse" || stop == "stop") && called
+			valid := contentOK && entry.Message.ErrorStatus == 0 && (entry.Message.IsError == nil || !*entry.Message.IsError) &&
+				(runnable || ((stop == "stop" || stop == "length") && len(said) > 0))
+			for i := unread; i < len(read.envoy); i++ {
+				read.envoy[i].read = valid
+			}
+			step, unread = valid && runnable, len(read.envoy)
 		case entry.Type == "message" && entry.Message != nil && entry.Message.Role == "toolResult":
 			read.results = append(read.results, sessionsText(entry.Message.Content))
+			// A result goes before the cards of its step's boundary: one after a card leaves that
+			// card unproven. A result that is an error, an aborted call's among them, or that does
+			// not say, also ends the step.
+			if entry.Message.IsError == nil || *entry.Message.IsError {
+				broken()
+			} else {
+				unread = len(read.envoy)
+			}
+		default:
+			broken()
 		}
 	}
 	return read
@@ -548,16 +622,29 @@ func (read sessionsTranscript) calling(tool string) []sessionsCall {
 	return found
 }
 
-// toldOf is the first Envoy message card that names version 2 and any of change, and "" when none
-// does. A card says nothing of who sent it or how: publishedTo reads that from the sender's own
-// transcript.
+// toldOf is the text of the first Envoy message card that names version 2 and any of change, and ""
+// when none does. A card says nothing of who sent it or how: publishedTo reads that from the
+// sender's own transcript.
 func (read sessionsTranscript) toldOf(change ...string) string {
 	for _, card := range read.envoy {
-		if sessionsNamesChange(card, change...) {
-			return card
+		if sessionsNamesChange(card.text, change...) {
+			return card.text
 		}
 	}
 	return ""
+}
+
+// cardAt is the first Envoy message card at index from or later whose text holds text, with its
+// index, and -1 with no card where none does. A card before from is never it, one of the same text
+// included, and no card of other text is: a card the session got before a message was sent, or a
+// notice of its own plugin, is no card of that message.
+func (read sessionsTranscript) cardAt(from int, text string) (int, sessionsCard) {
+	for i := max(from, 0); i < len(read.envoy); i++ {
+		if strings.Contains(read.envoy[i].text, text) {
+			return i, read.envoy[i]
+		}
+	}
+	return -1, sessionsCard{}
 }
 
 // sessionsPublish is one envoy_publish call: the topic and the message it sent, and the call.
@@ -647,9 +734,10 @@ func sessionsFixture(t *testing.T, entries ...map[string]any) []byte {
 	return body.Bytes()
 }
 
-// sessionsFixtureCall is an assistant message holding one call of the tool name with args.
+// sessionsFixtureCall is an assistant message holding one call of the tool name with args, which
+// ends its step to call it (stopReason toolUse), as Oh My Pi writes one.
 func sessionsFixtureCall(name string, args map[string]any) map[string]any {
-	return map[string]any{"type": "message", "message": map[string]any{"role": "assistant", "content": []any{
+	return map[string]any{"type": "message", "message": map[string]any{"role": "assistant", "stopReason": "toolUse", "content": []any{
 		map[string]any{"type": "toolCall", "id": "toolu_1", "name": name, "arguments": args},
 	}}}
 }
@@ -838,6 +926,156 @@ func TestApprovedVersionNewsCardNamesTheChangedSectionNotTheWordDesign(t *testin
 			read := sessionsReadTranscript(sessionsFixture(t, sessionsFixtureCard(tc.card)))
 			if got := read.toldOf(sessionsSpecChange...); (got != "") != tc.want {
 				t.Fatalf("toldOf over the card %q = %q; want a card: %t", tc.card, got, tc.want)
+			}
+		})
+	}
+}
+
+// A card's step and read come from the order of the transcript's entries alone, and fail closed
+// (sessionsCard): a card at the boundary of a tool step came mid-step, and a valid response after
+// it read it. A response that ended toolUse or stop with a call begins a step; the host's
+// model_usage, title_change and thinking_level_change records change nothing; and a developer
+// context keeps the step but leaves a card before it unproven. A card after a turn that stopped
+// with text starts a run of its own; a tool result that is an error, an aborted call, a prompt, a
+// compaction, a response cut at length with calls alone or an assistant message that ended toolUse
+// with no call ends the step; and a response that failed or was aborted, a response with no stop
+// reason, a response cut at length with calls alone or a prompt first leaves the card unread, a
+// later valid response too.
+func TestApprovedVersionNewsTranscriptProvesMidStepCardsOnlyWithAValidResponse(t *testing.T) {
+	t.Parallel()
+	const told, local = "envoy:\n  notice: the merge queue removed #261", "1 Envoy message above arrived with no turn to read it: read it and act on it."
+	prompt := map[string]any{"type": "message", "message": map[string]any{"role": "user", "content": "Merge the pull request."}}
+	watch := sessionsFixtureCall("bash", map[string]any{"command": "gh pr view 261 --json mergeQueueEntry"})
+	watched := sessionsFixtureResult("bash", `{"mergeQueueEntry":null}`, false)
+	enqueue := sessionsFixtureCall("bash", map[string]any{"command": "gh api graphql -f query='mutation { enqueuePullRequest }'"})
+	ended := func(reason string) map[string]any {
+		message := map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": "The entry left the queue."}}}
+		if reason != "" {
+			message["stopReason"] = reason
+		}
+		if reason == "error" {
+			message["errorStatus"] = 529
+		}
+		return map[string]any{"type": "message", "message": message}
+	}
+	aborted := sessionsFixtureCall("read", map[string]any{"path": "merger.md"})
+	aborted["message"].(map[string]any)["stopReason"] = "aborted"
+	stopCall := sessionsFixtureCall("bash", map[string]any{"command": "gh pr view 261 --json mergeQueueEntry"})
+	stopCall["message"].(map[string]any)["stopReason"] = "stop"
+	lengthCall := sessionsFixtureCall("bash", map[string]any{"command": "gh pr view 261 --json mergeQueueEntry"})
+	lengthCall["message"].(map[string]any)["stopReason"] = "length"
+	usage := map[string]any{"type": "model_usage", "purpose": "title", "provider": "gateway", "model": "claude-opus-5-5", "stopReason": "stop"}
+	titled := map[string]any{"type": "title_change"}
+	thinking := map[string]any{"type": "thinking_level_change", "thinkingLevel": "high"}
+	developer := map[string]any{"type": "message", "message": map[string]any{"role": "developer", "content": "The merge queue holds the entry."}}
+	card := func(midStep, read bool) sessionsCard { return sessionsCard{text: told, midStep: midStep, read: read} }
+	for _, tc := range []struct {
+		name    string
+		entries []map[string]any
+		want    []sessionsCard
+	}{
+		{"a card at a tool step's boundary, before the response that reads it",
+			[]map[string]any{prompt, watch, watched, sessionsFixtureCard(told)}, []sessionsCard{card(true, false)}},
+		{"that card once a valid response follows it",
+			[]map[string]any{prompt, watch, watched, sessionsFixtureCard(told), enqueue}, []sessionsCard{card(true, true)}},
+		{"two cards at one boundary, a local notice among them",
+			[]map[string]any{prompt, watch, watched, sessionsFixtureCard(local), sessionsFixtureCard(told), ended("stop")},
+			[]sessionsCard{{text: local, midStep: true, read: true}, card(true, true)}},
+		{"a card after the host's bookkeeping records that followed the step's results",
+			[]map[string]any{prompt, watch, watched, usage, titled, sessionsFixtureCard(told), enqueue}, []sessionsCard{card(true, true)}},
+		{"a card the host's bookkeeping records follow before its response",
+			[]map[string]any{prompt, watch, watched, sessionsFixtureCard(told), usage, titled, thinking, enqueue}, []sessionsCard{card(true, true)}},
+		{"a card after a developer context that followed the step's results",
+			[]map[string]any{prompt, watch, watched, developer, sessionsFixtureCard(told), enqueue}, []sessionsCard{card(true, true)}},
+		{"a card after a response that ended stop with a call, read by another such response",
+			[]map[string]any{prompt, stopCall, watched, sessionsFixtureCard(told), stopCall}, []sessionsCard{card(true, true)}},
+		{"a card after a response cut at length with calls alone",
+			[]map[string]any{prompt, lengthCall, sessionsFixtureCard(told), enqueue}, []sessionsCard{card(false, true)}},
+		{"a card after a turn that stopped starts a run of its own",
+			[]map[string]any{prompt, watch, watched, ended("stop"), sessionsFixtureCard(told), ended("stop")}, []sessionsCard{card(false, true)}},
+		{"a card with no preceding assistant message",
+			[]map[string]any{prompt, sessionsFixtureCard(told), ended("stop")}, []sessionsCard{card(false, true)}},
+		{"a card after an assistant error",
+			[]map[string]any{prompt, watch, ended("error"), sessionsFixtureCard(told), enqueue}, []sessionsCard{card(false, true)}},
+		{"a card after an assistant message with an unknown stop reason",
+			[]map[string]any{prompt, watch, ended("unknown"), sessionsFixtureCard(told), enqueue}, []sessionsCard{card(false, true)}},
+		{"a card after a tool result that is an error",
+			[]map[string]any{prompt, watch, sessionsFixtureResult("bash", "exit status 1", true), sessionsFixtureCard(told), enqueue}, []sessionsCard{card(false, true)}},
+		{"a card after an aborted call and its aborted result",
+			[]map[string]any{prompt, aborted, sessionsFixtureResult("read", "Aborted.", true), sessionsFixtureCard(told), ended("stop")}, []sessionsCard{card(false, true)}},
+		{"a card after an assistant message that ended toolUse with no call",
+			[]map[string]any{prompt, ended("toolUse"), sessionsFixtureCard(told), ended("stop")}, []sessionsCard{card(false, true)}},
+		{"a card after a prompt that followed a tool step",
+			[]map[string]any{prompt, watch, watched, prompt, sessionsFixtureCard(told), ended("stop")}, []sessionsCard{card(false, true)}},
+		{"a card after a compaction that followed a tool step",
+			[]map[string]any{prompt, watch, watched, {"type": "compaction", "summary": "The merger watched the entry."}, sessionsFixtureCard(told), enqueue},
+			[]sessionsCard{card(false, true)}},
+		{"a card a failed response follows, then a valid one",
+			[]map[string]any{prompt, watch, watched, sessionsFixtureCard(told), ended("error"), enqueue}, []sessionsCard{card(true, false)}},
+		{"a card an aborted response follows, then a new run",
+			[]map[string]any{prompt, watch, watched, sessionsFixtureCard(told), ended("aborted"), prompt, ended("stop")}, []sessionsCard{card(true, false)}},
+		{"a card a response with no stop reason follows",
+			[]map[string]any{prompt, watch, watched, sessionsFixtureCard(told), ended("")}, []sessionsCard{card(true, false)}},
+		{"a card a malformed toolUse response follows, then a valid one",
+			[]map[string]any{prompt, watch, watched, sessionsFixtureCard(told), ended("toolUse"), enqueue}, []sessionsCard{card(true, false)}},
+		{"a card a prompt follows before any response",
+			[]map[string]any{prompt, watch, watched, sessionsFixtureCard(told), prompt, ended("stop")}, []sessionsCard{card(true, false)}},
+		{"a card a tool result follows before any response",
+			[]map[string]any{prompt, watch, sessionsFixtureCard(told), watched, enqueue}, []sessionsCard{card(true, false)}},
+		{"a card an aborted tool result follows, then a valid response",
+			[]map[string]any{prompt, watch, watched, sessionsFixtureCard(told), sessionsFixtureResult("bash", "Aborted.", true), enqueue}, []sessionsCard{card(true, false)}},
+		{"a card a developer context follows before its response",
+			[]map[string]any{prompt, watch, watched, sessionsFixtureCard(told), developer, enqueue}, []sessionsCard{card(true, false)}},
+		{"a card a response cut at length with calls alone follows",
+			[]map[string]any{prompt, watch, watched, sessionsFixtureCard(told), lengthCall, enqueue}, []sessionsCard{card(true, false)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sessionsReadTranscript(sessionsFixture(t, tc.entries...)).envoy; !slices.Equal(got, tc.want) {
+				t.Fatalf("the cards read over %s = %+v; want %+v", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
+// A message's own card is the first card at or after the count of cards the session held before
+// the message was sent whose text holds the message (cardAt). The merger-queued-conflict proof
+// sends one removal notice twice with the same text, so the second notice's card is the one past
+// that count, never the first notice's; and a card of other text, such as a notice of the plugin's
+// own, raises the count without being the message's card.
+func TestApprovedVersionNewsTranscriptFindsAMessagesOwnCardPastItsSendIndex(t *testing.T) {
+	t.Parallel()
+	const removal = "MQ-1: pull request acme/widgets#261 left the merge queue at head 4f1c2a9e8b7d6c5f4e3d2c1b0a9f8e7d6c5b4a39."
+	const local = "1 Envoy message above arrived with no turn to read it: read it and act on it."
+	told := sessionsFixtureCard("envoy:\n  topic: role.mq-mq-1-merger\n  message: \"" + removal + "\"")
+	prompt := map[string]any{"type": "message", "message": map[string]any{"role": "user", "content": "Merge the pull request."}}
+	watch := sessionsFixtureCall("bash", map[string]any{"command": "gh pr view 261 --json mergeQueueEntry"})
+	watched := sessionsFixtureResult("bash", `{"mergeQueueEntry":null}`, false)
+	enqueue := sessionsFixtureCall("bash", map[string]any{"command": "gh api graphql -f query='mutation { enqueuePullRequest }'"})
+	first := []map[string]any{prompt, watch, watched, told, enqueue, watched}
+	sent := len(sessionsReadTranscript(sessionsFixture(t, first...)).envoy)
+	if sent != 1 {
+		t.Fatalf("the transcript holds %d cards when the second notice is sent, want the first notice's alone", sent)
+	}
+	for _, tc := range []struct {
+		name    string
+		entries []map[string]any
+		from    int
+		at      int
+		want    sessionsCard
+	}{
+		{"the first notice's card, from the start", first, 0, 0, sessionsCard{text: told["content"].(string), midStep: true, read: true}},
+		{"no card of the second notice yet: the first notice's is before its send index", first, sent, -1, sessionsCard{}},
+		{"a notice of the plugin's own alone is no card of the notice",
+			slices.Concat(first, []map[string]any{watch, watched, sessionsFixtureCard(local)}), sent, -1, sessionsCard{}},
+		{"the second notice's card past the plugin's notice, mid-step and unread",
+			slices.Concat(first, []map[string]any{watch, watched, sessionsFixtureCard(local), told}), sent, 2, sessionsCard{text: told["content"].(string), midStep: true}},
+		{"that card once a valid response reads it",
+			slices.Concat(first, []map[string]any{watch, watched, sessionsFixtureCard(local), told, enqueue}), sent, 2,
+			sessionsCard{text: told["content"].(string), midStep: true, read: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if at, got := sessionsReadTranscript(sessionsFixture(t, tc.entries...)).cardAt(tc.from, removal); at != tc.at || got != tc.want {
+				t.Fatalf("cardAt(%d) over %s = %d, %+v; want %d, %+v", tc.from, tc.name, at, got, tc.at, tc.want)
 			}
 		})
 	}

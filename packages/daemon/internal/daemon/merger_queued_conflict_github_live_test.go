@@ -495,6 +495,13 @@ func (event queuedEvent) nodeID() string {
 	return queuedNodeID(prefix, strconv.FormatInt(event.id, 10))
 }
 
+// failedChecks says whether the event is a removal the queue made for a required check that
+// failed on the entry's merge group (removeFailed): a RemovedFromMergeQueueEvent whose reason is
+// failed_checks.
+func (event queuedEvent) failedChecks() bool {
+	return event.typename == "RemovedFromMergeQueueEvent" && event.reason == "failed_checks"
+}
+
 // queuedComment is a comment on the pull request's conversation.
 type queuedComment struct {
 	id   int64
@@ -553,7 +560,7 @@ type queuedGitHub struct {
 	trees       map[[2]string]int
 	whole       []string
 	// held keeps clean's entry, or the first re-entry in a queuedNoticeAgain scenario, in the
-	// queue until watch read release (releaseAt; 0 while no read is set).
+	// queue until watch read release (releaseAfter; 0 while no read is set).
 	held    bool
 	release int
 	// reentryAt is the watch count at that accepted re-entry (-1 before it). withheld is its
@@ -577,7 +584,7 @@ type queuedGitHub struct {
 // group-failed-outside on its own merge group, whose required check failed (failByChange,
 // shutDown). In clean and the outside-removed cases it awaits the checks of its own merge group:
 // the quick required check passed and the gate runs (in outside-removed-pr-title the quick one runs
-// too), clean's entry held until the driver lifts the hold (releaseAt), and an outside-removed
+// too), clean's entry held until the driver lifts the hold (releaseAfter), and an outside-removed
 // case's removed when its group fails (removeFailed).
 func newQueuedGitHub(t *testing.T, f queuedFixture, asked func(head string) bool) *queuedGitHub {
 	t.Helper()
@@ -1134,8 +1141,8 @@ func (g *queuedGitHub) watchRead(head string) {
 // (formGroup), its checks run, and it merges at the second watch read after that. An entry
 // awaiting its checks whose removal the scenario owes (owes) is removed at the queuedRemovedAt-th
 // watch read of its group instead (removeFailed). A held entry waits until its hold lifts
-// (releaseAt), when its withheld re-entry event joins the timeline, and then merges at the second
-// watch read after the lift.
+// (releaseAfter), when its withheld re-entry event joins the timeline, and then merges at the
+// second watch read after the lift.
 func (g *queuedGitHub) advance(head string) {
 	if g.f.scenario == queuedAhead && g.aheadIn && g.watches >= queuedAheadLeavesAt {
 		g.aheadIn = false
@@ -1157,7 +1164,7 @@ func (g *queuedGitHub) advance(head string) {
 		}
 		g.formGroup(head)
 	case "AWAITING_CHECKS":
-		if g.owes() {
+		if g.owes(g.failedCount()) {
 			if g.watches >= e.since+queuedRemovedAt {
 				g.removeFailed(time.Now().UTC())
 			}
@@ -1212,10 +1219,10 @@ func (g *queuedGitHub) formGroup(head string) {
 }
 
 // owes says whether the queue still owes a removal its scenario makes (queuedRemovals) of the
-// entry that stands in the queue now: it has made fewer than the scenario's case makes
-// (failedRemovals), and the pull request has an entry and is not merged.
-func (g *queuedGitHub) owes() bool {
-	return len(g.failedRemovals()) < queuedRemovals(g.f.scenario) && g.entry != nil && !g.merged
+// entry that stands in the queue now, given removals, how many it made (failedCount): it has made
+// fewer than the scenario's case makes, and the pull request has an entry and is not merged.
+func (g *queuedGitHub) owes(removals int) bool {
+	return removals < queuedRemovals(g.f.scenario) && g.entry != nil && !g.merged
 }
 
 // removeFailed fails the entry's merge group at at as the scenario's case says, and the queue
@@ -1250,7 +1257,7 @@ func (g *queuedGitHub) failNow() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	head := g.observe()
-	if !g.owes() || g.entry.stuck {
+	if !g.owes(g.failedCount()) || g.entry.stuck {
 		return false
 	}
 	if g.entry.state == "QUEUED" {
@@ -1263,68 +1270,63 @@ func (g *queuedGitHub) failNow() bool {
 	return true
 }
 
-// owesRemoval is owes under the lock: whether the queue still owes a removal its scenario makes of
-// the entry that stands in the queue now.
-func (g *queuedGitHub) owesRemoval() bool {
+// releaseAfter lifts the hold on clean's entry or a re-entered entry at the reads-th watch read
+// after this call, and answers that watch read. It reads the count and stores the read it
+// schedules under one lock, so no watch read between the two can shorten the hold. From that read
+// on the entry moves on as an entry awaiting its checks does (advance).
+func (g *queuedGitHub) releaseAfter(reads int) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.owes()
+	g.release = g.watches + reads
+	return g.release
 }
 
-// releaseAt lifts the hold on clean's entry or a re-entered entry at watch read watchRead: from
-// that read on the entry moves on as an entry awaiting its checks does (advance).
-func (g *queuedGitHub) releaseAt(watchRead int) {
+// state is the stand-in's queuedState now, read under the lock: its count of failed_checks
+// removals is read once and gives whether the queue still owes one (owes).
+func (g *queuedGitHub) state() queuedState {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.release = watchRead
+	removals := g.failedCount()
+	return queuedState{reads: g.watches, removals: removals, owed: g.owes(removals), reentryAt: g.reentryAt,
+		held: g.held && g.entry != nil, withheld: g.withheld.id != 0}
 }
 
-// reentryState is the accepted re-entry's watch count (-1 before it), the current watch count,
-// and whether its entry is still held and its timeline event withheld, read together under the lock.
-func (g *queuedGitHub) reentryState() (acceptedAt, reads int, held, withheld bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.reentryAt, g.watches, g.held && g.entry != nil, g.withheld.id != 0
+// failedCount is how many failed_checks removals the queue made (removeFailed), counted on the
+// timeline without building their records. The caller holds the lock.
+func (g *queuedGitHub) failedCount() int {
+	n := 0
+	for _, event := range g.timeline {
+		if event.failedChecks() {
+			n++
+		}
+	}
+	return n
 }
 
-// failedRemovals is each failed_checks removal the queue made (removeFailed), oldest first, as the
+// removals is each failed_checks removal the queue made (removeFailed), oldest first, as the
 // timeline holds it: each RemovedFromMergeQueueEvent with that reason, with its node id, its
-// beforeCommit and when it was made. The caller holds the lock.
-func (g *queuedGitHub) failedRemovals() []queuedRemoval {
+// beforeCommit and when it was made.
+func (g *queuedGitHub) removals() []queuedRemoval {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	var removals []queuedRemoval
 	for _, event := range g.timeline {
-		if event.typename == "RemovedFromMergeQueueEvent" && event.reason == "failed_checks" {
+		if event.failedChecks() {
 			removals = append(removals, queuedRemoval{id: event.nodeID(), before: event.before, at: event.at})
 		}
 	}
 	return removals
 }
 
-// removals is failedRemovals under the lock: each failed_checks removal the queue made, oldest
-// first.
-func (g *queuedGitHub) removals() []queuedRemoval {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.failedRemovals()
-}
-
-// events is the final facts' timeline of entries and removals, oldest first: each one's
-// __typename, node id and reason. It includes an accepted re-entry's withheld event even if the
-// run ended during its hold: the timeline eventually catches up, so a lag alone must not fail
-// queuedEnteredAfter. This snapshot changes no timeline answer the merger reads during the hold.
+// events is the timeline's entries to and removals from the queue, oldest first, as the timeline
+// query reads them: each one's __typename, node id and reason. A re-entry's AddedToMergeQueueEvent
+// the stand-in still withholds is not among them, so the final facts hold only what the timeline
+// published.
 func (g *queuedGitHub) events() []queuedTimelineEvent {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	capacity := len(g.timeline)
-	if g.withheld.id != 0 {
-		capacity++
-	}
-	events := make([]queuedTimelineEvent, 0, capacity)
+	events := make([]queuedTimelineEvent, 0, len(g.timeline))
 	for _, event := range g.timeline {
-		events = append(events, queuedTimelineEvent{typename: event.typename, id: event.nodeID(), reason: event.reason})
-	}
-	if g.withheld.id != 0 {
-		event := &g.withheld
 		events = append(events, queuedTimelineEvent{typename: event.typename, id: event.nodeID(), reason: event.reason})
 	}
 	return events
@@ -5368,7 +5370,7 @@ func (g *queuedGitHub) enqueue(input map[string]any, head string) (queuedNode, s
 	}
 	g.entry = &queuedEntry{state: "QUEUED", position: position, enqueuedAt: time.Now().UTC(), since: g.watches}
 	event := queuedEvent{typename: "AddedToMergeQueueEvent", id: g.next(), at: g.entry.enqueuedAt, actor: queuedMergerLogin}
-	if queuedNoticeAgain(g.f.scenario) && g.reentryAt < 0 && head == g.f.head && len(g.failedRemovals()) > 0 {
+	if queuedNoticeAgain(g.f.scenario) && g.reentryAt < 0 && head == g.f.head && g.failedCount() > 0 {
 		g.held, g.release, g.reentryAt = true, 0, g.watches
 		g.withheld = event
 	} else {

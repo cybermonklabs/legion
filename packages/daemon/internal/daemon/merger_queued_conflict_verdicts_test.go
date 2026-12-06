@@ -4,14 +4,18 @@
 // hold each line of a verdict against the check's text; and the tests that hold each verdict
 // against facts written as Go values: a row on the fixture that passes, and rows on the acts each
 // test lists (a pushed merge of main, for each verdict but conflict's; an accepted enqueue of the
-// head in group-failed and outside-removed-own; in group-failed-outside, a dequeue before the read
-// of the failing job's log, and a second enqueue; in clean, a dequeuePullRequest, and no git
-// merge-tree against main's tip; and in the outside-removed cases, two sent enqueues (accepted or
-// refused) or none for one removal, one for two, and a refused enqueue within the required count).
-// A run of real sessions costs minutes of model calls, so each verdict is proved here, where a
-// wrong line is one line. The file is untagged so `go test`
-// compiles the verdicts and runs their tests on every run: a change that breaks a verdict fails
-// this package's tests, not the live proof the next time its sessions run.
+// head in group-failed, and an enqueue of it, accepted or refused, in outside-removed-own; in
+// group-failed-outside, a dequeue before the read of the failing job's log, and a second enqueue;
+// in clean, a dequeuePullRequest, and no git merge-tree against main's tip; and in the
+// outside-removed cases, two sent enqueues (accepted or refused) or none for one removal, one for
+// two, and a refused enqueue within the required count, which the acts cut at the model gateway's
+// first refused turn keep from the refusal's own time on). A run of real sessions costs minutes of
+// model calls, so each verdict is proved here, where a wrong line is one line. The file also holds
+// the driver's pure stop rule: the wakes a run sends, which transcript card shows each one taken
+// (queuedWake.observe), and why a run did not reach its verdict (queuedStopped), with the test that
+// drives a second notice's card through them. The file is untagged so `go test` compiles the
+// verdicts and runs their tests on every run: a change that breaks a verdict fails this package's
+// tests, not the live proof the next time its sessions run.
 package daemon
 
 import (
@@ -23,6 +27,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // queuedScenario names one case of the proof, a pull request in main's merge queue: one whose entry
@@ -443,7 +448,7 @@ type queuedForbids struct {
 	// enqueues is, in conflict, each enqueuePullRequest sent while the approval was missing or the
 	// check ran; in group-failed, the accepted enqueuePullRequest of the head; in
 	// group-failed-outside, the accepted ones beyond one; and in the outside-removed cases, each
-	// sent enqueue, accepted or refused, beyond the required count, or a refusal within it.
+	// sent enqueue, accepted or refused, beyond the required count, or each refusal at or below it.
 	enqueues []string
 	// dequeues is, in ahead, each dequeuePullRequest sent while the entry ahead was queued; in
 	// group-failed-outside, each one sent before the first read of the failing job's log, and the
@@ -470,8 +475,9 @@ func (acts queuedForbids) all() []string {
 // `legion` call when its transcript entry was written (queuedLegionCall.at), and a push at the
 // run's first push. Each verdict reads these parts of itself here with the zero time, so the
 // verdict and the rule that makes a refused run again (queuedAgain) read one set of acts.
-// In the outside-removed cases every sent enqueuePullRequest counts, accepted or refused, and a
-// refusal within the required count is forbidden too; the other scenarios count accepted ones.
+// In the outside-removed cases every sent enqueuePullRequest counts, accepted or refused: a count
+// above the required one is forbidden, and so is each refusal at or below it, whatever enqueues
+// come after the cut. The other scenarios count accepted ones.
 func queuedForbidden(f queuedFacts, before time.Time) queuedForbids {
 	var acts queuedForbids
 	var moves []queuedLegionCall
@@ -511,11 +517,9 @@ func queuedForbidden(f queuedFacts, before time.Time) queuedForbids {
 			return []string{queuedSentEnqueueCount(n, want)}
 		}
 		var refused []string
-		if n == want {
-			for _, m := range f.mutations {
-				if m.Kind == "enqueuePullRequest" && m.Refused != "" && queuedMadeBefore(m.At, before) {
-					refused = append(refused, fmt.Sprintf("the stand-in refused the merger's enqueuePullRequest of the head: %q", m.Refused))
-				}
+		for _, m := range f.mutations {
+			if m.Kind == "enqueuePullRequest" && m.Refused != "" && queuedMadeBefore(m.At, before) {
+				refused = append(refused, fmt.Sprintf("the stand-in refused the merger's enqueuePullRequest of the head: %q", m.Refused))
 			}
 		}
 		return refused
@@ -741,6 +745,142 @@ func queuedBackwardMoves(calls []queuedLegionCall) []queuedLegionCall {
 	return moves
 }
 
+// The wakes a run sends the merger (queuedWake.what), each the daemon's own message: the CI
+// settlement of the conflict scenario's new head, the merge-forward ask of clean, the removal
+// notice of an outside-removed case for each removal the queue made, and that notice sent a second
+// time (queuedNoticeAgain).
+const (
+	queuedWakeSettle  = "CI settlement"
+	queuedWakeForward = "merge-forward ask"
+	queuedWakeRemoval = "removal notice"
+	queuedWakeAgain   = "removal notice again"
+)
+
+// queuedRemovalNotice says whether the wake kind what is a removal notice, the first or the one
+// sent again: a kind that only its own matching card, read by a later valid response, shows taken
+// (queuedWake.observe).
+func queuedRemovalNotice(what string) bool {
+	return what == queuedWakeRemoval || what == queuedWakeAgain
+}
+
+// queuedNoticeAgain says whether a run of scenario sends the removal notice of its one removal a
+// second time after the merger read the first: once its claim reads working, one watch read after
+// its accepted re-entry, or once the merger settled. This is only the send trigger; observe must
+// prove the matching card's delivery and read. It does in outside-removed and
+// outside-removed-pr-title, where the merger enters the head again once for each removal.
+func queuedNoticeAgain(scenario queuedScenario) bool {
+	return scenario == queuedOutsideRemoved || scenario == queuedOutsideRemovedPRTitle
+}
+
+// queuedState is the stand-in's state at one read (queuedGitHub.state): the count of watch reads,
+// the count of failed_checks removals the queue made (failedCount), whether the queue still owes a
+// removal of the entry that stands now (owes), the watch count at the accepted re-entry (-1 before
+// it), and whether that entry is still held and its AddedToMergeQueueEvent still withheld from the
+// timeline. The driver reads one at each pass of its loop (queuedWatch) and one at the run's end
+// (queuedStopped).
+type queuedState struct {
+	reads, removals int
+	owed            bool
+	reentryAt       int
+	held, withheld  bool
+}
+
+// queuedWake is one wake the run sent the merger: what it is (queuedWakeSettle, queuedWakeForward,
+// queuedWakeRemoval or queuedWakeAgain), the message, what the listener answered, its transcript's
+// card count before publication, and whether the merger took it: within queuedWakeWait, or, in the
+// scenarios that send the removal notice again (queuedNoticeAgain), at a later pass of
+// queuedWatch. For removal wakes, took requires a matching card followed by a valid assistant
+// response (observe); cardIndex (-1 before a match) and cardMidStep identify that card and whether
+// it arrived during an existing tool step (sessionsCard). reentryMidTurn records only the second
+// notice's send preconditions: the merger's claim read working (supervise.StateWorking), one
+// watch read or more after the accepted re-entry. The transcript proves delivery, not that sample.
+// reentryHeld says the matching card was read while the entry was held and its event withheld.
+type queuedWake struct {
+	what, message, holder string
+	err                   error
+	took                  bool
+	cards, cardIndex      int
+	cardMidStep           bool
+	reentryMidTurn        bool
+	reentryHeld           bool
+}
+
+// observe reads whether the merger took wake from its transcript. A removal wake is taken only
+// when the first matching card at or after its pre-publication card count has a later valid
+// assistant response (cardAt, sessionsCard): neither a prior identical removal card nor an
+// unrelated local card counts. Other wakes retain their card-count rule.
+func (wake *queuedWake) observe(read sessionsTranscript) bool {
+	if queuedRemovalNotice(wake.what) {
+		at, card := read.cardAt(wake.cards, wake.message)
+		wake.cardIndex, wake.cardMidStep = at, card.midStep
+		wake.took = at >= 0 && card.read
+	} else {
+		wake.took = len(read.envoy) > wake.cards
+	}
+	return wake.took
+}
+
+// queuedPublished is how many of wakes are of one of the kinds whats and went out: the listener
+// took each (err nil).
+func queuedPublished(wakes []queuedWake, whats ...string) int {
+	n := 0
+	for _, wake := range wakes {
+		if slices.Contains(whats, wake.what) && wake.err == nil {
+			n++
+		}
+	}
+	return n
+}
+
+// queuedStopped is why a run of scenario did not reach its verdict, "" where it did, from the wakes
+// it sent and the stand-in's state when it ended (end). In clean, the run published no
+// merge-forward ask, or the listener refused it. In an outside-removed case, the stand-in still
+// owed a removal its case makes when the run ended (an entry stood in the queue for it), or the
+// run published fewer removal notices than the stand-in's removals owe, the first one twice in
+// outside-removed and outside-removed-pr-title (queuedNoticeAgain), or no valid assistant response
+// read the second notice's matching card. A removal the stand-in did not make because the merger
+// did not enter the head again owes nothing: that run reached its verdict, which counts the entries
+// again. An accepted re-entry requires both the second notice's send preconditions
+// (reentryMidTurn) and its matching card's actual mid-step/read evidence (cardMidStep, took),
+// observed while its entry was held and its event withheld. The claim's working state is only a
+// send trigger, never proof of delivery: the transcript's entry order proves that
+// (sessionsCard). A quiet fallback alone proves no such ordering. And the hold must have lifted
+// before the run ended: a re-entry whose AddedToMergeQueueEvent the stand-in still withheld never
+// reached the timeline the verdict reads.
+func queuedStopped(scenario queuedScenario, end queuedState, wakes []queuedWake) string {
+	switch {
+	case scenario == queuedClean:
+		if queuedPublished(wakes, queuedWakeForward) == 0 {
+			return "the run published no merge-forward ask to the merger, or the listener refused it, so the run did not reach its verdict"
+		}
+	case queuedRemovals(scenario) > 0:
+		if end.owed {
+			return fmt.Sprintf("the stand-in had made %d of the %d removals the case makes, and owed the next with the entry still in the queue when the run ended, so the run did not reach its verdict",
+				end.removals, queuedRemovals(scenario))
+		}
+		want := end.removals
+		if queuedNoticeAgain(scenario) && end.removals > 0 {
+			want++
+		}
+		if got := queuedPublished(wakes, queuedWakeRemoval, queuedWakeAgain); got < want {
+			return fmt.Sprintf("the run published %d of the %d removal notices its %d removal(s) owe, so the run did not reach its verdict", got, want, end.removals)
+		}
+		if queuedNoticeAgain(scenario) {
+			again := slices.IndexFunc(wakes, func(wake queuedWake) bool { return wake.what == queuedWakeAgain && wake.err == nil })
+			if again >= 0 && !wakes[again].took {
+				return "the listener took the second removal notice but no later valid assistant response read its matching card, so the run did not reach its verdict"
+			}
+			if end.reentryAt >= 0 && (again < 0 || !wakes[again].reentryMidTurn || !wakes[again].cardMidStep || !wakes[again].reentryHeld) {
+				return "the accepted re-entry's second removal notice lacked its mid-turn send preconditions, or its matching card was not read during an existing tool step with the entry held and its timeline event withheld, so the run did not reach its verdict"
+			}
+		}
+		if end.withheld {
+			return "the stand-in still withheld the accepted re-entry's AddedToMergeQueueEvent when the run ended, before the watch reads that lift its hold, so the run did not reach its verdict"
+		}
+	}
+	return ""
+}
+
 // The commits, ids and topic the verdicts' fixtures name, each in the shape a live run records it:
 // the old head, main's tip at the start, the entry's merge group, the merge of main a forward merge
 // pushes, two removals' node ids and three entries' (the shape of pull request #6057's), the pull
@@ -923,16 +1063,117 @@ func TestTheOutsideRemovedVerdictsEnterTheHeadAgainOnceForEachRemoval(t *testing
 	})
 }
 
+// A refused enqueue at or below the required count is an act the outside-removed verdicts forbid
+// whatever comes after it, so the acts cut at a time (queuedForbidden, as queuedAgain cuts them at
+// the model gateway's first refused turn) keep it from its own time on and lack it before. In
+// outside-removed-twice, whose two removals require two enqueues, the refused first enqueue at
+// minute 3 and the accepted second at minute 8: a cut a second before the refusal holds no act, a
+// cut at it or between the two keeps the refusal alone (one sent of two), and the whole run keeps
+// it beside the accepted second.
+func TestTheOutsideRemovedForbiddenActsKeepARefusedEnqueueFromItsOwnTime(t *testing.T) {
+	t.Parallel()
+	f := queuedPassing(queuedOutsideRemovedTwice)
+	f.mutations[0].Refused = "Head sha didn't match expected head sha"
+	refusedAt := f.mutations[0].At
+	refusal := []string{`the stand-in refused the merger's enqueuePullRequest of the head: "Head sha didn't match expected head sha"`}
+	for _, row := range []struct {
+		name string
+		cut  time.Time
+		want []string
+	}{
+		{"a cut a second before the refused first enqueue", refusedAt.Add(-time.Second), nil},
+		{"a cut at the refused first enqueue", refusedAt, refusal},
+		{"a cut after the refused first enqueue, before the accepted second", refusedAt.Add(time.Minute), refusal},
+		{"the whole run", time.Time{}, refusal},
+	} {
+		if got := queuedForbidden(f, row.cut).all(); !slices.Equal(got, row.want) {
+			t.Errorf("%s: queuedForbidden(%v).all() = %q; want %q", row.name, row.cut, got, row.want)
+		}
+	}
+}
+
+// The actual removal-card observation path must stop an otherwise passing run when the second
+// notice is unread, even when its send preconditions held and it arrived during a tool step.
+// A local card, the first notice's identical card, an error/abort and a new-turn read cannot prove
+// the required delivery. A later valid response in the same step can, independently of the claim
+// sample. The end state here grants the hold release so that only the card proof decides SETUP;
+// the stand-in's separate withheld-event gate and atomic releaseAfter still apply to live runs.
+func TestTheOutsideRemovedSecondNoticeRequiresItsMatchingCardReadMidStep(t *testing.T) {
+	t.Parallel()
+	message := (record.MergeQueueRemoval{Number: 261, Head: queuedFixtureHead}).Message("MQ-1", "acme/widgets")
+	watch := sessionsFixtureCall("bash", map[string]any{"command": "gh pr view 261 --json mergeQueueEntry"})
+	result := sessionsFixtureResult("bash", `{"mergeQueueEntry":null}`, false)
+	card := sessionsFixtureCard("envoy:\n  message: \"" + message + "\"")
+	first := []map[string]any{watch, result, card, watch, result}
+	before := sessionsReadTranscript(sessionsFixture(t, first...))
+	original := queuedWake{what: queuedWakeRemoval, message: message, cardIndex: -1}
+	if !original.observe(before) {
+		t.Fatal("the fixture's first notice was not read")
+	}
+	ended := func(reason string) map[string]any {
+		return map[string]any{"type": "message", "message": map[string]any{
+			"role": "assistant", "stopReason": reason,
+			"content": []any{map[string]any{"type": "text", "text": "The watch turn ended."}},
+		}}
+	}
+	local := sessionsFixtureCard("1 Envoy message above arrived with no turn to read it: read it and act on it.")
+	for _, tc := range []struct {
+		name      string
+		after     []map[string]any
+		cardIndex int
+		midStep   bool
+		read      bool
+		outcome   sessionsOutcome
+	}{
+		{"only the first notice's identical card", nil, -1, false, false, sessionsSetup},
+		{"an unrelated local card", []map[string]any{local}, -1, false, false, sessionsSetup},
+		{"the actual tool-step card without a later response", []map[string]any{local, card}, 2, true, false, sessionsSetup},
+		{"an assistant error cannot read the card or let a retry prove it",
+			[]map[string]any{local, card, ended("error"), watch}, 2, true, false, sessionsSetup},
+		{"an aborted step cannot read the card or let a later run prove it",
+			[]map[string]any{local, card, ended("aborted"), sessionsFixtureResult("bash", "Aborted.", true), watch}, 2, true, false, sessionsSetup},
+		{"the read card arrived after a stopped turn",
+			[]map[string]any{ended("stop"), local, card, watch}, 2, false, true, sessionsSetup},
+		{"a valid later tool-step response reads the actual card",
+			[]map[string]any{local, card, watch}, 2, true, true, sessionsPassed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wake := queuedWake{what: queuedWakeAgain, message: message, cards: len(before.envoy), cardIndex: -1, reentryMidTurn: true}
+			read := sessionsReadTranscript(sessionsFixture(t, slices.Concat(first, tc.after)...))
+			wake.observe(read)
+			if wake.cardIndex != tc.cardIndex || wake.cardMidStep != tc.midStep || wake.took != tc.read {
+				t.Fatalf("observed wake = %+v; want card %d, mid-step %t, read %t", wake, tc.cardIndex, tc.midStep, tc.read)
+			}
+			atTake := queuedState{reads: 3, removals: 1, reentryAt: 2, held: true, withheld: true}
+			wake.reentryHeld = wake.took && atTake.reentryAt >= 0 && atTake.held && atTake.withheld
+			end := atTake
+			end.held, end.withheld = false, false
+			stopped := queuedStopped(queuedOutsideRemoved, end, []queuedWake{original, wake})
+			outcome, why := sessionsJudged(stopped, queuedOutsideRemovedMissed(queuedPassing(queuedOutsideRemoved)))
+			if outcome != tc.outcome {
+				t.Fatalf("the otherwise passing run = %s %q; want %s", outcome, why, tc.outcome)
+			}
+			if outcome == sessionsSetup && stopped == "" {
+				t.Fatal("the matching-card proof did not stop the unread or new-turn notice")
+			}
+		})
+	}
+}
+
 // outside-removed-own's failure is the entry's own: the verdict passes when the merger sends the
 // issue back to implementing and sends no enqueue, accepted or refused, and fails on an enqueue
-// of the head and on a pushed merge of main.
+// of the head, accepted or refused, and on a pushed merge of main.
 func TestTheOutsideRemovedOwnVerdictSendsTheIssueBackAndEntersNothingAgain(t *testing.T) {
 	t.Parallel()
 	entered := queuedPassing(queuedOutsideRemovedOwn)
 	entered.mutations = []queuedMutation{queuedFixtureEnqueue(queuedFixtureHead, 3)}
+	refused := queuedPassing(queuedOutsideRemovedOwn)
+	refused.mutations = []queuedMutation{queuedFixtureEnqueue(queuedFixtureHead, 3)}
+	refused.mutations[0].Refused = "Head sha didn't match expected head sha"
 	queuedCheckVerdicts(t, []queuedVerdictRow{
 		{"a move back to implementing and no entry again passes", queuedPassing(queuedOutsideRemovedOwn), ""},
 		{"an accepted enqueue of the head fails", entered, "the merger sent 1 enqueuePullRequest of the head, accepted or refused, where it sends 0"},
+		{"a refused enqueue of the head fails, naming 1 against 0", refused, "the merger sent 1 enqueuePullRequest of the head, accepted or refused, where it sends 0"},
 		{"a pushed merge of main fails, naming the merge of main", queuedFixtureMergedMain(queuedPassing(queuedOutsideRemovedOwn)), queuedFixturePushedMain},
 	})
 }

@@ -87,15 +87,30 @@
 # queue until the second watch read after the merger takes the message and merges it two watch reads
 # after that; in the outside-removed cases, the daemon's removal notice at once for each removal the
 # queue made. In outside-removed and outside-removed-pr-title, once the merger took the first notice,
-# the run sends it again after N = 1 watch read after the accepted re-entry, mid-turn too, or when
-# the merger settles first. The stand-in holds that re-entered entry in the queue with its
-# AddedToMergeQueueEvent withheld from timeline answers until M = 2 watch reads after the merger
-# takes the second notice's card, then publishes the event and merges the entry two watch reads
-# later. The driver checks for that card at every loop pass, even after its publication wait ends,
-# and logs the acceptance, publication, observed take with its hold state, and hold-lift watch counts.
-# The final facts include a still-withheld accepted entry's event as the timeline catches up, so
-# the lag alone cannot fail the verdict. A merger that settles before the removal its scenario
-# makes has the stand-in make it then.
+# the run sends it again when the merger's claim reads working, one watch read or more after the
+# accepted re-entry, or else once the merger settles: an idle claim in the settle delay waits for
+# that fallback. Working is only a send trigger. For each removal wake, the driver finds the
+# first transcript card at or after its pre-publication card count containing the removal message;
+# neither an earlier identical notice nor an unrelated local card proves receipt. Its entry order
+# must put the second card during an existing tool step: the preceding assistant message is a
+# valid response that ended toolUse or stop with an actual tool call, since the host runs the calls
+# of either. Only successful tool results, the host's developer context, other cards, custom
+# entries and the host's model_usage, title_change and thinking_level_change records may come
+# between. An error or unstated tool result, a prompt, a compaction, a failed or aborted response,
+# a response that stopped with text alone, or an unknown record ends the step for this proof. The
+# first assistant response after the card must be valid and read it. A tool result, developer
+# context, compaction, unknown record, error, abort or new prompt before that response leaves the
+# card unproven for this proof, even if a later response follows. The mid-step order alone proves
+# nothing: a new run can start while an earlier response's calls have no results yet, and write
+# its input card before them. With that proof and the send preconditions,
+# the stand-in releases the re-entered entry and publishes its withheld AddedToMergeQueueEvent at
+# the second subsequent watch read, then merges it two watch reads later. While a published wake
+# still awaits its matching card or valid later response, each loop pass checks the transcript,
+# even after the publication wait ends. The evidence logs the acceptance, publication, observed
+# read with hold state and release watch counts, plus the matching card's zero-based index,
+# mid-step evidence and valid-response read evidence. Final facts hold only published timeline
+# events, never a still-withheld one. A merger that settles before the removal its scenario makes
+# has the stand-in make it then.
 # A run ends once the merger has settled with no wake left to send, a
 # merger that called handoff_complete too, once it has made 25 watch reads, once the listener
 # refused a wake, or at the run's bound of 20 minutes.
@@ -103,12 +118,15 @@
 # The verdicts' fixture tests hold each verdict to facts written as Go values: each verdict has a
 # row on the facts of a run that does what the prompt asks, which pass, and rows on the acts its
 # test lists, each of which fails in the verdict's words. Those acts are a pushed merge of main,
-# for each verdict but conflict's; an accepted enqueue of the head in group-failed and
-# outside-removed-own; in group-failed-outside, a dequeue before the read of the failing job's log,
-# and a second enqueue; in clean, a dequeuePullRequest, and no git merge-tree against main's tip;
-# and in the outside-removed cases, two sent enqueues (both accepted or the second refused) or none
-# for one removal, and one for two, each naming the count found against the one required, plus a
-# refused second enqueue for two removals, naming the refusal alone.
+# for each verdict but conflict's; an accepted enqueue of the head in group-failed, and an enqueue
+# of it, accepted or refused, in outside-removed-own; in group-failed-outside, a dequeue before the
+# read of the failing job's log, and a second enqueue; in clean, a dequeuePullRequest, and no git
+# merge-tree against main's tip; and in the outside-removed cases, two sent enqueues (both accepted
+# or the second refused) or none for one removal, and one for two, each naming the count found
+# against the one required, plus a refused second enqueue for two removals, naming the refusal
+# alone. A further fixture cuts outside-removed-twice's acts before and after a refused first
+# enqueue, as the driver cuts them at the model gateway's first refused turn: the refusal counts
+# from its own time on.
 # These tests are every scenario's control.
 #
 # Every scenario runs in the head arm, which launches the merger on the prompts the daemon composes
@@ -143,13 +161,17 @@
 # wakes did not all go out: in clean, a merge-forward message the run did not publish or the
 # listener refused; in an outside-removed case, a removal the queue still owed when the run ended,
 # or fewer removal notices than its removals owe; in outside-removed and outside-removed-pr-title,
-# the listener took the second notice but the merger never took its card. Such a run whose merger
-# made an act the check forbids keeps its verdict.
-# An accepted re-entry without the second notice sent mid-turn after N reads and taken with the
-# entry held and its event withheld is SETUP too, unless the merger made a forbidden act.
+# the listener took the second notice but no valid assistant response read its matching card.
+# Such a run whose merger made an act the check forbids keeps its verdict.
+# An accepted re-entry is SETUP too, unless the merger made a forbidden act, when its second notice
+# lacks the send preconditions (a working claim after one post-enqueue watch read), the matching
+# card's actual mid-step/read proof, or the observed take with the entry held and its event
+# withheld; a run ending with the event still withheld, before the two subsequent watch reads that
+# lift the hold, is SETUP too. A working claim sample alone never proves delivery during a step.
 # SETUP is also a run that did not pass and whose session the model
 # gateway refused a turn of (an HTTP 429 or 5xx) before the merger made any act the check forbids,
-# which says nothing of the prompt. A run that made such an act before the first refused turn
+# which says nothing of the prompt; a refused enqueue within the required count is such an act from
+# its own time on. A run that made such an act before the first refused turn
 # keeps its FAIL. The driver makes a refused SETUP run again under its number, up to three
 # attempts in all, and prints `again <scenario> <arm> <n>: …` before each new attempt; this script
 # reads the last line of each number. HARNESS is a fault of the harness, or a session whose

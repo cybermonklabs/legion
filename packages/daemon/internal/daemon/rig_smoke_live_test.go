@@ -700,8 +700,8 @@ func rigChildRunning(pid int, path string) int {
 	return 0
 }
 
-// rigCards is every Envoy card of the session file at path that holds text (sessionsReadTranscript's
-// cards), and none for a file that cannot be read yet.
+// rigCards is the text of every Envoy card of the session file at path that holds text
+// (sessionsReadTranscript's cards), and none for a file that cannot be read yet.
 func rigCards(path, text string) []string {
 	body, err := os.ReadFile(path)
 	if err != nil {
@@ -709,8 +709,8 @@ func rigCards(path, text string) []string {
 	}
 	var cards []string
 	for _, card := range sessionsReadTranscript(body).envoy {
-		if strings.Contains(card, text) {
-			cards = append(cards, card)
+		if strings.Contains(card.text, text) {
+			cards = append(cards, card.text)
 		}
 	}
 	return cards
