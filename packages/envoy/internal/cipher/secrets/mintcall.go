@@ -30,11 +30,11 @@ const mintResponseLimit = 1 << 20
 // mintStatusError is an upstream answer whose status is not the one the call wanted. It wraps
 // ErrMintRefused for a refusal (refused) and ErrMintUpstream for anything else, a 408, a 5xx and a
 // rate-limited 4xx among them, from every minter call (GitHub's installation list, token requests
-// narrowed or not, and revokes, Google's refresh and Google's service-account token): a 408 is the
-// upstream timing the request out and a rate limit lifts by itself, so neither is a verdict on the
-// App, the login or a narrowing, nor the App owner's to fix. It names the numeric status alone: an
-// upstream's reason phrase is its own text, which a malformed or hostile answer can fill with what
-// the request sent.
+// narrowed or not, and revokes, Google's refresh and Google's service-account token, and an Azure
+// login's calls to the cluster's Kubernetes API): a 408 is the upstream timing the request out
+// and a rate limit lifts by itself, so neither is a verdict on the App, the login or a narrowing,
+// nor the App owner's to fix. It names the numeric status alone: an upstream's reason phrase is
+// its own text, which a malformed or hostile answer can fill with what the request sent.
 type mintStatusError struct {
 	what, who string
 	code      int

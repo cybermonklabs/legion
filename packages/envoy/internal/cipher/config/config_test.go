@@ -3284,8 +3284,8 @@ func TestLoadRefusesASignInIssuerThatIsNotHTTPS(t *testing.T) {
 // Every issuer setting the broker reads refuses a value holding a credential, naming the setting
 // alone (oidc.IssuerRefusal): a made-up user name and password, a made-up token holding a "/"
 // written as the user, its "@" past the host, and a made-up token in the query or the fragment.
-// No issuer identifier holds any of them, and each is printed in the broker's boot lines,
-// discovery errors and sign-in page.
+// No issuer identifier holds any of them, and the broker prints an issuer in its boot lines,
+// discovery errors and sign-in page, where a credential written into one would print with it.
 func TestLoadRefusesAnIssuerHoldingACredential(t *testing.T) {
 	const user, secret = "madeUpIssuerUser0123", "madeUpIssuerSecret0123"
 	userinfo := user + ":" + secret + "@"
@@ -3293,7 +3293,7 @@ func TestLoadRefusesAnIssuerHoldingACredential(t *testing.T) {
 		"BROKER_K8S_OIDC_ISSUER":        "BROKER_K8S_OIDC_AUDIENCE",
 		"BROKER_EXCHANGE_GITHUB_ISSUER": "BROKER_EXCHANGE_GITHUB_AUDIENCE",
 	}
-	for _, setting := range []string{"BROKER_SIGNIN_ISSUER", "BROKER_GOOGLE_OIDC_ISSUER", "BROKER_K8S_OIDC_ISSUER", "BROKER_EXCHANGE_GITHUB_ISSUER"} {
+	for _, setting := range []string{"BROKER_SIGNIN_ISSUER", "BROKER_GOOGLE_OIDC_ISSUER", "BROKER_K8S_OIDC_ISSUER", "BROKER_EXCHANGE_GITHUB_ISSUER", "BROKER_AZURE_ISSUER"} {
 		for shape, value := range map[string]string{
 			"userinfo":                "https://" + userinfo + "issuer.example",
 			"an @ past the host":      "https://" + user + "/" + secret + "@issuer.example",
