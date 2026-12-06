@@ -203,11 +203,14 @@ export function isTheDocumentsOwn(tr: Transaction): boolean {
   return meta?.isChangeOrigin === true;
 }
 
-/** The two members of `prosemirror-view`'s `DOMObserver` that `readThePage` and
- *  `aDOMChangeWaits` use. */
+/** The members of `prosemirror-view`'s `DOMObserver` that `readThePage`, `aDOMChangeWaits` and
+ *  `pageSelectionProseMirrorWouldTake` use. */
 interface DOMObserver {
   /** The DOM changes the observer has taken off its `MutationObserver` and not read yet. */
   readonly queue: readonly unknown[];
+  /** Whether the observer suppresses its reads of the page's selection for now
+   *  (`suppressSelectionUpdates`): `flush` then takes no selection off the page. */
+  readonly suppressingSelectionUpdates: boolean;
   /** Reads those changes, the ones its `MutationObserver` holds and has not delivered yet, and
    *  the page's selection where the editor has not read it yet, and dispatches what it finds. */
   flush(): void;
@@ -223,7 +226,7 @@ function domObserverOf(view: EditorView): DOMObserver {
 }
 
 /** The members of `prosemirror-view`'s `InputState`, its record of the reader's acts on the
- *  editable, that `proseMirrorTakesThePagesSelection` reads: each the time of an act, by
+ *  editable, that `pageSelectionProseMirrorWouldTake` reads: each the time of an act, by
  *  `Date.now()`. */
 interface InputState {
   /** When the editable last took the focus (`handlers.focus`). */
@@ -243,7 +246,7 @@ function inputStateOf(view: EditorView): InputState {
 }
 
 /** The members of `prosemirror-view`'s `ViewDesc` - its record of what it drew for one node, mark
- *  or widget - that `proseMirrorTakesThePagesSelection` reads. */
+ *  or widget - that `pageSelectionProseMirrorWouldTake` reads. */
 interface ViewDesc {
   /** The size the desc takes in the document: 0 for a widget. */
   readonly size: number;
@@ -254,7 +257,7 @@ interface ViewDesc {
 }
 
 /** The member of `prosemirror-view`'s `docView` - the view desc of the whole document - that
- *  `proseMirrorTakesThePagesSelection` calls. */
+ *  `pageSelectionProseMirrorWouldTake` calls. */
 interface DocView {
   /** The desc that drew `dom`, or else the one that drew its nearest ancestor that has one. */
   nearestDesc(dom: Node): ViewDesc | undefined;
@@ -341,78 +344,49 @@ const FOCUS_RESET_MS = 200;
 const POINTER_CARET_MS = 300;
 
 /**
- * Whether ProseMirror would take the page's selection as the editor's if it read the page now
- * (`readThePage`) and found no DOM change with it. It reads what prosemirror-view's
- * `DOMObserver.flush` reads to decide, and writes nothing, so a plugin that puts the page's
- * selection in the editor's place by another way (`./caret-through-their-changes.ts`) leaves
- * alone each selection ProseMirror leaves alone.
+ * The page's selection, its two ends as positions of `view`'s document, where ProseMirror has not
+ * read it and would take it as the editor's if it read the page now (`readThePage`) and found no
+ * DOM change with it; else undefined. It reads what prosemirror-view's `DOMObserver.flush` reads
+ * to decide, and writes nothing, so a plugin that acts on the page's selection before ProseMirror
+ * has read it (`./caret-through-their-changes.ts`, `./caret-before-enter.ts`) leaves alone each
+ * selection ProseMirror leaves alone. Each of those plugins asks `canReadTheCaret` first.
  *
- * False where the page holds no selection in the editable, or the view is destroyed: ProseMirror
- * then reads none. False where a node view ignores the selection: where the desc nearest the DOM
- * node holding both ends answers `ignoreMutation` true for a move of the selection there, as a
- * node view does for a selection inside its own DOM (`ignoreSelectionChange`). That walk is made
- * here again because `ignoreSelectionChange` itself records the selection as read
- * (`setCurSelection`). And false where the browser looks to have put the caret at the document's
- * start as the editable took the focus: a caret ProseMirror reads as `Selection.near` the
- * document's start, within `FOCUS_RESET_MS` of a focus and not within `POINTER_CARET_MS` of a
- * click or a touch, which `flush` answers by writing the editor's own selection back over the
- * page's. The caret is read as `selectionFromDOM` reads one, with its bias and through
- * `createSelectionBetween`, but as a text caret on a selectable leaf too, which it reads as a node
- * selection: that is the document's start only where the document opens with such a leaf.
- */
-export function proseMirrorTakesThePagesSelection(view: EditorView): boolean {
-  if (view.isDestroyed) return false;
-  const page = view.dom.ownerDocument.getSelection();
-  if (page === null) return false;
-  const { anchorNode, anchorOffset, focusNode, focusOffset } = page;
-  if (anchorNode === null || !view.dom.contains(anchorNode)) return false;
-  if (focusNode === null || !view.dom.contains(focusNode)) return false;
-
-  const docView = docViewOf(view);
-  const focusAncestors = new Set<Node>();
-  for (let scan: Node | null = focusNode; scan !== null; scan = parentOf(scan)) {
-    focusAncestors.add(scan);
-  }
-  let container: Node | null = anchorNode;
-  while (container !== null && !focusAncestors.has(container)) container = parentOf(container);
-  if (container !== null) {
-    const target = container.nodeType === 3 ? container.parentNode : container;
-    if (docView.nearestDesc(container)?.ignoreMutation({ type: "selection", target })) return false;
-  }
-
-  const input = inputStateOf(view);
-  const now = Date.now();
-  if (input.lastFocus <= now - FOCUS_RESET_MS) return true;
-  if (Math.max(input.lastTouch, input.lastClick.time) >= now - POINTER_CARET_MS) return true;
-  const head = view.posAtDOM(focusNode, focusOffset, 1);
-  const anchor =
-    anchorNode === focusNode && anchorOffset === focusOffset
-      ? head
-      : view.posAtDOM(anchorNode, anchorOffset, 1);
-  if (head < 0 || anchor !== head) return true;
-  const { doc, selection } = view.state;
-  const $head = doc.resolve(head);
-  const inWidget = docView.nearestDesc(focusNode)?.size === 0;
-  const bias = selection.head < head && !inWidget ? 1 : -1;
-  const read =
-    view.someProp("createSelectionBetween", (create) => create(view, $head, $head)) ??
-    TextSelection.between($head, $head, bias);
-  return !read.eq(Selection.near(doc.resolve(0), 1));
-}
-
-/**
- * The page's selection, where it is not the one ProseMirror holds: its two ends as positions of
- * `view`'s document. Undefined where the page holds no selection with both ends in the editable,
- * where an end maps to no position, and where the ends are those of `view.state.selection`.
+ * The read. Undefined where the view is destroyed, or the page holds no selection with both ends
+ * in the editable: ProseMirror then reads none, and a selection elsewhere on the page names no
+ * position of the document. Each end is read with the bias ProseMirror's own reading of the page
+ * uses (`selectionFromDOM`), so a selection ProseMirror has read compares equal to the one it
+ * holds, and a caret's one point is read once, as there. Undefined where an end maps to no
+ * position (-1), which ends that reading too, so a caller may resolve both ends. And undefined
+ * where the ends are those of `view.state.selection`: ProseMirror has read that selection, and
+ * the one it holds is kept, with the kind of selection it is (a node selection, say), which a
+ * text selection between the same positions is not.
  *
- * Each end is read with the bias ProseMirror's own reading of the page uses (`selectionFromDOM`),
- * so a selection ProseMirror has read compares equal to the one it holds, and a caret's one point
- * is read once, as there. An end that maps to no position (-1) ends the read, as it does there,
- * so a caller may resolve both ends.
+ * The refusals of `flush`. Undefined where `flush` would leave the page's selection unread, or
+ * write the editor's own selection back over it:
+ *
+ * - While the DOM observer suppresses its reads of the page's selection
+ *   (`suppressingSelectionUpdates`): `flush` then takes no selection off the page, and
+ *   `onSelectionChange` answers a reported move by writing the editor's selection back to the
+ *   page. `readDOMChange` suppresses them for 50 ms on Android Chrome after it answers a DOM change
+ *   that looks like Backspace by calling the `handleKeyDown` props with Backspace.
+ * - Where a node view ignores the selection: where the desc nearest the DOM node holding both
+ *   ends answers `ignoreMutation` true for a move of the selection there, as a node view does for
+ *   a selection inside its own DOM (`ignoreSelectionChange`). That walk is made here again because
+ *   `ignoreSelectionChange` itself records the selection as read (`setCurSelection`).
+ * - Where the browser looks to have put the caret at the document's start as the editable took
+ *   the focus: a caret ProseMirror reads as `Selection.near` the document's start, within
+ *   `FOCUS_RESET_MS` of a focus and not within `POINTER_CARET_MS` of a click or a touch, which
+ *   `flush` answers by writing the editor's own selection back over the page's. The caret is read
+ *   as `selectionFromDOM` reads one, with its bias and through the `createSelectionBetween`
+ *   props, but as a text caret on a selectable leaf too, which it reads as a node selection: that
+ *   is the document's start only where the document opens with such a leaf. Those props are
+ *   other plugins' code, and this lets a throw from one through to its caller
+ *   (`./caret-through-their-changes.ts` catches it).
  */
-export function unreadPageSelection(
+export function pageSelectionProseMirrorWouldTake(
   view: EditorView
 ): { anchor: number; head: number } | undefined {
+  if (view.isDestroyed) return undefined;
   const page = view.dom.ownerDocument.getSelection();
   if (page === null) return undefined;
   const { anchorNode, anchorOffset, focusNode, focusOffset } = page;
@@ -424,8 +398,40 @@ export function unreadPageSelection(
       ? anchor
       : view.posAtDOM(focusNode, focusOffset, 1);
   if (anchor < 0 || head < 0) return undefined;
-  const { selection } = view.state;
+  const { doc, selection } = view.state;
   if (anchor === selection.anchor && head === selection.head) return undefined;
+
+  if (domObserverOf(view).suppressingSelectionUpdates) return undefined;
+
+  const docView = docViewOf(view);
+  const focusAncestors = new Set<Node>();
+  for (let scan: Node | null = focusNode; scan !== null; scan = parentOf(scan)) {
+    focusAncestors.add(scan);
+  }
+  let container: Node | null = anchorNode;
+  while (container !== null && !focusAncestors.has(container)) container = parentOf(container);
+  if (container !== null) {
+    const target = container.nodeType === 3 ? container.parentNode : container;
+    if (docView.nearestDesc(container)?.ignoreMutation({ type: "selection", target })) {
+      return undefined;
+    }
+  }
+
+  const input = inputStateOf(view);
+  const now = Date.now();
+  if (
+    input.lastFocus > now - FOCUS_RESET_MS &&
+    Math.max(input.lastTouch, input.lastClick.time) < now - POINTER_CARET_MS &&
+    anchor === head
+  ) {
+    const $head = doc.resolve(head);
+    const inWidget = docView.nearestDesc(focusNode)?.size === 0;
+    const bias = selection.head < head && !inWidget ? 1 : -1;
+    const read =
+      view.someProp("createSelectionBetween", (create) => create(view, $head, $head)) ??
+      TextSelection.between($head, $head, bias);
+    if (read.eq(Selection.near(doc.resolve(0), 1))) return undefined;
+  }
   return { anchor, head };
 }
 

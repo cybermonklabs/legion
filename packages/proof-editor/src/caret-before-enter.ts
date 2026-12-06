@@ -2,9 +2,8 @@ import { Plugin } from "@milkdown/kit/prose/state";
 import { $prose } from "@milkdown/kit/utils";
 import {
   canReadTheCaret,
-  proseMirrorTakesThePagesSelection,
+  pageSelectionProseMirrorWouldTake,
   readThePage,
-  unreadPageSelection,
 } from "./progressive-build";
 
 /** The key code a browser gives a key an input method takes. */
@@ -41,14 +40,12 @@ const INPUT_METHOD_KEY_CODE = 229;
  *
  * Why the guard. It reads only for Enter, and not for a key an input method takes (`isComposing`,
  * or the key code `INPUT_METHOD_KEY_CODE`, for which the keydown read is skipped too). It reads
- * only where `canReadTheCaret` says the page's caret may be read, for the reasons it gives. It
- * reads only where the page's selection is not the one ProseMirror holds (`unreadPageSelection`):
- * where the two agree, it reads nothing, and where it reads, the keydown read that follows on a
- * desktop finds nothing new. And it reads only where ProseMirror would take the page's selection
- * itself if it read the page now (`proseMirrorTakesThePagesSelection`): it leaves unread a
- * selection a node view ignores, and writes its own back over a caret the browser put at the
- * document's start as the editable took the focus. The listener never prevents or stops the
- * event: each handler after it runs as it would, at the caret the page shows.
+ * only where `canReadTheCaret` says the page's caret may be read, and only where
+ * `pageSelectionProseMirrorWouldTake` answers a selection, one ProseMirror has not read and would
+ * take if it read the page now, each for the reasons it gives. So where the two selections agree
+ * it reads nothing, and where it reads, the keydown read that follows on a desktop finds nothing
+ * new. The listener never prevents or stops the event: each handler after it runs as it would, at
+ * the caret the page shows.
  */
 export const caretBeforeEnterPlugin = $prose(
   () =>
@@ -58,8 +55,7 @@ export const caretBeforeEnterPlugin = $prose(
         const readBeforeEnter = (event: KeyboardEvent): void => {
           if (event.key !== "Enter" || event.isComposing) return;
           if (event.keyCode === INPUT_METHOD_KEY_CODE || !canReadTheCaret(view)) return;
-          if (unreadPageSelection(view) === undefined) return;
-          if (proseMirrorTakesThePagesSelection(view)) readThePage(view);
+          if (pageSelectionProseMirrorWouldTake(view) !== undefined) readThePage(view);
         };
         editable.addEventListener("keydown", readBeforeEnter, { capture: true });
         return {

@@ -163,3 +163,29 @@ test("Enter reads nothing where the page's caret is the one ProseMirror holds", 
     expect(acts, "nothing is read or dispatched before the key's own edit").toEqual(["edit"]);
   });
 });
+
+// On Android Chrome, prosemirror-view's `readDOMChange` answers a DOM change that looks like
+// Backspace by calling the `handleKeyDown` props with Backspace, and then suppresses its DOM
+// observer's reads of the page's selection for 50 ms (`suppressSelectionUpdates`): `flush` takes
+// no selection off the page while they are suppressed.
+test("Enter reads nothing while ProseMirror suppresses its reads of the page's selection", async () => {
+  await withAnEnterRow(({ acts, moveThePagesCaret, pressEnter, view }) => {
+    // `EditorView` keeps its DOM observer in a field its declarations leave out.
+    const internals = view as unknown as {
+      domObserver: { suppressingSelectionUpdates: boolean };
+    };
+    internals.domObserver.suppressingSelectionUpdates = true;
+    moveThePagesCaret(SECOND_START + 5);
+    pressEnter();
+
+    expect(paragraphs(view), "the paragraph split at ProseMirror's caret").toEqual([
+      "abcdef",
+      "",
+      "abcdef",
+      "abcdef",
+    ]);
+    expect(acts, "nothing is read before the key's own edit while suppression holds").toEqual([
+      "edit",
+    ]);
+  });
+});

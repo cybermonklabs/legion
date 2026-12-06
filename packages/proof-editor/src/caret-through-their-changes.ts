@@ -3,11 +3,7 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { getRelativeSelection, type ProsemirrorBinding, ySyncPluginKey } from "y-prosemirror";
 import type * as Y from "yjs";
-import {
-  canReadTheCaret,
-  proseMirrorTakesThePagesSelection,
-  unreadPageSelection,
-} from "./progressive-build";
+import { canReadTheCaret, pageSelectionProseMirrorWouldTake } from "./progressive-build";
 
 /** The members of y-prosemirror's sync plugin state that `holdThePagesSelection` reads: the
  *  binding, and the snapshots it draws in place of the document, if any. y-prosemirror types
@@ -54,15 +50,10 @@ interface SyncState {
  * Why each guard of `holdThePagesSelection`. Only where `canReadTheCaret` says the page's caret
  * may be read, for the reasons it gives. Only where the binding exists and draws no snapshot:
  * before the sync plugin is installed there is no binding, and while a snapshot is drawn
- * `_typeChanged` draws it again and restores no selection. Only where both ends of the page's
- * selection are in the editor: a selection elsewhere on the page names no position of the
- * document. Only where the page's selection is not the one ProseMirror holds: the binding's
- * own is right then, and is kept, with the kind of selection it took (a node selection, say),
- * which a text selection between the same positions is not. And only where ProseMirror would
- * take the page's selection itself if it read the page now (`proseMirrorTakesThePagesSelection`):
- * it leaves unread a selection a node view ignores, and writes its own back over a caret the
- * browser put at the document's start as the editable took the focus, so there the selection the
- * binding took is the one ProseMirror keeps.
+ * `_typeChanged` draws it again and restores no selection. And only where
+ * `pageSelectionProseMirrorWouldTake` answers a selection, one ProseMirror has not read and would
+ * take if it read the page now, for the reasons it gives: elsewhere the selection the binding
+ * took is the one ProseMirror keeps.
  */
 export function caretThroughTheirChangesPlugin(ydoc: Y.Doc) {
   return $prose(
@@ -84,17 +75,25 @@ export function caretThroughTheirChangesPlugin(ydoc: Y.Doc) {
  * Yjs transaction under way, where the page's selection is one ProseMirror has not read yet
  * (`caretThroughTheirChangesPlugin` says when, and why).
  *
- * The page's selection is read as `unreadPageSelection` reads it, which answers no end that maps
- * to no position: `resolve` would throw on one, and a throw here would leave the Yjs document's
- * transaction open for good, since `transact` emits `beforeTransaction` before the `try` that
- * closes it.
+ * A throw here would leave the Yjs document's transaction open for good: `transact` emits
+ * `beforeTransaction` before the `try` that closes it. `pageSelectionProseMirrorWouldTake` calls
+ * the `createSelectionBetween` props, which run other plugins' code. prosemirror-gapcursor's
+ * throws on a node whose content its type's rule refuses (`contentMatchAt`), which the editor
+ * keeps (`relaxTableContentCheck` in `./table-repair.ts`, `relaxAskContentCheck` in
+ * `./ask-content.ts`). On a throw this warns and leaves the binding's selection as it is.
  */
 function holdThePagesSelection(view: EditorView): void {
   if (!canReadTheCaret(view)) return;
   const sync: SyncState | undefined = ySyncPluginKey.getState(view.state);
   if (sync === undefined || sync.snapshot != null || sync.prevSnapshot != null) return;
-  const unread = unreadPageSelection(view);
-  if (unread === undefined || !proseMirrorTakesThePagesSelection(view)) return;
+  let unread: { anchor: number; head: number } | undefined;
+  try {
+    unread = pageSelectionProseMirrorWouldTake(view);
+  } catch (error) {
+    console.warn("caretThroughTheirChangesPlugin: could not read the page's selection", error);
+    return;
+  }
+  if (unread === undefined) return;
   const { doc } = view.state;
   const pageSelection = TextSelection.between(doc.resolve(unread.anchor), doc.resolve(unread.head));
   sync.binding.beforeTransactionSelection = getRelativeSelection(
