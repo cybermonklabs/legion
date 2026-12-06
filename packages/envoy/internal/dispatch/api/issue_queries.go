@@ -2020,11 +2020,7 @@ func (s *server) loadIssueWithProgress(ctx context.Context, q queryer, key strin
 // lookup into a join with the work table, so the lookup stays parameterized by `s.key` and the
 // index finds that parent's children directly. Flattened, the lookup read issues with no index
 // condition: in the unanalyzed fixture with `fillfactor = 80` the plan used a hash join over a
-// bitmap index scan of issues that carried no index condition, and on a restore of the
-// expert-press seed at `--scale 1` with issues analyzed the join issueChildrenStatementAtCut
-// keeps read all 16,371 issues with a sequential scan under a hash join. The fence buys keyed
-// reads, not time: for the seed's parent with the most descendants, 1,654 of them, this
-// statement took 45.55 ms and the join 39.36 ms, in one run each.
+// bitmap index scan of issues that carried no index condition.
 //
 // The walk reads each subtree issue's row already, so it carries that row's status and
 // updated_at and the rollup counts them where it stands. Joining the walk's keys back to issues
