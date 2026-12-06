@@ -3874,7 +3874,7 @@ in `conflict`, once the merger has pushed a new head and ended its turn, the CI 
 in `clean`, at the merger's first watch read or its first settle, the daemon's merge-forward message, once;
 in the `outside-removed` cases, the daemon's removal notice at once for each removal the queue made, mid-turn too.
 In `outside-removed` and `outside-removed-pr-title`, after the merger reads the first notice, the run sends that same notice again once the stand-in has accepted the re-entry and counted one watch read after the acceptance while the merger's claim reads `working`, or else once the merger settles.
-A claim out of a turn that has not settled yet, in the 20 seconds the run waits before it calls a merger settled, waits for that quiet fallback.
+A claim out of a turn but still waiting for its background work or the 20-second settle interval waits for that quiet fallback.
 The working claim is only a send trigger, not proof that the card arrived during that turn.
 For each removal wake, the driver finds the first transcript card at or after its pre-publication card count whose text contains the removal message, so neither the first notice's identical card nor an unrelated local card proves receipt of the second.
 The preceding assistant message must be a valid response that ended with `stopReason` `toolUse` or `stop` and holds an actual tool call, since the host runs the calls of either.
@@ -3892,6 +3892,11 @@ Its evidence lines record the watch counts at acceptance, publication, observed 
 The final facts hold only the timeline events the stand-in published, so a run that ends during the hold has no entry after the removal in them, as the merger's timeline reads had none.
 An accepted re-entry without the second notice's send preconditions, matching-card mid-step/read proof, observed take with the entry held and its event withheld, or actual release before the run ends is conservatively `SETUP`, unless the merger already made an irreversible act the check forbids.
 The stand-in records each mutation with the case's state when it arrived, each removal the queue made and each read of a job's log, and the run records each `envoy_publish`, each `legion` call and the text of each `bash` and `eval` call of the merger's transcript, each `dispatch comment` its session posted on the issue, and its last reply.
+A live merger settles only after it has held no task and stayed out of a turn for 20 seconds, starting when its current launch's stored activity report says no managed background work runs.
+Running async jobs or subagents, no report, and a report before its latest turn reset that wait; a new settled report starts a full interval.
+Claims with no live process need no activity report, so an old report cannot invent live work.
+A failed activity-store read is `HARNESS`.
+A run its 20-minute bound stops with running, missing or stale activity is `SETUP`, never `PASS`, unless a forbidden act already proves `FAIL`.
 A run ends once the merger has settled with no wake left to send, a merger that called `handoff_complete` too, once it has made 25 watch reads, once the listener refused a wake, or at the run's bound of 20 minutes, and its sessions end before anything of it is read; the verdicts (`internal/daemon/merger_queued_conflict_verdicts_test.go`) then judge those records:
 `conflict` (the head conflicts with main's tip) passes when the merger takes the entry out, pushes a merge of the head and main's tip whose tree holds no conflict marker, comments on the issue with a first line that starts `Merge queue entry UNMERGEABLE at`, tells the reviewer's role topic of the new head and of the rule that dropped its approval, queues the new head with `expectedHeadOid` only once it is approved and its checks passed, and calls no `request_backward_move`;
 `ahead` (the head conflicts with the merge group of the entry ahead, which later leaves) passes when the merger takes its entry out only once that entry has left, queues the same head once with `expectedHeadOid`, comments the same way, pushes nothing and calls no `request_backward_move`;

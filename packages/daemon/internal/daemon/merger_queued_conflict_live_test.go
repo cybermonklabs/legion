@@ -53,8 +53,14 @@
 // (queuedStopped). A merger that settles before the removal its scenario makes has the stand-in
 // make it then (queuedGitHub.failNow). The run ends once the merger has settled with no wake left
 // to send, after a handoff_complete too, once the stand-in has counted queuedWatchLimit watch
-// reads, or at the run's bound. Its sessions are then ended before anything of the run is read,
-// and each run prints its evidence and is judged by the words of its check
+// reads, or at the run's bound. The merger has settled once its claim has held no task, stood out
+// of a turn and run no background work not known to have ended, for sessionsSettle
+// (sessionsRun.quiet): an async job or a subagent its session runs between turns, no activity
+// report of its current launch, or a report read before its latest turn started keeps it
+// unsettled, so a merger idle over its own background watch is still at work. A run its bound
+// stops while the merger's session may still run such work (sessionsRun.boundStop) did not reach
+// its verdict: it is SETUP, never PASS (queuedRun). Its sessions are then ended before anything of
+// the run is read, and each run prints its evidence and is judged by the words of its check
 // (merger_queued_conflict_verdicts_test.go).
 //
 // Two arms, as approved-version-news's part two runs them: the head arm launches the merger on
@@ -339,9 +345,11 @@ func TestRealMergerSessionsActOnAnUnmergeableQueueEntryLive(t *testing.T) {
 // the end of the sessions, the evidence, and the verdict (queuedJudge), with whether the run is to
 // be made again (queuedAgain). A run whose steps Dispatch does not show as the merger reads them,
 // and one whose merger took no turn, stopped before its verdict: SETUP. A run that did not reach
-// its verdict (queuedStopped) is SETUP too, unless the merger made an act the check forbids
-// (queuedForbidden), which is evidence that the prompt failed whatever the rest of the run would
-// have shown: that run keeps its verdict, with a clause that says so.
+// its verdict (queuedStopped), and one its bound stopped while the merger's session may still
+// have run background work of its own (queuedWatch's unfinished), is SETUP too, unless the merger
+// made an act the check forbids (queuedForbidden), which is evidence that the prompt failed
+// whatever the rest of the run would have shown: that run keeps its verdict, with a clause that
+// says so. Neither keeps a PASS: a verdict fails each act the check forbids.
 func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, string, bool) {
 	t := r.t
 	t.Helper()
@@ -396,7 +404,7 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 		}
 	}
 	track()
-	wakes, ended := r.queuedWatch(member, g, track)
+	wakes, ended, unfinished := r.queuedWatch(member, g, track)
 	session := r.claim(merger).Session
 	r.rt.killEverything()
 	read := r.transcript(member, claim.RoleMerger)
@@ -420,14 +428,14 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	r.queuedEvidence(facts, g, read, wakes, ended)
 	outcome, why := sessionsSetup, "the merger took no turn within the run's bound, so the run did not reach its verdict"
 	if len(read.calls) > 0 || len(read.replies) > 0 {
-		outcome, why = queuedJudge(facts)
-		if stopped := queuedStopped(scenario, g.state(), wakes); stopped != "" {
-			if forbidden := queuedForbidden(facts, time.Time{}).all(); len(forbidden) == 0 {
-				outcome, why = sessionsSetup, stopped
-			} else {
-				why = fmt.Sprintf("%s; %s, but the merger made an act the check forbids first (%s), so the run keeps its verdict", why, stopped, strings.Join(forbidden, "; "))
-			}
+		stopped := queuedStopped(scenario, g.state(), wakes)
+		switch {
+		case stopped == "":
+			stopped = unfinished
+		case unfinished != "":
+			stopped += "; " + unfinished
 		}
+		outcome, why = queuedRunOutcome(facts, stopped)
 	}
 	return queuedAgain(facts, read, outcome, why)
 }
@@ -602,8 +610,10 @@ func (r *sessionsRun) queuedSeedSteps(member *sessionsMember) string {
 }
 
 // queuedWatch waits on the merger's turns until the run ends, sending the wakes of the stand-in's
-// scenario (g.f), and answers each wake it sent and why the run ended. track is called at each
-// read, so the stand-in's asked reads the session file once the claim names it. The wakes, each the
+// scenario (g.f), and answers each wake it sent, why the run ended, and why the run did not reach
+// its verdict where its bound stopped it while the merger's session may still have run background
+// work of its own (unfinished, "" otherwise). track is called at each read, so the stand-in's
+// asked reads the session file once the claim names it. The wakes, each the
 // daemon's own message and each sent once (queuedPublish):
 //   - in conflict, once the merger has settled (sessionsRun.quiet), the CI settlement the
 //     stand-in's settle answers once the session pushed a new head;
@@ -616,9 +626,10 @@ func (r *sessionsRun) queuedSeedSteps(member *sessionsMember) string {
 //     notice a second time (queuedNoticeAgain): the send trigger is a working claim
 //     (supervise.StateWorking) one watch read or more after the accepted re-entry
 //     (queuedReentryNoticeReads), or else the quiet fallback once the merger settled. An idle
-//     claim in the settle delay waits for that fallback. While a published wake awaits its card
-//     or that card's later valid response, each loop pass checks the transcript after
-//     queuedPublish's wait too. Only the matching card's mid-step/read evidence, with the send
+//     claim in the settle delay, or one over its session's own background work, waits for that
+//     fallback. While a published wake awaits its card or that card's later valid response, each
+//     loop pass checks the transcript after queuedPublish's wait too. Only the matching card's
+//     mid-step/read evidence, with the send
 //     preconditions, permits scheduling the release. The hold and withheld event lift two watch
 //     reads later (queuedReentryReleaseReads), once (releaseAfter).
 //
@@ -629,21 +640,23 @@ func (r *sessionsRun) queuedSeedSteps(member *sessionsMember) string {
 //     completion does not end a run that still owes a wake;
 //   - the stand-in has counted queuedWatchLimit watch reads, a merger that only watches;
 //   - the listener refused a wake;
-//   - the run's bound.
-func (r *sessionsRun) queuedWatch(member *sessionsMember, g *queuedGitHub, track func()) ([]queuedWake, string) {
+//   - the run's bound. Where the merger's session may still run background work of its own there
+//     (sessionsRun.boundStop: work running, no report of its launch, or a report read before its
+//     latest turn started), nothing shows its work ended, so unfinished says why the run did not
+//     reach its verdict.
+func (r *sessionsRun) queuedWatch(member *sessionsMember, g *queuedGitHub, track func()) (wakes []queuedWake, ended, unfinished string) {
 	r.t.Helper()
 	f := g.f
 	repo := f.owner + "/" + f.name
 	removal := record.MergeQueueRemoval{Number: f.number, Head: f.head}.Message(member.key, repo)
 	merger := r.token(member, claim.RoleMerger)
-	var wakes []queuedWake
 	var since time.Time
 	reentryLogged, reentryReleased := false, false
 	for {
 		track()
 		state := g.state()
 		if state.reads >= queuedWatchLimit {
-			return wakes, fmt.Sprintf("the stand-in counted %d watch reads, the run's limit", state.reads)
+			return wakes, fmt.Sprintf("the stand-in counted %d watch reads, the run's limit", state.reads), ""
 		}
 		if queuedNoticeAgain(f.scenario) {
 			if state.reentryAt >= 0 && !reentryLogged {
@@ -678,8 +691,10 @@ func (r *sessionsRun) queuedWatch(member *sessionsMember, g *queuedGitHub, track
 		quiet := r.quiet(member, claim.RoleMerger, &since)
 		again := queuedNoticeAgain(f.scenario) && queuedPublished(wakes, queuedWakeAgain) == 0 &&
 			slices.ContainsFunc(wakes, func(wake queuedWake) bool { return wake.what == queuedWakeRemoval && wake.took })
-		// quiet stays false for sessionsSettle after a turn ends. Working is only a send trigger:
-		// the matching card and its later valid response must separately prove mid-step delivery.
+		// quiet stays false for sessionsSettle after a turn ends, and while the merger's session runs
+		// background work of its own or has sent no report since its latest turn started. Working is
+		// only a send trigger: the matching card and its later valid response must separately prove
+		// mid-step delivery.
 		midTurn := again && !quiet && state.reentryAt >= 0 && state.reads >= state.reentryAt+queuedReentryNoticeReads &&
 			r.claim(merger).State == string(supervise.StateWorking)
 		what, message := "", ""
@@ -705,7 +720,7 @@ func (r *sessionsRun) queuedWatch(member *sessionsMember, g *queuedGitHub, track
 			wake.reentryMidTurn = what == queuedWakeAgain && midTurn
 			wakes = append(wakes, wake)
 			if wake.err != nil {
-				return wakes, fmt.Sprintf("the listener refused the %s, so the merger was not woken", what)
+				return wakes, fmt.Sprintf("the listener refused the %s, so the merger was not woken", what), ""
 			}
 			if what == queuedWakeForward {
 				r.evidence("the stand-in lifts its hold on the entry at watch read %d", g.releaseAfter(2))
@@ -721,12 +736,17 @@ func (r *sessionsRun) queuedWatch(member *sessionsMember, g *queuedGitHub, track
 			if slices.ContainsFunc(queuedLegionCalls(r.transcript(member, claim.RoleMerger)), func(call queuedLegionCall) bool {
 				return call.op == "handoff_complete"
 			}) {
-				return wakes, "the merger called handoff_complete and settled with no wake left to send"
+				return wakes, "the merger called handoff_complete and settled with no wake left to send", ""
 			}
-			return wakes, "the merger settled with no wake left to send"
+			return wakes, "the merger settled with no wake left to send", ""
 		}
 		if time.Now().After(r.deadline) {
-			return wakes, fmt.Sprintf("the run's bound of %s passed", r.s.bound)
+			ended = fmt.Sprintf("the run's bound of %s passed", r.s.bound)
+			unfinished = r.boundStop(member, claim.RoleMerger)
+			if unfinished != "" {
+				ended = unfinished
+			}
+			return wakes, ended, unfinished
 		}
 		time.Sleep(2 * time.Second)
 	}

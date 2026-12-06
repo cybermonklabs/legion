@@ -88,8 +88,9 @@
 # after that; in the outside-removed cases, the daemon's removal notice at once for each removal the
 # queue made. In outside-removed and outside-removed-pr-title, once the merger took the first notice,
 # the run sends it again when the merger's claim reads working, one watch read or more after the
-# accepted re-entry, or else once the merger settles: an idle claim in the settle delay waits for
-# that fallback. Working is only a send trigger. For each removal wake, the driver finds the
+# accepted re-entry, or else once the merger settles: an idle claim waiting for its background work
+# or the settle delay waits for that fallback. Working is only a send trigger.
+# For each removal wake, the driver finds the
 # first transcript card at or after its pre-publication card count containing the removal message;
 # neither an earlier identical notice nor an unrelated local card proves receipt. Its entry order
 # must put the second card during an existing tool step: the preceding assistant message is a
@@ -111,6 +112,12 @@
 # mid-step evidence and valid-response read evidence. Final facts hold only published timeline
 # events, never a still-withheld one. A merger that settles before the removal its scenario makes
 # has the stand-in make it then.
+# A live merger settles only after it has held no task and stayed out of a turn for 20 seconds,
+# starting when its current launch's stored activity report says no managed background work runs.
+# Running async jobs or subagents, no report, and a report before its latest turn reset that wait;
+# a new settled report starts a full interval. Claims with no live process need no activity report.
+# A failed activity-store read is HARNESS. A run its 20-minute bound stops with running, missing or
+# stale activity is SETUP, never PASS, unless a forbidden act already proves FAIL.
 # A run ends once the merger has settled with no wake left to send, a
 # merger that called handoff_complete too, once it has made 25 watch reads, once the listener
 # refused a wake, or at the run's bound of 20 minutes.

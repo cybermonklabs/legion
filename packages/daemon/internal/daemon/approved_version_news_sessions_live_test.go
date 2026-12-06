@@ -175,7 +175,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -209,12 +208,10 @@ const sessionsThinking = "xhigh"
 // this.
 const sessionsRunBound = 8 * time.Minute
 
-// sessionsSettle is how long a session must hold no task and stay out of a turn before its work
-// counts as done: Oh My Pi's own plugins can start a turn again just after one ends.
-const sessionsSettle = 20 * time.Second
-
 // sessionsGrace is how long a run waits, once the sessions whose work it reads have settled, for a
-// message one of them sent to show in its recipient's transcript.
+// message one of them sent to show in its recipient's transcript. How long a session must stay
+// settled, sessionsSettle, is beside the read that decides it (sessionsQuietRead,
+// approved_version_news_transcript_test.go).
 const sessionsGrace = 30 * time.Second
 
 // The words each document is written with and changed to. The id of the one check of A4's child,
@@ -759,27 +756,42 @@ func (r *sessionsRun) deliver(member *sessionsMember, role claim.Role, task stri
 	r.note("POST /legion/v1/operator/claims/%s/deliver:\n%s", token, indentOutput(task))
 }
 
-// settled waits until role on member holds no task and has stayed out of a turn for
-// sessionsSettle, and answers false when the run's bound comes first.
+// settled waits until role on member has settled (quiet), and answers false when the run's bound
+// comes first.
 func (r *sessionsRun) settled(member *sessionsMember, role claim.Role) bool {
 	r.t.Helper()
 	var since time.Time
 	return r.until(r.deadline, func() bool { return r.quiet(member, role, &since) })
 }
 
-// quiet reads role's claim on member once and answers whether it has held no task and stood out of
-// a turn for sessionsSettle, since being the first read that found it so (zero while it is busy).
-// A wait that also watches for something else polls it beside its own read.
+// quiet reads role's claim on member once, with the activity report its current launch sent last
+// where it runs a process, and answers whether it has held no task, stood out of a turn and run no
+// background work not known to have ended, for sessionsSettle, since *since, the first read that
+// found it so (zero while it is busy): sessionsQuietRead decides. An async job or a subagent the
+// session runs between its turns, no report of that launch, and a report read before its latest
+// turn started keep it busy, so a session idle over its own background work never settles, and
+// the report that the work ended starts a whole wait of its own. The report is the store's (r.st),
+// the record the activity route writes, at the launch the listing names. A read of the store that
+// fails fails the run's harness. A wait that also watches for something else polls it beside its
+// own read.
 func (r *sessionsRun) quiet(member *sessionsMember, role claim.Role, since *time.Time) bool {
 	r.t.Helper()
-	held := r.claim(r.token(member, role))
-	switch {
-	case held.State == string(supervise.StateWorking) || held.Pending != nil:
-		*since = time.Time{}
-	case since.IsZero():
-		*since = time.Now()
+	quiet, err := sessionsQuietRead(r.claim(r.token(member, role)), r.st.ClaimActivity, time.Now, since)
+	if err != nil {
+		r.t.Fatal(err)
 	}
-	return !since.IsZero() && time.Since(*since) >= sessionsSettle
+	return quiet
+}
+
+// boundStop explains why managed work prevented completion when the merger run's bound passed.
+// A failed store read fails the harness, rather than counting as settled or as a prompt verdict.
+func (r *sessionsRun) boundStop(member *sessionsMember, role claim.Role) string {
+	r.t.Helper()
+	why, err := sessionsBoundStop(r.claim(r.token(member, role)), r.st.ClaimActivity, r.s.bound)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return why
 }
 
 // until polls ready every two seconds until it holds or until is past, and answers whether it held.

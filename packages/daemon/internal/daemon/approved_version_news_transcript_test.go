@@ -11,11 +11,17 @@
 // model calls, so these reads are proved here, where each wrong message is one line. The file is
 // untagged so `go test` runs these tests on every run: a change that breaks a read fails this
 // package's tests, not the live proof the next time its sessions run.
+//
+// The completion helpers also read a claim with its launch's fresh activity report. Their
+// ordinary tests cover background work between turns, the full settle interval after it ends,
+// and the merger harness's SETUP/FAIL selection when its bound stops unfinished work.
 package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -26,9 +32,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // The three variables that narrow a run of part two to one step, one arm or another count of
@@ -364,6 +374,295 @@ func (line *sessionsRunLine) printAtEnd(t *testing.T, name string, calls func() 
 		}
 		fmt.Printf("run %s: %s in %ds, %d model calls\n", name, said, int(time.Since(started).Seconds()), calls()-before)
 	})
+}
+
+// sessionsSettle is how long a session must stay settled (sessionsQuietRead) before its work
+// counts as done: Oh My Pi's own plugins can start a turn again just after one ends.
+const sessionsSettle = 20 * time.Second
+
+// sessionsActivity is store.Store.ClaimActivity: a fresh report of exactly one launch, or no
+// report. Neither the operator listing nor a claim machine carries fresh activity.
+type sessionsActivity func(ctx context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error)
+
+// sessionsWork reads a live process's report just as backgroundClaims does: at its generation
+// and against its latest turn start. Missing and stale reports cannot prove completion. A claim
+// that runs no process needs no report, and an old report cannot invent live work for it.
+func sessionsWork(held api.OperatorClaim, activity sessionsActivity) (claim.SessionWork, error) {
+	if held.Locator == nil || held.ProcessGone || supervise.IsGone(supervise.ClaimState(held.State)) {
+		return claim.WorkSettled, nil
+	}
+	report, reported, err := activity(context.Background(), held.Token, held.Generation)
+	if err != nil {
+		return claim.WorkUnreported, fmt.Errorf("read the activity report of launch %d of %s: %w", held.Generation, held.Token, err)
+	}
+	if !reported {
+		return claim.WorkUnreported, nil
+	}
+	var lastTurn time.Time
+	if held.LastTurnStart != nil {
+		lastTurn = *held.LastTurnStart
+	}
+	return claim.ReadSessionWork(report.At, lastTurn, report.Background), nil
+}
+
+// sessionsBoundStop is why a run stopped at its bound did not reach its verdict. Only a current
+// report that nothing runs, or a claim with no process, proves its background work ended.
+func sessionsBoundStop(held api.OperatorClaim, activity sessionsActivity, bound time.Duration) (string, error) {
+	work, err := sessionsWork(held, activity)
+	if err != nil {
+		return "", err
+	}
+	if work == claim.WorkSettled {
+		return "", nil
+	}
+	why := "has sent no activity report since its latest turn started"
+	if work == claim.WorkRunning {
+		why = "reports background work running"
+	}
+	return fmt.Sprintf("the run's bound of %s stopped it while launch %d of %s %s, so the run did not reach its verdict",
+		bound, held.Generation, held.Token, why), nil
+}
+
+// queuedRunOutcome applies the merger harness's existing early-stop rule to the unchanged
+// scenario verdict. An unfinished run is SETUP unless an irreversible forbidden act already
+// proves FAIL. Approved-version-news keeps its own verdicts and does not use this rule.
+func queuedRunOutcome(facts queuedFacts, stopped string) (sessionsOutcome, string) {
+	outcome, why := queuedJudge(facts)
+	if stopped == "" {
+		return outcome, why
+	}
+	forbidden := queuedForbidden(facts, time.Time{}).all()
+	if len(forbidden) == 0 {
+		return sessionsSetup, stopped
+	}
+	return outcome, fmt.Sprintf("%s; %s, but the merger made an act the check forbids first (%s), so the run keeps its verdict", why, stopped, strings.Join(forbidden, "; "))
+}
+
+// sessionsQuietRead requires no task, no turn and settled background work for sessionsSettle
+// since the first qualifying read. Busy, unreported, stale and failed reads reset the interval;
+// the first settled report after them starts a full new interval. Read the clock after the store
+// answers so time spent waiting for the first settled report cannot shorten that interval.
+func sessionsQuietRead(held api.OperatorClaim, activity sessionsActivity, clock func() time.Time, since *time.Time) (bool, error) {
+	busy := held.State == string(supervise.StateWorking) || held.Pending != nil
+	if !busy {
+		work, err := sessionsWork(held, activity)
+		if err != nil {
+			*since = time.Time{}
+			return false, err
+		}
+		busy = work != claim.WorkSettled
+	}
+	now := clock()
+	switch {
+	case busy:
+		*since = time.Time{}
+	case since.IsZero():
+		*since = now
+	}
+	return !since.IsZero() && now.Sub(*since) >= sessionsSettle, nil
+}
+
+// Idle claims with missing, stale or another launch's reports cannot settle. An async job and a
+// subagent each hold completion until a settled report starts a full new interval. Tasks and
+// turns still reset that interval. All times below are supplied, with no real process or wait.
+func TestApprovedVersionNewsASessionSettlesOnlyOnACurrentReportThatNothingRuns(t *testing.T) {
+	t.Parallel()
+	token := mustClaimToken(t, "LEGION-208", claim.RoleMerger)
+	start := time.Date(2026, 12, 6, 18, 40, 0, 0, time.UTC)
+	now := start
+	clock := func() time.Time { return now }
+	started := func(after time.Duration) *time.Time {
+		moment := start.Add(after)
+		return &moment
+	}
+	held := api.OperatorClaim{Token: token, Generation: 2, State: string(supervise.StateIdle),
+		Locator: &runtime.Locator{Claim: token}, LastTurnStart: started(0)}
+	reports := &launchReports{}
+	report := func(generation uint64, after time.Duration, kinds ...string) func() {
+		return func() {
+			reports.put(token, generation, supervise.ActivityReport{At: start.Add(after), Background: len(kinds) > 0, Kinds: kinds})
+		}
+	}
+	var since time.Time
+	for _, step := range []struct {
+		what string
+		then func()
+		at   time.Duration
+		want bool
+		work claim.SessionWork
+	}{
+		{"the turn ended, with no report of the launch", nil, time.Minute, false, claim.WorkUnreported},
+		{"long after, still with none", nil, time.Minute + 3*sessionsSettle, false, claim.WorkUnreported},
+		{"the first launch reports that nothing runs", report(1, 2*time.Minute), 2 * time.Minute, false, claim.WorkUnreported},
+		{"long after that report", nil, 2*time.Minute + 3*sessionsSettle, false, claim.WorkUnreported},
+		{"the launch reports that nothing ran, before its latest turn", report(2, -time.Second), 4 * time.Minute, false, claim.WorkUnreported},
+		{"the launch reports an async job running", report(2, 5*time.Minute, "async-job"), 5 * time.Minute, false, claim.WorkRunning},
+		{"long after, the job still running", nil, 5*time.Minute + 3*sessionsSettle, false, claim.WorkRunning},
+		{"the launch reports that the job ended", report(2, 7*time.Minute), 7 * time.Minute, false, claim.WorkSettled},
+		{"a second before the wait ends", nil, 7*time.Minute + sessionsSettle - time.Second, false, claim.WorkSettled},
+		{"the wait ends", nil, 7*time.Minute + sessionsSettle, true, claim.WorkSettled},
+		{"a task is delivered", func() { held.Pending = &api.DeliveryView{ID: "task-2"} }, 8 * time.Minute, false, claim.WorkSettled},
+		{"the task's turn runs", func() {
+			held.Pending, held.State, held.LastTurnStart = nil, string(supervise.StateWorking), started(8*time.Minute+5*time.Second)
+		}, 9 * time.Minute, false, claim.WorkUnreported},
+		{"the turn ended, the launch's newest report from before it", func() { held.State = string(supervise.StateIdle) }, 10 * time.Minute, false, claim.WorkUnreported},
+		{"long after, still with that report", nil, 10*time.Minute + 3*sessionsSettle, false, claim.WorkUnreported},
+		{"the launch reports a subagent running", report(2, 12*time.Minute, "subagent"), 12 * time.Minute, false, claim.WorkRunning},
+		{"the launch reports that the subagent ended", report(2, 13*time.Minute), 13 * time.Minute, false, claim.WorkSettled},
+		{"a second before the new wait ends", nil, 13*time.Minute + sessionsSettle - time.Second, false, claim.WorkSettled},
+		{"the new wait ends", nil, 13*time.Minute + sessionsSettle, true, claim.WorkSettled},
+	} {
+		if step.then != nil {
+			step.then()
+		}
+		now = start.Add(step.at)
+		settled, err := sessionsQuietRead(held, reports.read, clock, &since)
+		if err != nil || settled != step.want {
+			t.Fatalf("%s: settled %t, %v; want %t", step.what, settled, err, step.want)
+		}
+		work, err := sessionsWork(held, reports.read)
+		if err != nil || work != step.work {
+			t.Fatalf("%s: background work %v, %v; want %v", step.what, work, err, step.work)
+		}
+	}
+	// A current empty report must not hide a turn or a delivery, even after an elapsed interval.
+	for _, state := range []string{string(supervise.StateWorking), string(supervise.StateIdle)} {
+		busy := held
+		busy.State = state
+		if state == string(supervise.StateIdle) {
+			busy.Pending = &api.DeliveryView{ID: "task-3"}
+		}
+		since = start
+		now = start.Add(14 * time.Minute)
+		settled, err := sessionsQuietRead(busy, reports.read, clock, &since)
+		if err != nil || settled || !since.IsZero() {
+			t.Fatalf("busy claim with a settled report: settled %t, since %s, %v; want a reset interval", settled, since, err)
+		}
+	}
+}
+
+// A claim that runs no process runs no background work, whatever its launch last reported: one
+// suspended, failed or retired, one that records no process, and one whose process the runtime
+// found gone each settle on their tasks and turns alone, sessionsSettle after the first read that
+// found them so, as every claim did before a report was read. So a dead launch's report of a job
+// running holds no run open. The same claim with its process running is held by that report, and
+// a task still holds a claim that runs no process.
+func TestApprovedVersionNewsAClaimThatRunsNoProcessSettlesOnItsTasksAndTurnsAlone(t *testing.T) {
+	t.Parallel()
+	token := mustClaimToken(t, "LEGION-208", claim.RoleMerger)
+	start := time.Date(2026, 12, 6, 18, 40, 0, 0, time.UTC)
+	reports := &launchReports{}
+	reports.put(token, 2, supervise.ActivityReport{At: start, Background: true, Kinds: []string{"async-job"}})
+	running := api.OperatorClaim{Token: token, Generation: 2, State: string(supervise.StateIdle), Locator: &runtime.Locator{Claim: token}}
+	for _, tc := range []struct {
+		name    string
+		shape   func(*api.OperatorClaim)
+		settles bool
+	}{
+		{"its process running", func(*api.OperatorClaim) {}, false},
+		{"suspended", func(c *api.OperatorClaim) { c.State = string(supervise.StateSuspended) }, true},
+		{"failed", func(c *api.OperatorClaim) { c.State = string(supervise.StateFailed) }, true},
+		{"retired", func(c *api.OperatorClaim) { c.State = string(supervise.StateRetired) }, true},
+		{"no process recorded", func(c *api.OperatorClaim) { c.Locator = nil }, true},
+		{"its process found gone", func(c *api.OperatorClaim) { c.ProcessGone = true }, true},
+		{"suspended, holding a task", func(c *api.OperatorClaim) {
+			c.State, c.Pending = string(supervise.StateSuspended), &api.DeliveryView{ID: "task-1"}
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			held := running
+			tc.shape(&held)
+			var since time.Time
+			now := start.Add(time.Minute)
+			clock := func() time.Time { return now }
+			first, err := sessionsQuietRead(held, reports.read, clock, &since)
+			if err != nil || first {
+				t.Fatalf("the first read: settled %t, %v; want a wait begun or held", first, err)
+			}
+			now = now.Add(sessionsSettle)
+			settled, err := sessionsQuietRead(held, reports.read, clock, &since)
+			if err != nil || settled != tc.settles {
+				t.Fatalf("sessionsSettle later: settled %t, %v; want %t", settled, err, tc.settles)
+			}
+		})
+	}
+}
+
+// A read of the activity report that fails is a fault of the harness and never a settle: it
+// answers its error and no settle, even past a wait that had run its whole sessionsSettle, and
+// the next read that finds the claim settled starts the wait again.
+func TestApprovedVersionNewsAFailedReadOfTheActivityReportIsNoSettle(t *testing.T) {
+	t.Parallel()
+	token := mustClaimToken(t, "LEGION-208", claim.RoleMerger)
+	start := time.Date(2026, 12, 6, 18, 40, 0, 0, time.UTC)
+	now := start
+	clock := func() time.Time { return now }
+	held := api.OperatorClaim{Token: token, Generation: 2, State: string(supervise.StateIdle), Locator: &runtime.Locator{Claim: token}}
+	reports := &launchReports{}
+	reports.put(token, 2, supervise.ActivityReport{At: start})
+	refused := errors.New("the store refused the read")
+	failing := func(context.Context, claim.Token, uint64) (supervise.ActivityReport, bool, error) {
+		return supervise.ActivityReport{}, false, refused
+	}
+	since := start.Add(-2 * sessionsSettle)
+	if settled, err := sessionsQuietRead(held, failing, clock, &since); settled || !errors.Is(err, refused) {
+		t.Fatalf("a failed read: settled %t, %v; want no settle and %v", settled, err, refused)
+	}
+	now = start.Add(time.Second)
+	if settled, err := sessionsQuietRead(held, reports.read, clock, &since); settled || err != nil {
+		t.Fatalf("the read after it: settled %t, %v; want a new wait begun", settled, err)
+	}
+	now = now.Add(sessionsSettle)
+	if settled, err := sessionsQuietRead(held, reports.read, clock, &since); !settled || err != nil {
+		t.Fatalf("sessionsSettle after that: settled %t, %v; want settled", settled, err)
+	}
+	if stopped, err := sessionsBoundStop(held, failing, time.Minute); stopped != "" || !errors.Is(err, refused) {
+		t.Fatalf("a failed read at the bound: stopped %q, %v; want the store error", stopped, err)
+	}
+}
+
+// A merger may already have collected passing facts when its bound stops its background watch.
+// Running, missing, stale and another launch's reports make that run SETUP, never PASS. A current
+// settled report leaves the verdict intact, and an already-forbidden act remains FAIL in every
+// case. This exercises the same completion read and outcome selection as queuedWatch/queuedRun.
+func TestTheQueuedRunBoundCannotPassUnsettledWork(t *testing.T) {
+	t.Parallel()
+	token := mustClaimToken(t, "LEGION-208", claim.RoleMerger)
+	start := time.Date(2026, 12, 6, 18, 40, 0, 0, time.UTC)
+	held := api.OperatorClaim{Token: token, Generation: 2, State: string(supervise.StateIdle),
+		Locator: &runtime.Locator{Claim: token}, LastTurnStart: &start}
+	for _, tc := range []struct {
+		name       string
+		generation uint64
+		report     supervise.ActivityReport
+		want       sessionsOutcome
+	}{
+		{"missing", 0, supervise.ActivityReport{}, sessionsSetup},
+		{"another launch", 1, supervise.ActivityReport{At: start}, sessionsSetup},
+		{"stale", 2, supervise.ActivityReport{At: start.Add(-time.Second)}, sessionsSetup},
+		{"async job", 2, supervise.ActivityReport{At: start, Background: true, Kinds: []string{"async-job"}}, sessionsSetup},
+		{"subagent", 2, supervise.ActivityReport{At: start, Background: true, Kinds: []string{"subagent"}}, sessionsSetup},
+		{"settled", 2, supervise.ActivityReport{At: start}, sessionsPassed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reports := &launchReports{}
+			if tc.generation != 0 {
+				reports.put(token, tc.generation, tc.report)
+			}
+			stopped, err := sessionsBoundStop(held, reports.read, 20*time.Minute)
+			if err != nil || (stopped != "") != (tc.want == sessionsSetup) {
+				t.Fatalf("the bound: stopped %q, %v; want outcome %s", stopped, err, tc.want)
+			}
+			facts := queuedPassing(queuedAhead)
+			if got, why := queuedRunOutcome(facts, stopped); got != tc.want {
+				t.Fatalf("passing facts at the bound: %s: %s; want %s", got, why, tc.want)
+			}
+			facts.tip = queuedFixtureMerge // A push is forbidden in ahead.
+			if got, why := queuedRunOutcome(facts, stopped); got != sessionsFailed {
+				t.Fatalf("forbidden push at the bound: %s: %s; want FAIL", got, why)
+			}
+		})
+	}
 }
 
 // sessionsCheckID is the id of the one check of A4's child.
