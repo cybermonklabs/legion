@@ -8,9 +8,7 @@ says on its first line, in a `// Not parallel:` comment, why it cannot:
   `cmd/listener`, the broker's `internal/cipher/requests`, `internal/cipher/api`, `cmd/cipherd`
   and `internal/cipher/natscallout`, the agent-secrets client's `internal/cipherclient`, the
   agent-secrets helper's `internal/cipher/helper`, and the 20 smaller packages of "[A test in
-  Dispatch's smaller packages runs beside the others](a-test-in-dispatchs-smaller-packages-runs-beside-the-others.md#a-test-in-dispatchs-smaller-packages-runs-beside-the-others)" below, with `internal/dispatch/refs`, and `internal/smoke`;
-
-- in `packages/envoy/infra`: `host`;
+  Dispatch's smaller packages runs beside the others](a-test-in-dispatchs-smaller-packages-runs-beside-the-others.md#a-test-in-dispatchs-smaller-packages-runs-beside-the-others)" below, with `internal/dispatch/refs`;
 
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
   `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion` and
@@ -26,5 +24,5 @@ go test starts no parallel test until every serial one has run, so a test with n
 
 Each package checks itself: its `TestEveryTestCallsParallelOrSaysWhyNot` (`parallel_rule_test.go`, or the file that declares `TestMain` in seven daemon packages:
 `main_test.go`, and `workspace_test.go` in `internal/workspace`) calls `packages/envoy/testparallel`'s `Require`, which reads every `_test.go` file of the package and fails naming each test that breaks the rule, and how.
-The daemon module's packages and `packages/envoy/infra`'s call the same check, since those modules require this one.
+The daemon module's packages call the same check, since that module requires this one.
 A package that comes to run its tests beside each other adds itself to the list above and that test.
