@@ -555,6 +555,22 @@
       "needs": "the pinned Oh My Pi (LEGION_OMP_PATH), loopback PostgreSQL (LEGION_TEST_PG_DSN), go, bun with node_modules, git, jj, python3, nats-server, and a model gateway (LEGION_E2E_MODEL_BASE_URL and LEGION_E2E_MODEL_KEY_COMMAND or LEGION_E2E_MODEL_KEY_FILE); allow over two hours for the model run's two full CI confirmations"
     },
     {
+      "script": "one-queue-trip.sh",
+      "needs": "the pinned Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, awk, tar, python3, jq and bun with this repository's node_modules, and, for the check itself, the model gateway: LEGION_E2E_MODEL_BASE_URL with LEGION_E2E_MODEL_KEY_COMMAND or LEGION_E2E_MODEL_KEY_FILE; its rehearsal and its control run every pane on the driver's stand-in"
+    },
+    {
+      "script": "third-round.sh",
+      "needs": "the pinned Oh My Pi (LEGION_OMP_PATH), a loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, awk, tar, python3 and bun with this repository's node_modules; the real check also needs LEGION_E2E_MODEL_BASE_URL and LEGION_E2E_MODEL_KEY_COMMAND or LEGION_E2E_MODEL_KEY_FILE; the rehearsal and both controls use the stand-in; allow 240 minutes for a real run"
+    },
+    {
+      "script": "stalled-work.sh",
+      "needs": "a loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), go, git, awk, tar, python3 and bun with this repository's node_modules for part one, which runs no model; parts two and three also need the pinned Oh My Pi (LEGION_OMP_PATH), jj 0.38 or later and, for real checks and diagnosis controls, LEGION_E2E_MODEL_BASE_URL with LEGION_E2E_MODEL_KEY_COMMAND or LEGION_E2E_MODEL_KEY_FILE; diagnosis controls use the gateway only for the fresh reader; allow 240 minutes for each real-model part"
+    },
+    {
+      "script": "one-provider.sh",
+      "needs": "the pinned Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, awk, tar, python3, jq and bun with this repository's node_modules, and the model gateway (LEGION_E2E_MODEL_BASE_URL with LEGION_E2E_MODEL_KEY_COMMAND or LEGION_E2E_MODEL_KEY_FILE) for the check and for each of its three controls, whose fresh reader it is; without it only the check's rehearsal runs, on the driver's stand-in"
+    },
+    {
       "script": "claude-backend-tmux.sh",
       "needs": "a devbox, from the operator's own session, or a Legion issue pod: tmux, docker (or, with none, legion-testpg, psql and go run's nats-server), Claude Code on PATH (or, with none, npm and the /opt/legion/claude-code pin it installs), Oh My Pi on a model route (LEGION_E2E_MODEL_ROUTE, with a gateway or a key file; in a pod key-file, the gateway's key file and LEGION_E2E_MODEL_BASE_URL the in-cluster model gateway), agent-secrets, and the smoke repository, written as the proof human: the operator's own session's gh, or, in a Legion issue pod, LEGION_E2E_PROOF_HUMAN_SECRET, a broker proxy profile of the proof human's App that the driver's gh alone runs through; with LEGION_E2E_REVIEW_APP_KEY_COMMAND the roles take the key route, two Apps, and without it, as in a pod, the proxy route, both roles the implement App through the secrets broker's airlock proxy (GITHUB_WRITE and GITHUB_READ narrowed to the smoke repository); in a Legion role's process the run first drops the role's own session store, agent directory, App tokens, Envoy and Dispatch from its environment; --arm planner-architecture adds the rebuilt Claude planner's architecture-read proof on disposable fixture branches, and --control claude-never-reads scripts only its model and must fail that assertion"
     },

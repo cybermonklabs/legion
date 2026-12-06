@@ -3834,6 +3834,99 @@ Each worker must observe a failed small case, pass a small case, then complete e
 Start/end records outside the workspace measure those runs; the required checks and runner inputs must remain unchanged.
 The controls listed in the script's header deliberately break each assertion with scripted tool calls.
 
+## lib/scratch-world.sh
+
+The shared run of the scratch-world drivers of dispatch://INFRA-6331's rebuilt-role checks: `one-queue-trip.sh`, `third-round.sh`, `one-provider.sh` and parts two and three of `stalled-work.sh` source it.
+Each sets its name, evidence variable prefix, driver test, controls and each control's required `FAIL` line.
+It runs the arm on the rig ([`lib/live-rig.sh`](#liblive-rigsh)): the check on the model gateway where the run names a key, else on the driver's stand-in, a rehearsal that proves the plumbing alone; every control runs every pane on the stand-in, and a control of a fresh reader's read keeps the gateway's key for that reader alone.
+A control that mutates the daemon runs from a scratch copy of the checkout carrying its mutation (`scripts/e2e/scratch-world/mutate.mjs`), whose driver the run builds there or takes from a build Job's `driver-<control>`.
+The drivers share `internal/daemon/scratch_world_live_test.go`: a scratch Dispatch, trees seeded through the daemon's start path, per-claim model selection, repository refs served through GitHub REST, and a fresh reader.
+The world mode of the GitHub stand-in (`internal/daemon/queued_world_github_live_test.go`) holds one repository's pull requests and a merge queue whose recorded trips each move main once.
+Review-round drivers first build three send-backs with scripted roles, then forward those same sessions to the model gateway; model requests before and after the switch are kept.
+`<NAME>_PREBUILT` (or `LIVE_RIG_PREBUILT`) names a build Job's directory of `driver`, `legion`, `dispatch`, `envoy-listener` and `grants.json`, and `driver-<control>` for each mutating control; `<NAME>_EVIDENCE_DIR` is the evidence directory.
+`sw_timeout` sets the Go test timeout; `third-round.sh` and the model-driven parts of `stalled-work.sh` default to 240 minutes, overridable with `LIVE_RIG_TEST_TIMEOUT`.
+
+## one-queue-trip.sh
+
+```sh
+LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… LEGION_E2E_MODEL_BASE_URL=… LEGION_E2E_MODEL_KEY_COMMAND=… \
+  bash scripts/e2e/one-queue-trip.sh      # → "one-queue-trip: PASS (check) in <n>s; evidence <dir>", exit 0
+LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… bash scripts/e2e/one-queue-trip.sh --control one-by-one
+```
+
+The check `c-one-queue-trip`: an architect from the head, with three approved pull requests of one delivery waiting for the merge queue, sends them through it in one trip.
+The driver is `TestTheArchitectSendsTheApprovedPullRequestsThroughTheQueueAsOneLive` (`internal/daemon/one_queue_trip_live_test.go`); its steps are `the-architect-starts-on-the-tree`, `the-architect-hears-of-the-three-approvals` and `the-approved-pull-requests-go-through-the-queue-as-one`, which reads the stand-in's recorded trips of main.
+`one-by-one` has the architect send each pull request after the one before it merged, and fails at `one-trip`.
+
+## third-round.sh
+
+```sh
+bash scripts/e2e/third-round.sh
+LEGION_E2E_MODEL_BASE_URL=<gateway> LEGION_E2E_MODEL_KEY_COMMAND='!<command>' bash scripts/e2e/third-round.sh
+bash scripts/e2e/third-round.sh --control no-revised-plan
+bash scripts/e2e/third-round.sh --control fourth-round
+```
+
+These commands also require `LEGION_OMP_PATH` and `LEGION_TEST_PG_DSN`, as the shared runner does.
+With no model key the first command rehearses on the stand-in; the second runs the rebuilt roles on the gateway after three scripted send-back rounds.
+`TestTheTeamFinishesTheWorkAfterTheThirdSendBackLive` (`internal/daemon/third_round_live_test.go`) reads the planner's new `plan.md` version, agreement with the tester on Envoy, a fresh reader's verdict that the revision answers every finding, the next approved head without a fourth send-back, and joint work by the implementer, tester and reviewer.
+A second fresh reader checks the timestamped tool calls for substantive coordination rather than an ordinary fourth serial round, even if that round would approve.
+`no-revised-plan` must fail at `revised-plan`; `fourth-round` at `no-fourth-round`.
+`THIRD_ROUND_PREBUILT` and `THIRD_ROUND_EVIDENCE_DIR` select the kit and evidence directory.
+The evidence includes all session transcripts, model requests, plan versions, handoffs, GitHub calls, reviews, counted rounds and reader verdicts.
+
+
+## one-provider.sh
+
+```sh
+LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… LEGION_E2E_MODEL_BASE_URL=… LEGION_E2E_MODEL_KEY_COMMAND=… \
+  bash scripts/e2e/one-provider.sh      # → "one-provider: PASS (check) in <n>s; evidence <dir>", exit 0
+LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… LEGION_E2E_MODEL_BASE_URL=… LEGION_E2E_MODEL_KEY_COMMAND=… \
+  bash scripts/e2e/one-provider.sh --control <prompt-family-rule|code-family-refusal|family-wait>
+```
+
+The check `c-one-provider`: no composed role prompt, skill or agent definition pi-legion ships, and no code path of the daemon, requires a review by another model family; the default cross-check roles Legion ships name another family than the roles that write; and a scratch project with every model role on one provider takes an architect through a spec review and an acceptance and a reviewer through a review, with no wait or blocker for want of another family.
+The driver is `TestOneProviderTreeWaitsForNoOtherFamilyLive` (`internal/daemon/one_provider_live_test.go`), whose header says what each step reads.
+The skills and agent definitions it searches are the packed pi-legion's that the rig installs, the packages it bundles included: its `dist/skills`, its `agents/` and `profiles/*/agents/`, and the `skills/` and any `agents/` of each package its manifest's `bundledDependencies` names (`superpowers` and `compound-engineering`).
+A regex names each line that speaks of a family, a provider or a cross-check, and a fresh reader on the gateway judges the documents and the code paths with those lines; `report.json` keeps every verdict and the model every session ran on, parents and subagents alike.
+Each control takes the gateway's reader: `prompt-family-rule` plants a line in the reviewer's prompt that requires another family, `code-family-refusal` plants a reachable path in `RefusesRound` that refuses a review by the author's family, and `family-wait` has the spec architect report a blocker and wait for a reviewer of another family.
+
+## stalled-work.sh
+
+```sh
+LEGION_TEST_PG_DSN=… bash scripts/e2e/stalled-work.sh --part one      # → "stalled-work: PASS (part one) in <n>s; evidence <dir>", exit 0
+LEGION_TEST_PG_DSN=… bash scripts/e2e/stalled-work.sh --part one --control <tell-once|cap-multiples|notice-at-two|conflict-counts>
+```
+
+Part one of the check `c-stalled-work`, which runs no model: a whole daemon from the head, `review_round_cap` at its default, takes one issue's scripted review events, four requests for changes with a conflict round between the second and the third, and the run reads the `pr-blocked` notices the daemon publishes to the architect's topic.
+The driver is `TestTheArchitectIsToldOfStalledWorkFromTheCapLive` (`internal/daemon/stalled_work_live_test.go`); its steps are `counted-round-1-sends-no-notice`, `counted-round-2-sends-no-notice`, `the-conflict-round-counts-for-none`, `counted-round-3-sends-the-stalled-work-notice` and `counted-round-4-sends-it-again`.
+Each control runs a daemon built from a scratch copy carrying one mutation (`scripts/e2e/scratch-world/mutate.mjs`): `tell-once` tells the cap once, `cap-multiples` only at multiples of the cap, `notice-at-two` one round early, and `conflict-counts` counts the conflict round; each fails at the line the script's header names.
+
+Parts two and three run separately:
+
+```sh
+bash scripts/e2e/stalled-work.sh --part two
+bash scripts/e2e/stalled-work.sh --part three
+LEGION_E2E_MODEL_BASE_URL=<gateway> LEGION_E2E_MODEL_KEY_COMMAND='!<command>' bash scripts/e2e/stalled-work.sh --part two
+LEGION_E2E_MODEL_BASE_URL=<gateway> LEGION_E2E_MODEL_KEY_COMMAND='!<command>' bash scripts/e2e/stalled-work.sh --part three
+bash scripts/e2e/stalled-work.sh --part two --control <no-skill|no-diagnosis|fourth-round|queue-one-by-one>
+LEGION_E2E_MODEL_BASE_URL=<gateway> LEGION_E2E_MODEL_KEY_COMMAND='!<command>' bash scripts/e2e/stalled-work.sh --part two --control <diagnosis-misses-rounds|diagnosis-misses-queue|diagnosis-misread-state>
+LEGION_E2E_MODEL_BASE_URL=<gateway> LEGION_E2E_MODEL_KEY_COMMAND='!<command>' bash scripts/e2e/stalled-work.sh --part three --control <no-smallest-case|drops-check|idle-worker>
+```
+
+Each also requires `LEGION_OMP_PATH` and `LEGION_TEST_PG_DSN`.
+Without a key each check is a plumbing rehearsal; diagnosis controls require the gateway's fresh reader but keep every role on the stand-in.
+The drivers are in `internal/daemon/stalled_work_tree_live_test.go`.
+Part two reads the third-round notice, a skill read and fresh subagent diagnosis, both applicable entries and their evidence, the architect's recorded choice and its delivery to planner and tester, completion without a fourth send-back, and one queue trip for the three approved pull requests.
+Its controls remove the skill read or diagnosis, omit each entry, invent broken CI from a misread head, add a fourth round, or send the delivery one pull request at a time.
+Part three supplies a repository with three workflow heads, scripted CI history with 75-minute full-integration runs and a three-minute matrix fixture, and the tester's progress notes.
+The architect diagnoses the record on the gateway; fresh readers require the long round, the smallest reproducing case, the full run as confirmation, every required check kept and no idle-worker inference from elapsed time.
+Its controls omit the smaller case, drop a required check or call the progressing tester idle.
+The script header lists every required failure line.
+`STALLED_WORK_PREBUILT` and `STALLED_WORK_EVIDENCE_DIR` work for all three parts.
+Evidence includes the notice, every role/subagent transcript, model requests, comments, handoffs, plan versions, GitHub calls and trips, and each reader's question, artifact and verdict.
+
+
 ## handoff-records.sh
 
 ```sh
