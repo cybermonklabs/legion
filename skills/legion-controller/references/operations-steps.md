@@ -2,19 +2,6 @@
 
 Read this when `skill://legion-controller/references/operations.md` sends you here for a section's steps; that file states the rule each section here carries out.
 
-## A `wakes waiting unknown:` line
-
-1. Read the agent's claim token: its `locator.claim` in `read_state` with `issues: ["<KEY>"]`.
-2. Read the first line of the daemon's log: `kubectl -n <namespace> logs -l '<daemon label>' --tail=-1 | head -n 1`. When its time is later than the start you raised, the log no longer holds that start: the node keeps only its newest part. Then, or when `kubectl` fails or your deployment instructions give no daemon label, open a finding ask for the operator to read the claim in `wakesWaiting` of `legion state --json`, and ask for nothing again before the answer.
-3. Read the claim's lines in the log: `kubectl -n <namespace> logs -l '<daemon label>' --tail=-1 | grep '<claim>'`. The start still waits when a `supervise: this launch waits for its turn in the wake pacing` line has neither a `supervise: wake ran` line nor a `supervise: the launch waiting for its turn in the wake pacing was dropped` line after it: ask for nothing again. Otherwise it waits for no turn.
-
-## A restart of your project's daemon
-
-1. `kubectl -n <namespace> get pods -l '<daemon label>' -o wide` lists one pod: note its name. With no pod or several, delete nothing and name it in the day's report.
-2. `kubectl -n <namespace> delete pod -l '<daemon label>'`. The daemon's Deployment makes a new pod.
-3. Read again each minute until a new pod reads `Running` with every container ready, or five minutes pass.
-4. When no new pod is `Running` five minutes after the delete, open a finding ask that names the pod and its status.
-
 ## A replacement of an issue's pod
 
 1. Read `read_state` with `issues: ["<KEY>"]`, and note each claim's `locator.sandbox.podUid`. Then run `legion({ op: "replace_pod", issue: "<KEY>" })`. A round already open is answered as it stands.
