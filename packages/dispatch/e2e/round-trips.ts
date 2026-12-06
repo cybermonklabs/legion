@@ -35,7 +35,7 @@ const ROUND_TRIP_SOCKET = "/ws/round-trip";
  * that the work such a timer queued started while the read was out - has reached the row's own
  * `page.on("request")` watch. Whether that request has been answered is the watch's to say.
  */
-export async function requestRoundTrip(page: Page): Promise<void> {
+async function requestRoundTrip(page: Page): Promise<void> {
   await page.evaluate(async (path) => {
     // The whole answer is read, so the round trip's own request has ended for every watch that
     // counts requests still out.
@@ -47,7 +47,9 @@ export async function requestRoundTrip(page: Page): Promise<void> {
  * Spends `ms` of the page's own clock at once (`page.clock.runFor`), which fires every page timer
  * due in them, makes the read round trip (`requestRoundTrip`), so every request those timers
  * started has reached the row's watch, and then polls `settled` until it answers `value`, failing
- * with `message`: a row reads an absence once an act that was coming has landed.
+ * with `message`: a row reads an absence once an act that was coming has landed. The row installs
+ * the page's clock (`page.clock.install()`) before the page's first load, so every timer the page
+ * sets is the clock's.
  */
 export async function spendPageClock<T>(
   page: Page,
@@ -57,6 +59,10 @@ export async function spendPageClock<T>(
   message: string
 ): Promise<void> {
   await page.clock.runFor(ms);
+  // The date goes back to the wall clock's, as `spendPageTime` (`e2e/agents.ts`) sets it: the
+  // page replaces a live socket that carried no frame for 45 s by its own date
+  // (`LIVE_SOCKET_SILENT_MS`), and the seeds and the fakes date what they write by the wall clock.
+  await page.clock.setSystemTime(Date.now());
   await requestRoundTrip(page);
   await expect.poll(settled, { message }).toBe(value);
 }

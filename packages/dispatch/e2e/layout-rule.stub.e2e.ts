@@ -2,7 +2,7 @@
  *  corpus and the stress layer of `e2e/layout-seed.ts`, at every width and in every state, by
  *  `checkLayout` (`e2e/layout-check.ts`), which loads the page fresh at each width, or resizes it
  *  at 1440 and 1920 px for a route marked `reuseWide`. A route's first state acts on the page its
- *  plain reading read, a state that continues the state just before it (`after`, `rest`) is read
+ *  plain reading read, a state that continues the state just before it (`after`) is read
  *  on that state's page, and every other state after the first loads the page fresh again. A
  *  layout reading is what the browser draws from the page's GET answers and the frames its
  *  document and live sockets carry, with no write of the row's own read back, so each row runs

@@ -3004,9 +3004,6 @@ test("a thread read on the outline is read in the Inbox", async ({ browser }) =>
       );
     await expect.poll(unread, { message: "the agent's reply left the thread read" }).toBe(true);
 
-    // The page's own clock from the first load, which `install()` leaves running at real speed:
-    // the dwell that marks a thread read is a page timer (`DWELL_MS`), so it is the clock's, and
-    // the span below spends it.
     await page.clock.install();
     // The page opens at 1440 by 900 with the thread folded, since it holds no open question.
     // The load is let settle first, so the tree the span reads and the one opened after it hold
@@ -3017,12 +3014,8 @@ test("a thread read on the outline is read in the Inbox", async ({ browser }) =>
     await expectLoadSettled(settling);
     await expectOpeningLanded(page);
     await expect(nodeRow(page, seeded.head), "the thread's head draws no row").toHaveCount(1);
-    // A mark's absence is the claim, so the span is the page's own: twice the dwell that marks a
-    // thread read, spent at once (`runFor`), which fires every page timer due in it, a dwell's
-    // among them. The round trip after the jump comes back only once a mark those timers started
-    // has reached `settling` (`requestRoundTrip`), and the poll waits until nothing the page sent
-    // is still out (`quietFor(0)`), so the folded thread is read as unread once a mark that was
-    // coming has landed.
+    // A mark's absence is the claim, so the wait is a span of the page's clock: twice the dwell
+    // that marks a thread read.
     await spendPageClock(
       page,
       2 * DWELL_MS,

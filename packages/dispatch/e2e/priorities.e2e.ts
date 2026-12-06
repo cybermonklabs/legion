@@ -3029,8 +3029,6 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
       await page.keyboard.press("Tab");
     };
 
-    // The page's own clock from the first load, which `install()` leaves running at real speed:
-    // every timer the page sets is the clock's, so the jump of it below fires each of them.
     await page.clock.install();
 
     // A description Parse takes: one word at its end, and the rest read back as it was written,
@@ -3075,11 +3073,8 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
       await readOnly(words, where);
       await typeInto(words);
       // A save starts on the blur at once, and the editor's timed write leaves half a second
-      // after the last key (the rows below hold it with `pauseClock`). Five seconds of the page's
-      // own clock, spent at once (`runFor`), fire every page timer due in them, that one among
-      // them; the round trip after the jump comes back only once a write they started is in
-      // `writesOut` (`requestRoundTrip`), and the poll waits for it to end, so the absence is
-      // read once a write that was coming has landed.
+      // after the last key (the rows below hold it with `pauseClock`), so five seconds of the
+      // page's clock cover both.
       await spendPageClock(
         page,
         5_000,
@@ -4033,13 +4028,9 @@ async function lateThenStop(cell: TableCell, tried: () => number): Promise<void>
   await stop.first().click();
 }
 
-/** Five seconds of the cell's page's clock after she leaves the field, spent at once (`runFor`),
- *  which fires every page timer that falls due in them - a write a timer would make after the
- *  leave among them - and then every write of the field the page had sent by then answered. The
- *  round trip after the jump comes back only once a write those timers started is in
- *  `cell.writes` (`requestRoundTrip`), so once this returns a write that was coming has landed,
- *  and a row reads its absence then. The table's runner installs the clock before the cell's page
- *  loads, so every timer the page sets is the clock's. */
+/** Five seconds of the cell's page's clock after she leaves the field, and then every write of
+ *  the field the page had sent by then answered (`spendPageClock`): a write starts on the leave
+ *  at once, and one a page timer made later would fall due within those five seconds. */
 async function spendFiveSecondsAfterLeave(cell: TableCell): Promise<void> {
   await spendPageClock(
     cell.page,
@@ -4154,10 +4145,6 @@ const tableCells: {
       await cell.page.getByText("first host").first().click();
       await cell.page.keyboard.type("x");
       await cell.page.keyboard.press("Tab");
-      // A write starts on the leave at once, and one a page timer made later would fall due
-      // within five seconds: those seconds of the page's clock are spent at once, and every write
-      // sent by then is answered (`spendFiveSecondsAfterLeave`), so the absence is read once a
-      // write that was coming has landed.
       await spendFiveSecondsAfterLeave(cell);
       expect(await tableStored(cell)).toBe(BOB_HTML);
       expect(cell.writes).toEqual([]);
@@ -4305,10 +4292,6 @@ const tableCells: {
       await cell.page.getByText("first host").first().click();
       await cell.page.keyboard.type("x");
       await cell.page.keyboard.press("Tab");
-      // A write starts on the leave at once, and one a page timer made later would fall due
-      // within five seconds: those seconds of the page's clock are spent at once, and every write
-      // sent by then is answered (`spendFiveSecondsAfterLeave`), so the absence is read once a
-      // write that was coming has landed.
       await spendFiveSecondsAfterLeave(cell);
       expect(await tableStored(cell)).toBe(BOB_HTML);
       expect(cell.writes.length).toBe(before);

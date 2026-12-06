@@ -79,7 +79,7 @@ import {
   UNPINNED_COMMENT,
 } from "./issue-page-h";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
-import { requestRoundTrip, routeSocketRoundTrips } from "./round-trips";
+import { routeSocketRoundTrips, spendPageClock } from "./round-trips";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { assertWhole } from "./unclipped";
 
@@ -2355,8 +2355,8 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
   await phase(browser, seedLegionBlock, async (page, seeded) => {
     const { one } = seeded.keys;
     const live = await routeLiveLegion(page);
-    /** The round trip over the page's routed sockets that follows each absence window's jump,
-     *  routed before the page opens, as `live` is. */
+    /** The round trip over the page's routed sockets that ends each absence window, routed before
+     *  the page opens, as `live` is. */
     const socketRoundTrip = await routeSocketRoundTrips(page);
     const legionReads: string[] = [];
     page.on("request", (request) => {
@@ -2366,26 +2366,20 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
     });
     const traffic = watchRequests(page);
     const subscriptions = () => live.subscribed.filter((issue) => issue === one).length;
-    /** An absence window: two seconds of the page's own clock, spent at once (`runFor`), which
-     *  fires every page timer due in them, and then a wait until what those timers sent has been
-     *  seen. The read round trip (`requestRoundTrip`) comes back only once a read they started is
-     *  in `traffic` and `legionReads`, and while it is out the page runs the work they queued; the
-     *  socket round trip after it comes back only once every frame the page sent before it, a
-     *  subscribe frame among them, has reached `live` (`routeSocketRoundTrips`); and the poll
-     *  waits until every read the page sent has ended. So the absence after it is read once a
-     *  subscription or a read that was coming has been seen. */
+    /** An absence window (`spendPageClock`), and then the socket round trip, which comes back only
+     *  once every frame the page sent before it has reached `live` (`routeSocketRoundTrips`). It
+     *  starts once every read of the window has ended, so a subscribe frame that a read's answer
+     *  caused is seen too. */
     const spendAbsenceWindow = async (): Promise<void> => {
-      await page.clock.runFor(2_000);
-      await requestRoundTrip(page);
+      await spendPageClock(
+        page,
+        2_000,
+        () => traffic.settled(),
+        true,
+        "a read the page sent in the window never ended"
+      );
       await socketRoundTrip();
-      await expect
-        .poll(() => traffic.settled(), {
-          message: "a read the page sent in the window never ended",
-        })
-        .toBe(true);
     };
-    // The page's own clock from the first load, which `install()` leaves running at real speed:
-    // every timer the page sets is the clock's, so each absence window below fires them.
     await page.clock.install();
     await gotoIssue(page, `/issues/${one}/spec`);
     await expect

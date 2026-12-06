@@ -1441,7 +1441,7 @@ documents the page's main frame commits before each reading, and a reading fails
 its place does not make. A width's plain reading follows a fresh load, one document or more (the
 app may reload its own document after a network change), and none at a width a `reuseWide` route
 reads by resizing; a route's first state follows none, and so does a state that continues the
-state just before it in its route's list (`after`, `rest` in `e2e/layout-routes.ts`), read on
+state just before it in its route's list (`after` in `e2e/layout-routes.ts`), read on
 the page that state's reading left; every other state follows a fresh load.
 `e2e/issue-header-layout.stub.e2e.ts` holds today's issue header below its title to a height at
 360 and 1280 px, and each issue tab whole inside its list and the viewport.

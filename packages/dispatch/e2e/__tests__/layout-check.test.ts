@@ -115,14 +115,14 @@ describe("the layout rows' budget and required groups", () => {
   });
 });
 
-// A state that continues another (`after`) is read on the page the state just before it in its
-// route's list has just read, by its `rest` alone, so its `after` has to name that state: one
-// that names any other would read a page its earlier state's act never drew. `checkLayout`
-// refuses such a route before its first load, naming the route and the state.
+// A state that continues another (`after`) acts on the page the state just before it in its
+// route's list has just read, so its `after` has to name that state: one that names any other
+// would act on a page the state it names never drew. `checkLayout` refuses such a route before
+// its first load, naming the route and the state.
 describe("the layout rows' continuing states", () => {
   const act = async () => undefined;
   const opened = { act, name: "opened" };
-  const left = { act, after: "opened", name: "left", rest: act };
+  const left = { act, after: "opened", name: "left" };
   const other = { act, name: "other" };
 
   test("accepts a state that continues the state just before it, on every route of the list", () => {
@@ -152,9 +152,9 @@ describe("the layout rows' continuing states", () => {
     }
   });
 
-  // Each continues the state its act begins with; every other state, `issue-dashboard`'s tiles
-  // and the Inbox's approval among them, loads fresh. `issue-children` copies today's issue
-  // states with a group of its own, and the copies keep their continuation.
+  // Every other state after a route's first, `issue-dashboard`'s tiles and the Inbox's approval
+  // among them, loads fresh. `issue-children` copies today's issue states with a group of its
+  // own, and the copies keep their continuation.
   test("continues three states, each the state just before it", () => {
     const continuing = new Set(
       layoutRoutes.flatMap((route) =>
@@ -181,7 +181,7 @@ describe("the layout rows' continuing states", () => {
 describe("the layout rows' document loads", () => {
   const act = async () => undefined;
   const opened: LayoutState = { act, name: "opened" };
-  const left: LayoutState = { act, after: "opened", name: "left", rest: act };
+  const left: LayoutState = { act, after: "opened", name: "left" };
   const other: LayoutState = { act, name: "other" };
   const failsAfter = (step: ReadingStep, seen: number) =>
     judgeDocumentLoads({ route: "inbox", state: "a-state", width: 900 }, step, seen).length > 0;
