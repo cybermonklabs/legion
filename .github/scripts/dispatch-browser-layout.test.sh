@@ -100,7 +100,9 @@ RUN_ATTEMPT = re.compile(r"\$\{\{\s*github\.run_attempt\s*\}\}")
 SETUP_BUN = "./.github/actions/setup-bun"
 INSTALL = "bun install --frozen-lockfile"
 WHY_FILE = ".github/ci-notes/ci.md"
-WHY_LINE = re.compile("# why: " + re.escape(WHY_FILE) + "#" + r"([a-z0-9-]+)")
+# A workflow file names a note of .github/ci-notes/ by its file alone (.github/ci-notes/README.md).
+WHY_POINTER = "ci.md"
+WHY_LINE = re.compile("# why: " + re.escape(WHY_POINTER) + "#" + r"([a-z0-9-]+)")
 
 
 class Unreadable(Exception):
@@ -886,7 +888,7 @@ def report_why_elsewhere(text):
     at = lines.index("  dispatch-browser-pr-report:")
     if at == 0 or not WHY_LINE.fullmatch(lines[at - 1].strip()):
         raise Missing("the copy's dispatch-browser-pr-report has no why: line right above its key to change")
-    lines[at - 1] = "  # why: " + WHY_FILE + "#" + "how-a-slow-suite-is-held-back-on-a-pull-request"
+    lines[at - 1] = "  # why: " + WHY_POINTER + "#" + "how-a-slow-suite-is-held-back-on-a-pull-request"
     return "\n".join(lines)
 
 

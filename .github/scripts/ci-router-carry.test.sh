@@ -142,7 +142,7 @@ old_env() {
 import json, sys
 from pathlib import Path
 path, classes = Path(sys.argv[1]), json.loads(sys.argv[2])
-notes = "ci.md"
+notes = ".github/ci-notes/ci.md"
 def block(name, value, why):
     body = json.dumps(value, indent=2).splitlines()
     return f"  # why: {notes}#{why}\n  {name}: |\n" + "".join(f"    {line}\n" for line in body)
