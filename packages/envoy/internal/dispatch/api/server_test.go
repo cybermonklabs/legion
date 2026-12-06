@@ -290,6 +290,11 @@ type testServerOptions struct {
 	// long a search of the present lets its meaning statement run before it starts its keyword
 	// statement beside it. Zero is no hedge, the deployment that has not set it.
 	searchHedgeAfter time.Duration
+	// impactSearch is the server's scorer mode (server.impactSearch), set once before the first
+	// request whatever the build: true runs searches of the present through the seeded O5
+	// prototype (runImpactSearch), whose schema the test builds (store.BuildImpactPostings), and
+	// false, every other test, runs O2's statements.
+	impactSearch bool
 	// claimWalkStatement is the statement the claim's Legion-managed walk runs
 	// (server.claimWalkStatement); empty keeps production's legionManagedStatusSQL. A case that
 	// stands in for a walk Postgres refuses, or for one that hangs, passes its own.
@@ -549,6 +554,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
+	served.impactSearch = options.impactSearch
 	served.inboxStatementBound = options.inboxStatementBound
 	served.claimWalkStatement = options.claimWalkStatement
 	served.rarestWordsQuery = options.rarestWordsQuery
