@@ -7,8 +7,8 @@ body: |-
   Legion board's `facts_cursor_age_seconds` grew without bound. Each page of a pass now reads its
   own moment right before it reads the observations, holds only an observation stamped after that
   moment, and computes its rows as of it. The events cursor keeps the moment the pass began. A
-  pass asks for a retry only where its last page still holds an observation: a row that one page
-  held and a later page of the same pass read asks for none.
+  pass asks for a retry for an observation only where its last page still holds it: a row that one
+  page held and a later page of the same pass read asks for none.
 time: 2026-12-05T12:34:00Z
 custom:
   Issue: INFRA-7957
