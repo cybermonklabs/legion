@@ -37,8 +37,8 @@ import {
   replyToMessageDelivery,
 } from "./api";
 import { recordClipboard } from "./clipboard";
-import { holdFirstRequest } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
+import { holdFirstRequest } from "./hold-first-request";
 import { inboxList } from "./inbox-pane";
 import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
 import { BROADCAST_REFUSED, refuseBroadcasts } from "./refuse-broadcasts";

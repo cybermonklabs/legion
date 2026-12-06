@@ -10,7 +10,8 @@ import {
   stallEnvironment,
   stallServer,
 } from "./disk-stall";
-import { connectedDot, documentEditor, holdFirstRequest } from "./editor";
+import { connectedDot, documentEditor } from "./editor";
+import { holdFirstRequest } from "./hold-first-request";
 import { sql } from "./psql";
 import { resetDatabase } from "./seed";
 import { expect, test } from "./test";

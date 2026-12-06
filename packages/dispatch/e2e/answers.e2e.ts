@@ -12,8 +12,9 @@ import {
   getIssueEvents,
   listMyAnswers,
 } from "./api";
-import { documentEditor, holdFirstRequest } from "./editor";
+import { documentEditor } from "./editor";
 import { focusLabel } from "./focus";
+import { holdFirstRequest } from "./hold-first-request";
 import { navigateInApp } from "./navigate";
 import { answeredReplyPreview } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";

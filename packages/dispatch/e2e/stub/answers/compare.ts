@@ -292,6 +292,10 @@ function compareJsonInto(
       continue;
     }
     const got = at(body, pointer);
+    if (expected === ABSENT && got === ABSENT) {
+      differ(pointer, "a field to compare", "absent in both answers");
+      continue;
+    }
     switch (comparison.kind) {
       case "value": {
         const difference = firstDifference(expected, got, pointer, minted);
@@ -306,8 +310,14 @@ function compareJsonInto(
           differ(pointer, lengthOf(expected), lengthOf(got));
         break;
       case "present":
-        if ((presence(expected) === "present") !== (presence(got) === "present")) {
-          differ(pointer, presence(expected), presence(got));
+        if (presence(expected) !== "present" || presence(got) !== "present") {
+          differ(
+            pointer,
+            "present",
+            presence(expected) === "present"
+              ? presence(got)
+              : `builder value is ${presence(expected)}`
+          );
         }
         break;
       case "type":
@@ -380,15 +390,17 @@ export function observedRead(server: ServerAnswer): ObservedRead {
   };
 }
 
-/** Every field of a read: `status`, and each leaf of its body by JSON pointer (an empty object or
- *  array is a leaf), each with its value as JSON. */
+/** Every field of a read: `status`, each container's kind, and each leaf by JSON pointer.
+ *  Container contents and object-key ordering do not affect the container's own value. */
 function fieldsOf(read: ObservedRead, varies: readonly string[]): Map<string, string> {
   const fields = new Map<string, string>([["status", String(read.status)]]);
   const walk = (value: unknown, pointer: string): void => {
     if (varies.includes(pointer)) return;
-    if (Array.isArray(value) && value.length > 0) {
+    if (Array.isArray(value)) {
+      fields.set(pointer, "array");
       for (const [index, item] of value.entries()) walk(item, `${pointer}/${index}`);
-    } else if (jsonType(value) === "object" && Object.keys(value as object).length > 0) {
+    } else if (value !== null && typeof value === "object") {
+      fields.set(pointer, "object");
       for (const [key, item] of Object.entries(value as object)) {
         walk(item, `${pointer}${pointerStep(key)}`);
       }

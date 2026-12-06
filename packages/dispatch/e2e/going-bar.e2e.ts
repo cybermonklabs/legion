@@ -1,7 +1,8 @@
 /** @stack real every row types into the bar and reads what the index and the recent-items list
  *  answer, and one writes in the live document editor */
 import { createIssue, createProject, createProjectDocument } from "./api";
-import { documentEditor, holdFirstRequest, placeCaret } from "./editor";
+import { documentEditor, placeCaret } from "./editor";
+import { holdFirstRequest } from "./hold-first-request";
 import { modKey } from "./keyboard-palette";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";

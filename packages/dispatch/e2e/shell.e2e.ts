@@ -3,7 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { EVENT_HEAD_RETRY_CEILING_MS } from "../web/src/api/query-client";
 import { baseUrl, createIssue, createProject, sessionCookieName } from "./api";
-import { holdFirstRequest } from "./editor";
+import { holdFirstRequest } from "./hold-first-request";
 import { failBuildScript, missEntryChunk, recordTabReloads, tabReloads } from "./shell";
 import { expect, test } from "./test";
 import { asUser } from "./users";

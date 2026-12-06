@@ -12,6 +12,8 @@ import { rowChecks } from "../stub/answers/rowcheck";
 import { readbackRows } from "../stub/answers/rows/readback";
 import { statesById } from "../stub/answers/states";
 import { readbackState } from "../stub/answers/states/readback";
+import { displayText, substituteTokens } from "../stub/answers/trees";
+import type { JsonCompareKind } from "../stub/answers/types";
 import {
   buildRequestUrl,
   captureFilename,
@@ -171,6 +173,60 @@ describe("values-helpers (plan D5, D6, D7)", () => {
     expect(compareJsonValue("pipeline", expected, fields, drifted)).toEqual([
       { route: "pipeline", pointer: "/0/body/count", expected: "2", got: "3" },
     ]);
+  });
+
+  test("present requires non-null values on both sides and accepts false, zero and empty text", () => {
+    const fields = { compare: [{ kind: "present" as const, pointer: "/value" }], minted: [] };
+    for (const value of [false, 0, ""]) {
+      expect(compareJsonValue("doc", { value }, fields, { value })).toEqual([]);
+      expect(compareJsonValue("doc", { value }, fields, { value: null })).toEqual([
+        { route: "doc", pointer: "/value", expected: "present", got: "null" },
+      ]);
+      expect(compareJsonValue("doc", { value }, fields, {})).toEqual([
+        { route: "doc", pointer: "/value", expected: "present", got: "absent" },
+      ]);
+      expect(compareJsonValue("doc", { value: null }, fields, { value })).toEqual([
+        { route: "doc", pointer: "/value", expected: "present", got: "builder value is null" },
+      ]);
+      expect(compareJsonValue("doc", {}, fields, { value })).toEqual([
+        { route: "doc", pointer: "/value", expected: "present", got: "builder value is absent" },
+      ]);
+    }
+    expect(compareJsonValue("doc", { value: null }, fields, { value: null })).toEqual([
+      { route: "doc", pointer: "/value", expected: "present", got: "builder value is null" },
+    ]);
+  });
+
+  test("a pointer absent from both answers cannot satisfy any JSON comparison", () => {
+    for (const kind of ["value", "length", "present", "type"] satisfies JsonCompareKind[]) {
+      expect(
+        compareJsonValue("doc", {}, { compare: [{ kind, pointer: "/missing" }], minted: [] }, {})
+      ).toEqual([
+        {
+          route: "doc",
+          pointer: "/missing",
+          expected: "a field to compare",
+          got: "absent in both answers",
+        },
+      ]);
+    }
+  });
+
+  test("tree tokens substitute dollar sequences literally in markdown, leaves and attributes", () => {
+    const token = "$&/$1/$$/$`/$'";
+    const input = {
+      text: "{{value}} and {{value}}",
+      content: [{ text: "{{value}}", marks: [{ attrs: { href: "/{{value}}" } }] }],
+    };
+    expect(substituteTokens(input, { value: token })).toEqual({
+      text: `${token} and ${token}`,
+      content: [{ text: token, marks: [{ attrs: { href: `/${token}` } }] }],
+    });
+    expect(input.content[0]?.text).toBe("{{value}}");
+    const resolved = displayText("block-address-excerpt", { issueKey: token, blockId: token });
+    const markdown = `Decided: dispatch://${token}/artifact/plan-md#b-${token} holds.`;
+    expect(resolved.markdown).toBe(markdown);
+    expect(resolved.tree.content[0]?.content?.[0]?.text).toBe(markdown);
   });
 
   test("readbackRows produce rowChecks for rows (a), (b), (c) and not (d)", () => {

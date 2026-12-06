@@ -91,7 +91,7 @@ const pinnedPages = new WeakSet<Page>();
 async function installLayoutSheet(page: Page): Promise<void> {
   if (pinnedPages.has(page)) return;
   pinnedPages.add(page);
-  await page.route(`**${PINNED_FACE_PATH}**`, async (route) => {
+  await page.route(`**${PINNED_FACE_PATH}**/*.ttf`, async (route) => {
     const asked = new URL(route.request().url()).pathname.slice(PINNED_FACE_PATH.length);
     const face = PINNED_FACES.find((candidate) => `${candidate.dir}/${candidate.file}` === asked);
     if (face === undefined) {

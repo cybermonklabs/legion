@@ -226,7 +226,7 @@ describe("the row check (plan section 5)", () => {
     });
     expect(result.failures).toEqual([]);
     expect(result.reads).toEqual([
-      { url: comments, changed: ["", "/0/id", "/0/body"], volatile: [], guarded: true },
+      { url: comments, changed: ["/0", "/0/id", "/0/body"], volatile: [], guarded: true },
     ]);
   });
 
@@ -242,7 +242,7 @@ describe("the row check (plan section 5)", () => {
       table: tableWithout((changed) => changed.route === "/api/v1/issues/{key}/comments"),
     });
     expect(result.failures).toEqual([
-      `row ${FILE} › ${rowA}: POST ${write.url} changes ${comments} (fields: ["","/0/id","/0/body"]), which e2e/stub/answers/writes.ts does not name`,
+      `row ${FILE} › ${rowA}: POST ${write.url} changes ${comments} (fields: ["/0","/0/id","/0/body"]), which e2e/stub/answers/writes.ts does not name`,
     ]);
   });
 
@@ -324,6 +324,31 @@ describe("the row check (plan section 5)", () => {
     expect(check({ ...nested, varies: ["/timing"] }).failures).toEqual([]);
   });
 
+  test("RC12: an unguarded read changing only its container kind fails unless varies excludes it", () => {
+    const url = `${ORIGIN}/api/v1/projects`;
+    const before = read(200, { rows: { "0": "x" }, untouched: 1 });
+    const after = read(200, { rows: ["x"], untouched: 1 });
+    const check = (observed: RowCheckRead) =>
+      judgeRowCheck({
+        file: FILE,
+        title: rowA,
+        write: postComment("CORE-1", "Looks right."),
+        answer: created,
+        relations: {},
+        reads: [observed],
+      });
+    const observed: RowCheckRead = { url, before: [before, before], after };
+    const result = check(observed);
+    expect(result.reads).toEqual([{ url, changed: ["/rows"], volatile: [], guarded: false }]);
+    expect(result.failures).toEqual([
+      `row ${FILE} › ${rowA}: POST ${ORIGIN}/api/v1/issues/CORE-1/comments changes ${url} (fields: ["/rows"]), which e2e/stub/answers/writes.ts does not name`,
+    ]);
+    expect(check({ ...observed, varies: ["/rows"] }).failures).toEqual([]);
+    expect(check({ ...observed, before: [before, after] }).reads).toEqual([
+      { url, changed: [], volatile: ["/rows"], guarded: false },
+    ]);
+  });
+
   test("RC5: a row whose only writes are refused (401, 404) asks for no check", () => {
     const refused = row("a bulk snooze refused two ways @pr", [
       "rc-snooze-signed-out",
@@ -370,10 +395,10 @@ describe("the row check (plan section 5)", () => {
       })
     );
     expect(onComment?.failures).toEqual([
-      `row ${FILE} › ${twoWrites.title}: POST ${comment.url} changes ${projectsUrl} (fields: ["","/0/key"]), which e2e/stub/answers/writes.ts does not name`,
+      `row ${FILE} › ${twoWrites.title}: POST ${comment.url} changes ${projectsUrl} (fields: ["/0","/0/key"]), which e2e/stub/answers/writes.ts does not name`,
     ]);
     expect(onSnooze?.failures).toEqual([
-      `row ${FILE} › ${twoWrites.title}: PUT ${snooze.url} changes ${projectsUrl} (fields: ["","/0/key"]), which e2e/stub/answers/writes.ts does not name`,
+      `row ${FILE} › ${twoWrites.title}: PUT ${snooze.url} changes ${projectsUrl} (fields: ["/0","/0/key"]), which e2e/stub/answers/writes.ts does not name`,
     ]);
   });
 

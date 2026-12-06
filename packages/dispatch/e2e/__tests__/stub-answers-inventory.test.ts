@@ -3,18 +3,20 @@
  *
  *  A check whose class counts zero members fails plainly with `UNKNOWN` (Verification rule). */
 import { describe, expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { issueClaimEventPayloadFields } from "@legion/contracts";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import Ajv2020 from "ajv/dist/2020";
 import ts from "typescript";
 
 import { isStubAnswer } from "../stub/answers/answer";
+import { buildDocState } from "../stub/answers/builders/doc";
 import { inventory, inventoryById } from "../stub/answers/inventory";
 import { rowEntryIds, rows } from "../stub/answers/rows";
 import { type RegisteredState, statesById } from "../stub/answers/states";
-import type { InventoryEntry, RowSpec } from "../stub/answers/types";
+import type { HttpEntryRequest, InventoryEntry, RowSpec } from "../stub/answers/types";
 import { WRITES_TABLE, type WritesTable } from "../stub/answers/writes";
 
 const dispatchRoot = fileURLToPath(new URL("../..", import.meta.url));
@@ -84,12 +86,53 @@ function listStubSpecFiles(dir: string): string[] {
     .map((name) => join(dir, name));
 }
 
+/** Finds a local binding without confusing same-named variables in different callbacks. */
+function localDeclaration(node: ts.Identifier): ts.VariableDeclaration | undefined {
+  for (let scope: ts.Node | undefined = node.parent; scope !== undefined; scope = scope.parent) {
+    if (
+      ts.isFunctionLike(scope) &&
+      scope.parameters.some(
+        (parameter) => ts.isIdentifier(parameter.name) && parameter.name.text === node.text
+      )
+    ) {
+      return undefined;
+    }
+    if (!ts.isBlock(scope) && !ts.isSourceFile(scope)) continue;
+    for (const statement of scope.statements) {
+      if (!ts.isVariableStatement(statement)) continue;
+      const declaration = statement.declarationList.declarations.find(
+        (held) => ts.isIdentifier(held.name) && held.name.text === node.text
+      );
+      if (declaration !== undefined) return declaration;
+    }
+  }
+  return undefined;
+}
+
 function expressionStaticText(node: ts.Expression): string | undefined {
   if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
     return node.text;
   }
+  if (ts.isIdentifier(node)) {
+    const declaration = localDeclaration(node);
+    const init = declaration?.initializer;
+    if (
+      declaration === undefined ||
+      (declaration.parent.flags & ts.NodeFlags.Const) === 0 ||
+      init === undefined
+    )
+      return undefined;
+    return ts.isStringLiteral(init) || ts.isNoSubstitutionTemplateLiteral(init)
+      ? init.text
+      : undefined;
+  }
   if (ts.isTemplateExpression(node)) {
-    return [node.head.text, ...node.templateSpans.map((span) => span.literal.text)].join("*");
+    return (
+      node.head.text +
+      node.templateSpans
+        .map((span) => (expressionStaticText(span.expression) ?? "*") + span.literal.text)
+        .join("")
+    );
   }
   if (ts.isRegularExpressionLiteral(node)) {
     return node.text;
@@ -111,12 +154,27 @@ function expressionStaticText(node: ts.Expression): string | undefined {
  *  forbidden API/socket prefixes. Pure asset or document-root patterns return false; dynamic or
  *  API-matching patterns return true. */
 function patternCanMatchApi(node: ts.Expression, assetIdentifiers: ReadonlySet<string>): boolean {
-  if (ts.isArrowFunction(node) && !ts.isBlock(node.body) && ts.isBinaryExpression(node.body)) {
+  if (
+    ts.isArrowFunction(node) &&
+    !ts.isBlock(node.body) &&
+    ts.isBinaryExpression(node.body) &&
+    (node.body.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+      node.body.operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken)
+  ) {
     const { right, left } = node.body;
-    if (
-      (ts.isIdentifier(right) && assetIdentifiers.has(right.text)) ||
-      (ts.isIdentifier(left) && assetIdentifiers.has(left.text))
-    ) {
+    const urlName = node.parameters.length === 1 ? node.parameters[0]?.name : undefined;
+    // Exempt only `<url>.pathname` against a page asset path: any other property (a query
+    // parameter, the search string) can hold the asset text on an API URL.
+    const isUrlPathname = (side: ts.Expression): boolean =>
+      urlName !== undefined &&
+      ts.isIdentifier(urlName) &&
+      ts.isPropertyAccessExpression(side) &&
+      side.name.text === "pathname" &&
+      ts.isIdentifier(side.expression) &&
+      side.expression.text === urlName.text;
+    const isAsset = (side: ts.Expression): boolean =>
+      ts.isIdentifier(side) && assetIdentifiers.has(side.text);
+    if ((isAsset(right) && isUrlPathname(left)) || (isAsset(left) && isUrlPathname(right))) {
       return false;
     }
   }
@@ -142,12 +200,9 @@ function patternCanMatchApi(node: ts.Expression, assetIdentifiers: ReadonlySet<s
   if (ASSET_ONLY_PATTERN.test(unescaped)) {
     return false;
   }
-  // A concrete origin/path with no wildcard that does not match any API prefix (e.g. `${origin}/`
-  // or `http://example.test/page`).
-  if (!unescaped.includes("*") && !unescaped.startsWith("/")) {
-    return false;
-  }
-  return false;
+  // Unknown regexes and wildcards can match API paths. Only concrete non-API URLs/paths
+  // and the asset/root-document patterns above are exempt.
+  return ts.isRegularExpressionLiteral(node) || ts.isNewExpression(node) || unescaped.includes("*");
 }
 
 function subtreeHasCall(root: ts.Node, methodName: string): boolean {
@@ -168,19 +223,49 @@ function subtreeHasCall(root: ts.Node, methodName: string): boolean {
   return found;
 }
 
-/** Whether a `page.route` / `context.route` handler answers the request rather than only watching
- *  it (`continue` / `fallback`). Capturing `route` without calling `continue`/`fallback` (such as
- *  pushing into an array to fulfill later) is also flagged. */
+/** A handler must terminate every request with continue, fallback or abort. A path that
+ *  retains the route can supply an answer later, so a pass-through on another path is insufficient. */
 function httpHandlerAnswers(handler: ts.Expression): boolean {
-  if (!ts.isArrowFunction(handler) && !ts.isFunctionExpression(handler)) {
-    return true;
-  }
-  if (subtreeHasCall(handler.body, "fulfill")) {
-    return true;
-  }
-  const passesThrough =
-    subtreeHasCall(handler.body, "continue") || subtreeHasCall(handler.body, "fallback");
-  return !passesThrough;
+  if (!ts.isArrowFunction(handler) && !ts.isFunctionExpression(handler)) return true;
+  if (subtreeHasCall(handler.body, "fulfill")) return true;
+  const parameter = handler.parameters[0]?.name;
+  if (parameter === undefined || !ts.isIdentifier(parameter)) return true;
+  const routeName = parameter.text;
+  const terminates = (expression: ts.Expression | undefined): boolean => {
+    if (expression === undefined) return false;
+    if (ts.isAwaitExpression(expression) || ts.isParenthesizedExpression(expression)) {
+      return terminates(expression.expression);
+    }
+    if (ts.isConditionalExpression(expression)) {
+      return terminates(expression.whenTrue) && terminates(expression.whenFalse);
+    }
+    if (ts.isCallExpression(expression) && ts.isPropertyAccessExpression(expression.expression)) {
+      const call = expression.expression;
+      if (["catch", "finally", "then"].includes(call.name.text)) return terminates(call.expression);
+      return (
+        ts.isIdentifier(call.expression) &&
+        call.expression.text === routeName &&
+        ["continue", "fallback", "abort"].includes(call.name.text)
+      );
+    }
+    return false;
+  };
+  const passes = (statement: ts.Statement, after: boolean): boolean => {
+    if (ts.isBlock(statement)) {
+      return statement.statements.reduceRight((next, held) => passes(held, next), after);
+    }
+    if (ts.isReturnStatement(statement)) return terminates(statement.expression);
+    if (ts.isExpressionStatement(statement)) return terminates(statement.expression) || after;
+    if (ts.isIfStatement(statement)) {
+      return (
+        passes(statement.thenStatement, after) &&
+        (statement.elseStatement === undefined ? after : passes(statement.elseStatement, after))
+      );
+    }
+    if (ts.isVariableStatement(statement) || ts.isEmptyStatement(statement)) return after;
+    return false;
+  };
+  return ts.isBlock(handler.body) ? !passes(handler.body, false) : !terminates(handler.body);
 }
 
 /** Whether a `routeWebSocket` handler answers frames on the socket rather than only observing or
@@ -196,7 +281,11 @@ function wsHandlerAnswers(handler: ts.Expression): boolean {
 export function scanFileForDirectRouting(filePath: string, rootDir: string): string[] {
   const sourceText = readFileSync(filePath, "utf8");
   const sourceFile = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true);
-  const rel = relative(rootDir, filePath);
+  return scanSourceForDirectRouting(sourceFile, rootDir);
+}
+
+function scanSourceForDirectRouting(sourceFile: ts.SourceFile, rootDir: string): string[] {
+  const rel = relative(rootDir, sourceFile.fileName);
   const violations: string[] = [];
   const assetIdentifiers = new Set<string>();
 
@@ -273,52 +362,48 @@ export function scanFileForDirectRouting(filePath: string, rootDir: string): str
   return violations;
 }
 
-/** Collects every module under `e2eDir` reachable through static imports/exports from `startFiles`. */
-function collectImportedE2eModules(startFiles: readonly string[], dir: string): string[] {
-  const visited = new Set<string>();
-  const queue = [...startFiles];
+/** Parses each reachable TypeScript module once per scan. JSON imports remain leaves. */
+function collectImportedE2eModules(
+  startFiles: readonly string[],
+  dir: string
+): Map<string, ts.SourceFile> {
+  const parsed = new Map<string, ts.SourceFile>();
+  const queue = startFiles.map((file) => resolve(file));
   const resolvedE2e = resolve(dir);
-
   const resolveRelativeTs = (fromFile: string, specifier: string): string | undefined => {
-    if (!specifier.startsWith(".")) return undefined;
+    if (!specifier.startsWith(".") || specifier.endsWith(".json")) return undefined;
     const base = resolve(dirname(fromFile), specifier);
     for (const candidate of [base, `${base}.ts`, `${base}.tsx`, join(base, "index.ts")]) {
-      if (existsSync(candidate) && statSync(candidate).isFile()) {
+      if (/\.tsx?$/.test(candidate) && existsSync(candidate) && statSync(candidate).isFile()) {
         return candidate;
       }
     }
     return undefined;
   };
-
-  while (queue.length > 0) {
-    const current = queue.shift();
-    if (current === undefined) break;
-    const sourceText = readFileSync(current, "utf8");
-    const sourceFile = ts.createSourceFile(current, sourceText, ts.ScriptTarget.Latest, true);
-    const specifiers: string[] = [];
+  for (let index = 0; index < queue.length; index += 1) {
+    const current = queue[index];
+    if (current === undefined || parsed.has(current)) continue;
+    const sourceFile = ts.createSourceFile(
+      current,
+      readFileSync(current, "utf8"),
+      ts.ScriptTarget.Latest,
+      true
+    );
+    parsed.set(current, sourceFile);
     for (const statement of sourceFile.statements) {
       if (
         (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) &&
         statement.moduleSpecifier !== undefined &&
         ts.isStringLiteral(statement.moduleSpecifier)
       ) {
-        specifiers.push(statement.moduleSpecifier.text);
+        const target = resolveRelativeTs(current, statement.moduleSpecifier.text);
+        if (target?.startsWith(`${resolvedE2e}/`) && !parsed.has(target)) {
+          queue.push(target);
+        }
       }
     }
-    for (const specifier of specifiers) {
-      const target = resolveRelativeTs(current, specifier);
-      if (target === undefined) continue;
-      if (!target.startsWith(`${resolvedE2e}/`)) continue;
-      if (visited.has(target)) continue;
-      visited.add(target);
-      queue.push(target);
-    }
   }
-
-  for (const start of startFiles) {
-    visited.delete(resolve(start));
-  }
-  return [...visited].sort();
+  return parsed;
 }
 
 /** Matches a concrete path (no query string) against a `{param}` route template, returning the
@@ -544,15 +629,19 @@ function isArtifactName(event: RecordedEvent, at: string): boolean {
   return at === "payload.name" || at === "payload.artifact.name";
 }
 
-function eventTextPaths(node: unknown, at: string, found: string[]): string[] {
+function eventTextPaths(
+  node: unknown,
+  at: string,
+  found: Array<readonly [string, string]>
+): Array<readonly [string, string]> {
   if (node === null || typeof node !== "object") return found;
   if (Array.isArray(node)) {
     for (const [index, held] of node.entries()) eventTextPaths(held, `${at}.${index}`, found);
     return found;
   }
   for (const [key, held] of Object.entries(node)) {
-    if (storedTextFields.has(key) && typeof held === "string" && held !== "") {
-      found.push(`${at}.${key}`);
+    if (storedTextFields.has(key) && typeof held === "string") {
+      found.push([`${at}.${key}`, held]);
     }
     eventTextPaths(held, `${at}.${key}`, found);
   }
@@ -591,23 +680,24 @@ export function checkRow2Helpers(dir: string, allowedFixturePath: string): strin
   if (specFiles.length === 0) {
     return [`UNKNOWN: found 0 *.stub.e2e.ts files in ${dir}`];
   }
-  const imported = collectImportedE2eModules(specFiles, dir).filter(
-    (file) => resolve(file) !== resolve(allowedFixturePath)
+  const starts = new Set(specFiles.map((file) => resolve(file)));
+  const imported = [...collectImportedE2eModules(specFiles, dir)].filter(
+    ([file]) => !starts.has(file) && file !== resolve(allowedFixturePath)
   );
   if (imported.length === 0) {
     return [`UNKNOWN: stubbed spec files in ${dir} import 0 helper modules under e2e/`];
   }
   const failures: string[] = [];
-  for (const file of imported) {
-    failures.push(...scanFileForDirectRouting(file, dirname(dir)));
+  for (const [, sourceFile] of imported) {
+    failures.push(...scanSourceForDirectRouting(sourceFile, dirname(dir)));
   }
   return failures;
 }
 
-export function checkRow3EntriesComplete(
+export async function checkRow3EntriesComplete(
   entries: readonly InventoryEntry[],
   states: ReadonlyMap<string, RegisteredState>
-): string[] {
+): Promise<string[]> {
   if (entries.length === 0) {
     return ["UNKNOWN: inventory holds 0 entries"];
   }
@@ -721,6 +811,21 @@ export function checkRow3EntriesComplete(
           `${entry.id}: doc request artifactId ${req.artifactId} != answer artifactId ${ans.artifactId}`
         );
       }
+      const built = await buildDocState(ans);
+      for (const cmp of entry.compare) {
+        if (cmp.kind === "bytes" || cmp.kind === "empty") {
+          failures.push(`${entry.id}: doc entry cannot use ${cmp.kind} comparison`);
+        } else if (!resolveJsonPointer(built.pmJson, cmp.pointer).found) {
+          failures.push(
+            `${entry.id}: doc compare pointer ${JSON.stringify(cmp.pointer)} not found`
+          );
+        }
+      }
+      for (const pointer of entry.minted) {
+        if (!resolveJsonPointer(built.pmJson, pointer).found) {
+          failures.push(`${entry.id}: doc minted pointer ${JSON.stringify(pointer)} not found`);
+        }
+      }
     }
   }
   return failures;
@@ -774,6 +879,10 @@ export function checkRow4EntriesFitKind(
                 `${entry.id}: GitHub workflow-runs query ${JSON.stringify(query)} refused by proxy-contract.json`
               );
             }
+          } else if (query !== "") {
+            failures.push(
+              `${entry.id}: GitHub pull request or issue query ${JSON.stringify(query)} refused by proxy-contract.json`
+            );
           }
         }
       } else {
@@ -1028,10 +1137,15 @@ export function checkRow6TextTrees(
     if (isEventList(schema) && Array.isArray(ans.body)) {
       checkedCount += 1;
       for (const event of ans.body as RecordedEvent[]) {
-        for (const textPath of eventTextPaths(event.payload, "payload", [])) {
+        for (const [textPath, text] of eventTextPaths(event.payload, "payload", [])) {
           if (isClaimReason(event, textPath) || isArtifactName(event, textPath)) continue;
-          const tree = event.trees?.[textPath];
-          if (!holdsContent(tree)) {
+          if (text === "") {
+            if (event.trees !== undefined && Object.hasOwn(event.trees, textPath)) {
+              failures.push(
+                `${entry.id}: event ${event.id} (${event.type}) carries a display tree for empty ${textPath}`
+              );
+            }
+          } else if (!holdsContent(event.trees?.[textPath])) {
             failures.push(
               `${entry.id}: event ${event.id} (${event.type}) missing non-empty display tree for ${textPath}`
             );
@@ -1101,33 +1215,82 @@ export function checkRow7NoRecordings(rootDir: string): string[] {
     }
   }
 
-  // No stub fixture or stubbed spec file may read unit-test fixtures.
-  const stubDir = join(rootDir, "e2e", "stub");
+  // Follow the same shared-helper graph as row 2. Only actual imports/reads of captured
+  // fixtures are forbidden: diagnostics may write a fresh server capture under any filename.
   const e2eRoot = join(rootDir, "e2e");
-  const fixtureRefs = (file: string): void => {
-    const text = readFileSync(file, "utf8");
-    if (
-      text.includes("__tests__/fixtures") ||
-      text.includes(".answer.json") ||
-      text.includes(".frames.json")
-    ) {
-      failures.push(`${relative(rootDir, file)} reads unit-test fixtures`);
+  const starts = existsSync(e2eRoot) ? listStubSpecFiles(e2eRoot) : [];
+  const stubDir = join(e2eRoot, "stub");
+  const collectStubFiles = (dir: string): void => {
+    for (const item of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, item.name);
+      if (item.isDirectory()) collectStubFiles(full);
+      else if (/\.tsx?$/.test(item.name)) starts.push(full);
     }
   };
-  if (existsSync(stubDir)) {
-    const walkStub = (current: string): void => {
-      for (const item of readdirSync(current, { withFileTypes: true })) {
-        const full = join(current, item.name);
-        if (item.isDirectory()) walkStub(full);
-        else if (item.name.endsWith(".ts")) fixtureRefs(full);
+  if (existsSync(stubDir)) collectStubFiles(stubDir);
+  for (const [file, sourceFile] of collectImportedE2eModules(starts, e2eRoot)) {
+    const readNames = new Set(["readFile", "readFileSync", "require"]);
+    const collect = (node: ts.Node): void => {
+      if (
+        ts.isImportSpecifier(node) &&
+        ["readFile", "readFileSync"].includes(node.propertyName?.text ?? node.name.text)
+      ) {
+        readNames.add(node.name.text);
       }
+      ts.forEachChild(node, collect);
     };
-    walkStub(stubDir);
-  }
-  if (existsSync(e2eRoot)) {
-    for (const spec of listStubSpecFiles(e2eRoot)) {
-      fixtureRefs(spec);
-    }
+    collect(sourceFile);
+    const referencesCapture = (node: ts.Node, seen: ReadonlySet<string> = new Set()): boolean => {
+      if (
+        ts.isStringLiteral(node) ||
+        ts.isNoSubstitutionTemplateLiteral(node) ||
+        ts.isTemplateHead(node) ||
+        ts.isTemplateMiddle(node) ||
+        ts.isTemplateTail(node)
+      ) {
+        return /__tests__\/fixtures|\.answer\.json|\.frames\.json/.test(node.text);
+      }
+      if (ts.isIdentifier(node)) {
+        const init = localDeclaration(node)?.initializer;
+        return (
+          init !== undefined &&
+          !seen.has(node.text) &&
+          referencesCapture(init, new Set([...seen, node.text]))
+        );
+      }
+      return ts.forEachChild(node, (child) => referencesCapture(child, seen) || undefined) === true;
+    };
+    let readsFixture = false;
+    const visit = (node: ts.Node): void => {
+      if (readsFixture) return;
+      if (
+        (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+        node.moduleSpecifier !== undefined &&
+        referencesCapture(node.moduleSpecifier)
+      ) {
+        readsFixture = true;
+      } else if (ts.isCallExpression(node)) {
+        const expression = node.expression;
+        if (
+          (expression.kind === ts.SyntaxKind.ImportKeyword ||
+            (ts.isIdentifier(expression) && readNames.has(expression.text)) ||
+            (ts.isPropertyAccessExpression(expression) && readNames.has(expression.name.text))) &&
+          node.arguments[0] !== undefined &&
+          referencesCapture(node.arguments[0])
+        ) {
+          readsFixture = true;
+        } else if (
+          ts.isPropertyAccessExpression(expression) &&
+          ["json", "text", "arrayBuffer", "bytes", "stream"].includes(expression.name.text) &&
+          referencesCapture(expression.expression)
+        ) {
+          readsFixture = true;
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sourceFile);
+    if (readsFixture) failures.push(`${relative(rootDir, file)} reads unit-test fixtures`);
   }
 
   return failures;
@@ -1220,8 +1383,8 @@ describe("stubbed answers inventory and class invariants", () => {
     }
   });
 
-  test("3. each inventory entry is complete and its pointers resolve", () => {
-    const failures = checkRow3EntriesComplete(inventory, statesById);
+  test("3. each inventory entry is complete and its pointers resolve", async () => {
+    const failures = await checkRow3EntriesComplete(inventory, statesById);
     if (failures.length > 0) {
       failLines("inventory entry completeness failures", failures);
     }
@@ -1361,5 +1524,288 @@ describe("the inventory's display-tree checks cover answer values", () => {
       expect(eventTreeFailures({ ...written, trees: { "payload.reason": tree } })).toEqual([]);
       expect(eventTreeFailures({ ...event, type: "comment.created" }).length).toBeGreaterThan(0);
     }
+  });
+});
+
+describe("inventory guard counterexamples", () => {
+  const makeDirectory = temporaryDirectories("stub-answer-invariants-");
+
+  function sourceTree(files: Readonly<Record<string, string>>): string {
+    const root = makeDirectory();
+    for (const [path, content] of Object.entries(files)) {
+      const full = join(root, path);
+      mkdirSync(dirname(full), { recursive: true });
+      writeFileSync(full, content);
+    }
+    return root;
+  }
+
+  test("catch-all regexes and wildcards cannot supply HTTP or socket answers", () => {
+    const root = sourceTree({ "e2e/probe.stub.e2e.ts": "" });
+    const file = join(root, "e2e/probe.stub.e2e.ts");
+    for (const pattern of ["/.*/", 'new RegExp(".*")', '"*"', '"**/*"', '"/**"']) {
+      for (const registration of [
+        `page.route(${pattern}, route => route.fulfill({ json: {} }));`,
+        `page.routeWebSocket(${pattern}, socket => socket.send("answer"));`,
+      ]) {
+        writeFileSync(file, registration);
+        const failures = checkRow1Specs(join(root, "e2e"));
+        expect(failures).toHaveLength(1);
+        expect(failures[0]).toContain("probe.stub.e2e.ts:1 registers");
+      }
+    }
+  });
+
+  test("only positive asset equality and concrete asset/root-document routes are exempt", () => {
+    const root = sourceTree({ "e2e/probe.stub.e2e.ts": "" });
+    const file = join(root, "e2e/probe.stub.e2e.ts");
+    const asset = 'const asset = await pageAssetPath(/src="([^"]+)"/, "script", origin);';
+    for (const predicate of [
+      "url => url.pathname === asset",
+      "url => asset === url.pathname",
+      "url => url.pathname == asset",
+    ]) {
+      writeFileSync(
+        file,
+        `${asset}\npage.route(${predicate}, route => route.fulfill({body:"asset"}));`
+      );
+      expect(checkRow1Specs(join(root, "e2e"))).toEqual([]);
+    }
+    for (const predicate of [
+      "url => url.pathname !== asset",
+      "url => url.pathname != asset",
+      "url => url.pathname > asset",
+      'url => url.searchParams.get("asset") === asset',
+      "url => asset === url.search",
+      "url => other.pathname === asset",
+      "(url, request) => request.pathname === asset",
+      "url => asset === asset",
+    ]) {
+      writeFileSync(file, `${asset}\npage.route(${predicate}, route => route.fulfill({json:{}}));`);
+      expect(checkRow1Specs(join(root, "e2e"))).toHaveLength(1);
+    }
+    for (const source of [
+      'page.route("**/assets/app.js", route => route.fulfill({body:"asset"}));',
+      String.raw`page.route(/\/assets\/app-[^/]+\.js$/u, route => route.fulfill({body:"asset"}));`,
+      'page.route("https://page.example/", route => route.fulfill({body:"document"}));',
+      `const origin = "http://page.example"; page.route(\`\${origin}/\`, route => route.fulfill({body:"document"}));`,
+      `const fonts = "/font-files/"; page.route(\`**\${fonts}**/*.ttf\`, route => route.fulfill({body:"font"}));`,
+    ]) {
+      writeFileSync(file, source);
+      expect(checkRow1Specs(join(root, "e2e"))).toEqual([]);
+    }
+    for (const source of [
+      "page.route(unknownPattern, route => route.fulfill({json:{}}));",
+      `page.route(\`\${unknownOrigin}/\`, route => route.fulfill({json:{}}));`,
+      `const origin = "http://page.example/api/v1"; page.route(\`\${origin}/\`, route => route.fulfill({json:{}}));`,
+      'page.route("http://other.example/api/v1/inbox", route => route.fulfill({json:{}}));',
+    ]) {
+      writeFileSync(file, source);
+      expect(checkRow1Specs(join(root, "e2e"))).toHaveLength(1);
+    }
+  });
+
+  test("every HTTP path must pass through or abort rather than retain or answer the route", () => {
+    const root = sourceTree({ "e2e/probe.stub.e2e.ts": "" });
+    const file = join(root, "e2e/probe.stub.e2e.ts");
+    for (const handler of [
+      "route => route.fallback()",
+      "async route => { observed++; await route.continue(); }",
+      "route => { if (watching) return route.fallback(); return route.continue(); }",
+      "route => watching ? route.abort() : route.fallback()",
+      "async route => { if (watching) { await route.abort(); return; } await route.fallback(); }",
+      "async route => { if (watching) return route.fallback(); await until; await route.abort().catch(() => undefined); }",
+    ]) {
+      writeFileSync(file, `page.route("*", ${handler});`);
+      expect(checkRow1Specs(join(root, "e2e"))).toEqual([]);
+    }
+    for (const handler of [
+      "route => { if (watching) return route.fallback(); held.push(route); }",
+      "route => { if (watching) { held.resolve(route); return; } route.continue(); }",
+      "route => { if (watching) route.continue(); else held = route; }",
+      "route => { if (watching) route.fallback(); }",
+      "route => { setTimeout(() => route.fallback()); }",
+      "route => otherRoute.continue()",
+      "route => { if (watching) return route.fallback(); return route.fulfill({json:{}}); }",
+    ]) {
+      writeFileSync(file, `page.route("*", ${handler});`);
+      expect(checkRow1Specs(join(root, "e2e"))).toHaveLength(1);
+    }
+  });
+
+  test("shared-helper scans follow re-exports and cycles but never parse imported JSON as TypeScript", () => {
+    const root = sourceTree({
+      "e2e/probe.stub.e2e.ts": 'import "./shared";',
+      "e2e/shared.ts": 'export * from "./nested/helper";',
+      "e2e/nested/helper.ts":
+        'import "../shared"; import data from "./trees.json"; export { data };',
+      "e2e/nested/trees.json": '{"routeFromHAR":"__recordings__"}',
+    });
+    const dir = join(root, "e2e");
+    expect(checkRow2Helpers(dir, join(dir, "stub/stub-test.ts"))).toEqual([]);
+    writeFileSync(
+      join(dir, "nested/helper.ts"),
+      "page.route(/.*/, route => { if (watching) return route.continue(); held.push(route); });"
+    );
+    const failures = checkRow2Helpers(dir, join(dir, "stub/stub-test.ts"));
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toContain("nested/helper.ts:1 registers");
+  });
+
+  test("doc comparisons and minted pointers resolve against the built ProseMirror JSON", async () => {
+    const entry = inventory.find((candidate) => candidate.kind === "doc");
+    if (entry === undefined || entry.kind !== "doc") throw new Error("UNKNOWN: no doc entry");
+    expect(
+      await checkRow3EntriesComplete(
+        [
+          {
+            ...entry,
+            compare: [
+              { kind: "value", pointer: "" },
+              { kind: "length", pointer: "/content" },
+            ],
+            minted: [...entry.minted, "/content/0/attrs/blockId"],
+          },
+        ],
+        statesById
+      )
+    ).toEqual([]);
+    for (const pointer of ["/content/999/text", "content", "/missing"]) {
+      expect(
+        await checkRow3EntriesComplete(
+          [
+            {
+              ...entry,
+              compare: [{ kind: "value", pointer }],
+              minted: [],
+            },
+          ],
+          statesById
+        )
+      ).toEqual([`${entry.id}: doc compare pointer ${JSON.stringify(pointer)} not found`]);
+      expect(
+        await checkRow3EntriesComplete(
+          [
+            {
+              ...entry,
+              minted: [pointer],
+            },
+          ],
+          statesById
+        )
+      ).toEqual([`${entry.id}: doc minted pointer ${JSON.stringify(pointer)} not found`]);
+    }
+    for (const kind of ["bytes", "empty"] as const) {
+      expect(
+        await checkRow3EntriesComplete(
+          [
+            {
+              ...entry,
+              compare: [{ kind }],
+              minted: [],
+            },
+          ],
+          statesById
+        )
+      ).toEqual([`${entry.id}: doc entry cannot use ${kind} comparison`]);
+    }
+  });
+
+  test("the GitHub proxy refuses queries on both pull-request and issue reads", () => {
+    const entry = inventoryById.get("layout-stress-pull-1");
+    if (entry === undefined || entry.kind !== "http") throw new Error("UNKNOWN: no GitHub pull");
+    const state = statesById.get(entry.state);
+    if (state === undefined) throw new Error("UNKNOWN: no GitHub state");
+    const request = entry.request(state.fixed);
+    const queries: Array<HttpEntryRequest["query"]> = [
+      undefined,
+      {},
+      { per_page: "100" },
+      { arbitrary: "" },
+    ];
+    for (const path of [
+      "/api/github/rest/repos/acme/web/pulls/7",
+      "/api/github/rest/repos/acme/web/issues/7",
+    ]) {
+      for (const query of queries) {
+        const changed = { ...entry, request: () => ({ ...request, path, query }) };
+        const failures = checkRow4EntriesFitKind([changed], statesById, []);
+        if (query === undefined || Object.keys(query).length === 0) {
+          expect(failures).toEqual([]);
+        } else {
+          expect(failures).toHaveLength(1);
+          expect(failures[0]).toContain(`${entry.id}: GitHub pull request or issue query`);
+        }
+      }
+    }
+  });
+
+  test("an empty event text carries no map entry, including an empty or null tree", () => {
+    for (const [payload, path] of [
+      [{ body: "" }, "payload.body"],
+      [{ options: [{ label: "" }] }, "payload.options.0.label"],
+      [{ reason: "" }, "payload.reason"],
+    ] as const) {
+      const event = { id: 1, type: "comment.created", payload };
+      expect(eventTreeFailures(event)).toEqual([]);
+      expect(eventTreeFailures({ ...event, trees: {} })).toEqual([]);
+      for (const tree of [
+        undefined,
+        null,
+        { type: "doc", content: [] },
+        { type: "doc", content: [{ type: "paragraph" }] },
+      ]) {
+        const failures = eventTreeFailures({ ...event, trees: { [path]: tree } });
+        expect(failures).toHaveLength(1);
+        expect(failures[0]).toContain(`carries a display tree for empty ${path}`);
+      }
+    }
+    for (const name of ["", "spec.md"]) {
+      expect(
+        eventTreeFailures({
+          id: 1,
+          type: "artifact.created",
+          payload: { name, artifact: { name } },
+          trees: {},
+        })
+      ).toEqual([]);
+    }
+  });
+
+  test("captured answers in transitive helpers are refused without banning diagnostics or filename strings", () => {
+    const root = sourceTree({
+      "e2e/probe.stub.e2e.ts": 'import "./shared";',
+      "e2e/shared.ts": 'export * from "./nested/helper";',
+      "e2e/nested/helper.ts": "",
+      "e2e/__tests__/fixtures/server-answers/issue.answer.json":
+        '{"routeFromHAR":"__recordings__"}',
+    });
+    const helper = join(root, "e2e/nested/helper.ts");
+    for (const source of [
+      'const filename = "issue.answer.json"; const description = "__tests__/fixtures"; export { filename, description };',
+      'import {writeFileSync} from "node:fs"; writeFileSync("fresh.answer.json", JSON.stringify(serverAnswer));',
+      'import {readFileSync, writeFileSync} from "node:fs"; const filename = "fresh.answer.json"; readFileSync("settings.json"); writeFileSync(filename, serverCapture);',
+      'import {readFileSync} from "node:fs"; function readSettings() { const path = "settings.json"; readFileSync(path); } function diagnostics() { const path = "fresh.answer.json"; return path; }',
+    ]) {
+      writeFileSync(helper, source);
+      expect(checkRow7NoRecordings(root)).toEqual([]);
+    }
+    for (const source of [
+      'import capture from "../__tests__/fixtures/server-answers/issue.answer.json";',
+      'export {default} from "../__tests__/fixtures/server-answers/issue.answer.json";',
+      'import {readFileSync} from "node:fs"; const path = new URL("../__tests__/fixtures/server-answers/issue.answer.json", import.meta.url); readFileSync(path);',
+      'import {readFileSync} from "node:fs"; function captured() { const path = "issue.answer.json"; readFileSync(path); } function other() { const path = "settings.json"; return path; }',
+      'import {readFile as readCapture} from "node:fs/promises"; await readCapture("../__tests__/fixtures/server-answers/issue.answer.json");',
+      'const capture = Bun.file("../__tests__/fixtures/server-answers/issue.answer.json"); await capture.json();',
+      'await import("../__tests__/fixtures/server-answers/issue.answer.json");',
+      'require("../__tests__/fixtures/server-answers/issue.answer.json");',
+    ]) {
+      writeFileSync(helper, source);
+      expect(checkRow7NoRecordings(root)).toEqual([
+        "e2e/nested/helper.ts reads unit-test fixtures",
+      ]);
+    }
+    writeFileSync(helper, 'export const filename = "issue.answer.json";');
+    expect(checkRow7NoRecordings(root)).toEqual([]);
   });
 });

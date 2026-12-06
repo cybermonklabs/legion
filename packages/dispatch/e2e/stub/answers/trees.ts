@@ -49,7 +49,7 @@ const trees = treesJson as unknown as Readonly<Record<StubTreeName, StubTreeEntr
 function replaceInString(text: string, tokens: Readonly<Record<string, string>>): string {
   let out = text;
   for (const [key, value] of Object.entries(tokens)) {
-    out = out.replaceAll(`{{${key}}}`, value);
+    out = out.replaceAll(`{{${key}}}`, () => value);
   }
   return out;
 }

@@ -363,14 +363,21 @@ describe("the value comparison (plan section 5)", () => {
         got: "absent",
       },
     ]);
-    // A null answer, which `present` reads as not there.
+    // Null in both answers does not satisfy a presence requirement.
     expect(
       compareAnswer(
         inbox(),
         { compare: [{ kind: "present", pointer: "/0/last_reply" }], minted: [] },
         serverAnswer("inbox", 1)
       )
-    ).toEqual([]);
+    ).toEqual([
+      {
+        route: "GET /api/v1/inbox",
+        pointer: "/0/last_reply",
+        expected: "present",
+        got: "builder value is null",
+      },
+    ]);
   });
 
   test("C8: a run that ran fewer ids than the inventory, or another id, fails naming them; 0 entries prints UNKNOWN", () => {
@@ -627,9 +634,41 @@ describe("the value test's lines and plan D7's field count", () => {
         status: 200,
         body: { rows: [{ id: "r1" }], total: 1, as_of: "2026-12-04T10:00:02Z" },
       })
-    ).toEqual({ changed: ["/rows", "/total", "/rows/0/id"], volatile: ["/as_of"] });
+    ).toEqual({ changed: ["/total", "/rows/0", "/rows/0/id"], volatile: ["/as_of"] });
     expect(fieldChanges([before, before], { status: 404, body: { code: "NOT_FOUND" } })).toEqual({
       changed: ["status", "/rows", "/total", "/as_of", "/code"],
+      volatile: [],
+    });
+  });
+
+  test("container kinds count even when their leaves agree, but object-key order does not", () => {
+    const observed = (body: unknown) => ({ status: 200, body });
+    for (const [beforeBody, afterBody, pointer] of [
+      [{ "0": "x" }, ["x"], ""],
+      [[{ slot: { "0": "x" } }], [{ slot: ["x"] }], "/0/slot"],
+      [{ "a/b~c": { "0": "x" } }, { "a/b~c": ["x"] }, "/a~1b~0c"],
+    ] as const) {
+      const before = observed(beforeBody);
+      const after = observed(afterBody);
+      expect(fieldChanges([before, before], after)).toEqual({ changed: [pointer], volatile: [] });
+      expect(fieldChanges([after, after], before)).toEqual({ changed: [pointer], volatile: [] });
+      expect(fieldChanges([before, before], after, [pointer])).toEqual({
+        changed: [],
+        volatile: [],
+      });
+      expect(fieldChanges([before, after], before)).toEqual({ changed: [], volatile: [pointer] });
+    }
+    const before = observed({ left: { x: 1, y: 2 }, right: 3 });
+    const reordered = observed({ right: 3, left: { y: 2, x: 1 } });
+    expect(fieldChanges([before, reordered], before)).toEqual({ changed: [], volatile: [] });
+    const empty = observed({ timing: {} });
+    const varied = observed({ timing: { ms: 1 } });
+    expect(fieldChanges([empty, empty], varied, ["/timing/ms"])).toEqual({
+      changed: [],
+      volatile: [],
+    });
+    expect(fieldChanges([empty, empty], observed({ timing: [] }))).toEqual({
+      changed: ["/timing"],
       volatile: [],
     });
   });

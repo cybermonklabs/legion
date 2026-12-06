@@ -1,6 +1,6 @@
 import { patchIssue } from "./api";
-import { holdFirstRequest } from "./editor";
 import type { DispatchProcess } from "./harness-processes";
+import { holdFirstRequest } from "./hold-first-request";
 import { keptEntry, pendingWrites, watchAnswers, watchWrites } from "./keyed-writes";
 import { navigateInApp } from "./navigate";
 import { expect, type Page } from "./test";
