@@ -84,10 +84,11 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 		}
 	}
 	// The two refused spawns filled the implementer's hour of failed launches. Generation 2 is the
-	// person's re-admission of the root, and its start of the implementer names it, which starts that
-	// hour over at once (record.SuperviseRequest.Readmission, dispatch://INFRA-8048 R3).
+	// person's re-admission of the root, the todo at sequence 7, and its start of the implementer
+	// names it, which starts that hour over at once (record.SuperviseRequest.Readmission,
+	// dispatch://INFRA-8048 R3).
 	start := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleImplementer, Task: "Continue. Phase: implementing.", Generation: 2,
-		Readmission: &record.Readmission{Issue: root.Key, Generation: 2}}, time.Now())
+		Readmission: &record.Readmission{Issue: root.Key, Seq: 7}}, time.Now())
 	start.ID = 9001
 	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("start the implementer in generation 2: %v", err)

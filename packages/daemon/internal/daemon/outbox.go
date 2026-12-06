@@ -3463,7 +3463,7 @@ func readmissionOf(payload record.SuperviseRequest) supervise.Readmission {
 	if payload.Readmission == nil {
 		return supervise.Readmission{}
 	}
-	return supervise.Readmission{Issue: payload.Readmission.Issue, Generation: payload.Readmission.Generation}
+	return supervise.Readmission{Issue: payload.Readmission.Issue, Seq: payload.Readmission.Seq}
 }
 
 // retryRefused is a start row's answer to the machine's refusal of its retry (startRetry): the

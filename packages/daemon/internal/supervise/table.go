@@ -791,8 +791,9 @@ type RequestOperatorClose struct{ Claim claim.Token }
 //
 // Readmission is the person's re-admission whose start retries the claim: the outbox sets it from
 // the start row's own mark (record.SuperviseRequest.Readmission), which the promotion's start of
-// the root's architect, every start of its return of the tree's members and the starts of the
-// re-admitted issue's first phase carry. The claim takes it once it is admitted, which starts the
+// the root's architect, every start of its return of the tree's members, the starts of the
+// re-admitted issue's first phase and the starts a person's todo on a held root writes, the held
+// phase's retry among them, carry. The claim takes it once it is admitted, which starts the
 // hour of the claim's failed launches over where the claim has not taken that re-admission
 // (takeReadmission, dispatch://INFRA-8048 R3), and it reaches a claim already held for its failed
 // launches too (retryHeldLaunch). The outbox's next attempt of the same row carries it again and

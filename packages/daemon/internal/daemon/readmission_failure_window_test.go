@@ -36,7 +36,9 @@ import (
 //   - the start reaches a claim the workflow's retry already holds out of the pacing, its launch
 //     waiting out the hour, and releases it;
 //   - the root's own phase worker, which the re-admission's first phase starts, is launched at once;
-//   - a child moved back to todo under its live tree launches its claims at once.
+//   - a child moved back to todo under its live tree launches its claims at once;
+//   - a held root moved back to todo, which goes back to its held phase in its own generation,
+//     launches that phase's worker at once, and a second such move launches it at once again.
 //
 // Each builds the rows through the daemon's own code and names no field of a start row, so each
 // runs against the release before this one as well, where each fails.
@@ -120,6 +122,38 @@ func (r *todoMoveRig) readmitRoot() {
 	r.t.Helper()
 	r.moved(r.root.Key, "", "backlog")
 	r.moved(r.root.Key, "", "todo")
+}
+
+// failed applies the failure of machine's claim as the daemon applies a claim's terminal state
+// (workflowRuntime.applyTerminal), through the workflow and admission: the failure of the worker
+// of its issue's phase holds that phase (workflow's claimFailed).
+func (r *todoMoveRig) failed(machine *supervise.Machine) {
+	r.t.Helper()
+	c := machine.Claim()
+	if _, err := intake.ApplyFact(r.ctx, r.pool, terminalSource, terminalEventID(c, supervise.StateFailed),
+		intake.ClaimFailedOf(c, r.sup.deps.Limits), r.engine, r.admission); err != nil {
+		r.t.Fatalf("the failure of %s: %v", c.Token, err)
+	}
+}
+
+// shown applies Dispatch's event of the daemon's own write of key's status, as the outbox's write
+// of a status the workflow queued comes back to the daemon.
+func (r *todoMoveRig) shown(key, status string) {
+	r.t.Helper()
+	r.seq++
+	fact := intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: r.seq, Type: "issue.updated", Status: status, Title: "Workflow",
+		Rank: "U", HandedOver: true, DaemonActor: true}
+	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", "ev-"+key+"-shown-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact, r.engine, r.admission); err != nil {
+		r.t.Fatalf("%s shown %s: %v", key, status, err)
+	}
+}
+
+// wantHeldFrom fails unless key stands held from from at generation.
+func (r *todoMoveRig) wantHeldFrom(key string, from phase.Phase, generation uint64) {
+	r.t.Helper()
+	if got := readIssue(r.t, r.pool, key); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != from || got.Generation != generation {
+		r.t.Fatalf("%s stands %s (hold %+v) at generation %d, want held from %s at generation %d", key, got.Phase, got.Hold, got.Generation, from, generation)
+	}
 }
 
 // startFirstPhase starts issue's first phase as the waiting line's promotion does
@@ -300,4 +334,46 @@ func TestAChildMovedBackToTodoResetsItsClaims(t *testing.T) {
 	}
 	wantLaunchedAfresh(t, architect)
 	wantLaunchedAfresh(t, planner)
+}
+
+// A person's move back to todo of a held root whose tree does not linger releases the hold in the
+// root's own generation (workflow's releaseHeldRoot): the held phase's worker is started again, and
+// no new generation opens. The move is a re-admission all the same, and its own: the planner whose
+// failed launches held the root is launched at once. Its launches fail again and hold the root
+// again, and a second move back to todo, in the same generation and within the same hour, launches
+// it at once again.
+func TestEachTodoOnAHeldRootLaunchesItsHeldWorkerAtOnce(t *testing.T) {
+	t.Parallel()
+	root := heldRoot()
+	root.Phase, root.Hold, root.HandedOver, root.DispatchStatus = phase.Planning, nil, true, "in_progress"
+	r := newTodoMoveRig(t, root)
+	_, machine := r.failedWithinTheHour(r.root.Key, claim.RolePlanner)
+	r.failed(machine)
+	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
+	refused := errors.New("the cluster refused the Sandbox again")
+	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
+
+	r.moved(r.root.Key, "", "todo")
+	if released := readIssue(t, r.pool, r.root.Key); released.Phase != phase.Planning || released.Hold != nil || released.Generation != 1 {
+		t.Fatalf("the root after the todo stands %s (hold %+v) at generation %d, want planning released at generation 1", released.Phase, released.Hold, released.Generation)
+	}
+	r.run(r.startRow(r.root.Key, claim.RolePlanner), 0, machine)
+
+	if got := len(r.rt.CallsOf("Spawn")); got != 4 {
+		t.Fatalf("the planner was launched %d times in all, want 4: the 2 that filled the hour and the 2 of the launch the todo made at once", got)
+	}
+	if c := machine.Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 2 {
+		t.Fatalf("%s is %s counting the failed launches %v, want failed with the hour the todo started over full again", c.Token, c.State, c.LaunchFailureTimes)
+	}
+
+	r.shown(r.root.Key, "in_progress")
+	r.failed(machine)
+	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
+	r.moved(r.root.Key, "", "todo")
+	r.run(r.startRow(r.root.Key, claim.RolePlanner), 0, machine)
+
+	if got := len(r.rt.CallsOf("Spawn")); got != 5 {
+		t.Fatalf("the second todo left the planner at %d launches, want 5", got)
+	}
+	wantLaunchedAfresh(t, machine)
 }

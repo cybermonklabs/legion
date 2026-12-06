@@ -11,16 +11,20 @@
 -- keeps that hour across a daemon restart: a daemon that read no such column would launch a claim
 -- held for its failed launches at once after a restart.
 --
--- issues.readmitted_generation is record.Issue.ReadmittedGeneration: the generation of the issue
--- its newest re-admission opened, a person's or the controller's move of it back to todo (admit's
--- readmit of a root or an orphan, workflow's ReenterChild of a child), and 0 for an issue no
--- re-admission reopened. The issue and that generation name the re-admission
--- (record.Issue.Readmitted), and every start it produces names it (record.SuperviseRequest's key
--- `readmission`): the root's promotion, the return of its tree's members and the first phase of the
--- re-admitted issue. claims.readmission_issue and claims.readmission_generation are
--- supervise.Claim.Readmission: the newest re-admission whose reset the claim took, written with the
--- window it emptied, so each re-admission empties each claim's window once, however often the
--- outbox attempts a start and however many of the re-admission's starts reach the claim.
+-- issues.readmitted_generation and issues.readmitted_seq are record.Issue.ReadmittedGeneration
+-- and record.Issue.ReadmittedSeq: the generation of the issue its newest re-admission opened, a
+-- person's or the controller's move of it back to todo (admit's readmit of a root or an orphan,
+-- workflow's ReenterChild of a child), and the sequence of that move in the issue's Dispatch event
+-- log, both 0 for an issue no re-admission reopened. The issue and that sequence name the
+-- re-admission (record.Readmission, record.Issue.Readmitted), and every start it produces names it
+-- (record.SuperviseRequest's key `readmission`): the root's promotion, the return of its tree's
+-- members and the first phase of the re-admitted issue. A move back to todo that opens no
+-- generation, a person's todo on a held root (workflow's releaseHeldRoot), names its own sequence
+-- on the starts it writes and records neither column. claims.readmission_issue and
+-- claims.readmission_seq are supervise.Claim.Readmission: the newest re-admission whose reset the
+-- claim took, written with the window it emptied, so each re-admission empties each claim's window
+-- once, however often the outbox attempts a start and however many of the re-admission's starts
+-- reach the claim.
 --
 -- Every row the tables already hold takes the defaults: the empty array, which counts no failed
 -- launch, since the release before counted a claim's failed launches only in
@@ -47,7 +51,7 @@
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration, through
 -- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the ways back of the migrations it
--- goes past newest first, so this one runs first of them. It touches only these four columns, the
+-- goes past newest first, so this one runs first of them. It touches only these five columns, the
 -- key `readmission` of each queued supervise row and this migration's schema_version row, which no
 -- other way back reads or writes (each that strips a key of the queued supervise rows strips its
 -- own), so it changes nothing any other way back depends on. The update takes the key off each
@@ -65,11 +69,13 @@
 -- update outbox set payload = payload - 'readmission' where kind = 'supervise' and payload ? 'readmission';
 -- alter table claims drop column if exists launch_failure_times;
 -- alter table claims drop column if exists readmission_issue;
--- alter table claims drop column if exists readmission_generation;
+-- alter table claims drop column if exists readmission_seq;
 -- alter table issues drop column if exists readmitted_generation;
+-- alter table issues drop column if exists readmitted_seq;
 -- delete from schema_version where version = 20261205212853;
 -- commit;
 alter table claims add column launch_failure_times timestamptz[] not null default '{}';
 alter table claims add column readmission_issue text not null default '';
-alter table claims add column readmission_generation bigint not null default 0;
+alter table claims add column readmission_seq bigint not null default 0;
 alter table issues add column readmitted_generation bigint not null default 0;
+alter table issues add column readmitted_seq bigint not null default 0;

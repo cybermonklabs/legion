@@ -638,8 +638,9 @@ func TestAClaimsSessionAgentRoundTrips(t *testing.T) {
 // restarted while a claim waits out the hour of its failed launches reads them back, and with them
 // when the claim may launch again and whether a replayed start of a re-admission starts that hour
 // over (dispatch://INFRA-8048 R3). Two moments read back as the same instants in their order, a
-// re-admission as its issue and generation, and a claim that counts none and took none, which holds
-// no slice, is written as the empty array and no re-admission and reads back holding no slice again.
+// re-admission as its issue and the sequence of its move, and a claim that counts none and took
+// none, which holds no slice, is written as the empty array and no re-admission and reads back
+// holding no slice again.
 func TestAClaimsLaunchFailureTimesRoundTrip(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -647,7 +648,7 @@ func TestAClaimsLaunchFailureTimesRoundTrip(t *testing.T) {
 	want := tmuxClaim("legion-LEGION-209-implementer")
 	want.State, want.Locator = supervise.StateLaunching, nil
 	want.LaunchFailureTimes = []time.Time{at(4), at(17)}
-	want.Readmission = supervise.Readmission{Issue: "LEGION-208", Generation: 3}
+	want.Readmission = supervise.Readmission{Issue: "LEGION-208", Seq: 17}
 	if err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
@@ -665,7 +666,7 @@ func TestAClaimsLaunchFailureTimesRoundTrip(t *testing.T) {
 	if err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim with no failed launches: %v", err)
 	}
-	if stored := rowsAsText(t, store, `select concat(launch_failure_times::text, ' ', readmission_issue, '/', readmission_generation) from claims where token = $1`,
+	if stored := rowsAsText(t, store, `select concat(launch_failure_times::text, ' ', readmission_issue, '/', readmission_seq) from claims where token = $1`,
 		string(want.Token)); !slices.Equal(stored, []string{"{} /0"}) {
 		t.Fatalf("the columns hold %q for a claim that counts no failed launch and took no re-admission, want the empty array and none", stored)
 	}

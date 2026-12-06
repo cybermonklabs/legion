@@ -370,7 +370,7 @@ type Claim struct {
 	// the outbox's next attempt of the same row, another start of the same re-admission — resets
 	// nothing, so failures counted after the reset stand (dispatch://INFRA-8048 R3). It is written
 	// with the window it cleared and persisted (claims.readmission_issue and
-	// claims.readmission_generation), so a restart's replay of the start resets nothing either.
+	// claims.readmission_seq), so a restart's replay of the start resets nothing either.
 	Readmission Readmission
 	// Failure is the reason a terminally failed claim could not continue. It is cleared before a
 	// retry and persisted so a daemon restart can report the same failure to the workflow.

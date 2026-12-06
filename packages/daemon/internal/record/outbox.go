@@ -1660,18 +1660,19 @@ type SuperviseRequest struct {
 	// to todo (Readmission, Issue.Readmitted): admission's start of the promoted root's architect
 	// (workflow.Engine.StartPromotedArchitect), every start its return of the tree's mid-phase
 	// members writes (admit's startMidPhaseMembers: each phase worker's,
-	// workflow.Engine.StartPromotedWorker, and each other role's that has run), and each start of
-	// the re-admitted issue's first phase, a root's or a child's (workflow's gateOpened: a child's
-	// own architect and the first step's worker). Such a start is a person's retry of its claim,
-	// and it starts the hour of the claim's failed launches over (supervise.Claim.LaunchFailureTimes,
-	// dispatch://INFRA-8048 R3): the outbox hands the re-admission to the decision that brings the
-	// claim back (supervise's RequestSpawn, RequestRuleResume and RequestRetry, which reaches a
-	// claim held for its failed launches too), and the claim records it as taken with the reset, so
-	// it resets each claim once, however often the outbox attempts the row and however many of the
-	// re-admission's starts reach the claim (supervise.Claim.Readmission). A start for any other
-	// reason carries none and leaves the hour. A release before this field refuses a row that
-	// carries it (DisallowUnknownFields), so the way back of
-	// 20261205212853_claim_launch_failure_times takes the key off every supervise row.
+	// workflow.Engine.StartPromotedWorker, and each other role's that has run), each start of the
+	// re-admitted issue's first phase, a root's or a child's (workflow's gateOpened: a child's own
+	// architect and the first step's worker), and each start a person's todo on a held root writes,
+	// which reopens no generation (workflow's releaseHeldRoot: the held phase's retry among them).
+	// Such a start is a person's retry of its claim, and it starts the hour of the claim's failed
+	// launches over (supervise.Claim.LaunchFailureTimes, dispatch://INFRA-8048 R3): the outbox hands
+	// the re-admission to the decision that brings the claim back (supervise's RequestSpawn,
+	// RequestRuleResume and RequestRetry, which reaches a claim held for its failed launches too),
+	// and the claim records it as taken with the reset, so it resets each claim once, however often
+	// the outbox attempts the row and however many of the re-admission's starts reach the claim
+	// (supervise.Claim.Readmission). A start for any other reason carries none and leaves the hour.
+	// A release before this field refuses a row that carries it (DisallowUnknownFields), so the way
+	// back of 20261205212853_claim_launch_failure_times takes the key off every supervise row.
 	Readmission *Readmission `json:"readmission,omitempty"`
 	// Agent is the agent of the step the start is a run of, in the identity plan.Agent.ID gives
 	// (plan.AgentID): `key:<key>` for the agent of a key, `step:<place>:<task>` for the agent of a

@@ -114,7 +114,7 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 		State:              supervise.StateFailed,
 		Budgets:            supervise.Budgets{LaunchFailures: 4, Deaths: 1, PromptFailures: 2, PromptRetires: 3},
 		LaunchFailureTimes: []time.Time{at.Add(-40 * time.Minute), at.Add(-20 * time.Minute)},
-		Readmission:        supervise.Readmission{Issue: "LEGION-208", Generation: 2},
+		Readmission:        supervise.Readmission{Issue: "LEGION-208", Seq: 7},
 		Failure:            "launch failures ran out", FailureCause: supervise.CauseDied, FailedAt: failedAt,
 		PodEnd:         "Evicted: The node was low on resource: ephemeral-storage.",
 		PendingCause:   supervise.CauseDied,

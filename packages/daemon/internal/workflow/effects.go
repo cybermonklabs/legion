@@ -1107,8 +1107,9 @@ type startMarks struct {
 	// (record.SuperviseRequest.Readmission), which starts the hour of its claim's failed launches
 	// over once for each claim (dispatch://INFRA-8048 R3): the promotion's start of a mid-phase
 	// worker names the tree's (StartPromotedWorker), and the first step's start of a generation a
-	// re-admission opened names the issue's (start, record.Issue.Readmitted). No other phase
-	// worker's start names one.
+	// re-admission opened names the issue's (start, record.Issue.Readmitted). Every start of a held
+	// root that a person's todo on it writes names that todo, whatever door it comes through
+	// (started, withReadmission). No other phase worker's start names one.
 	readmission *record.Readmission
 	// reasserts says the start sends work the record already owes the role rather than carrying
 	// a fact new to the record, so it marks no movement of the issue (reassertion, startOrOwe). It
@@ -1172,9 +1173,36 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	if marks.reasserts {
 		move = reassertion
 	}
+	if marks.readmission == nil {
+		marks.readmission = readmissionIn(ctx, s.issue.Key)
+	}
 	start := startRequest(s, role, task, entry, marks)
 	start.StartAt = startAtOf(s)
 	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue.Key, start, e.now(), move, s.plan)
+}
+
+// readmissionKey is the context key of the re-admission withReadmission names.
+type readmissionKey struct{}
+
+// withReadmission answers ctx naming r, a person's re-admission that opens no generation: a todo on
+// a held root, which releases the hold in the root's own generation (releaseHeldRoot). Every start
+// of r's issue written on the answered ctx names r (started): the held phase's retry (restart), the
+// start of a review round the retry settles and the restart of a stopped task at its first step
+// (startAtFirstStep), each a start of that one move, so each claim it reaches starts the hour of its
+// failed launches over once for it (dispatch://INFRA-8048 R3). The re-admission the record keeps
+// for a generation one opened (record.Issue.Readmitted) is read where that generation's first
+// phase starts instead, since those starts come in later facts.
+func withReadmission(ctx context.Context, r record.Readmission) context.Context {
+	return context.WithValue(ctx, readmissionKey{}, r)
+}
+
+// readmissionIn is the re-admission ctx names (withReadmission) where it is of issue, and nil
+// otherwise.
+func readmissionIn(ctx context.Context, issue string) *record.Readmission {
+	if r, ok := ctx.Value(readmissionKey{}).(record.Readmission); ok && r.Issue == issue {
+		return &r
+	}
+	return nil
 }
 
 // startAtOf is where a start of s's step begins its worker's working copy (started's rule): the

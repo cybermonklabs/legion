@@ -467,11 +467,11 @@ func (m *Machine) retryHeldLaunch(ctx context.Context, ev Event) (bool, error) {
 		}
 		if !m.readmissionNew(ev.Readmission) {
 			m.log.Info("supervise: the start of a re-admission the claim took already reached its launch held for its failed launches; the hold stands",
-				"until", m.relaunch.until, "readmittedIssue", ev.Readmission.Issue, "readmittedGeneration", ev.Readmission.Generation)
+				"until", m.relaunch.until, "readmittedIssue", ev.Readmission.Issue, "readmittedSeq", ev.Readmission.Seq)
 			return true, nil
 		}
 		m.log.Info("supervise: the start of a re-admission reached a claim whose launch waits out its failed launches; the re-admission starts their count over",
-			"until", m.relaunch.until, "readmittedIssue", ev.Readmission.Issue, "readmittedGeneration", ev.Readmission.Generation)
+			"until", m.relaunch.until, "readmittedIssue", ev.Readmission.Issue, "readmittedSeq", ev.Readmission.Seq)
 		again = retry
 	default:
 		return false, nil
@@ -494,15 +494,17 @@ func (m *Machine) retryHeldLaunch(ctx context.Context, ev Event) (bool, error) {
 // and a re-admission the claim has not taken (takeReadmission) end the episode it counts.
 func (m *Machine) clearLaunchFailures() { m.claim.LaunchFailureTimes = nil }
 
-// Readmission is a person's re-admission of an issue, its move back to todo
-// (record.Readmission): the issue, a tree's root or a child, and the generation of it the move
-// opened. A start the re-admission produces carries it — the root's promotion and the return of its
-// tree's members, and the first phase of the re-admitted issue (record.SuperviseRequest.Readmission)
-// — and the claim the start reaches starts the hour of its failed launches over once for it
-// (takeReadmission, dispatch://INFRA-8048 R3). The zero value is none.
+// Readmission is a person's re-admission of an issue, a move of it back to todo
+// (record.Readmission): the issue, a tree's root or a child, and the sequence of that move in the
+// issue's Dispatch event log, which is each move's own. A start the re-admission produces carries
+// it — the root's promotion and the return of its tree's members, the first phase of the
+// re-admitted issue, and the held phase's retry a person's todo on a held root makes
+// (record.SuperviseRequest.Readmission) — and the claim the start reaches starts the hour of its
+// failed launches over once for it (takeReadmission, dispatch://INFRA-8048 R3). The zero value is
+// none.
 type Readmission struct {
-	Issue      string
-	Generation uint64
+	Issue string
+	Seq   int64
 }
 
 // readmissionNew is whether r names a re-admission the claim has not taken (Claim.Readmission).
@@ -524,8 +526,8 @@ func (m *Machine) takeReadmission(r Readmission) {
 		return
 	}
 	m.log.Info("supervise: a re-admission starts the hour of the claim's failed launches over",
-		"readmittedIssue", r.Issue, "readmittedGeneration", r.Generation, "failedLaunches", len(m.claim.LaunchFailureTimes),
-		"tookBefore", m.claim.Readmission.Issue, "tookGenerationBefore", m.claim.Readmission.Generation)
+		"readmittedIssue", r.Issue, "readmittedSeq", r.Seq, "failedLaunches", len(m.claim.LaunchFailureTimes),
+		"tookBefore", m.claim.Readmission.Issue, "tookSeqBefore", m.claim.Readmission.Seq)
 	m.claim.Readmission = r
 	m.clearLaunchFailures()
 }

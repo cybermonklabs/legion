@@ -245,7 +245,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 	// once an attempt. A later re-admission starts the hour over again, and so it does for a claim
 	// whose launch already waits out the hour, which a re-admission meets where it fenced off the
 	// old generation's suspends of its park.
-	readmitted := Readmission{Issue: "LEGION-209", Generation: 2}
+	readmitted := Readmission{Issue: "LEGION-209", Seq: 12}
 	t.Run("a re-admission's start the outbox attempts three times within the hour launches the claim once", func(t *testing.T) {
 		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), true)
 		refused := make([]fake.SpawnResult, failureLimit)
@@ -278,7 +278,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 
 		// A later re-admission of the issue reaches the claim that waits out the hour, and starts
 		// it over: the hold ends and the claim launches at once.
-		later := Readmission{Issue: "LEGION-209", Generation: 3}
+		later := Readmission{Issue: "LEGION-209", Seq: 15}
 		h.must(RequestRetry{Claim: h.token, Readmission: later})
 
 		h.wantCalls("Spawn", failureLimit+1)
@@ -344,7 +344,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 
 		h.must(RequestSuspend{Claim: h.token, Reason: "the tree of LEGION-209 is parked again", By: SuspendedByDaemon})
 		h.wantState(StateSuspended)
-		later := Readmission{Issue: "LEGION-209", Generation: 3}
+		later := Readmission{Issue: "LEGION-209", Seq: 15}
 		h.must(RequestRuleResume{Claim: h.token, Reason: "the later re-admission's start", Readmission: later})
 
 		h.wantStarts(h.token, 1)

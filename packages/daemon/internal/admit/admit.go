@@ -2007,11 +2007,12 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	// report in verifying for a merge that is not this generation's.
 	stored.Generation++
 	stored.TreeGeneration = stored.Generation
-	// The generation this opens is the re-admission's own identity (record.Issue.Readmitted): every
-	// start it produces names it — the promotion's starts, the return of the tree's members and the
-	// first phase of the root — and each claim those starts reach starts the hour of its failed
-	// launches over once for it (dispatch://INFRA-8048 R3).
-	stored.ReadmittedGeneration = stored.Generation
+	// The generation this opens, and the sequence of the move in the issue's Dispatch event log,
+	// are the re-admission's own (record.Issue.Readmitted): every start it produces names it — the
+	// promotion's starts, the return of the tree's members and the first phase of the root — and
+	// each claim those starts reach starts the hour of its failed launches over once for it
+	// (dispatch://INFRA-8048 R3).
+	stored.ReadmittedGeneration, stored.ReadmittedSeq = stored.Generation, o.Seq
 	stored.NextChange, stored.MergerCompletionOwed = 0, false
 	stored.Status, stored.DispatchStatus = "todo", "todo"
 	stored.Rank = o.Rank

@@ -677,6 +677,15 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 // of the architect's retry_or_escalate with retry. Nothing else moves: no new generation, no
 // reset of the rounds, no new pod, and no change of place in the admission line.
 //
+// The todo is a person's re-admission of the root all the same, a retry of its own however often
+// the root was held and moved back to todo in its generation: every start this writes of the root
+// names it, by the todo's sequence in the root's Dispatch event log (withReadmission,
+// record.Readmission), so each claim those starts reach starts the hour of its failed launches over
+// once for it and launches without waiting that hour out (dispatch://INFRA-8048 R3). A start the
+// release leaves to a later fact names none: the return out of awaiting_children of a root whose
+// open children hold the retried phase, and the first step of a task stopped before that step went
+// out, which waits at admitted for admission to start it (waitForFirstStep).
+//
 // The observation is taken into the value the retry writes (observedIssue), so the one row this
 // transaction writes for the issue carries both: the recorded status kept, which stops
 // admission — running after this handler — at its sequence fence so it never writes
@@ -723,6 +732,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 // The status queued for the tasks retried is that of the phase the root then stands in: the one the
 // retry answers where it retried one task, and the record's (phaseNow) where it retried several.
 func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+	ctx = withReadmission(ctx, record.Readmission{Issue: issue.Key, Seq: fact.Seq})
 	released, err := e.observedIssue(ctx, tx, issue, fact)
 	if err != nil {
 		return err
@@ -1160,8 +1170,9 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 // keeps the repository it was first recorded with, but not the mark of a run it had before
 // (record.Issue.TakenBack): the run this opens is a new one, which has stood in no phase yet, and
 // a blocker it now waits on holds it like any other child's. readmitted says the run is a person's
-// re-admission of the child (ReenterChild), which the record keeps as the generation it opened
-// (record.Issue.ReadmittedGeneration); a child entered for the first time or adopted is none.
+// re-admission of the child (ReenterChild), which the record keeps as the generation it opened and
+// the sequence of fact, the move (record.Issue.ReadmittedGeneration, ReadmittedSeq); a child
+// entered for the first time or adopted is none.
 //
 // It is the one door every child enters its tree through — the architect's release_children, a
 // person's move of a child to todo, and a rerun or reopen through ReenterChild — and it starts
@@ -1189,7 +1200,7 @@ func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, f
 		Generation: generation, Status: fact.Status, Rank: fact.Rank, Priority: fact.Priority, Resolved: fact.Resolved, HandedOver: fact.HandedOver, LastDispatchSeq: fact.Seq, DispatchStatus: fact.Status,
 		Repo: at.Repo, DefaultBranch: at.DefaultBranch, GitHubRepo: at.GitHubRepo}
 	if readmitted {
-		child.ReadmittedGeneration = generation
+		child.ReadmittedGeneration, child.ReadmittedSeq = generation, fact.Seq
 	}
 	if err := e.WriteIssue(ctx, tx, child); err != nil {
 		return err
