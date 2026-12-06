@@ -115,6 +115,8 @@ export const agentsQuery = () =>
   queryOptions({
     queryKey: ["agents"],
     queryFn: () => api.listAgents(),
+    // Send preparation can await an already-mounted source: it must not pause offline.
+    networkMode: "always",
     staleTime: 10_000,
   });
 
@@ -146,6 +148,7 @@ export const agentStatesQuery = (values: readonly string[]) =>
       const { roles, sessions } = chunkNames(values);
       return api.listAgentStates(sessions, roles);
     },
+    networkMode: "always",
     staleTime: 10_000,
   });
 
@@ -843,8 +846,8 @@ export async function readAgentStates(
     return client.fetchQuery({ ...agentsQuery(), staleTime: 0 });
   }
   const values = namesValues(names);
-  const known = statesRegistry(ledger.snapshot(), values);
-  if (known.known) return known.rows ?? EMPTY_AGENTS;
+  const registry = statesRegistry(ledger.snapshot(), values);
+  if (registry.known) return registry.rows ?? EMPTY_AGENTS;
   const release = page.name(values, false);
   try {
     const answers = await Promise.all(

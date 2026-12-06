@@ -1,11 +1,16 @@
 import { expect, jest, spyOn, test } from "bun:test";
-import { environmentManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  environmentManager,
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, Route, Routes, useNavigate } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { statesOf } from "../../__tests__/registry-states";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, NetworkError } from "../../api/client";
 import type { Agent, AgentStateRow } from "../../api/types";
 import {
   AGENT_REGISTRY_POLL_MS,
@@ -498,3 +503,48 @@ test("a press whose states read fails rejects instead of deciding from an empty 
     view.end();
   }
 });
+
+test.each(["new", "states", "full"] as const)(
+  "offline, a press rejects through its %s source instead of leaving a paused read",
+  async (source) => {
+    const online = onlineManager.isOnline();
+    const view = page(() => []);
+    const failure = new NetworkError("/api/v1/agents", new TypeError("Failed to fetch"));
+    view.failWith(failure);
+    view.full.mockRejectedValue(failure);
+    try {
+      act(() => onlineManager.setOnline(false));
+      if (source === "states") await view.show(<Reader name="one" sessions={["s-1"]} />);
+      if (source === "full") await view.show(<FullReader />);
+      let outcome: unknown = "pending";
+      await act(async () => {
+        void readAgentStates(view.client, { sessions: ["s-1"] }).then(
+          (rows) => {
+            outcome = rows;
+          },
+          (error: unknown) => {
+            outcome = error;
+          }
+        );
+      });
+      await tick(0);
+      expect(outcome).toBe(failure);
+      expect(
+        view.client
+          .getQueryCache()
+          .getAll()
+          .some((query) => query.state.fetchStatus === "paused")
+      ).toBe(false);
+      if (source === "full") {
+        expect(view.full).toHaveBeenCalled();
+        expect(view.states).not.toHaveBeenCalled();
+      } else {
+        expect(view.states).toHaveBeenCalled();
+        expect(view.full).not.toHaveBeenCalled();
+      }
+    } finally {
+      view.end();
+      onlineManager.setOnline(online);
+    }
+  }
+);

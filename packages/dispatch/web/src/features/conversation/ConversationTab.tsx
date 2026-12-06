@@ -671,7 +671,7 @@ function CommentDeliveryList({
    *  mention is sent again in no mode (`resendable`). */
   deleted: PostDeletion | null;
   deliveries: readonly CommentDeliveryAttempt[];
-  onRetry: (delivery: CommentDeliveryAttempt) => void;
+  onRetry: (delivery: CommentDeliveryAttempt, recipient: AgentPart) => void;
   retrying: boolean;
 }): ReactNode {
   const [mentionTitles, setMentionTitles] = useState<ReadonlyMap<string, string>>();
@@ -735,7 +735,7 @@ function CommentDeliveryList({
             {!canRetry || !safeRetry ? null : (
               <button
                 className={`min-h-8 font-medium ${linkText}`}
-                {...heldPress(retrying, () => onRetry(delivery))}
+                {...heldPress(retrying, () => onRetry(delivery, recipient))}
                 type="button"
               >
                 Retry
@@ -859,12 +859,12 @@ function CommentTurn({
   });
   const retryGuard = useSubmitGuard();
   const retry = useKeyedWrite({
-    label: (delivery: CommentDeliveryAttempt) =>
-      `Delivery of the comment to ${agentText.part(targetPart(delivery.target))} again, as ${MODE_LABELS[delivery.delivery]}`,
+    label: ({ delivery, recipient }: { delivery: CommentDeliveryAttempt; recipient: AgentPart }) =>
+      `Delivery of the comment to ${agentText.part(recipient)} again, as ${MODE_LABELS[delivery.delivery]}`,
     onSettled: () => retryGuard.release(),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
     method: "POST",
-    write: (delivery, bounds) =>
+    write: ({ delivery }, bounds) =>
       api.createCommentDelivery(delivery.comment_id, delivery.target, delivery.delivery, bounds),
   });
   const thread: CommentThread = {
@@ -940,7 +940,9 @@ function CommentTurn({
               comment={comment}
               deleted={postDeletion(comment)}
               deliveries={deliveries}
-              onRetry={(delivery) => retryGuard.guard(() => retry.mutate(delivery))}
+              onRetry={(delivery, recipient) =>
+                retryGuard.guard(() => retry.mutate({ delivery, recipient }))
+              }
               retrying={retry.isPending}
             />
           );

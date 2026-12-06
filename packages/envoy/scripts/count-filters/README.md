@@ -8,7 +8,7 @@ They run on each caller's actual HTTP rows, not copied rules or fixtures.
 
 ## Isolated runner and CI
 
-From the repository root, with dependencies and contracts built:
+From the repository root, with dependencies and contracts built and `go` on `PATH` (unless `DISPATCH_COUNT_FILTERS_BINARY` names a prebuilt binary):
 
 ```bash
 DISPATCH_TEST_DATABASE_URL=<test Postgres URL> bun packages/envoy/scripts/count-filters/run.ts
@@ -16,7 +16,7 @@ DISPATCH_TEST_DATABASE_URL=<test Postgres URL> bun packages/envoy/scripts/count-
 
 `run.ts` starts `startDispatchStack` from `packages/envoy-client/test/dispatch-stack.ts` with cookie identity and loopback-only dev sign-in.
 The shared launcher builds this checkout's real Dispatch, owns its held port, creates and migrates an isolated database on `DISPATCH_TEST_DATABASE_URL`, waits for readiness, and stops the server and drops that database at the end.
-The runner signs in `alice` and `bob`, runs the driver in a child process, propagates its exit status, and stops the stack even when the driver fails.
+The runner names `alice` and `bob` as the two dev sign-in logins, runs the driver in a child process, propagates its exit status, and stops the stack even when the driver fails.
 Its scratch directory is under `TMPDIR` and is removed after the stack stops.
 No fake roster is needed.
 For a negative control, set `DISPATCH_COUNT_FILTERS_BINARY` to the absolute path of an existing Dispatch binary; the launcher runs that binary on its own isolated database instead of building this checkout.
@@ -35,6 +35,7 @@ In X it seeds an open ask waiting on P and one waiting on Q through its issue's 
 It writes everything while X is public, since the bearer acts for no person and sees no private project that does not list it.
 No route writes project visibility or its access list, so parameterized Bun SQL makes X private and lists P in one transaction on the server's own database, with the statement `access.SetVisibility` makes and the row `access.AddPrincipal` writes.
 The driver reads X back and refuses the seed unless X is private, P owns it and is listed, and Q is neither an owner nor a listed person or member of a listed group.
+It also checks that P's access row stores `added_by` as a JSON object containing P's intended user actor, not a JSON string.
 
 As each person it reads `GET /api/v1/inbox`, alone and with `?project=` of each project, `GET /api/v1/me/replies?kind=reply,agent` with `limit=1` and without, and the three count reads.
 As Q it also reads `GET /api/v2/projects/{key}/issues` of X.

@@ -79,6 +79,8 @@ export function useComposerSend(
       store.send(mutationKey, ready, visibleDraft);
     },
     mutationKey: preparationKey,
+    // Preparation must reject offline, not pause while every host's controls stay held.
+    networkMode: "always",
     retry: false,
   });
   const held = useHeldSend(key, composeAddress);

@@ -106,8 +106,8 @@ export function testDatabaseServer(): string {
  * on a loopback port and a database of its own: a copy of template1 that
  * `@legion/test-fixtures/postgres` makes on `DISPATCH_TEST_DATABASE_URL`'s server.
  * The server migrates that database itself as it boots. It resolves
- * once `GET /api/v1` answers 200, and throws, naming why, when `go` or the DSN is missing, the
- * build fails, or the server does not come up.
+ * once `GET /api/v1` answers 200, and throws, naming why, when the DSN is missing, a required Go
+ * build fails or cannot run, or the server does not come up.
  *
  * The server runs with NATS off and with trusted header identity (`X-Dispatch-User`) by default.
  * `identity: "cookie-dev-signin"` instead enables cookie identity, loopback-only dev sign-in and
@@ -138,10 +138,11 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     await database.drop();
   };
   try {
-    const binary = options.binary ?? path.join(work, "bin", "dispatch");
+    const bin = path.join(work, "bin");
+    const binary = options.binary ?? path.join(bin, "dispatch");
     if (options.binary === undefined) {
       await buildGoBinaries({
-        bin: path.dirname(binary),
+        bin,
         packages: ["./cmd/dispatch"],
         stack: "Dispatch",
         binaries: "./cmd/dispatch",
@@ -151,6 +152,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     const home = path.join(work, "home");
     mkdirSync(home);
     const log = path.join(work, "dispatch.log");
+    const cookieIdentity = options.identity === "cookie-dev-signin";
     const started = await startOnHeldPort(
       "dispatch",
       "DISPATCH_LISTEN_FD",
@@ -162,11 +164,16 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
           HOME: home,
           DATABASE_URL: database.url,
           DISPATCH_AGENT_TOKEN: token,
-          DISPATCH_IDENTITY:
-            options.identity === "cookie-dev-signin" ? "cookie" : "header:X-Dispatch-User",
-          DISPATCH_IDENTITY_HEADER_TRUSTED: options.identity === "cookie-dev-signin" ? "" : "1",
-          DISPATCH_DEV_SIGNIN: options.identity === "cookie-dev-signin" ? "1" : "",
-          DISPATCH_INSECURE_COOKIE: options.identity === "cookie-dev-signin" ? "1" : "",
+          ...(cookieIdentity
+            ? {
+                DISPATCH_IDENTITY: "cookie",
+                DISPATCH_DEV_SIGNIN: "1",
+                DISPATCH_INSECURE_COOKIE: "1",
+              }
+            : {
+                DISPATCH_IDENTITY: "header:X-Dispatch-User",
+                DISPATCH_IDENTITY_HEADER_TRUSTED: "1",
+              }),
           DISPATCH_NATS_DISABLED: "1",
           // With DISPATCH_LISTEN_FD these name the held socket's address, which the server checks.
           DISPATCH_LISTEN_HOST: "127.0.0.1",
@@ -183,8 +190,8 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
           settings[name] = value;
         }
         return {
-          cwd: ENVOY_MODULE,
           command: [binary],
+          cwd: ENVOY_MODULE,
           env: settings,
           log,
         };

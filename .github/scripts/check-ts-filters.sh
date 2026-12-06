@@ -49,13 +49,14 @@
 # says why they were split out), `envoy_e2e_local`, whose live proof renders
 # with @legion/envoy-client at run time, and `dispatch_two_builds` and `dispatch_two_builds_go`,
 # the two-build job's gates, whose job runs the browser suite against two builds and whose Go
-# step runs this tree's dispatch command. What such a job loads is a runtime closure rather than
-# a tsc program, and stays a hand-kept read of ci_job_reads.py: envoy_client_dep for the
-# dispatch_browser, dispatch_browser_pr, envoy_e2e_local and two-build gates, a read of its own
-# for the stall entries outside envoy_session_stall's count-filters program. Two parts of such closures this check does derive: every file
-# the dispatch command the two-build Go step runs loads, from that command's bundle (the bundles,
-# below), and the share of packages/contracts/src that the two browser gates and the two
-# two-build gates load, from dispatch_ui's programs and that bundle (the listed blocks, below).
+# step runs this tree's dispatch command. Those runtime closures stay hand-kept reads in
+# ci_job_reads.py: envoy_client_dep for the dispatch_browser, dispatch_browser_pr, envoy_e2e_local
+# and two-build gates, and a separate read for envoy_session_stall's other stack entries.
+# Its count-filters program is checked above. Two parts of runtime closures this check does
+# derive: every file the dispatch command the two-build Go step runs loads, from that command's
+# bundle (the bundles, below), and the share of packages/contracts/src that the two browser gates
+# and the two-build gates load, from dispatch_ui's programs and that bundle (the listed blocks,
+# below).
 #
 # THE BUNDLES. A step that runs an entry with Bun loads that entry's runtime closure, which no
 # tsc program of its job lists: the two-build job's Go step runs cmd/dispatch/twobuild_cli_test.go,

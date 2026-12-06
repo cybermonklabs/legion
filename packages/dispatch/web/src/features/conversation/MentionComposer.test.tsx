@@ -29,7 +29,7 @@ import {
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, NetworkError } from "../../api/client";
 import type {
   Agent,
   AgentStateRow,
@@ -1754,6 +1754,43 @@ test("a failed capability read keeps an immediately sent mention as a draft and 
     createComment.mockRestore();
   }
 });
+
+test.each([0, 200])(
+  "offline, a mention sent after %i ms refuses preparation and releases the composer and host",
+  async (draftWait) => {
+    const online = onlineManager.isOnline();
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const states = spyOn(api, "listAgentStates").mockRejectedValue(
+      new NetworkError("/api/v1/agents/states", new TypeError("Failed to fetch"))
+    );
+    const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+    const { queryClient, view } = renderComposer({ beside: <HostHolds />, mutationKey: hostKey });
+    const body = "[@Planner](dispatch://agent/A) please look.";
+    try {
+      act(() => onlineManager.setOnline(false));
+      const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+      await user.click(field);
+      await user.paste(body);
+      await tick(draftWait);
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      await tick(200);
+      expect(screen.getByText("Couldn't send — network error")).toBeInTheDocument();
+      expect(states).toHaveBeenCalled();
+      expect(createComment).not.toHaveBeenCalled();
+      expect(field.value).toBe(body);
+      expect(composerHeld()).toBe(false);
+      expect(screen.getByTestId("host-holds")).toHaveTextContent("Reply free, Back free");
+    } finally {
+      view.unmount();
+      queryClient.clear();
+      onlineManager.setOnline(online);
+      realClock();
+      states.mockRestore();
+      createComment.mockRestore();
+    }
+  }
+);
 
 // An address typed by hand is a draft's name: the registry reads it once the typing rests on it
 // (`useSettled`, as the pills read the draft), not once for each prefix the address passes

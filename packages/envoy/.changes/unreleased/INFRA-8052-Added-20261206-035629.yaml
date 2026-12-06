@@ -16,9 +16,6 @@ body: |-
   `GET /projects/{key}/asks/waiting-count` (the same for one project) and
   `GET /me/asks/by-session` (each session's asks waiting on the caller, its asks whose turn is
   the agent's, and the issue keys of its asks). Each of the new reads is tagged too.
-  The HTTP parity driver lives in `scripts/count-filters/` and runs in the existing
-  `envoy-session-stall` CI job against an isolated real Dispatch with dev sign-in cookies.
-  It executes the web app's own count rules over each caller's HTTP Inbox rows.
 time: 2026-12-06T03:56:29Z
 custom:
   Issue: INFRA-8052

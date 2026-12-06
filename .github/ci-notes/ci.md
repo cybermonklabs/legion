@@ -3307,8 +3307,8 @@ env). In envoy-go-checks they are queued right after the Go cache restore and th
 step that queued it), longest first. Two plain steps stand after the fourth harness's step, when
 the first four hold every slot: the one that generates en_US.UTF-8 where the runner lacks it, and
 the one that pulls the Compose 2.12.2 image the deploy tests take. envoy-session-stall queues its
-fourteen stack suites and the count-filters HTTP driver the same way, after the contracts build they all import and the build of the
-Go commands they build that the go-envoy entry does not hold
+fourteen stack suites and the count-filters HTTP driver the same way, after the contracts build
+they all import and the build of the Go commands they build that the go-envoy entry does not hold
 (#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack).
 
 The envoy-go-race-impossible test step starts its four Go test commands, not shell harnesses,
@@ -4415,7 +4415,6 @@ The job typechecks its own TypeScript program after the contracts build.
 `sessionIssueKeys` or a dependency selects this job as well as a change to the moved driver.
 The pool entry is `packages/envoy/scripts/count-filters/run.ts`; the existing wait step judges
 its verdict and includes its complete `RECORD:` and `PASS:` lines in the job's log.
-
 
 Each of these suites, the role topics and CI-result suites and the role takeover smoke beside
 them starts a stack of its own (test/envoy-stack.ts, test/dispatch-stack.ts,

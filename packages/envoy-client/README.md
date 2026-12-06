@@ -407,11 +407,6 @@ its own. The CLI each row runs is this checkout's entry `bin/dispatch.ts`, or th
 whose absolute path `DISPATCH_CLI_ENTRY` names, such as another tree's build for a negative
 control. A test that uses this stack runs only with `LEGION_E2E_DISPATCH_STACK=1`, and it needs
 `DISPATCH_TEST_DATABASE_URL` and `go` on `PATH`; with the variable set it fails rather than skips.
-The launcher's default is trusted `X-Dispatch-User` header identity.
-`identity: "cookie-dev-signin"` instead enables real cookies, loopback-only dev sign-in and insecure cookies for its plain HTTP origin, as the count-filters HTTP driver needs.
-Its result also exposes `databaseUrl`, the isolated database the stack owns, for seed writes no HTTP route exposes.
-`binary` runs an existing Dispatch binary instead of building this checkout, for a negative control; the launcher still owns its database, port, readiness and cleanup.
-
 So, to run them here:
 
 ```sh
@@ -421,6 +416,11 @@ LEGION_E2E_DISPATCH_STACK=1 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   src/__tests__/moved-approval-advice.live.test.ts src/__tests__/comment-mention.live.test.ts \
   src/__tests__/result-role.live.test.ts
 ```
+
+The launcher's default is trusted `X-Dispatch-User` header identity.
+`identity: "cookie-dev-signin"` instead enables real cookies, loopback-only dev sign-in and insecure cookies for its plain HTTP origin, as the count-filters HTTP driver needs.
+Its result also exposes `databaseUrl`, the isolated database the stack owns, for seed writes no HTTP route exposes.
+`binary` runs an existing Dispatch binary instead of building this checkout, for a negative control; the launcher still owns its database, port, readiness and cleanup.
 
 CI runs each in `ci.yaml`'s `envoy-session-stall` job, which is the one lane of this package with
 both a PostgreSQL and a Go.

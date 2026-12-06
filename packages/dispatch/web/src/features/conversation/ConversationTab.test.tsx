@@ -2348,6 +2348,48 @@ test.each([
   }
 );
 
+test("a mention's Retry write keeps the stored recipient title when no session is listed", async () => {
+  const user = userEvent.setup();
+  const body = "[**@Plan &amp; Ship**](dispatch://agent/worker-session) please look.";
+  const stored = {
+    ...comment("comment-1", {
+      body,
+      deliveries: [mentionAttempt({ error: "no live session worker" })],
+    }),
+    body_tree: displayTree(body),
+  };
+  const stub = stubLists({ agents: [], comments: [stored] });
+  const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+  const answer = Promise.withResolvers<CommentDelivery>();
+  const createCommentDelivery = spyOn(api, "createCommentDelivery").mockReturnValue(answer.promise);
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+  try {
+    const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    await waitFor(() => expect(list).toHaveTextContent("Plan & Ship · failed"));
+    await user.click(within(list).getByRole("button", { name: "Retry" }));
+    expect(
+      writesOf(queryClient)
+        .rows()
+        .map((write) => write.label)
+    ).toEqual([expect.stringContaining("Plan & Ship")]);
+    expect(createCommentDelivery).toHaveBeenCalledWith(
+      "comment-1",
+      "session:worker-session",
+      "steer",
+      keyedAttempt
+    );
+  } finally {
+    await act(async () =>
+      answer.resolve(mentionAttempt({ attempt: 2, error: null, state: "sent" }))
+    );
+    view.unmount();
+    createCommentDelivery.mockRestore();
+    stub.restore();
+    known.mockRestore();
+  }
+});
+
 test("a comment-delivery retry disables when the target no longer advertises the failed mode", async () => {
   const stub = stubLists({
     agents: [agent("worker-session", "Worker")],

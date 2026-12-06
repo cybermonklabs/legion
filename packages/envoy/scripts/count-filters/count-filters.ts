@@ -6,7 +6,15 @@ import { readFileSync } from "node:fs";
 import { INBOX_THREAD_KINDS } from "@legion/contracts";
 import { SQL } from "bun";
 
-import { type Result, routeUrl } from "../../../dispatch/web/src/api/paths";
+import {
+  type Body,
+  type Op,
+  type PathParams,
+  type PathsOf,
+  type Query,
+  type Result,
+  routeUrl,
+} from "../../../dispatch/web/src/api/paths";
 import type { Actor, InboxRow } from "../../../dispatch/web/src/api/types";
 import { sessionIssueKeys } from "../../../dispatch/web/src/features/agents/agent-search";
 import { tallyBySession } from "../../../dispatch/web/src/features/agents/ask-tally";
@@ -62,12 +70,31 @@ interface Person {
   readonly login: string;
 }
 
-/** The same plain fetch pattern as envoy-client's server tests, with real cookies for people. */
-async function request<T>(
+type Caller = Person | { readonly actor: Actor };
+
+function call<M extends "get" | "post" | "patch", P extends PathsOf<M>>(
+  method: M,
+  pattern: P,
+  args: {
+    params: PathParams<Op<P, M>>;
+    body?: Body<P, M> & object;
+    query?: Query<P, M>;
+  },
+  caller: Caller
+): Promise<Result<P, M>> {
+  return exchange(
+    method.toUpperCase(),
+    routeUrl(pattern, args.params, args.query),
+    args.body,
+    caller
+  );
+}
+
+async function exchange<T>(
   method: string,
   route: string,
   body: object | undefined,
-  caller: Person | { readonly actor: Actor }
+  caller: Caller
 ): Promise<T> {
   const agent = "actor" in caller;
   const response = await fetch(new URL(route, server), {
@@ -179,10 +206,10 @@ for (const letter of projectLetters) {
   // The create names P, whom the projects table's trigger projects_owner_from_default makes the
   // owner, and never Q: an owner sees a private project whatever its list says.
   await seed(`create ${letter} (${key})`, () =>
-    request<Result<"/api/v1/projects", "post">>(
-      "POST",
-      routeUrl("/api/v1/projects", {}),
-      { default_assignee: P.login, key, name: `Count filters ${letter}` },
+    call(
+      "post",
+      "/api/v1/projects",
+      { params: {}, body: { default_assignee: P.login, key, name: `Count filters ${letter}` } },
       bearer
     )
   );
@@ -194,10 +221,13 @@ pass(
 
 async function fileIssue(project: string, title: string, assignee?: Person): Promise<string> {
   const issue = await seed(`file "${title}" in ${project}`, () =>
-    request<Result<"/api/v1/issues", "post">>(
-      "POST",
-      routeUrl("/api/v1/issues", {}),
-      { project, title, ...(assignee === undefined ? {} : { assignee: assignee.login }) },
+    call(
+      "post",
+      "/api/v1/issues",
+      {
+        params: {},
+        body: { project, title, ...(assignee === undefined ? {} : { assignee: assignee.login }) },
+      },
       bearer
     )
   );
@@ -206,10 +236,10 @@ async function fileIssue(project: string, title: string, assignee?: Person): Pro
 
 async function openAsk(issue: string, session: string, question: string): Promise<string> {
   const ask = await seed(`open an ask on ${issue} as ${session}`, () =>
-    request<Result<"/api/v1/issues/{key}/asks", "post">>(
-      "POST",
-      routeUrl("/api/v1/issues/{key}/asks", { key: issue }),
-      { options: [{ label: "Yes" }, { label: "No" }], question },
+    call(
+      "post",
+      "/api/v1/issues/{key}/asks",
+      { params: { key: issue }, body: { options: [{ label: "Yes" }, { label: "No" }], question } },
       asSession(session)
     )
   );
@@ -237,18 +267,21 @@ const asks = {
   publicOfQ: await openAsk(issues.publicOfQ, sessions.forQ, "Who signs it off?"),
 };
 await seed("P answers an ask", () =>
-  request<Result<"/api/v1/asks/{id}/answer", "post">>(
-    "POST",
-    routeUrl("/api/v1/asks/{id}/answer", { id: asks.answered }),
-    { expected_edited_at: null, selected: ["Yes"] },
+  call(
+    "post",
+    "/api/v1/asks/{id}/answer",
+    { params: { id: asks.answered }, body: { expected_edited_at: null, selected: ["Yes"] } },
     P
   )
 );
 await seed("a session hands an ask's turn to itself", () =>
-  request<Result<"/api/v1/issues/{key}/comments", "post">>(
-    "POST",
-    routeUrl("/api/v1/issues/{key}/comments", { key: issues.publicOfP }),
-    { ask_id: asks.agentTurn, body: "Still working on it.", turn: "agent" },
+  call(
+    "post",
+    "/api/v1/issues/{key}/comments",
+    {
+      params: { key: issues.publicOfP },
+      body: { ask_id: asks.agentTurn, body: "Still working on it.", turn: "agent" },
+    },
     asSession(sessions.agentTurn)
   )
 );
@@ -256,10 +289,10 @@ await seed("a session hands an ask's turn to itself", () =>
 // on this server (api.RepairIssueAsks withdraws any a close by an older release left open), so
 // the ask that was open when its issue closed is the closed issue's ask the check leaves out.
 await seed(`close ${issues.closed}`, () =>
-  request<Result<"/api/v1/issues/{key}", "patch">>(
-    "PATCH",
-    routeUrl("/api/v1/issues/{key}", { key: issues.closed }),
-    { status: "done" },
+  call(
+    "patch",
+    "/api/v1/issues/{key}",
+    { params: { key: issues.closed }, body: { status: "done" } },
     P
   )
 );
@@ -283,12 +316,7 @@ const wanted: readonly {
 ];
 for (const want of wanted) {
   const { ask } = await seed(`read ${want.what}`, () =>
-    request<Result<"/api/v1/asks/{id}", "get">>(
-      "GET",
-      routeUrl("/api/v1/asks/{id}", { id: want.id }),
-      undefined,
-      bearer
-    )
+    call("get", "/api/v1/asks/{id}", { params: { id: want.id } }, bearer)
   );
   if (
     ask.state !== want.state ||
@@ -308,12 +336,7 @@ for (const want of wanted) {
   }
 }
 const closedIssue = await seed(`read ${issues.closed}`, () =>
-  request<Result<"/api/v1/issues/{key}", "get">>(
-    "GET",
-    routeUrl("/api/v1/issues/{key}", { key: issues.closed }),
-    undefined,
-    bearer
-  )
+  call("get", "/api/v1/issues/{key}", { params: { key: issues.closed } }, bearer)
 );
 if (!closedIssue.closed_at) {
   fail(
@@ -334,23 +357,25 @@ pass(
  *  theirs. */
 async function unreadThread(person: Person, issue: string, body: string): Promise<string> {
   const root = await seed(`${person.letter} writes on ${issue}`, () =>
-    request<Result<"/api/v1/issues/{key}/comments", "post">>(
-      "POST",
-      routeUrl("/api/v1/issues/{key}/comments", { key: issue }),
-      { body },
+    call(
+      "post",
+      "/api/v1/issues/{key}/comments",
+      { params: { key: issue }, body: { body } },
       person
     )
   );
   await seed(`a session replies to ${person.letter} on ${issue}`, () =>
-    request<Result<"/api/v1/issues/{key}/comments", "post">>(
-      "POST",
-      routeUrl("/api/v1/issues/{key}/comments", { key: issue }),
-      { body: "Yes.", reply_to: root.id },
+    call(
+      "post",
+      "/api/v1/issues/{key}/comments",
+      { params: { key: issue }, body: { body: "Yes.", reply_to: root.id } },
       asSession(sessions.replier)
     )
   );
   return root.id;
 }
+
+const threadKinds = INBOX_THREAD_KINDS.join(",");
 
 /** `person`'s two threads, each written by them and since replied to by a session: one left
  *  unread, and one they dismiss. */
@@ -358,12 +383,7 @@ async function seedThreads(person: Person): Promise<{ dismissed: string; unread:
   const unread = await unreadThread(person, issues.unreadThreads, "Are the notes current?");
   const dismissed = await unreadThread(person, issues.dismissedThreads, "Are these still needed?");
   const before = await seed(`read ${person.letter}'s unread threads`, () =>
-    request<Result<"/api/v1/me/replies", "get">>(
-      "GET",
-      routeUrl("/api/v1/me/replies", {}, { kind: INBOX_THREAD_KINDS.join(",") }),
-      undefined,
-      person
-    )
+    call("get", "/api/v1/me/replies", { params: {}, query: { kind: threadKinds } }, person)
   );
   const held = (before.rows ?? []).map((row) => row.thread_id);
   if (!held.includes(unread) || !held.includes(dismissed)) {
@@ -375,10 +395,13 @@ async function seedThreads(person: Person): Promise<{ dismissed: string; unread:
     );
   }
   const { dismissed: changed } = await seed(`${person.letter} dismisses a thread`, () =>
-    request<Result<"/api/v1/me/inbox/dismiss", "post">>(
-      "POST",
-      routeUrl("/api/v1/me/inbox/dismiss", {}),
-      { dismiss_through: new Date().toISOString(), issue: issues.dismissedThreads },
+    call(
+      "post",
+      "/api/v1/me/inbox/dismiss",
+      {
+        params: {},
+        body: { dismiss_through: new Date().toISOString(), issue: issues.dismissedThreads },
+      },
       person
     )
   );
@@ -399,14 +422,21 @@ pass(
 // one transaction on the server's database: the statement access.SetVisibility makes, and the row
 // access.AddPrincipal writes, which it would refuse for a login with no `@`. The column checks only
 // that the principal is lowercase, and the read rule compares it with the viewer's login.
-const access = await seed("make X private, list P and read X's access back", async () => {
+const {
+  owner,
+  visibility,
+  listed,
+  p_added_by: addedBy,
+  p_actor_type: actorType,
+  q_in_a_group: qInAGroup,
+} = await seed("make X private, list P and read X's access back", async () => {
   const sql = new SQL(databaseUrl);
   try {
     await sql.begin(async (transaction) => {
       await transaction`update projects set visibility = 'private' where key = ${projects.X}`;
       await transaction`
         insert into project_access (project_key, principal_kind, principal, added_by)
-        values (${projects.X}, 'person', ${P.login}, ${JSON.stringify({ id: P.login, kind: "user" })})
+        values (${projects.X}, 'person', ${P.login}, ${{ id: P.login, kind: "user" }})
       `;
     });
     const rows = await sql<
@@ -414,6 +444,8 @@ const access = await seed("make X private, list P and read X's access back", asy
         owner: string;
         visibility: string;
         listed: string;
+        p_added_by: unknown;
+        p_actor_type: string | null;
         q_in_a_group: boolean;
       }[]
     >`
@@ -421,6 +453,12 @@ const access = await seed("make X private, list P and read X's access back", asy
         coalesce((select string_agg(a.principal_kind || ':' || a.principal, ' '
           order by a.principal_kind, a.principal)
           from project_access a where a.project_key = p.key), '') as listed,
+        (select a.added_by from project_access a
+          where a.project_key = p.key and a.principal_kind = 'person'
+            and a.principal = ${P.login}) as p_added_by,
+        (select jsonb_typeof(a.added_by) from project_access a
+          where a.project_key = p.key and a.principal_kind = 'person'
+            and a.principal = ${P.login}) as p_actor_type,
         exists (select 1 from project_access a
           join access_group_members m on m.group_name = a.principal
           where a.project_key = p.key and a.principal_kind = 'group'
@@ -433,18 +471,21 @@ const access = await seed("make X private, list P and read X's access back", asy
     await sql.close();
   }
 });
-const { owner, visibility, listed, q_in_a_group: qInAGroup } = access;
 const principals = listed === "" ? [] : listed.split(" ");
 const observedAccess =
   `owner ${owner || "(none)"}, visibility ${visibility || "(none)"}, listed ` +
-  `${principals.join(" ") || "(nobody)"}, Q in a listed group: ${qInAGroup ? "yes" : "no"}`;
+  `${principals.join(" ") || "(nobody)"}, Q in a listed group: ${qInAGroup ? "yes" : "no"}, ` +
+  `P's added_by (${actorType}): ${JSON.stringify(addedBy)}`;
 if (
   visibility !== "private" ||
   owner !== P.login ||
   !principals.includes(`person:${P.login}`) ||
   owner === Q.login ||
   principals.includes(`person:${Q.login}`) ||
-  qInAGroup
+  qInAGroup ||
+  actorType !== "object" ||
+  stringField(addedBy, "id") !== P.login ||
+  stringField(addedBy, "kind") !== "user"
 ) {
   fail("seed", "X", observedAccess);
 }
@@ -473,8 +514,6 @@ async function read(person: Person, path: string): Promise<Read> {
     fail("read", request, error instanceof Error ? error.message : String(error));
   }
 }
-
-const threadKinds = INBOX_THREAD_KINDS.join(",");
 
 async function readsOf(person: Person) {
   const perProject = async (path: (key: string) => string) => ({
