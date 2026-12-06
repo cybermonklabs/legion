@@ -92,11 +92,16 @@ log=${LEGION_TESTPG_LOG:-$dir/server.log}
 superuser=$(id -un)
 
 # max_connections is what the server allows: testlimits.ServerConnections
-# (packages/envoy/internal/dispatch/testlimits), what a Dispatch test suite needs beyond the
-# superuser reserve, plus the 3 slots Postgres reserves for superusers by default, since this
-# script leaves superuser_reserved_connections at its default. A shell script cannot read the Go
-# constant, so it holds the sum, and packages/envoy/internal/dispatch/testlimits/testlimits_test.go
-# fails when the two differ.
+# (packages/envoy/internal/dispatch/testlimits), eight Dispatch processes at production's pool
+# sizes and the suite's own clients, plus the 3 slots Postgres reserves for superusers by default,
+# since this script leaves superuser_reserved_connections at its default. A shell script cannot
+# read the Go constant, so it holds the sum, and
+# packages/envoy/internal/dispatch/testlimits/testlimits_test.go fails when the two differ.
+# A test process also holds the test hooks' listener, so this is less than
+# testlimits.FullSizeServerConnections plus the reserve: here requireConnectionCeiling
+# (packages/envoy/cmd/dispatch/connection_ceiling_test.go) answers each start a connection budget
+# (testlimits.PoolBudget), and the rows that need production's pool sizes refuse by name
+# (requireProductionPools).
 max_connections=1015
 
 # printf, not echo: dash's echo reads a backslash sequence in its text, and a message may name a
