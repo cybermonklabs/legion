@@ -716,11 +716,14 @@ export function listItems(body: unknown): number | null {
 }
 
 /** What became of the answer to one request of a list read: the items it held, or no count. An
- *  answer goes uncounted where its request failed, its body could not be read, or the body holds
- *  no list; `crashedAt` names where the requesting page's renderer crashed, where that crash is
- *  what kept the answer from being read (`unreadAnswer`). */
+ *  answer goes uncounted where its request failed, the body holds no list, or its body could not
+ *  be read and was not counted from the measure's own read of the same request; `crashedAt` names
+ *  where the requesting page's renderer crashed, where that crash is what kept the answer from
+ *  being read (`unreadAnswer`). `readBy: "measure"` marks an answer counted from the measure's own
+ *  read of the request as the tab's viewer (`measureListAnswer`), not from the body the tab
+ *  received, which Chromium kept no more. */
 export type ListAnswer =
-  | { readonly itemsAnswered: number }
+  | { readonly itemsAnswered: number; readonly readBy?: "measure" }
   | { readonly itemsAnswered: null; readonly crashedAt?: CrashWhere };
 
 /** One request of a list read a page made, and what became of its answer. */
@@ -738,6 +741,22 @@ export function listAnswerOf(text: string): ListAnswer {
   // This counts a captured response body, not changing page state.
   const items = listItems(body);
   return items === null ? { itemsAnswered: null } : { itemsAnswered: items };
+}
+
+/** The answer of a list request that arrived to a page still read but whose body could not be
+ *  read, counted from `answer`: the measure's own read of the same path, query and display
+ *  headers as the tab's viewer (`readAsTheTab`), or undefined where that read threw. Chromium
+ *  keeps at most 20 MB of one response body for a DevTools session (`kDefaultResourceBufferSize`,
+ *  third_party/blink/renderer/core/inspector/inspector_network_agent.cc), and Playwright enables
+ *  the network domain with no larger buffer, so a list answer whose body is larger finishes with
+ *  no failure and no crash and still holds no body to read. An answer of 200 that holds a list is
+ *  counted, marked as the measure's read, which `judgeLists` lists apart; a refusal, a body that
+ *  holds no list, or a read that threw leaves it uncounted, with no crash as its cause, since its
+ *  page was still read when its body was lost. */
+export function measureListAnswer(answer: TabAnswer | undefined): ListAnswer {
+  if (answer === undefined || answer.status !== 200) return { itemsAnswered: null };
+  const items = listItems(answer.body);
+  return items === null ? { itemsAnswered: null } : { itemsAnswered: items, readBy: "measure" };
 }
 
 /** The answer of a list request that went unread, taken at the moment its read failed or was cut
@@ -758,6 +777,8 @@ interface ListTally {
   /** The most items one answer held; null where no answer was counted. */
   most: number | null;
   uncounted: number;
+  /** How many answers were counted from the measure's own read of the request (`readBy`). */
+  measureRead: number;
   /** Where the page's renderer crashed, or undefined for no crash, for each uncounted answer. */
   readonly causes: Set<CrashWhere | undefined>;
 }
@@ -767,17 +788,23 @@ interface ListTally {
  *  and the most items one answer held. A read with any answer left uncounted is UNKNOWN for its
  *  page, naming the read, however many of its other answers were counted, since an uncounted
  *  answer may have held more than 200 items: its cause is the page's renderer crash only where
- *  that crash kept every uncounted answer of the read unread. UNKNOWN where no page read any of
- *  the families. */
+ *  that crash kept every uncounted answer of the read unread. An answer counted from the
+ *  measure's own read of its request as the tab's viewer, where Chromium's 20 MB DevTools buffer
+ *  kept no body of the tab's answer (`measureListAnswer`), counts as any other answer, and each
+ *  page's read with any such answer is listed apart, naming how many, since its count is the
+ *  server's answer to the measure and not the body the tab received. UNKNOWN where no page read
+ *  any of the families. */
 export function judgeLists(reads: readonly ListRead[]): GroupVerdict {
   const breaches: Breach[] = [];
   const unknowns: GroupUnknown[] = [];
+  const listedApart: string[] = [];
   const byRead = new Map<string, ListTally>();
   for (const read of reads) {
     if (listFamilyOf(read.key) === undefined) continue;
     const id = `${read.page} ${read.key}`;
     const seen: ListTally = byRead.get(id) ?? {
       causes: new Set<CrashWhere | undefined>(),
+      measureRead: 0,
       most: null,
       read,
       requests: 0,
@@ -789,10 +816,11 @@ export function judgeLists(reads: readonly ListRead[]): GroupVerdict {
       seen.causes.add(read.crashedAt);
     } else {
       seen.most = Math.max(seen.most ?? 0, read.itemsAnswered);
+      if (read.readBy === "measure") seen.measureRead += 1;
     }
     byRead.set(id, seen);
   }
-  for (const { causes, most, read, requests, uncounted } of byRead.values()) {
+  for (const { causes, measureRead, most, read, requests, uncounted } of byRead.values()) {
     const family = listFamilyOf(read.key);
     const limit = parseReadKey(read.key).url.searchParams.get("limit");
     const asked = limit === null ? Number.NaN : Number(limit);
@@ -832,6 +860,11 @@ export function judgeLists(reads: readonly ListRead[]): GroupVerdict {
             }
       );
     }
+    if (measureRead > 0) {
+      listedApart.push(
+        `${read.page} ${read.key}: ${measureRead} of ${requests} answers counted from the measure's own read of the same request as the tab's viewer, since Chromium kept no body of the tab's answer: its 20 MB DevTools buffer`
+      );
+    }
   }
   if (byRead.size === 0) {
     unknowns.push({
@@ -841,7 +874,7 @@ export function judgeLists(reads: readonly ListRead[]): GroupVerdict {
       why: "no page read any of the bounded lists",
     });
   }
-  return verdict("lists", breaches, unknowns);
+  return verdict("lists", breaches, unknowns, listedApart);
 }
 
 // ---------------------------------------------------------------------------------------------

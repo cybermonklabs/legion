@@ -87,6 +87,7 @@ import {
   type LostTab,
   listAnswerOf,
   listFamilyOf,
+  measureListAnswer,
   type OwnerIssueRead,
   ownerIssueRead,
   ownerOfRead,
@@ -1024,9 +1025,13 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
         if (!isListRequest(request)) return;
         // The answer's count, or the want of one, is taken now, as its read ends: an answer that
         // went unread takes the page's loss as it stands at this moment (`unreadAnswer`). A
-        // request that failed brought no answer to read; a tab the measure closed, crashed or
-        // stopped answering, may no longer answer for its request; and Chromium may no longer
-        // hold the answer's body.
+        // request that failed brought no answer to read, and a tab the measure closed, crashed or
+        // stopped answering, may no longer answer for its request. Chromium keeps at most 20 MB of
+        // one body for the DevTools session Playwright reads it through
+        // (`kDefaultResourceBufferSize`, inspector_network_agent.cc), so an answer that arrived to
+        // a page still read may hold no body to read: that one is counted from the measure's own
+        // read of the same request as the tab's viewer, the reader every tab is signed in as
+        // (`measureListAnswer`).
         if (failed) {
           listAnswers.set(requestId, unreadAnswer(lossOf(name)));
           return;
@@ -1036,10 +1041,20 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
           throw error;
         });
         const text = await response?.text().catch(() => undefined);
-        listAnswers.set(
-          requestId,
-          text === undefined ? unreadAnswer(lossOf(name)) : listAnswerOf(text)
-        );
+        if (text !== undefined) {
+          listAnswers.set(requestId, listAnswerOf(text));
+          return;
+        }
+        const loss = lossOf(name);
+        if (loss !== undefined || response === null) {
+          listAnswers.set(requestId, unreadAnswer(loss));
+          return;
+        }
+        const url = new URL(request.url());
+        const answered = await api
+          .readAsTheTab(`${url.pathname}${url.search}`, subjects.reader, request.headers())
+          .catch(() => undefined);
+        listAnswers.set(requestId, measureListAnswer(answered));
       })();
       pending.push(done);
     };

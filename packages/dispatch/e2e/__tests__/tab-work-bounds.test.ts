@@ -27,6 +27,7 @@ import {
   listAnswerOf,
   listFamilyOf,
   listItems,
+  measureListAnswer,
   type OwnerIssues,
   ownerIssueRead,
   ownerOfRead,
@@ -768,6 +769,78 @@ describe("lists", () => {
     expect(listAnswerOf('{"items":[1,2],"total":2}')).toStrictEqual({ itemsAnswered: 2 });
     expect(listAnswerOf("<html>Bad gateway</html>")).toStrictEqual({ itemsAnswered: null });
     expect(listAnswerOf('{"error":"internal"}')).toStrictEqual({ itemsAnswered: null });
+  });
+
+  /** The board's reads of its project's issues, and what the `lists` group lists apart of a read
+   *  of them that the measure counted from its own read. */
+  const BOARD_FAMILY = "the project's issues, which the board reads";
+  const BOARD_ALL = "GET /api/v1/issues?project=SHAPE";
+  const BOARD_200 = "GET /api/v1/issues?limit=200&project=SHAPE";
+  const measuredApart = (key: string, measured: number, requests: number) =>
+    `board ${key}: ${measured} of ${requests} answers counted from the measure's own read of the same request as the tab's viewer, since Chromium kept no body of the tab's answer: its 20 MB DevTools buffer`;
+
+  test("an answer Chromium kept no body of, counted from the measure's own read as the tab's viewer, breaches as any counted answer and is listed apart", () => {
+    const answer = measureListAnswer({ body: new Array(63_690).fill({}), status: 200 });
+    expect(answer).toStrictEqual({ itemsAnswered: 63_690, readBy: "measure" });
+    const verdict = judgeLists([{ ...answer, key: BOARD_ALL, page: "board" }]);
+    expect(verdict.breaches.map((item) => [item.page, item.read, item.why, item.count])).toEqual([
+      ["board", BOARD_ALL, `a read of ${BOARD_FAMILY} with no limit`, 1],
+      ["board", BOARD_ALL, `${BOARD_FAMILY} answered more than 200 items`, 63_690],
+    ]);
+    expect(verdict.unknowns).toEqual([]);
+    expect(verdict.listedApart).toEqual([measuredApart(BOARD_ALL, 1, 1)]);
+    // A list an object holds is counted as the tab's own body is.
+    expect(measureListAnswer({ body: { issues: [1, 2], total: 2 }, status: 200 })).toStrictEqual({
+      itemsAnswered: 2,
+      readBy: "measure",
+    });
+  });
+
+  test("an answer the measure's own read could not count stays uncounted, with no cause: a refusal, a body that holds no list, and a read that threw", () => {
+    const answers = [
+      // A refusal is no count, even where its body holds a list.
+      { body: { error: "forbidden", fields: [] }, status: 403 },
+      { body: { login: "alice" }, status: 200 },
+      { body: "<html>Bad gateway</html>", status: 200 },
+      undefined,
+    ];
+    for (const answered of answers) {
+      const answer = measureListAnswer(answered);
+      expect(answer).toStrictEqual({ itemsAnswered: null });
+      const verdict = judgeLists([{ ...answer, key: BOARD_200, page: "board" }]);
+      expect(verdict.breaches).toEqual([]);
+      expect(verdict.unknowns).toStrictEqual([
+        {
+          classType: null,
+          group: "lists",
+          page: "board",
+          why: `${BOARD_FAMILY}: 1 of 1 answers to ${BOARD_200} went uncounted`,
+        },
+      ]);
+      expect(verdict.listedApart).toEqual([]);
+    }
+  });
+
+  test("a read with one answer the tab's body counted and one the measure's own read counted lists apart only the measure's, and judges both", () => {
+    const tabCounted: ListRead = { itemsAnswered: 40, key: BOARD_200, page: "board" };
+    const measured: ListRead = {
+      ...measureListAnswer({ body: new Array(250).fill({}), status: 200 }),
+      key: BOARD_200,
+      page: "board",
+    };
+    for (const reads of [
+      [tabCounted, measured],
+      [measured, tabCounted],
+    ]) {
+      const verdict = judgeLists(reads);
+      expect(verdict.breaches.map((item) => [item.read, item.why, item.count])).toEqual([
+        [BOARD_200, `${BOARD_FAMILY} answered more than 200 items`, 250],
+      ]);
+      expect(verdict.unknowns).toEqual([]);
+      expect(verdict.listedApart).toEqual([measuredApart(BOARD_200, 1, 2)]);
+    }
+    // A read every answer of which the tab's body counted is listed apart by no page.
+    expect(judgeLists([tabCounted, tabCounted]).listedApart).toEqual([]);
   });
 });
 
