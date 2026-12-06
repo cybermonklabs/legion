@@ -348,7 +348,7 @@ func TestATasksBookmarkIsRefusedWithTheWaysOutThatKeepItsBranch(t *testing.T) {
 			local := l.moveTaskBookmark(t, "")
 			runSetup(t, l.req.StateDir, "git", "--git-dir="+l.run.remote, "update-ref", "-d", "refs/heads/"+branch)
 			return "Bookmark " + branch + " is conflicted (adds " + local + "; removes " + l.head + "), one side a deletion; workspace " + l.task.Dir +
-				" was not created. Keep its added commit: " + wayOut(l.task.Clone, "bookmark", "set", jjString(branch), "-r", local)
+				" was not created. Keep its added commit: " + wayOut(l.task.Clone, "bookmark", "set", jjString(branch), "-r", byCommitID(local))
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

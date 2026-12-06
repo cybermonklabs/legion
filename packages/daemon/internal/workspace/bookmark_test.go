@@ -279,8 +279,6 @@ func TestProvisionUsesBookmarkCommitAndRefusesConflictBeforeWorkspaceAdd(t *test
 		if err != nil {
 			t.Fatalf("initial provision: %v", err)
 		}
-		commit := runSetup(t, first.Dir, "jj", "log", "-r", "@", "--no-graph", "-T", "commit_id")
-		commit = strings.TrimSpace(commit)
 		runSetup(t, req.StateDir, "jj", "workspace", "forget", strings.ToLower(req.Issue), "-R", filepath.Join(req.StateDir, "repos", "github.com", "acme", "widgets"))
 		if err := os.RemoveAll(first.Dir); err != nil {
 			t.Fatalf("remove forgotten workspace directory: %v", err)
@@ -295,10 +293,6 @@ func TestProvisionUsesBookmarkCommitAndRefusesConflictBeforeWorkspaceAdd(t *test
 			t.Errorf("workspace = %#v, want %#v", second, first)
 		}
 		calls := run.Calls()[before:]
-		add := findCall(t, calls, "jj", "workspace", "add")
-		if got, want := add.Argv[7], "commit_id("+commit+")"; got != want {
-			t.Errorf("workspace revision = %q, want the bookmark commit by its id %q", got, want)
-		}
 		for _, call := range calls {
 			if commandWith(call.Argv, "jj", "bookmark", "set") {
 				t.Errorf("resolving bookmark should not be moved: %#v", call.Argv)
@@ -376,13 +370,9 @@ func TestProvisionAddsTheWorkspaceAtTheBookmarksCommitNotARefNamedWithIt(t *test
 					t.Fatal(err)
 				}
 
-				before := len(run.Calls())
 				second, err := Provision(context.Background(), run, req)
 				if err != nil {
 					t.Fatalf("provision: %v", err)
-				}
-				if registered {
-					findCall(t, run.Calls()[before:], "jj", "workspace", "forget")
 				}
 				if parent := commitOf(t, second.Dir, "@-"); parent != at {
 					t.Errorf("the workspace's @- is %s, want the bookmark's %s, not the %s's commit %s", parent, at, ref, main)

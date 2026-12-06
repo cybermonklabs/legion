@@ -246,7 +246,7 @@ func undescribedMove(ctx context.Context, run Runner, workspace Workspace, local
 // given the first alone: it has no default branch to start at, and its branch holds the task's
 // commits.
 func conflictRefusal(workspace Workspace, local, origin bookmarkRow) error {
-	keep, commit := "its added commit", local.added[0]
+	keep, commit := "its added commit", byCommitID(local.added[0])
 	if len(local.added) > 1 {
 		keep, commit = "one of its added commits", "<commit>"
 	}
@@ -541,7 +541,7 @@ func Remove(ctx context.Context, run Runner, workspace Workspace, store sync.Loc
 	}
 	if registered {
 		if len(commits) > 0 {
-			if _, err := runCheckedOnClone(ctx, run, cloneDir, "abandon", "-r", strings.Join(commits, " | ")); err != nil {
+			if _, err := runCheckedOnClone(ctx, run, cloneDir, "abandon", "-r", byCommitID(commits...)); err != nil {
 				return err
 			}
 		}
