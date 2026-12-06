@@ -19569,10 +19569,7 @@
             "items": {
               "$ref": "#/components/schemas/LensKindRead"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": "array"
           },
           "marks": {
             "description": "elements of the installed block schema, each as packages/contracts/schemas/block-schema.schema.json declares it: a node or a mark of the Proof schema, or a typed block",
@@ -19594,10 +19591,7 @@
             "items": {
               "$ref": "#/components/schemas/StoreTypeRead"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": "array"
           },
           "types": {
             "description": "elements of the installed block schema, each as packages/contracts/schemas/block-schema.schema.json declares it: a node or a mark of the Proof schema, or a typed block",

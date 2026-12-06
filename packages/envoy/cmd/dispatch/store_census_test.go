@@ -1499,7 +1499,7 @@ func readOnlySession(t *testing.T, ctx context.Context, databaseURL string) stri
 // decodeRead drops `as_of` from both answers (withoutTheMomentOfTheRead). GET
 // /api/v1/issues/{key}/references, the one read here that answers graph nodes and closure members,
 // answers four fields beside the older build's: each node's state and visibility, and each
-// member's address and kind, which the model marks `required:"false"` for the release before.
+// member's address and kind, which the model marks optional (`omitempty`) for the release before.
 // withoutTheAddedFields removes those four from this build's answer, and one that is missing or
 // holds another value than this build's rule gives fails the run. Every other difference fails,
 // printing both answers.

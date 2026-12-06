@@ -2401,14 +2401,15 @@ type IssueCoverage struct {
 // whole content as a tree. State is the node state the store holds for the requirement's block
 // (graphstore.NodeStates), live where it holds no row: a requirement at proposed is a question
 // still open, which raises no gap (spec requirement r-proposed). A server of the release before
-// answers no State during a roll, so the OpenAPI document marks it optional (`required:"false"`)
-// and a reader takes a requirement that carries none as live.
+// answers no State during a roll, so the OpenAPI document marks it optional (`omitempty`, which
+// drops no State of this build, every requirement holding one) and a reader takes a requirement
+// that carries none as live.
 type RequirementCoverage struct {
 	BlockID   string      `json:"block_id"`
 	Ref       string      `json:"ref"`
 	Text      string      `json:"text"`
 	TextTree  DisplayTree `json:"text_tree,omitempty"`
-	State     string      `json:"state" enum:"live,gone,proposed,settled,overtaken" required:"false"`
+	State     string      `json:"state,omitempty" enum:"live,gone,proposed,settled,overtaken"`
 	Checks    int         `json:"checks"`
 	PlanTasks int         `json:"plan_tasks"`
 	Gaps      []string    `json:"gaps"`
@@ -4721,12 +4722,13 @@ type ReferenceVia struct {
 // conversion moves the address of the document it retires to the lens it writes in its place.
 // Artifact is then that retired document, whose versions stay readable. It stays for the clients
 // that read members, beside Links. A server of the release before answers neither Kind nor
-// Address during a roll, so the OpenAPI document marks them optional (`required:"false"`) and a
-// reader takes a member that carries neither as the document Artifact names.
+// Address during a roll, so the OpenAPI document marks them optional (`omitempty`, which drops
+// neither from a member of this build, every member holding both) and a reader takes a member that
+// carries neither as the document Artifact names.
 type ReferenceMember struct {
 	Artifact Artifact     `json:"artifact"`
-	Kind     string       `json:"kind" enum:"artifact,lens" required:"false"`
-	Address  string       `json:"address" required:"false"`
+	Kind     string       `json:"kind,omitempty" enum:"artifact,lens"`
+	Address  string       `json:"address,omitempty"`
 	Depth    int          `json:"depth"`
 	Via      ReferenceVia `json:"via"`
 }
@@ -4792,8 +4794,9 @@ type ArtifactReferences struct {
 // VisibilityAuthor), which are live and project for a node the store holds no row of. A node
 // reserved for its author reaches that author alone, so only its author reads Visibility author.
 // Every answer of this build carries both, but a server of the release before answers the same
-// reads without them during a roll, so the OpenAPI document marks them optional
-// (`required:"false"`) and a reader takes a node that carries neither as live and project.
+// reads without them during a roll, so the OpenAPI document marks them optional (`omitempty`,
+// which drops neither from a node of this build, every node holding both) and a reader takes a
+// node that carries neither as live and project.
 // A fact Dispatch never recorded is empty: MadeBy and ChangedBy are then `[]`, never null, and
 // MadeAt, ChangedAt, Parent and ParentVersion null; State and Visibility always hold a value.
 //
@@ -4834,8 +4837,8 @@ type GraphNode struct {
 	DeletedBy      *Actor      `json:"deleted_by,omitempty"`
 	Parent         *NodeParent `json:"parent"`
 	ParentVersion  *int        `json:"parent_version"`
-	State          string      `json:"state" enum:"live,gone,proposed,settled,overtaken" required:"false"`
-	Visibility     string      `json:"visibility" enum:"project,author" required:"false"`
+	State          string      `json:"state,omitempty" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility     string      `json:"visibility,omitempty" enum:"project,author"`
 	Text           string      `json:"text,omitempty"`
 	Pin            *BlockPin   `json:"pin,omitempty"`
 	// Frames is an interaction's frames, each one `frame` value of its node, in sequence, on the

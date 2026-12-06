@@ -60,8 +60,9 @@ type decisionEntry struct {
 	Kind     string                 `json:"kind"`
 	// State is the node state of Node. Every entry of this build carries it, and a server of the
 	// release before answers the read without it during a roll, so the document marks it optional
-	// (`required:"false"`) and a reader takes an entry that carries none as live.
-	State string `json:"state" enum:"live,gone,proposed,settled,overtaken" required:"false"`
+	// (`omitempty`, which drops it from no entry of this build, each read off its node's row, which
+	// holds a state) and a reader takes an entry that carries none as live.
+	State string `json:"state,omitempty" enum:"live,gone,proposed,settled,overtaken"`
 
 	Text string `json:"text"`
 	// TextTree is Text read as the tree a reader is shown, present only for a caller that sent
@@ -138,7 +139,7 @@ type decisionEntryDocument struct {
 type decisionReading struct {
 	Node decisionEntryNode `json:"node"`
 	// State is the node state of Node, optional in the document as decisionEntry's State is.
-	State      string             `json:"state" enum:"live,gone,proposed,settled,overtaken" required:"false"`
+	State      string             `json:"state,omitempty" enum:"live,gone,proposed,settled,overtaken"`
 	ArtifactID *string            `json:"artifact_id"`
 	BlockID    string             `json:"block_id"`
 	Text       *string            `json:"text"`

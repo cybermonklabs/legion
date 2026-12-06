@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -22,12 +21,16 @@ import (
 // of a references read) carry the same. The negative control is `supertag` written back into the
 // tag, which fails naming the kind.
 //
-// `kind` is required, as every node answers it. `state` and `visibility` are not: this release
-// adds them to a shape a server of the release before already answers, and that server answers
-// every read of a node without them during a roll, so a reader must take a node that carries
-// neither. This build sends both on every node all the same, which the marshaller shows on a node
-// nothing filled: it writes every field that carries no `,omitempty`, so no answer of either shape
-// leaves them out.
+// `kind` is required, as every node answers it. `state` and `visibility` are optional
+// (`omitempty`): this release adds them to a shape a server of the release before already
+// answers, and that server answers every read of a node without them during a roll, so a reader
+// must take a node that carries neither. This build's loaders fill both on every node, so
+// `omitempty` drops neither from an answer of it: a loader of a node the store alone holds reads
+// them off its graph_nodes row, whose columns hold no null, and every other loader through
+// refs.StoredStateAndVisibility, live and project where the store holds no row of the node.
+// TestTheReferencesReadAnswersEachNewKindAtItsAddress reads both off the node of each reference
+// read it makes, and TestTheReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettled reads state
+// off a block's node.
 func TestTheGraphNodeKindEnumIsTheRegistrysKinds(t *testing.T) {
 	t.Parallel()
 	want := map[string][]string{
@@ -67,21 +70,6 @@ func TestTheGraphNodeKindEnumIsTheRegistrysKinds(t *testing.T) {
 				case !slices.Contains(added, field) && !required:
 					t.Errorf("%s does not require %s.%s, which every node answers", name, schema, field)
 				}
-			}
-		}
-	}
-	for schema, node := range map[string]any{"GraphNode": model.GraphNode{}, "GraphNodeRead": graphNodeRead{}} {
-		encoded, err := json.Marshal(node)
-		if err != nil {
-			t.Fatalf("encode an empty %s: %v", schema, err)
-		}
-		var sent map[string]json.RawMessage
-		if err := json.Unmarshal(encoded, &sent); err != nil {
-			t.Fatalf("decode an empty %s: %v", schema, err)
-		}
-		for _, field := range added {
-			if _, written := sent[field]; !written {
-				t.Errorf("this build writes %s with no %s when nothing fills it: %s", schema, field, encoded)
 			}
 		}
 	}

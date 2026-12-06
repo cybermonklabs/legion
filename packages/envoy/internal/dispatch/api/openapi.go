@@ -412,10 +412,8 @@ func openAPIStructOf(t reflect.Type) reflect.Type {
 // gets. It is not for a request body (openAPIRequestBodyTypes), where what a caller must send is
 // the handler's own refusals and no json tag states it: there a property is required only when
 // its Go field carries `required:"true"`, which jsonschema-go has read into the parent's required
-// before this runs. A response field tagged `required:"false"` is left out of required although
-// the marshaller always writes it (openAPIOlderServersOmit). A field rawFieldSchemas names is left
-// out of required by its json tag alone — absent is one of its three states — and carries the
-// schema that table gives it.
+// before this runs. A field rawFieldSchemas names is left out of required by its json tag alone —
+// absent is one of its three states — and carries the schema that table gives it.
 //
 // A name is added to required once however often it is reflected. A shaped read shadows a field
 // of the row it embeds - shapedAsk declares `options` in front of the model.Ask it embeds - and
@@ -455,8 +453,7 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		// (writeAdvice's *documentBlocks). The /api/v1 document keeps the reading it was
 		// published with.
 		throughPointer := e.version == apiV2 && openAPIThroughPointer(parent, p.Field)
-		if !e.requestBodies[parent] && !throughPointer && !openAPIOlderServersOmit(p.Field) &&
-			!slices.Contains(p.ParentSchema.Required, p.Name) {
+		if !e.requestBodies[parent] && !throughPointer && !slices.Contains(p.ParentSchema.Required, p.Name) {
 			p.ParentSchema.Required = append(p.ParentSchema.Required, p.Name)
 		}
 		openAPIAllowNullRef(p.PropertySchema, p.Field.Type)
@@ -554,18 +551,6 @@ func openAPIIsList(t reflect.Type) bool {
 // the field, so the document marks it optional rather than required.
 func openAPIOmitsEmpty(tag string) bool {
 	return strings.Contains(tag, ",omitempty") || strings.Contains(tag, ",omitzero")
-}
-
-// openAPIOlderServersOmit is whether a response field is tagged `required:"false"`: a member this
-// release added to a shape a server of the release before already answers. This build's
-// marshaller writes it on every answer, since it carries no `,omitempty`. But during a roll, and
-// after a rollback, the same route is answered by a server of the release before, which does not
-// send it, and the release keeps serving that server's answers to every reader (the root's R22).
-// So the document marks the field optional, and a reader takes its absence as what the older
-// server's answer means. The tag is jsonschema-go's own `required`, which reads `false` as no
-// requirement, so only this emitter's own rule needs telling.
-func openAPIOlderServersOmit(field reflect.StructField) bool {
-	return field.Tag.Get("required") == "false"
 }
 
 // openAPIAllowNullRef gives a nilable field whose schema is a bare $ref its null arm. Go
