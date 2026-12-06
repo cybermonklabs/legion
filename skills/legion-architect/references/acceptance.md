@@ -50,9 +50,10 @@ A criterion proven on a deployed system is proven after that child's deploy, as 
 A child's result proves no check of the parent: a child carrying part of a parent's requirement proves it with a check of its own whose `serves` names it.
 Nothing builds on the parent's merge, which comes last.
 Until those children close, leave it in `accepting`.
-Then return to `testing` for the last round as **Owner acceptance** says.
-Return to `implementing` instead if no tester step comes before acceptance.
-In the reason, name the children that closed and the checks that need their code.
+Return to `testing` only for missing integration proof (**Owner acceptance**).
+Use `implementing` without a preceding tester step.
+Name the children and checks in the reason.
+Record an unaffected pass at the new head without a new round.
 The tester sizes that round like any other; with no tester step before your acceptance, the implementer's evidence for those checks at its head is the round.
 The last round merges the base only on a trigger every pull request has: GitHub reads the pull request `CONFLICTING` (*A conflicting head*, below), or a check that needs a child's merged code fails at the head without it, and the implementer merges the base on that trigger.
 

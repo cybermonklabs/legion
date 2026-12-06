@@ -66,7 +66,7 @@ Drops from code also take out string concatenation or format arguments where the
 | | `packages/daemon/internal/workflow/wake.go` | `forward-accept-settlement-task.txt` | The instruction to read the evidence and either sign off or move back in a CI settlement wake task. |
 | | `packages/pi-legion/src/tools.ts` | `forward-accept-tool-signoff.txt` | The sign-off description's parent-integration return where the tested base lacks needed child work, and its exception for unrelated later base commits. |
 | | `packages/pi-shared/src/legion-phase-ops.ts` | `forward-accept-tool-move.txt` | The `request_backward_move` description's sentences on an architect's move from acceptance and its review count. |
-| | `skills/legion-architect/references/acceptance.md` | `forward-accept-last-round.txt` | Move a parent back to start its last round after its children close. |
+| | `skills/legion-architect/references/acceptance.md` | `forward-accept-last-round.txt` | Return a parent only when its needed child integration is not proven; keep unaffected-pass recording. |
 | `forward-return-names.txt` (`ctl-return-names`) | `packages/daemon/internal/prompts/roles/merger.md` | `forward-return-names.txt` | Remove only the sentence requiring the return reason to name the cause and every other defect the merger saw. |
 | `forward-retro-closed.txt` | `packages/daemon/internal/prompts/go/implementer.md` | `forward-retro-closed-start.txt` | Remove only the introduction's after-close clause, keeping its parallel and legacy retro ordering. |
 | | `packages/daemon/internal/prompts/go/implementer.md` and `packages/daemon/internal/prompts/roles/implementer.md` | `forward-retro-closed-work.txt` | The retro is the exception to the implementer's work ending at close. |
