@@ -4,6 +4,8 @@ import type { EditorView } from "@milkdown/prose/view";
 
 const menus = new WeakMap<EditorView, EditorMenu>();
 const tableShortcuts = new WeakMap<EditorView, () => boolean>();
+/** The next reason note's id, unique in the page, so two menus' notes never share one. */
+let nextNoteId = 1;
 const tableMenuKeyDown = keydownHandler({
   "Mod-/": (_state, _dispatch, view) => (view && tableShortcuts.get(view)?.()) ?? false,
 });
@@ -25,6 +27,10 @@ export function menuKeyDown(view: EditorView, event: KeyboardEvent): boolean {
 export interface MenuChoice {
   label: string;
   offered?(state: EditorState): boolean;
+  /** Why the item takes no pick now, or undefined while it takes one. The menu reads it at each
+   *  `update`, where it marks the item `aria-disabled` and describes it by the reason, and again
+   *  at a pick, which it refuses then and stays open. */
+  disabled?(): string | undefined;
   pick(): void;
 }
 
@@ -56,6 +62,28 @@ function keepEditorFocus(button: HTMLButtonElement): void {
   button.addEventListener("mousedown", keep);
 }
 
+/** The room `positionMenuControl` leaves between a control and the line it stands beside. */
+export const MENU_CONTROL_GAP = 4;
+
+/** Where what stands beside `box` stops being seen sideways: the nearest clipping ancestor's
+ *  inner edges, with the right edge capped at the viewport, or the viewport without one. */
+export function sidewaysClip(box: HTMLElement): { left: number; right: number } {
+  const editorWindow = box.ownerDocument.defaultView;
+  const viewportRight = box.ownerDocument.documentElement.clientWidth;
+  for (
+    let ancestor = box.parentElement;
+    editorWindow && ancestor;
+    ancestor = ancestor.parentElement
+  ) {
+    const { overflowX } = editorWindow.getComputedStyle(ancestor);
+    if (overflowX && overflowX !== "visible") {
+      const left = ancestor.getBoundingClientRect().left + ancestor.clientLeft;
+      return { left, right: Math.min(left + ancestor.clientWidth, viewportRight) };
+    }
+  }
+  return { left: 0, right: viewportRight };
+}
+
 export function positionMenuControl(
   button: HTMLButtonElement,
   box: HTMLElement,
@@ -64,22 +92,12 @@ export function positionMenuControl(
   fallbackLeft: (width: number) => number
 ): void {
   const bounds = box.getBoundingClientRect();
-  const editorWindow = box.ownerDocument.defaultView;
-  let clipLeft = 0;
-  for (
-    let ancestor = box.parentElement;
-    editorWindow && ancestor;
-    ancestor = ancestor.parentElement
-  ) {
-    const { overflowX } = editorWindow.getComputedStyle(ancestor);
-    if (overflowX && overflowX !== "visible") {
-      clipLeft = ancestor.getBoundingClientRect().left + ancestor.clientLeft;
-      break;
-    }
-  }
+  const clipLeft = sidewaysClip(box).left;
   const width = button.offsetWidth;
-  const gap = 4;
-  const controlLeft = left - clipLeft >= width + gap ? left - width - gap : fallbackLeft(width);
+  const controlLeft =
+    left - clipLeft >= width + MENU_CONTROL_GAP
+      ? left - width - MENU_CONTROL_GAP
+      : fallbackLeft(width);
   button.style.left = `${controlLeft - bounds.left - box.clientLeft + box.scrollLeft}px`;
   button.style.top = `${lineMiddle - bounds.top - box.clientTop + box.scrollTop}px`;
 }
@@ -91,6 +109,8 @@ export class EditorMenu {
   private readonly trigger: HTMLButtonElement;
   private choices: readonly MenuChoice[] = [];
   private buttons: HTMLButtonElement[] = [];
+  /** The hidden note of each reason an item is disabled for, which its `aria-describedby` names. */
+  private readonly notes = new Map<string, HTMLElement>();
   private active = 0;
 
   constructor(view: EditorView, box: HTMLElement, trigger: HTMLButtonElement) {
@@ -130,9 +150,10 @@ export class EditorMenu {
         });
         return button;
       });
-      this.dom.replaceChildren(...this.buttons);
+      this.dom.replaceChildren(...this.buttons, ...this.notes.values());
       this.activate(Math.max(choices.indexOf(prior), 0));
     }
+    this.markDisabled();
     const box = this.dom.parentElement;
     if (!box) return;
     const bounds = box.getBoundingClientRect();
@@ -147,9 +168,48 @@ export class EditorMenu {
     this.buttons[index]?.setAttribute("data-active", "");
   }
 
+  /** Marks each item whose choice takes no pick now `aria-disabled`, with its reason on `title`
+   *  and described by its note, and takes all three off the others. Unused notes go. */
+  private markDisabled(): void {
+    this.buttons.forEach((button, index) => {
+      const reason = this.choices[index]?.disabled?.();
+      if (reason === undefined) {
+        button.removeAttribute("aria-disabled");
+        button.removeAttribute("aria-describedby");
+        button.removeAttribute("title");
+      } else {
+        button.setAttribute("aria-disabled", "true");
+        button.setAttribute("aria-describedby", this.note(reason).id);
+        button.setAttribute("title", reason);
+      }
+    });
+    for (const [reason, note] of this.notes) {
+      if (this.buttons.some((button) => button.getAttribute("aria-describedby") === note.id)) {
+        continue;
+      }
+      note.remove();
+      this.notes.delete(reason);
+    }
+  }
+
+  /** The hidden note that holds `reason`, which the accessible description of an item reads. */
+  private note(reason: string): HTMLElement {
+    let note = this.notes.get(reason);
+    if (note === undefined) {
+      note = this.dom.ownerDocument.createElement("span");
+      note.id = `proof-editor-menu-reason-${nextNoteId++}`;
+      note.hidden = true;
+      note.textContent = reason;
+      this.dom.append(note);
+      this.notes.set(reason, note);
+    }
+    return note;
+  }
+
   private pick(index: number): void {
     const item = this.choices[index];
-    if (!item || !this.isOpen) return;
+    // A disabled item runs nothing, and the menu stays open.
+    if (!item || !this.isOpen || item.disabled?.() !== undefined) return;
     this.close();
     item.pick();
   }

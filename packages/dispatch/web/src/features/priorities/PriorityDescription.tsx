@@ -10,6 +10,7 @@ import { colorForLogin } from "../doc/connection";
 import { DocumentRefPicker } from "../doc/DocumentRefPicker";
 import { DocumentReferences, useReferenceClick } from "../doc/document-references";
 import { createDoc, type EditorHandle } from "../doc/editor";
+import { useEditorTableFrames } from "../doc/editor-table-frames";
 import { DocumentRuntime } from "../doc/runtime";
 import { compiledBlockSchema } from "../doc/schema";
 import { watchPicturePath } from "../refs/reference-target";
@@ -289,6 +290,7 @@ export function PriorityDescription({
   label,
   onKeptChange,
   onSave,
+  priorityId,
 }: {
   /** Whether the editor draws a box of its own; a page that draws it in a card draws none. */
   boxed?: boolean;
@@ -323,6 +325,8 @@ export function PriorityDescription({
    *  may land still. Until it is refused, or comes back, the editor counts the write as its own
    *  (`sent`). */
   onSave: (next: string, from: string, on: string) => Promise<WriteAnswer>;
+  /** The priority whose description this is, which keeps the views of its tables. */
+  priorityId: string;
 }): ReactNode {
   const root = useRef<HTMLDivElement>(null);
   const held = useRef<Held | undefined>(undefined);
@@ -371,6 +375,13 @@ export function PriorityDescription({
   // The id of the line under a reading of a description the server's parser does not take whole,
   // which the editor names as its description.
   const why = useId();
+  // Each table in the frame of its controls. The description is drawn by a load that mints its
+  // block ids afresh, so its tables' views are kept by their places in it.
+  const { editorOptions: tableFrameOptions, frames: tableFrames } = useEditorTableFrames({
+    stableBlockIds: false,
+    stateKeyPrefix: `priority:${priorityId}`,
+    takesEdits: writes,
+  });
 
   const none = description.trim() === "";
   const failed = failure?.text === description ? failure.reason : undefined;
@@ -413,6 +424,7 @@ export function PriorityDescription({
         user: { color: colorForLogin(login), name: login },
         watchPicture: (route, onPicture) => watchPicturePath(queryClient, route, onPicture),
         ydoc: doc,
+        ...tableFrameOptions(),
       });
       handle = created;
       if (!mounted) {
@@ -461,7 +473,7 @@ export function PriorityDescription({
       ydoc?.destroy();
       setEditor(undefined);
     };
-  }, [createEditor, drawn, login, queryClient]);
+  }, [createEditor, drawn, login, queryClient, tableFrameOptions]);
 
   // The documents' editor is named "Document editor"; this one is named for the description it
   // holds, says it is read-only where the reader does not write in it, and is described by the
@@ -512,7 +524,6 @@ export function PriorityDescription({
   // The form the editor holds the text in follows `reading` (`follow`): as the form the server's
   // text is drawn in changes, and after each text that arrives (the effect above), which may
   // answer the last write of the writer's still out and leave them settled.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the text and the form it is drawn in are the triggers; the editor reads both as they stand (`latest`)
   useEffect(() => {
     const current = held.current;
     if (current !== undefined) follow(current, latest.current, setFailure);
@@ -582,6 +593,7 @@ export function PriorityDescription({
         >
           <div ref={root} />
           <DocumentReferences editor={editor} source={undefined} />
+          {tableFrames}
           <DocumentRefPicker editor={editor} enabled={writes} writing={DESCRIPTION_BOX} />
         </div>
       ) : null}

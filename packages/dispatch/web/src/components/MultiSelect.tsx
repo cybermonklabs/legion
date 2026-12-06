@@ -468,11 +468,18 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   // own typing is cancelled, so the character is not typed a second time into the text box the
   // focus moves to. Space is left to the button, which opens the list with an empty search. A
   // disabled or busy trigger opens on none of these keys, and a key held with Ctrl or Meta is
-  // the browser's.
+  // the browser's. Inside a row of the new issue page's outline (`[data-node-row]`, a Markdown
+  // table's column filter in a node's words) a typed character is the outline's - `f` steps to
+  // the row's next control, `j` and `k` move between rows (`useTreeKeymap.ts`) - so there only
+  // the arrows, Enter and Space open the list.
   const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (open || disabled || ariaDisabled || event.ctrlKey || event.metaKey) return;
     const arrow = event.key === "ArrowDown" || event.key === "ArrowUp";
-    const typed = !event.altKey && event.key.length === 1 && event.key !== " ";
+    const typed =
+      !event.altKey &&
+      event.key.length === 1 &&
+      event.key !== " " &&
+      event.currentTarget.closest("[data-node-row]") === null;
     if (!arrow && !typed) return;
     event.preventDefault();
     if (typed) {
@@ -672,7 +679,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   // and the focus reaching a row, as a screen reader's cursor puts it there, which the panel
   // scrolls into the box's view (`AnchoredPanel`). Heard on the list's box in the capture phase,
   // before anything inside it can stop them, and passively, so no scroll waits on them.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `showOption` reads refs and the list's own id alone, so the open's copy shows the option as any later render's would; with it the effect would watch and listen anew at every render.
   useEffect(() => {
     const head = headRef.current;
     const box = head?.parentElement ?? null;

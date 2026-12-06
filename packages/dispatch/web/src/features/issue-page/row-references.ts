@@ -1,3 +1,5 @@
+import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
+
 import { dispatchOrigins } from "../../api/origins";
 import { statusGlyphElement } from "../../components/status-glyph";
 import type { AgentText } from "../refs/AgentName";
@@ -427,6 +429,11 @@ const ROW_REFERENCE = "data-row-reference";
  *  puts back where the reference is read as ambiguous since (`linkRowReferences`). */
 const ROW_WRITTEN = "data-row-written";
 
+/** The slots a Markdown table's frame draws its controls into (`components/MarkdownTableFrame.tsx`),
+ *  whose words React owns: a chip that names a filtered value is no reference of the row's, and a
+ *  pass that wrapped its words would take them from React. */
+const TABLE_FRAME_CONTROLS = `[${TABLE_FRAME_MARKS.bar}], [${TABLE_FRAME_MARKS.headerControls}]`;
+
 /** A link the page draws in its words' own ink: underlined in the bullets' grey, as `styles.css`
  *  draws a link in a node's drawn words. */
 export const ROW_LINK = "underline decoration-page-bullet underline-offset-[3px]";
@@ -457,6 +464,17 @@ function nameReference(
   line.append(statusGlyphElement(document, drawn.status), " ", drawn.key);
   element.replaceChildren(line);
   element.setAttribute("aria-label", label);
+}
+
+/** Each text node under `root` that `keep` takes, in document order, gathered whole before a pass
+ *  edits any: an edit made while the walk runs would move the walker. */
+export function textNodesUnder(root: HTMLElement, keep: (text: Text) => boolean): Text[] {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    if (node instanceof Text && keep(node)) texts.push(node);
+  }
+  return texts;
 }
 
 /**
@@ -490,17 +508,8 @@ export function linkRowReferences(
       nameReference(element, { reference, route, written }, naming, issue);
     }
   }
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const texts: Text[] = [];
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    if (
-      node instanceof Text &&
-      node.parentElement?.closest(`a, code, pre, [${ROW_REFERENCE}]`) == null
-    ) {
-      texts.push(node);
-    }
-  }
-  for (const text of texts) {
+  const outside = `a, code, pre, [${ROW_REFERENCE}], ${TABLE_FRAME_CONTROLS}`;
+  for (const text of textNodesUnder(root, (node) => node.parentElement?.closest(outside) == null)) {
     const value = text.data;
     const found = rowReferences(value, issues, ambiguous);
     if (found.length === 0) continue;

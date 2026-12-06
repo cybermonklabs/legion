@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -174,7 +175,45 @@ func webFixtureTexts(t *testing.T) []webFixtureText {
 		},
 		{"ordered-from-3", "3. Keep the old page.\n4. Then drop it.\n"},
 		{"a-document-with-a-footer", "Notes on the " + webSnippetStart + "relay" + webSnippetStop + "\n\n" + webLegionFooter},
+		// The four texts the web app's table frame is tested with
+		// (`features/refs/markdown-table-frame.test.tsx`): each holds two tables with words between
+		// them, and the last a table of more nodes than one task puts into the page
+		// (`ATTACH_BATCH`), so its rows land across batches.
+		{
+			"two-tables",
+			"| Fruit | Count |\n| --- | --- |\n| cherry | 3 |\n| apple | 10 |\n| banana | 2 |\n\n" +
+				"The second table follows.\n\n" +
+				"| Kind | Where |\n| --- | --- |\n| stone | north |\n| pome | south |\n",
+		},
+		{
+			"two-aligned-tables",
+			"| Left | Center | Right |\n| :--- | :---: | ---: |\n| a | b | 1 |\n| c | d | 22 |\n\n" +
+				"Between the aligned tables.\n\n" +
+				"| Name | Score |\n| :-- | --: |\n| one | 9 |\n| two | 10 |\n",
+		},
+		{
+			"two-tables-with-marks-and-references",
+			"| Issue | Note |\n| --- | --- |\n" +
+				"| dispatch://CORE-1 | **held** until `make check` passes |\n" +
+				"| [the spec](dispatch://CORE-2/spec) | plain words |\n\n" +
+				"Between the marked tables.\n\n" +
+				"| Command | Done |\n| --- | --- |\n| `go test` | **yes** |\n| `bun test` | no |\n",
+		},
+		{"two-tables-past-a-batch", webTablesPastABatch()},
 	}
+}
+
+// webTablesPastABatch is a lead line, a table of 2 columns and 80 rows - more than the 500 nodes
+// one task of a sliced paint puts into the page (`ATTACH_BATCH` in the web app's
+// `useRenderedMarkdown.tsx`) - words after it, and a second, small table.
+func webTablesPastABatch() string {
+	var text strings.Builder
+	text.WriteString("A long table.\n\n| Row | Value |\n| --- | --- |\n")
+	for row := 1; row <= 80; row++ {
+		fmt.Fprintf(&text, "| row %d | value %d |\n", row, 81-row)
+	}
+	text.WriteString("\nThe small table after it.\n\n| Last | Table |\n| --- | --- |\n| x | y |\n")
+	return text.String()
 }
 
 // webLegionFooter is the HTML comment an agent appends to every comment and message it writes.

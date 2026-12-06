@@ -1,3 +1,4 @@
+import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
 import {
   type MouseEvent,
   type ReactNode,
@@ -12,9 +13,10 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
+import { TABLE_SCROLL_LABEL } from "../../components/table-scroll-label";
 import { useAgentText } from "../refs/AgentName";
 import { registerCopiedReferences } from "../refs/copy-references";
-import { MarkdownBody } from "../refs/MarkdownBody";
+import { MarkdownBody, sourceTableKey } from "../refs/MarkdownBody";
 import { TextAskCard } from "../refs/markdown-cards";
 import { useLoadedEngine } from "../refs/parsed-references";
 import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
@@ -37,6 +39,7 @@ import {
   rowReferenceNames,
   rowReferences,
   rowReferenceWords,
+  textNodesUnder,
 } from "./row-references";
 import { titleReading } from "./statement-rules";
 
@@ -100,6 +103,7 @@ export function RowText({
   focused = false,
   markdown,
   onRedrawn,
+  row,
   source,
   tabStops = false,
   tree,
@@ -114,6 +118,10 @@ export function RowText({
    *  takes the name that came to it - so the row measures its cut again, as it does for words of
    *  another value (`NodeRow.tsx`'s `useClamp`). */
   onRedrawn?: () => void;
+  /** The row this text is drawn in, among the rows the page draws of its record at once - a
+   *  node's id - which keys its tables' views apart from theirs (`rowTableKey`): the rows of one
+   *  document share it as their `source`. */
+  row?: string;
   /** The record the text is (`MarkdownBody`'s `source`). */
   source?: TextSource;
   /** Whether the controls inside the text keep their place in the tab order: false in the
@@ -122,12 +130,14 @@ export function RowText({
   /** The server's reading of `markdown`, where its read sent one. */
   tree?: DisplayTree;
 }): ReactNode {
+  const tableKey = row === undefined ? undefined : rowTableKey(row, source);
   return tree === undefined ? (
     <ParsedText
       focused={focused}
       markdown={markdown}
       onRedrawn={onRedrawn}
       source={source}
+      tableKey={tableKey}
       tabStops={tabStops}
     />
   ) : (
@@ -136,10 +146,19 @@ export function RowText({
       markdown={markdown}
       onRedrawn={onRedrawn}
       source={source}
+      tableKey={tableKey}
       tabStops={tabStops}
       tree={tree}
     />
   );
+}
+
+/** The key of the tables a row's text draws (`MarkdownBody`'s `tableKey`): the record the text is
+ *  and the row it is drawn in, `row` being a node's id. The editor of a row of the new issue page
+ *  keeps the tables of the row's block under it too (`useNodeEditing.ts`'s `edit`), so a table
+ *  keeps one view in the row's words and in its editor. */
+export function rowTableKey(row: string, source: TextSource | undefined): string {
+  return `${source === undefined ? "row" : sourceTableKey(source)}:${row}`;
 }
 
 /** A text whose read sent no reading of it, parsed on the page by the shared engine
@@ -156,12 +175,14 @@ function ParsedText({
   markdown,
   onRedrawn,
   source,
+  tableKey,
   tabStops,
 }: {
   focused: boolean;
   markdown: string;
   onRedrawn: (() => void) | undefined;
   source: TextSource | undefined;
+  tableKey: string | undefined;
   tabStops: boolean;
 }): ReactNode {
   const { engine, failed } = useLoadedEngine();
@@ -175,6 +196,7 @@ function ParsedText({
       markdown={markdown}
       onRedrawn={onRedrawn}
       source={source}
+      tableKey={tableKey}
       tabStops={tabStops}
       tree={tree}
     />
@@ -289,7 +311,6 @@ function useRedrawn(drawn: string, onRedrawn: (() => void) | undefined): void {
   const first = useRef(true);
   const called = useRef(onRedrawn);
   called.current = onRedrawn;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: what changed is `drawn`, and `onRedrawn` is read from its ref.
   useLayoutEffect(() => {
     if (first.current) {
       first.current = false;
@@ -324,17 +345,10 @@ export function withoutDirectiveLines(text: string): string {
  *  that held nothing else is drawn as none. Run again after every paint; it finds nothing to do
  *  twice. */
 function dropDirectiveLines(root: HTMLElement): void {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const texts: Text[] = [];
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    if (
-      node instanceof Text &&
-      node.data.includes(":::") &&
-      node.parentElement?.closest("code, pre") == null
-    ) {
-      texts.push(node);
-    }
-  }
+  const texts = textNodesUnder(
+    root,
+    (node) => node.data.includes(":::") && node.parentElement?.closest("code, pre") == null
+  );
   for (const text of texts) {
     const kept = withoutDirectiveLines(text.data);
     if (kept === text.data) continue;
@@ -396,7 +410,7 @@ const DIAGRAM_PREVIEW = "dispatch-mermaid-preview";
  *  `style` sets its overflow. A row's words hold hundreds of elements, and a style read for each
  *  of them cost seconds of a large issue's load, so `useOutOfTabOrder` reads the style only of
  *  these. */
-const SCROLLABLE = `pre, table, .${DIAGRAM_PREVIEW}, [style*="overflow"]`;
+const SCROLLABLE = `pre, table, [${TABLE_FRAME_MARKS.scroll}], .${DIAGRAM_PREVIEW}, [style*="overflow"]`;
 
 /** Whether `element`'s overflow lets it scroll its own content, on either axis. Chromium makes
  *  such an element a tab stop of its own once its content runs past its box, while no control
@@ -417,8 +431,12 @@ const KEPT_SCROLLER = "data-kept-scroller";
  *  word for content. */
 function scrollerName(scroller: HTMLElement): string {
   if (scroller.localName === "pre") return CONTROL_LABELS.scrolls_code;
-  if (scroller.localName === "table" || scroller.querySelector(":scope > table") !== null) {
-    return CONTROL_LABELS.scrolls_table;
+  if (
+    scroller.hasAttribute(TABLE_FRAME_MARKS.scroll) ||
+    scroller.localName === "table" ||
+    scroller.querySelector(":scope > table") !== null
+  ) {
+    return TABLE_SCROLL_LABEL;
   }
   if (scroller.classList.contains(DIAGRAM_PREVIEW)) return CONTROL_LABELS.scrolls_diagram;
   return CONTROL_LABELS.scrolls_content;
@@ -553,6 +571,7 @@ function DrawnText({
   markdown,
   onRedrawn,
   source,
+  tableKey,
   tabStops,
   tree,
 }: {
@@ -560,6 +579,7 @@ function DrawnText({
   markdown: string;
   onRedrawn: (() => void) | undefined;
   source: TextSource | undefined;
+  tableKey: string | undefined;
   tabStops: boolean;
   tree: DisplayTree;
 }): ReactNode {
@@ -623,6 +643,7 @@ function DrawnText({
             referenceText=""
             source={source}
             surface="node-row-words"
+            tableKey={tableKey}
             tree={tree}
           />
         </WordedLinksMarked.Provider>

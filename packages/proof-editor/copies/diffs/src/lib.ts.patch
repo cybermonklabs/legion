@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -21,83 +21,181 @@
+@@ -21,83 +21,191 @@
   * any app-shell singleton.
   */
  
@@ -224,6 +224,16 @@
 +  sharedUndoKeyDown,
 +} from "./shared-undo";
 +import { DOCUMENT_LOAD_META, proofTableEditingPlugin } from "./table-editing";
++import {
++  asHostLoad,
++  consumesSharedUndo,
++  dispatchingHostLoads,
++  FROZEN_FRAME,
++  selectionIsElsewhere,
++  shownTop,
++  type TableFrameOptions,
++  tableFramePlugin,
++} from "./table-frame-view";
 +import { tableMenuPlugin } from "./table-menu";
 +import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
 +import { trailingNewlineInputPlugin } from "./trailing-newline-input";
@@ -244,7 +254,7 @@
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +203,80 @@ export type {
+@@ -105,22 +213,88 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
@@ -298,6 +308,13 @@
 +  ReferenceInsertion,
 +  ReferencePickerCaret,
 +} from "./reference-picker";
++export {
++  type EditorTableFrame,
++  type TableFrameHeaderSlot,
++  type TableFrameNodeViews,
++  type TableFrameOptions,
++  tableFrameNodeViews,
++} from "./table-frame-view";
 +export type {
    TypedBlockAttributes,
 +  TypedBlockAttributeValue,
@@ -310,6 +327,7 @@
 +  type AnchoredBlock,
 +  type AnchoredBlockHost,
 +  AnchoredBlockView,
++  AnchoredTableView,
 +  type AskStateOf,
 +  askBlockEditingPlugin,
 +  editingAskBlockPos,
@@ -329,7 +347,7 @@
  
  export interface ProofEditorUser {
    name: string;
-@@ -137,11 +293,19 @@ export interface CreateProofEditorOptions {
+@@ -137,11 +311,19 @@ export interface CreateProofEditorOptions {
    awareness?: Awareness | null;
    /** Local user identity for cursor labels. */
    user: ProofEditorUser;
@@ -352,7 +370,7 @@
     *  Reply/Resolve/Unresolve/Accept/Reject/Delete on the mark popover (no
     *  local mutation is applied for these — the host's server is expected to
     *  mutate and the change arrives back through the shared Y.Doc). */
-@@ -157,18 +321,89 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +339,94 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -410,6 +428,11 @@
 +   *  mark the editor wrote: for a host whose text takes no comment, suggestion or ask - a field
 +   *  it saves as markdown. */
 +  proofMarks?: boolean;
++  /** The host's Markdown table frames: when given, the editor draws each GFM table in the
++   *  frame's DOM, reports mounted tables through `onTablesChange`, and refuses local edits to
++   *  tables the host freezes (`./table-frame-view.ts`). Without it, tables keep ProseMirror's
++   *  default view. */
++  tableFrame?: TableFrameOptions;
  }
  
 +/**
@@ -445,7 +468,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +412,91 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +435,96 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -473,9 +496,14 @@
 +  ): RemarkOutcome;
 +  /** Starts a comment on the current selection exactly as the selection bar's Comment button
 +   *  does, `onMarkAction` included, and answers whether it did: false for an empty selection,
-+   *  while the document is read-only and takes no comments, where the bar offers no Comment, and
-+   *  in an editor built with `proofMarks: false`, which has no bar. */
++   *  while the document is read-only and takes no comments, where the bar offers no Comment, in
++   *  an editor built with `proofMarks: false`, which has no bar, and while the page's selection
++   *  stands elsewhere (`selectionIsElsewhere`). */
 +  commentOnSelection(): boolean;
++  /** Whether the page's selection has an end in a frozen table's copied rows or its bar
++   *  (`./table-frame-view.ts`), where the editor reads none of it: the editor's own selection is
++   *  then not the one the reader sees, and a command on it does nothing. */
++  selectionIsElsewhere(): boolean;
    /** Scrolls a mark's anchor into view and pulses it. Works for both the
     *  unified marks system and dispatchAsk marks: both render `data-id`. */
    focusMark(markId: string): void;
@@ -541,7 +569,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +512,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +540,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -555,7 +583,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +543,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +571,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -572,7 +600,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,40 +557,262 @@ function installCollabCursorsWhenReady(
+@@ -244,40 +585,262 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -848,7 +876,7 @@
      .use(blockIdPlugins)
      .use(history)
      .use(listener)
-@@ -285,16 +820,13 @@ export async function createProofEditor(
+@@ -285,16 +848,13 @@ export async function createProofEditor(
      .use(cursor)
      .use(clipboard)
      // Register proof mark schemas, plus this library's own dispatchAsk mark
@@ -868,7 +896,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,24 +836,42 @@ export async function createProofEditor(
+@@ -304,24 +864,43 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -891,6 +919,7 @@
      .use(taskCheckboxesPlugin)
 -    .use(mermaidDiagramsPlugin)
 +    .use(mermaidCodeBlockPlugin(opts.drawMermaid))
++    .use(opts.tableFrame ? tableFramePlugin(opts.tableFrame) : [])
      .use(markdownLinkClickPlugin)
      // Register unified marks plugin
      .use(marksPlugins)
@@ -917,7 +946,7 @@
      .config((ctx) => {
        ctx.update(remarkStringifyOptionsCtx, (prev) => ({
          ...prev,
-@@ -336,17 +886,42 @@ export async function createProofEditor(
+@@ -336,17 +915,45 @@ export async function createProofEditor(
      .create();
  
    editor.action((ctx) => {
@@ -935,18 +964,21 @@
 -    currentReadOnly = readOnly;
 -    view.setProps({ editable: () => !currentReadOnly });
 +  // No input throws in an off-rule ask (./ask-content-plugin.ts); the menus and the shared Undo
-+  // take their keys first.
++  // take their keys first, and a frozen table consumes an undo or a redo before the shared Undo
++  // can write it to Yjs (./table-frame-view.ts).
 +  view.setProps({
 +    ...brokenAskInputGuards,
 +    handleKeyDown(view, event) {
 +      if (menuKeyDown(view, event)) return true;
-+      if (sharedUndo && sharedUndoKeyDown(view, event)) return true;
++      if (sharedUndo && (consumesSharedUndo(view, event) || sharedUndoKeyDown(view, event)))
++        return true;
 +      return brokenAskInputGuards.handleKeyDown?.(view, event) ?? false;
 +    },
 +    handleDOMEvents: {
 +      ...brokenAskInputGuards.handleDOMEvents,
 +      beforeinput(view, event) {
-+        if (sharedUndo && sharedUndoBeforeInput(view, event)) return true;
++        if (sharedUndo && (consumesSharedUndo(view, event) || sharedUndoBeforeInput(view, event)))
++          return true;
 +        return brokenAskInputGuards.handleDOMEvents?.beforeinput?.(view, event) ?? false;
 +      },
 +    },
@@ -965,7 +997,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,53 +929,100 @@ export async function createProofEditor(
+@@ -354,91 +961,213 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1070,11 +1102,14 @@
        const { state } = view;
 -      view.dispatch(state.tr.replaceWith(0, state.doc.content.size, parsed.content));
 +      // Marked as a load, which repairs no table: `fixTables` waits for the table's first edit
-+      // (./table-editing.ts).
++      // (./table-editing.ts). And as the host's load, which a frozen table's filter passes
++      // (./table-frame-view.ts).
 +      view.dispatch(
-+        state.tr
-+          .replaceWith(0, state.doc.content.size, parsed.content)
-+          .setMeta(DOCUMENT_LOAD_META, true)
++        asHostLoad(
++          state.tr
++            .replaceWith(0, state.doc.content.size, parsed.content)
++            .setMeta(DOCUMENT_LOAD_META, true)
++        )
 +      );
 +    },
 +    setDocumentJSON(tree: DocumentJSON): void {
@@ -1084,16 +1119,25 @@
 +      // (./editor/schema/leaf-marks.ts).
 +      const document = withoutLeafMarks(documentFromJSON(editor.ctx.get(schemaCtx), tree));
 +      const { state } = view;
-+      // A load too, which repairs no table (./table-editing.ts).
++      // A load too, which repairs no table (./table-editing.ts), and the host's, which a frozen
++      // table's filter passes (./table-frame-view.ts).
 +      view.dispatch(
-+        state.tr
-+          .replaceWith(0, state.doc.content.size, document.content)
-+          .setMeta(DOCUMENT_LOAD_META, true)
++        asHostLoad(
++          state.tr
++            .replaceWith(0, state.doc.content.size, document.content)
++            .setMeta(DOCUMENT_LOAD_META, true)
++        )
 +      );
      },
      markOffsets(): Map<string, number> {
        const offsets = new Map<string, number>();
-@@ -411,34 +1033,98 @@ export async function createProofEditor(
+       const rootTop = root.getBoundingClientRect().top;
++      const frozen = view.dom.querySelector(FROZEN_FRAME) !== null;
+       for (const span of view.dom.querySelectorAll<HTMLElement>("[data-id]")) {
+         const id = span.dataset.id;
+-        if (id && !offsets.has(id)) offsets.set(id, span.getBoundingClientRect().top - rootTop);
++        if (id && !offsets.has(id))
++          offsets.set(id, (frozen ? shownTop(span) : span.getBoundingClientRect().top) - rootTop);
        }
        return offsets;
      },
@@ -1106,8 +1150,9 @@
        metadata: Record<string, StoredMark>,
        options?: { hydrateAnchors?: boolean }
      ): void {
+-      applyRemoteMarksMutation(view, metadata, options);
 +      if (view.isDestroyed) return;
-       applyRemoteMarksMutation(view, metadata, options);
++      dispatchingHostLoads(view, () => applyRemoteMarksMutation(view, metadata, options));
      },
      removeMark(markId: string): void {
 -      if (deleteMark(view, markId)) return;
@@ -1131,8 +1176,11 @@
 +      return remarkRecordMark(view, markId, kind, opts.user.name, quote, placement);
 +    },
 +    commentOnSelection(): boolean {
-+      if (view.isDestroyed) return false;
++      if (view.isDestroyed || selectionIsElsewhere(view)) return false;
 +      return commentOnSelection(view);
++    },
++    selectionIsElsewhere(): boolean {
++      return !view.isDestroyed && selectionIsElsewhere(view);
      },
      focusMark(markId: string): void {
        const escaped = cssEscapeAttrValue(markId);
@@ -1203,7 +1251,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1134,158 @@ export async function createProofEditor(
+@@ -448,16 +1177,158 @@ export async function createProofEditor(
        }
        return null;
      },

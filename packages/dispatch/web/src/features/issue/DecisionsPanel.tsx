@@ -24,7 +24,7 @@ import { StatementNamesError } from "../decision-card/StatementNamesError";
 import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { issueDecisionsQuery } from "../doc/spec-marks";
-import { MarkdownBody } from "../refs/MarkdownBody";
+import { MarkdownBody, sourceTableKey } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
@@ -138,14 +138,20 @@ function Section({
  *  in full, and drawing an `Unsure:` doubt paragraph in the unsure accent. An ask answered by its
  *  chosen options alone holds plain labels with no stored text, so it is drawn from a single
  *  plain-text reading rather than parsed. The blocks are read once per answer of the decisions
- *  read, so a repaint of the tab repaints no body it already drew. */
+ *  read, so a repaint of the tab repaints no body it already drew. Each block's tables are keyed
+ *  by the decision (`decision`, its block id, or its node's where it has none) and the block's
+ *  place in its text, since one document holds several decisions' texts. */
 function DecisionBlocks({
+  decision,
   markdown,
   name,
   plainOptions,
   source,
   tree,
 }: {
+  /** The decision's own identity (`decisionBlockId`, else its node's id), which keys its
+   *  tables' views apart from every other decision's. */
+  decision: string;
   markdown: string;
   /** The decision's own heading where the card's title is the decision's words rather than an
    *  ask's question; undefined for an ask. */
@@ -171,11 +177,12 @@ function DecisionBlocks({
     return readDecisionBlocks(markdown, tree, name);
   }, [markdown, name, plainOptions, tree]);
   return blocks.map((block, index) => {
+    const tableKey = `${source === undefined ? "decision" : sourceTableKey(source)}:${decision}:${index}`;
+    // The tree's blocks have no id of their own.
     return block.unsure ? (
       <div
         className={`border-l-2 pl-2 ${decisionUnsureAccent}`}
         data-testid="decision-unsure"
-        // biome-ignore lint/suspicious/noArrayIndexKey: the tree's blocks have no id of their own
         key={index}
       >
         <MarkdownBody
@@ -183,17 +190,18 @@ function DecisionBlocks({
           referenceText={block.references}
           source={source}
           surface="issue-decision"
+          tableKey={tableKey}
           tree={block.tree}
         />
       </div>
     ) : (
       <MarkdownBody
-        // biome-ignore lint/suspicious/noArrayIndexKey: the tree's blocks have no id of their own
         key={index}
         markdown={block.text}
         referenceText={block.references}
         source={source}
         surface="issue-decision"
+        tableKey={tableKey}
         tree={block.tree}
       />
     );
@@ -250,6 +258,7 @@ function TabDecision({
     paths: { ...cardPaths(issueKey, spec), decision: path },
     renderText: (text) => (
       <DecisionBlocks
+        decision={blockId}
         markdown={text.markdown}
         name={decision.question === null ? shown.heading : undefined}
         plainOptions={plainOptions}

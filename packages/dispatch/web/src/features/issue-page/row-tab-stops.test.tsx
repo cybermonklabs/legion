@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { TABLE_FRAME_MARKS } from "@legion/proof-editor/table-frame-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
@@ -7,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { installResizeObserver } from "../../__tests__/scroll-box";
+import { TABLE_SCROLL_LABEL } from "../../components/table-scroll-label";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { CutWords } from "./CutWords";
@@ -373,7 +375,9 @@ async function drawWideBlocks(tabStops: boolean) {
   try {
     const blocks = await waitFor(() => {
       const pre = view.container.querySelector<HTMLElement>("[data-node-words] pre");
-      const table = view.container.querySelector<HTMLElement>("[data-node-words] table");
+      const table = view.container.querySelector<HTMLElement>(
+        `[data-node-words] [${TABLE_FRAME_MARKS.scroll}]`
+      );
       if (pre === null || table === null) throw new Error("the words draw no code block or table");
       return { pre, table };
     });
@@ -485,6 +489,50 @@ test("useOutOfTabOrder with keepScrollers keeps a code block and a table's wrapp
   } finally {
     view.unmount();
     restore();
+  }
+});
+
+function FramedTableScroller({ keepScrollers }: { readonly keepScrollers: boolean }): ReactNode {
+  const box = useRef<HTMLDivElement>(null);
+  useOutOfTabOrder(box, true, { keepScrollers });
+  return (
+    <div ref={box}>
+      <div data-markdown-table-frame="">
+        <div {...{ [TABLE_FRAME_MARKS.scroll]: "" }}>
+          <table>
+            <tbody>
+              <tr>
+                <td>value1</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+test("useOutOfTabOrder with keepScrollers keeps a table frame's scroll box in the tab order, named as a table", () => {
+  const sheet = document.createElement("style");
+  sheet.textContent = `[${TABLE_FRAME_MARKS.scroll}] { overflow-x: auto; }`;
+  document.head.append(sheet);
+  const selector = `[${TABLE_FRAME_MARKS.scroll}]`;
+  const restore = overflowing(selector);
+  const view = draw(<FramedTableScroller keepScrollers />);
+  try {
+    expect(keptState(view.container, [selector])).toEqual([
+      { label: TABLE_SCROLL_LABEL, role: "region", tabIndex: "0" },
+    ]);
+    expect(view.container.querySelector(selector)).toHaveAttribute("data-kept-scroller", "");
+    view.redraw(<FramedTableScroller keepScrollers={false} />);
+    expect(keptState(view.container, [selector])).toEqual([
+      { label: null, role: null, tabIndex: "-1" },
+    ]);
+    expect(view.container.querySelector(selector)).not.toHaveAttribute("data-kept-scroller");
+  } finally {
+    view.unmount();
+    restore();
+    sheet.remove();
   }
 });
 

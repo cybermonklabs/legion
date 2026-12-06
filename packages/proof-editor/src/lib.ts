@@ -180,6 +180,16 @@ import {
   sharedUndoKeyDown,
 } from "./shared-undo";
 import { DOCUMENT_LOAD_META, proofTableEditingPlugin } from "./table-editing";
+import {
+  asHostLoad,
+  consumesSharedUndo,
+  dispatchingHostLoads,
+  FROZEN_FRAME,
+  selectionIsElsewhere,
+  shownTop,
+  type TableFrameOptions,
+  tableFramePlugin,
+} from "./table-frame-view";
 import { tableMenuPlugin } from "./table-menu";
 import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
@@ -249,6 +259,13 @@ export type {
   ReferenceInsertion,
   ReferencePickerCaret,
 } from "./reference-picker";
+export {
+  type EditorTableFrame,
+  type TableFrameHeaderSlot,
+  type TableFrameNodeViews,
+  type TableFrameOptions,
+  tableFrameNodeViews,
+} from "./table-frame-view";
 export type {
   TypedBlockAttributes,
   TypedBlockAttributeValue,
@@ -261,6 +278,7 @@ export {
   type AnchoredBlock,
   type AnchoredBlockHost,
   AnchoredBlockView,
+  AnchoredTableView,
   type AskStateOf,
   askBlockEditingPlugin,
   editingAskBlockPos,
@@ -375,6 +393,11 @@ export interface CreateProofEditorOptions {
    *  mark the editor wrote: for a host whose text takes no comment, suggestion or ask - a field
    *  it saves as markdown. */
   proofMarks?: boolean;
+  /** The host's Markdown table frames: when given, the editor draws each GFM table in the
+   *  frame's DOM, reports mounted tables through `onTablesChange`, and refuses local edits to
+   *  tables the host freezes (`./table-frame-view.ts`). Without it, tables keep ProseMirror's
+   *  default view. */
+  tableFrame?: TableFrameOptions;
 }
 
 /**
@@ -434,9 +457,14 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   ): RemarkOutcome;
   /** Starts a comment on the current selection exactly as the selection bar's Comment button
    *  does, `onMarkAction` included, and answers whether it did: false for an empty selection,
-   *  while the document is read-only and takes no comments, where the bar offers no Comment, and
-   *  in an editor built with `proofMarks: false`, which has no bar. */
+   *  while the document is read-only and takes no comments, where the bar offers no Comment, in
+   *  an editor built with `proofMarks: false`, which has no bar, and while the page's selection
+   *  stands elsewhere (`selectionIsElsewhere`). */
   commentOnSelection(): boolean;
+  /** Whether the page's selection has an end in a frozen table's copied rows or its bar
+   *  (`./table-frame-view.ts`), where the editor reads none of it: the editor's own selection is
+   *  then not the one the reader sees, and a command on it does nothing. */
+  selectionIsElsewhere(): boolean;
   /** Scrolls a mark's anchor into view and pulses it. Works for both the
    *  unified marks system and dispatchAsk marks: both render `data-id`. */
   focusMark(markId: string): void;
@@ -849,6 +877,7 @@ async function theConstruction(
     .use(findHighlightsPlugin)
     .use(taskCheckboxesPlugin)
     .use(mermaidCodeBlockPlugin(opts.drawMermaid))
+    .use(opts.tableFrame ? tableFramePlugin(opts.tableFrame) : [])
     .use(markdownLinkClickPlugin)
     // Register unified marks plugin
     .use(marksPlugins)
@@ -895,18 +924,21 @@ async function theConstruction(
   keepTheEditableInItsBox(editor.ctx, view); // a plugin change leaves the editable in its box (./view-container.ts)
 
   // No input throws in an off-rule ask (./ask-content-plugin.ts); the menus and the shared Undo
-  // take their keys first.
+  // take their keys first, and a frozen table consumes an undo or a redo before the shared Undo
+  // can write it to Yjs (./table-frame-view.ts).
   view.setProps({
     ...brokenAskInputGuards,
     handleKeyDown(view, event) {
       if (menuKeyDown(view, event)) return true;
-      if (sharedUndo && sharedUndoKeyDown(view, event)) return true;
+      if (sharedUndo && (consumesSharedUndo(view, event) || sharedUndoKeyDown(view, event)))
+        return true;
       return brokenAskInputGuards.handleKeyDown?.(view, event) ?? false;
     },
     handleDOMEvents: {
       ...brokenAskInputGuards.handleDOMEvents,
       beforeinput(view, event) {
-        if (sharedUndo && sharedUndoBeforeInput(view, event)) return true;
+        if (sharedUndo && (consumesSharedUndo(view, event) || sharedUndoBeforeInput(view, event)))
+          return true;
         return brokenAskInputGuards.handleDOMEvents?.beforeinput?.(view, event) ?? false;
       },
     },
@@ -1003,11 +1035,14 @@ async function theConstruction(
         assertCreatable(opts.blockSchema, parsed.content);
       const { state } = view;
       // Marked as a load, which repairs no table: `fixTables` waits for the table's first edit
-      // (./table-editing.ts).
+      // (./table-editing.ts). And as the host's load, which a frozen table's filter passes
+      // (./table-frame-view.ts).
       view.dispatch(
-        state.tr
-          .replaceWith(0, state.doc.content.size, parsed.content)
-          .setMeta(DOCUMENT_LOAD_META, true)
+        asHostLoad(
+          state.tr
+            .replaceWith(0, state.doc.content.size, parsed.content)
+            .setMeta(DOCUMENT_LOAD_META, true)
+        )
       );
     },
     setDocumentJSON(tree: DocumentJSON): void {
@@ -1017,19 +1052,24 @@ async function theConstruction(
       // (./editor/schema/leaf-marks.ts).
       const document = withoutLeafMarks(documentFromJSON(editor.ctx.get(schemaCtx), tree));
       const { state } = view;
-      // A load too, which repairs no table (./table-editing.ts).
+      // A load too, which repairs no table (./table-editing.ts), and the host's, which a frozen
+      // table's filter passes (./table-frame-view.ts).
       view.dispatch(
-        state.tr
-          .replaceWith(0, state.doc.content.size, document.content)
-          .setMeta(DOCUMENT_LOAD_META, true)
+        asHostLoad(
+          state.tr
+            .replaceWith(0, state.doc.content.size, document.content)
+            .setMeta(DOCUMENT_LOAD_META, true)
+        )
       );
     },
     markOffsets(): Map<string, number> {
       const offsets = new Map<string, number>();
       const rootTop = root.getBoundingClientRect().top;
+      const frozen = view.dom.querySelector(FROZEN_FRAME) !== null;
       for (const span of view.dom.querySelectorAll<HTMLElement>("[data-id]")) {
         const id = span.dataset.id;
-        if (id && !offsets.has(id)) offsets.set(id, span.getBoundingClientRect().top - rootTop);
+        if (id && !offsets.has(id))
+          offsets.set(id, (frozen ? shownTop(span) : span.getBoundingClientRect().top) - rootTop);
       }
       return offsets;
     },
@@ -1042,7 +1082,7 @@ async function theConstruction(
       options?: { hydrateAnchors?: boolean }
     ): void {
       if (view.isDestroyed) return;
-      applyRemoteMarksMutation(view, metadata, options);
+      dispatchingHostLoads(view, () => applyRemoteMarksMutation(view, metadata, options));
     },
     removeMark(markId: string): void {
       if (view.isDestroyed) return;
@@ -1064,8 +1104,11 @@ async function theConstruction(
       return remarkRecordMark(view, markId, kind, opts.user.name, quote, placement);
     },
     commentOnSelection(): boolean {
-      if (view.isDestroyed) return false;
+      if (view.isDestroyed || selectionIsElsewhere(view)) return false;
       return commentOnSelection(view);
+    },
+    selectionIsElsewhere(): boolean {
+      return !view.isDestroyed && selectionIsElsewhere(view);
     },
     focusMark(markId: string): void {
       const escaped = cssEscapeAttrValue(markId);

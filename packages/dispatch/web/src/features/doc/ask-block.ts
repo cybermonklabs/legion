@@ -2,6 +2,7 @@ import {
   type AnchoredBlock,
   type AnchoredBlockHost,
   AnchoredBlockView,
+  AnchoredTableView,
   type AskStateOf,
   askBlockEditingPlugin,
   DOMSerializer,
@@ -12,6 +13,7 @@ import {
   portalSlot,
   readingsInOpenAsksPlugin,
   SlottedBlockView,
+  type TableFrameNodeViews,
   type ViewMutationRecord,
 } from "@legion/proof-editor";
 
@@ -193,6 +195,24 @@ class AskBlockView implements NodeView {
   }
 }
 
+/** The node types of a GFM table: the table, its header row and rows, its header cells and
+ *  cells. No `AnchoredBlockView` takes one: the table and its header cells keep the views of its
+ *  frame, and its rows and cells ProseMirror's own. */
+const TABLE_TYPES: Readonly<Record<string, true>> = {
+  table: true,
+  table_cell: true,
+  table_header: true,
+  table_header_row: true,
+  table_row: true,
+};
+
+/** What an editor made with the table frames (`@legion/proof-editor`'s `tableFrame`) installs
+ *  with its typed blocks. */
+export interface TypedBlockTables {
+  /** The views of a table and its header cells (`tableFrameNodeViews`), for the direct map. */
+  readonly views: TableFrameNodeViews;
+}
+
 /** Installs the document's typed blocks in the editor: `AskBlockView` for every `ask` node,
  * reporting the live set of hosts (in document order) whenever it changes,
  * `renderTypedBlock`'s node view for every other type in the block schema, `pictureNodeView` for
@@ -201,11 +221,14 @@ class AskBlockView implements NodeView {
  * keeping the library's other node views, and `askBlockEditingPlugin`. Call once per editor,
  * right after it is created.
  *
+ * With `tables`, the views of each table's frame and header cells join the same map.
+ *
  * With `anchoredBlock`, every plain block type of the editor's schema that has no node view yet -
  * a paragraph, a heading, a quote, a list - takes `AnchoredBlockView`, which gives the one block
  * that `anchoredBlock` names a slot for a thread and draws every other block of those types by
- * its own spec, exactly as the default view does. Without it nothing changes: the document's own
- * page installs no such view at all.
+ * its own spec, exactly as the default view does; a table, its rows and its cells never do, and
+ * an anchored table takes its slot after its frame (`AnchoredTableView`). Without it nothing
+ * changes: the document's own page installs no such view at all.
  *
  * With `requirementSlots`, a `requirement` takes `RequirementBlockView`, which draws it as the
  * typed block's own view does and gives it the two slots the live spec's coverage marks are drawn
@@ -218,7 +241,8 @@ export function installTypedBlocks(
   watchPicture: WatchPicture,
   anchoredBlock?: AnchoredBlock,
   askStateOf?: AskStateOf,
-  requirementSlots?: RequirementSlots
+  requirementSlots?: RequirementSlots,
+  tables?: TypedBlockTables
 ): void {
   const registry = new Map<number, AskBlockHost>();
   const publish = () => {
@@ -237,6 +261,7 @@ export function installTypedBlocks(
     ask: (node: ProseMirrorNode) =>
       new AskBlockView(node, view.dom.ownerDocument, registry, publish),
     image: pictureNodeView(view, watchPicture),
+    ...tables?.views,
   };
   const requirementType = blockSchema.types.find((type) => type.name === "requirement");
   if (requirementSlots !== undefined && requirementType !== undefined) {
@@ -273,11 +298,26 @@ export function installTypedBlocks(
     // one; a redraw that mounts the next view before destroying the last leaves it last either
     // way.
     const publishAnchored = () => anchoredBlock.onHostChange([...anchored.values()].at(-1));
+    const framedTable = tables?.views.table;
+    if (framedTable !== undefined) {
+      nodeViews.table = (node, editorView, getPos, decorations, innerDecorations) => {
+        const framed = framedTable(node, editorView, getPos, decorations, innerDecorations);
+        return node.attrs.blockId === anchoredBlock.blockId
+          ? new AnchoredTableView(
+              framed,
+              view.dom.ownerDocument,
+              anchoredBlock.blockId,
+              anchored,
+              publishAnchored
+            )
+          : framed;
+      };
+    }
     for (const type of Object.values(view.state.schema.nodes)) {
       if (!type.isBlock || type.name === "doc" || type.spec.toDOM === undefined) {
         continue;
       }
-      if (type.name in nodeViews) {
+      if (type.name in nodeViews || TABLE_TYPES[type.name] === true) {
         continue;
       }
       nodeViews[type.name] = (node: ProseMirrorNode) =>

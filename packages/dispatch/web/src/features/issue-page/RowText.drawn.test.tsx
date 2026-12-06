@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -8,10 +8,16 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { NOTHING_PUBLISHED } from "../refs/reference-names";
+import {
+  NOTHING_PUBLISHED,
+  type PublishedReferences,
+  ReferenceNamesProvider,
+} from "../refs/reference-names";
 import { useKeymapScope } from "../shell/keymap";
 import { issueTree, node } from "./decisions-filter/decisions-fixtures";
 import { IssueTree } from "./IssueTree";
+import { Publisher, publishedNames } from "./projection-fixture";
+import { RowText } from "./RowText";
 import { AppProviders } from "./slots/stage-fixtures";
 
 /**
@@ -179,6 +185,62 @@ test("a row's marked reference link is one stop of the f key", async () => {
     ).toEqual(["the spec rule"]);
   } finally {
     getIssueSummary.mockRestore();
+    view.unmount();
+  }
+});
+
+// A row's body longer than one paint batch (`ATTACH_BATCH`) paints across tasks: the row's own
+// reference pass (`linkRowReferences`) links a `dispatch://` reference in the first slice before
+// `MarkdownBody`'s pass finishes (`collectReferenceAnchors`). `collectReferenceAnchors` must not
+// claim that `[data-row-reference]` anchor for a `RefLink` portal: a later rename of the row's
+// reference replaces the anchor's children, which would throw `NotFoundError: removeChild` when
+// `RowText` unmounts (as opening the row's editor does).
+test("a row painted across slices keeps its own references out of RefLink portals and unmounts cleanly", async () => {
+  const text = [
+    "See dispatch://CORE-1 first.",
+    ...Array.from({ length: 260 }, (_, index) => `Paragraph ${index}.`),
+  ].join("\n\n");
+  const tree = displayTree(text);
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const draw = (published: PublishedReferences, showRow: boolean) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <ReferenceNamesProvider>
+          <Publisher published={published} />
+          {showRow ? <RowText markdown={text} tree={tree} /> : null}
+        </ReferenceNamesProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  // Publish `asked` before `RowText` mounts, as the issue page's batched read does, so neither
+  // `RowText` nor any stray `RefLink` portal asks the server for `CORE-1`.
+  const pending = publishedNames(new Map(), { asked: ["dispatch://CORE-1"] });
+  const view = render(draw(pending, false));
+  try {
+    view.rerender(draw(pending, true));
+    await waitFor(() => expect(view.container.querySelectorAll("p")).toHaveLength(261));
+    const anchor = view.container.querySelector('a[data-row-reference="dispatch://CORE-1"]');
+    expect(anchor, "the row's pass did not link the reference").not.toBeNull();
+    expect(
+      anchor?.hasAttribute("data-dispatch-ref"),
+      "collectReferenceAnchors claimed an anchor owned by linkRowReferences"
+    ).toBe(false);
+    await act(async () => {
+      view.rerender(
+        draw(
+          {
+            ...publishedNames(new Map([["dispatch://CORE-1", "Target issue"]])),
+            statuses: new Map([["dispatch://CORE-1", "in_progress"]]),
+          },
+          true
+        )
+      );
+    });
+    expect(anchor?.getAttribute("aria-label")).toBe("CORE-1, In progress, Target issue");
+    expect(anchor?.querySelector("svg[data-status-glyph]")).not.toBeNull();
+  } finally {
     view.unmount();
   }
 });

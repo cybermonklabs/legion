@@ -69,6 +69,9 @@ export interface FakeEditor {
   insertions: ReferenceInsertion[];
   /** Whether the fake view's selection is empty (a caret); a test sets it to select text. */
   selectionEmpty: boolean;
+  /** Whether the page's selection stands in a frozen table's copied rows or bar, away from the
+   *  editor's own, as `selectionIsElsewhere` answers; a test sets it to put it there. */
+  selectionElsewhere: boolean;
   /** The innermost block with an id that holds the selection, as `blockIdAtSelection` answers;
    *  a test sets it to copy a block link. */
   selectedBlock: string | null;
@@ -184,6 +187,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       resolvePictureResult: false,
       root,
       revealed: false,
+      selectionElsewhere: false,
       selectionEmpty: true,
       selectedBlock: null,
       viewProps: { nodeViews: {} },
@@ -268,6 +272,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       setAccess(access: FakeEditor["access"]) {
         editor.access = access;
       },
+      selectionIsElsewhere: () => editor.selectionElsewhere,
       view: {
         dispatch() {},
         dom: root,

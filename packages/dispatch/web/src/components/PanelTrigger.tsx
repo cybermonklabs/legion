@@ -94,6 +94,12 @@ export interface PanelTriggerProps {
   readonly tooltip?: string;
 }
 
+/** The look of a trigger drawn with no appearance of its host's: the Columns menu's, and the copy
+ *  of it an editor draws in the line above a table at rest (`markdown-table-resting-line.tsx`). */
+export function panelTriggerLook(size: ControlSize): string {
+  return `rounded-lg border text-sm font-semibold whitespace-nowrap refused:opacity-40 ${controlPadding[size]} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`;
+}
+
 /**
  * The one button that opens a panel: every menu, column filter and display picker in Dispatch is
  * this component over `AnchoredPanel`, so each is dismissed, placed and named by the same rules
@@ -152,7 +158,7 @@ export function PanelTrigger({
   // puts the focus back on it where the host asks it to (`pressClosesToTrigger`).
   const press = heldPress(ariaDisabled, () => onOpenChange(true));
   const pressWhileOpen = pressClosesToTrigger ? close : () => onOpenChange(false);
-  const ownTrigger = `rounded-lg border text-sm font-semibold whitespace-nowrap refused:opacity-40 ${controlPadding[size]} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`;
+  const ownTrigger = panelTriggerLook(size);
   // In the bar's look the count is said only while above zero, and a glyph drawn alone leaves
   // the label and the count to the name.
   const look = appearance?.kind === "bar" ? appearance.look : undefined;

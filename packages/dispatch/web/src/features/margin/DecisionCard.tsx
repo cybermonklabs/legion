@@ -18,7 +18,7 @@ import { StatementNamesError } from "../decision-card/StatementNamesError";
 import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { decisionHeading, useDecisionHeadingWords } from "../issue/decision-heading";
-import { MarkdownBody } from "../refs/MarkdownBody";
+import { MarkdownBody, sourceTableKey } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { useCardStack } from "./card-stack";
@@ -27,12 +27,16 @@ import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 /** The margin's renderer of a decision's text (R21): the text whole, by `MarkdownBody`, below
  *  the heading the card draws, so neither a heading of the text nor the plain block that names
  *  it is drawn again (`textBelowHeading`, as the Dashboard's renderer reads it). The passage is a
- *  record of the document the decision is written in (`source`). */
+ *  record of the document the decision is written in (`source`), which holds other decisions'
+ *  passages too, so its tables are keyed by the card's item as well (`item`, one placement of
+ *  one decision); with no document, by the item alone. */
 function MarginDecisionText({
+  item,
   name,
   source,
   text,
 }: {
+  readonly item: string;
   readonly name: string | undefined;
   readonly source: TextSource | undefined;
   readonly text: DecisionText;
@@ -43,6 +47,7 @@ function MarginDecisionText({
       markdown={body.markdown}
       source={source}
       surface="margin-decision-passage"
+      tableKey={source === undefined ? item : `${sourceTableKey(source)}:${item}`}
       tree={body.tree}
     />
   );
@@ -115,6 +120,7 @@ export function DecisionCard({
     paths: { ...cardPaths(issueKey, undefined), decision: href },
     renderText: (text) => (
       <MarginDecisionText
+        item={item.id}
         name={decision.question === null ? shown.heading : undefined}
         source={source}
         text={text}

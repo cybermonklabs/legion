@@ -255,8 +255,18 @@ const COARSE_FLOOR = "(not (min-width: 80rem)) and (any-pointer: coarse)";
 const COARSE_PHONE_FLOOR = "(max-width: 767px) and (any-pointer: coarse)";
 const FLOOR_DIMENSIONS = ["min-height", "min-width"] as const;
 
-/** The floor and the rules that adjust it. Each property identifies a rule with that selector. */
-const FLOOR_RULES = [
+interface FloorRule {
+  readonly selector: string;
+  readonly property: string;
+  readonly condition: string;
+  readonly value?: string;
+}
+
+/** The floor and the rules that adjust it. Each property identifies a rule with that selector.
+ *  Where a base rule outside the condition declares the same property for the same selector, the
+ *  entry also names the override's value and identifies only the declarations of that value: the
+ *  table header controls' slot is 1.5 rem at every width and 44 px under the coarse condition. */
+const FLOOR_RULES: readonly FloorRule[] = [
   {
     selector:
       'button, a:not(.prose a):not(.dispatch-inline-link), input:not([type="checkbox"]):not([type="radio"]), select, textarea',
@@ -324,7 +334,19 @@ const FLOOR_RULES = [
     property: "min-height",
     condition: COARSE_FLOOR,
   },
-] as const;
+  {
+    selector: ":is(.dispatch-doc .milkdown, .dispatch-markdown) .dispatch-table-header-controls",
+    property: "min-height",
+    value: "44px",
+    condition: COARSE_FLOOR,
+  },
+  {
+    selector: ":is(.dispatch-doc .milkdown, .dispatch-markdown) .dispatch-table-header-controls",
+    property: "min-width",
+    value: "44px",
+    condition: COARSE_FLOOR,
+  },
+];
 
 /** Match minified and re-serialized selectors without losing descendant combinators. */
 function normalizeSelector(selector: string): string {
@@ -343,6 +365,20 @@ interface StyleRuleRead {
 
 function mediaPath(media: readonly string[]): string {
   return media.join(" > ") || "(no media condition)";
+}
+
+/** Whether `rule` is one that `entry` lists: it has the entry's selector and declares the entry's
+ *  property, with the entry's value where the entry names one. */
+function listedBy(
+  entry: FloorRule,
+  rule: Pick<StyleRuleRead, "selector" | "declarations">
+): boolean {
+  const declared = rule.declarations[entry.property];
+  return (
+    rule.selector === entry.selector &&
+    declared !== undefined &&
+    (entry.value === undefined || declared === entry.value)
+  );
 }
 
 // SLOW(>=2s): seeds an issue and loads its page to read the built stylesheets.
@@ -402,20 +438,18 @@ test("the floor's rule is keyed to any coarse pointer", async ({ browser }) => {
       ...rule,
       selector: normalizeSelector(rule.selector),
     }));
-    for (const { selector, property, condition } of inventory) {
+    for (const entry of inventory) {
+      const { selector, property, value, condition } = entry;
       const conditions = [
         ...new Set(
-          rules
-            .filter(
-              (rule) => rule.selector === selector && rule.declarations[property] !== undefined
-            )
-            .map((rule) => mediaPath(rule.media))
+          rules.filter((rule) => listedBy(entry, rule)).map((rule) => mediaPath(rule.media))
         ),
       ];
+      const declaration = value === undefined ? property : `${property}: ${value}`;
       expect
         .soft(
           conditions,
-          `${selector} (${property}) found under ${conditions.join(", ") || "(none)"}`
+          `${selector} (${declaration}) found under ${conditions.join(", ") || "(none)"}`
         )
         .toEqual([condition]);
     }
@@ -423,13 +457,7 @@ test("the floor's rule is keyed to any coarse pointer", async ({ browser }) => {
     const unexpectedFloors: string[] = [];
     for (const { selector, media, declarations } of rules) {
       if (!media.includes(COARSE_FLOOR) && !media.includes(COARSE_PHONE_FLOOR)) continue;
-      if (
-        inventory.some(
-          (rule) => rule.selector === selector && declarations[rule.property] !== undefined
-        )
-      ) {
-        continue;
-      }
+      if (inventory.some((entry) => listedBy(entry, { selector, declarations }))) continue;
       for (const property of FLOOR_DIMENSIONS) {
         if (declarations[property] === "44px") {
           unexpectedFloors.push(`${selector} (${property}: 44px) found under ${mediaPath(media)}`);

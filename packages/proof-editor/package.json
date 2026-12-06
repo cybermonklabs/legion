@@ -58,6 +58,11 @@
       "bun": "./src/sync-wire.mjs",
       "default": "./src/sync-wire.mjs"
     },
+    "./table-frame-dom": {
+      "types": "./src/table-frame-dom.ts",
+      "bun": "./src/table-frame-dom.ts",
+      "default": "./src/table-frame-dom.ts"
+    },
     "./testing": {
       "types": "./src/testing.ts",
       "bun": "./src/testing.ts",

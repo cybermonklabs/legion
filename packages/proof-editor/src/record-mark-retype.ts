@@ -66,6 +66,11 @@
  * document and no reading of them is the reader's own to take (`"unplaceable"`), which the
  * margin puts to the reader in different words.
  *
+ * A retype and a re-mark each write twice, the fresh mark and then the old one's removal, and a
+ * filter of the editor's transactions can refuse either write. Either refusal answers `"held"`,
+ * with the old mark where it was, and `removeRecordMark` answers false for a removal the editor
+ * did not take.
+ *
  * `removeRecordMark` is the precise removal both this module and the handle's `removeMark` use:
  * span by span, by id, whatever the mark's type. Upstream's `deleteMark` is not it - it cannot
  * see a provisional comment (`buildAnchorMarks` drops a comment anchor whose body is empty, and
@@ -97,10 +102,12 @@ export interface RetypedMark {
   readonly quote: string;
 }
 
-/** Why a retype changed nothing: the document no longer holds the mark on any text, or the new
- *  kind cannot be written over its text (a suggestion across table cells). */
+/** Why a retype changed nothing: the document no longer holds the mark on any text, the new kind
+ *  cannot be written over its text (a suggestion across table cells), or the editor took no write
+ *  of it (`"held"`: a filter of the editor's transactions refused the fresh mark or the old one's
+ *  removal). */
 export interface RetypeRefusal {
-  readonly refused: "missing" | "unmarkable";
+  readonly refused: "held" | "missing" | "unmarkable";
 }
 
 export type RetypeOutcome = RetypedMark | RetypeRefusal;
@@ -114,14 +121,16 @@ export type RetypeOutcome = RetypedMark | RetypeRefusal;
  *  read beside their words reads beside both, and nothing kept of the selection says which of
  *  the two the draft is about (`"ambiguous"`); the composer kept nothing of where they
  *  selected, so nothing but the words themselves is left to go by, and they read in more than
- *  one place (`"unremembered"`); or they read somewhere else in the document and no reading of
- *  them can be taken for the reader's own (`"unplaceable"`). None of the six is the same thing
- *  to say to a reader, so none of them is the same answer. A re-mark never answers `"missing"`:
- *  a mark the document has lost is the case it is for. */
+ *  one place (`"unremembered"`); they read somewhere else in the document and no reading of
+ *  them can be taken for the reader's own (`"unplaceable"`); or the editor took no write of the
+ *  fresh mark there, as a retype's `"held"` says. None of the seven is the same thing to say to a
+ *  reader, so none of them is the same answer. A re-mark never answers `"missing"`: a mark the
+ *  document has lost is the case it is for. */
 export interface RemarkRefusal {
   readonly refused:
     | "ambiguous"
     | "gone"
+    | "held"
     | "unmarkable"
     | "unplaceable"
     | "unremembered"
@@ -173,6 +182,9 @@ export function isRecordMarkRemoval(transaction: Transaction): boolean {
   return transaction.getMeta(recordMarkRemoval) === composerRemoval;
 }
 
+/** Takes every span of the record mark `markId` out of the document, and answers whether it did:
+ *  false where no span holds it, and where the editor took no write of it - a filter of its
+ *  transactions refused the removal, which leaves the document as it was. */
 export function removeRecordMark(view: EditorView, markId: string): boolean {
   let transaction = view.state.tr.setMeta(recordMarkRemoval, composerRemoval);
   view.state.doc.descendants((node, pos) => {
@@ -185,8 +197,9 @@ export function removeRecordMark(view: EditorView, markId: string): boolean {
     return true;
   });
   if (!transaction.docChanged) return false;
+  const before = view.state.doc;
   view.dispatch(transaction);
-  return true;
+  return view.state.doc !== before;
 }
 
 /** The mark of `kind` the selection bar's creators write over `range`, by `by`, over the text
@@ -205,12 +218,26 @@ function createRecordMark(
   return createAskMark(view, range, by)?.id ?? null;
 }
 
+/** Takes the record mark `markId` out once the fresh mark `created` is in the document, and
+ *  answers whether the document holds the one in place of the other. The editor can take no write
+ *  of either - a filter of its transactions refuses it - so a fresh mark the document does not
+ *  hold answers false, and so does a refused removal of the old mark, after which the fresh mark
+ *  is taken out again: a refusal leaves the old mark where it was. */
+function replaced(view: EditorView, markId: string, created: string): boolean {
+  if (findRecordMark(view.state.doc, created) === null) return false;
+  if (removeRecordMark(view, markId) || findRecordMark(view.state.doc, markId) === null) {
+    return true;
+  }
+  removeRecordMark(view, created);
+  return false;
+}
+
 /** Replaces the record mark `markId` with a fresh mark of `kind` over the same text, written by
  *  `by`, and answers the new mark - or the mark as it is, when it already has that kind - with
  *  the placement to remember for it, computed as the selection bar computes the one it reports,
  *  so a re-mark after a kind switch is as well placed as one after the bar's own mark. Refused,
- *  with nothing changed, when the document does not hold `markId` or when `kind` cannot be marked
- *  over its text. */
+ *  with nothing changed, when the document does not hold `markId`, when `kind` cannot be marked
+ *  over its text, or when the editor takes no write of it (`replaced`). */
 export function retypeMark(
   view: EditorView,
   markId: string,
@@ -224,7 +251,7 @@ export function retypeMark(
   if (held.type === MARK_TYPE_FOR_KIND[kind]) return { markId, placement, quote };
   const created = createRecordMark(view, kind, held.range, quote, by);
   if (created === null) return { refused: "unmarkable" };
-  removeRecordMark(view, markId);
+  if (!replaced(view, markId, created)) return { refused: "held" };
   return { markId: created, placement, quote };
 }
 
@@ -533,9 +560,10 @@ function remarkRange(
  * one text across its blocks. Anything else is a refusal: readings the editor cannot tell apart,
  * readings in a block that held the words more than once and no longer surrounds any of them as
  * the reader's, and readings among words the reader never read beside theirs, are passages it may
- * not choose for them. Surrounded as `placement` remembers takes in where the block ended: a
- * side it kept shorter than `QUOTE_CONTEXT_CHARS` is the whole of what the reader's block read
- * there, and the reading taken has to run to the same edge of its own block.
+ * not choose for them; and a write the editor does not take (`replaced`) changes nothing.
+ * Surrounded as `placement` remembers takes in where the block ended: a side it kept shorter than
+ * `QUOTE_CONTEXT_CHARS` is the whole of what the reader's block read there, and the reading taken
+ * has to run to the same edge of its own block.
  *
  * The id is always a fresh one. The server refuses a send because it cannot see the mark, and a
  * mark it has dropped whose local copy has not caught up would be refused again under that id, so
@@ -558,6 +586,6 @@ export function remarkRecordMark(
   const placed = placementOf(view.state.doc, range, marked);
   const created = createRecordMark(view, kind, range, marked, by);
   if (created === null) return { refused: "unmarkable" };
-  removeRecordMark(view, markId);
+  if (!replaced(view, markId, created)) return { refused: "held" };
   return { markId: created, placement: placed, quote: marked };
 }

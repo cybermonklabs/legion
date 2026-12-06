@@ -15,7 +15,7 @@ import {
   textBelowHeading,
   withStatementTexts,
 } from "../decision-card/adapters";
-import { decisionDocumentId } from "../decision-card/change-anchor";
+import { decisionBlockId, decisionDocumentId } from "../decision-card/change-anchor";
 import {
   type CardPalette,
   DecisionCard,
@@ -151,6 +151,10 @@ function DecisionItem({
       })),
     [decision, names]
   );
+  // A document holds several decisions, so each keys its tables' views by its own identity
+  // (`RowText`'s `row`: its block id, or its node's where it has none), apart from every other
+  // decision's on the list, and its heading's apart from its text's.
+  const row = decisionBlockId(decision) ?? decision.node.id;
   const props: DecisionCardProps = {
     authorLine: true,
     decision: shown,
@@ -158,6 +162,7 @@ function DecisionItem({
       node: (
         <RowText
           markdown={decisionHeading(decision)}
+          row={`${row}:heading`}
           source={source}
           tabStops
           tree={headingWords(headingTree)}
@@ -173,7 +178,9 @@ function DecisionItem({
       // nor the plain block that names it is drawn again, as the margin leaves them out
       // (`textBelowHeading`).
       const body = textBelowHeading(text, decision.question === null ? shown.heading : undefined);
-      return <RowText markdown={body.markdown} source={source} tabStops tree={body.tree} />;
+      return (
+        <RowText markdown={body.markdown} row={row} source={source} tabStops tree={body.tree} />
+      );
     },
   };
   return (
