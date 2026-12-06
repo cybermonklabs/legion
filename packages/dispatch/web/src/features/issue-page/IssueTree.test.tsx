@@ -9,10 +9,16 @@ import {
   test,
 } from "bun:test";
 import { ID_AMBIGUOUS } from "@legion/contracts";
-import { macBaseKeymap } from "@milkdown/kit/prose/commands";
-import { Schema } from "@milkdown/kit/prose/model";
-import { EditorState, TextSelection } from "@milkdown/kit/prose/state";
-import { EditorView } from "@milkdown/kit/prose/view";
+import { bindRemoteMarks } from "@legion/proof-editor/roots";
+import {
+  EditorState,
+  EditorView,
+  macBaseKeymap,
+  prosemirrorJSONToYXmlFragment,
+  Schema,
+  TextSelection,
+  Y,
+} from "@legion/proof-editor/testing";
 import {
   focusManager,
   QueryClient,
@@ -24,8 +30,6 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-import { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
-import * as Y from "yjs";
 
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
@@ -53,7 +57,7 @@ import type {
   MessageRead,
 } from "../../api/types";
 import { pageFocusedRow } from "../../theme/classes";
-import { bindRemoteMarks, createEditor, type EditorHandle } from "../doc/editor";
+import { createEditor, type EditorHandle } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
 import { writePin } from "../issue/pin-write";
 import { MarginProvider } from "../margin/margin-context";
@@ -837,11 +841,12 @@ function readDecisionsText() {
   });
 }
 
-// A control that disables itself while its write is out drops the focus to the document body
-// if it holds it: a keyboard reader loses their place, and the tree closes the body the focus
-// held, taking Change with it (measured in Chromium: a `focusout` from Keep with no related
-// target 45 ms after its write went out, then the kept decision's body removed). So Keep moves
-// the focus onto its decision's own row first, and the row's body stays open throughout.
+// A control that goes while it holds the focus drops the focus to the document body: a keyboard
+// reader loses their place, and the tree closes the body the focus held, taking Change with it
+// (measured in Chromium: a `focusout` from Keep with no related target 45 ms after its write
+// went out, then the kept decision's body removed). Keep is held while its write is out
+// (`heldPress`, `aria-disabled`) and goes once it lands, so Keep moves the focus onto its
+// decision's own row first, and the row's body stays open throughout.
 test("Keep keeps the focus on its decision's row while its write is out, and after", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -858,8 +863,11 @@ test("Keep keeps the focus on its decision's row while its write is out, and aft
     const keep = await view.findByRole("button", { name: "Keep" });
     await user.click(keep);
     await waitFor(() => expect(kept).toHaveBeenCalled());
-    await waitFor(() => expect(keep).toHaveProperty("disabled", true));
-    expect(document.activeElement, "the focus stayed on Keep, which its write disables").toBe(row);
+    await waitFor(() => expect(keep).toHaveAttribute("aria-disabled", "true"));
+    expect(keep).toBeEnabled();
+    expect(document.activeElement, "the focus stayed on Keep, which its write takes away").toBe(
+      row
+    );
     expect(row.querySelector("[data-node-body]"), "the decision's body closed").not.toBeNull();
 
     await act(async () => answer.resolve({ ...decision, waiting_review: false } as never));
@@ -871,8 +879,8 @@ test("Keep keeps the focus on its decision's row while its write is out, and aft
   }
 });
 
-// The same for Change's own Send, which is disabled while the comment is out and goes with the
-// form once it lands.
+// The same for Change's own Send, which is held while the comment is out and goes with the form
+// once it lands.
 test("Send change keeps the focus on its decision's row while the comment is out, and after", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -892,10 +900,11 @@ test("Send change keeps the focus on its decision's row while the comment is out
     const send = view.getByRole("button", { name: "Send change" });
     await user.click(send);
     await waitFor(() => expect(sent).toHaveBeenCalled());
-    await waitFor(() => expect(send).toHaveProperty("disabled", true));
+    await waitFor(() => expect(send).toHaveAttribute("aria-disabled", "true"));
+    expect(send).toBeEnabled();
     expect(
       document.activeElement,
-      "the focus stayed on Send change, which its write disables"
+      "the focus stayed on Send change, which its write takes away"
     ).toBe(row);
     expect(row.querySelector("[data-node-body]"), "the decision's body closed").not.toBeNull();
 
@@ -1283,9 +1292,10 @@ test("a press outside the outline that leaves the focus on no control keeps the 
 // row's chips, then the links its words hold, then each control of the row that no key of the
 // keymap presses - Change answer, Copy reference, a command's Copy - in the row's order, and the
 // last stop comes back round to the first. Enter on the one it stopped on follows it or presses
-// it. The link to CORE-7 reads as that issue's key and title, which its own read gives, since
-// the tree is drawn here with no batched read beside it (issue page decision 350: a reference
-// reads as its name, the short form gone).
+// it. The link to CORE-7 reads as that issue's status mark and key, named by its key, its
+// status's words and its title, which its own read gives, since the tree is drawn here with no
+// batched read beside it (issue page decision 350: a reference reads as its name, the short form
+// gone); an issue's name is its mark and key, its title in its accessible name.
 test("f steps through a row's chips, links and then the controls no key presses", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -1339,9 +1349,17 @@ test("f steps through a row's chips, links and then the controls no key presses"
   try {
     const { container } = renderPageTree(root, "alice").view;
     await waitFor(() => expect(focusedRow(container)).toBe("ask-1"));
-    await waitFor(() => expect(container.textContent).toContain("CORE-7 Ship the flag"));
+    await waitFor(() =>
+      expect(
+        container.querySelector('a[aria-label="CORE-7, In progress, Ship the flag"]')
+      ).not.toBeNull()
+    );
     expect(await stop()).toBe("The spec block");
-    expect(await stop()).toBe("CORE-7 Ship the flag");
+    expect(await stop()).toBe(" CORE-7");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(
+      "CORE-7, In progress, Ship the flag"
+    );
+    expect(document.activeElement?.querySelector("svg[data-status-glyph]")).not.toBeNull();
     expect(await stop()).toBe(CONTROL_LABELS.change_answer);
     expect(await stop()).toBe(CONTROL_LABELS.copy_reference);
     await user.keyboard("{Enter}");
@@ -2083,8 +2101,8 @@ for (const [name, comeBack] of COMING_BACK) {
   test(`${name}, after a press in Details put off the row's caret, puts the caret in the node's block as Enter does`, async () => {
     setViewport(1440);
     const user = userEvent.setup();
-    const parts = await nodeCaret.loadEditsHold();
-    const held = Promise.withResolvers<nodeCaret.HoldParts>();
+    const hold = await nodeCaret.loadEditsHold();
+    const held = Promise.withResolvers<nodeCaret.EditsHold>();
     const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
     try {
       const { editable, view } = await enterBeforeDrawn(user);
@@ -2095,7 +2113,7 @@ for (const [name, comeBack] of COMING_BACK) {
       await user.click(cardInDetails());
       // The press is over a task after its click.
       await waitInAct(0);
-      await act(async () => held.resolve(parts));
+      await act(async () => held.resolve(hold));
       await nextFrame();
 
       await comeBack(user, row, editable);
@@ -3016,8 +3034,8 @@ test("Enter puts no caret in the row's editor until it has drawn the node's own 
 test("a press out of the outline before the row's editor has drawn the document keeps the editing and the row, and no caret takes the focus from the control once the editor draws", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const parts = await nodeCaret.loadEditsHold();
-  const held = Promise.withResolvers<nodeCaret.HoldParts>();
+  const hold = await nodeCaret.loadEditsHold();
+  const held = Promise.withResolvers<nodeCaret.EditsHold>();
   const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
   try {
     const { editable, view } = await enterBeforeDrawn(user);
@@ -3033,7 +3051,7 @@ test("a press out of the outline before the row's editor has drawn the document 
     // The editor draws the document a frame later, and its hold goes on then.
     await nextFrame();
     await drawStatementBlocks(editable);
-    await act(async () => held.resolve(parts));
+    await act(async () => held.resolve(hold));
     await nextFrame();
     await waitInAct(20);
     expect(document.activeElement === control, "the caret took the focus from the control").toBe(
@@ -3098,8 +3116,8 @@ test("a press out of the outline keeps the editing of a row whose editor never d
 test("a key pressed while a press out of the outline is held before the row's caret is placed keeps the editing, and the caret is put off", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const parts = await nodeCaret.loadEditsHold();
-  const held = Promise.withResolvers<nodeCaret.HoldParts>();
+  const hold = await nodeCaret.loadEditsHold();
+  const held = Promise.withResolvers<nodeCaret.EditsHold>();
   const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
   try {
     const { editable, view } = await enterBeforeDrawn(user);
@@ -3116,7 +3134,7 @@ test("a key pressed while a press out of the outline is held before the row's ca
     ).toBe("artifact-spec");
     // The editor draws the statement, and its hold goes on.
     await drawStatementBlocks(editable);
-    await act(async () => held.resolve(parts));
+    await act(async () => held.resolve(hold));
     await nextFrame();
     await waitInAct(20);
     expect(document.activeElement === control, "the caret took the focus from the control").toBe(
@@ -4078,9 +4096,10 @@ function listItem(blockId: string, block: LiveBlock): LiveBlock {
   return { attrs: { blockId }, content: [block], type: "list_item" };
 }
 
-// Milkdown sinks the list item the caret is in into the one before it for Tab and Ctrl+], and
-// lifts it out of its list for Shift+Tab and Ctrl+[. Each moves the node's block into another
-// item, which the editor refuses (`holdEditsToBlock`) for a block in a list item.
+// Tab and Milkdown's Ctrl+] try to indent the item. Ctrl+[ tries to lift it out of the list.
+// The row's hold refuses each move because the node's paragraph is the only block being edited.
+// On a top-level item, `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`) leaves
+// Shift+Tab to the row's focus handler, which ends the edit.
 test("Tab and Shift+Tab in a list item leave the node's block in its list item", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -4098,28 +4117,30 @@ test("Tab and Shift+Tab in a list item leave the node's block in its list item",
   const before = blocksOf(view);
   for (const [key, modifiers] of [
     ["Tab", {}],
-    ["Tab", { shiftKey: true }],
     ["]", { ctrlKey: true }],
     ["[", { ctrlKey: true }],
+    ["Tab", { shiftKey: true }],
   ] as const) {
-    await select(wordsOf(editable, "r1"), 5);
-    pressIn(editable, key, modifiers);
     const name = `${Object.keys(modifiers).join("+")} ${key}`;
+    await select(wordsOf(editable, "r1"), 5);
+    expect(view.hasFocus(), `the editor was not focused for ${name}`).toBe(true);
+    await act(async () => {
+      pressIn(editable, key, modifiers);
+    });
     expect(blocksOf(view), `${name} moved the list item`).toEqual(before);
   }
 });
 
-// Milkdown sinks the list item its own selection is in for Tab (SinkListItem), and the editor
-// reads that selection from the page only once the browser reports a move of the caret, a task
-// later: a Tab right after ArrowDown to the next item, before that report, would sink the item the
-// caret had left. The row has the editor read the caret first (`confineKey`), so Tab sinks the item
-// the caret is in. The node's block is the list itself, so a sink of one of its items into the one
-// before it stays inside the block, and the editor lets it in (`holdEditsToBlock`). The items and
-// their paragraphs carry no id, so the caret in any of them is in the node's block (`caretBlock`);
-// the editor mints one for each block a sink makes or moves, so the case reads each paragraph by
-// its depth and its words alone. happy-dom moves no caret for an arrow, so the case makes the move
-// the browser would, in one task with the Tab, and drops happy-dom's report of it, as the
-// Backspace case above does.
+// `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`) reads the caret from the page before
+// moving anything. A Tab right after ArrowDown indents the item the caret moved to, even before
+// the browser reports the move.
+// The row also checks that the caret stays in the node's block (`confineKey`). Here that block
+// is the list itself. Indenting one of its items stays in that list, so the editor allows it
+// (`holdEditsToBlock`). The items and paragraphs have no ids, so their carets belong to the
+// node's block (`caretBlock`). The editor mints ids for the blocks it makes or moves, so the
+// case reads each paragraph by its depth and words alone. happy-dom moves no caret for an arrow,
+// so this case moves the caret and presses Tab in the same task. It drops the selection report,
+// as the Backspace case above does.
 test("Tab right after the caret moved to the next item of the node's list sinks that item", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -4198,9 +4219,9 @@ function rowLetGo(row: HTMLElement): boolean {
   );
 }
 
-// Milkdown answers Tab in a list item alone, and the browser moved the focus on from the row's
-// editor to the next control the editor draws: driving a preview, another block's, and the
-// editor's box scrolled to it, away from the node's block. Tab from the row's editor goes past
+// On a plain paragraph, `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`) leaves Tab unhandled.
+// The browser would stop at the next control the editor draws, even in another block, and
+// scroll the box away from the node's block. Tab from the row's editor goes past
 // every control the editor draws outside the node's block, to the first tab stop after its box,
 // here a control of the page below the outline, and the editing ends as a Tab out of the outline
 // does: the row lets go of the editor, its body and its focused look. The document stays as it
@@ -4779,8 +4800,8 @@ test("no key edits the document while the node's block of the row's editor is no
 test("the caret goes into the row's editor only once the editor holds its edits to the node's block", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const parts = await nodeCaret.loadEditsHold();
-  const held = Promise.withResolvers<nodeCaret.HoldParts>();
+  const hold = await nodeCaret.loadEditsHold();
+  const held = Promise.withResolvers<nodeCaret.EditsHold>();
   const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
   try {
     const room = liveRoom();
@@ -4806,7 +4827,7 @@ test("the caret goes into the row's editor only once the editor holds its edits 
       false
     );
 
-    await act(async () => held.resolve(parts));
+    await act(async () => held.resolve(hold));
     await waitFor(() =>
       expect(
         document.activeElement === editable && caretBlock() === "r1",
@@ -4889,12 +4910,11 @@ test("a hold let go changes none of its editor's plugins, and refuses no edit fr
   }
 });
 
-// Until the editor's hold is on, no caret goes in, and a Tab from the row stops in the editable,
-// where the editor's own selection is wherever it was - here in the second item of a list above
-// the node's block. Milkdown sinks that item into the one before it for Tab and lifts it out of
-// its list for Shift+Tab (SinkListItem, LiftListItem), an edit no hold refuses yet, and prevents
-// the key's default, which holds the focus in the editor. The row keeps Tab from the editor and
-// leaves it to the browser (`confineKey`), which moves the focus on with it.
+// Before the hold is on, Tab from the row can focus the editable without placing the caret in
+// the row's block. This case puts the caret in the second item of a sublist above that block.
+// `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`) could sink it under the preceding
+// item on Tab or lift it to the outer list on Shift+Tab. The row stops both keys before the
+// plugin (`confineKey`) and leaves the browser free to move focus.
 for (const [name, modifiers] of [
   ["Tab", {}],
   ["Shift+Tab", { shiftKey: true }],
@@ -4902,7 +4922,7 @@ for (const [name, modifiers] of [
   test(`${name} in the row's editor before its hold is on moves no list item, and is left to the browser`, async () => {
     setViewport(1440);
     const user = userEvent.setup();
-    const held = Promise.withResolvers<nodeCaret.HoldParts>();
+    const held = Promise.withResolvers<nodeCaret.EditsHold>();
     const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
     try {
       const room = liveRoom();
@@ -4910,8 +4930,21 @@ for (const [name, modifiers] of [
         {
           attrs: { blockId: "l" },
           content: [
-            listItem("i0", paragraph("q0", "The first item above the statement.")),
-            listItem("i1", paragraph("q1", "The second item above the statement.")),
+            {
+              attrs: { blockId: "owner" },
+              content: [
+                paragraph("q-parent", "The parent item above the statement."),
+                {
+                  attrs: { blockId: "sublist" },
+                  content: [
+                    listItem("i0", paragraph("q0", "The first item above the statement.")),
+                    listItem("i1", paragraph("q1", "The second item above the statement.")),
+                  ],
+                  type: "bullet_list",
+                },
+              ],
+              type: "list_item",
+            },
           ],
           type: "bullet_list",
         },
@@ -4928,12 +4961,12 @@ for (const [name, modifiers] of [
       await select(wordsOf(editable, "q1"), 3);
       expect(
         view.state.selection.$head.parent.textContent,
-        "the editor's own caret is not in the list's second item"
+        "the editor's own caret is not in the sublist's second item"
       ).toBe("The second item above the statement.");
       const before = blocksOf(view);
-      const left = pressIn(editable, "Tab", modifiers);
+      const leftToBrowser = pressIn(editable, "Tab", modifiers);
       expect(blocksOf(view), `${name} moved the list item`).toEqual(before);
-      expect(left, `${name} was refused, which holds the focus in the editor`).toBe(true);
+      expect(leftToBrowser, `${name} was not left to the browser`).toBe(true);
     } finally {
       load.mockRestore();
     }
@@ -4953,7 +4986,7 @@ function failLoad(reject: (reason: Error) => void): Promise<void> {
 test("a row whose editor's hold fails to load ends the editing and says its editor could not open", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const held = Promise.withResolvers<nodeCaret.HoldParts>();
+  const held = Promise.withResolvers<nodeCaret.EditsHold>();
   const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
   try {
     const { editable, view } = await enterBeforeDrawn(user);
@@ -5013,7 +5046,7 @@ test("a row whose editor's hold fails to load ends the editing and says its edit
 test("a hold that fails to load before the row is handed an editor ends the editing too", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const held = Promise.withResolvers<nodeCaret.HoldParts>();
+  const held = Promise.withResolvers<nodeCaret.EditsHold>();
   const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
   try {
     const { view } = await enterBeforeDrawn(user, () => (
@@ -5043,7 +5076,7 @@ test("a hold that fails to load before the row is handed an editor ends the edit
 test("a second Enter on the row while its editor's hold is loading starts no new look for the caret: a focus moved off the row after it ends the editing", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const held = Promise.withResolvers<nodeCaret.HoldParts>();
+  const held = Promise.withResolvers<nodeCaret.EditsHold>();
   const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
   try {
     const { editable, view } = await enterBeforeDrawn(user);
@@ -5081,8 +5114,8 @@ test("a second Enter on the row while its editor's hold is loading starts no new
 test("a press in Details while the row's editor is still loading keeps the editing, and no caret takes the focus back from Details", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const parts = await nodeCaret.loadEditsHold();
-  const held = Promise.withResolvers<nodeCaret.HoldParts>();
+  const hold = await nodeCaret.loadEditsHold();
+  const held = Promise.withResolvers<nodeCaret.EditsHold>();
   const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
   try {
     const room = liveRoom();
@@ -5109,7 +5142,7 @@ test("a press in Details while the row's editor is still loading keeps the editi
     ).toBe("artifact-spec");
     expect(document.activeElement === card, "the press left the focus off the card").toBe(true);
 
-    await act(async () => held.resolve(parts));
+    await act(async () => held.resolve(hold));
     await nextFrame();
     await nextFrame();
     expect(
@@ -5130,7 +5163,7 @@ test("a press in Details while the row's editor is still loading keeps the editi
 test("a hold that fails to load while a press in Details has put off the row's caret ends the editing, and leaves the focus in Details", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const held = Promise.withResolvers<nodeCaret.HoldParts>();
+  const held = Promise.withResolvers<nodeCaret.EditsHold>();
   const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
   try {
     const { editable, view } = await enterBeforeDrawn(user);
@@ -5262,7 +5295,7 @@ test("a page that hands the row no editor, drawing the node's block after a pres
 test("a hold that fails to load while a press on another row is held, after a press in Details put off the caret, ends the editing with that press, and the row pressed says nothing", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const held = Promise.withResolvers<nodeCaret.HoldParts>();
+  const held = Promise.withResolvers<nodeCaret.EditsHold>();
   const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
   try {
     const { editable, view } = await enterBeforeDrawn(user);
@@ -5316,7 +5349,7 @@ test("a hold that fails to load while a press on another row is held, after a pr
 test("a hold that fails to load after a press on words outside the tree put off the row's caret leaves the focus on the page's body", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const held = Promise.withResolvers<nodeCaret.HoldParts>();
+  const held = Promise.withResolvers<nodeCaret.EditsHold>();
   const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
   const text = "Words outside the outline";
   const outside = render(<p>{text}</p>).getByText(text);
@@ -5375,7 +5408,7 @@ for (const blur of [true, false]) {
   test(`a hold that fails to load after a script's ${name} took the focus out of the tree before the reader acted ends the editing, and no row says its editor could not open`, async () => {
     setViewport(1440);
     const user = userEvent.setup();
-    const held = Promise.withResolvers<nodeCaret.HoldParts>();
+    const held = Promise.withResolvers<nodeCaret.EditsHold>();
     const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
     try {
       const { editable, view } = await enterBeforeDrawn(user);

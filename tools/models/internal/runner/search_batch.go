@@ -13,9 +13,9 @@ import (
 
 type searchBatch struct {
 	rows         []report.Row
-	kind, limits string // limits replaces the stage's own in the batch's timing label.
+	kind, limits string
 	elapsed      *time.Duration
-	settled      string        // A check another stage decided, so this stage records no row for it.
+	settled      string
 	held         time.Duration // A combined hold run's own checker time, without the transpile it ran.
 	completed    bool          // Its call completed, though a row may have no result: a witness no trace reached.
 }
@@ -236,7 +236,7 @@ func (q *search) holdReruns(holds []manifest.Property, held time.Duration, one f
 	share := max(0, (parseBound(q.timeout("hold", ""))-held)/time.Duration(len(holds))).Truncate(time.Millisecond)
 	return func(ctx context.Context, i int) searchBatch {
 		p := holds[i]
-		p.Timeout = share.String() // The rerun's own bound, in place of the hold bound.
+		p.Timeout = share.String()
 		var batch searchBatch
 		if share > 0 {
 			batch = one(ctx, p)

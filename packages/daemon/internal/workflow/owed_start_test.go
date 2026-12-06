@@ -180,11 +180,11 @@ func assertNotStranded(t *testing.T, pool *pgxpool.Pool, role claim.Role, token 
 				t.Fatalf("Stranded names %+v for the %s claim, want nothing: its start is queued, held for the issue's slot", stranded, c.State)
 			}
 		}
-		runs, err := store.RoleRuns(t.Context(), tx, []record.RoleRunKey{{Token: token, Issue: returnIssue, Role: role, Generation: 1}})
+		root, err := store.Issue(t.Context(), tx, returnIssue)
 		if err != nil {
 			return err
 		}
-		root, err := store.Issue(t.Context(), tx, returnIssue)
+		runs, err := store.RoleRuns(t.Context(), tx, []record.RoleRunKey{record.RunKey(token, *root, role)})
 		if err != nil {
 			return err
 		}
@@ -227,7 +227,7 @@ func assertTheSlotDeliversOnce(t *testing.T, pool *pgxpool.Pool, role claim.Role
 // worker one start, which waits for the issue's admission slot and for nothing else.
 //
 // The cap counts the issues whose change is still to write, so a worker's start into a phase that
-// keeps a slot (record.PhaseKeepsSlot) is the one thing a transition may not do before its issue
+// keeps a slot (record.SlotRule.PhaseKeepsSlot) is the one thing a transition may not do before its issue
 // holds a slot. Everything else is written in the fact's own transaction: the phase, the role's
 // phase entry and the work of it on its phases row, the Dispatch status and the notices. The
 // start is one row (StartOrOwe), which carries the worker's task and which the outbox holds

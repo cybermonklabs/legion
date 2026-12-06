@@ -142,7 +142,10 @@ bun run docs:dev
 You need Bun at the version `.bun-version` pins and Go at the minimum version `go.work`
 names. The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is older;
 `GOTOOLCHAIN=local` refuses instead. `go.work` binds the two Go modules, `packages/daemon` and
-`packages/envoy`; `tools/` is a module of its own workspace (`tools/go.work`), whose quality report
+`packages/envoy`, for the daemon's builds. `packages/envoy` has a workspace of its own
+(`packages/envoy/go.work`), so every go command run there selects the versions its own `go.mod`
+selects, as the Envoy image's build and the release builds do, and the daemon's requirements never
+raise them. `tools/` is a module of its own workspace (`tools/go.work`), whose quality report
 publishes no release; the TypeScript packages and the documentation site are Bun workspaces of the
 root `package.json`.
 
@@ -169,8 +172,8 @@ every role. `skills/legion-worker/references/tools.md` keeps in the pod the test
 added or changed, run by name, such as
 `go -C packages/daemon test ./internal/api -run '^TestName$'`,
 `(cd packages/<package> && bun test <file> -t '<test name>')` and `bun test scripts/<file>`. It
-also lets a role compile what it touched there, as one package's `bun run typecheck` does, and
-run `go -C packages/daemon vet -tags e2e ./...`. It sends a whole module's test run, such as
+also lets a role compile what it touched there, as one package's `bun run typecheck` and
+`go -C packages/daemon vet -tags e2e ./...` do. It sends a whole module's test run, such as
 `go -C packages/daemon test ./...` and `go -C packages/envoy test ./...`, and a whole
 Postgres-backed package, such as `bun run test` in `packages/dispatch` with `LEGION_TEST_PG_DSN`
 set, to CI. It names no other whole-package
@@ -185,6 +188,15 @@ in `.github/workflows/ci-job-dispatch-ui.yaml` says. Where the project's deploym
 name another place for a heavy run, or send a compile out of the pod, which takes the typecheck
 and the vet out too, those instructions win.
 
+In a Legion issue pod, give `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` the value
+of `$LEGION_TEST_PG_DSN`, the pod's own server.
+The stage scripts migrate the database `LEGION_E2E_PG_DSN` names.
+Give each run its own database.
+Under the pod's gVisor the tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper`
+in `packages/envoy` fail, and `internal/dispatch/pmdoc`'s timing tests read `+Inf times`: cite CI's
+run at the head for them. The pod has no Docker, and `DISPATCH_TEST_NO_CONTAINERS=1` skips the
+container tests in Envoy's `internal/dispatch/files` and `internal/tests3` packages.
+
 The Bun test scripts that run a package's files side by side name their worker count:
 `--parallel=4` in `packages/pi-legion`, and `--parallel=8` in `packages/dispatch`'s `test:web` and
 `test:harness`. A bare `--parallel` starts one worker per CPU. On a 180-CPU machine whose user may
@@ -197,8 +209,9 @@ machine's CPU count, so the harness that starts it (`packages/pi-shared/test/omp
 `ompEnv`) sets each pool to four, the size CI's runners give it: one such omp held 269 threads
 on a 64-CPU machine and holds 40 with the pools set.
 
-pi-legion's `test` script also names `--timings=test-timings.json`, each test file's duration on
-CI's runner, so that its four workers start the slowest files first. Without it Bun hands the
+pi-legion's `test:main` script, the first command of its `test` script, also names
+`--timings=test-timings.json`, each test file's duration on CI's runner, so that its four workers
+start the slowest files first. Without it Bun hands the
 files out in its own order, and the step lasted as long as the worker that drew a long file last:
 in five runs of 2026-11-27 that gave Bun no durations, the 224 s
 `legion-stall-watchdog-omp.test.ts` started 142 s to 298 s into the step and ended it each time
@@ -213,8 +226,11 @@ environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the 
 shows; a plan test can fail on another major. On a host without Docker, the daemon's NATS tests
 use a running nats-server with JetStream instead when `LEGION_TEST_NATS_URL` (its client URL)
 and `LEGION_TEST_NATS_MONITOR_URL` (its monitoring endpoint) are both set, one package at a time
-(`go test -p 1`). That server's JetStream store must be on this host, writable by the user running
-the tests, and named by an absolute path (`nats-server -js -sd /abs/path`): one `testnats` row
+(`go test -p 1`). In a Legion issue pod, which has no nats-server, start one with
+`go run github.com/nats-io/nats-server/v2@v2.15.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`
+on ports no other role of the pod holds. That server's JetStream store must be on this host,
+writable by the user running the tests, and named by an absolute path
+(`nats-server -js -sd /abs/path`): one `testnats` row
 plants a directory in the store the monitoring endpoint reports. That server, and any nats-server
 an Envoy of your own runs against, must be 2.12 or later, since an older one answers a retry of a
 publish its full stream refused as a duplicate it does not hold. The suites that run the real Oh My

@@ -17,7 +17,7 @@ var systemOnePrice = Price{Input: 3, Output: 15}
 
 // newDecideFixture is a decision put to s, with the one System One model, a token read from a
 // file on every attempt, as the run fixture's endpoint reads one, and the run fixture's time bound
-// (runnerTime).
+// (runnerTime) and base transport (fixtureBase).
 func newDecideFixture(t *testing.T, s *standIn) DecideRequest {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "token")
@@ -30,6 +30,7 @@ func newDecideFixture(t *testing.T, s *standIn) DecideRequest {
 		State:     json.RawMessage(`{"note":"The note says plum."}`),
 		Questions: decideQuestions(),
 		Bounds:    Bounds{Time: runnerTime(t)},
+		base:      fixtureBase(t),
 	}
 }
 

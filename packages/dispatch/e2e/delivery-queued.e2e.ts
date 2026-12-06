@@ -1,3 +1,6 @@
+/** @stack real a queued attempt is what Dispatch stores from the fake Envoy's answer to a send for
+ *  a stopped session, read back on a message, a mention and a broadcast; a message to a session no
+ *  store holds is queued by the server's own publish */
 import { shortSessionId } from "@legion/contracts";
 
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";

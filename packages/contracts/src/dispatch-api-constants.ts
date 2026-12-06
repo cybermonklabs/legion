@@ -2,8 +2,8 @@
  * Constants and plain functions of Dispatch's HTTP and WebSocket contract that a reader may need
  * without the schemas: header names, idempotency codes, limits, the event types, the search
  * operators and the small rules over them. Most constants of the contract that the dashboard
- * reads are here; the five it reads of `dispatch-api-limits.ts` stay there, a module that builds
- * no schema either, and the dashboard reads them through that module's own subpath. Not every
+ * reads are here; others, including access log markers, live in `dispatch-api-limits.ts`, which
+ * builds no schema either and has its own subpath for the dashboard. Not every
  * constant of the contract is here: others that the dashboard does not read stay in the area
  * modules, most of those in `dispatch-api-limits.ts` (among them the codes and header names of a
  * read at a past time and the bounds of a spec check's observed text) and
@@ -24,10 +24,11 @@
  * the package index: either would bring the area modules' schemas with the value.
  */
 
-// Types only, but for `outage` of `http-status.ts`, which imports nothing: a type import is
-// erased by the compiler, so it builds no edge a bundler would follow back to the schemas.
+// `outage` and the event type registry build no schemas. Type imports are erased
+// by the compiler, so they build no edge a bundler would follow to the schemas.
 import type { CredentialPendingRow, MyReplyRow } from "./dispatch-api.generated";
 import type { DispatchScope } from "./dispatch-api-core";
+import { EVENT_TYPE_MEMBERS } from "./dispatch-api-event-members";
 import type { EventType } from "./dispatch-api-events";
 import type { MyReplyAgentRow, MyReplyThreadRow } from "./dispatch-api-inbox";
 import { outage } from "./http-status";
@@ -329,6 +330,9 @@ export const INBOX_DISMISS_ROW_PREFIXES = { reply: "reply:", agent: "agent:" } a
  * targeted-frame schema — derives from this constant.
  */
 export const DELIVERY_CAPABILITIES = ["aside", "btw", "steer"] as const;
+
+/** A session that runs `!` input as shell commands in Send and Aside. Not a delivery mode. */
+export const SHELL_INPUT_CAPABILITY = "shell-input";
 
 /**
  * The four states one delivery attempt, of a message or of a mention, is in.
@@ -900,83 +904,6 @@ export async function retryNoRoute<T>(
   }
   throw options.exhausted();
 }
-
-/** Each member of `EventType` once: a record over the union, so the compiler refuses a type left
- *  out of it and a key that is no type. The union is `dispatch-api-events.ts`'s, beside its
- *  payloads' schemas; this record, the list and `isEventType` below are here, for the reason the
- *  head of this module gives: the dashboard's event feed reads `isEventType` on every frame, and
- *  from beside the union it would bring the union's payload schemas, and zod, with it. */
-const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
-  "architecture.sync_failed": true,
-  "architecture.synced": true,
-  "artifact.approved": true,
-  "artifact.changes_requested": true,
-  "artifact.created": true,
-  "artifact.human_edited": true,
-  "artifact.removed": true,
-  "artifact.renamed": true,
-  "artifact.version": true,
-  "ask.anchor_refreshed": true,
-  "ask.answered": true,
-  "ask.asked_of": true,
-  "ask.edited": true,
-  "ask.follower_added": true,
-  "ask.follower_removed": true,
-  "ask.handed_back": true,
-  "ask.opened": true,
-  "ask.resolved": true,
-  "block.invalid": true,
-  "block.repaired": true,
-  "child.added": true,
-  "child.removed": true,
-  "child.status": true,
-  "comment.anchor_refreshed": true,
-  "comment.answered": true,
-  "comment.created": true,
-  "comment.deleted": true,
-  "comment.delivery": true,
-  "comment.edited": true,
-  "comment.reopened": true,
-  "comment.resolved": true,
-  "decision.kept": true,
-  "deploy.recorded": true,
-  "handoff.recorded": true,
-  "issue.claimed": true,
-  "issue.closed": true,
-  "issue.created": true,
-  "issue.deployed": true,
-  "issue.pull_request_attribution_changed": true,
-  "issue.released": true,
-  "issue.role_holders_changed": true,
-  "issue.updated": true,
-  "message.accepted": true,
-  "message.answered": true,
-  "message.created": true,
-  "message.deleted": true,
-  "message.delivery": true,
-  "message.edited": true,
-  "priority.updated": true,
-  "project.access_changed": true,
-  "project.controller_changed": true,
-  "project.created": true,
-  "project.updated": true,
-  "result.recorded": true,
-  "result.retracted": true,
-  "role.undelivered": true,
-  "settings.architecture_source.updated": true,
-  "settings.project_default_assignee.updated": true,
-  "settings.repo_project.updated": true,
-  "settings.spec_source.updated": true,
-  "subscription.remove_requested": true,
-  "subscription.removed": true,
-  "suggestion.accepted": true,
-  "suggestion.rejected": true,
-  "thread.follower_added": true,
-  "thread.follower_removed": true,
-  "user_agent_state.updated": true,
-  "user_state.updated": true,
-  "user_thread_state.updated": true,
-};
 
 /**
  * Every event type Dispatch writes to its log, sorted: the members of the `DispatchEvent` union,

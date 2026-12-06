@@ -103,9 +103,10 @@ func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 // checkResultRefusals are the refusals a result's record and its dry run both answer before the
-// record writes (readResultRequest, checkResultInput.refusal), with more, the route's own, after them,
-// and those of a document the document service could not serve, since both read the check's
-// attributes out of the live document (resolveCheck, checkBlockAttributes).
+// record writes (readResultRequest, checkResultInput.refusal, refuseMissingNegativeControl), with
+// more, the route's own, after them, and those of a document the document service could not serve,
+// since both read the check's attributes out of the live document (resolveCheck,
+// checkBlockAttributes).
 func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(documentRefusals([]apicode.Refusal{
 		undeclaredKeyRefusal, issueMissingRefusal, gitHubReadFailedRefusal, resultInputInvalidRefusal,
@@ -114,6 +115,7 @@ func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.CheckRefAmbiguous, Code: apicode.CheckAmbiguous},
 		{Condition: apicode.ResultOfCICheck, Code: apicode.CheckProvedByCI},
 		{Condition: apicode.ResultCommitUnheld, Code: apicode.ResultCommitUnknown},
+		{Condition: apicode.ResultPassWithoutNegativeControl, Code: apicode.NegativeControlRequired},
 	}...), more...)
 }
 
@@ -364,19 +366,21 @@ type collaboratorV2 struct {
 	Kind string `json:"kind" enum:"user,session"`
 	// Login is a person's canonical login.
 	Login string `json:"login,omitempty"`
-	// SessionID is a session's id, and Title the title the registry or its own writes give it.
+	// SessionID is a session's id, and Title the newest title the session stamped on what it wrote.
 	SessionID string   `json:"session_id,omitempty"`
 	Title     *string  `json:"title,omitempty"`
 	Reasons   []string `json:"reasons" enum:"assignee,claimed,posted,answered"`
 	// LastAt is the newest event that made them a collaborator; null for an assignee who did
-	// nothing else on the issue, and for a registry entry with no such event.
+	// nothing else on the issue, and for a session that holds or held a role of the issue and
+	// wrote no such event on it.
 	LastAt *string `json:"last_at"`
-	// Legion is a session's Legion agent registry entry for the issue.
+	// Legion is the role of the issue a session holds or held, as the issue's role holders record
+	// it (collaboratorLegion).
 	Legion *collaboratorLegion `json:"legion,omitempty"`
 }
 
 // issueCollaboratorsV2 is GET /api/v2/issues/{key}/collaborators's answer: one envelope of people
-// and sessions, the issue and the state of the listener's Legion agent registry beside it.
+// and sessions, the issue and legion_registry beside it (issueCollaborators.LegionRegistry).
 type issueCollaboratorsV2 struct {
 	page[collaboratorV2]
 	IssueKey       string `json:"issue_key"`
@@ -671,15 +675,8 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	}
 	// SQL cuts the page only when no route_status filter runs after the read, as on /api/v1.
 	inSQL := routeStatus == ""
-	listQuery := listIssuesV2Query
-	switch {
-	case filters.Pinned && inSQL:
-		listQuery = listPinnedIssuesV2PageQuery
-	case filters.Pinned:
-		listQuery = listPinnedIssuesV2Query
-	case inSQL:
-		listQuery = listIssuesV2PageQuery
-	}
+	source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
+	listQuery := listingTextsV2.selectText(filters.Pinned, inSQL, source)
 	if inSQL {
 		arguments = append(arguments, filters.Limit, filters.Offset)
 	}

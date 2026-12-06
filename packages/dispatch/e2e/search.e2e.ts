@@ -1,3 +1,4 @@
+/** @stack real the server's search hits; the server's answer for the query */
 import {
   answerAsk,
   createAsk,
@@ -9,7 +10,9 @@ import {
   resolveAsk,
 } from "./api";
 import { documentEditor } from "./editor";
+import { modKey } from "./keyboard-palette";
 import { commentField, openRefPicker } from "./ref-picker";
+import { expectIssueReference } from "./reference-surfaces";
 import {
   openSearchFromRail,
   searchPath,
@@ -29,7 +32,7 @@ import { asUser } from "./users";
  * `search.stub.e2e.ts`, and the fixture both files read is in `search.ts`.
  */
 
-test("Ctrl+K and Cmd+K open the palette, grouped results navigate a document to its highlighted term", async ({
+test("Ctrl+K opens the palette, grouped results navigate a document to its highlighted term", async ({
   browser,
 }) => {
   const fixture = await seedSearchFixture();
@@ -98,7 +101,9 @@ test("Ctrl+K and Cmd+K open the palette, grouped results navigate a document to 
       .toBe(true);
     await expect(dialog).toHaveCount(0);
 
-    await page.keyboard.press("Meta+k");
+    // The project's user agent names no Mac, so `$mod` is Control and Cmd+K is no key here (the
+    // Mac user agent rows of `keyboard-palette.e2e.ts` read Cmd+K).
+    await page.keyboard.press("Control+k");
     await expect(dialog).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
@@ -227,8 +232,9 @@ test("an ask hit says whether it is answered, and an answered one shows its late
 // A search for an issue's key, the commonest search there is, over the marks Postgres itself
 // writes: ts_headline marks `CORE-1` as `<b>CORE</b><b>-1</b>`, inside an address and as a bare key
 // alike, so no fixture of this suite decides the shape the palette draws. Each hit that cites the
-// issue reads as its name, with no address left, and the name is marked whole: it is drawn in
-// place of the words the server marked, so no character of it is one the server matched.
+// issue reads as its status mark and its key, its title in its accessible name, with no address
+// left, and the key is marked whole: it is drawn in place of the words the server marked, so no
+// character of it is one the server matched.
 test("a search for an issue key names the issue in every hit that cites it, marked whole", async ({
   browser,
 }) => {
@@ -249,12 +255,13 @@ test("a search for an issue key names the issue in every hit that cites it, mark
     for (const name of [/^comment /, /^message /]) {
       const hit = dialog.getByRole("option", { name });
       await expect(hit).toHaveCount(1);
-      await expect(hit.locator("mark")).toHaveText([`${cited.key} Gyroscope alignment`]);
+      await expect(hit.locator("mark")).toHaveText([cited.key]);
+      await expectIssueReference(hit.locator("[data-dispatch-ref]"), cited);
       await expect(hit.locator("[data-dispatch-ref] mark")).toHaveCount(1);
       await expect(hit).not.toContainText("dispatch://");
       // A body the headline window holds whole is the hit whole, its stop included
       // (`pmdoc.SearchSnippet`), which ts_headline alone drops.
-      await expect(hit).toContainText(`Tracked as ${cited.key} Gyroscope alignment since Monday.`);
+      await expect(hit).toContainText(`Tracked as ${cited.key} since Monday.`);
     }
   } finally {
     await context.close();
@@ -515,7 +522,7 @@ test("a search mark stays as the server sent it, and a reference it falls in tha
       .getByRole("option", { name: /^comment / })
       .filter({ hasText: "is waiting on" });
     await expect(linked).toHaveCount(1);
-    await expect(linked.locator("mark")).toHaveText([`${issue.key} Bench work`]);
+    await expect(linked.locator("mark")).toHaveText([issue.key]);
     await expect(linked.locator("[data-dispatch-ref] mark")).toHaveCount(1);
   } finally {
     await context.close();
@@ -529,8 +536,8 @@ test("a search mark stays as the server sent it, and a reference it falls in tha
 // a reference the link pass links, so each link holds the server's marks. Wherever the words are
 // drawn they keep those marks as sent: the issue's address while its summary is held, then the
 // issue that does not exist, the document that does not exist and the component of a project with
-// no architecture, which stay words with no link. Only the issue's name, once it answers, is
-// marked, and whole.
+// no architecture, which stay words with no link. Only the issue, once it answers, is marked,
+// and whole: its key, after its status mark.
 // SLOW(>=2s): two seeded comments, two searches, and a summary read held until the row lets go.
 test("a search mark inside a reference stays on the words as the server sent it, and marks only a title whole", async ({
   browser,
@@ -567,10 +574,8 @@ test("a search mark inside a reference stays on the words as the server sent it,
     await expect(hit.locator("mark")).toHaveText(["CORE", "CORE", "CORE"]);
 
     summaryHeld.resolve();
-    await expect(hit.locator("mark")).toHaveText([`${issue.key} Bench work`, "CORE", "CORE"]);
-    await expect(hit.locator(`[data-dispatch-ref="dispatch://${issue.key}"]`)).toHaveText(
-      `${issue.key} Bench work`
-    );
+    await expect(hit.locator("mark")).toHaveText([issue.key, "CORE", "CORE"]);
+    await expectIssueReference(hit.locator(`[data-dispatch-ref="dispatch://${issue.key}"]`), issue);
     await expect(hit.locator("[data-dispatch-missing]")).toHaveText([
       missingIssue,
       missingDocument,
@@ -600,8 +605,9 @@ test("a search mark inside a reference stays on the words as the server sent it,
 // Tuesday.` answers `design](dispatch://<b>CORE</b>-1) since Tuesday`, no word of the link marked
 // (measured on the pod's Postgres 18, 2026-11-14). The server keeps a mark on the words alone and
 // the address as stored (`pmdoc.DisplaySnippetJSON`), so the autolink is still a reference to
-// the issue and reads as its name, marked whole; and the worded link keeps its words, unmarked,
-// as a reference to the same issue. The palette is a `control` host, so neither is a live link.
+// the issue and reads as its status mark and its key, the key marked whole; and the worded link
+// keeps its words, unmarked, as a reference to the same issue. The palette is a `control` host, so
+// neither is a live link.
 // SLOW(>=2s): two seeded project documents and a search answered by Postgres's headline.
 test("a search hit on a stored autolink's key reads as the issue it links to, and a worded link keeps its words", async ({
   browser,
@@ -626,12 +632,13 @@ test("a search hit on a stored autolink's key reads as the issue it links to, an
 
     const autolink = dialog.getByRole("option", { name: /^doc / }).filter({ hasText: "Monday" });
     await expect(autolink).toHaveCount(1);
-    await expect(autolink.locator(`[data-dispatch-ref="dispatch://${issue.key}"]`)).toHaveText(
-      `${issue.key} Bench work`
+    await expectIssueReference(
+      autolink.locator(`[data-dispatch-ref="dispatch://${issue.key}"]`),
+      issue
     );
-    await expect(autolink.locator("mark")).toHaveText([`${issue.key} Bench work`]);
+    await expect(autolink.locator("mark")).toHaveText([issue.key]);
     await expect(autolink.locator("[data-dispatch-ref] mark")).toHaveCount(1);
-    await expect(autolink).toContainText(`See ${issue.key} Bench work since Monday.`);
+    await expect(autolink).toContainText(`See ${issue.key} since Monday.`);
     await expect(autolink).not.toContainText("dispatch://");
 
     const worded = dialog.getByRole("option", { name: /^doc / }).filter({ hasText: "Tuesday" });
@@ -695,7 +702,7 @@ test("a project-document hit is grouped under the document and opens it; a messa
     ).toContainText("Sextant calibration done.");
 
     // The palette opens on the page the reader is already on: Ctrl+K, not another load.
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     await page.getByRole("combobox", { name: "Search" }).fill("sextant");
     await dialog.getByRole("option", { name: /^doc / }).click();
     await expect(page).toHaveURL(
@@ -806,7 +813,7 @@ test("the palette's keyboard hints show for a pointer and not for a touch reader
     } else {
       await expect(page.getByRole("button", { name: /^search/i })).toBeVisible();
       await page.locator("body").focus();
-      await page.keyboard.press("Control+k");
+      await page.keyboard.press(`${await modKey(page)}+k`);
     }
     await page.getByRole("combobox", { name: "Search" }).fill("conversation");
     await expect(page.getByRole("option").first()).toBeVisible();
@@ -820,5 +827,111 @@ test("the palette's keyboard hints show for a pointer and not for a touch reader
     }
   } finally {
     await alice.close();
+  }
+});
+
+// CSS Highlight Inheritance (css-pseudo-4): a `::highlight(dispatch-search)` rule on `:root` paints
+// no highlight in an engine that does not inherit `::highlight()` from `:root` to descendant
+// elements, as Firefox does not. Exercises the `@firefox` and `@webkit` CSS custom highlight
+// inheritance clause in e2e/README.md, "The Playwright configuration".
+test("a search highlight in a document paints the highlight background in light and dark @firefox @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "Review the astrolabe calibration notes.",
+    title: "Search highlight paint",
+  });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}/spec?q=${searchTerm}`);
+    const editor = documentEditor(page);
+    await expect(editor).toContainText(searchTerm);
+    await expect(editor).toBeInViewport();
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          // Playwright's TypeScript context lacks CSS Highlight API declarations.
+          const css = CSS as unknown as { highlights?: Map<string, Highlight> };
+          const highlight = css.highlights?.get("dispatch-search");
+          if (highlight === undefined) return false;
+          const match = [...highlight].find(
+            (range): range is Range => range instanceof Range && range.toString() === "astrolabe"
+          );
+          if (match === undefined) return false;
+          const rect = match.getBoundingClientRect();
+          return rect.width >= 8 && rect.height >= 8;
+        })
+      )
+      .toBe(true);
+
+    const dominantColour = async (): Promise<string> => {
+      const box = await page.evaluate(() => {
+        // Playwright's TypeScript context lacks CSS Highlight API declarations.
+        const css = CSS as unknown as { highlights?: Map<string, Highlight> };
+        const highlight = css.highlights?.get("dispatch-search");
+        const match = highlight
+          ? [...highlight].find(
+              (range): range is Range => range instanceof Range && range.toString() === "astrolabe"
+            )
+          : undefined;
+        const rect = match?.getBoundingClientRect();
+        return rect === undefined
+          ? { height: 0, width: 0, x: 0, y: 0 }
+          : { height: rect.height, width: rect.width, x: rect.x, y: rect.y };
+      });
+      const clip = {
+        height: Math.max(1, Math.floor(box.height) - 2),
+        width: Math.max(1, Math.floor(box.width) - 2),
+        x: Math.ceil(box.x) + 1,
+        y: Math.ceil(box.y) + 1,
+      };
+      const png = await page.screenshot({ clip });
+      return page.evaluate(async (base64: string) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${base64}`;
+        await img.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = img.width;
+        canvas.height = img.height;
+        const ctx = canvas.getContext("2d");
+        if (ctx === null) return "";
+        ctx.drawImage(img, 0, 0);
+        const data = ctx.getImageData(0, 0, img.width, img.height).data;
+        const counts = new Map<string, number>();
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i] ?? 0;
+          const g = data[i + 1] ?? 0;
+          const b = data[i + 2] ?? 0;
+          const key = `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+          counts.set(key, (counts.get(key) ?? 0) + 1);
+        }
+        let best = "";
+        let bestCount = -1;
+        for (const [colour, count] of counts) {
+          if (count > bestCount) {
+            best = colour;
+            bestCount = count;
+          }
+        }
+        return best;
+      }, png.toString("base64"));
+    };
+
+    for (const [scheme, expected] of [
+      ["light", "#fee685"],
+      ["dark", "#973c00"],
+    ] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await expect
+        .poll(() => dominantColour(), {
+          message: `dispatch-search highlight background in ${scheme} scheme`,
+        })
+        .toBe(expected);
+    }
+  } finally {
+    await context.close();
   }
 });

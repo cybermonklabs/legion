@@ -57,17 +57,19 @@ function versionsOf(element: BlockElementVersions): { creatable: number; since: 
 
 // The page presents the manifest it was built with: its version V, and R, the highest `since`
 // among the elements it may create (`creatable_since` V or less), as Go's `pmdoc.SchemaCreatable`
-// computes it. The manifest stages the decision, reading and plan_role blocks and the ask block's
-// `shaped`: it reads plan_role from its version and the others from the version before, and
-// creates each only from the next version, so the page writes no such block. It creates
+// computes it. The manifest stages the check block's `ci_repo`, the decision, reading and
+// plan_role blocks, every attribute of decision and the ask block's `shaped`: it reads `ci_repo`
+// from its version, plan_role from the version before and the others from the version before
+// that, and creates each only from the next version, so the page writes none of them. It creates
 // `plan_task.merges`, `plan_task.owner`, `plan_task.parent`, and `check.subject` and
 // `check.program`, each read from the version before the one it is created from. R is `merges`'s
 // `since`, the newest of them, and each counts toward R: removing the newest created attribute
-// drops R to the next one's `since`. So the new blocks and `ask.shaped` leave R where the same
-// manifest without them has it, below V. In the manifest at the next version, `plan_role`, read
-// from V, sets R, and the group counts toward it: that manifest without them has R below V. Beside
-// the manifest's version, the numbers come from the manifest, never from a literal here.
-test("the compiled manifest is the page's own: it creates plan_task's merges, owner and parent and check's marks, and reads the new blocks before creating them", () => {
+// drops R to the next one's `since`. So the staged elements leave R where the same manifest
+// without them has it, below V. In the manifest at the next version, `ci_repo`, read from V, sets
+// R; without `ci_repo`, `plan_role` sets it; and the group counts toward it: that manifest without
+// all of them has R below V. Beside the manifest's version, the numbers come from the manifest,
+// never from a literal here.
+test("the compiled manifest is the page's own: it creates plan_task's merges, owner and parent and check's marks, and reads the new blocks and check's ci_repo before creating them", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
     "callout",
@@ -80,7 +82,7 @@ test("the compiled manifest is the page's own: it creates plan_task's merges, ow
     "plan_role",
   ]);
   const version = compiledBlockSchema.version;
-  expect(version).toBe(13);
+  expect(version).toBe(14);
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   const merges = task?.attributes.merges;
   const owner = task?.attributes.owner;
@@ -93,12 +95,21 @@ test("the compiled manifest is the page's own: it creates plan_task's merges, ow
   const check = compiledBlockSchema.types.find(({ name }) => name === "check");
   const subject = check?.attributes.subject;
   const program = check?.attributes.program;
-  if (check === undefined || subject === undefined || program === undefined) {
-    throw new Error("the compiled manifest declares the check block's subject and program");
+  const ciRepo = check?.attributes.ci_repo;
+  if (
+    check === undefined ||
+    subject === undefined ||
+    program === undefined ||
+    ciRepo === undefined
+  ) {
+    throw new Error(
+      "the compiled manifest declares the check block's subject, program and ci_repo"
+    );
   }
   expect(merges).toMatchObject({ choices: ["true", "false"], kind: "enum" });
   expect(owner.kind).toBe("string");
   expect(parent.kind).toBe("block[]");
+  expect(ciRepo.kind).toBe("string");
   for (const attribute of [merges, owner, parent, subject, program]) {
     const { creatable, since } = versionsOf(attribute);
     expect(creatable).toBeLessThanOrEqual(version);
@@ -131,12 +142,13 @@ test("the compiled manifest is the page's own: it creates plan_task's merges, ow
       "the compiled manifest declares the decision, reading and plan_role blocks and the ask block's shaped"
     );
   }
-  expect(planRole.since).toBe(version);
-  expect(planRole.creatable_since).toBe(version + 1);
-  for (const element of [decision, reading, shaped]) {
-    expect(element.since).toBe(version - 1);
-    expect(element.creatable_since).toBe(version + 1);
+  expect(versionsOf(ciRepo)).toEqual({ creatable: version + 1, since: version });
+  expect(versionsOf(planRole)).toEqual({ creatable: version + 1, since: version - 1 });
+  for (const element of [decision, reading, shaped, ...Object.values(decision.attributes)]) {
+    expect(versionsOf(element)).toEqual({ creatable: version + 1, since: version - 2 });
   }
+  const withoutCIRepo = (schema: BlockSchema): BlockSchema =>
+    withoutAttributes(schema, "check", ["ci_repo"]);
   const withoutTheNewBlocks = (schema: BlockSchema): BlockSchema => {
     const withoutShaped = withoutAttributes(schema, "ask", ["shaped"]);
     return {
@@ -147,13 +159,13 @@ test("the compiled manifest is the page's own: it creates plan_task's merges, ow
     };
   };
   expect(schemaCreatable(compiledBlockSchema)).toBe(
-    schemaCreatable(withoutTheNewBlocks(compiledBlockSchema))
+    schemaCreatable(withoutCIRepo(withoutTheNewBlocks(compiledBlockSchema)))
   );
   expect(schemaCreatable(compiledBlockSchema)).toBeLessThan(version);
-  expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(version);
-  expect(schemaCreatable(withoutTheNewBlocks(raisedByOne(compiledBlockSchema)))).toBeLessThan(
-    version
-  );
+  const next = raisedByOne(compiledBlockSchema);
+  expect(schemaCreatable(next)).toBe(version);
+  expect(schemaCreatable(withoutCIRepo(next))).toBe(versionsOf(planRole).since);
+  expect(schemaCreatable(withoutCIRepo(withoutTheNewBlocks(next)))).toBeLessThan(version);
 });
 
 test("an element the page creates counts toward its creatable version, one it only reads does not", () => {

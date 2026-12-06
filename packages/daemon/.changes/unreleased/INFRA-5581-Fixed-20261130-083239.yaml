@@ -1,8 +1,9 @@
 kind: Fixed
 body: |-
-  A pull request that merges into a branch other than the default branch no longer closes its issue or moves its phase.
+  A pull request that merges into a non-default branch recorded as the head of another Legion issue's pull request in the same project and repository no longer closes its issue or moves its phase.
+  The daemon records this decision at the merge, so a later run of the base issue does not change it.
   The owning architect gets one `pr-merged-into-base` notice with the base branch and instructions to end a child without waiting for that branch to merge.
-  The production check waits for the later merge that brings the change to the default branch, through any intermediate branches.
+  The production check waits for a later merge that brings the change to the default branch or to a branch not recorded for another issue's pull request.
   If the base branch merged before it received the change, its earlier merge cannot open the check.
 time: 2026-11-30T08:32:39Z
 custom:

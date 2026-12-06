@@ -13,8 +13,10 @@ import (
 //
 //   - LaunchFailures: launches that never became a working agent — a spawn or resume the runtime
 //     refused, a process that died, one whose agent never registered or registered and never said
-//     it was ready. Reset only by the agent's ready: a registration alone proves nothing about the
-//     next launch.
+//     it was ready. Reset by the agent's ready: a registration alone proves nothing about the
+//     next launch. A report that finds an agent already up running, while the relaunch of the
+//     death it ends waits, drops that relaunch and resets the count as the relaunch's own ready
+//     would have (dropOutlivedRelaunch).
 //   - Deaths: processes that died after their agent was ready with work outstanding — a pending
 //     task, or a turn the agent had begun and not ended, whether or not a task was behind it
 //     (chargeDeath). The relaunch reaches ready again whatever killed the last process, so ready
@@ -120,15 +122,14 @@ const (
 	// limit, which fails no claim now (turnOutcome); the sentence beside the word says which it was.
 	CauseProviderError FailureCause = "provider_error"
 	// CauseCyberPolicy: OpenAI refused the session's content for cyber policy, or Oh My Pi held a
-	// request after such a refusal, as the result of the prompt the turn ran says, or as the
-	// report of a turn that ran no prompt of the daemon's says (providerErrorTurnEnded, Oh My Pi's
-	// class `cyber_policy`). It is a provider error that cannot clear, and a word of its own because
-	// it is the one failure after which no retry of the daemon's own may launch the claim's agent
-	// again (Claim.HeldForCyberPolicy): every prompt the daemon sends is input from outside the
-	// session, which ends Oh My Pi's hold, so the refused content would go to OpenAI again and add
-	// a refusal to the organization's record. The architect's retry of the held phase and the
-	// operator's retry launch the agent again, each in a new session (freshSession), which holds
-	// none of that content.
+	// request after such a refusal (Oh My Pi's class `cyber_policy`). No live path writes it: such
+	// a refusal clears (classifyProviderError), since the turn goes on in the same session on the
+	// next model of the chain and only the refused model's cooldown, which no prompt ends, decides
+	// when the session goes back to it. A daemon before this one failed claims under it and stored
+	// them as `provider_error` with claims.held_for beside it; migration
+	// 20261205174728_release_cyber_policy_holds released them, and each reads back as failed under
+	// CauseProviderError. The word stays in the API's closed set of causes (contract entry
+	// 20261125174608, cyber-policy), which plugins of that contract read.
 	CauseCyberPolicy FailureCause = "cyber_policy"
 	// CauseUnrecorded: the claim failed before the daemon recorded a cause. No live path writes
 	// it; the migration that adds the column writes it for every stored failure whose sentence
@@ -188,8 +189,9 @@ var FailureCauses = []FailureCause{
 //
 // ending is why the process the claim still records is let go, in the daemon's words, which the
 // launch records with what that process ended (launch, letGo); noEnd where the caller let it go
-// already (registrationDeadline). It is the record's words and no outcome: what the policy reads
-// is o alone.
+// already (registrationDeadline), and the boot's replay of a decided death, whose let-go records
+// nothing (relaunchRecordedDeath, recordEnd). It is the record's words and no outcome: what the
+// policy reads is o alone.
 //
 // place is the place the caller already took for this relaunch in the wake pacing, as launchAfter
 // takes it, and nil for every caller but the boot's replay of a recorded death
@@ -238,12 +240,14 @@ func (m *Machine) chargeRelaunch(ctx context.Context, o runtime.Outcome) (bool, 
 // is: by the report that decided it (died), by the sweep's next report of the same death, where
 // the lifecycle check refused the relaunch before (relaunchRefused keeps such a claim over its
 // dead process and arms no retry), and by the boot's replay of the death after a restart
-// (relaunchRecordedDeath). The first of them that passes the lifecycle check charges the launch
+// (relaunchRecordedDeath). A report read as from outside the pod is one of those reports: the
+// first judgement of a process stands, so judge sends such a report over a death died judged to
+// died (judgedDeath). The first of them that passes the lifecycle check charges the launch
 // failure, and the others charge none. What says the charge was made is the cause it records
-// (Claim.PendingCause): died clears it in the decision that charges the death (DeathCharged), and
-// the charge sets it to died in the same claim write as the count. So a write the claim makes
-// while the relaunch waits — a task a start queues meanwhile — stores the two together, and a
-// restart reads either both or neither.
+// (Claim.PendingCause), over an end the claim holds decided (Claim.DeathCharged): died clears
+// the cause in the decision that charges the death, and the charge sets it to died in the same
+// claim write as the count. So a write the claim makes while the relaunch waits — a task a start
+// queues meanwhile — stores the two together, and a restart reads either both or neither.
 func (m *Machine) deathLaunchFailureCharged(cause FailureCause) bool {
 	return cause == CauseDied && m.claim.DeathCharged && m.claim.PendingCause == CauseDied
 }
@@ -384,7 +388,7 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 	retires := m.claim.Budgets.PromptRetires + 1
 	last := retires >= m.deps.Limits.PromptRetires
 	if last {
-		m.recordEnd(ctx, endRetired)
+		m.recordEnd(ctx, endRetired, "", false, false, false)
 	} else {
 		if err := m.checkLaunch(ctx); err != nil {
 			return fmt.Errorf("retire %s after %d prompt failures: %w", m.claim.Token, failures, err)
