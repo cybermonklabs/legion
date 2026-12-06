@@ -1695,7 +1695,7 @@ test.skipIf(skip)(
 
 // The claim runs from the start command, after startup, in the terminal the operator reads: a
 // refusal there is shown as one warning naming the daemon's answer and the command that claims
-// again, and no start message is sent.
+// again, and no start message is sent, so the operator's next message is the first the model gets.
 test.skipIf(skip)(
   "the operator sees a claim refusal",
   async () => {
@@ -1709,13 +1709,20 @@ test.skipIf(skip)(
       "invalid controller capability",
       "/legion-claim-controller"
     );
-    // The proposition is that the refused claim sends no start message, and a send that never
-    // happens emits no signal to await.
-    await span(
-      3_000,
-      "a start message the refused claim does not send leaves no state to read, and no later action marks a moment it would have come by: only a quiet window with no Messages request shows the absence"
-    );
     expect(session.turns).toHaveLength(0);
+    // The proposition is that the refused claim sends no start message. The operator's own
+    // message, typed once the refusal is on screen, is the later action that would find one: a
+    // start message the claim sent would stand ahead of it in the session, so the first model
+    // request after the refusal would carry the start message, as the start turn's own or ahead of
+    // the typed text.
+    const typed = `TYPED-${randomUUID().slice(0, 8)}`;
+    session.terminal.write(typed);
+    // Enter only once the composer holds the text, so the keystrokes reach the TUI as typing.
+    await session.shows("the typed text in the composer", typed);
+    session.terminal.write("\r");
+    const first = await session.nextTurn("the first model request after the refusal");
+    expect(conversation(first.request)).not.toContain(START_MESSAGE_JSON);
+    expect(newestMessage(first.request.body)).toContain(typed);
   },
   COLD_PANE_GUARD_MS
 );
@@ -2517,7 +2524,7 @@ for (const [index, variant] of UNSENT_STARTS.entries()) {
 // notice lane (`notifications.legion.<project>.controller`, where a daemon of an earlier release
 // posts its controller notices) and its Slack channels' mention topics into that consumer's
 // filter. The controller the daemon launches is the one whose launch names channels
-// (LEGION_SLACK_CHANNELS), so it is the one here, with a 500 ms registration heartbeat so that
+// (LEGION_SLACK_CHANNELS), so it is the one here, with a 250 ms registration heartbeat so that
 // the case watches its passes. Three things, in one session's life:
 //   - a notice stored on the lane while the session's registration had lapsed, its role still
 //     held — the listener able to give it no consumer, so nothing at all reached it — is read once
@@ -2570,7 +2577,7 @@ test.skipIf(skip)(
         onUnsubscribe: (topics) => unregistered.push(...topics),
         roleHeldBy: () => otherHolder,
       },
-      { slackChannels: [SLACK_CHANNEL], heartbeatMs: 500 }
+      { slackChannels: [SLACK_CHANNEL], heartbeatMs: 250 }
     );
     const claimed = await session.until("the controller role's claim", () => sid);
     await session.until("the registration that carries the lane and the channel", () =>

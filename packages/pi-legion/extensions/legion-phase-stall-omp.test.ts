@@ -368,8 +368,15 @@ function refuseNotCurrentPhase(record: StallRecord): Response {
  * explain is answered at once: only the row that shows `handoff_complete` completing on a record
  * answered past that bound needs its own read answered late, and that row asks for it
  * (`PaneOptions.slowRecord`).
+ *
+ * A quarter second past the bound keeps the answer outside it as the pane measures it. The pane's
+ * clock on a read starts before its request leaves, and the stand-in's hold starts only once the
+ * request has arrived, so the pane has waited at least the whole hold, 250 ms past
+ * `OWED_READ_BOUND_MS`, before the answer can reach it: a read bounded there has given up by then,
+ * unless its own timer fired a quarter second late. No row reads the hold's length otherwise: the
+ * both-sides rows count the reads (`recordReadingCalls`), and none times them.
  */
-const RECORD_ANSWER_MS = OWED_READ_BOUND_MS + 1_000;
+const RECORD_ANSWER_MS = OWED_READ_BOUND_MS + 250;
 
 /** What a step of a stall pane's life (`StallStep`) is handed. */
 interface StallScene {
