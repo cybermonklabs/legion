@@ -1,6 +1,14 @@
 package api
 
 //ci:reads packages/envoy-client/bin/dispatch.ts TestAReadingIsAChildNodeOfTheDecisionItReads runs it under bun through runDispatchCLI, which reads ../../../../envoy-client/bin/dispatch.ts
+//ci:reads package.json TestAReadingIsAChildNodeOfTheDecisionItReads runs dispatch.ts under bun, which resolves the workspace from this package.json
+//ci:reads packages/envoy-client/package.json TestAReadingIsAChildNodeOfTheDecisionItReads runs dispatch.ts under bun, which reads the package.json of the package dispatch.ts is in
+//ci:reads packages/envoy-client/tsconfig.json TestAReadingIsAChildNodeOfTheDecisionItReads runs dispatch.ts under bun, which reads the tsconfig.json of the package dispatch.ts is in
+//ci:reads packages/contracts/package.json TestAReadingIsAChildNodeOfTheDecisionItReads runs dispatch.ts under bun, which resolves its @legion/contracts imports through this package.json
+//ci:reads packages/contracts/tsconfig.json TestAReadingIsAChildNodeOfTheDecisionItReads runs dispatch.ts under bun, which reads this tsconfig.json for the contracts sources it loads
+//ci:reads packages/contracts/src/dashboard-pages.json TestAReadingIsAChildNodeOfTheDecisionItReads runs dispatch.ts under bun, which loads it through packages/contracts/src/dispatch-href.ts's JSON import
+//ci:reads packages/cipher-client/package.json TestAReadingIsAChildNodeOfTheDecisionItReads runs dispatch.ts under bun, which resolves its cipher-client imports through this package.json
+//ci:reads packages/cipher-client/tsconfig.json TestAReadingIsAChildNodeOfTheDecisionItReads runs dispatch.ts under bun, which reads this tsconfig.json for the cipher-client sources it loads
 
 import (
 	"bytes"
