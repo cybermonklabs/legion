@@ -1,7 +1,7 @@
 import { type CSSProperties, type ReactNode, type Ref, useCallback } from "react";
 
 import type { Actor, CommentWithTrees, MessageWithTrees } from "../../../api/types";
-import { dsGhostControl, EditIcon, ReplyIcon } from "../../../components/design-controls";
+import { EditIcon, ReplyIcon } from "../../../components/design-controls";
 import { unreadDotBg } from "../../../theme/classes";
 import { focusVisibleRing, pageInkText, pageQuietText } from "../../../theme/shell-classes";
 import { AskAvatar } from "../../ask-body/ask-agent";
@@ -15,23 +15,26 @@ import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { RowText } from "../RowText";
 import { RecordAuthor } from "./message-recipient";
+import { POINTER_HEIGHT, POINTER_LINE, POINTER_SQUARE, THREADS_CONTROL } from "./thread-controls";
 
 /** Each reply and its box stand one named indent, 28 px, inside the entry they answer. */
 export const ENTRY_INDENT = "ml-[calc(var(--row-depth)*28px)]";
 
 /** An entry's byline line: one control's height at each width, 28 px and 36 px on a phone, as
- *  `dsGhostControl` draws Reply and Edit, so the line holds its controls whole and its parts are
- *  centred on it (content U8, REC-9). Every line of a byline that wraps keeps that one pitch. */
-const ENTRY_LINE = "leading-7 max-md:leading-9";
+ *  `THREADS_CONTROL` draws Reply and Edit, and by the pointer as the bar draws its controls (28 px
+ *  with a fine pointer, 36 px with a coarse one), so the line holds its controls whole and its
+ *  parts are centred on it (content U8, REC-9). Every line of a byline that wraps keeps that one
+ *  pitch. */
+const ENTRY_LINE = `leading-7 max-md:leading-9 ${POINTER_LINE}`;
 
 /** A box one byline line tall, which centres what it holds on that line: the avatar and the
  *  unread dot before the byline, and the run of the age and the controls in it. */
-const ENTRY_LINE_BOX = "h-7 max-md:h-9";
+const ENTRY_LINE_BOX = `h-7 max-md:h-9 ${POINTER_HEIGHT}`;
 
 /** An entry's quiet control on its byline, Reply or Edit: its mark beside its word, and on a
- *  phone its mark alone in a 36 px square (content REC-9). It is as tall as the line, so it takes
- *  no margin out of it. */
-const ENTRY_CONTROL = `${dsGhostControl} px-1 text-xs! max-md:w-9 max-md:justify-center max-md:px-0`;
+ *  phone its mark alone in a square as tall as the line (content REC-9). It is as tall as the
+ *  line, so it takes no margin out of it. */
+const ENTRY_CONTROL = `${THREADS_CONTROL} px-1 text-xs! ${POINTER_SQUARE} max-md:justify-center max-md:px-0`;
 
 export function depthStyle(depth: number): CSSProperties {
   return { "--row-depth": depth } as CSSProperties;

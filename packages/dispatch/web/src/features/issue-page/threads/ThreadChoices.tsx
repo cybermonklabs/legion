@@ -4,9 +4,10 @@ import { flushSync } from "react-dom";
 
 import { issueCollaboratorsQuery } from "../../../api/queries";
 import type { Actor, IssueDetails } from "../../../api/types";
-import { badged, PLUS_GLYPH } from "../../../components/bar-look";
+import { badged } from "../../../components/bar-look";
 import { ControlRow, type PhoneRowParts } from "../../../components/ControlRow";
 import type { DisplayMenuSection } from "../../../components/DisplayMenu";
+import { PlusIcon } from "../../../components/design-controls";
 import type { FilterChip } from "../../../components/filter-chips";
 import { MultiSelect } from "../../../components/MultiSelect";
 import type { SegmentedPart } from "../../../components/SegmentedControl";
@@ -312,7 +313,9 @@ export function ThreadsBar({
         sections,
       }}
       fit={{ narrow: true, phone: true, wholeMore: true }}
-      main={{ icon: PLUS_GLYPH, label: THREADS_WORDS.new_thread, onPress: onNewThread }}
+      // New thread's mark is the 16 px icon of the design language, not `main`'s text glyph,
+      // which draws at 16 px, off the design's type sizes (content U8).
+      main={{ icon: <PlusIcon />, label: THREADS_WORDS.new_thread, onPress: onNewThread }}
       phone={{
         bar: (row) => (
           <ThreadsPhoneBar
@@ -342,9 +345,12 @@ export function ThreadsBar({
       }}
       switch={{
         label: THREADS_WORDS.choice_list,
+        // A press writes the choice into the address, the one that is on as well, so an address
+        // that named none names it once the reader has pressed it (content CH-5). The view
+        // writes nothing where the address already says it (`ThreadsView`'s `change`).
         onChange: (next) => {
           const on = THREAD_CHOICES.find((one) => one === next);
-          if (on !== undefined && on !== choice) onChange({ choice: on });
+          if (on !== undefined) onChange({ choice: on });
         },
         parts,
         value: choice,

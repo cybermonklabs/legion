@@ -3,6 +3,8 @@ import { render, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
+import { dsGhostControlStart } from "../../components/design-controls";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import { EarlierReplies } from "./EarlierReplies";
 
 function Fold({ repliesBeforeControl }: { readonly repliesBeforeControl?: boolean }) {
@@ -65,5 +67,33 @@ test("a thread without folded replies draws no control or reply slot", () => {
     expect(view.container.textContent).toBe("");
   } finally {
     view.unmount();
+  }
+});
+
+test("the control draws the ghost control that starts its line unless its host hands another box", () => {
+  const replies = () => <p>A reply.</p>;
+  const drawn = render(
+    <>
+      <EarlierReplies count={2} onToggle={() => undefined} open={false} replies={replies} />
+      <EarlierReplies
+        controlClassName="ds-control h-7 pointer-coarse:h-9"
+        count={3}
+        onToggle={() => undefined}
+        open={false}
+        replies={replies}
+      />
+    </>
+  );
+  try {
+    // Every surface of today draws the box it drew; Threads hands its box at the pointer's
+    // height (dispatch://INFRA-6935, content U8).
+    expect(drawn.getByRole("button", { name: "Show 2 earlier replies" }).className).toBe(
+      `${dsGhostControlStart} ${textPrimaryOnSurface}`
+    );
+    expect(drawn.getByRole("button", { name: "Show 3 earlier replies" }).className).toBe(
+      `ds-control h-7 pointer-coarse:h-9 ${textPrimaryOnSurface}`
+    );
+  } finally {
+    drawn.unmount();
   }
 });

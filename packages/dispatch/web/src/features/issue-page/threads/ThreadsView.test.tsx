@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import type { CommentThreadPage } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
@@ -135,6 +135,68 @@ describe("the widths (content LS-4, sections 14 and 15)", () => {
       expect(record(), "the record stays open once the list returns").toBeNull();
       expect(marked(), "the record's row is not marked").toEqual([FIRST]);
     } finally {
+      drawn.done();
+    }
+  });
+
+  test("under a 1,304 px column the list comes back at the page's scroll it had, given back once its rows stand at the width the list measured (content PH-4)", async () => {
+    // A column under the split's 1,304 px whose list is measured 1,290 px wide, so its rows take
+    // the age column of a list 1,280 px wide or more (`w-56`) once the list has measured itself,
+    // and draw without it before. happy-dom answers neither the list's width nor a canvas.
+    const width = 1290;
+    const drawn = drawIn(width, listPath);
+    const canvas = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+      () => ({ font: "", measureText: (text: string) => ({ width: text.length * 7 }) }) as never
+    );
+    const box = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement
+    ) {
+      return new DOMRect(0, 0, this.hasAttribute("data-thread-list") ? width : 0, 0);
+    });
+    const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+    const scrollTo = window.scrollTo;
+    let scrolled = 0;
+    // Each scroll the view gives the page, with whether its rows stood at the measured width.
+    const given: { readonly top: number; readonly measured: boolean }[] = [];
+    Object.defineProperty(window, "scrollY", { configurable: true, get: () => scrolled });
+    window.scrollTo = ((options?: ScrollToOptions) => {
+      scrolled = options?.top ?? 0;
+      given.push({
+        measured: document.querySelector("[data-thread-row] .w-56") !== null,
+        top: scrolled,
+      });
+    }) as typeof window.scrollTo;
+    const user = userEvent.setup();
+    try {
+      // The list draws again under the measuring spies, as a list comes back over a record.
+      drawn.go(recordPath);
+      await waitFor(() => expect(record()).not.toBeNull());
+      drawn.go(listPath);
+      await waitFor(() => expect(rows().length).toBe(20));
+      await waitFor(() => expect(document.querySelector("[data-thread-row] .w-56")).not.toBeNull());
+      // The reader scrolls the list to its sixteenth row and opens it.
+      scrolled = 640;
+      act(() => {
+        window.dispatchEvent(new Event("scroll"));
+      });
+      const row = rows()[15];
+      if (row === undefined) throw new Error("The list draws fewer than 16 rows.");
+      await user.click(within(row).getByRole("link"));
+      await waitFor(() => expect(record()).not.toBeNull());
+      given.length = 0;
+      const back = strip(THREADS_WORDS.back_to_list);
+      if (back === null) throw new Error("An opened record draws no Back to the list.");
+      await user.click(back);
+      await waitFor(() => expect(rows().length).toBe(20));
+      expect(given, "the list came back at another scroll, or over rows not yet measured").toEqual([
+        { measured: true, top: 640 },
+      ]);
+    } finally {
+      window.scrollTo = scrollTo;
+      if (scrollY === undefined) Reflect.deleteProperty(window, "scrollY");
+      else Object.defineProperty(window, "scrollY", scrollY);
+      box.mockRestore();
+      canvas.mockRestore();
       drawn.done();
     }
   });

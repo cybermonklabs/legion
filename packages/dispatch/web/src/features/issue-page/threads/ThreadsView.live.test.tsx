@@ -519,7 +519,7 @@ describe("live updates (R14)", () => {
     }
   });
 
-  test("a person's reply in a thread between agents takes it out of Agents and into All, and its open record stays open through the move", async () => {
+  test("a person's reply in a thread between agents takes it out of Agents and into All, and its open record stays open through the move, under All", async () => {
     const drawn = drawAt(threadsAt());
     const user = userEvent.setup();
     const lookups = [
@@ -564,6 +564,11 @@ describe("live updates (R14)", () => {
       await act(async () => joined.resolve());
       await waitFor(() => expect(entry(PERSON_REPLY), "the record draws no reply").toBeDefined());
       expect(record(), "the record was drawn anew once All held it").toBe(opened);
+      // The record stays open under All, which the address names (plan v21's state table,
+      // "Agents, a thread open | a person replies"), and the switch marks All.
+      await waitFor(() => expect(drawn.query(), "the address kept Agents").toBe("?choice=all"));
+      expect(choice(THREADS_WORDS.choices.all)).toHaveAttribute("aria-pressed", "true");
+      expect(record(), "the record went as the choice moved to All").toBe(opened);
       await user.click(choice(THREADS_WORDS.choices.all));
       await waitFor(() =>
         expect(rowIds()[0], "All draws the thread elsewhere than first").toBe(AGENTS)

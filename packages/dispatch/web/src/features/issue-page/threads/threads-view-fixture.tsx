@@ -142,6 +142,7 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
 interface Held {
   navigate?: NavigateFunction;
   pathname?: string;
+  search?: string;
 }
 
 /** Threads at the address the router holds, as the stage draws it, with the router's navigation
@@ -152,6 +153,7 @@ function AtAddress({ held }: { held: Held }): ReactNode {
   const { pathname, search } = useLocation();
   held.navigate = useNavigate();
   held.pathname = pathname;
+  held.search = search;
   const route = parseIssuePath(pathname, search);
   return route === undefined ? null : <ThreadsView issue={ISSUE} route={route} />;
 }
@@ -162,6 +164,8 @@ function AtAddress({ held }: { held: Held }): ReactNode {
 interface DrawnThreads {
   /** The address the router holds now. */
   address(): string | undefined;
+  /** The query of the address the router holds now, `?choice=all` and the like, or "". */
+  query(): string | undefined;
   /** Returns to the entry before, as the browser's Back does. */
   back(): void;
   client: QueryClient;
@@ -199,6 +203,9 @@ export function drawThreads(
   return {
     address(): string | undefined {
       return held.pathname;
+    },
+    query(): string | undefined {
+      return held.search;
     },
     back(): void {
       act(() => {

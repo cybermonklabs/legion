@@ -33,6 +33,7 @@ import { authorText } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import {
   drawnRowReferences,
+  issueKeyOf,
   knownIssueKeys,
   linkRowReferences,
   type RowReferenceNaming,
@@ -242,13 +243,16 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
     names: known,
   } = useKnownReferences();
   const { author } = useAgentText();
-  const issues = useMemo(() => knownIssueKeys(known), [known]);
-  const found = useMemo(() => rowReferences(words, issues, ambiguous), [ambiguous, issues, words]);
+  const knownKeys = useMemo(() => knownIssueKeys(known), [known]);
+  const listed = useMemo(
+    () => rowReferences(words, knownKeys, ambiguous),
+    [ambiguous, knownKeys, words]
+  );
   // A document's own read would answer only the name its chip never draws.
   const addresses = useMemo(
     () => [
       ...new Set(
-        found
+        listed
           .filter((one) => full || documentWord(one.route, issue) === undefined)
           .flatMap((one) =>
             full && "key" in one.route
@@ -257,9 +261,27 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
           )
       ),
     ],
-    [found, full, issue]
+    [full, issue, listed]
   );
   const { names: named, reads } = useReferenceNames(addresses, issue);
+  // In the full style the row reads the issue of each keyed reference beside it (`addresses`),
+  // and a bare key of an issue that read named links as a key the page named does (content U9):
+  // the page names the issues its outline's texts cite, and a record's words cite others, which
+  // stood as bare text beside their own spec's and ask's links ("KEY's order: KEY · spec").
+  const issues = useMemo(() => {
+    if (!full) return knownKeys;
+    const own = addresses.flatMap((address) => {
+      const key = issueKeyOf(address);
+      return key === undefined || knownKeys.includes(key) || named.get(address)?.name === undefined
+        ? []
+        : [key];
+    });
+    return own.length === 0 ? knownKeys : [...knownKeys, ...own];
+  }, [addresses, full, knownKeys, named]);
+  const found = useMemo(
+    () => (issues === knownKeys ? listed : rowReferences(words, issues, ambiguous)),
+    [ambiguous, issues, knownKeys, listed, words]
+  );
   // A post is named by its citation, its author and, where the page read it as deleted, the
   // actor of its delete named by the page's rule for an author, in place of the published name,
   // which names them as no registry knows them (`rowReferenceNames`).

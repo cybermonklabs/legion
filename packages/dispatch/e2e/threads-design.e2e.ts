@@ -12,7 +12,13 @@ import { pollAgentListEvery } from "./agents";
 import { createComment, createMessage, replyToMessageDelivery } from "./api";
 import { literal } from "./dashboard-support";
 import { expectTimeout } from "./expect-timeout";
-import { control, listOf, listTrigger, openDisplayMenu, openFilterPanel } from "./filters";
+import {
+  control,
+  listOf,
+  listTrigger,
+  openDisplayMenu,
+  openFilterPanel,
+} from "./filters";
 import { nextFrames, settledScrollTop } from "./frames";
 import { replyRowId } from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";
@@ -113,6 +119,7 @@ import {
   OTHER,
   openedRecord,
   openFilterChip,
+  openInboxViewRow,
   openSearch,
   PAGE_READS,
   PAGE_ROWS,
@@ -986,7 +993,12 @@ test("c-built: the reply-order control reverses the open thread, and the choice 
       ),
       "the Inbox's pane draws Newest first"
     ).toEqual(["reply 3", "reply 2", "reply 1"]);
+    // The Inbox's View is a field list (`DisplayMenu`'s `layout="fields"`): Thread order is a row
+    // under its heading "Threads" (`features/inbox/Inbox.tsx`, its `displayMenu`), whose choices
+    // stand under it only once it is open, as INFRA-6758's own rows read it
+    // (`inbox-filter-view.e2e.ts`).
     const menu = await openDisplayMenu(on);
+    await openInboxViewRow(menu, THREAD_ORDER_SECTION);
     await expectChosen(menu, THREAD_ORDER_SECTION, SORT_ORDER.newest);
 
     // Three other records, with no press on their order controls. None of their replies is

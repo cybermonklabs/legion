@@ -143,6 +143,30 @@ describe("open, Back and Escape (R12)", () => {
     }
   });
 
+  // Content CH-5: the address names the choice. An address that names none opens on All, and a
+  // press of All there names it, as a press of any other choice names that one.
+  test("a press of the choice that is on names it in an address that named none", async () => {
+    const drawn = drawAt(threadsAt());
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
+      expect(drawn.query(), "the address names a choice before any press").toBe("");
+      expect(choice(THREADS_WORDS.choices.all)).toHaveAttribute("aria-pressed", "true");
+      await user.click(choice(THREADS_WORDS.choices.all));
+      await waitFor(() =>
+        expect(drawn.query(), "a press of All named no choice").toBe("?choice=all")
+      );
+      expect(drawn.address()).toBe(threadsAt());
+      expect(rows().length, "the press of All drew another list").toBe(20);
+      await user.click(choice(THREADS_WORDS.choices.mine));
+      await waitFor(() => expect(drawn.query()).toBe("?choice=mine"));
+      await user.click(choice(THREADS_WORDS.choices.mine));
+      expect(drawn.query(), "a press of the choice named moved the address").toBe("?choice=mine");
+    } finally {
+      drawn.done();
+    }
+  });
+
   test("Escape with no caret in a box closes the record and returns to the list", async () => {
     const drawn = drawAt(threadsAt());
     const user = userEvent.setup();

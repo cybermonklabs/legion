@@ -8,6 +8,7 @@ import {
 import {
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -17,7 +18,6 @@ import {
 
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import type { Actor, IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
-import { dsGhostControlStart } from "../../../components/design-controls";
 import { Pager } from "../../../components/Pager";
 import { pagePaperBg } from "../../../theme/classes";
 import { pageMutedText } from "../../../theme/shell-classes";
@@ -35,6 +35,7 @@ import { FailedReadLine } from "../slots/failed-read-line";
 import { type ListChange, ThreadsBar } from "./ThreadChoices";
 import { ThreadRow } from "./ThreadRow";
 import { filterCount, type ListView, narrows } from "./thread-address";
+import { THREADS_CONTROL_START } from "./thread-controls";
 import { type MarkReads, recordMark } from "./thread-marks";
 import { mergeThreads, type ThreadPage } from "./thread-merge";
 import {
@@ -790,8 +791,9 @@ const EMPTY_LINES: Readonly<Record<ThreadChoice, string>> = {
   waiting: EMPTY_STATE_LINES.threads_waiting,
 };
 
-/** A control of a line of the list, as small as the line: Retry, Clear search, Clear filters. */
-const LINE_CONTROL = `${dsGhostControlStart} ${pageMutedText}`;
+/** A control of a line of the list, as small as the line: Retry, Clear search, Clear filters, at
+ *  the pointer's height (`THREADS_CONTROL_START`). */
+const LINE_CONTROL = `${THREADS_CONTROL_START} ${pageMutedText}`;
 
 /** Where a part of Threads stays at the top of the page's scroll: under what stays of the page,
  *  its band and its view row. At 760 px and below both heights name the same row (`styles.css`'s
@@ -832,6 +834,7 @@ export function ThreadList({
   onChange,
   onNewThread,
   route,
+  scroll,
   split,
   view,
 }: {
@@ -845,6 +848,10 @@ export function ThreadList({
   readonly onNewThread: () => void;
   /** The address, which each row's link keeps the list's query of. */
   readonly route: ThreadsRoute;
+  /** The page's scroll the list stood at, where it stands alone in one column (content PH-4): it
+   *  notes the scroll there and gives it back as it comes again; none in the split, and none in a
+   *  column wide enough for the split, where opening a record leaves the list where it is. */
+  readonly scroll?: RefObject<number>;
   /** Whether the list stands beside a record. */
   readonly split: boolean;
   readonly view: ListView;
@@ -895,6 +902,28 @@ export function ThreadList({
     row.scrollIntoView({ block: "nearest" });
   });
 
+  // Alone in one column, the list comes back at the page's scroll it had before a record or New
+  // thread took its place (content PH-4, the state table). It gives the scroll back once its rows
+  // are drawn at the width it measured (`rowBox`): before that the rows draw their first lines
+  // whole, taller than their cut, and a scroll given back over them stood up to 576 px off once
+  // the cut drew them shorter. From then on it notes the scroll the reader moves to.
+  const restored = useRef(false);
+  const rows = shown.rows;
+  useLayoutEffect(() => {
+    if (scroll === undefined) return;
+    if (!restored.current) {
+      if (rowBox === undefined || rows === undefined) return;
+      restored.current = true;
+      if (scroll.current > 0) window.scrollTo({ top: scroll.current });
+    }
+    const note = () => {
+      scroll.current = window.scrollY;
+    };
+    note();
+    window.addEventListener("scroll", note, { passive: true });
+    return () => window.removeEventListener("scroll", note);
+  }, [rowBox, rows, scroll]);
+
   // `j` and `k`, or the arrows, move the focus from a row's link to the next or the previous
   // row's; Enter on it opens the record, as a link's press does.
   const moveFocus = (event: KeyboardEvent<HTMLOListElement>) => {
@@ -915,7 +944,6 @@ export function ThreadList({
     next.focus();
   };
 
-  const rows = shown.rows;
   const narrowing = filterCount(view);
   const first = (shown.page - 1) * THREADS_PAGE + 1;
   let body: ReactNode = null;

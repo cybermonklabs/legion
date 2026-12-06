@@ -357,8 +357,12 @@ export function ThreadRow({
                 {formatAskAge(text.activity, now)}
               </time>
             </span>
+            {/* The mark stands right after the age at every width (content ROW-5), in a box at
+                least 32 px wide on every row, so the ages stand at one place row to row whether
+                a row draws a mark or none (ROW-4). Set at the box's end, a short mark stood up to
+                23 px from its age. */}
             <span
-              className={`inline-flex min-w-8 shrink-0 items-center gap-1 font-semibold tabular-nums ${dsLinkText}${wide ? " justify-start" : " justify-end"}`}
+              className={`inline-flex min-w-8 shrink-0 items-center justify-start gap-1 font-semibold tabular-nums ${dsLinkText}`}
             >
               {mark === undefined ? null : (
                 <span

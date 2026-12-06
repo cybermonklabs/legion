@@ -2438,10 +2438,10 @@ function Chooser({
   );
 }
 
-/** Tailwind's `min-h-9`, and then `pointer-fine:min-h-7` as a fine pointer applies it, written
- *  without the media query happy-dom does not read, as `control-size.ts`'s `MOUSE_CSS` writes
- *  `md:`. */
-const PAGE_FINGER_CSS = `${SIZE_CSS}.min-h-9{min-height:2.25rem}`;
+/** Tailwind's preflight, which takes every element's padding to 0 under the utilities, then
+ *  `min-h-9`, and then `pointer-fine:min-h-7` as a fine pointer applies it, written without the
+ *  media query happy-dom does not read, as `control-size.ts`'s `MOUSE_CSS` writes `md:`. */
+const PAGE_FINGER_CSS = `*{padding:0}${SIZE_CSS}.min-h-9{min-height:2.25rem}`;
 const PAGE_MOUSE_CSS = `${PAGE_FINGER_CSS}${String.raw`.pointer-fine\:min-h-7{min-height:1.75rem}`}`;
 
 test("with none of the new options the trigger, the panel, the text box and the rows draw the classes they draw today", async () => {
@@ -2508,7 +2508,7 @@ test("a host's panel width sets the open panel as wide as its trigger, never pas
   }
 });
 
-test("the page's size draws the trigger, the text box and the rows at 36 px with a finger and 28 px with a mouse, each with its press square", async () => {
+test("the page's size draws the trigger, the text box and the rows at 36 px with a finger and 28 px with a mouse, the trigger and the rows with no padding above or below their words, each with its press square", async () => {
   const user = userEvent.setup();
   for (const page of [true, false]) {
     const view = render(
@@ -2521,14 +2521,21 @@ test("the page's size draws the trigger, the text box and the rows at 36 px with
       const options = within(screen.getByRole("listbox", { name: "Agent options" })).getAllByRole(
         "option"
       );
-      for (const control of [trigger, search, ...options]) {
+      // The trigger and each row take no padding above or below their words, so a bordered box
+      // holds its 20 px line within 28 px (the audit drew the trigger 30 px and a row 29 px); the
+      // text box, with no border, keeps its 4 px (dispatch://INFRA-6935, content U8).
+      for (const [control, block] of [
+        [trigger, "0px"],
+        [search, "4px"],
+        ...options.map((option) => [option, "0px"] as const),
+      ] as const) {
         expect(sizeUnder(control, PAGE_FINGER_CSS)).toMatchObject({
           minHeight: "36px",
-          padding: "4px 12px 4px 12px",
+          padding: `${block} 12px ${block} 12px`,
         });
         expect(sizeUnder(control, PAGE_MOUSE_CSS)).toMatchObject({
           minHeight: "28px",
-          padding: "4px 12px 4px 12px",
+          padding: `${block} 12px ${block} 12px`,
         });
       }
       // A button carries its own press square; the text box takes it from the label around it.

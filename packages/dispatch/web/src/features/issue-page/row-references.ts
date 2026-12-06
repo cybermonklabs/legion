@@ -213,11 +213,17 @@ export function addAskedReference(asked: Set<string>, reference: string): void {
 /** An issue's own reference, which is the form the batched read answers a bare key under. */
 const ISSUE_REFERENCE = /^dispatch:\/\/([A-Z][A-Z0-9]*-[1-9][0-9]*)$/u;
 
+/** The key of the issue `reference` is the own reference of (`dispatch://KEY`), or undefined for
+ *  any other reference. */
+export function issueKeyOf(reference: string): string | undefined {
+  return ISSUE_REFERENCE.exec(reference)?.[1];
+}
+
 /** The issue keys `names` holds an issue for: the keys a row may link where they stand bare. */
 export function knownIssueKeys(names: ReadonlyMap<string, string>): string[] {
   const keys: string[] = [];
   for (const reference of names.keys()) {
-    const key = ISSUE_REFERENCE.exec(reference)?.[1];
+    const key = issueKeyOf(reference);
     if (key !== undefined) keys.push(key);
   }
   return keys;

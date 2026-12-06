@@ -1033,7 +1033,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         inline
           ? `bar-control block w-full border-b text-sm outline-none ${bgTransparent} ${borderStrong} ${focusBorder}`
           : atPageHeight
-            ? `block w-full rounded-lg text-sm outline-none ${pageControlPadding} ${tooltips ? inputClasses(true) : ON_PAGE.search}`
+            ? `block w-full rounded-lg py-1 text-sm outline-none ${pageControlPadding} ${tooltips ? inputClasses(true) : ON_PAGE.search}`
             : `block min-h-11 w-full rounded-lg px-3 py-2 text-sm outline-none ${tooltips ? inputClasses(true) : ON_PAGE.search}`
       }
       disabled={disabled}

@@ -161,10 +161,11 @@ test("a pick of the size a page holds sets nothing", async () => {
 
 // --- Pages the server counts (dispatch://INFRA-6935, content PG-2, PG-8, O11 and O13) ---------
 
-/** Tailwind's definitions of what the page size draws with a coarse pointer (`min-h-9`) and, read
- *  after it as Tailwind orders its variants, what a fine pointer adds (`pointer-fine:min-h-7`),
- *  written without the media query happy-dom does not read, as `MOUSE_CSS` writes `md:`. */
-const PAGE_FINGER_CSS = `${SIZE_CSS}.min-h-9{min-height:2.25rem}`;
+/** Tailwind's preflight, which takes every element's padding to 0 under the utilities, then its
+ *  definitions of what the page size draws with a coarse pointer (`min-h-9`) and, read after it
+ *  as Tailwind orders its variants, what a fine pointer adds (`pointer-fine:min-h-7`), written
+ *  without the media query happy-dom does not read, as `MOUSE_CSS` writes `md:`. */
+const PAGE_FINGER_CSS = `*{padding:0}${SIZE_CSS}.min-h-9{min-height:2.25rem}`;
 const PAGE_MOUSE_CSS = `${PAGE_FINGER_CSS}${String.raw`.pointer-fine\:min-h-7{min-height:1.75rem}`}`;
 
 function CountedPages({
@@ -246,7 +247,7 @@ test("pages the server counts read the host's count, ‹ Previous, Page p of q a
   }
 });
 
-test("the counted pager's steps take the page's control height: 36 px with a finger, 28 px with a mouse, the comfortable 44 px where no size is passed", () => {
+test("the counted pager's steps take the page's control height: 36 px with a finger, 28 px with a mouse, with no padding above or below their words, the comfortable 44 px where no size is passed", () => {
   const view = render(<CountedPages size="page" />);
   const drawn = (css: string) =>
     [
@@ -254,9 +255,11 @@ test("the counted pager's steps take the page's control height: 36 px with a fin
       screen.getByRole("button", { name: "Next ›" }),
     ].map((step) => sizeUnder(step, css));
   try {
-    const finger = { minHeight: "36px", padding: "4px 12px 4px 12px" };
+    // No padding above or below the words, so a bordered step holds its 20 px line within
+    // 28 px (dispatch://INFRA-6935, the audit at 3840 px drew 30 px).
+    const finger = { minHeight: "36px", padding: "0px 12px 0px 12px" };
     expect(drawn(PAGE_FINGER_CSS)).toMatchObject([finger, finger]);
-    const mouse = { minHeight: "28px", padding: "4px 12px 4px 12px" };
+    const mouse = { minHeight: "28px", padding: "0px 12px 0px 12px" };
     expect(drawn(PAGE_MOUSE_CSS)).toMatchObject([mouse, mouse]);
     // The 44 px press square under a coarse pointer, which takes no room (`ds-control`).
     expect(screen.getByRole("button", { name: "Next ›" })).toHaveClass("ds-control");

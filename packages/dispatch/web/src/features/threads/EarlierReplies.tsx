@@ -16,6 +16,7 @@ import { earlierRepliesLabel } from "./thread-layout";
  * the id the button names and gives back the list wearing it. Nothing folded, no control.
  */
 export function EarlierReplies({
+  controlClassName = dsGhostControlStart,
   count,
   onToggle,
   open,
@@ -23,6 +24,10 @@ export function EarlierReplies({
   repliesBeforeControl = false,
   unread = 0,
 }: {
+  /** The control's box: the design language's ghost control that starts its line, as every
+   *  surface draws it, unless the host draws its controls at another height, as Threads draws
+   *  them by the pointer (dispatch://INFRA-6935, content U8). */
+  controlClassName?: string;
   /** How many replies the fold holds. */
   count: number;
   onToggle: () => void;
@@ -48,7 +53,7 @@ export function EarlierReplies({
         aria-expanded={open}
         // A quiet control of the design language, in the ink: the fold is no link (CR-6). It
         // starts its line, so its words stand at the card's content edge (fix 18).
-        className={`${dsGhostControlStart} ${textPrimaryOnSurface}`}
+        className={`${controlClassName} ${textPrimaryOnSurface}`}
         onClick={onToggle}
         type="button"
       >

@@ -2,13 +2,13 @@ import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "
 import { Link } from "react-router-dom";
 
 import type { IssueDetails } from "../../../api/types";
-import { dsGhostControlStart } from "../../../components/design-controls";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { documentItemPath, issueArtifactItemPath } from "../../refs/routes";
 import { authorText, pageChrome } from "../page-structure";
 import { THREADS_WORDS } from "../page-words";
 import { RowText } from "../RowText";
 import { ROW_LINK } from "../row-references";
+import { THREADS_CONTROL_START } from "./thread-controls";
 import type { ThreadRecord } from "./thread-records";
 
 /** The live and original document addresses use the same route builders as the margin. */
@@ -117,7 +117,7 @@ export function ThreadQuote({
           <div className="basis-full">
             <button
               aria-expanded={whole}
-              className={dsGhostControlStart}
+              className={THREADS_CONTROL_START}
               onClick={() => setWhole((value) => !value)}
               type="button"
               {...pageChrome}

@@ -16,7 +16,7 @@ import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
 import type { PictureRuns } from "../refs/DispatchPicture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskBody } from "./AskBody";
-import { type AskTextRenderer, markdownText } from "./ask-text";
+import { type AskTextRenderer, markdownText, type TextMarks } from "./ask-text";
 
 // The ask body (dispatch://INFRA-5702/spec#b-r-ask-body, #b-r-ask-reads) drawn on its own, as a
 // caller with no card around it draws it: with the form `useAskAnswerForm` answers, which reads no
@@ -67,6 +67,7 @@ function Body({
   agentNames = "live",
   ask,
   frame = "card",
+  marks,
   pictureRuns,
   renderText = markdownText,
   urgencyWord = false,
@@ -74,6 +75,7 @@ function Body({
   agentNames?: AgentNames;
   ask: Ask;
   frame?: "block" | "card";
+  marks?: TextMarks;
   pictureRuns?: PictureRuns;
   renderText?: AskTextRenderer;
   urgencyWord?: boolean;
@@ -93,6 +95,7 @@ function Body({
       documentLink
       form={form}
       frame={frame}
+      marks={marks}
       pictureRuns={pictureRuns}
       renderText={renderText}
       urgencyWord={urgencyWord}
@@ -426,6 +429,43 @@ test("a settled ask draws its record, with its badge, inside the element its tes
     expect(within(record).getByRole("button", { name: "Change answer" })).toBeTruthy();
   } finally {
     answered.unmount();
+  }
+});
+
+test("a settled record's question, answer and reason carry the value mark where the body is handed the page's marks, and no mark where it is handed none", async () => {
+  const resolved = openAsk({
+    question: "Does the ledger move this week?",
+    resolution: {
+      actor: { id: "alice", kind: "user" },
+      at: "2026-10-08T03:00:00Z",
+      kind: "declined",
+      reason: "The review decides this.",
+    },
+    state: "resolved",
+  });
+  const answered = answeredAsk({ author: ASKER, question: "Which screen shows the store?" });
+  for (const [ask, words] of [
+    [resolved, ["Does the ledger move this week?", "The review decides this."]],
+    [answered, ["Which screen shows the store?", "First note"]],
+  ] as const) {
+    for (const marks of [NO_TOOLTIPS, undefined]) {
+      const view = draw(<Body ask={ask} marks={marks} />);
+      try {
+        const record = within(view.container).getByTestId("ask-ask-1");
+        for (const text of words) {
+          const shown = await within(record).findByText(text);
+          // On the issue page every word its own list does not hold is a value somebody
+          // wrote, marked so (R21): the settled record drew its asker's question, the answer
+          // and the reason unmarked, as the page's own words (dispatch://INFRA-6935, U7).
+          expect(
+            shown.closest("[data-author-text]") !== null,
+            `"${text}" ${marks === undefined ? "carries a mark with none handed" : "carries no value mark"}`
+          ).toBe(marks !== undefined);
+        }
+      } finally {
+        view.unmount();
+      }
+    }
   }
 });
 

@@ -114,8 +114,10 @@ export type PageControlSize = ControlSize | "page";
 /** The page size's height and padding (`PageControlSize`): Tailwind's `pointer-fine` variant
  *  sets the fine pointer's 28 px over the coarse pointer's 36 px, and `ds-control` gives back the
  *  44 px floor `styles.css` sets below 1280 px for a coarse pointer, as the ask card's controls
- *  do, drawing its press square instead. */
-export const pageControlPadding = `ds-control min-h-9 pointer-fine:min-h-7 ${controlSidePadding.comfortable} py-1`;
+ *  do, drawing its press square instead. It takes no vertical padding, as the layouts' page size
+ *  takes none (`padding: 0 12px`): a line of `text-sm` words, 20 px, with a border and 4 px above
+ *  and below drew a 30 px step, off the 28 px height (dispatch://INFRA-6935, content U8, O13). */
+export const pageControlPadding = `ds-control min-h-9 pointer-fine:min-h-7 ${controlSidePadding.comfortable}`;
 
 /** The height and padding of a control at `size`: `controlPadding`'s, or the page size's. */
 export function paddingOf(size: PageControlSize): string {

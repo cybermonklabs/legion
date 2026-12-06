@@ -82,6 +82,47 @@ for (const style of [undefined, "full"] as const) {
     }
   });
 
+  test(`RowText ${style ?? "default"} references ${style === "full" ? "link" : "leave as words"} a bare key the page names no issue for, beside its issue's own spec address`, async () => {
+    // The page names the spec, as its outline's texts cite it, and no issue for the bare key: a
+    // record's words cite issues the page's batched read never named (content U9).
+    const published = publishedNames(new Map([[`${REFERENCE}/spec`, "A spec document"]]));
+    const view = render(
+      <MemoryRouter>
+        <AppProviders client={clientWithSummary()}>
+          <Publisher published={published} />
+          <NoTooltips>
+            <RowText
+              markdown={`${KEY}'s order: ${REFERENCE}/spec.`}
+              referenceStyle={style}
+              tabStops
+            />
+          </NoTooltips>
+        </AppProviders>
+      </MemoryRouter>
+    );
+    try {
+      // The spec's address is a link in either style; its name is the style's own.
+      await waitFor(() =>
+        expect(view.container.querySelector("[data-row-reference]")).not.toBeNull()
+      );
+      if (style === "full") {
+        // The full style reads the spec's issue beside it, and its key stands as the issue's
+        // mark, key and title, one link, where it stood as words beside the spec's link.
+        const issue = await view.findByRole("link", { name: `${KEY} ${TITLE}` });
+        expect(issue.querySelector("svg"), "the issue's status mark").not.toBeNull();
+        expect(issue.textContent).toContain(TITLE);
+        expect(view.container.querySelectorAll("[data-row-reference]")).toHaveLength(2);
+        expect(view.getByRole("link", { name: `${KEY} · spec` })).toBeTruthy();
+      } else {
+        expect(view.container.querySelectorAll("[data-row-reference]")).toHaveLength(1);
+        expect(view.container.textContent).toContain(`${KEY}'s order:`);
+        expect(view.container.textContent).not.toContain(TITLE);
+      }
+    } finally {
+      view.unmount();
+    }
+  });
+
   test(`the Markdown portal's ${style ?? "default"} style uses the same full-reference prefix rule`, async () => {
     const view = render(
       <MemoryRouter>

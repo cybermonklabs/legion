@@ -139,6 +139,16 @@ export function OrderIcon({ className }: { className?: string }) {
   );
 }
 
+/** New thread's mark, a plus: the 16 px icon of the action that starts a thread in Threads' bar,
+ *  where a text glyph drew at 16 px, off the design's type sizes (dispatch://INFRA-6935, U8). */
+export function PlusIcon({ className }: { className?: string }) {
+  return (
+    <StrokeIcon className={className}>
+      <path d="M8 3.25v9.5M3.25 8h9.5" />
+    </StrokeIcon>
+  );
+}
+
 /** The assign mark: a person with a plus. */
 export function AssignIcon({ className }: { className?: string }) {
   return (

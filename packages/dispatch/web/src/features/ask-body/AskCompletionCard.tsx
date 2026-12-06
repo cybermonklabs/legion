@@ -303,6 +303,7 @@ function AnsweredAsk({
   edits,
   frame,
   markRef,
+  marks,
   onChangeAnswer,
   palette,
   pictureRuns,
@@ -318,6 +319,7 @@ function AnsweredAsk({
   edits: AskEditWithTrees[];
   frame: AskFrame;
   markRef?: DwellRef;
+  marks: TextMarks | undefined;
   onChangeAnswer?: () => void;
   palette: AskPalette;
   pictureRuns: PictureRuns | undefined;
@@ -348,7 +350,7 @@ function AnsweredAsk({
       <div data-ask-body="">
         {sourceLine}
         {frame === "block" ? null : (
-          <div className={`${RECORD_QUESTION} ${tones.ink}`}>
+          <div className={`${RECORD_QUESTION} ${tones.ink}`} {...marks?.authorText}>
             {renderText({
               markdown: ask.question,
               pictureRuns,
@@ -415,7 +417,7 @@ function AnsweredAsk({
             <span aria-hidden="true" className="w-5 shrink-0" />
             <div className="min-w-0">
               <p className={`text-sm font-medium ${tones.ink}`}>{ASK_RECORD_WORDS.other}</p>
-              <div className="mt-1">
+              <div className="mt-1" {...marks?.authorText}>
                 {renderText({
                   markdown: otherText,
                   source: textSourceOf("ask", ask.id, ask.issue_key),
@@ -426,7 +428,7 @@ function AnsweredAsk({
             </div>
           </div>
         ) : answer === null || answer.text === null || answer.text === "" ? null : (
-          <div className="mt-3">
+          <div className="mt-3" {...marks?.authorText}>
             {renderText({
               markdown: answer.text,
               source: textSourceOf("ask", ask.id, ask.issue_key),
@@ -480,6 +482,7 @@ function ResolvedAsk({
   documentLink,
   edits,
   frame,
+  marks,
   palette,
   pictureRuns,
   renderText,
@@ -490,6 +493,7 @@ function ResolvedAsk({
   documentLink: boolean;
   edits: AskEditWithTrees[];
   frame: AskFrame;
+  marks: TextMarks | undefined;
   palette: AskPalette;
   pictureRuns: PictureRuns | undefined;
   renderText: AskTextRenderer;
@@ -507,7 +511,7 @@ function ResolvedAsk({
       <div data-ask-body="">
         {sourceLine}
         {frame === "block" ? null : (
-          <div className={`${RECORD_QUESTION} ${tones.ink}`}>
+          <div className={`${RECORD_QUESTION} ${tones.ink}`} {...marks?.authorText}>
             {renderText({
               markdown: ask.question,
               pictureRuns,
@@ -563,7 +567,11 @@ function ResolvedAsk({
         {reason === undefined ? null : (
           // The reason the question closed is the resolver's own words: the body's text size on
           // its own line under the sentence that names them, with no dash before it (CR-7).
-          <div className={`mt-1 ${RECORD_QUESTION} ${tones.ink}`} data-ask-reason="">
+          <div
+            className={`mt-1 ${RECORD_QUESTION} ${tones.ink}`}
+            data-ask-reason=""
+            {...marks?.authorText}
+          >
             {renderText({
               markdown: reason,
               source: textSourceOf("ask", ask.id, ask.issue_key),
@@ -605,6 +613,11 @@ interface AskCompletionCardProps {
   /** The shared thread read mark for the ask (`AskCard`, `useMarkThreadRead`), placed on an
    *  answered record when its answer is the newest write the card shows. */
   markRef?: DwellRef;
+  /** The marks of the page the record stands on (`AskBodyProps.marks`): the question, the
+   *  answer's words and the reason it closed carry the mark of a value, as the open body's
+   *  question does. None by default, as every surface of today's pages draws the record; inside
+   *  `NoTooltips` the ask body hands the page's (R21; dispatch://INFRA-6935, U7). */
+  marks?: TextMarks;
   /** Shown only to the person who gave the current, non-approval answer. */
   onChangeAnswer?: () => void;
   /** The palette the record draws in (`TONES`): `main`'s, as every surface of today's pages
@@ -633,6 +646,7 @@ export function AskCompletionCard({
   frame = "card",
   history = true,
   markRef,
+  marks,
   onChangeAnswer,
   palette = "main",
   pictureRuns,
@@ -650,6 +664,7 @@ export function AskCompletionCard({
         documentLink={documentLink}
         edits={edits}
         frame={frame}
+        marks={marks}
         palette={palette}
         pictureRuns={pictureRuns}
         renderText={renderText}
@@ -668,6 +683,7 @@ export function AskCompletionCard({
       edits={edits}
       frame={frame}
       markRef={markRef}
+      marks={marks}
       onChangeAnswer={onChangeAnswer}
       palette={palette}
       pictureRuns={pictureRuns}

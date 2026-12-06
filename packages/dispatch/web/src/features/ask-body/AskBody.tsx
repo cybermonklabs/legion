@@ -817,6 +817,7 @@ export function AskBody({
           frame={frame}
           history={record === undefined}
           markRef={markRecord}
+          marks={marks}
           onChangeAnswer={canChangeAnswer && record === undefined ? startChanging : undefined}
           palette={palette}
           pictureRuns={pictureRuns}

@@ -10,7 +10,7 @@ import {
 
 import { whoAmIQuery } from "../../../api/queries";
 import type { Actor, CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
-import { ChevronDownIcon, dsGhostControl } from "../../../components/design-controls";
+import { ChevronDownIcon } from "../../../components/design-controls";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { dsCardFrame, pageHairBorder, pagePaperBg } from "../../../theme/classes";
@@ -45,6 +45,7 @@ import { depthStyle, ENTRY_INDENT, RecordEntry } from "./RecordEntry";
 import { RecordHead } from "./RecordHead";
 import { useRowNames } from "./ThreadList";
 import { recordDocument, ThreadQuote } from "./ThreadQuote";
+import { POINTER_HEIGHT, THREADS_CONTROL, THREADS_CONTROL_START } from "./thread-controls";
 import { type MarkReads, recordUnread } from "./thread-marks";
 import { nodeLink, type ThreadRecord } from "./thread-records";
 import { threadRow } from "./thread-row";
@@ -149,7 +150,7 @@ function Participants({
       {all || actors.length <= 5 ? null : (
         <button
           aria-expanded={all}
-          className={dsGhostControl}
+          className={THREADS_CONTROL}
           onClick={() => setAll(true)}
           type="button"
           {...authorText}
@@ -388,6 +389,7 @@ export function OpenedRecord({
   const expandedFold = expanded && layout.folded.length > 0;
   const fold = (
     <EarlierReplies
+      controlClassName={THREADS_CONTROL_START}
       count={layout.folded.length}
       onToggle={() => setExpanded((value) => !value)}
       open={expanded}
@@ -429,7 +431,7 @@ export function OpenedRecord({
         live={
           recipient === undefined ? undefined : (
             <WorkspaceLink
-              className={dsGhostControl}
+              className={THREADS_CONTROL}
               to={buildReferencePath({ kind: "agent-session", session: recipient.id })}
               {...pageChrome}
             >
@@ -448,7 +450,12 @@ export function OpenedRecord({
       <section
         className={`min-w-0 space-y-3 border-t px-4 pt-3 pb-4 max-md:px-3 ${pageHairBorder}`}
       >
-        <ThreadHead count={record.replies.length} onOrderChange={setOrder} order={order} />
+        <ThreadHead
+          controlHeight={POINTER_HEIGHT}
+          count={record.replies.length}
+          onOrderChange={setOrder}
+          order={order}
+        />
         {layout.composerFirst ? foot : fold}
         {expandedFold ? null : <ol className="min-w-0 space-y-4">{drawEntries(placed)}</ol>}
         {expandedFold ? null : resolved}
@@ -458,7 +465,7 @@ export function OpenedRecord({
         <div className="pointer-events-none sticky bottom-4 flex justify-end px-4 pb-4">
           <button
             aria-label={THREADS_WORDS.newest_reply}
-            className={`pointer-events-auto border shadow-sm ${dsGhostControl} ${pagePaperBg} ${pageHairBorder}`}
+            className={`pointer-events-auto border shadow-sm ${THREADS_CONTROL} ${pagePaperBg} ${pageHairBorder}`}
             data-thread-jump=""
             onClick={() => {
               const entry = article.current?.querySelector<HTMLElement>(

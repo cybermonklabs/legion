@@ -11,12 +11,7 @@ import { useLocation } from "react-router-dom";
 
 import { myRepliesOwnerQuery } from "../../../api/queries";
 import type { Message } from "../../../api/types";
-import {
-  BackIcon,
-  ChevronDownIcon,
-  ChevronUpIcon,
-  dsGhostControl,
-} from "../../../components/design-controls";
+import { BackIcon, ChevronDownIcon, ChevronUpIcon } from "../../../components/design-controls";
 import { useIsHuman } from "../../../hooks/useIsHuman";
 import { useAddressNavigate } from "../../../lib/page-address";
 import { pagePaperBg } from "../../../theme/classes";
@@ -40,6 +35,7 @@ import { FIRST_CHOICE, type ListChange } from "./ThreadChoices";
 import { PAGE_PINNED_TOP, ThreadList, useThreadLists } from "./ThreadList";
 import { OpenedRecord } from "./ThreadRecord";
 import { focusedEntry, listViewOf, recordChoice } from "./thread-address";
+import { POINTER_SQUARE, THREADS_CONTROL } from "./thread-controls";
 import { useThreadLookup } from "./thread-lookup";
 import { type ThreadRecord, threadRecords } from "./thread-records";
 
@@ -88,12 +84,13 @@ const STRIP_LINE =
   "flex min-w-0 items-center gap-1 border-x border-transparent px-4 max-md:gap-2 max-md:px-3";
 
 /** A control of the strip: a ghost control, never an outlined button standing alone over the
- *  record (the design's Part 5, 21.2 rules 1 and 3), held at the list's ends. */
-const STRIP_CONTROL = `${dsGhostControl} ${pageMutedText} aria-disabled:opacity-40`;
+ *  record (the design's Part 5, 21.2 rules 1 and 3), held at the list's ends, at the pointer's
+ *  height (`THREADS_CONTROL`). */
+const STRIP_CONTROL = `${THREADS_CONTROL} ${pageMutedText} aria-disabled:opacity-40`;
 
 /** A step of the strip, Previous or Next thread: its mark and words from 768 px, its mark alone in
- *  a 36 px square on a phone, its words its name (the layouts' fault 18). */
-const STRIP_STEP = `${STRIP_CONTROL} max-md:w-9 max-md:justify-center max-md:px-0`;
+ *  a square on a phone, its words its name (the layouts' fault 18). */
+const STRIP_STEP = `${STRIP_CONTROL} ${POINTER_SQUARE} max-md:justify-center max-md:px-0`;
 
 /**
  * Whether an Escape pressed while `active` holds the focus stays with that control, rather than
@@ -267,6 +264,24 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
     const under = recordChoice(opened, issue.project);
     if (threads.choice === undefined && !drawn && under !== picked) setPicked(under);
   }
+  // A person's reply takes an open thread between agents out of Agents and into All, and the
+  // record stays open under All (plan v21's state table: "Agents, a thread open | a person
+  // replies"): once the record drawn under Agents stops being a thread between agents, the address
+  // names All. A record an address opens under Agents that was never one stays under the choice
+  // the address names (content CH-2).
+  const between =
+    opened === undefined ? undefined : recordChoice(opened, issue.project) === "agents";
+  const wasBetween = useRef<{ readonly between: boolean; readonly id: string } | undefined>(
+    undefined
+  );
+  useEffect(() => {
+    const was = wasBetween.current;
+    wasBetween.current =
+      opened === undefined || between === undefined ? undefined : { between, id: opened.id };
+    if (choice === "agents" && was?.id === opened?.id && was?.between === true && !between) {
+      go(buildIssuePath({ ...threads, choice: "all" }));
+    }
+  });
   const open = record !== undefined || newThread;
 
   // The column's width decides between the split and one column (content LS-4).
@@ -300,19 +315,10 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
   const listWidth = keptWidth ?? listDefault;
 
   // In one column, the list comes back at the scroll it had (content PH-4, the state table): the
-  // page's scroll is noted while the list stands alone, and a record or New thread opened over it
-  // starts at its top, under the view row.
+  // list notes the page's scroll while it stands alone and gives it back once its rows are drawn
+  // at their measured width (`ThreadList`'s `scroll`), and a record or New thread opened over it
+  // starts at its top, under the view row. The note outlives the list, which a record unmounts.
   const listScroll = useRef(0);
-  useLayoutEffect(() => {
-    if (open || !oneColumn) return;
-    if (listScroll.current > 0) window.scrollTo({ top: listScroll.current });
-    const note = () => {
-      listScroll.current = window.scrollY;
-    };
-    note();
-    window.addEventListener("scroll", note, { passive: true });
-    return () => window.removeEventListener("scroll", note);
-  }, [open, oneColumn]);
   useLayoutEffect(() => {
     if (open && oneColumn && (root.current?.getBoundingClientRect().top ?? 0) < 0) {
       window.scrollTo({ top: 0 });
@@ -385,7 +391,13 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
       when: () => (record !== undefined || newThread) && !keepsEscape(document.activeElement),
     },
   ]);
-  const change = (next: ListChange) => go(buildIssuePath({ ...threads, ...next }));
+  // What a control of the list changes, written into the address, and nothing where the address
+  // already says it: a press of the choice that is on names it where the address named none
+  // (content CH-5) and writes nothing where it names it.
+  const change = (next: ListChange) => {
+    const to = buildIssuePath({ ...threads, ...next });
+    if (to !== buildIssuePath(threads)) go(to);
+  };
   const openNewThread = () => {
     setNewThread(true);
     if (record !== undefined) go(listPath, { replace: false });
@@ -438,6 +450,7 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
       onChange={change}
       onNewThread={openNewThread}
       route={list}
+      scroll={oneColumn ? listScroll : undefined}
       split={split}
       view={view}
     />

@@ -238,6 +238,23 @@ test("ROW-4: the age column switches at the list's 1280 px width, not the window
   expect(wide.container.querySelector(".w-56")).not.toBeNull();
 });
 
+test("ROW-5: the mark stands right after the age, at the start of a box at least 32 px wide, at 358 px, 1279 px and 1280 px", () => {
+  for (const width of [358, 1279, 1280]) {
+    const view = drawRow(record("18ddeb81"), { mark: "25", width });
+    const age = view.container.querySelector("[data-thread-activity]");
+    const box = view.container.querySelector("[data-thread-mark]")?.parentElement;
+    // The box follows the age at once, its mark at its start, so the 8 px gap of the line stands
+    // between the age and the mark whatever the mark's width; set at the box's end, "25" stood
+    // 15 px from its age at 390 px (the design row of the list's rows).
+    expect(age?.nextElementSibling, `the mark's box follows the age at ${width} px`).toBe(
+      box ?? null
+    );
+    expect(box, `the mark's box at ${width} px`).toHaveClass("min-w-8", "justify-start");
+    expect(box, `the mark's box at ${width} px`).not.toHaveClass("justify-end");
+    view.unmount();
+  }
+});
+
 test("ROW-7 to ROW-10 and CR-23: one name, the ask card's avatars, then +N, replies and the document", () => {
   const shown = threadRecords(decisionsBody[0] as AskThreadRow)[0];
   if (shown?.kind !== "ask" || shown.root.block_artifact === undefined)

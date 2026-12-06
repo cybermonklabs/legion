@@ -359,6 +359,19 @@ export const SORT_ORDER = {
 } as const;
 export const THREAD_ORDER_SECTION = "Thread order";
 
+/**
+ * Opens the Inbox's View row of `section` in `menu` unless it is open. The Inbox's View is a field
+ * list (`DisplayMenu`'s `layout="fields"`), whose choices stand under a row only once that row is
+ * open, as INFRA-6758's own rows read it (`inbox-filter-view.e2e.ts`). Written here, not imported
+ * from `filters.ts`, so the `c-built:` rows still load at `main`, where that helper is not.
+ */
+export async function openInboxViewRow(menu: Locator, section: string): Promise<void> {
+  const row = menu
+    .locator("[data-field-row][aria-expanded]")
+    .filter({ has: menu.page().getByText(section, { exact: true }) });
+  if ((await expandedState(`the View's ${section} row`, row)) === "shut") await row.click();
+}
+
 /** A record's thread order control, as the shared thread head names it (`REC-7`). */
 export const THREAD_ORDER_CONTROL = /^Thread order: (Oldest first|Newest first)$/;
 
@@ -4342,7 +4355,10 @@ export function readLog(page: Page): Promise<ReadLog> {
 }
 
 /** Every text the view draws that is no value (`U7`): each visible text node outside
- *  `[data-author-text]` and `time`, and each visible placeholder. */
+ *  `[data-author-text]`, `time` and a form field, and each visible placeholder. A field's text is
+ *  the reader's own typing, not a word the view draws: React keeps a controlled `textarea`'s
+ *  child text equal to its value, so the words typed into New thread's box stood as a text node
+ *  of the view ("start", "copies" in the `new-*` views at the merge). */
 export function viewWords(page: Page): Promise<string[]> {
   return threadsView(page).evaluate((view) => {
     const found: string[] = [];
@@ -4351,7 +4367,7 @@ export function viewWords(page: Page): Promise<string[]> {
       const parent = node.parentElement;
       const text = (node.textContent ?? "").replace(/\s+/g, " ").trim();
       if (parent === null || text === "" || !parent.checkVisibility()) continue;
-      if (parent.closest("[data-author-text], time") !== null) continue;
+      if (parent.closest("[data-author-text], time, textarea, input") !== null) continue;
       found.push(text);
     }
     for (const field of view.querySelectorAll("[placeholder]")) {
@@ -4750,15 +4766,20 @@ export async function seedGoneAndChanged(): Promise<{
       as(PLANNER)
     )
   );
+  // The changed text is a rewrite that runs past the anchor's edge, its sentence's full stop with
+  // it: a replace whose match lies wholly inside an anchor writes its words inside that anchor and
+  // keeps it (`docs/edits.go`'s `applyReplace`, `pmdoc.AnchorMarksCovering`, since #1501), so the
+  // anchored words alone rewritten never read orphaned. Past the edge the anchor's whole text is
+  // written over with no mark, and the anchor reads orphaned while its block stays (TEXT-4).
   await requests.send(() =>
     editArtifact(
       spec,
       {
         ops: [
           {
-            find: "The second rule keeps the checks in order",
+            find: "The second rule keeps the checks in order.",
             op: "replace",
-            with: "The second rule keeps the checks in key order",
+            with: "The second rule keeps the checks in key order.",
           },
         ],
         summary: "The second rule changes",

@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 import { api } from "../../../api/client";
 import { inboxThreadsKey } from "../../../api/queries";
 import type { MyReplyRow } from "../../../api/types";
-import { dsGhostControl, MoreIcon } from "../../../components/design-controls";
+import { MoreIcon } from "../../../components/design-controls";
 import { PanelTrigger } from "../../../components/PanelTrigger";
 import { useCopyFeedback } from "../../../hooks/useCopyFeedback";
 import { dsCardHead, pageFailedText, pageMarkBg } from "../../../theme/classes";
@@ -20,6 +20,7 @@ import { useKeymap } from "../../shell/keymap";
 import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { KindWords } from "./ThreadRow";
+import { THREADS_CONTROL } from "./thread-controls";
 import type { ThreadRecord } from "./thread-records";
 import type { RowText } from "./thread-row";
 
@@ -112,7 +113,7 @@ function RecordDismiss({
     <>
       <button
         aria-disabled={write.pending.has(named.id) || undefined}
-        className={dsGhostControl}
+        className={THREADS_CONTROL}
         onClick={() => {
           if (!write.pending.has(named.id))
             write.submit({ restore: restored !== undefined, rows: [named] });
@@ -169,16 +170,19 @@ export function RecordHead({
       run: () => copy.copy(buildDispatchReference(reference)),
     },
   ]);
-  const linkClass = `${dsGhostControl} w-full text-left`;
+  const linkClass = `${THREADS_CONTROL} w-full text-left`;
   return (
     <>
       <header
         className={`flex min-w-0 flex-wrap items-center gap-2 rounded-t-lg px-4 py-2 max-md:px-3 ${dsCardHead}`}
         data-thread-record-head=""
       >
+        {/* The kind's glyph at the row's own 12 px in its 20 px square, as the list's row draws
+            it (`ThreadRow`): the header sets no text size, so it took the page's 16 px, off the
+            design's type sizes. */}
         <span
           aria-hidden="true"
-          className={`grid size-5 shrink-0 place-items-center rounded ${pageMarkBg} ${pageMutedText}`}
+          className={`grid size-5 shrink-0 place-items-center rounded text-xs leading-none ${pageMarkBg} ${pageMutedText}`}
         >
           {text.glyph}
         </span>
@@ -203,7 +207,7 @@ export function RecordHead({
           <RecordDismiss issueKey={issueKey} record={record} viewer={viewer} />
           <PanelTrigger
             align="right"
-            appearance={{ kind: "class", className: dsGhostControl }}
+            appearance={{ kind: "class", className: THREADS_CONTROL }}
             label={<MoreIcon />}
             onOpenChange={setOpen}
             open={open}
@@ -254,7 +258,7 @@ export function RecordHead({
           <span {...authorText}>{action.actionFailure.message}</span>
           {!action.actionFailure.retryable ? null : (
             <button
-              className={dsGhostControl}
+              className={THREADS_CONTROL}
               onClick={action.retryItem}
               type="button"
               {...pageChrome}
