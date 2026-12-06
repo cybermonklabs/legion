@@ -129,6 +129,16 @@ function composerRows(thread: string): readonly string[] {
   return INBOX_THREAD_KINDS.map((kind) => `${kind}:${thread}`);
 }
 
+/** The id `rowId` gives the Reply row of ask `askId` (`list-row.ts`). */
+function askReplyRow(askId: string): string {
+  return `reply:${askId}`;
+}
+
+/** The ask that row `id` is of: a Reply row's ask, else `id` itself, an ask row's own id. */
+function askOfRow(id: string): string {
+  return id.startsWith("reply:") ? id.slice("reply:".length) : id;
+}
+
 /** Keeps the Inbox's own writes by the row they can remove, even when their controls unmount. */
 export function useInboxOwnSend({
   inInbox,
@@ -152,8 +162,7 @@ export function useInboxOwnSend({
   const pendingAsks = useRef(new Map<string, { ask: AskSendMark; rows: readonly string[] }>());
   const sentHere = useRef(new Map<string, SendMark>());
   /** The rows of the reader's own Send still out that the list has held past a live read that
-   *  left them out (`holdPastRead`), for which `leaving` no longer lets the row follow a read
-   *  until the write answers. */
+   *  left them out (`holdPastRead`). */
   const heldPastRead = useRef(new Set<string>());
   const composerSends = useHeldSendsUnder([INBOX_THREAD_SEND]);
   const thisRender = renders.current;
@@ -229,7 +238,7 @@ export function useInboxOwnSend({
     ) {
       rows.push(id);
     }
-    if (askThread(subject) || threads.some(askThread)) rows.push(`reply:${id}`);
+    if (askThread(subject) || threads.some(askThread)) rows.push(askReplyRow(id));
     if (rows.length === 0) return;
     // The earlier pending press this one replaces no longer reaches its rows when it answers.
     for (const row of pendingAsks.current.get(id)?.rows ?? []) heldPastRead.current.delete(row);
@@ -278,7 +287,7 @@ export function useInboxOwnSend({
    *  is out for the row and no newer press of the ask has overtaken it, else for a composer send
    *  whether it is not refused, else undefined while the row has no such send. */
   const ownSendOut = (id: string): boolean | undefined => {
-    const askId = id.startsWith("reply:") ? id.slice("reply:".length) : id;
+    const askId = askOfRow(id);
     const pending = pendingAsks.current.get(askId);
     if (pending?.rows.includes(id) === true && noNewerPress(pending.ask)) return true;
     const composer = activeComposer(id);
@@ -304,7 +313,7 @@ export function useInboxOwnSend({
     /** A later live press has its own pending control or refusal. Its focused pane keeps the
      *  listed row just as a focus inside that row does, rather than taking the earlier success. */
     hasNewerPress: (id: string): boolean => {
-      const askId = id.startsWith("reply:") ? id.slice("reply:".length) : id;
+      const askId = askOfRow(id);
       return !noNewerPress(pendingAsks.current.get(askId)?.ask ?? sentHere.current.get(id)?.ask);
     },
     /** During a write, only the pane or view keeping its form lets the list row follow a live

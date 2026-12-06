@@ -30,6 +30,7 @@ import {
   pickNamed,
   textBoxes,
 } from "../../__tests__/list-picks";
+import { permutations } from "../../__tests__/permutations";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { endWindowScroll, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
@@ -2352,15 +2353,6 @@ type OwnSendStep =
   | "land dropping X"
   | "answer"
   | "read-back dropping X";
-
-function* permutations<T>(items: readonly T[]): Generator<T[]> {
-  if (items.length === 0) yield [];
-  for (const [index, item] of items.entries()) {
-    for (const rest of permutations(items.filter((_, i) => i !== index))) {
-      yield [item, ...rest];
-    }
-  }
-}
 
 /** What the rules say a step of an order leaves (`ownSendListing`). */
 interface OwnSendAfter {
