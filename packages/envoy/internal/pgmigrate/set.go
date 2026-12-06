@@ -4,8 +4,8 @@
 // (Identity), and apply every version they have not recorded, so both trust the set they embed to
 // give each version one file, and both run a migration's statements under locks that production's
 // reads and writes queue behind. Load refuses a set either runner would apply other than as
-// written, before the runner opens a transaction, and LoadBuilt, which Dispatch's runner reads its
-// embedded set with, makes every check of Load's but the parse of a non-transactional statement,
+// written, before the runner opens a transaction, and LoadBuilt, which both runners read their
+// embedded sets with, makes every check of Load's but the parse of a non-transactional statement,
 // which ExecNonTransactional makes before it runs one; Reconcile refuses, before the runner applies
 // anything, a database whose version table records a version under an identity other than the
 // file's own and other than one the file replaces; Exec applies each migration with its lock waits
@@ -60,9 +60,9 @@ type Migration struct {
 // rollback script an operator runs by hand and no runner applies, or <version>_<name>.census.sql,
 // the migration's census (Migration.Census), which a deployment reads with Census and no runner
 // runs. <version> is decimal digits naming a positive number the runners' bigint version column
-// holds: a number throughout the broker's set; in Dispatch's set, one of the numbers it grew up
-// with or, for every migration added since its numbered series closed, the UTC moment its author
-// created it, 14 digits YYYYMMDDHHMMSS. Load refuses the whole set, naming the files, when:
+// holds: one of the numbers a set grew up with or, for every migration added since its numbered
+// series closed, the UTC moment its author created it, 14 digits YYYYMMDDHHMMSS.
+// Load refuses the whole set, naming the files, when:
 //
 //   - two forward migrations share a version: a runner records a migration by its version, so it
 //     would apply the first, pass over the rest as already applied, and report success;
@@ -86,8 +86,7 @@ type Migration struct {
 // after every number. Load judges no version past its digits; that a set's numbered versions run
 // 1 to the file its series closed at (recorded once in migrationid), each taken once,
 // and that every version above them is a real UTC instant is the repository's rule about handing
-// identifiers out, which migrationid.Check holds Dispatch's set to and
-// pgmigratetest.CheckNumberedOneToN the broker's, which is numbered throughout.
+// identifiers out, which migrationid.Check holds both runners' sets to.
 func Load(fsys fs.FS, dir string) ([]Migration, error) {
 	return load(fsys, dir, true)
 }
