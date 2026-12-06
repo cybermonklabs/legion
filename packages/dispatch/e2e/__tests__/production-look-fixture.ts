@@ -29,7 +29,7 @@ export const fleetCompare = `api repos/cybermonklabs/legion/compare/${mergeSha}.
 /** LOGGING_PROJECT in every row, a made-up project. */
 const loggingProject = "example-logging-project";
 
-/** The inputs both looks require, the bearer made up. */
+/** The inputs the looks require, the bearer made up. */
 export const requiredInputs: Readonly<Record<string, string>> = {
   DISPATCH_URL: dispatchUrl,
   DISPATCH_TOKEN: "not-a-real-bearer",

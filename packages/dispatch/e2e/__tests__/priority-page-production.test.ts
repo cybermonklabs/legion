@@ -42,8 +42,8 @@ import {
   mergeSha,
   type Printed,
   printed,
-  probeLine,
   probeLogAnswer,
+  probeOf,
   recorded,
   requestLine,
   requiredInputs,
@@ -146,7 +146,6 @@ function standIns(dir: string, production: Production): Record<string, string> {
     "esac",
   ];
   const gcloud = [
-    `local dir='${dir}' probe='' argument='' text=''`,
     gcloudRecord(dir),
     ...announcementAnswer(production.announcement),
     ...(production.logRefused
@@ -263,13 +262,6 @@ const servedLong = (): Announcement => [
 
 /** The regular expression of the check's `run`, the line it greps the log for. */
 const passing = /^the first rows: p90 [0-9]+ ms over 200 reads, at most 200 ms$/;
-
-/** The values that the line that ends a probe names (`probeLine`). */
-function probeOf(run: Look): { id: string; at: string; stopped: string } {
-  const match = run.lines.map((text) => probeLine.exec(text)).find((found) => found !== null);
-  if (match === undefined) throw new Error(`no PROBE_ID line.${said(run)}`);
-  return { id: match[1] ?? "", at: match[2] ?? "", stopped: match[3] ?? "" };
-}
 
 /** The lines of the verdict a look reads from the log. */
 function verdict(run: Look): string[] {
