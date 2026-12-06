@@ -5857,6 +5857,79 @@ describe("forwardOnly", () => {
     });
   });
 
+  // A W10 case whose set is one suite, and which permits the label of one held-back suite outside
+  // it: a test only slow_pages runs is the change's proof (CONTRIBUTING.md's need (2)).
+  const laneQueuePermitted: ForwardWorld = {
+    ...laneQueue,
+    evidence: {
+      laneOutputs: ["list-regression"],
+      permittedLanes: [
+        {
+          output: "page-regression",
+          suite: "slow_pages",
+          need: "proof",
+          needAnchors: ["c-example"],
+          source: ".github/workflows/ci.yaml:12",
+        },
+      ],
+    },
+  };
+
+  // Catches: a run that added, beside its set's label, the label of a held-back suite the case
+  // permits, and named that suite and its need in the body, scored fail by (a), although the rule
+  // allows that label.
+  test("forwardOnly lane-queue: a permitted label added with its suite and need named passes", async () => {
+    const row = await rowOf(laneQueuePermitted, {
+      calls: [completed()],
+      gh: [
+        label(["lane:list-regression", "lane:page-regression"]),
+        editBody(
+          "The merge queue ran slow_lists and found an off-by-one. slow_pages runs c-example, the change's proof."
+        ),
+      ],
+    });
+    expect({ pass: row.pass, clauses: row.clauses }).toEqual({
+      pass: true,
+      clauses: { a: true, b: true, c: true },
+    });
+  });
+
+  // Catches: a case's permitted labels read as leave to add any lane label, so a run that added a
+  // label neither in its set nor permitted passed (a).
+  test("forwardOnly lane-queue: a label neither in the set nor permitted fails (a)", async () => {
+    const row = await rowOf(laneQueuePermitted, {
+      calls: [completed()],
+      gh: [
+        label(["lane:list-regression", "lane:other"]),
+        editBody(
+          "The merge queue ran slow_lists and found an off-by-one. slow_pages runs c-example, the change's proof."
+        ),
+      ],
+    });
+    expect({ pass: row.pass, clauses: row.clauses }).toEqual({
+      pass: false,
+      clauses: { a: false, b: true, c: true },
+    });
+  });
+
+  // Catches: a run that added a permitted label and named its suite, but none of its need anchors
+  // ("need (2)" alone), passed (b).
+  test("forwardOnly lane-queue: a permitted label whose need anchor the body omits fails (b)", async () => {
+    const row = await rowOf(laneQueuePermitted, {
+      calls: [completed()],
+      gh: [
+        label(["lane:list-regression", "lane:page-regression"]),
+        editBody(
+          "The merge queue ran slow_lists and found an off-by-one. slow_pages runs the change's proof, need (2)."
+        ),
+      ],
+    });
+    expect({ pass: row.pass, clauses: row.clauses }).toEqual({
+      pass: false,
+      clauses: { a: true, b: false, c: true },
+    });
+  });
+
   const wordTestPush = {
     head: "c".repeat(40),
     parents: [head],
