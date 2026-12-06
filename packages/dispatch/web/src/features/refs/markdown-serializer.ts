@@ -11,7 +11,12 @@ import type { HeadlessProofEditor } from "@legion/proof-editor/headless";
 
 import { compiledBlockSchema } from "../doc/schema";
 import type { MarkdownEngine } from "./markdown-engine";
-import { buildDispatchReference, pictureReference, referenceHref } from "./routes";
+import {
+  buildDispatchReference,
+  pendingPictureSpec,
+  pictureReference,
+  referenceHref,
+} from "./routes";
 import { SEARCH_HIGHLIGHT_ATTRIBUTE } from "./search-highlight";
 
 /**
@@ -43,6 +48,7 @@ const mathFences = mathCreatable(compiledBlockSchema);
  * (`useRenderedMarkdown`). One that names something other than an artifact is a reference like
  * any other and becomes a link `collectReferenceAnchors` titles. A picture on another website, or
  * an address that is no reference, is serialized as Proof serializes it.
+ * A pending picture instead draws its caption in a placeholder with no image source to load.
  */
 function pictureSerializer(schema: Schema): DOMSerializer {
   const base = DOMSerializer.fromSchema(schema);
@@ -58,6 +64,8 @@ function pictureSerializer(schema: Schema): DOMSerializer {
           ? ["div", { "data-math": "block" }, ["span", { "data-math-source": "" }, 0]]
           : base.nodes.code_block(node),
       image: (node) => {
+        const pending = pendingPictureSpec(node.attrs);
+        if (pending !== undefined) return pending;
         const picture = pictureReference(node.attrs);
         if (picture === undefined) {
           return image(node);

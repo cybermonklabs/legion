@@ -23,8 +23,8 @@ import (
 // route still serves, and moves the freshness to the latest version, so a second marking owes
 // nothing. No backoff row stands, so the drift is read at the database's now(), as the
 // reconciliation reads it. That the query reads refs only through the partial index that holds
-// the owed rows, never every document's mentions, is
-// TestTheDriftQueryAtAMomentReadsRefsThroughTheDriftIndexAlone's to hold.
+// the owed rows and a probe of refs_pkey per document owed whole, never every document's mentions,
+// is TestTheDriftQueryAtAMomentReadsRefsThroughItsIndexesAlone's to hold.
 func TestOwedExcerptsAreFoundThroughTheDriftIndexAndRecordedOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
