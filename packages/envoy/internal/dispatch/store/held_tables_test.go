@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -37,9 +38,11 @@ func TestHeldExemptNamesAreUniqueEmbeddedMigrations(t *testing.T) {
 	}
 }
 
-// heldTables holds every relation of lockSample whose free share p is below the cut from
-// pgmigrate.AttemptsWithin(pgmigrate.LockTimeout) — where (1 − p)^n >= 0.01 — and leaves off every
-// sampled relation at or above it. The six relations least often free in the sample are on it.
+// heldTables holds every relation whose free share p, in lockSample or in anyLockSample, is below
+// the cut from pgmigrate.AttemptsWithin(pgmigrate.LockTimeout) — where (1 − p)^n >= 0.01 — and
+// no other relation: each once, with the measurement of the sample that puts it there, lockSample's
+// where both do. The six relations least often free in lockSample are on it, and so are
+// priority_tuples and server_processes, which anyLockSample alone puts there.
 func TestHeldTablesFollowTheSampleAndTheRunnersConstants(t *testing.T) {
 	t.Parallel()
 	if len(heldTables.Relations) == 0 {
@@ -54,86 +57,145 @@ func TestHeldTablesFollowTheSampleAndTheRunnersConstants(t *testing.T) {
 		}
 		held[r.Name] = r
 	}
-	sampled := make(map[string]sampledRelation, len(lockSample))
-	for _, r := range lockSample {
-		if _, dup := sampled[r.name]; dup {
-			t.Errorf("lockSample names %q more than once", r.name)
+	// below is the measurement of each relation below the cut in a sample: that of the first
+	// sample, oldest first, that finds it there. named is each relation a sample names.
+	below := map[string]string{}
+	named := map[string]struct{}{}
+	for _, sample := range []struct {
+		name      string
+		relations []sampled
+	}{
+		{"lockSample", sampledOf(lockSample)},
+		{"anyLockSample", sampledOf(anyLockSample)},
+	} {
+		seen := make(map[string]struct{}, len(sample.relations))
+		for _, r := range sample.relations {
+			name := r.relation()
+			if _, dup := seen[name]; dup {
+				t.Errorf("%s names %q more than once", sample.name, name)
+			}
+			seen[name] = struct{}{}
+			named[name] = struct{}{}
+			p := r.share()
+			missed := math.Pow(1-p, float64(n))
+			if (p < cut) != (missed >= heldMiss) {
+				t.Errorf("%s: %q has free share %.4f against the cut %.4f, and (1 - p)^%d = %.5f against %.2f", sample.name, name, p, cut, n, missed, heldMiss)
+			}
+			if _, ok := below[name]; p < cut && !ok {
+				below[name] = r.measurement()
+			}
 		}
-		sampled[r.name] = r
-		p := r.share()
-		_, listed := held[r.name]
+	}
+	for name, measurement := range below {
+		r, listed := held[name]
 		switch {
-		case p < cut && !listed:
-			t.Errorf("sampled relation %q has free share %.4f below the cut %.4f (n = %d), want it in heldTables", r.name, p, cut, n)
-		case p >= cut && listed:
-			t.Errorf("sampled relation %q has free share %.4f at or above the cut %.4f (n = %d), want it left off heldTables", r.name, p, cut, n)
-		case listed && math.Pow(1-p, float64(n)) < heldMiss:
-			t.Errorf("held relation %q has (1 - p)^%d = %.5f < %.2f", r.name, n, math.Pow(1-p, float64(n)), heldMiss)
-		case !listed && math.Pow(1-p, float64(n)) >= heldMiss:
-			t.Errorf("omitted relation %q has (1 - p)^%d = %.5f >= %.2f", r.name, n, math.Pow(1-p, float64(n)), heldMiss)
+		case !listed:
+			t.Errorf("%q has a free share below the cut %.4f (n = %d) in a sample, want it in heldTables", name, cut, n)
+		case r.Measurement != measurement:
+			t.Errorf("heldTables gives %q the measurement %q, want that of the first sample to find it below the cut, %q", name, r.Measurement, measurement)
 		}
 	}
 	for name := range held {
-		if _, ok := sampled[name]; !ok {
-			t.Errorf("heldTables names %q, which is not in lockSample", name)
+		if _, ok := below[name]; ok {
+			continue
+		}
+		if _, ok := named[name]; ok {
+			t.Errorf("heldTables names %q, whose free share is at or above the cut %.4f (n = %d) in every sample, want it left off", name, cut, n)
+		} else {
+			t.Errorf("heldTables names %q, which no sample names", name)
 		}
 	}
-	for _, name := range []string{"artifacts", "issues", "comments", "asks", "graph_tuples", "graph_nodes"} {
+	for _, name := range []string{"artifacts", "issues", "comments", "asks", "graph_tuples", "graph_nodes", "priority_tuples", "server_processes"} {
 		if _, ok := held[name]; !ok {
-			t.Errorf("heldTables leaves off %q, one of the sample's least-free relations", name)
+			t.Errorf("heldTables leaves off %q, one of the samples' least-free relations", name)
 		}
 	}
 }
 
+// sampledOf is sample's relations as sampled, so a test reads every sample alike.
+func sampledOf[R sampled](sample []R) []sampled {
+	relations := make([]sampled, len(sample))
+	for i, r := range sample {
+		relations[i] = r
+	}
+	return relations
+}
+
+// measurementIn is the measurement sample gives relation, or "" where sample does not name it.
+func measurementIn[R sampled](sample []R, relation string) string {
+	for _, r := range sample {
+		if r.relation() == relation {
+			return r.measurement()
+		}
+	}
+	return ""
+}
+
 // The census a deploy takes (Census, through censusOf) holds a pending migration to heldTables.
 // Over a store at the newest shipped migration, a pending migration whose name held_exempt.txt
-// does not hold adds a column to asks, one of heldTables' relations: its alter table takes ACCESS
-// EXCLUSIVE on asks, and the census refuses it, naming asks and quoting the measurement that put
-// asks on heldTables. Control: the same pending migration through the same census with no list
-// (census under pgmigrate.CensusOptions{}, which censusOf calls with heldTables) is admitted, so
-// the refusal is heldTables'.
+// does not hold adds a column to one of heldTables' relations: asks, which lockSample puts on the
+// list (anyLockSample finds it below the cut too), or server_processes, which anyLockSample alone
+// puts there. Its alter table takes ACCESS EXCLUSIVE on the table, and the census refuses it,
+// naming the table and quoting the measurement of the sample that put it on heldTables:
+// lockSample's for asks, anyLockSample's for server_processes. Control: the same pending
+// migration through the same census with no list (census under pgmigrate.CensusOptions{}, which
+// censusOf calls with heldTables) is admitted, so the refusal is heldTables'.
 func TestTheDeploysCensusRefusesAnAddedColumnOnAHeldTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	const pendingVersion, pending = 29991231235959, "29991231235959_asks_c.up.sql"
+	const pendingVersion = 29991231235959
 	shipped := shippedMigrations(t)
 	if newest := shipped[len(shipped)-1]; newest.Version >= pendingVersion {
-		t.Fatalf("the newest shipped migration, %s, is not below %s, which must be pending", newest.Name, pending)
-	}
-	if slices.Contains(heldTables.Exempt, pending) {
-		t.Fatalf("held_exempt.txt names %s, so heldTables would not hold it", pending)
-	}
-	asks := slices.IndexFunc(heldTables.Relations, func(r pgmigrate.HeldRelation) bool { return r.Name == "asks" })
-	if asks < 0 {
-		t.Fatal("heldTables does not hold asks")
+		t.Fatalf("the newest shipped migration, %s, is not below %d, which must be pending", newest.Name, pendingVersion)
 	}
 	store := openMigratedTestStore(t, latestVersion)
 	url := store.Pool.Config().ConnString()
-	set := migrationsThrough(t, latestVersion)
-	set["migrations/"+pending] = &fstest.MapFile{Data: []byte("alter table asks add column c integer")}
+	for _, row := range []struct {
+		table string
+		// measured is the measurement of the sample that puts table on heldTables.
+		measured string
+	}{
+		{table: "asks", measured: measurementIn(lockSample, "asks")},
+		{table: "server_processes", measured: measurementIn(anyLockSample, "server_processes")},
+	} {
+		t.Run(row.table, func(t *testing.T) {
+			pending := fmt.Sprintf("%d_%s_c.up.sql", pendingVersion, row.table)
+			if slices.Contains(heldTables.Exempt, pending) {
+				t.Fatalf("held_exempt.txt names %s, so heldTables would not hold it", pending)
+			}
+			wants := []string{"alter table … add column takes ACCESS EXCLUSIVE on " + row.table}
+			if row.measured == "" {
+				t.Errorf("the sample that puts %s on heldTables does not name it", row.table)
+			} else {
+				wants = append(wants, "("+row.measured+")")
+			}
+			set := migrationsThrough(t, latestVersion)
+			set["migrations/"+pending] = &fstest.MapFile{Data: []byte("alter table " + row.table + " add column c integer")}
 
-	report, err := censusOf(ctx, url, set)
-	if err != nil {
-		t.Fatalf("census: %v", err)
-	}
-	text := reportText(report)
-	if len(report.Pending) != 1 || report.Pending[0].Migration.Name != pending {
-		t.Fatalf("the deploy's census read %d pending migrations, want %s alone:\n%s", len(report.Pending), pending, text)
-	}
-	refusals := strings.Join(report.Pending[0].Refusals, "\n")
-	for _, want := range []string{"alter table … add column takes ACCESS EXCLUSIVE on asks", "(" + heldTables.Relations[asks].Measurement + ")"} {
-		if !strings.Contains(refusals, want) {
-			t.Errorf("the deploy's census does not refuse %s with %q:\n%s", pending, want, text)
-		}
-	}
-	t.Logf("the deploy's census:\n%s", text)
+			report, err := censusOf(ctx, url, set)
+			if err != nil {
+				t.Fatalf("census: %v", err)
+			}
+			text := reportText(report)
+			if len(report.Pending) != 1 || report.Pending[0].Migration.Name != pending {
+				t.Fatalf("the deploy's census read %d pending migrations, want %s alone:\n%s", len(report.Pending), pending, text)
+			}
+			refusals := strings.Join(report.Pending[0].Refusals, "\n")
+			for _, want := range wants {
+				if !strings.Contains(refusals, want) {
+					t.Errorf("the deploy's census does not refuse %s with %q:\n%s", pending, want, text)
+				}
+			}
+			t.Logf("the deploy's census:\n%s", text)
 
-	control, err := census(ctx, url, set, pgmigrate.CensusOptions{})
-	if err != nil {
-		t.Fatalf("census with no list: %v", err)
-	}
-	if control.Refused() {
-		t.Errorf("with no list the census refuses %s, want it admitted:\n%s", pending, reportText(control))
+			control, err := census(ctx, url, set, pgmigrate.CensusOptions{})
+			if err != nil {
+				t.Fatalf("census with no list: %v", err)
+			}
+			if control.Refused() {
+				t.Errorf("with no list the census refuses %s, want it admitted:\n%s", pending, reportText(control))
+			}
+		})
 	}
 }
 
@@ -208,8 +270,12 @@ func TestTheDeploysCensusRefusesTheDropOfAForeignKeyUnderAPendingName(t *testing
 				t.Fatalf("the deploy's census does not refuse %s with %q:\n%s", pending, row.refusal, text)
 			}
 			if strings.HasPrefix(row.refusal, unread) {
-				_, rest, _ := strings.Cut(refusals[found], "; the database holds ")
-				list, _, _ := strings.Cut(rest, ", which the release that serves")
+				const before, after = "; the database holds ", ", on which the release that serves"
+				_, rest, opened := strings.Cut(refusals[found], before)
+				list, _, closed := strings.Cut(rest, after)
+				if !opened || !closed {
+					t.Fatalf("the refusal does not give the held relations the database holds between %q and %q:\n%s", before, after, text)
+				}
 				if !slices.Contains(strings.Split(list, ", "), "projects") {
 					t.Errorf("the refusal does not name projects among the held relations the database holds:\n%s", text)
 				}

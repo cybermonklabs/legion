@@ -12,9 +12,9 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// HeldRelations are the relations that the release a deployment replaces reads with so few gaps
-// that every attempt of the runner's retry budget meets a holder with a chance of 1 % or more
-// (CensusOptions.Held). A migration that takes ACCESS EXCLUSIVE on such a relation waits behind
+// HeldRelations are the relations on which the release a deployment replaces holds locks with so
+// few gaps that every attempt of the runner's retry budget meets a holder with a chance of 1 % or
+// more (CensusOptions.Held). A migration that takes ACCESS EXCLUSIVE on such a relation waits behind
 // every read and holds off every read after it, so each attempt waits up to its lock_timeout and
 // LockTimeoutRetryBudget only helps where the reads leave a gap. Census refuses every pending
 // migration whose name is not in Exempt that takes ACCESS EXCLUSIVE on such a relation, or whose
@@ -2363,7 +2363,7 @@ func (r *exclusiveReader) refuse(entry *MigrationCensus, reading exclusiveReadin
 		if len(found.ways) == 1 {
 			way = found.ways[0]
 		}
-		what := fmt.Sprintf("%s takes ACCESS EXCLUSIVE on %s, which the release that serves reads with so few gaps that every attempt of the runner's retry budget meets a holder with a chance of 1 %% or more", strings.Join(found.takes, " and "), found.relation)
+		what := fmt.Sprintf("%s takes ACCESS EXCLUSIVE on %s, on which the release that serves holds locks with so few gaps that every attempt of the runner's retry budget meets a holder with a chance of 1 %% or more", strings.Join(found.takes, " and "), found.relation)
 		entry.Refusals = append(entry.Refusals, heldRefusal(what, found.relation, wayWords(way, found.relation), found.held, r.section))
 	}
 	if len(reading.unread) == 0 {
@@ -2374,7 +2374,7 @@ func (r *exclusiveReader) refuse(entry *MigrationCensus, reading exclusiveReadin
 		names = append(names, relation.Name)
 	}
 	slices.Sort(names)
-	unread := fmt.Sprintf("the census cannot read which relations %s takes ACCESS EXCLUSIVE on, which can be any relation; the database holds %s, which the release that serves reads with so few gaps that every attempt of the runner's retry budget meets a holder with a chance of 1 %% or more, and the census cannot tell which of them the migration locks; write the change as statements the census reads instead (inline, not in a function, trigger or do block), and in place of a drop with cascade, drop each object that depends on it by its own name and then drop it without cascade",
+	unread := fmt.Sprintf("the census cannot read which relations %s takes ACCESS EXCLUSIVE on, which can be any relation; the database holds %s, on which the release that serves holds locks with so few gaps that every attempt of the runner's retry budget meets a holder with a chance of 1 %% or more, and the census cannot tell which of them the migration locks; write the change as statements the census reads instead (inline, not in a function, trigger or do block), and in place of a drop with cascade, drop each object that depends on it by its own name and then drop it without cascade",
 		strings.Join(reading.unread, " and "), strings.Join(names, ", "))
 	if r.section != "" {
 		unread += " (the measurements of each relation: " + r.section + ")"

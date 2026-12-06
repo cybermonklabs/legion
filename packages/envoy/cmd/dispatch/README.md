@@ -5193,7 +5193,7 @@ It refuses:
 
 - a census that fails or answers anything but one integer in one row;
 
-- a migration that takes ACCESS EXCLUSIVE on a relation the release that serves reads with so few gaps that every attempt of the runner's retry budget meets a holder with a chance of 1% or more ("Relations read without a gap" below);
+- a migration that takes ACCESS EXCLUSIVE on a relation on which the release that serves holds locks with so few gaps that every attempt of the runner's retry budget meets a holder with a chance of 1% or more ("Relations read without a gap" below);
 
 - a database that records no version yet holds tables, on its first migration: the runner would apply every migration from `0001` over them.
 
@@ -5259,7 +5259,7 @@ An argument `envoy-dispatch` does not know is refused with exit 2, never served,
 #### Relations read without a gap
 
 The census refuses a pending migration that takes ACCESS EXCLUSIVE on a relation of the list in `internal/dispatch/store/held_tables.go` that the database holds (`pgmigrate.CensusOptions.Held`).
-The release that serves holds an `AccessShareLock` on each of these relations with so few gaps that every attempt of the runner's retry budget meets a holder with a chance of 1% or more, by the sample's measurement (the longest holds, searches and backlink closures among them, run for 10 to 30 s, and even shorter reads leave too few gaps).
+The release that serves holds a lock on each of these relations with so few gaps that every attempt of the runner's retry budget meets a holder with a chance of 1% or more, by the measurement of one of the two reads below (the longest holds, searches and backlink closures among them, run for 10 to 30 s, and even shorter reads leave too few gaps).
 A migration that takes ACCESS EXCLUSIVE on such a relation waits behind every read, and every read after it waits behind the migration.
 So each attempt waits up to its `lock_timeout`, and the runner's retry budget (`pgmigrate.LockTimeoutRetryBudget`, "Database migrations" above) helps only where the reads leave a gap.
 The rule covers every migration except the 424 files `main` held at `20f7ea15e3`, which the census exempts by name (`internal/dispatch/store/held_exempt.txt`).
@@ -5357,19 +5357,24 @@ The refusal names the statement's kind, the relation, the measurement that put t
 
 - otherwise, a form that takes no ACCESS EXCLUSIVE on the relation.
 
-A relation comes off the list only in the pull request that makes its reads short, with the sample taken again and the new numbers written into `internal/dispatch/store/held_tables.go` and into the table and figures below.
+A relation comes off the list only in the pull request that makes its reads short, with each read that holds it taken again and the new numbers written into `internal/dispatch/store/held_tables.go` and into the tables and figures below.
 
-The list is derived in code from one sample of `pg_locks` and the runner's own constants:
+The list is derived in code from two reads of `pg_locks` and the runner's own constants:
 
 - On 2026-12-03 from 14:58:25Z to 15:10:44Z, while two pods of build `e778a6d640` served, 3,000 read-only samples of `pg_locks` on Dispatch's production database, a median 236 ms apart and at most 771 ms, counted the sessions holding a granted `AccessShareLock` on every relation of schema `public`, joined to the holders' transaction starts.
   117 tables and views had a holder in at least one sample.
 
+- On 2026-12-06 from 11:49:48Z to 12:54:51Z, while build `7db24532` (`legion-envoy-v35.125.0`) served, 44,228 read-only samples of `pg_locks` on Dispatch's production database, a median 80 ms apart and at most 2,565 ms, read every relation lock of any mode on 17 tables, leaving out the sampler's own sessions, with the query below.
+  It counts a granted lock of any mode, not only an `AccessShareLock`, because ACCESS EXCLUSIVE conflicts with every mode: a table is free in a sample where no other session holds a granted lock of any mode on it.
+  16 of the 17 tables had a holder in at least one sample; `project_access` had none.
+
 - Under `pgmigrate.LockTimeoutRetryBudget` (3 min) and its pauses (`pgmigrate.LockTimeoutRetryPause`, 2 s, doubling up to `pgmigrate.LockTimeoutRetryPauseMax`, 10 s), a migration whose attempts each wait `pgmigrate.LockTimeout` (5 s) and time out gets `n = pgmigrate.AttemptsWithin(pgmigrate.LockTimeout) = 14` attempts (a migration that sets a shorter `lock_timeout` gets more, up to `pgmigrate.AttemptsWithin(0) = 20`).
 
 - Treating the samples as independent, a relation free in share `p` of samples is held at every one of `n` attempts with chance `(1 - p)^n`.
-  The census holds every relation whose chance is at least 1% (`(1 - p)^n >= 0.01`), which sets the cut at `p < 1 - 0.01^(1/n)` — 28.03% at `n = 14`.
+  The census holds every relation whose chance is at least 1% by either read (`(1 - p)^n >= 0.01`), which sets the cut at `p < 1 - 0.01^(1/n)` — 28.03% at `n = 14`.
+  A relation both reads put on the list carries the 2026-12-03 sample's measurement, which a refusal quotes.
 
-That rule puts 28 tables on the list (`internal/dispatch/store/held_tables.go`):
+By the 2026-12-03 sample, that rule puts 28 tables on the list (`internal/dispatch/store/held_tables.go`):
 
 | Relation | Free (`p`) | Longest gap | Oldest holder (p50 / p95 / max) |
 | --- | --- | --- | --- |
@@ -5402,10 +5407,21 @@ That rule puts 28 tables on the list (`internal/dispatch/store/held_tables.go`):
 | `components` | 26.23% (787 / 3,000) | 2,387 ms | 1.0 s / 6.8 s / 17.8 s |
 | `issue_component_members` | 26.27% (788 / 3,000) | 2,387 ms | 1.0 s / 6.8 s / 17.8 s |
 
-Just above the cut, and left off the list, are `priority_tuples` (34.13%, 1,024 / 3,000), `priority_nodes` (35.43%, 1,063 / 3,000), `issue_external_links` (38.50%, 1,155 / 3,000), `pull_request_heads` (40.10%, 1,203 / 3,000) and `design_gates` (40.27%, 1,208 / 3,000).
+Just above the cut in that sample are `priority_tuples` (34.13%, 1,024 / 3,000), which the 2026-12-06 read puts on the list (below), and, left off the list, `priority_nodes` (35.43%, 1,063 / 3,000), `issue_external_links` (38.50%, 1,155 / 3,000), `pull_request_heads` (40.10%, 1,203 / 3,000) and `design_gates` (40.27%, 1,208 / 3,000).
 By this sample, `graph_edges` (a view) was free in 66.50% of samples (1,995 / 3,000), with gaps up to 9.2 s, so it stays off the list.
 
-To measure again, take the `pg_locks` sample while the release serves its ordinary load.
+By the 2026-12-06 read, the rule puts two more tables on the list, which the 2026-12-03 sample left off (`priority_tuples` free of an `AccessShareLock` in 34.13% of its samples, `server_processes` in 43.70%):
+
+| Relation | Free (`p`) | Longest free run |
+| --- | --- | --- |
+| `priority_tuples` | 11.25% (4,977 / 44,228) | 2,709 ms |
+| `server_processes` | 18.66% (8,254 / 44,228) | 4,160 ms |
+
+So the list holds 30 tables.
+The other twelve tables that read finds below the cut are on the list by the 2026-12-03 sample, with its measurement: `artifacts`, `asks`, `comments`, `embeddings` and `issues`, never free; `graph_tuples` (0.01%, 5 / 44,228), `graph_nodes` (0.02%, 9 / 44,228), `projects` (0.07%, 31 / 44,228), `messages` (0.09%, 39 / 44,228), `document_blocks` (0.14%, 64 / 44,228), `artifact_versions` (0.17%, 73 / 44,228) and `issue_components` (5.59%, 2,473 / 44,228).
+Above the cut are `session_titles` (97.55%, 43,143 / 44,228) and `priority_members` (98.52%, 43,573 / 44,228).
+
+To measure as the 2026-12-03 sample did, take the `pg_locks` sample while the release serves its ordinary load.
 It reads `pg_locks` and `pg_stat_activity`, which lock no table, as the deployment's read-only login of the production database, across every relation of schema `public` (tables, views and indexes; keep tables and views, `c.relkind in ('r', 'p', 'v', 'm', 'f')`, when tabulating relations for the list).
 Each sample runs in its own read-only transaction (`BEGIN READ ONLY`, the query, `select pg_sleep(0.2)`, `COMMIT`, repeated 3,000 times, or under `\watch` with `default_transaction_read_only = on`) so `pg_stat_activity` refreshes at every sample.
 A login that holds `pg_read_all_stats` joins `pg_catalog.pg_stat_activity`; a read-only login that cannot read another role's `xact_start` joins `legion_read.activity()` in its place:
@@ -5427,6 +5443,67 @@ select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"
 
 The `#sample` marker row marks each sample even when nothing is held.
 For each relation, the share of samples with no row for it is the free share `p`, its longest run of such samples is the longest gap, and the oldest holder's age is read at p50, p95 and at most over the samples that hold it.
+
+To take the 2026-12-06 read again, run the query below under `psql`'s `\watch` while the release serves its ordinary load, as the deployment's read-only login, in `psql`'s default autocommit, so each sample is its own read-only transaction.
+Save it in a file of your own outside the repository, such as `lock-sample.sql`.
+Each sample reads one timestamp, every relation lock of any mode, granted or not, on the 17 tables, each with its session from `legion_read.activity()`, and each session of this database that holds a snapshot (`backend_xmin`).
+It leaves out its own session by process id and every sampler session by `application_name`, and its `tick` row marks the sample even when nothing is held.
+`\watch i=0.08` sets an 80 ms interval (`psql` 16 and later; an earlier `psql` writes `\watch 0.08`):
+
+```sql
+\set AUTOCOMMIT on
+\pset tuples_only on
+\pset format unaligned
+\pset fieldsep '\t'
+\pset footer off
+set default_transaction_read_only = on;
+with s as materialized (select statement_timestamp() as sampled_at),
+act as materialized (
+  select pid, datname, backend_type, usename::text as usename, application_name, state,
+         xact_start, backend_xmin::text as backend_xmin,
+         left(regexp_replace(coalesce(query, ''), '\s+', ' ', 'g'), 100) as query
+  from legion_read.activity()
+  where pid <> pg_backend_pid() and coalesce(application_name, '') <> 'dispatch-lock-sample'
+),
+locks as (
+  select 'lock'::text as kind, c.relname::text as relname, l.mode::text as mode, l.granted::text as granted,
+         l.pid, a.backend_type, a.usename, a.application_name, a.state,
+         extract(epoch from (select sampled_at from s) - a.xact_start)::numeric(12,3) as xact_age_s,
+         null::text as backend_xmin, a.query
+  from pg_locks l
+  join pg_class c on c.oid = l.relation
+  join pg_namespace n on n.oid = c.relnamespace and n.nspname = 'public'
+  join act a on a.pid = l.pid
+  where l.locktype = 'relation'
+    and l.database = (select oid from pg_database where datname = current_database())
+    and c.relname in ('artifact_versions', 'artifacts', 'asks', 'comments', 'document_blocks', 'graph_nodes', 'graph_tuples', 'messages', 'project_access', 'projects', 'issues', 'issue_components', 'server_processes', 'embeddings', 'priority_tuples', 'priority_members', 'session_titles')
+),
+snaps as (
+  select 'snapshot'::text, null::text, null::text, null::text, a.pid, a.backend_type, a.usename, a.application_name, a.state,
+         extract(epoch from (select sampled_at from s) - a.xact_start)::numeric(12,3), a.backend_xmin, a.query
+  from act a
+  where a.backend_xmin is not null and a.datname = current_database()
+)
+select (select sampled_at from s) as sampled_at, x.* from (
+  select 'tick'::text as kind, null::text as relname, null::text as mode, null::text as granted, null::int as pid,
+         null::text as backend_type, null::text as usename, null::text as application_name, null::text as state,
+         null::numeric(12,3) as xact_age_s, null::text as backend_xmin, null::text as query
+  union all select * from locks
+  union all select * from snaps
+) x
+\watch i=0.08
+```
+
+One session runs it for 303 s and writes its raw lines to a file of its own:
+
+```sh
+timeout -s INT 303 psql -X -q -v ON_ERROR_STOP=1 -f lock-sample.sql \
+  'host=<host> dbname=<database> user=<read-only-login> sslmode=require application_name=dispatch-lock-sample' > samples-01.tsv
+```
+
+The 2026-12-06 read ran thirteen such sessions, each started 300 s after the one before, which covered the 65 minutes from 11:49:48Z to 12:54:51Z, so two connections were open only while one session handed over to the next.
+Keep every raw line: each begins with its sample's timestamp (`sampled_at`), and the figures come from those timestamps afterwards.
+For each table, the samples are the `tick` rows, the share of them with no `lock` row of the table whose `granted` is `true` is its free share `p`, and the time from the first to the last sample of its longest run of such samples is its longest free run.
 
 A second way, to see which statements hold those relations, is the database log.
 The database log names each statement the server cancels at its `statement_timeout`, in an `ERROR:  canceling statement due to statement timeout` line, and gives the statement's text in a `STATEMENT:` line of the same entry.

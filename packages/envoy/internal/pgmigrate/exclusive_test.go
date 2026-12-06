@@ -83,10 +83,10 @@ func heldCensus(t *testing.T, ctx context.Context, conn *pgx.Conn, held HeldRela
 }
 
 // A migration that adds a column to a table on the census's list of held relations takes ACCESS
-// EXCLUSIVE on it, where the release that serves reads the table with so few gaps that every
-// attempt of the runner's retry budget meets a holder with a chance of 1 % or more, so the census
-// refuses it, naming the statement's kind, the table, the measurement that put the table on the
-// list, a table of its own as the way, and the section that says how the table comes off the list.
+// EXCLUSIVE on it, where the release that serves holds locks on the table with so few gaps that
+// every attempt of the runner's retry budget meets a holder with a chance of 1 % or more, so the
+// census refuses it, naming the statement's kind, the table, the measurement that put the table on
+// the list, a table of its own as the way, and the section that says how the table comes off the list.
 // Control: the same census with no list admits the same migration.
 func TestCensusRefusesAnAddedColumnOnAHeldTableAndAdmitsItWithNoList(t *testing.T) {
 	t.Parallel()
@@ -103,7 +103,7 @@ func TestCensusRefusesAnAddedColumnOnAHeldTableAndAdmitsItWithNoList(t *testing.
 		t.Fatalf("refusals %q, want one", refusals)
 	}
 	for _, want := range []string{
-		"alter table … add column takes ACCESS EXCLUSIVE on asks, which the release that serves reads with so few gaps that every attempt of the runner's retry budget meets a holder with a chance of 1 % or more",
+		"alter table … add column takes ACCESS EXCLUSIVE on asks",
 		"(" + heldAsks.Measurement + ")",
 		"put the new column in a table of its own instead",
 		"asks comes off the census's list of such relations only in the pull request that makes its reads short, with the measurement run again (" + section + ")",

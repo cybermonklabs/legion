@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,20 +21,21 @@ import (
 //go:embed held_exempt.txt
 var heldExemptFile string
 
-// heldTables are the relations that the release a deploy replaces reads with so few gaps that
-// every attempt of the runner's retry budget meets a holder with a chance of 1 % or more, so that
-// the pre-deploy census refuses every pending migration not named in heldExemptFile that takes
+// heldTables are the relations on which the release a deploy replaces holds locks with so few gaps
+// that every attempt of the runner's retry budget meets a holder with a chance of 1 % or more, so
+// that the pre-deploy census refuses every pending migration not named in heldExemptFile that takes
 // ACCESS EXCLUSIVE on one of them (pgmigrate.CensusOptions.Held). That release keeps serving while
 // the new release migrates at boot, so a migration taking ACCESS EXCLUSIVE waits behind every read
-// and holds off every read after it until it ends. The list is the relations of lockSample whose
-// free share is below heldCut (heldBySample), so it follows the runner's constants:
-// cmd/dispatch/README.md ("Relations read without a gap") gives the rule, the list and the read to
-// take the sample again. A relation comes off only in the pull request that makes its reads short,
-// with the sample taken again.
+// and holds off every read after it until it ends. The list is every relation whose free share is
+// below heldCut in lockSample or in anyLockSample (heldBySample), named once with the measurement
+// of the sample that puts it there, lockSample's where both do, so it follows the
+// runner's constants: cmd/dispatch/README.md ("Relations read without a gap") gives the rule, the
+// list and how to take each sample again. A relation comes off only in the pull request that makes
+// its reads short, with each sample that holds it taken again.
 var heldTables = pgmigrate.HeldRelations{
 	Exempt:    strings.Fields(heldExemptFile),
 	Section:   `cmd/dispatch/README.md, "Relations read without a gap"`,
-	Relations: heldBySample(lockSample),
+	Relations: heldBySample(heldBySample(nil, lockSample), anyLockSample),
 }
 
 // heldAttempts is n, how many attempts the runner makes at a migration within its retry budget
@@ -53,20 +55,32 @@ const heldMiss = 0.01
 // the relation free with the chance p, whatever the attempt before it found.
 var heldCut = 1 - math.Pow(heldMiss, 1/float64(heldAttempts))
 
-// heldBySample is the relations of sample whose free share is below heldCut, in the sample's
-// order, each with its measurement.
-func heldBySample(sample []sampledRelation) []pgmigrate.HeldRelation {
-	var held []pgmigrate.HeldRelation
+// sampled is one relation of a sample of pg_locks that heldTables comes from: its name, its free
+// share p and the measurement that puts it on the list, which a refusal quotes.
+type sampled interface {
+	relation() string
+	share() float64
+	measurement() string
+}
+
+// heldBySample appends to held the relations of sample whose free share is below heldCut, in the
+// sample's order, each with its measurement. It skips a relation whose name held already holds,
+// keeping the first measurement.
+func heldBySample[R sampled](held []pgmigrate.HeldRelation, sample []R) []pgmigrate.HeldRelation {
 	for _, r := range sample {
 		if r.share() < heldCut {
-			held = append(held, pgmigrate.HeldRelation{Name: r.name, Measurement: r.measurement()})
+			name := r.relation()
+			if slices.ContainsFunc(held, func(h pgmigrate.HeldRelation) bool { return h.Name == name }) {
+				continue
+			}
+			held = append(held, pgmigrate.HeldRelation{Name: name, Measurement: r.measurement()})
 		}
 	}
 	return held
 }
 
-// sampleCount is how many samples lockSample took.
-const sampleCount = 3000
+// lockSampleCount is how many samples lockSample took.
+const lockSampleCount = 3000
 
 // sampledRelation is one relation of lockSample: free, how many of the samples found no session
 // holding it; gap, its longest run of such samples; and p50, p95 and most, its oldest holder's
@@ -79,8 +93,10 @@ type sampledRelation struct {
 	p50, p95, most string
 }
 
+func (r sampledRelation) relation() string { return r.name }
+
 // share is r's free share p: the share of lockSample's samples that found no holder of it.
-func (r sampledRelation) share() float64 { return float64(r.free) / sampleCount }
+func (r sampledRelation) share() float64 { return float64(r.free) / lockSampleCount }
 
 // measurement words what puts r on the list, which a refusal quotes.
 func (r sampledRelation) measurement() string {
@@ -91,13 +107,13 @@ func (r sampledRelation) measurement() string {
 	return fmt.Sprintf("a sample of pg_locks on 2026-12-03 from 14:58Z to 15:10Z, while build e778a6d640 served two pods: of 3,000 read-only samples a median 236 ms apart, %d, %.2f%%, found no session holding AccessShareLock on it, in runs of at most %v, and %s", r.free, 100*r.share(), r.gap, oldest)
 }
 
-// lockSample is the sample of pg_locks that heldTables comes from: 3,000 read-only samples of
-// Dispatch's production database on 2026-12-03 from 14:58:25Z to 15:10:44Z, a median 236 ms
-// apart and at most 771 ms, while two pods of build e778a6d640 served. Each sample counted, for
-// each relation of schema public, the sessions holding a granted AccessShareLock on it, joined to
-// their transactions' starts. It holds each of the 117 tables and views the sample found a holder
-// of at least once, the least free first; a relation of public it does not name had no holder in
-// any sample.
+// lockSample is the first sample of pg_locks that heldTables comes from (anyLockSample is the
+// second): 3,000 read-only samples of Dispatch's production database on 2026-12-03 from 14:58:25Z
+// to 15:10:44Z, a median 236 ms apart and at most 771 ms, while two pods of build e778a6d640
+// served. Each sample counted, for each relation of schema public, the sessions holding a granted
+// AccessShareLock on it, joined to their transactions' starts. It holds each of the 117 tables and
+// views the sample found a holder of at least once, the least free first; a relation of public it
+// does not name had no holder in any sample.
 var lockSample = []sampledRelation{
 	{"artifacts", 9, 459 * time.Millisecond, "10.7", "14.8", "17.8"},
 	{"issues", 14, 459 * time.Millisecond, "10.5", "14.7", "17.8"},
@@ -216,4 +232,55 @@ var lockSample = []sampledRelation{
 	{"user_sessions", 2999, 390087 * time.Millisecond, "", "", ""},
 	{"delivery_pull_requests", 2999, 446685 * time.Millisecond, "", "", ""},
 	{"architecture_sources", 2999, 572508 * time.Millisecond, "", "", ""},
+}
+
+// anyLockSampleCount is how many samples anyLockSample took.
+const anyLockSampleCount = 44228
+
+// anyLockRelation is one relation of anyLockSample: free, how many of the samples found no other
+// session holding a granted lock of any mode on it; and gap, the time from the first to the last
+// sample of its longest run of such samples.
+type anyLockRelation struct {
+	name string
+	free int
+	gap  time.Duration
+}
+
+func (r anyLockRelation) relation() string { return r.name }
+
+// share is r's free share p: the share of anyLockSample's samples that found no other session
+// holding a lock on it.
+func (r anyLockRelation) share() float64 { return float64(r.free) / anyLockSampleCount }
+
+// measurement words what puts r on the list, which a refusal quotes.
+func (r anyLockRelation) measurement() string {
+	return fmt.Sprintf("a read of pg_locks on 2026-12-06 from 11:49Z to 12:54Z, while build 7db24532 served: of 44,228 read-only samples a median 80 ms apart, %d, %.2f%%, found no other session holding a granted lock of any mode on it, in runs of at most %v, as cmd/dispatch/README.md records under \"Relations read without a gap\"", r.free, 100*r.share(), r.gap)
+}
+
+// anyLockSample is the second sample of pg_locks that heldTables comes from, whose free share
+// counts a lock of every mode, since ACCESS EXCLUSIVE conflicts with each, where lockSample counts
+// AccessShareLock alone: 44,228 read-only samples of Dispatch's production database on 2026-12-06
+// from 11:49:48Z to 12:54:51Z, a median 80 ms apart and at most 2,565 ms, while build 7db24532
+// (legion-envoy-v35.125.0) served. Each sample read every relation lock, of any mode, on 17
+// tables, leaving out the sampler's own sessions. It holds each of the 16 tables on which the
+// sample found another session holding a granted lock at least once, the least free first; the
+// 17th, project_access, had no holder in any sample. cmd/dispatch/README.md ("Relations read
+// without a gap") records the read and gives the query and the psql command that take it again.
+var anyLockSample = []anyLockRelation{
+	{"artifacts", 0, 0},
+	{"asks", 0, 0},
+	{"comments", 0, 0},
+	{"embeddings", 0, 0},
+	{"issues", 0, 0},
+	{"graph_tuples", 5, 160 * time.Millisecond},
+	{"graph_nodes", 9, 320 * time.Millisecond},
+	{"projects", 31, 800 * time.Millisecond},
+	{"messages", 39, 480 * time.Millisecond},
+	{"document_blocks", 64, 640 * time.Millisecond},
+	{"artifact_versions", 73, 640 * time.Millisecond},
+	{"issue_components", 2473, 1600 * time.Millisecond},
+	{"priority_tuples", 4977, 2709 * time.Millisecond},
+	{"server_processes", 8254, 4160 * time.Millisecond},
+	{"session_titles", 43143, 54639 * time.Millisecond},
+	{"priority_members", 43573, 60001 * time.Millisecond},
 }

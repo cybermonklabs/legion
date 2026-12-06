@@ -111,10 +111,10 @@ type CensusOptions struct {
 	// CensusStatementTimeout whatever this is, so a test that shortens it to time out a read it
 	// holds puts none of them under its shorter bound.
 	TableReadTimeout time.Duration
-	// Held are the relations that the release a deployment replaces reads with so few gaps that
-	// every attempt of the runner's retry budget meets a holder with a chance of 1 % or more, and
-	// the migrations exempt from the list by name (HeldRelations): Census refuses every other
-	// pending migration that takes ACCESS EXCLUSIVE on one of them that the database holds
+	// Held are the relations on which the release a deployment replaces holds locks with so few
+	// gaps that every attempt of the runner's retry budget meets a holder with a chance of 1 % or
+	// more, and the migrations exempt from the list by name (HeldRelations): Census refuses every
+	// other pending migration that takes ACCESS EXCLUSIVE on one of them that the database holds
 	// (exclusiveReader), whatever its version.
 	Held HeldRelations
 	// reviewedTriggers are the enabled triggers boundedWrites admits a table above the limit
