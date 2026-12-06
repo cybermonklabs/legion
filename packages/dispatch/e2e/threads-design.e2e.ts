@@ -142,11 +142,14 @@ import {
   REPLY,
   RETRY,
   REVIEWER,
+  type RecordState,
   type RowReading,
   readEntries,
   readLog,
   readMessage,
+  readRecordFrame,
   readRows,
+  readStateFrame,
   readWidths,
   recipientsList,
   recipientsSearch,
@@ -155,6 +158,7 @@ import {
   recordEntry,
   recordHead,
   recordQuote,
+  recordStateFrame,
   recordTextboxes,
   referenceRunLines,
   refuseFirst,
@@ -2255,7 +2259,8 @@ async function expectChoices(on: Page, seed: LargestIssue, width: number): Promi
 }
 
 /** The empty, loading and failed states at one width, each forced through the harness
- *  (`ST-1` to `ST-15`). `empty` is an issue with no thread; `far` a record no first page holds. */
+ *  (`ST-1` to `ST-15`). `empty` is an issue with no thread; `far` a record no first page holds.
+ *  A record's three lines are held to the frame of `seed`'s comment opened at the same width. */
 async function expectStates(
   on: Page,
   seed: LargestIssue,
@@ -2387,24 +2392,37 @@ async function expectStates(
     .soft(anyChoicePart(on, "waiting"), `${at}: Waiting on me's count on a failed mark read`)
     .toHaveAccessibleName(new RegExp(`^${literal(CHOICES.waiting)} ${seed.waiting.size}$`));
 
-  // A record loading, failed and missing (ST-2, ST-9, ST-10).
+  // A record loading, failed and missing (ST-2, ST-9, ST-10), each line in the card's frame under
+  // its head band drawn empty (the layouts' `record-loading`, `record-failed`, `record-missing`).
+  const inFrame = async (state: RecordState, line: string) => {
+    await expect
+      .soft(
+        recordStateFrame(on, state).getByText(line),
+        `${at}: the record ${state} stands in the card's frame`
+      )
+      .toBeVisible();
+    return readStateFrame(on, state, line);
+  };
   await fresh([{ answer: "hold", path: RECORD_READS }]);
   await gotoThreads(on, threadsPath(seed.key, far, { choice: "all" }));
   await expect
     .soft(recordColumn(on).getByText(STATE_LINES.recordLoading), `${at}: a record loading`)
     .toBeVisible();
+  const loading = await inFrame("loading", STATE_LINES.recordLoading);
   await fresh([{ answer: "fail", path: RECORD_READS }]);
   await gotoThreads(on, threadsPath(seed.key, far, { choice: "all" }));
   await expect
     .soft(recordColumn(on).getByText(STATE_LINES.recordFailed), `${at}: a record failed`)
     .toBeVisible();
   await expect.soft(retry(recordColumn(on)), `${at}: a failed record's Retry`).toBeVisible();
+  const failed = await inFrame("failed", STATE_LINES.recordFailed);
   await fresh([]);
   await gotoThreads(on, threadsPath(seed.key, randomUUID(), { choice: "all" }));
   await expect
     .soft(recordColumn(on).getByText(STATE_LINES.recordMissing), `${at}: a missing record`)
     .toBeVisible();
   await expect.soft(retry(recordColumn(on)), `${at}: a missing record's Retry`).toHaveCount(0);
+  const missing = await inFrame("missing", STATE_LINES.recordMissing);
 
   // A search that matches nothing and filters that leave no row, each line with its own control
   // (ST-13, ST-14).
@@ -2428,6 +2446,38 @@ async function expectStates(
       `${at}: Clear filters`
     )
     .toBeVisible();
+
+  // The frame a record draws once it comes, at this width and pointer: each line's head band is
+  // as tall as its head and holds no word, and the line stands on its body's content edge, where
+  // the record's root stands (the layouts' critic fault 8).
+  await gotoThreads(on, threadsPath(seed.key, seed.order.comment, { choice: "all" }));
+  await expect(recordHead(on), `${at}: the record the lines are held to`).toBeVisible();
+  const record = await readRecordFrame(on);
+  for (const [state, frame] of [
+    ["loading", loading],
+    ["failed", failed],
+    ["missing", missing],
+  ] as const) {
+    if (frame === null) {
+      expect
+        .soft(frame, `${at}: the record ${state} draws its line in no card frame`)
+        .not.toBeNull();
+      continue;
+    }
+    expect.soft(frame.bandWords, `${at}: the record ${state}'s head band holds words`).toBe("");
+    expect
+      .soft(
+        Math.abs(frame.band - record.band),
+        `${at}: the ${state} frame's head band is ${frame.band} px, a record's ${record.band} px`
+      )
+      .toBeLessThanOrEqual(1);
+    expect
+      .soft(
+        Math.abs(frame.edge - record.edge),
+        `${at}: the ${state} line stands ${frame.edge} px in its frame, a record's root ${record.edge} px`
+      )
+      .toBeLessThanOrEqual(1);
+  }
   await on.unrouteAll({ behavior: "ignoreErrors" });
 }
 
@@ -2658,7 +2708,8 @@ test.describe("the design and its states", () => {
     });
   });
 
-  // SLOW(>=2s): it writes 880 threads and an empty issue, then forces each state at six widths.
+  // SLOW(>=2s): it writes 880 threads and an empty issue, then forces each state at six widths,
+  // opening a record at each to hold a record's lines to its frame.
   test("the design: the empty, loading and failed states (ST-1 to ST-15)", async ({
     browser,
     context,

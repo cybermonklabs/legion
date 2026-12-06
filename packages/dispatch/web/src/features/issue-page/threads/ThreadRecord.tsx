@@ -52,6 +52,15 @@ import { type MarkReads, recordUnread } from "./thread-marks";
 import { nodeLink, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
 import { type RowNames, threadRow } from "./thread-row";
 
+/** The record card's frame: its rounded border and its paper, as the opened record draws it
+ *  (`OpenedRecord`) and as the record column draws it round its line while it has no record to
+ *  draw (`ThreadsView`). */
+export const RECORD_FRAME = `relative min-w-0 w-full rounded-lg border ${dsCardFrame}`;
+
+/** A part of the card's body under its head band: its words on the card's content edges, 16 px
+ *  inside the frame and 12 px on a phone, 12 px under the part above and 16 px over the next. */
+export const RECORD_BODY = "px-4 pt-3 pb-4 max-md:px-3";
+
 type Post = CommentWithTrees | MessageWithTrees;
 
 /** Whether `post` is a message. */
@@ -506,7 +515,7 @@ export function OpenedRecord({
     );
   return (
     <article
-      className={`relative min-w-0 w-full rounded-lg border ${dsCardFrame}`}
+      className={RECORD_FRAME}
       data-thread-record={record.id}
       onKeyDown={escapeTakesTheCaret}
       ref={article}
@@ -530,13 +539,11 @@ export function OpenedRecord({
         text={named}
         viewer={viewer}
       />
-      <div className="min-w-0 space-y-3 px-4 pt-3 pb-4 max-md:px-3">
+      <div className={`min-w-0 space-y-3 ${RECORD_BODY}`}>
         <ol className="min-w-0 space-y-3">{drawEntry(root)}</ol>
         {rootReplying ? <ol>{replyBox(record.root, 0)}</ol> : null}
       </div>
-      <section
-        className={`min-w-0 space-y-3 border-t px-4 pt-3 pb-4 max-md:px-3 ${pageHairBorder}`}
-      >
+      <section className={`min-w-0 space-y-3 border-t ${RECORD_BODY} ${pageHairBorder}`}>
         <ThreadHead
           controlHeight={POINTER_HEIGHT}
           count={record.replies.length + record.earlier}

@@ -32,9 +32,10 @@ import { ANSWER_LINES, PRESET_NAMES, THREADS_WORDS } from "../page-words";
 import type { SlotProps } from "../slot-props";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { NewThread } from "./NewThread";
+import { EmptyRecordHead } from "./RecordHead";
 import { FIRST_CHOICE, type ListChange } from "./ThreadChoices";
 import { PAGE_PINNED_TOP, ThreadList, useThreadLists } from "./ThreadList";
-import { OpenedRecord } from "./ThreadRecord";
+import { OpenedRecord, RECORD_BODY, RECORD_FRAME } from "./ThreadRecord";
 import { focusedEntry, listViewOf, recordChoice } from "./thread-address";
 import { POINTER_SQUARE, THREADS_CONTROL } from "./thread-controls";
 import { useThreadLookup } from "./thread-lookup";
@@ -155,6 +156,29 @@ function useFootHeight(ref: RefObject<HTMLElement | null>, on: boolean): number 
     return () => window.removeEventListener("resize", read);
   }, [on, ref]);
   return height;
+}
+
+/**
+ * The line the record column draws while it has no record to draw - the record loading, missing
+ * or failed - in the opened record's frame, under its head band drawn empty (`EmptyRecordHead`),
+ * on the card's content edge its words take (the layouts' `record-loading`, `record-missing`,
+ * `record-failed` and critic fault 8), so the record, once it comes, stands in the same frame.
+ * The frame is marked `data-thread-record-state`, never as a record: no reader of a record
+ * finds it.
+ */
+function RecordStateFrame({
+  children,
+  state,
+}: {
+  readonly children: ReactNode;
+  readonly state: "failed" | "loading" | "missing";
+}): ReactNode {
+  return (
+    <div className={RECORD_FRAME} data-thread-record-state={state}>
+      <EmptyRecordHead />
+      <div className={RECORD_BODY}>{children}</div>
+    </div>
+  );
 }
 
 /**
@@ -420,21 +444,27 @@ export function ThreadsView({ issue, route }: SlotProps): ReactNode {
           thread={thread}
         />
       ) : lookup.kind === "missing" ? (
-        <p className={`text-sm ${pageMutedText}`} {...pageChrome}>
-          {ANSWER_LINES.threads_not_found}
-        </p>
+        <RecordStateFrame state="missing">
+          <p className={`text-sm ${pageMutedText}`} {...pageChrome}>
+            {ANSWER_LINES.threads_not_found}
+          </p>
+        </RecordStateFrame>
       ) : lookup.kind === "failed" ? (
-        // A read Retry sends makes the lookup reading again, so the line is never drawn busy.
-        <FailedReadLine
-          controlClassName={THREADS_CONTROL}
-          message={ANSWER_LINES.threads_record_unreadable}
-          onRetry={lookup.retry}
-          retrying={false}
-        />
+        <RecordStateFrame state="failed">
+          {/* A read Retry sends makes the lookup reading again, so the line is never drawn busy. */}
+          <FailedReadLine
+            controlClassName={THREADS_CONTROL}
+            message={ANSWER_LINES.threads_record_unreadable}
+            onRetry={lookup.retry}
+            retrying={false}
+          />
+        </RecordStateFrame>
       ) : (
-        <p className={`text-sm ${pageMutedText}`} role="status" {...pageChrome}>
-          {THREADS_WORDS.loading_record}
-        </p>
+        <RecordStateFrame state="loading">
+          <p className={`text-sm ${pageMutedText}`} role="status" {...pageChrome}>
+            {THREADS_WORDS.loading_record}
+          </p>
+        </RecordStateFrame>
       )
     ) : newThread ? (
       <NewThread

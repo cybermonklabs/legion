@@ -32,9 +32,30 @@ import { useKeymap } from "../../shell/keymap";
 import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { KindWords } from "./ThreadRow";
-import { THREADS_CONTROL } from "./thread-controls";
+import { POINTER_HEIGHT, THREADS_CONTROL } from "./thread-controls";
 import type { ThreadRecord } from "./thread-records";
 import type { RowText } from "./thread-row";
+
+/** The record card's head band: the card's head fill under its rounded top, its line 8 px from
+ *  its top and its foot and on the card's content edges, 16 px inside the frame and 12 px on a
+ *  phone. The opened record's head draws its groups in it (`RecordHead`), and the record column
+ *  draws it empty while it has no record to draw (`EmptyRecordHead`). */
+const RECORD_HEAD_BAND = `flex min-w-0 flex-wrap items-center gap-2 rounded-t-lg px-4 py-2 max-md:px-3 ${dsCardHead}`;
+
+/**
+ * The head band drawn empty, over the line the record column draws while it has no record to draw
+ * (the layouts' `record-loading`, `record-missing`, `record-failed`). It holds no word and no
+ * control: its line is a hidden box one Threads control tall (`THREADS_CONTROL`), 28 px, and
+ * 36 px below 768 px or with a coarse pointer (`POINTER_HEIGHT`), so the band stands as tall as an
+ * opened record's head, whose controls set its line.
+ */
+export function EmptyRecordHead(): ReactNode {
+  return (
+    <div className={RECORD_HEAD_BAND}>
+      <span aria-hidden="true" className={`h-7 max-md:h-9 ${POINTER_HEIGHT}`} />
+    </div>
+  );
+}
 
 /** The record's Inbox state as one read answers it: the thread's row, which Dismiss names, and
  *  whether the thread is dismissed. */
@@ -328,10 +349,7 @@ export function RecordHead({
   const linkClass = `${THREADS_CONTROL} w-full text-left`;
   return (
     <>
-      <header
-        className={`flex min-w-0 flex-wrap items-center gap-2 rounded-t-lg px-4 py-2 max-md:px-3 ${dsCardHead}`}
-        data-thread-record-head=""
-      >
+      <header className={RECORD_HEAD_BAND} data-thread-record-head="">
         {/* The kind's glyph at the row's own 12 px in its 20 px square, as the list's row draws
             it (`ThreadRow`): the header sets no text size, so it took the page's 16 px, off the
             design's type sizes. */}

@@ -38,6 +38,10 @@ Scrolling the body still scrolls the page.
 From 761 to 1279 px the properties remain in the expandable group line under the header, and at 760 px and below they remain after the body.
 The Repository row keeps its complete wrapping value above a separate Edit control, so a long repository name does not increase the control's height.
 
+In Threads, a thread opened by its address draws the record card's frame while it loads.
+The same frame surrounds the missing-thread and failed-read messages.
+These states have an empty head band and use the record's normal content inset.
+
 Ask cards use the same structure on each page.
 An answered approval request uses its own recorded answer.
 Its head shows "Approved vN" for the reviewed version, or "Changes requested".

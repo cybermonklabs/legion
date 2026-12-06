@@ -129,9 +129,12 @@
  * "Could not read who you are.", "Could not read the threads with new replies to you.", "Could not
  * search the threads.", the older build's line), and in the record column for a record's
  * ("Loading the thread…", "Could not load the thread.", "This issue holds no thread at this
- * address.", "Could not post your reply."). The views force them through the page's own requests
- * (`installFaults`): the list's pages are `GET /api/v1/issues/<KEY>/{comments,messages,asks}` with
- * `order=activity` (a search adds `q`); a record the pages do not hold reads
+ * address.", "Could not post your reply."). A record's first three stand in the card's frame
+ * under its head band drawn empty, **`[data-thread-record-state="<state>"]`** with the state
+ * `loading`, `failed` or `missing`, which is no record (`recordStateFrame`). The views force them
+ * through the page's own requests (`installFaults`): the list's pages are
+ * `GET /api/v1/issues/<KEY>/{comments,messages,asks}` with `order=activity` (a search adds `q`);
+ * a record the pages do not hold reads
  * `GET /api/v1/{comments,messages,asks}/<id>` or `/api/v1/issues/<KEY>/messages/<id>`; the marks
  * read `GET /api/v1/me/state` and `/api/v1/issues/<KEY>/events`; Waiting on me reads
  * `/api/v1/me/replies`; the login `/auth/whoami`; New thread's agents `/api/v1/agents`.
@@ -476,6 +479,16 @@ export function threadsList(page: Page): Locator {
 /** The record column, drawn only while a record or New thread is open. */
 export function recordColumn(page: Page): Locator {
   return threadsView(page).locator("[data-thread-main]");
+}
+
+/** What the record column draws while it has no record to draw (`ST-2`, `ST-9`, `ST-10`). */
+export type RecordState = "failed" | "loading" | "missing";
+
+/** The card's frame the record column draws its line in while it has no record to draw, its head
+ *  band empty (the layouts' `record-loading`, `record-missing`, `record-failed`). It is no record:
+ *  `openedRecord`, `recordHead` and `recordTextboxes` never find it. */
+export function recordStateFrame(page: Page, state: RecordState): Locator {
+  return recordColumn(page).locator(`[data-thread-record-state="${state}"]`);
 }
 
 /** The divider between the list and the record in the split. */
@@ -4265,6 +4278,68 @@ export async function boxOf(
   const box = await settledValue(what, () => locator.boundingBox());
   if (box === null) throw new Error(`${what} is not drawn`);
   return box;
+}
+
+/** A card's frame as `readRecordFrame` and `readStateFrame` read it. */
+export interface CardFrameReading {
+  /** The height of the frame's head band. */
+  readonly band: number;
+  /** The head band's words: its `innerText`, trimmed. */
+  readonly bandWords: string;
+  /** How far the body's first part stands in from the frame's left edge: the content edge. */
+  readonly edge: number;
+}
+
+/** The opened record's frame, once two reads agree: its head (`[data-thread-record-head]`) and
+ *  its first entry, the root, which stands on the body's content edge. It fails where the record
+ *  draws no head of Threads' own or no entry, as an ask's card does. */
+export async function readRecordFrame(page: Page): Promise<CardFrameReading> {
+  const reading = await settledValue("the opened record's head band and content edge", () =>
+    openedRecord(page).evaluate((record): CardFrameReading | null => {
+      const head = record.querySelector("[data-thread-record-head]");
+      const entry = record.querySelector("[data-thread-entry]");
+      if (!(head instanceof HTMLElement) || entry === null) return null;
+      return {
+        band: head.getBoundingClientRect().height,
+        bandWords: head.innerText.trim(),
+        edge: entry.getBoundingClientRect().left - record.getBoundingClientRect().left,
+      };
+    })
+  );
+  if (reading === null) throw new Error("the opened record draws no head of its own or no entry");
+  return reading;
+}
+
+/** The record column's `state` frame (`recordStateFrame`), once two reads agree: its first part,
+ *  the head band, and the left of `line`'s words in its body. Null where the column draws no
+ *  such frame, or draws `line` outside it. */
+export function readStateFrame(
+  page: Page,
+  state: RecordState,
+  line: string
+): Promise<CardFrameReading | null> {
+  return settledValue(`the record column's ${state} frame`, () =>
+    recordColumn(page).evaluate(
+      (column, wanted): CardFrameReading | null => {
+        const frame = column.querySelector(`[data-thread-record-state="${wanted.state}"]`);
+        const band = frame?.firstElementChild;
+        if (frame === null || !(band instanceof HTMLElement)) return null;
+        const texts = document.createTreeWalker(frame, NodeFilter.SHOW_TEXT);
+        for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+          if (!(text.textContent ?? "").includes(wanted.line)) continue;
+          const words = document.createRange();
+          words.selectNodeContents(text);
+          return {
+            band: band.getBoundingClientRect().height,
+            bandWords: band.innerText.trim(),
+            edge: words.getBoundingClientRect().left - frame.getBoundingClientRect().left,
+          };
+        }
+        return null;
+      },
+      { line, state }
+    )
+  );
 }
 
 /** How many lines `locator` takes: its content's height over its line height, once two reads
