@@ -1218,11 +1218,10 @@ const rules: Record<string, Rule> = {
     refreshes: [],
     spares: ["userState", "pinned", "inbox"],
   },
-  // A new document version can change approval on the issue's cached Inbox row.
   "a version of an issue's document refreshes the issue's reference summary": {
     event: event("artifact.version", { artifact_id: "artifact-3", name: "Plan" }),
-    refreshes: ["summary", "detail", "inbox"],
-    spares: ["projects", "docSummary", "parentSummary"],
+    refreshes: ["summary", "detail"],
+    spares: ["projects", "inbox", "docSummary", "parentSummary"],
   },
   "the upload of a document of the issue leaves the issue's decisions alone": {
     event: event("artifact.created", {

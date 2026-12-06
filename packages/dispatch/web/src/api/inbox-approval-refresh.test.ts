@@ -183,15 +183,21 @@ test("artifact.version of a gate document refreshes both reads of rows that hold
   expect(refreshed(version("CORE-2"))).toMatchObject(UNCHANGED);
 });
 
-test("a plan version only refreshes gate reads that cannot rule out its artifact", () => {
+test("a version of a document no cached gate names refreshes no Inbox read", () => {
   const editedPlan = version(ISSUE_KEY, "plan.md");
   expect(refreshed(editedPlan)).toMatchObject(UNCHANGED);
+  // An empty gate names no document, so no version can move the approval its row shows.
+  expect(refreshed(editedPlan, { askGate: [], dismissedGate: [] })).toMatchObject(UNCHANGED);
+});
+
+test("a plan version only refreshes gate reads that cannot rule out its artifact", () => {
   expect(
-    refreshed(editedPlan, {
+    refreshed(version(ISSUE_KEY, "plan.md"), {
+      // A row the server sent with no gate shows no approval state for a version to move.
       askGate: null,
       dismissedGate: [{ approval: null, artifact_id: null, step: "criteria" }],
     })
-  ).toMatchObject({ asks: true, dismissed: true, inbox: false });
+  ).toMatchObject({ asks: false, dismissed: true, inbox: false });
 });
 
 test("renewing an approval to add Verification refreshes Inbox threads of that issue", () => {

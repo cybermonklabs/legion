@@ -468,11 +468,13 @@ function movesApprovalGate(event: DispatchEvent): boolean {
   }
 }
 
-/** A version cannot move a fully known gate that does not use its document. */
+/** A version can move only a gate that names its document, or that has a line no document fills
+ *  yet, which the document's first version can fill. A row with no gate shows no approval. */
 function gateMayUse(artifactId: string) {
   return ({ approval_gate }: Pick<InboxRow, "approval_gate">): boolean =>
-    !approval_gate?.length ||
-    approval_gate.some((line) => line.artifact_id == null || line.artifact_id === artifactId);
+    approval_gate?.some(
+      (line) => line.artifact_id == null || line.artifact_id === artifactId
+    ) === true;
 }
 
 /** The Architecture page's tree of `project`, when it lists issue `key`: in a component's work
