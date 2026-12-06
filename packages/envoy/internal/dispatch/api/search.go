@@ -159,15 +159,15 @@ const (
 // credential (searchKeywordBM25Query). Every arm carries 'keyword' as its own
 // list column, which the shared fused CTE reads to tell this list's rows from the meaning list's;
 // in the keyword-only query it is the only value the column ever takes. Every arm carries q's
-// three filters (searchRowFilters) in the arm itself, so a filtered search reads its own matches as
-// deep as any other search reads, rather than a page of unfiltered ones with the rest struck out.
+// three filters (searchRowFilters); the diagnostic BM25 candidates are post-filtered, so those
+// filters can leave fewer results than the keyword depth.
 //
 // The list opens with search_matches: every row of the table whose vector matches q.tsq, of the
 // kinds the statement ranks and of the projects it names (searchProjectScope over the row's own
 // project_key, which is the item's project: no route moves an item between projects,
-// project_scope.go), each with its rank. It is the statement's one read of a keyword index, one
-// scan of search_items_search (20261202203343) for all five kinds, and it is materialized, so a
-// row's rank is computed once, over the vector the scan has in hand. Each kind's arm then takes
+// project_scope.go). It retains every match for counts; only the index's top-k candidates and
+// O3's existing fallback rows have a rank. It is materialized so a row's rank is computed once.
+// Each kind's arm then takes
 // that kind's rows and joins the item and its owner live, by primary key, for everything the row
 // does not hold: the issue's title, status and updated_at, the owning document's project, slug and
 // name, an ask's document and block, and the author and the written time q's filters read. So a
@@ -263,12 +263,19 @@ func buildSearchKeywordLegs(rank func(row string) string, projects searchProject
 		kindFilter = " and s.kind in ('" + strings.Join(names, "', '") + "')"
 	}
 	scoring := ""
+	matchRank, matchJoins := rank("s"), ""
 	if seen > 0 {
-		scoring = searchKeywordBM25Query(searchOpenerBase(seen, window)) + ",\n"
+		scoring = searchKeywordBM25Query(searchOpenerBase(seen, window), projects, kinds) + ",\n"
+		matchRank = `case when b.id is null then ` + searchKeywordSaturation("s.search") + ` else c.r end`
+		matchJoins = `
+    left join public.search_items_bm25 b
+      on b.kind = s.kind and b.id = s.id and b.project_key = s.project_key and b.counted
+    left join search_bm25_candidates c
+      on c.kind = s.kind and c.id = s.id and c.project_key = s.project_key`
 	}
 	matches := `with ` + scoring + `search_matches as materialized (
-  select s.kind, s.id, s.written_at, ` + rank("s") + ` as r
-    from search_items s, q
+  select s.kind, s.id, s.written_at, ` + matchRank + ` as r
+    from search_items s` + matchJoins + `, q
    where s.search @@ q.tsq and ` + projects.of("s.project_key") + kindFilter + `
 )
 `
@@ -464,22 +471,62 @@ const searchBM25Index = "public.search_items_bm25_content"
 //     content holds of it. A word the query negates is among the words, and adds nothing to a row
 //     the list matches, which never holds it; a word of a negated phrase can stand in such a row
 //     apart from its phrase, and adds its BM25 there;
-//   - search_bm25_indexes (partition, index_name), one row for each partition of the projection:
-//     the child of searchBM25Index on it (pg_inherits), named as to_bm25query reads an index.
+//   - search_bm25_indexes (partition, index_name, project_key), the requested projects' child
+//     indexes, found through pg_inherits and the partition names search_items_bm25_partition
+//     assigns (migration 20261205191306);
+//   - search_bm25_candidates, for each requested project's partition and each kind the
+//     statement ranks, that kind's own top $7 by the partition's child index, where $7 is
+//     contracts.SearchKindDepth, the per-kind cut the list already makes (searchKeywordList).
+//     Each top-k select names its kind before its limit, and its project_key equality permits
+//     runtime partition pruning. Scores of the selected partitions merge as O3 merges them, each
+//     on its own partition's scale. Only a native plan shows whether Postgres serves each select
+//     from the child bm25 index, and whether the kind predicate applies before pg_textsearch's
+//     own limit or after it.
 //
-// Both are materialized, so each is read once for the statement. Neither reads the reader: the
-// statistics are each project's own, and the reader's projects, bound over the arms' rows in
-// kinds, decide which projects' rows the reader is given.
-func searchKeywordBM25Query(base int) string {
+// The reader's filters are post-filters, applied above each limit: the exact tsquery (every
+// word it requires, its phrases and its exclusions), q's status, author and date filters, the
+// arms' item joins and deleted-post checks, and the reader's visibility and project access.
+// README v1.3.1 ("Filtering with WHERE Clauses") prefers top-k to scoring a large pre-filtered
+// set, and warns that a post-filter returns fewer rows than the limit asked for. So a kind can
+// reach legs with fewer than $7 rows, or none, while the reader may read more of its matches:
+// BM25 scores a row for each query word it holds, a word the query negates included, so rows
+// holding only some of the words can fill a kind's top-k and then fail the tsquery or the
+// filters. search_matches still holds every tsquery match, so the totals count them all; a
+// match no top-k selected has a null rank and never enters legs. A row outside the counted
+// projection (reserved for its author, of no project, or not projected yet) keeps O3's O2
+// score and takes part in the per-kind cut with no top-k, as O3 ranks it. A partition whose
+// project is no row of projects takes no candidates.
+func searchKeywordBM25Query(base int, projects searchProjectScope, kinds searchKinds) string {
+	order := `b.content <@> to_bm25query((select w.words from search_bm25_query w), x.index_name)`
+	topK := make([]string, 0, len(searchIndexedKinds))
+	for index, kind := range searchIndexedKinds {
+		if kinds&(1<<index) != 0 {
+			continue
+		}
+		topK = append(topK, `(select b.kind, b.id, b.project_key, -(`+order+`)::float8 as r
+         from public.search_items_bm25 b
+        where b.project_key = x.project_key and b.counted and b.kind = '`+kind+`'
+        order by `+order+`
+        limit $7)`)
+	}
 	return fmt.Sprintf(`search_bm25_query as materialized (
   select case when $%[1]d::text = '' then $1::text else $%[1]d::text end as words
 ),
 search_bm25_indexes as materialized (
-  select i.indrelid as partition, i.indexrelid::regclass::text as index_name
+  select i.indrelid as partition, i.indexrelid::regclass::text as index_name, p.key as project_key
     from pg_catalog.pg_inherits h
     join pg_catalog.pg_index i on i.indexrelid = h.inhrelid
-   where h.inhparent = '%[2]s'::regclass
-)`, base, searchBM25Index)
+    join pg_catalog.pg_class t on t.oid = i.indrelid
+    join projects p on t.relname = 'search_items_bm25_' || md5(p.key)
+   where h.inhparent = '%[2]s'::regclass and %[3]s
+),
+search_bm25_candidates as materialized (
+  select c.*
+    from search_bm25_indexes x
+    cross join lateral (
+      %[4]s
+    ) c
+)`, base, searchBM25Index, projects.of("p.key"), strings.Join(topK, "\n      union all\n      "))
 }
 
 // searchSaturationK1, searchSaturationB and searchSaturationLength are the three constants of
@@ -1437,22 +1484,24 @@ func searchPlacedQueryBody(keywordLegs, exclude string, placement searchPlacemen
 
 // searchKeywordList is the keyword body's kinds, its rows numbered within each kind (pos) with
 // each kind's count of every match (matches), and legs, each kind's best $7.
+// Null ranks mark non-candidates retained for totals, not rows allowed onto either ranked list.
 func searchKeywordList(keywordLegs, exclude string, seen int) string {
 	return searchKindsCTE(keywordLegs, exclude, seen) + `ranked as (
-  select *, row_number() over (partition by kind order by own desc, r desc, updated_at desc, id) as pos,
+  select *, row_number() over (partition by kind order by own desc, r desc nulls last, updated_at desc, id) as pos,
          count(*) over (partition by kind) as matches
     from kinds
 ),
 legs as (
-  select * from ranked where pos <= $7
+  select * from ranked where pos <= $7 and r is not null
 ),
 `
 }
 
-// searchKeywordTotal is the keyword body's count of its matches, each kind's every match summed,
-// and searchFusedReachable the count of the rows fused scores, which main's page can reach.
+// searchKeywordTotal sums every kind's full match count from ranked, before the candidate cut:
+// a kind with no surviving top-k candidate still contributes its matches. searchFusedReachable
+// counts the rows fused scores, which main's page can reach.
 const (
-	searchKeywordTotal   = `(select coalesce(sum(matches), 0) from (select max(matches) as matches from legs group by kind) each_kind)`
+	searchKeywordTotal   = `(select coalesce(sum(matches), 0) from (select max(matches) as matches from ranked group by kind) each_kind)`
 	searchFusedReachable = `(select count(*) from fused)`
 )
 
@@ -2094,11 +2143,11 @@ func searchMeaningList(keywordLegs, exclude string, seen int, kinds searchKinds)
 		}
 	}
 	return searchKindsCTE(arms.String(), exclude, seen) + `ranked as (
-  select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
+  select *, row_number() over (partition by kind, list order by own desc, r desc nulls last, updated_at desc, id) as pos
     from kinds
 ),
 legs as (
-  select * from ranked where pos <= $7
+  select * from ranked where pos <= $7 and r is not null
 ),
 `
 }
