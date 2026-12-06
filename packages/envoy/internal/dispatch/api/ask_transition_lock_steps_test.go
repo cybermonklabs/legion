@@ -290,7 +290,7 @@ func (r *storeWriterRig) documentDeleteWithdrawing() storeWriter {
 			askRowWrittenStep(),
 			eventAppendStep(),
 			plainTupleAppendStep(),
-			runArtifactRowStep("the document's deleted mark", "update artifacts set deleted_at = now(), deleted_by = $2, delete_count = delete_count + 1 where id = $1", &document),
+			runArtifactRowStep("the document's deleted mark", deletedMarkStatement, &document),
 		},
 		ready: func(t *testing.T, _ context.Context) storeWriterRun {
 			issue, document = r.issueDocumentWithAsk(t)
@@ -311,7 +311,7 @@ func documentRestoreSteps(issue, document *string) []storeStep {
 	return []storeStep{
 		runOwnerLockStep(issue),
 		runDocumentRoomLockStep(document),
-		runArtifactRowStep("the document's cleared deleted mark", "update artifacts set deleted_at = null, deleted_by = null where id = $1", document),
+		runArtifactRowStep("the document's cleared deleted mark", clearedMarkStatement, document),
 		askRowWrittenStep(),
 		eventAppendStep(),
 		plainTupleAppendStep(),

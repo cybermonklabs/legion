@@ -616,10 +616,12 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 // to, and that document's question blocks by block id. The source filter of GET /api/v2/asks
 // (listAsksV2) reads it once it has read kind and id off its own query; it answers no validator.
 // The map is read from the document's latest version, so a document its delete marked is refused
-// 410 ARTIFACT_DELETED (artifactDeletedError), as every read of its text is, whoever reads it, by
-// the mark the map's own statement reads (refs.QuestionMapMeta.Deleted), so the refusal costs no
-// statement of its own; an id no row holds is answered as it was, with no question. It writes a
-// refusal itself and answers false.
+// 410 ARTIFACT_DELETED, as every read of its text is, by artifactDeletedError over the mark the
+// map's own statement reads (refs.QuestionMapMeta's DeletedAt and DeletedBy), so the refusal costs
+// no statement of its own. Only a reader who may see the document is refused: the refusal names
+// it and says who deleted it and when, so a reader who may not see it is answered as for any
+// document hidden from them, deleted or not (questionMapTag), as an id no row holds is answered,
+// with no question. It writes a refusal itself and answers false.
 func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, who model.Actor, kind, id string, human bool) (referenceQuestions, bool) {
 	answer, _, ok := s.readQuestionMapWithTag(w, r, who, kind, id, human)
 	return answer, ok
@@ -652,11 +654,15 @@ func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, 
 			"the text of %s %s belongs to no document", kind, id))
 		return referenceQuestions{}, nil, false
 	}
-	if err := artifactDeletedError(model.Artifact{
-		Slug: mapMeta.Slug, Name: mapMeta.Name, DeletedAt: mapMeta.DeletedAt, DeletedBy: mapMeta.DeletedBy,
-	}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return referenceQuestions{}, nil, false
+	// The refusal names the document and its delete, so a document the reader may not see is not
+	// refused: it answers as any document hidden from them does (questionMapTag).
+	if mapMeta.Visible {
+		if err := artifactDeletedError(model.Artifact{
+			Slug: mapMeta.Slug, Name: mapMeta.Name, DeletedAt: mapMeta.DeletedAt, DeletedBy: mapMeta.DeletedBy,
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return referenceQuestions{}, nil, false
+		}
 	}
 	answer := referenceQuestions{Document: scope.Document, Questions: make([]referenceQuestion, 0, len(mapMeta.Questions))}
 	for blockID, ask := range mapMeta.Questions {

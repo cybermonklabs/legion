@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1046,10 +1047,9 @@ func TestAnAskOnNoDocumentCarriesNoScope(t *testing.T) {
 		if primaries != 1 || primary != issue.PrimaryArtifactID {
 			t.Fatalf("the new issue holds %d primary documents (%s), want its spec %s alone", primaries, primary, issue.PrimaryArtifactID)
 		}
-		removal := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+issue.PrimaryArtifactID, nil, "alice")
-		if removal.Code < 400 || !strings.Contains(removal.Body.String(), "it is the issue's spec") {
-			t.Fatalf("remove the issue's spec: status=%d body=%s, want a refusal naming the spec", removal.Code, removal.Body.String())
-		}
+		requireMarkWriteRefused(t, "remove the issue's spec",
+			dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+issue.PrimaryArtifactID, nil, "alice"),
+			http.StatusConflict, apicode.ArtifactNotDeletable.V1Name())
 		if err := database.Pool.QueryRow(context.Background(), `
 			select count(*) from artifacts where issue_key = $1 and is_primary
 		`, issue.Key).Scan(&primaries); err != nil || primaries != 1 {

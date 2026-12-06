@@ -1439,7 +1439,7 @@ func TestAQuietAskResolutionReachesOnlyItsIssuesTopic(t *testing.T) {
 			payload := model.NewAskEventPayload(model.Ask{
 				ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "resolved",
 				Resolution: &model.AskResolution{Kind: model.AskResolutionDocumentDeleted, Reason: "Withdrawn by the delete of design.md.", Actor: alice, At: fixtureTime},
-			}, model.ReferenceChanges{})
+			}, model.ReferenceChanges{}, "")
 			payload.Quiet = tc.quiet
 			payload.ThreadLogins = []string{}
 			event := model.Event{ID: 100, IssueKey: new("T-1"), Type: "ask.resolved", Actor: alice, CreatedAt: fixtureTime, Payload: payload}

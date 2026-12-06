@@ -142,12 +142,7 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := queueExec(ledger, `
-		with marked as (
-			update artifacts set deleted_at = now(), deleted_by = $2, delete_count = delete_count + 1 where id = $1 returning id
-		)
-		select question_document_bump(marked.id) from marked`,
-		artifact.ID, deletedBy); err != nil {
+	if err := queueExec(ledger, deletedMarkStatement, artifact.ID, deletedBy); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("mark the document %s deleted: %w", artifact.ID, err))
 		return
 	}
@@ -177,6 +172,16 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// deletedMarkStatement is the delete's write of the document's deleted mark (deleteArtifactAs), $1
+// the document's id and $2 the actor that deletes it: it marks the row, counts the delete, and moves
+// the document's question-map revision (question_document_bump) in the one statement. The
+// lock-order test holds the delete at it (documentDeleteWithdrawing), so the two read one text.
+const deletedMarkStatement = `
+	with marked as (
+		update artifacts set deleted_at = now(), deleted_by = $2, delete_count = delete_count + 1 where id = $1 returning id
+	)
+	select question_document_bump(marked.id) from marked`
 
 // artifactRemovalLockTimeout bounds each lock wait of a document's delete once it holds the
 // owner's lock: the document's room, and the rows its reads and its writes take. Every comment,
@@ -252,9 +257,7 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	if err := queueExec(ledger, `
-		with cleared as (update artifacts set deleted_at = null, deleted_by = null where id = $1 returning id)
-		select question_document_bump(cleared.id) from cleared`, artifact.ID); err != nil {
+	if err := queueExec(ledger, clearedMarkStatement, artifact.ID); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("clear the deleted mark of the document %s: %w", artifact.ID, err))
 		return
 	}
@@ -291,6 +294,14 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 	s.publish(ctx, appendedEvents(append(events, event)...)...)
 	WriteJSON(w, http.StatusOK, restored)
 }
+
+// clearedMarkStatement is the restore's clear of the document's deleted mark (restoreArtifact), $1
+// the document's id: it clears the row's mark, leaving its count of deletes, and moves the
+// document's question-map revision (question_document_bump) in the one statement. The lock-order
+// test holds each restore at it (documentRestoreSteps), so the two read one text.
+const clearedMarkStatement = `
+	with cleared as (update artifacts set deleted_at = null, deleted_by = null where id = $1 returning id)
+	select question_document_bump(cleared.id) from cleared`
 
 // beginDocumentMarkWrite is beginArtifactWrite without the closed issue's refusal and without
 // the deleted document's, for the two writes of a document's deleted mark alone, the delete and

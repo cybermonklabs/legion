@@ -193,9 +193,9 @@ func (m QuestionMapMeta) HasPendingCopies() bool {
 	return len(m.pendingCopies) > 0
 }
 
-// Deleted reports whether the document's delete marked it, as the API's refusal reads a mark: its
+// deleted reports whether the document's delete marked it, as the API's refusal reads a mark: its
 // time and its actor both set.
-func (m QuestionMapMeta) Deleted() bool {
+func (m QuestionMapMeta) deleted() bool {
 	return m.DeletedAt != nil && m.DeletedBy != nil
 }
 
@@ -228,9 +228,9 @@ func (m QuestionMapMeta) Deleted() bool {
 // It answers for who. A document who may not see has no question, as one no row holds has none,
 // so not even its block ids are answered, and an ask who may not see is no question of it, nor is
 // a copied ask whose own document who may not see. A document its delete marked answers no
-// question either, whoever reads it, and reads no copied ask: its caller refuses it by the mark
-// (Deleted). The asks this transaction has queued are the writer's own, read by the index for no
-// person.
+// question either, whoever reads it, and reads no copied ask: its caller refuses one who may see
+// by the mark (DeletedAt and DeletedBy, which api's artifactDeletedError reads). The asks this
+// transaction has queued are the writer's own, read by the index for no person.
 //
 // cache keeps the parsed blocks of the versions the read meets (DefaultQuestionBlocksCache, or a
 // test's own), and must not be nil.
@@ -321,8 +321,16 @@ func documentQuestions(ctx context.Context, q Queryer, who *model.Actor, doc str
 		cachedNumbers, cachedStamps, cachedByNum = cache.snapshot(cacheKey)
 		numParam := args.param(cachedNumbers)
 		stampParam := args.param(cachedStamps)
+		// A reader is answered nothing for a document it may not see or one its delete marked (the
+		// return after the statement), so the statement sends neither's markdown, which that return
+		// would throw away. The read for no person, the resolver's, still reads a deleted document's
+		// blocks, so there the mark skips nothing.
+		skipped := `not dv.visible`
+		if who != nil {
+			skipped += ` or (a.deleted_at is not null and a.deleted_by is not null)`
+		}
 		latestSelect = `v.number, coalesce(vs.stamp, 0)::bigint, coalesce(vs.own, false),
-			case when v.number is null or not dv.visible then null::text
+			case when v.number is null or ` + skipped + ` then null::text
 			     when not coalesce(vs.own, false) and exists (
 			         select 1 from unnest(` + numParam + `::int[], ` + stampParam + `::bigint[]) as cached(number, stamp)
 			         where cached.number = v.number and cached.stamp = coalesce(vs.stamp, 0)
@@ -419,7 +427,7 @@ func documentQuestions(ctx context.Context, q Queryer, who *model.Actor, doc str
 	if !stored {
 		cache.dropDocument(cacheKey)
 	}
-	if who != nil && (!stored || !visible || meta.Deleted()) {
+	if who != nil && (!stored || !visible || meta.deleted()) {
 		return meta, nil
 	}
 	if !queued {
