@@ -784,8 +784,8 @@ keeper of the daemon's own controller. Its `worker-died` notices promise the sam
 failure's. The same migration takes the outbox key `decided`, which that daemon wrote on a start
 someone decided, off each queued start, since this release refuses a row that carries it.
 
-The work hold is independent: this migration changes neither `claims.suspended_by` nor the
-`suspended:hold` state of a claim it stopped. Those claims still wait for the work hold's opening.
+This migration changes neither `claims.suspended_by` nor the `suspended:hold` state of a claim the work hold stopped.
+Work-hold recovery is unchanged.
 
 **A rollback past this release holds nothing it released.** The column `claims.held_for` stays,
 empty on every row, so the release before reads each released claim as failed under

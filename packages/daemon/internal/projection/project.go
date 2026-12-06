@@ -624,8 +624,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// parked root's tree is neither.
 	// The trees the work hold holds (`gates.hold: work`), each read from the record the hold keeps
 	// (record.WorkHold), so `why` names the version that closed the gate and says nothing of a
-	// tree whose close was never applied or whose hold has ended. A record of an older generation
-	// of its root holds nothing of the run that stands now.
+	// tree whose close was never applied or whose hold has ended. A record of an older tree run
+	// holds nothing of the run that stands now.
 	holds, err := in.Store.WorkHolds(ctx, in.Tx, in.Project)
 	if err != nil {
 		return api.State{}, err

@@ -113,11 +113,12 @@ func TestWorkHoldClaimSurvivesTheCyberPolicyRelease(t *testing.T) {
 	}
 	const snapshot = `select row_to_json(c)::text from claims c order by token`
 	before := rowsAsText(t, store, snapshot)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the release of cyber-policy holds: %v", err)
-	}
+	migrateThrough(t, store, releaseHoldsVersion)
 	if got := rowsAsText(t, store, snapshot); !reflect.DeepEqual(got, before) {
 		t.Fatalf("the work hold's claim after the release = %v, want every column unchanged: %v", got, before)
+	}
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate past the release of cyber-policy holds: %v", err)
 	}
 	read, err := store.Claims(ctx)
 	if err != nil || len(read) != 1 {
@@ -132,8 +133,11 @@ func TestWorkHoldClaimSurvivesTheCyberPolicyRelease(t *testing.T) {
 	}
 }
 
-// A database with slot bindings and released cyber-policy claims takes the eight earlier
-// work-hold and approval-route migrations without losing its rows or refusing the hold source.
+// A database at the cyber-policy release (releaseHoldsVersion) that never recorded the eight
+// earlier work-hold and approval-route migrations, holding a tester's claim the controller
+// suspended and an issue's review-approval slot binding, takes those eight migrations: the claim
+// keeps its suspension and its session, the binding keeps its head and owed mark, and the claims
+// table then takes a claim suspended by the hold.
 func TestADatabaseTodaysMainMigratedTakesTheWorkHoldMigrationsBelowItsNewest(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -177,5 +181,4 @@ func TestADatabaseTodaysMainMigratedTakesTheWorkHoldMigrationsBelowItsNewest(t *
 			}
 		},
 	})
-	t.Log("migration order: all 8 work-hold/approval migrations apply below 20261205174728; no migration rename needed")
 }

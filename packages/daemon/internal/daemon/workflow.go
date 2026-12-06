@@ -3187,15 +3187,14 @@ func (w *workflowRuntime) workHoldEndedUnderStop(c supervise.Claim, version int)
 // workHoldStopAfterLeave is supervise's Deps.WorkHoldStopAfterLeave: c's stop was written after
 // its issue left the workflow or entered verifying. The decision read running phase work before
 // that transition. The fact is applied at once with the gated document's version from the stop.
-// The workflow starts the retro or current production-check look again where the record owes
-// it, and that start ends c's hold (startOfAHeldClaim).
+// What ends c's hold is the workflow's rule (workflow's workHoldStopAfterLeave).
 // One log line names the issue, the role and the version.
 //
 // It is applied as workHoldEndedUnderStop applies the fact of the hold's end, for the same
 // reasons: inside the machine's decision, under a hold mark of its own
 // (store.ForConcurrentWorker), on a context with no deadline and no cancellation. Its event names
 // the claim, its generation and the version, so a fact applied twice for one stop applies once. An
-// error ends the workflow (w.failed), since the retro or look would otherwise stay cut.
+// error ends the workflow (w.failed), since the claim would otherwise stay stopped.
 func (w *workflowRuntime) workHoldStopAfterLeave(c supervise.Claim, version int) {
 	w.log.Info("the work hold's stop was written after its issue left the workflow or entered verifying; the daemon is told",
 		"issue", c.Issue, "role", c.Role, "tree", c.Tree, "version", version)

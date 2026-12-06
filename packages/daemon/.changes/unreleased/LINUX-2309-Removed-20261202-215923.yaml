@@ -12,8 +12,8 @@ body: |-
     migration takes it off each queued start. The column `claims.held_for` stays, empty, so a
     rollback needs no SQL; before this release boots again after one, with every daemon of the
     database stopped, run `update outbox set payload = payload - 'decided' where kind =
-    'supervise' and payload ? 'decided';`. The migration changes no claim the work hold stopped:
-    a claim whose `suspended_by` is `hold` still waits for the design gate's opening.
+    'supervise' and payload ? 'decided';`.
+    This migration leaves all work-hold suspensions unchanged.
 time: 2026-12-02T21:59:23Z
 custom:
     Issue: LINUX-2309

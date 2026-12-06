@@ -18,10 +18,9 @@ package supervise
 // after the opening reads the row as every such decision does, so the stop's outbox row reads no
 // gate of its own (internal/daemon's holdStop). The hold holds no work of an issue out of the
 // workflow or waiting in verifying. The same read identifies those issues, so no stop is made
-// (ErrIssueLeftWorkflow). A stop already made waits for the workflow's recovery rule
+// (ErrIssueLeftWorkflow). What ends a stop already made is the workflow's rule
 // (workflow's workHoldStopAfterLeave). The read after that stop tells the daemon of it
-// (Deps.WorkHoldStopAfterLeave), so the rule can start the retro or the current production-check
-// look again where the record owes it.
+// (Deps.WorkHoldStopAfterLeave).
 
 import (
 	"context"
@@ -348,8 +347,8 @@ func (m *Machine) dropHoldStop(ctx context.Context, leftWorkflow bool) (bool, er
 // The same read identifies an issue out of the workflow or waiting in verifying. Its hold stop
 // is not made, and a held stop is dropped as above. The error is ErrIssueLeftWorkflow, whatever
 // the tree's row. A stop already written is reported through holdStopAfterLeave, including when
-// an earlier read after the stop failed. The workflow decides whether to start the retro or the
-// current production-check look again (workflow's workHoldStopAfterLeave).
+// an earlier read after the stop failed. What ends the stop is the workflow's rule
+// (workflow's workHoldStopAfterLeave).
 // As for ErrWorkHoldEnded, a stop whose claim write is still owed tells nobody, and err wraps
 // errClaimWriteOwed.
 //
@@ -463,8 +462,8 @@ func (m *Machine) readWorkHold(ctx context.Context) (WorkHoldReading, error) {
 //     row that still stands changes nothing (suspendedAgain), and a row the opening deleted tells
 //     the daemon (readHoldForStop).
 //   - The issue left the workflow or entered verifying after the decision's read. The daemon is
-//     told of the raced stop (holdStopAfterLeave), so the workflow can start the retro or the
-//     current production-check look again where the record owes it.
+//     told of the raced stop (holdStopAfterLeave); what ends it is the workflow's rule
+//     (workflow's workHoldStopAfterLeave).
 //
 // A stop whose own claim write failed is not read: the decision answers the write's error. A
 // write the rule owes is made by the row's next attempt before it reads the claim (Handle's
@@ -505,8 +504,8 @@ func (m *Machine) holdEndedUnderStop(version int) {
 }
 
 // holdStopAfterLeave reports a hold stop written after the issue left the workflow or entered
-// verifying, with the gated document's version from that stop. The workflow starts the retro or
-// current production-check look again where the record owes it (workHoldStopAfterLeave).
+// verifying, with the gated document's version from that stop. What ends the stop is the
+// workflow's rule (workflow's workHoldStopAfterLeave).
 // The daemon applies the fact under its fact lock. This decision holds no work-hold row lock.
 func (m *Machine) holdStopAfterLeave(version int) {
 	m.log.Info("supervise: the issue left the workflow or entered verifying before the work hold's stop was written; the daemon is told",

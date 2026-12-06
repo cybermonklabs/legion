@@ -233,7 +233,7 @@ func retroStartQueued(queued record.RoleRun, run uint64) bool {
 //     look's start ends it, as for the retro, the start the look queued, or for a stop written as
 //     the issue entered verifying over the look's turn the start this handler queues again. In
 //     verifying that holds while a look of the check holds, and the hold's opening gives the claim
-//     no start then (openHeldClaims, lookEndsHold); with no look that holds, the claim is as every
+//     no start then (openHeldClaims, holdEndingLook); with no look that holds, the claim is as every
 //     other claim of an issue waiting in verifying;
 //   - every other claim of an issue waiting in verifying: the hold's opening starts it with the
 //     start of a claim that holds no phase (openHeldClaims), the gate's or the boot's, and for a
@@ -288,15 +288,10 @@ func (e *Engine) workHoldStopAfterLeave(ctx context.Context, tx pgx.Tx, fact int
 // there, and the hold holds none of its work. The stop of fact.Claim was decided while the issue
 // ran, and the issue entered verifying before the read after the stop's write, so the stop can
 // stand over the claim the check's current look started, its turn cut. The hold's opening gives
-// that claim no start while the look holds (openHeldClaims, lookEndsHold), so that look would wait
+// that claim no start while the look holds (openHeldClaims, holdEndingLook), so that look would wait
 // for its bound. Its start is queued again where:
 //
-//   - the check's current look holds (record.LookHolds over the check's own look and look id): an
-//     open check, its look open, with an id of its own. A check that is closed, a look that ended
-//     or a look with no id of its own leaves nothing to start, and the claim is started as every
-//     other claim the hold stopped (workHoldStopAfterLeave, openHeldClaims);
-//   - fact.Claim is the claim the look's start acts on: the check role's own token, since the
-//     start names no claim (lookStart, record.SuperviseRequest.ClaimOf);
+//   - the current look holds and fact.Claim is its claim (holdEndingLook);
 //   - the stored claim stands stopped by the hold (supervise.HoldStopped);
 //   - and no start of that look that holds waits in the outbox (record.Store.QueuedLookStarts): such
 //     a start ends the hold of the claim itself (internal/daemon's startOfAHeldClaim). A queued
@@ -312,27 +307,18 @@ func (e *Engine) workHoldStopAfterLeave(ctx context.Context, tx pgx.Tx, fact int
 // (startOfAHeldClaim, supervise.Machine.EndHold). Each answer is one log line, which names the
 // look by its number and never its id or its task.
 func (e *Engine) reissueLookAfterHoldStop(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.WorkHoldStopAfterLeave) error {
-	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
+	var why string
+	check, token, err := e.holdEndingLook(ctx, tx, issue, &why)
 	if err != nil {
 		return err
 	}
-	var look supervise.CheckLook
-	var id string
-	if check != nil {
-		look, id = supervise.CheckLook{Look: check.Looks, OpenedAt: check.OpenedAt}, check.CurrentLookID()
-	}
-	if why := record.WhyLookDoesNotHold(&issue, check, look, id); why != "" {
+	if why != "" {
 		e.logOnCommit(ctx, "workflow: the work hold's stop was written as its issue entered verifying, and no look of the issue's production check is open to start again; the claim is started as the hold's opening starts it",
 			"issue", issue.Key, "claim", fact.Claim, "version", fact.Version, "why", why)
 		return nil
 	}
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return err
-	}
-	token, err := claim.NewToken(project, issue.Key, check.Role)
-	if err != nil || token != fact.Claim {
-		return err
+	if token != fact.Claim {
+		return nil
 	}
 	held, err := e.store.RoleClaims(ctx, tx, []claim.Token{token})
 	if err != nil {

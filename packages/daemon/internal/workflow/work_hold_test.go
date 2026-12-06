@@ -1437,7 +1437,7 @@ func TestWorkHoldLeavesAClosedMembersCheckLookAlone(t *testing.T) {
 	}
 }
 
-// H29 in verifying (cybermonklabs/legion#5975): a member that waits in verifying for the checks of
+// H29 in verifying: a member that waits in verifying for the checks of
 // its goal is in the workflow, and its production check's looks run there, so the hold holds none
 // of its work (record.RunsAgain). The close reads such a member for its architect, and of its
 // workers only those the hold stopped (treeClaims): its implementer at work on the look is told
@@ -1698,9 +1698,8 @@ func TestWorkHoldOpeningStartsTheClaimsItStoppedOfAMemberInVerifying(t *testing.
 			// 3. The gate opens.
 			rig.open(engine, 4)
 			if tc.boot {
-				// The opening left no start of the member's claims, as an opening that reads a member
-				// in verifying for its architect alone does; the gate stands open, and the boot finds
-				// the tree holding neither.
+				// The member's claims stand stopped by the hold, the gate stands open, and no start of
+				// those claims is queued, so the boot finds the tree holding neither.
 				if _, err := rig.pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = 'supervise'`, verifying.Key); err != nil {
 					t.Fatalf("take the opening's starts of %s out: %v", verifying.Key, err)
 				}
@@ -1821,10 +1820,10 @@ func heldClaimsOf(t *testing.T, pool *pgxpool.Pool, issue string) []string {
 	return held
 }
 
-// H28: a held tree that is admitted again is not held by its last generation's hold. The
+// H28: a held tree that is admitted again is not held by its last tree run's hold. The
 // re-admission's clear of the tree's generation takes the record with the gate rows, and a boot
-// that finds a record of an older generation of a root whose own gate stands open drops it and
-// holds nothing.
+// that finds a record of an older tree run whose root's own gate stands open drops it and holds
+// nothing.
 func TestWorkHoldGivesWayToANewerGeneration(t *testing.T) {
 	t.Parallel()
 	t.Run("the re-admission's clear", func(t *testing.T) {
@@ -1912,6 +1911,7 @@ func TestWorkHoldKeepsTheIssuesSlot(t *testing.T) {
 			hold: &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newHoldRig(t)
 			issue := storedIssue(t, rig.pool, "LEGION-209")
 			issue.Phase, issue.Status, issue.Hold = tc.at, PhaseStatus(tc.at), tc.hold
@@ -2132,10 +2132,10 @@ func TestWorkHoldStartWithNoRecordSaysTheDaemonKeepsNone(t *testing.T) {
 	}
 }
 
-// H28 for the record of an opening: a record of the tree's last opening that names an older
-// generation of the root is the hold of a run that ended, and no start uses it. Here the record
-// keeps the opening of a hold of generation 3, closed at version 2, while the root stands at
-// generation 4, and the fact of the hold's end names version 4. The one start it writes says that
+// H28 for the record of an opening: a record of the tree's last opening of an older tree run is
+// the hold of a run that ended, and no start uses it. Here the record keeps the opening of a hold
+// of tree run 3, closed at version 2, while the tree stands at run 4, and the fact of the hold's
+// end names version 4. The one start it writes says that
 // the daemon keeps no record of the version that closed the gate, never version 2 or that run's
 // open message, and the start's log line names version 4, the fact's.
 func TestWorkHoldStartUsesNoRecordOfAnOlderGeneration(t *testing.T) {

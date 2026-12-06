@@ -2447,8 +2447,8 @@ func (WorkHoldOpened) namedIssue() (string, bool) { return "", false }
 // entered verifying. The claim's decision read running phase work before the transition.
 // The machine reads the issue again after the write and applies this fact through
 // supervise.Deps.WorkHoldStopAfterLeave. A retry of the stop does the same where the claim is
-// already stopped. The workflow starts the retro or current production-check look again where
-// the record owes it (workflow's workHoldStopAfterLeave). It is never decoded from an event.
+// already stopped. What ends the stop is the workflow's rule (workflow's workHoldStopAfterLeave).
+// It is never decoded from an event.
 type WorkHoldStopAfterLeave struct {
 	Issue string
 	Claim claim.Token

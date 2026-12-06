@@ -108,10 +108,10 @@ func bootOpenedSentence(tree string) string {
 }
 
 // unrecordedOpeningSentence is what a start of a claim the hold stopped says in place of what
-// ended the hold where the daemon keeps no record of the hold it can use: a new generation of the
-// tree deleted it, the boot dropped an older generation's record, the opening found no row to
-// keep, or the record is of an older generation of the root, which no start uses
-// (openStoppedClaims). The start cannot name the version that closed the gate, and says so.
+// ended the hold where the daemon keeps no record of the hold it can use: a new tree run deleted
+// it, the boot dropped an older tree run's record, the opening found no row to keep, or the record
+// is of an older tree run, which no start uses (openStoppedClaims). The start cannot name the
+// version that closed the gate, and says so.
 func unrecordedOpeningSentence(tree string) string {
 	return "The work hold of " + tree + "'s tree has ended, and the daemon keeps no record of the version that closed its gate."
 }
@@ -437,7 +437,7 @@ func (e *Engine) treeClaims(ctx context.Context, tx pgx.Tx, root record.Issue) (
 //
 // A member waiting in verifying holds no work the hold holds (record.RunsAgain), so treeClaims
 // reads its architect, told as above, and of its workers only the claims the hold stopped, each a
-// stop decided while the member still ran, which the opening starts (openHeldClaims). The close
+// stop decided while the member still ran, which the opening starts as openHeldClaims says. The close
 // tells and stops no worker of it: not such a claim, whose start of an earlier opening may still
 // wait in the outbox, and not the checking role at work on its production check's look, which
 // treeClaims does not read. A member out of the workflow is not read at all.
@@ -869,12 +869,10 @@ func tellsOpening(opened *record.WorkHold, root record.Issue) bool {
 //
 // A claim of a member waiting in verifying holds no phase, since such a member stands at no step
 // (record.RunningOf), whatever phase it stood in when the hold stopped the claim, so it is given
-// the start of a claim that holds no phase, with one exception: the claim of the member's
-// production check's role while a look of that check holds (lookEndsHold) is given no start, and
-// one log line names it. That look's start ends its hold with the look's task alone
-// (internal/daemon's startOfAHeldClaim): the start the look queued, or the one queued again for a
-// stop written after it (workHoldStopAfterLeave). A start of the opening beside it would give the
-// claim a second task.
+// the start of a claim that holds no phase, with one exception: a claim whose token is the token
+// of a look that holds (holdEndingLook) is given no start, and one log line names it. What ends
+// that hold is workHoldStopAfterLeave's rule. A start of the opening beside the look's start would
+// give the claim a second task.
 //
 // Where opening tells the gate's opening (told, tellsOpening), the holder row of each such claim
 // that holds its member's phase, the record of the agent of the step it works (HeldStep), is
@@ -889,11 +887,11 @@ func (e *Engine) openHeldClaims(ctx context.Context, tx pgx.Tx, root record.Issu
 			continue
 		}
 		if !record.RunsAgain(c.issue) {
-			looks, err := e.lookEndsHold(ctx, tx, c)
+			_, token, err := e.holdEndingLook(ctx, tx, c.issue, nil)
 			if err != nil {
 				return err
 			}
-			if looks {
+			if token == c.token {
 				e.logOnCommit(ctx, "workflow: the work hold's opening leaves a claim it stopped to its production check's look, whose start ends that hold",
 					"issue", c.issue.Key, "role", c.role, "version", version, "tree", root.Tree)
 				continue
@@ -935,28 +933,34 @@ func (e *Engine) openHeldClaims(ctx context.Context, tx pgx.Tx, root record.Issu
 	return nil
 }
 
-// lookEndsHold is whether a look of the production check of c's member ends the hold's stop of c,
-// a claim of a member waiting in verifying (openHeldClaims): c is the claim the look's start acts
-// on, the check role's own token, since that start names no claim (lookStart,
-// record.SuperviseRequest.ClaimOf), and the check's current look holds (record.LookHolds over the
-// check's own look and look id): an open check, its look open, with an id of its own. A check that
-// is closed, a look that ended or a look with no id of its own leaves the stop to the opening: a
-// queued start of such a look finishes at the outbox's look fence (checkLookHolds) without ending
-// the hold.
-func (e *Engine) lookEndsHold(ctx context.Context, tx pgx.Tx, c treeClaim) (bool, error) {
-	check, err := e.store.ProductionCheck(ctx, tx, c.issue.Key)
-	if err != nil || check == nil || check.Role != c.role {
-		return false, err
-	}
-	project, err := claim.ProjectToken(c.issue.Project)
+// holdEndingLook reads issue's production check and the token its look's start acts on. Where
+// why is non-nil it receives the reason the current look does not hold
+// (record.WhyLookDoesNotHold), empty for a look that holds. A nil why formats no reason.
+// The look's claim is the check role's own token, since its start names no claim (lookStart,
+// record.SuperviseRequest.ClaimOf). The check's own look and current look id must hold: an open
+// check, its look open, with an id of its own. A check that is closed, a look that ended or a look
+// with no id of its own returns no token: a queued start of such a look finishes at the outbox's
+// look fence (checkLookHolds) without ending the hold.
+func (e *Engine) holdEndingLook(ctx context.Context, tx pgx.Tx, issue record.Issue, why *string) (*record.ProductionCheck, claim.Token, error) {
+	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
 	if err != nil {
-		return false, err
+		return nil, "", err
 	}
-	token, err := claim.NewToken(project, c.issue.Key, check.Role)
-	if err != nil || token != c.token {
-		return false, err
+	var look supervise.CheckLook
+	var id string
+	if check != nil {
+		look, id = supervise.CheckLook{Look: check.Looks, OpenedAt: check.OpenedAt}, check.CurrentLookID()
 	}
-	return record.LookHolds(&c.issue, check, supervise.CheckLook{Look: check.Looks, OpenedAt: check.OpenedAt}, check.CurrentLookID()), nil
+	if why != nil {
+		*why = record.WhyLookDoesNotHold(&issue, check, look, id)
+		if *why != "" {
+			return check, "", nil
+		}
+	} else if !record.LookHolds(&issue, check, look, id) {
+		return check, "", nil
+	}
+	token, err := stepClaim(issue, issue.Key, check.Role)
+	return check, token, err
 }
 
 // startHeldPhase is the opening's start of c, a claim the hold stopped that holds its issue's
@@ -995,9 +999,9 @@ func (e *Engine) startHeldPhase(ctx context.Context, tx pgx.Tx, c treeClaim, ste
 // since its linger suspended every claim of it, and so is a root still waiting for its tree to be
 // opened. For each running tree:
 //
-//   - a hold that stands of an older generation of the root is dropped, with the record of the
-//     tree's last opening: the hold of a run that ended holds no newer one. A record of an opening
-//     of an older generation with no hold that stands is not dropped here, and no start uses it
+//   - a hold that stands of an older tree run is dropped, with the record of the tree's last
+//     opening: the hold of a run that ended holds no newer one. A record of an opening of an older
+//     tree run with no hold that stands is not dropped here, and no start uses it
 //     (openStoppedClaims);
 //   - a tree that holds work (the hold is `work` and the tree's standing gate stands closed as the
 //     tree was last told it, record.TreeGate.StandingTold, which the close and the opening are
@@ -1012,8 +1016,8 @@ func (e *Engine) startHeldPhase(ctx context.Context, tx pgx.Tx, c treeClaim, ste
 //   - and a tree that holds neither starts each claim the hold stopped that no start covers yet,
 //     with no message (openStoppedClaims with 0): the task the tree's last opening gave, or the
 //     task that says the daemon keeps no record of the hold where the record of that opening is
-//     gone or is of an older generation of the root. The log line of each start names the
-//     version that record names, else 0.
+//     gone or is of an older tree run. The log line of each start names the version that record
+//     names, else 0.
 //
 // It reads no gate of its own: the gate of each running tree is the one the boot's read holds
 // (phaseOwners.gates), which nothing the boot writes before this moves, and under `start` no tree
@@ -1042,7 +1046,7 @@ func (e *Engine) workHoldBooted(ctx context.Context, tx pgx.Tx, owners phaseOwne
 			if err := e.store.DeleteWorkHold(ctx, tx, root.Key); err != nil {
 				return err
 			}
-			e.logOnCommit(ctx, "workflow: the boot drops the work hold of a generation of the tree that has ended", "tree", root.Key,
+			e.logOnCommit(ctx, "workflow: the boot drops the work hold of an older tree run", "tree", root.Key,
 				"held", hold.RootGeneration, "generation", root.TreeRun())
 			held = false
 		}
@@ -1110,9 +1114,9 @@ func (e *Engine) openStoppedClaimsIn(ctx context.Context, tx pgx.Tx, tree string
 // covers yet (openHeldClaims), of member alone where member is not "", with no message, and with
 // the task the tree's last opening gave: it reads the tree's record of its hold
 // (record.Store.TreeWorkHold) in this transaction and builds the task from it (heldClaimOpening).
-// Where no such claim stands it reads no record and does nothing. A record of an older generation
-// of the root is the hold of a run that ended, so it is not used, and one line says so. A hold
-// that stands there means the gate holds the tree's work, so it starts nothing and logs one line:
+// Where no such claim stands it reads no record and does nothing. A record of an older tree run
+// is the hold of a run that ended, so it is not used, and one line says so. A hold that stands
+// there means the gate holds the tree's work, so it starts nothing and logs one line:
 // the next opening starts the claim. Where the record keeps no hold of the tree it can use, the
 // task says that the daemon keeps no record of the version that closed the gate. The log line of
 // each start names the version the record names, else version: the version the hold's stop named
@@ -1144,7 +1148,7 @@ func (e *Engine) openStoppedClaims(ctx context.Context, tx pgx.Tx, root record.I
 		return err
 	}
 	if hold != nil && lastOpening(hold, root) == nil {
-		e.logOnCommit(ctx, "workflow: the record of the work hold is of a generation of the tree that has ended; the start of a claim it stopped names no version in its task",
+		e.logOnCommit(ctx, "workflow: the record of the work hold is of an older tree run; the start of a claim it stopped names no version in its task",
 			"tree", root.Tree, "held", hold.RootGeneration, "generation", root.TreeRun())
 		hold = nil
 	}

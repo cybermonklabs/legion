@@ -699,7 +699,7 @@ func TestWorkHoldLeavesAClosedMembersCheckLookAlone(t *testing.T) {
 }
 
 // Under `work` the hold holds no work of a member waiting in verifying for the checks of its goal
-// (record.RunsAgain, cybermonklabs/legion#5975): its production check's looks run there, and a
+// (record.RunsAgain): its production check's looks run there, and a
 // stop of the hold must not cut the checking role's look. Each case closes the gate at version 4
 // while the child runs, its implementer at work in a turn, and the child then merges into
 // verifying with its check open at look 1 on that implementer (entersVerifying); no case opens the

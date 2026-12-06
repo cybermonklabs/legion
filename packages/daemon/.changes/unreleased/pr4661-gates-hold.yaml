@@ -48,10 +48,15 @@ body: |-
   the same look id, without waiting for the gate. Where the hold stopped a worker before its
   retro or look starts, that start ends the hold with its own task alone: no sentence of the
   gate's opening, and not the task of the phase the worker held. A retro that ran when the hold
-  stopped its worker gets its task at the close. The daemon makes no stop of a worker whose
-  issue has left the workflow or entered `verifying`. A stop already under way at the close
-  ends when the retro starts. For every other worker, the issue's own close or park ends the
-  stop: its `issue_close` row, or its linger or park `suspend` row.
+  stopped its worker gets its task at the close.
+  The daemon makes no stop of a worker whose issue has left the workflow or entered `verifying`.
+  The hold's opening starts stopped workers of an issue in `verifying` with a task that contains no phase work.
+  The checking role instead receives its look's task while a look of its production check holds.
+  A merged child's close also leaves its checking role to the look's start.
+  The retro's start ends a stop of the retro's agent.
+  For every other worker outside the workflow, the issue's close or park ends the stop.
+  This includes a root's checking role.
+  These actions use the `issue_close` row or the linger or park `suspend` row.
   The stop is a suspension source
   of its own, `hold`: no rule starts the claim, the daemon keeps its pod, and `legion claims list`
   shows it as `suspended:hold`. A worker the hold stopped stays in Dispatch's role holders of its
