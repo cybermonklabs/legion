@@ -31,6 +31,7 @@ go_test(
     ],  # keep
     embed = [":pglisten"],
     deps = [
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
