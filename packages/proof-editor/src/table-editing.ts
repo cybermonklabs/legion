@@ -74,6 +74,14 @@ import { ySyncPluginKey } from "y-prosemirror";
  *  get their ids. */
 export const DOCUMENT_LOAD_META = "proof-editor:document-load";
 
+/** Whether `transaction`, or the transaction it was appended to, loads a document
+ *  (`DOCUMENT_LOAD_META`). */
+export function isADocumentLoad(transaction: Transaction): boolean {
+  return (
+    (transaction.getMeta("appendedTransaction") ?? transaction).getMeta(DOCUMENT_LOAD_META) === true
+  );
+}
+
 /** Whether prosemirror-tables' `TableMap` finds in `table` no problem but a `missing` slot, which
  *  `fixTables` fills with an empty cell. */
 function tableLacksOnlyCells(table: ProseMirrorNode): boolean {
@@ -83,49 +91,61 @@ function tableLacksOnlyCells(table: ProseMirrorNode): boolean {
   return true;
 }
 
-/** Whether each table in `node`, `node` itself included, lacks nothing but cells: the tables
- *  `fixTables` repairs in a changed node with no old counterpart, every descendant of which
- *  `changedDescendants` hands it through `nodesBetween`. */
-function eachTableLacksOnlyCells(node: ProseMirrorNode): boolean {
-  if (node.type.spec.tableRole === "table") return tableLacksOnlyCells(node);
+/** Calls `visit` with `node`, at `pos`, where it is a table, and else with each table inside it,
+ *  until `visit` answers false; answers whether it went through. */
+function eachTable(
+  node: ProseMirrorNode,
+  pos: number,
+  visit: (table: ProseMirrorNode, pos: number) => boolean
+): boolean {
+  if (node.type.spec.tableRole === "table") return visit(node, pos);
   if (node.inlineContent) return true;
-  for (let i = 0; i < node.childCount; i++) {
-    if (!eachTableLacksOnlyCells(node.child(i))) return false;
+  for (let i = 0, at = pos + 1; i < node.childCount; i++) {
+    const child = node.child(i);
+    if (!eachTable(child, at, visit)) return false;
+    at += child.nodeSize;
   }
   return true;
 }
 
-/** Whether each table that `doc` changed against `before` lacks nothing but cells
- *  (`tableLacksOnlyCells`), true where it changed none. Those are the tables `fixTables` repairs,
- *  found as it finds them with prosemirror-tables' `changedDescendants` (`src/fixtables.ts`),
- *  which it does not export, so its walk is copied here. A child of `doc` is unchanged where it is
- *  `before`'s own node, found among `before`'s children from the one after the last one found
- *  through the second after the child's own index; y-prosemirror brings another writer's change
- *  as a whole new document, which reuses the node of each Yjs type the change did not touch. A
- *  changed table is read and not walked into. Any other changed node is walked against `before`'s
- *  next unfound child where that child has the same markup, and else each table in it is read; a
- *  text block, which holds no table, is not walked. So an unchanged table is not read however
- *  broken it is, as `fixTables` does not repair it. */
-function lacksOnlyCells(before: ProseMirrorNode, doc: ProseMirrorNode): boolean {
-  outer: for (let i = 0, j = 0; i < doc.childCount; i++) {
+/** Calls `visit` with each table `doc` changed against `before`, and the table's position, where
+ *  `doc`'s content starts at `start`, until `visit` answers false; answers whether it went
+ *  through. These are the tables prosemirror-tables' `fixTables` repairs: the walk copies its
+ *  `changedDescendants` (`src/fixtables.ts`), which it does not export. y-prosemirror keeps the
+ *  node of each Yjs type a change did not touch, so a table another writer's change did not
+ *  change is never visited. A changed table is not walked into, which misses nothing: a GFM cell
+ *  holds a paragraph (`cellContent: "paragraph"`), never a table. */
+export function eachChangedTable(
+  before: ProseMirrorNode,
+  doc: ProseMirrorNode,
+  visit: (table: ProseMirrorNode, pos: number) => boolean,
+  start = 0
+): boolean {
+  outer: for (let i = 0, j = 0, pos = start; i < doc.childCount; i++) {
     const child = doc.child(i);
+    const at = pos;
+    pos += child.nodeSize;
     for (let scan = j, end = Math.min(before.childCount, i + 3); scan < end; scan++) {
       if (before.child(scan) === child) {
         j = scan + 1;
         continue outer;
       }
     }
-    if (child.type.spec.tableRole === "table") {
-      if (!tableLacksOnlyCells(child)) return false;
-      continue;
-    }
-    if (child.inlineContent) continue;
     const old = j < before.childCount ? before.child(j) : undefined;
-    if (old?.sameMarkup(child) ? !lacksOnlyCells(old, child) : !eachTableLacksOnlyCells(child)) {
-      return false;
-    }
+    const went =
+      old?.sameMarkup(child) && child.type.spec.tableRole !== "table" && !child.inlineContent
+        ? eachChangedTable(old, child, visit, at + 1)
+        : eachTable(child, at, visit);
+    if (!went) return false;
   }
   return true;
+}
+
+/** Whether each table that `doc` changed against `before`, each one `fixTables` repairs, lacks
+ *  nothing but cells (`tableLacksOnlyCells`), true where it changed none. A table the change did
+ *  not change is not read however broken it is, as `fixTables` does not repair it. */
+function lacksOnlyCells(before: ProseMirrorNode, doc: ProseMirrorNode): boolean {
+  return eachChangedTable(before, doc, tableLacksOnlyCells);
 }
 
 /** Whether the repair waits for this reader's first edit after `transactions`, which took the
@@ -139,8 +159,8 @@ function waitsForAnEdit(
 ): boolean {
   let byAnotherWriter = false;
   for (const transaction of transactions) {
+    if (isADocumentLoad(transaction)) return true;
     const root: Transaction = transaction.getMeta("appendedTransaction") ?? transaction;
-    if (root.getMeta(DOCUMENT_LOAD_META) === true) return true;
     const sync = root.getMeta(ySyncPluginKey) as
       | { isChangeOrigin?: boolean; isUndoRedoOperation?: boolean }
       | undefined;

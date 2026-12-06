@@ -18,12 +18,14 @@
  * same of the first sync of a table whose room holds its header row and no body row, as concurrent
  * deletes of its body rows leave it (`src/table-repair.ts`): the open gives it no body row and
  * writes nothing, and its first edit gives it a body row of empty cells. Another writer's change
- * is no edit of this reader's either: the three rows after them send the same table to an open
- * editor as a peer's Yjs update, and hold that the editor writes nothing back and that the table's
- * first edit repairs it; that the reader's undo of deleting that table, through y-prosemirror's
- * own undo manager, brings it back repaired; and that the editor writes nothing back either where
- * the document also holds a table with no column, which the open left as it is and their change
- * does not change. The table of rows after those (`FIRST_EDITS`, under each
+ * is no edit of this reader's either: the four rows after them send a change to an open editor as
+ * a peer's Yjs update. The first sends the same table, and holds that the editor writes nothing
+ * back and that the table's first edit repairs it; the second, that the reader's undo of deleting
+ * that table, through y-prosemirror's own undo manager, brings it back repaired; the last two,
+ * that the editor writes nothing back where the document also holds a table their change does not
+ * change, which the open left as it is: one with no column, beside the same table, and one whose
+ * room holds its header row and no body row, between the paragraph their change edits and the one
+ * it adds. The table of rows after those (`FIRST_EDITS`, under each
  * of `LOADS`) holds that every table an open editor holds unrepaired is safe to edit: the
  * header-only table and two with a short body row (`table-short-row`,
  * `table-short-row-after-a-full-row`), each after `setMarkdown`, after the first sync and after
@@ -37,7 +39,7 @@
 
 import { expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import type { Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
 import {
   EditorState,
   NodeSelection,
@@ -349,32 +351,45 @@ test("the live document's first sync of a header-only table writes nothing, and 
   );
 });
 
-test("the live document's first sync of a table whose room holds its header row and no body row writes nothing, and the first edit inside it gives it a body row of empty cells", async () => {
-  // The room's state after concurrent deletes of a table's body rows, which the live reader holds
-  // as it is: the table's header row and no body row, between two paragraphs. `create` checks no
-  // content, and the schema's own check refuses a table with no body row. Each block carries an
-  // id, as the server stamps every block of a room, so the block-id plugin stamps none of them at
-  // the edit.
-  const { schema } = await createHeadlessProof({ blockSchema: serverBlockSchema });
-  const { paragraph, table, table_header, table_header_row } = schema.nodes;
-  const block = (text: string) => paragraph.create(null, schema.text(text));
+/** A maker of a paragraph that holds `text`. */
+type Paragraphs = (text: string) => ProseMirrorNode;
+
+/** A room as the server holds it, which an editor opened on it builds at its first sync: the
+ *  blocks `blocks` makes, given a maker of `schema`'s paragraphs, each stamped with its id, as the
+ *  server stamps every block of a room, so the block-id plugin stamps none of them. */
+function stampedRoom(schema: Schema, blocks: (paragraph: Paragraphs) => ProseMirrorNode[]): Y.Doc {
+  const paragraph: Paragraphs = (text) => schema.nodes.paragraph.create(null, schema.text(text));
   const ydoc = new Y.Doc();
   prosemirrorToYXmlFragment(
-    withBlockIds(
-      schema.topNodeType.create(null, [
-        block("Start."),
-        table.create(
-          null,
-          table_header_row.create(null, [
-            table_header.create(null, block("h1")),
-            table_header.create(null, block("h2")),
-          ])
-        ),
-        block("End."),
-      ])
-    ),
+    withBlockIds(schema.topNodeType.create(null, blocks(paragraph))),
     ydoc.getXmlFragment("prosemirror")
   );
+  return ydoc;
+}
+
+/** A table of `schema` whose header row holds `h1` and `h2` and which has no body row
+ *  (`HEADER_ROW_ALONE`), its cells' paragraphs made by `paragraph`. `create` checks no content,
+ *  and the schema's own check refuses a table with no body row. */
+function headerRowAloneTable(schema: Schema, paragraph: Paragraphs): ProseMirrorNode {
+  const { table, table_header, table_header_row } = schema.nodes;
+  return table.create(
+    null,
+    table_header_row.create(null, [
+      table_header.create(null, paragraph("h1")),
+      table_header.create(null, paragraph("h2")),
+    ])
+  );
+}
+
+test("the live document's first sync of a table whose room holds its header row and no body row writes nothing, and the first edit inside it gives it a body row of empty cells", async () => {
+  // The room's state after concurrent deletes of a table's body rows, which the live reader holds
+  // as it is: the table's header row and no body row, between two paragraphs.
+  const { schema } = await createHeadlessProof({ blockSchema: serverBlockSchema });
+  const ydoc = stampedRoom(schema, (paragraph) => [
+    paragraph("Start."),
+    headerRowAloneTable(schema, paragraph),
+    paragraph("End."),
+  ]);
   // Counted from before the editor exists, so a write of the build itself is counted too.
   const updates = countUpdates(ydoc);
   await withMarksEditor(
@@ -418,16 +433,18 @@ test("the live document's first sync of a table whose room holds its header row 
   );
 });
 
-/** Puts the blocks of `tree` at the end of the editor's document `ydoc`, or at its `start`, as
- *  another writer's change, as an agent's write through the API reaches the room: a peer brought
- *  up to date with `ydoc` inserts them in one transaction, which makes `alongside`'s change of
- *  the peer's fragment too where one is given, and `ydoc` takes what the peer holds that it
- *  lacks. */
+/** Puts the blocks of `tree` at the end of the editor's document `ydoc`, or at its start where `at`
+ *  is `"start"`, as another writer's change, as an agent's write through the API reaches the room:
+ *  a peer brought up to date with `ydoc` inserts them in one transaction, which makes
+ *  `alongside`'s change of the peer's fragment too where one is given, and `ydoc` takes what the
+ *  peer holds that it lacks. */
 function appendAsAnotherWriter(
   ydoc: Y.Doc,
   tree: ProseMirrorNode,
-  at: "end" | "start" = "end",
-  alongside?: (fragment: Y.XmlFragment) => void
+  {
+    at = "end",
+    alongside,
+  }: { at?: "end" | "start"; alongside?: (fragment: Y.XmlFragment) => void } = {}
 ) {
   const peer = new Y.Doc();
   Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
@@ -444,6 +461,17 @@ function appendAsAnotherWriter(
     fragment.insert(at === "start" ? 0 : fragment.length, blocks);
   });
   Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(ydoc)));
+}
+
+/** Another writer's edit of the room's first block, `Start.`, into `Started.`, as
+ *  `appendAsAnotherWriter`'s `alongside`. */
+function startIntoStarted(fragment: Y.XmlFragment): void {
+  const start = fragment.get(0);
+  const text = start instanceof Y.XmlElement ? start.get(0) : undefined;
+  if (!(text instanceof Y.XmlText)) {
+    throw new Error("the room's first block holds no text for the other writer to edit");
+  }
+  text.insert("Start".length, "ed");
 }
 
 test("a header-only table another writer sends to the open editor writes nothing back, and the first edit inside it repairs the empty body row", async () => {
@@ -529,24 +557,16 @@ test("a reader's undo, through y-prosemirror's undo manager, of deleting a heade
 
 test("a header-only table another writer sends beside a table with no column, which the open left and their change does not change, writes nothing back", async () => {
   const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
-  const { schema } = engine;
-  const { paragraph, table, table_header_row, table_row } = schema.nodes;
-  const block = (text: string) => paragraph.create(null, schema.text(text));
-  // The room's state as the server holds it, each block with its id: a table with no column, an
-  // empty header row and an empty body row, among paragraphs. `TableMap` reads it as zero-sized,
-  // which `fixTables` mends by removing the table, and the open, a load, leaves it as it is.
-  const ydoc = new Y.Doc();
-  prosemirrorToYXmlFragment(
-    withBlockIds(
-      schema.topNodeType.create(null, [
-        block("Start."),
-        table.create(null, [table_header_row.create(), table_row.create()]),
-        block("Middle."),
-        block("End."),
-      ])
-    ),
-    ydoc.getXmlFragment("prosemirror")
-  );
+  const { table, table_header_row, table_row } = engine.schema.nodes;
+  // The room's state as the server holds it: a table with no column, an empty header row and an
+  // empty body row, among paragraphs. `TableMap` reads it as zero-sized, which `fixTables` mends
+  // by removing the table, and the open, a load, leaves it as it is.
+  const ydoc = stampedRoom(engine.schema, (paragraph) => [
+    paragraph("Start."),
+    table.create(null, [table_header_row.create(), table_row.create()]),
+    paragraph("Middle."),
+    paragraph("End."),
+  ]);
   // Counted from before the editor exists, so a write of the build itself is counted too.
   const updates = countUpdates(ydoc);
   await withMarksEditor(
@@ -561,19 +581,9 @@ test("a header-only table another writer sends beside a table with no column, wh
       // corpus's header-only table after `End.`. y-prosemirror brings it to the editor as a whole
       // new document that keeps the node of each block the change did not touch, the table with
       // no column among them.
-      appendAsAnotherWriter(
-        ydoc,
-        engine.parseMarkdown(headerOnlyTable().markdown),
-        "end",
-        (fragment) => {
-          const start = fragment.get(0);
-          const text = start instanceof Y.XmlElement ? start.get(0) : undefined;
-          if (!(text instanceof Y.XmlText)) {
-            throw new Error("the room's first block holds no text for the other writer to edit");
-          }
-          text.insert("Start".length, "ed");
-        }
-      );
+      appendAsAnotherWriter(ydoc, engine.parseMarkdown(headerOnlyTable().markdown), {
+        alongside: startIntoStarted,
+      });
       // Their change is the one update the Yjs document takes from them; any other is this
       // editor's.
       const writtenBack = () => updates() - 1;
@@ -592,6 +602,59 @@ test("a header-only table another writer sends beside a table with no column, wh
       ).toEqual({
         first: "Started.",
         tables: [NO_COLUMN, UNREPAIRED],
+        writtenBack: { afterTheChange: 0, afterTheCaretMove: 0 },
+      });
+    },
+    { access: "edit", blockSchema: serverBlockSchema }
+  );
+});
+
+test("another writer's change around a table whose room holds its header row and no body row, which the open left and their change does not change, writes nothing back", async () => {
+  const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
+  const { schema } = engine;
+  // The room's state as the server holds it: the table's header row and no body row, among
+  // paragraphs, which the open, a load, leaves as it is.
+  const ydoc = stampedRoom(schema, (paragraph) => [
+    paragraph("Start."),
+    headerRowAloneTable(schema, paragraph),
+    paragraph("Middle."),
+    paragraph("End."),
+  ]);
+  // Counted from before the editor exists, so a write of the build itself is counted too.
+  const updates = countUpdates(ydoc);
+  await withMarksEditor(
+    ydoc,
+    ({ view }) => {
+      expect(
+        { tables: rowsOfEachTable(view.state.doc), yjsUpdates: updates() },
+        "the first sync gave the table a body row the room does not hold, or wrote to the Yjs document, so no unchanged table with no body row stands inside the other writer's change"
+      ).toEqual({ tables: [HEADER_ROW_ALONE], yjsUpdates: 0 });
+
+      // One peer's transaction, so one Yjs update: it edits `Start.` into `Started.` and puts a
+      // paragraph after `End.`, so the table lies between the first block their change changed and
+      // the last. y-prosemirror brings it to the editor as a whole new document that keeps the
+      // node of each block the change did not touch, the table among them.
+      appendAsAnotherWriter(ydoc, engine.parseMarkdown("After."), { alongside: startIntoStarted });
+      // Their change is the one update the Yjs document takes from them; any other is this
+      // editor's.
+      const writtenBack = () => updates() - 1;
+      const afterTheChange = writtenBack();
+      // A transaction that only moves the caret, at which the binding writes a repair the editor
+      // made of their change and the Yjs document does not hold.
+      view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
+
+      expect(
+        {
+          first: view.state.doc.firstChild?.textContent,
+          last: view.state.doc.lastChild?.textContent,
+          tables: rowsOfEachTable(view.state.doc),
+          writtenBack: { afterTheChange, afterTheCaretMove: writtenBack() },
+        },
+        "the editor gave the table, which the other writer's change did not change, a body row of empty cells, or wrote back to the Yjs document as their change arrived or at the caret move after it, neither of them an edit; or their change did not arrive as one that edits Start. and adds a paragraph after End."
+      ).toEqual({
+        first: "Started.",
+        last: "After.",
+        tables: [HEADER_ROW_ALONE],
         writtenBack: { afterTheChange: 0, afterTheCaretMove: 0 },
       });
     },
@@ -823,7 +886,7 @@ const LOADS: {
       } else {
         Y.applyUpdate(ydoc, Buffer.from(table.yjsUpdate, "base64"));
       }
-      appendAsAnotherWriter(ydoc, engine.parseMarkdown(SENTINEL_INITIAL_TEXT), "start");
+      appendAsAnotherWriter(ydoc, engine.parseMarkdown(SENTINEL_INITIAL_TEXT), { at: "start" });
       if (after !== undefined) appendAsAnotherWriter(ydoc, engine.parseMarkdown(after));
       // Counted from before the editor exists, so a write of the build itself is counted too.
       const updates = countUpdates(ydoc);
