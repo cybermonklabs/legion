@@ -1235,17 +1235,15 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 // refusal ends.
 const gatewayClassPace = 5 * time.Second
 
-// gatewayClass is the run of a gateway_class row (D7 of dispatch://INFRA-7650): one write of its
-// target's mark through the runtime (marks), which reads the target's Sandbox and then what the
-// target wants, writes by D4's rule and logs each attempt's line itself, so the run adds none. The
-// run acts on the write's answer in the transaction that finishes the row (finishGatewayClass):
-// written, nothing to write and gone finish it; a target that named no uid (unpinned) finishes it
-// and queues a row naming the uid the write read, due at once, so every patch of the mark is
-// fenced to the Sandbox one read pinned; and a refusal, or an answer lost, finishes it and queues
-// one more row naming the uid the try read, due gatewayClassPace later. Each row queued so is a
-// fresh write of its target and carries nothing of the try before it. A runtime that writes no
-// mark (marks nil: tmux) finishes the row with no act. A write whose read failed is the row's
-// error, which settle retries on the outbox's backoff, as it retries every row's.
+// gatewayClass runs one write of its target's mark through the runtime (marks), which reads the
+// Sandbox and the class its target wants and logs the attempt itself. The run acts on the answer
+// in the transaction that finishes the row (finishGatewayClass): written, nothing to write and
+// gone finish it; a target naming no uid queues a follow-up pinned to the uid the write read,
+// due at once; and a refusal, or an answer lost, queues a follow-up naming that uid, due
+// gatewayClassPace later. Enqueue merges a follow-up into any unfinished row of the same payload
+// at the earlier due time, so repeated triggers do not start separate retry chains.
+// A runtime that writes no mark (marks nil: tmux) finishes the row with no act. A write whose read
+// failed is the row's error, which settle retries on the outbox's backoff.
 func (r *outbox) gatewayClass(ctx context.Context, row record.OutboxRow, payload record.GatewayClass) error {
 	if r.marks == nil {
 		r.finishGatewayClass(ctx, row, nil)
@@ -1277,14 +1275,15 @@ func (r *outbox) gatewayClass(ctx context.Context, row record.OutboxRow, payload
 }
 
 // finishGatewayClass finishes row under its lease and queues following, where the write's answer
-// asks for one, in the same transaction, so the row ends and the next write of its target is
-// queued together or neither: through the outbox's records (projectRecords), whose commit hook
-// wakes following's lane as the finish commits. The write ran, so the finish runs on a context of
-// its own once the daemon's stop has ended ctx (settleContext). A finish that does not commit is
-// logged and leaves the row leased, as settle leaves every row whose finish failed: its lease
-// lapses and the sweep runs it again, a fresh write of its target. A row another runner leases now
-// is that runner's to finish. It answers nothing: what became of the row is in the outbox and the
-// log, and settle, which finishes no gateway_class row, has nothing to record.
+// asks for one, in the same transaction. A row queued again during its run is freed rather than
+// deleted by FinishLeasedOutbox: Enqueue then merges following into that freed row at the earlier
+// due time. Otherwise the finish deletes row and following inserts or merges with another
+// unfinished row of its payload. The outbox's records (projectRecords) wake following's lane
+// when the transaction commits.
+// The write ran, so the finish uses its own context after the daemon's stop ends ctx
+// (settleContext). A finish that does not commit is logged and leaves the row leased: its lease
+// lapses and the sweep runs it again. A row another runner leases now is that runner's to finish.
+// It answers nothing: the outbox and log record the result, and settle finishes no gateway_class row.
 func (r *outbox) finishGatewayClass(ctx context.Context, row record.OutboxRow, following *record.OutboxRow) {
 	finishing, cancel := settleContext(ctx)
 	defer cancel()

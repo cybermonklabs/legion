@@ -1,6 +1,6 @@
 -- 20261204093820_gateway_class.up.sql — the fencing counter of each issue's gateway-class mark
 -- (issues.gateway_class_seq) and the outbox kind that writes the mark onto a Sandbox pod template
--- (gateway_class, dispatch://INFRA-7650).
+-- (gateway_class), kept to one unfinished row per issue and payload.
 --
 -- Legion's daemon marks each controller pod and each pod of an issue that resolves to P0
 -- (record.Issue.StartsNow) with the pod-template label `legion.dev/gateway-class: high`, fenced by
@@ -16,20 +16,28 @@
 -- The outbox kind `gateway_class` is inserted into outbox_kinds so the outbox's foreign key
 -- (20261203030347_outbox_kinds) admits its rows, which run on their own lane (LaneGatewayClass)
 -- without waiting behind lifecycle work or project pauses.
+-- The unique partial index outbox_gateway_class_payload_unique holds gateway_class rows to one per
+-- issue and payload, including the target's Sandbox uid. Repeated triggers move that row's next_at
+-- to the earlier due time and mark a running lease queued again, instead of adding retry chains.
+-- The index is added only where it is missing, so applying this file again keeps the same schema.
 --
 -- There is no down file. This directory keeps none, so the way back is the one transaction that
 -- closes this header, its last paragraph (migrations.WayBack), run with every daemon of the
 -- database stopped and before the earlier image is pinned, through psql '<postgres_dsn>' -X -v
 -- ON_ERROR_STOP=1. It deletes the queued gateway_class outbox rows first, since the foreign key
 -- refuses the delete of a kind a row still carries, then deletes the kind's row from outbox_kinds,
--- drops issues.gateway_class_seq, and deletes this migration's schema_version row so a later roll
--- forward applies this file again. Each statement runs again with no error.
+-- drops outbox_gateway_class_payload_unique and issues.gateway_class_seq, and deletes this
+-- migration's schema_version row so a later roll forward applies this file again. Each statement
+-- runs again with no error.
 --
 -- begin;
 -- delete from outbox where kind = 'gateway_class';
 -- delete from outbox_kinds where kind = 'gateway_class';
+-- drop index if exists outbox_gateway_class_payload_unique;
 -- alter table issues drop column if exists gateway_class_seq;
 -- delete from schema_version where version = 20261204093820;
 -- commit;
 alter table issues add column if not exists gateway_class_seq bigint not null default 1;
 insert into outbox_kinds (kind) values ('gateway_class') on conflict do nothing;
+create unique index if not exists outbox_gateway_class_payload_unique
+  on outbox (issue, payload) where kind = 'gateway_class';

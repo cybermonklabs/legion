@@ -7,6 +7,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -31,10 +33,13 @@ var errMarkRefused = errors.New("Kubernetes refused the launch's write of the ga
 // a create whose answer was lost), and then fails the try.
 type refusedLaunches struct {
 	*timedMarks
-	uid      string
-	mu       sync.Mutex
-	refused  func(context.Context, runtime.GatewayClassTarget)
-	launches []runtime.GatewayClassTarget
+	uid          string
+	mu           sync.Mutex
+	refused      func(context.Context, runtime.GatewayClassTarget)
+	launches     []runtime.GatewayClassTarget
+	writeStarted chan struct{}
+	allowWrites  chan struct{}
+	startWrite   sync.Once
 }
 
 func (r *refusedLaunches) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
@@ -45,6 +50,17 @@ func (r *refusedLaunches) Resume(ctx context.Context, _ *runtime.Locator, spec r
 	return runtime.Locator{}, r.refuse(ctx, spec)
 }
 
+// WriteGatewayClass holds the first run under its lease until every launch trigger is queued.
+func (r *refusedLaunches) WriteGatewayClass(ctx context.Context, target runtime.GatewayClassTarget) (runtime.GatewayClassWrite, error) {
+	r.startWrite.Do(func() { close(r.writeStarted) })
+	select {
+	case <-r.allowWrites:
+		return r.timedMarks.WriteGatewayClass(ctx, target)
+	case <-ctx.Done():
+		return runtime.GatewayClassWrite{}, ctx.Err()
+	}
+}
+
 func (r *refusedLaunches) refuse(ctx context.Context, spec runtime.SpawnSpec) error {
 	target := runtime.GatewayClassTarget{Issue: spec.Issue, SandboxUID: r.uid}
 	if spec.Role == claim.RoleController {
@@ -52,9 +68,17 @@ func (r *refusedLaunches) refuse(ctx context.Context, spec runtime.SpawnSpec) er
 	}
 	r.mu.Lock()
 	r.launches = append(r.launches, target)
+	first := len(r.launches) == 1
 	refused := r.refused
 	r.mu.Unlock()
 	refused(ctx, target)
+	if first {
+		select {
+		case <-r.writeStarted:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	return errMarkRefused
 }
 
@@ -68,7 +92,8 @@ func (r *refusedLaunches) told() int {
 // launchMarkRig is the booted daemon (markBoot) over refusedLaunches.
 type launchMarkRig struct {
 	*markBoot
-	launches *refusedLaunches
+	launches      *refusedLaunches
+	releaseWrites func()
 }
 
 // newLaunchMarkRig boots the daemon over a runtime whose launches name uid, launching the
@@ -79,7 +104,24 @@ func newLaunchMarkRig(t *testing.T, uid string, controller bool) *launchMarkRig 
 	if controller {
 		boot.cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	}
-	r := &launchMarkRig{markBoot: boot, launches: &refusedLaunches{timedMarks: boot.rt, uid: uid}}
+	r := &launchMarkRig{markBoot: boot, launches: &refusedLaunches{
+		timedMarks: boot.rt, uid: uid, writeStarted: make(chan struct{}), allowWrites: make(chan struct{}),
+	}}
+	r.releaseWrites = sync.OnceFunc(func() { close(r.launches.allowWrites) })
+	t.Cleanup(r.releaseWrites)
+	// BEFORE INSERT records every requested due time, including inserts the upsert coalesces.
+	if _, err := r.st.Pool().Exec(context.Background(), `
+		create table gateway_launch_triggers (payload jsonb not null, next_at timestamptz not null);
+		create function gateway_launch_triggers() returns trigger language plpgsql as $$
+		begin
+			if new.kind = 'gateway_class' then
+				insert into gateway_launch_triggers (payload, next_at) values (new.payload, new.next_at);
+			end if;
+			return new;
+		end $$;
+		create trigger gateway_launch_triggers before insert on outbox for each row execute function gateway_launch_triggers();`); err != nil {
+		t.Fatalf("record the gateway-class triggers' requested times: %v", err)
+	}
 	r.o = fakeRuntime(r.launches, &built{})
 	r.o.workflowTokens = &workflowTokenRecorder{}
 	r.o.githubAPI = admissionIssuesGitHub(t)
@@ -125,6 +167,42 @@ func (r *launchMarkRig) awaitFailed(token claim.Token) {
 	if told := r.launches.told(); told != r.cfg.LaunchFailureLimit {
 		r.t.Fatalf("%d launches told of a mark, want one a try of the budget of %d", told, r.cfg.LaunchFailureLimit)
 	}
+	r.requireQueuedLaunchRows()
+	r.releaseWrites()
+}
+
+// requireQueuedLaunchRows reads the queue while its first run is held and every try has called
+// back. All tries of these rigs name one payload: the issue or controller, with the launch's uid
+// or no uid for a create. The queue must hold exactly that row at the earliest requested time.
+func (r *launchMarkRig) requireQueuedLaunchRows() {
+	r.t.Helper()
+	r.launches.mu.Lock()
+	targets := r.launches.launches
+	r.launches.mu.Unlock()
+	want := runtime.GatewayClassTarget{Issue: targets[0].Issue, Controller: targets[0].Controller, SandboxUID: r.launches.uid}
+	for i, target := range targets {
+		if target != want {
+			r.t.Fatalf("launch %d called back with %+v, want %+v", i+1, target, want)
+		}
+	}
+	rows := gatewayRows(r.t, r.st.Pool())
+	if len(rows) != 1 || runtime.GatewayClassTarget(rows[0].target) != want {
+		r.t.Fatalf("the %d launch callbacks left %+v, want exactly one queued row of %+v", len(targets), rows, want)
+	}
+	payload, err := json.Marshal(record.GatewayClass(want))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var triggers int
+	var earliest time.Time
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*), min(next_at)
+		from gateway_launch_triggers where payload = $1::jsonb`, string(payload)).Scan(&triggers, &earliest); err != nil {
+		r.t.Fatalf("read the launch triggers of %+v: %v", want, err)
+	}
+	if triggers != r.cfg.LaunchFailureLimit || !rows[0].nextAt.Equal(earliest) {
+		r.t.Fatalf("queued row %+v follows %d triggers, want %d triggers and the earliest next_at %s",
+			rows[0], triggers, r.cfg.LaunchFailureLimit, earliest)
+	}
 }
 
 // rowKeys is the key of every gateway_class row the daemon queued for target, by the uid it
@@ -161,14 +239,16 @@ func (r *launchMarkRig) writesTo(target runtime.GatewayClassTarget) []timedWrite
 	return to
 }
 
-// awaitPaced waits until the fake was asked writes of target past the budget's own rows, each
-// row's follow-up gatewayClassPace after the refusal before it: the row and its follow-ups go on at
-// their pace while the fake refuses.
+// awaitPaced waits for twice the launch budget's writes and their committed follow-up rows,
+// so the retries demonstrably continue at their own pace after the launch budget is spent.
 func (r *launchMarkRig) awaitPaced(target runtime.GatewayClassTarget) {
 	r.t.Helper()
 	budget := r.cfg.LaunchFailureLimit
 	testwait.Eventually(r.t, "follow-ups of the refused rows of "+target.Issue, func() bool {
 		return len(r.writesTo(target)) >= 2*budget
+	})
+	testwait.Eventually(r.t, "the follow-ups' inserts committed for "+target.Issue, func() bool {
+		return len(r.rowKeys(target)) >= 2*budget
 	})
 	writes := r.writesTo(target)
 	if paced := writes[len(writes)-1].at.Sub(writes[0].at); paced < gatewayClassPace-time.Second {
@@ -259,11 +339,11 @@ func TestAMarkTheLaunchCouldNotWriteStaysDue(t *testing.T) {
 		r.boot()
 		r.spawnFailing(key)
 		asked := r.awaitSettled(target)
-		if asked != r.cfg.LaunchFailureLimit {
-			t.Fatalf("%d writes of %+v, want one for each try's row, each finding no Sandbox", asked, target)
+		if asked != 2 {
+			t.Fatalf("%d writes of %+v, want the held run and its queued-again run, each finding no Sandbox", asked, target)
 		}
-		if keys := r.rowKeys(runtime.GatewayClassTarget{Issue: key}); len(keys) != r.cfg.LaunchFailureLimit {
-			t.Fatalf("%d rows of %s naming no uid, want one a try and no follow-up", len(keys), key)
+		if keys := r.rowKeys(runtime.GatewayClassTarget{Issue: key}); len(keys) != 1 {
+			t.Fatalf("%d rows of %s naming no uid, want one coalesced row and no follow-up", len(keys), key)
 		}
 	})
 
@@ -287,11 +367,11 @@ func TestAMarkTheLaunchCouldNotWriteStaysDue(t *testing.T) {
 				r.boot()
 				r.spawnFailing(key)
 				r.awaitSettled(pinned)
-				if got := len(r.writesTo(pinned)); got != r.cfg.LaunchFailureLimit {
-					t.Fatalf("%d writes pinned to %s, want one for each try's row", got, tc.found)
+				if got := len(r.writesTo(pinned)); got != 1 {
+					t.Fatalf("%d writes pinned to %s, want one coalesced follow-up of the unpinned runs", got, tc.found)
 				}
-				if keys := r.rowKeys(pinned); len(keys) != r.cfg.LaunchFailureLimit {
-					t.Fatalf("%d rows pinned to %s, want one for each row that named no uid", len(keys), tc.found)
+				if keys := r.rowKeys(pinned); len(keys) != 1 {
+					t.Fatalf("%d rows pinned to %s, want one coalesced follow-up of the unpinned runs", len(keys), tc.found)
 				}
 				if status, _ := r.d.request(http.MethodGet, "/legion/v1/state", nil, false); status != http.StatusOK {
 					t.Fatalf("GET the state = %d after the rows ended", status)

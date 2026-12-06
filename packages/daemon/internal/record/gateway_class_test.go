@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -249,6 +250,138 @@ func TestAWriteThatMovesAnIssueToOrFromP0QueuesItsGatewayClassRow(t *testing.T) 
 			}
 		}
 	})
+}
+
+// Repeated triggers of one payload keep one row, at the earliest time any trigger requested.
+// Both enqueue entry points keep the same rule, including an explicitly supplied creation time.
+func TestGatewayClassEnqueuesKeepOnePayloadAtTheEarlierTime(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"enqueue", "enqueue with created_at", "enqueue id"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			st := migratedStore(t)
+			records := NewStore()
+			now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+			var firstID int64
+			for i, due := range []time.Time{now.Add(time.Minute), now, now.Add(2 * time.Minute)} {
+				row, err := NewOutboxRow("LEGION-208", GatewayClass{Issue: "LEGION-208", SandboxUID: "uid-1"}, due)
+				must(t, err)
+				if mode == "enqueue with created_at" {
+					row.CreatedAt = now.Add(-time.Minute)
+				}
+				inTx(t, st, func(tx pgx.Tx) {
+					if mode != "enqueue id" {
+						must(t, records.Enqueue(ctx, tx, row))
+						return
+					}
+					id, err := records.EnqueueID(ctx, tx, row)
+					must(t, err)
+					if i == 0 {
+						firstID = id
+					} else if id != firstID {
+						t.Errorf("enqueue %d returned row %d, want the existing row %d", i+1, id, firstID)
+					}
+				})
+			}
+			var count int
+			var nextAt time.Time
+			must(t, st.Pool().QueryRow(ctx, `select count(*), min(next_at) from outbox where kind = 'gateway_class'`).Scan(&count, &nextAt))
+			if count != 1 || !nextAt.Equal(now) {
+				t.Fatalf("repeated payload left %d rows, earliest due at %s, want one due at %s", count, nextAt, now)
+			}
+		})
+	}
+}
+
+// A trigger during a leased run marks that same row queued again without releasing its lease.
+// Finishing that run frees the row due at once instead of deleting the later trigger.
+func TestGatewayClassEnqueuedDuringItsRunIsFreedByItsFinish(t *testing.T) {
+	t.Parallel()
+	for _, withID := range []bool{false, true} {
+		t.Run(fmt.Sprintf("enqueue id %t", withID), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			st := migratedStore(t)
+			records := NewStore()
+			now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+			row, err := NewOutboxRow("LEGION-208", GatewayClass{Issue: "LEGION-208", SandboxUID: "uid-1"}, now)
+			must(t, err)
+			var running OutboxRow
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.Enqueue(ctx, tx, row))
+				var id int64
+				must(t, tx.QueryRow(ctx, `select id from outbox where kind = 'gateway_class'`).Scan(&id))
+				var claimed bool
+				running, claimed, err = records.ClaimRow(ctx, tx, id, now, time.Minute)
+				must(t, err)
+				if !claimed {
+					t.Fatal("the gateway-class lane did not claim its due row")
+				}
+			})
+			row.NextAt = now.Add(time.Minute)
+			for range 2 {
+				inTx(t, st, func(tx pgx.Tx) {
+					if withID {
+						id, err := records.EnqueueID(ctx, tx, row)
+						must(t, err)
+						if id != running.ID {
+							t.Errorf("enqueue returned row %d, want running row %d", id, running.ID)
+						}
+					} else {
+						must(t, records.Enqueue(ctx, tx, row))
+					}
+				})
+			}
+			read := func() OutboxRow {
+				t.Helper()
+				rows, err := st.Pool().Query(ctx, `select `+outboxColumns+` from outbox where kind = 'gateway_class'`)
+				must(t, err)
+				held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (OutboxRow, error) { return scanOutbox(row) })
+				must(t, err)
+				if len(held) != 1 {
+					t.Fatalf("the payload has %d rows, want one", len(held))
+				}
+				return held[0]
+			}
+			marked := read()
+			if marked.ID != running.ID || marked.LeaseToken != running.LeaseToken+queuedAgainMark || marked.LeaseUntil == nil {
+				t.Fatalf("queued-again row = %+v, want running row %d with its lease marked once", marked, running.ID)
+			}
+			inTx(t, st, func(tx pgx.Tx) {
+				held, err := records.OutboxLeased(ctx, tx, running.ID, running.LeaseToken)
+				must(t, err)
+				if !held {
+					t.Fatal("the queued-again mark stopped the running lane from holding its lease")
+				}
+				must(t, records.FinishLeasedOutbox(ctx, tx, running.ID, running.LeaseToken))
+			})
+			freed := read()
+			if freed.ID != running.ID || freed.LeaseToken != "" || freed.LeaseUntil != nil ||
+				freed.Attempts != 0 || freed.LastError != "" || freed.NextAt.After(now) {
+				t.Fatalf("finished row = %+v, want row %d freed and due at once", freed, running.ID)
+			}
+		})
+	}
+}
+
+// A replacement Sandbox has its own payload even when its target is unchanged.
+func TestGatewayClassEnqueuesKeepDifferentSandboxUIDsApart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	now := time.Now().UTC()
+	for _, uid := range []string{"uid-1", "uid-2"} {
+		row, err := NewOutboxRow("LEGION-208", GatewayClass{Issue: "LEGION-208", SandboxUID: uid}, now)
+		must(t, err)
+		inTx(t, st, func(tx pgx.Tx) { must(t, records.Enqueue(ctx, tx, row)) })
+	}
+	var count int
+	must(t, st.Pool().QueryRow(ctx, `select count(*) from outbox where kind = 'gateway_class'`).Scan(&count))
+	if count != 2 {
+		t.Fatalf("two Sandbox uids left %d rows, want two", count)
+	}
 }
 
 // RaiseGatewayClass raises an issue record's fencing counter past a template's counter only when

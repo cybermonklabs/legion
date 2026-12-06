@@ -581,6 +581,79 @@ func TestAGatewayClassRowRetriesAtItsOwnPaceUntilItLandsOrTheSandboxIsGone(t *te
 	})
 }
 
+// Two triggers that read the same Sandbox uid after refused writes share one queued follow-up.
+// The second refusal must not delay the follow-up the first refusal already queued.
+func TestGatewayClassRefusedTriggersKeepOneQueuedRow(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	rig := newGatewayRowRig(t)
+	rt := fake.NewRuntime()
+	rig.runner.marks = rt
+	rt.ScriptGatewayClassWrite(runtime.GatewayClassTarget{Issue: key},
+		runtime.GatewayClassWrite{Outcome: runtime.GatewayClassRefused, SandboxUID: "uid-read"}, nil)
+
+	started := rig.clock.Now()
+	rig.queue(t, record.GatewayClass{Issue: key, SandboxUID: "uid-first-trigger"})
+	rig.drain(t)
+	rig.clock.advance(time.Second)
+	rig.queue(t, record.GatewayClass{Issue: key, SandboxUID: "uid-second-trigger"})
+	rig.drain(t)
+
+	if calls := rt.CallsOf("WriteGatewayClass"); len(calls) != 2 {
+		t.Fatalf("two triggers made %d writes, want two refused writes", len(calls))
+	}
+	rows := gatewayRows(t, rig.pool)
+	if len(rows) != 1 {
+		t.Fatalf("two refused triggers left %d gateway_class rows: %+v, want one queued follow-up", len(rows), rows)
+	}
+	follow := rows[0]
+	if follow.target != (record.GatewayClass{Issue: key, SandboxUID: "uid-read"}) ||
+		follow.leased || follow.attempts != 0 || !follow.nextAt.Equal(started.Add(gatewayClassPace)) {
+		t.Fatalf("coalesced follow-up = %+v, want uid-read unleased and due at %s", follow, started.Add(gatewayClassPace))
+	}
+}
+
+// A refused run queued again under its lease frees the row before enqueueing its follow-up.
+// That follow-up merges into the freed row and keeps the trigger due at once.
+func TestGatewayClassRefusedFollowUpKeepsATriggerQueuedDuringItsRun(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const key = "LEGION-208"
+	target := record.GatewayClass{Issue: key, SandboxUID: "uid-read"}
+	rig := newGatewayRowRig(t)
+	rt := fake.NewRuntime()
+	rig.runner.marks = rt
+	rt.ScriptGatewayClassWrite(runtime.GatewayClassTarget{Issue: key},
+		runtime.GatewayClassWrite{Outcome: runtime.GatewayClassRefused, SandboxUID: target.SandboxUID}, nil)
+	rig.queue(t, target)
+	queued := gatewayRows(t, rig.pool)[0]
+	var running record.OutboxRow
+	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var claimed bool
+		var err error
+		running, claimed, err = rig.runner.records.ClaimRow(ctx, tx, queued.id, rig.clock.Now(), time.Minute)
+		if err == nil && !claimed {
+			t.Fatal("the gateway-class lane did not claim its due row")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rig.queue(t, target)
+	if err := rig.runner.gatewayClass(ctx, running, target); err != nil {
+		t.Fatal(err)
+	}
+	rows := gatewayRows(t, rig.pool)
+	if len(rows) != 1 {
+		t.Fatalf("the refused run queued again left %+v, want one freed row", rows)
+	}
+	follow := rows[0]
+	if follow.id != queued.id || follow.target != target || follow.leased || follow.attempts != 0 ||
+		!follow.nextAt.Equal(rig.clock.Now()) {
+		t.Fatalf("follow-up = %+v, want the original row %d freed and due at once", follow, queued.id)
+	}
+}
+
 // Every gateway_class row is keyed so the project's own outbox runs it: the row of an issue of the
 // project by the issue, and the rows of the controller, of an operator's spawn of another project's
 // key and of a Sandbox named by its name by the bare project key. Each is queued (no refusal of

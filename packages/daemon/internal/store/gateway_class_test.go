@@ -138,11 +138,12 @@ func TestTheGatewayClassReadIsTheRecordsStartsNow(t *testing.T) {
 	}
 }
 
-// The gateway-class migration adds issues.gateway_class_seq with default 1 and inserts
-// gateway_class into outbox_kinds. Pre-existing P0 and P1 records and records inserted after it
-// each start at counter 1. Its way back (the header's last paragraph, migrations.WayBack) deletes
-// queued gateway_class rows, removes the kind from outbox_kinds, drops the column and deletes its
-// version row, and runs again with no error; the roll forward applies the migration again cleanly.
+// The gateway-class migration adds issues.gateway_class_seq with default 1, inserts
+// gateway_class into outbox_kinds and keeps one outbox row per issue and payload with a unique
+// partial index. Pre-existing P0 and P1 records and records inserted after it each start at
+// counter 1. Its way back deletes queued gateway_class rows, removes the kind, drops the column
+// and index and deletes its version row, and runs again with no error; the roll forward applies
+// the migration again cleanly, including where the column and index already stand.
 func TestTheGatewayClassKindRollsForwardAndItsWayBackRunsAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -166,6 +167,20 @@ func TestTheGatewayClassKindRollsForwardAndItsWayBackRunsAgain(t *testing.T) {
 
 	migrateThrough(t, st, migrations.GatewayClass)
 	fresh := schemaShape(t, st)
+	const indexExists = `select count(*)::text from pg_indexes where schemaname = current_schema() and indexname = 'outbox_gateway_class_payload_unique'`
+	if got := rowsAsText(t, st, indexExists); !slices.Equal(got, []string{"1"}) {
+		t.Fatalf("gateway-class payload index after the migration = %v, want [1]", got)
+	}
+	// Apply the SQL itself over its existing column and index, not the version-skipping runner.
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	index := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version == migrations.GatewayClass })
+	if index < 0 {
+		t.Fatal("the embedded migrations hold no gateway-class migration")
+	}
+	execAll(t, st, all[index].SQL)
 
 	if got, want := rowsAsText(t, st, `select key || ' ' || gateway_class_seq::text from issues order by key`),
 		[]string{"LEGION-1 1", "LEGION-2 1"}; !slices.Equal(got, want) {
@@ -184,6 +199,10 @@ func TestTheGatewayClassKindRollsForwardAndItsWayBackRunsAgain(t *testing.T) {
 		t.Fatalf("LEGION-3 gateway_class_seq = %v, want [1]", got)
 	}
 
+	if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ('gateway_class', 'LEGION-1', '{"issue": "LEGION-1"}', 0, now(), '')`); err == nil || !strings.Contains(err.Error(), "outbox_gateway_class_payload_unique") {
+		t.Fatalf("a duplicate gateway-class payload = %v, want the unique index to refuse it", err)
+	}
 	wayBack := wayBackOf(t, migrations.GatewayClass, gatewayClassRelease)
 	// Run the way back twice to verify every statement runs again with no error.
 	execAll(t, st, wayBack, wayBack)
@@ -196,6 +215,7 @@ func TestTheGatewayClassKindRollsForwardAndItsWayBackRunsAgain(t *testing.T) {
 	}{
 		{"gateway_class_seq column", rowsAsText(t, st, colExists)},
 		{"gateway_class row in outbox_kinds", rowsAsText(t, st, kindExists)},
+		{"gateway-class payload index", rowsAsText(t, st, indexExists)},
 		{"schema_version row", []string{strconv.Itoa(timesRecorded(t, st, migrations.GatewayClass))}},
 	} {
 		if !slices.Equal(check.got, []string{"0"}) {
@@ -221,6 +241,9 @@ func TestTheGatewayClassKindRollsForwardAndItsWayBackRunsAgain(t *testing.T) {
 	if got := schemaShape(t, st); !slices.Equal(got, fresh) {
 		extra, missing := shapeDiff(got, fresh)
 		t.Fatalf("schema after the roll forward differs from the migration's shape:\nextra: %q\nmissing: %q", extra, missing)
+	}
+	if got := rowsAsText(t, st, indexExists); !slices.Equal(got, []string{"1"}) {
+		t.Fatalf("gateway-class payload index after roll forward = %v, want [1]", got)
 	}
 	if got, want := rowsAsText(t, st, `select key || ' ' || gateway_class_seq::text from issues order by key`),
 		[]string{"LEGION-1 1", "LEGION-2 1", "LEGION-3 1"}; !slices.Equal(got, want) {

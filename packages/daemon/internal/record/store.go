@@ -4763,18 +4763,40 @@ func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue st
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
 	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx`
 
+const (
+	enqueueOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
+		values ($1, $2, $3, $4, $5, $6, $7, $8)`
+	enqueueOutboxCreatedAtSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`
+	enqueueGatewayClassConflictSQL = `
+		on conflict (issue, payload) where kind = 'gateway_class'
+		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = ` + queueAgainLeaseSQL
+)
+
+// Enqueue writes row, keeping one unfinished gateway_class row per issue and payload under the
+// unique partial index outbox_gateway_class_payload_unique. A trigger of the same target and
+// Sandbox uid moves that row to the earlier next_at rather than starting another retry chain.
+// A trigger during a leased run marks its lease queued again (queueAgainLeaseSQL): the run may
+// have read the record before the trigger committed, so finishLease frees the row due at once
+// instead of deleting the trigger. The lease stays that run's until it finishes.
 func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
 	if !json.Valid(row.Payload) {
 		return fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
 	}
 	var err error
 	if row.CreatedAt.IsZero() {
-		_, err = tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
-			values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		statement := enqueueOutboxSQL
+		if row.Kind == OutboxKindGatewayClass {
+			statement = enqueueOutboxSQL + enqueueGatewayClassConflictSQL
+		}
+		_, err = tx.Exec(ctx, statement,
 			string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, row.LeaseToken, row.LeaseUntil)
 	} else {
-		_, err = tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		statement := enqueueOutboxCreatedAtSQL
+		if row.Kind == OutboxKindGatewayClass {
+			statement = enqueueOutboxCreatedAtSQL + enqueueGatewayClassConflictSQL
+		}
+		_, err = tx.Exec(ctx, statement,
 			string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, row.CreatedAt, row.LeaseToken, row.LeaseUntil)
 	}
 	if err != nil {
@@ -4783,13 +4805,18 @@ func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error 
 	return nil
 }
 
+// EnqueueID writes row as Enqueue does and returns its id. A gateway_class upsert returns the
+// existing row's id when it coalesces a trigger, including while that row runs under its lease.
 func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
 	if !json.Valid(row.Payload) {
 		return 0, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
 	}
+	statement := enqueueOutboxSQL + " returning id"
+	if row.Kind == OutboxKindGatewayClass {
+		statement = enqueueOutboxSQL + enqueueGatewayClassConflictSQL + " returning id"
+	}
 	var id int64
-	if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
-		values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
+	if err := tx.QueryRow(ctx, statement,
 		string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, row.LeaseToken, row.LeaseUntil).Scan(&id); err != nil {
 		return 0, fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
 	}
