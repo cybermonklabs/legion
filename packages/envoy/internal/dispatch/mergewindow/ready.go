@@ -3,6 +3,7 @@ package mergewindow
 import (
 	"fmt"
 	"slices"
+	"time"
 )
 
 // queuePlaceUnread is whether pr's queue place was not read at Head. The loader marks UnreadQueue
@@ -23,11 +24,12 @@ func queuedAndRead(pr PullRequest) bool {
 // answers Unread rather than a verdict. A pull request GitHub answered CONFLICTING at its head and
 // base (Conflicting) is then not ready, whatever its reviews say, so it holds nothing; a reviews
 // fact that was not read answers Unread. An approval counts at Head, or at a commit Head
-// carries by forward merges alone. With one, a checks fact must have been read: a failed check at
-// Head counts only when it is in required and is not CheckRunName, and a failure recorded at an
-// older head, or a check still running, does not hold it. A pull request that is not ready by its
-// approval, a draft and a conflicting one included, while its queue place was not read answers
-// Unread: it may be queued.
+// carries by forward merges alone, and the pull request is ready since the earliest of those that
+// a record dates. With one, a checks fact must have been read: a failed check at Head counts only
+// when it is in required and is not CheckRunName, and a failure recorded at an older head, or a
+// check still running, does not hold it. A pull request that is not ready by its approval, a
+// draft and a conflicting one included, while its queue place was not read answers Unread: it may
+// be queued.
 func Ready(pr PullRequest, required []string) Readiness {
 	if queuedAndRead(pr) {
 		return Readiness{Ready: true, Basis: "queued"}
@@ -58,10 +60,16 @@ func approvalReadiness(pr PullRequest, required []string) Readiness {
 		return Readiness{Unread: fmt.Sprintf("the approval carry of #%d", pr.Number)}
 	}
 	var approved string
+	var since time.Time
 	for _, a := range pr.Approvals {
-		if a.Commit == pr.Head || pr.CarriedFrom[a.Commit] {
+		if a.Commit != pr.Head && !pr.CarriedFrom[a.Commit] {
+			continue
+		}
+		if approved == "" {
 			approved = a.Commit
-			break
+		}
+		if !a.At.IsZero() && (since.IsZero() || a.At.Before(since)) {
+			since = a.At
 		}
 	}
 	if approved == "" {
@@ -77,5 +85,5 @@ func approvalReadiness(pr PullRequest, required []string) Readiness {
 			}
 		}
 	}
-	return Readiness{Ready: true, Basis: "approved at " + approved[:min(7, len(approved))]}
+	return Readiness{Ready: true, Basis: "approved at " + approved[:min(7, len(approved))], Since: since}
 }

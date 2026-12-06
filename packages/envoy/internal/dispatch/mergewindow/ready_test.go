@@ -5,6 +5,7 @@ import (
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
@@ -115,7 +116,7 @@ func TestReadyPullRequest(t *testing.T) {
 					Question: q, Verdict: conflicts.VerdictConflict, Files: []string{"s.txt"}, Method: conflicts.MethodVersion}
 			}
 			got := map[string]string{}
-			for _, v := range Evaluate(s, answers) {
+			for _, v := range Evaluate(s, answers).Heads {
 				got[v.Head] = v.Conclusion + " " + v.Title
 			}
 			return got
@@ -144,4 +145,37 @@ func TestReadyPullRequest(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A pull request ready on its approval is ready since the earliest standing approval that makes
+// it ready was given: one at its head, or at a commit its head carries by forward merges alone.
+// An approval at an older commit no merge carries makes it ready at no time, and the queued
+// basis, or an approval whose time no record holds, gives no time.
+func TestReadySinceIsWhenTheApprovalThatMakesItReadyWasGiven(t *testing.T) {
+	t.Parallel()
+	const head = "abcdef0123456789"
+	seven, eight, nine := time.Date(2026, 12, 5, 7, 0, 0, 0, time.UTC), time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC), time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		name      string
+		approvals []Approval
+		carried   map[string]bool
+		queued    bool
+		want      time.Time
+	}{
+		{"one approval at the head", []Approval{{Reviewer: "alice", Commit: head, At: nine}}, nil, false, nine},
+		{"the earlier of two at the head", []Approval{{Reviewer: "alice", Commit: head, At: nine}, {Reviewer: "bob", Commit: head, At: eight}}, nil, false, eight},
+		{"an earlier one at a commit no merge carries", []Approval{{Reviewer: "alice", Commit: head, At: nine}, {Reviewer: "bob", Commit: "old", At: seven}}, nil, false, nine},
+		{"an earlier one a forward merge carries", []Approval{{Reviewer: "alice", Commit: head, At: nine}, {Reviewer: "bob", Commit: "old", At: seven}}, map[string]bool{"old": true}, false, seven},
+		{"no time recorded", []Approval{{Reviewer: "alice", Commit: head}}, nil, false, time.Time{}},
+		{"a time beside one not recorded", []Approval{{Reviewer: "alice", Commit: head}, {Reviewer: "bob", Commit: head, At: nine}}, nil, false, nine},
+		{"queued", nil, nil, true, time.Time{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			p := PullRequest{Number: 7, Head: head, FactsHead: head, ChecksHead: head, Approvals: row.approvals, CarriedFrom: row.carried, Queued: row.queued}
+			got := Ready(p, nil)
+			if !got.Ready || !got.Since.Equal(row.want) {
+				t.Fatalf("Ready = %+v, want ready since %v", got, row.want)
+			}
+		})
+	}
 }
