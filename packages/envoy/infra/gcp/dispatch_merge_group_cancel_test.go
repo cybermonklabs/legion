@@ -35,7 +35,7 @@ var dispatchCancelAppGroup = []dispatchInput{
 	{"cancelAppPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretKey = dispatchCancelAppKeyKey }},
 }
 
-// setMergeGroupCancel sets mergeGroupCancels and the cancel App's four inputs, which come together.
+// setMergeGroupCancel sets mergeGroupCancels and the cancel App's four inputs.
 func setMergeGroupCancel(a *gcp.DispatchArgs) {
 	a.MergeGroupCancels = slices.Clone(dispatchMergeGroupCancels)
 	for _, in := range dispatchCancelAppGroup {
@@ -76,14 +76,6 @@ func isCancelEnv(name string) bool {
 	return ok
 }
 
-// The merge-group cancel renders its four variables on the app's envoy-dispatch container alone,
-// right after the App's three, and only when set. The App's variables keep their values, and the
-// environment less the four is, in order, the one rendered without them; the cancel registers no
-// resource of its own and puts nothing in the component's Secret, since the key stays in the
-// consumer's Secret, which the variable names by name and key. Unset, the container carries none
-// of the four. The cancel takes no App of Dispatch's own, and renders the same four without one.
-// The cancel App without a list renders its three variables and no list. Every input goes through
-// the plugin's Construct, so each reaches the component under its schema name.
 func TestDispatchRendersMergeGroupCancelCredentials(t *testing.T) {
 	render := func(t *testing.T, edits ...func(map[string]property.Value)) *pulumitest.Mocks {
 		t.Helper()

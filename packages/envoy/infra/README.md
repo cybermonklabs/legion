@@ -1977,9 +1977,11 @@ The cancel runs under a GitHub App of its own, never the App above: `DISPATCH_CA
 As with the App's key, the component never creates that Secret, the Deployment does not wait on it, and the key never enters Pulumi config, an output or the state: the component holds the Secret's name and key alone.
 The cancel App's three variables follow the App's three (and `DISPATCH_VERDICT_APP_ID` when given) on the app's `envoy-dispatch` container alone, after the list when it is given, and render only when the cancel App's inputs are set; unset, the app's pod template is unchanged.
 The four cancel App inputs are set all four or none, and a list needs them.
-The cancel App renders without a list too, as Dispatch reads it and builds nothing from it, so unsetting `mergeGroupCancels` alone turns the cancel off.
-The component refuses what Dispatch's boot refuses of these variables and takes what it takes: the boot trims each value, counts a blank one as unset and takes a repeated entry once.
-It also refuses a `mergeGroupCancels` element that is blank or holds a comma, since each element of Pulumi's list is one entry, though the boot would read a lone blank element as no list and split one at its commas.
+The cancel App renders without a list too, and Dispatch builds no cancel from it, so unsetting `mergeGroupCancels` alone turns the cancel off.
+The component holds the list, whether the cancel App is set and its ID to the rules Dispatch's boot reads them by: the boot trims each value, counts a blank one as unset and takes a repeated entry once.
+Two refusals of the list are the component's own, since each element of Pulumi's list is one entry: a lone blank element, which the boot reads as no list (it refuses a blank entry beside others), and an element holding a comma, which the boot splits at its commas.
+The cancel App's key is never parsed here; Dispatch parses it at boot whenever the cancel App's three variables are set, with or without a list.
+So after the cancel is turned off by unsetting only `mergeGroupCancels`, the Secret must still exist and its key must still parse, or Dispatch does not start.
 The component renders these inputs whether or not the App above is set, but the cancel runs only where the Dispatch process also has its primary GitHub App, from the App's inputs or the data dir's `app.json`: that App's delivery intake records the `merge_group` events the cancel acts on, and without it the process logs `dispatch: merge group cancel off` and starts no cancel.
 `clusterOnly` refuses each of the five.
 

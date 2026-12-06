@@ -467,8 +467,9 @@ type DispatchArgs struct {
 	// component's namespace. That Secret is created at run time (GKE SecretSync), never by this
 	// component, and the key never enters Pulumi config, an output or state: the component holds
 	// the Secret's name and key alone. A list needs the cancel App. The cancel App renders without
-	// a list too, as Dispatch takes it and builds nothing from it, so unsetting the list alone
-	// turns the cancel off. Each value is refused where Dispatch's boot would refuse it, and with
+	// a list too, and Dispatch builds no cancel from it, so unsetting the list alone turns the
+	// cancel off; Dispatch still parses the App's key at boot. The list, whether the cancel App is
+	// set and its ID are held to the rules Dispatch's boot reads them by. Each input is refused with
 	// clusterOnly.
 	MergeGroupCancels             []string `pulumi:"mergeGroupCancels,optional"`
 	CancelAppClientId             string   `pulumi:"cancelAppClientId,optional"`
@@ -2618,12 +2619,13 @@ var dispatchWorkflowFileRule = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0
 // dispatchWorkflowFileText says what dispatchWorkflowFileRule takes, for its refusal.
 const dispatchWorkflowFileText = `a file name ending in .yaml or .yml, of letters, digits, "_", "." and "-", starting with neither "." nor "-", with at most 251 characters before that ending`
 
-// resolveDispatchMergeGroupCancel refuses what Dispatch's boot refuses of
-// DISPATCH_MERGE_GROUP_CANCELS and the DISPATCH_CANCEL_APP_* settings (cmd/dispatch's
-// mergeGroupCancels and cancelApp), which trims each value and takes a repeated entry once. It
-// also refuses a list element that is not one entry: a blank one, which the boot reads as no list
-// when it stands alone, or one holding a comma, which the boot splits. A repository is checked
-// lowercased, as GitHub names one without case.
+// resolveDispatchMergeGroupCancel holds the list, whether the cancel App is set and its ID to the
+// rules Dispatch's boot reads DISPATCH_MERGE_GROUP_CANCELS and DISPATCH_CANCEL_APP_* by
+// (cmd/dispatch's mergeGroupCancels and cancelApp), which trims each value and takes a repeated
+// entry once. The boot also parses the cancel App's key whenever the App is set, list or no list;
+// the component never sees the key. Two refusals of the list are the component's own: a lone
+// blank element, which the boot reads as no list, and an element holding a comma, which the boot
+// splits. A repository is checked lowercased, as GitHub names one without case.
 func resolveDispatchMergeGroupCancel(args *DispatchArgs) (dispatchMergeGroupCancel, error) {
 	for i, given := range args.MergeGroupCancels {
 		entry := strings.TrimSpace(given)

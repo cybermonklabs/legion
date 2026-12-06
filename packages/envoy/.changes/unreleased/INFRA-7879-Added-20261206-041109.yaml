@@ -11,18 +11,21 @@ body: |-
   `cancelAppPrivateKeySecretName`, so the key never enters Pulumi config, an output or the state.
   The variables follow the App's on the app's `envoy-dispatch` container alone, and render only
   when the inputs are set: a stack that sets none renders what it rendered before. The cancel
-  App's three render without a list too, which Dispatch reads and builds nothing from, so
-  unsetting the list alone turns the cancel off. The cancel runs only where the Dispatch process
-  also has its primary GitHub App, whose delivery intake records the events it acts on. The
-  component refuses, naming the input, what Dispatch's boot refuses of these variables, each
-  value trimmed: an entry that is not `<owner>/<repo>/<workflow file>`, whose repository
+  App's three render without a list too, and Dispatch builds no cancel from them, so unsetting the
+  list alone turns the cancel off; Dispatch still parses the cancel App's key at boot whenever its
+  three variables are set, so the Secret must still exist and its key must still parse. The
+  cancel runs only where the Dispatch process also has its primary GitHub App, whose delivery
+  intake records the events it acts on. The component holds the list, whether the cancel App is
+  set and its ID to the rules Dispatch's boot reads them by, each value trimmed, and refuses,
+  naming the input, an entry that is not `<owner>/<repo>/<workflow file>`, whose repository
   `mergeWindowRepos` would refuse, or whose workflow is no file name ending in `.yaml` or `.yml`
   with at most 251 characters before that ending; a list without the cancel App; a cancel App
   set in part, a blank value counting as unset; and a `cancelAppId` that is not a decimal number
-  from 1 to 9223372036854775807. It also refuses a list element that is blank or holds a comma; a
-  `cancelAppPrivateKeySecretName` or `cancelAppPrivateKeySecretKey` that breaks the rule the
-  App's own input keeps; an nkey seed in any of the five; and each of the five with
-  `clusterOnly`.
+  from 1 to 9223372036854775807. It never sees the cancel App's key. Two refusals of the list are
+  its own: a lone blank element, which the boot reads as no list, and an element holding a
+  comma, which the boot splits. It also refuses a `cancelAppPrivateKeySecretName` or
+  `cancelAppPrivateKeySecretKey` that breaks the rule the App's own input keeps; an nkey seed in
+  any of the five; and each of the five with `clusterOnly`.
 time: 2026-12-06T04:11:09Z
 custom:
   Issue: INFRA-7879
