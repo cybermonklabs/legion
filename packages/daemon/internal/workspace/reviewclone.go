@@ -28,7 +28,7 @@ import (
 // from before it sets none, which ReviewRequestFor reads as no head given.
 const ReviewHeadEnv = "LEGION_REVIEW_HEAD"
 
-// ReviewCloneEnv is the runtime-owned signal that role-init and the image's git wrapper use.
+// ReviewCloneEnv tells the image's git wrapper that the runtime gave this role a review clone.
 const ReviewCloneEnv = "LEGION_REVIEW_CLONE"
 
 // ReviewRequestFor is the request a pod reviewer's role-init makes or refreshes its own clone with
@@ -102,9 +102,9 @@ func OriginWithHelper(url string) ReviewOrigin {
 	}}
 }
 
-// ReviewRootOf is the directory every reviewer's clone of the state directory sits under
-// (ReviewRoot), for the issue's workspace dir in that directory's layout: what a pod's role-init
-// covers in every role's namespace but the reviewer's.
+// ReviewRootOf is the directory holding every review role's clone (ReviewRoot), for the issue's
+// workspace dir in the state directory's layout. A pod's role-init covers it in every role's
+// namespace, binding back only a review role's own clone.
 func ReviewRootOf(dir string) (string, error) {
 	if _, err := locationOf(dir); err != nil {
 		return "", err

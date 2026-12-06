@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -30,6 +31,7 @@ import (
 const (
 	reviewRunnerEnv = "LEGION_LAUNCHER_TEST_REVIEW_RUNNER"
 	reviewProbeEnv  = "LEGION_LAUNCHER_TEST_REVIEW_PROBE"
+	reviewPeerEnv   = "LEGION_TEST_REVIEW_PEER"
 )
 
 func init() {
@@ -59,6 +61,17 @@ func reviewProbe() {
 		_ = os.Remove(file.Name())
 	}
 	record := strings.Join(strings.Fields(string(uidMap)), " ") + " " + capabilities + "\ntmpdir " + tmp + "\n"
+	if peer := os.Getenv(reviewPeerEnv); peer != "" {
+		label := filepath.Base(os.Getenv(reviewProbeEnv))
+		listed, read, written := reviewPeerProbe(label, peer)
+		record += fmt.Sprintf("peer %s %s %s\n", listed, read, written)
+		root, err := workspace.ReviewRootOf(workspace.IssueWorkspace(os.Getenv("LEGION_WORKSPACE")))
+		if err == nil && syscall.Unmount(root, 0) == nil {
+			record += "cover unmounted\n"
+		} else {
+			record += "cover locked\n"
+		}
+	}
 	if file, err := os.OpenFile(os.Getenv(reviewProbeEnv), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 		_, _ = file.WriteString(record)
 		_ = file.Close()
@@ -71,7 +84,7 @@ func reviewProbe() {
 // role-init and then, where Plain names one, under a runner with no namespace. A TempDir that is
 // not empty is the TMPDIR the helper's role-init is told, in place of the test's own.
 type reviewRunnerPlan struct {
-	Workspace, Issue, Bin, Record, Plain, TempDir string
+	Workspace, Issue, Bin, Record, Plain, TempDir, Peer string
 }
 
 // runReviewRunner runs TestReviewRunnerHelper over a plan of the row's own and returns the plan
@@ -114,7 +127,7 @@ func runReviewRunner(t *testing.T, shape func(root, state string, plan *reviewRu
 	helper := exec.Command(self, "-test.run=^TestReviewRunnerHelper$")
 	helper.Env = append(os.Environ(), reviewRunnerEnv+"="+string(encoded))
 	helper.SysProcAttr = &syscall.SysProcAttr{
-		Cloneflags:                 syscall.CLONE_NEWUSER,
+		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
 		UidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
 		GidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
 		GidMappingsEnableSetgroups: false,
@@ -195,6 +208,10 @@ func TestReviewRunnerHelper(t *testing.T) {
 		fmt.Println("helper error:", err)
 		os.Exit(2)
 	}
+	if err := privateMounts(); err != nil {
+		fmt.Println("helper error:", err)
+		os.Exit(2)
+	}
 	// The reviewer's role-init makes the scratch its environment names (podsafety.EnsureScratch),
 	// so the helper is told the plan's and none of this process's own, which are the machine's:
 	// role-init would make those directories and clear the set-group-ID bit of its TMPDIR.
@@ -206,7 +223,8 @@ func TestReviewRunnerHelper(t *testing.T) {
 	}
 	told := map[string]string{
 		"PATH": plan.Bin + string(os.PathListSeparator) + os.Getenv("PATH"), "LEGION_WORKSPACE": plan.Workspace,
-		"LEGION_ISSUE": plan.Issue, "LEGION_DEFAULT_BRANCH": "main", reviewProbeEnv: plan.Record,
+		"LEGION_ISSUE": plan.Issue, "LEGION_ROLE": string(claim.RoleReviewer), "LEGION_DEFAULT_BRANCH": "main", reviewProbeEnv: plan.Record,
+		reviewPeerEnv: plan.Peer,
 	}
 	if plan.TempDir != "" {
 		told["TMPDIR"] = plan.TempDir
@@ -219,7 +237,7 @@ func TestReviewRunnerHelper(t *testing.T) {
 		}
 	}
 	_ = os.Unsetenv(workspace.ReviewHeadEnv)
-	err := roleWorkspace(context.Background(), RoleInitConfig{Role: string(claim.RoleReviewer)})
+	err := roleWorkspace(context.Background())
 	fmt.Println("helper role-init:", err)
 	if plan.Plain != "" {
 		if err := os.Setenv(reviewProbeEnv, plan.Plain); err != nil {
@@ -231,4 +249,61 @@ func TestReviewRunnerHelper(t *testing.T) {
 		fmt.Println("helper plain:", err)
 	}
 	os.Exit(0)
+}
+
+// A provisioning command must not reach peers even before the shim starts. Exercise both the
+// first clone's staging directory and an existing clone's refresh path. The same probe under a
+// plain runner is the negative control: it can reach and change the synthetic peer.
+func TestReviewProvisioningHidesPeersBeforeItsFirstCommand(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		t.Run(map[bool]string{false: "new clone", true: "existing clone"}[existing], func(t *testing.T) {
+			plan, output := runReviewRunner(t, func(root, state string, plan *reviewRunnerPlan) {
+				var err error
+				plan.Peer, err = workspace.ReviewLocation(state, ghrepo.MustParse("acme/widgets"), "ACME-1", "critic")
+				if err != nil {
+					t.Fatal(err)
+				}
+				configDir := filepath.Join(plan.Peer, ".git")
+				if err := os.MkdirAll(configDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(configDir, "config"), []byte("[legion-test]\n\tsentinel = peer\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if existing {
+					for _, name := range []string{".git", ".jj"} {
+						if err := os.MkdirAll(filepath.Join(plan.Workspace, name), 0o755); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				plan.Plain = filepath.Join(root, "plain")
+			})
+			for _, want := range []struct{ path, outcome string }{
+				{plan.Record, "peer refused refused refused"},
+				{plan.Plain, "peer listed read written"},
+			} {
+				record, err := os.ReadFile(want.path)
+				if err != nil {
+					t.Fatalf("no probe record at %s: %v\n%s", want.path, err, output)
+				}
+				if !slices.Contains(strings.Split(string(record), "\n"), want.outcome) {
+					t.Errorf("%s recorded %q, want %q\n%s", want.path, record, want.outcome, output)
+				}
+				if want.path == plan.Record && !strings.Contains(string(record), "\ncover locked\n") {
+					t.Errorf("the provisioning command could undo its cover: %s", record)
+				}
+			}
+			config, err := os.ReadFile(filepath.Join(plan.Peer, ".git", "config"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(config), reviewPlantedMark+"role") || presence(filepath.Join(plan.Peer, reviewPlantedMark+"role")) != "absent" {
+				t.Errorf("the isolated provisioning probe modified its peer: %s", config)
+			}
+			if !strings.Contains(string(config), reviewPlantedMark+"plain") {
+				t.Errorf("negative control did not modify the fixture configuration: %s", config)
+			}
+		})
+	}
 }

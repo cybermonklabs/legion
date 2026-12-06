@@ -296,8 +296,8 @@ type launch struct {
 	agentRoles map[claim.Agent]claim.Role
 	// Launcher working directory: the issue workspace, or TreeRoot for the controller.
 	workspace string
-	// LEGION_WORKSPACE: the issue workspace, but the reviewer's own clone for the reviewer and
-	// empty for the controller.
+	// LEGION_WORKSPACE: the issue workspace, or a review role's own isolated clone, and empty for
+	// the controller.
 	roleWorkspace string
 	reviewClone   bool
 	secrets       map[string]string
