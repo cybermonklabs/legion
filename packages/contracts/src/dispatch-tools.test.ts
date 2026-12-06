@@ -17,6 +17,7 @@ import { MAX_BLOCK_ID_BYTES } from "./dispatch-block-ref";
 import {
   ARTIFACT_STORED_TEXT_RULE,
   DISPATCH_BLOCK_UNITS,
+  DISPATCH_EVENT_BODY_MAX,
   DISPATCH_HANDOFF_BODY_MAX,
   DISPATCH_ITEM_BLOCKS,
   type DispatchToolSpec,
@@ -113,6 +114,7 @@ const validCalls = {
     kind: "retracted",
     reason: "A newer question supersedes this one.",
   },
+  dispatch_answer: specFor("dispatch_answer").example,
   dispatch_resolve_comment: { comment: "dispatch://DSP-1/comment/comment-1" },
   dispatch_follow: { ask: "ask-1" },
   dispatch_unfollow: { comment: "comment-1" },
@@ -264,6 +266,7 @@ describe("dispatchToolSpecs", () => {
       "dispatch_ask",
       "dispatch_edit_ask",
       "dispatch_resolve_ask",
+      "dispatch_answer",
       "dispatch_resolve_comment",
       "dispatch_follow",
       "dispatch_unfollow",
@@ -697,7 +700,7 @@ describe("dispatchToolSpecs", () => {
     ]);
   });
 
-  test("dispatch_results reads the results CI jobs stored at one commit of a project, or an issue's checks, and never both", () => {
+  test("dispatch_results reads the results CI jobs and Dispatch's own reads of CI-results runs stored at one commit of a project, or an issue's checks, and never both", () => {
     const schema = schemaFor("dispatch_results");
     const refusal = (args: Record<string, unknown>) =>
       schema.safeParse(args).error?.issues.map((issue) => issue.message);
@@ -710,30 +713,47 @@ describe("dispatchToolSpecs", () => {
 
     expect(schema.safeParse(project).success).toBe(true);
     expect(schema.safeParse({ project: "ACME", commit: project.commit }).success).toBe(true);
+    expect(schema.safeParse({ project: "ACME", commit: project.commit, reads: true }).success).toBe(
+      true
+    );
+    expect(
+      schema.safeParse({ project: "ACME", commit: project.commit, reads: true, json: true }).success
+    ).toBe(true);
     expect(schema.safeParse({ issue: "DSP-1", at: project.commit, brief: true }).success).toBe(
       true
     );
     expect(schema.safeParse({ issue: "DSP-1", at: project.commit, json: true }).success).toBe(true);
     const owner =
-      "Exactly one of issue and project is required. With issue, the read prints the checks of the issue's Verification document. With project, it prints the results that CI jobs stored for checks of the spec files at commit.";
+      "Exactly one of issue and project is required. With issue, the read prints the checks of the issue's Verification document. With project, it prints the results that CI jobs and Dispatch's own reads of CI-results runs stored for checks of the spec files at commit, or with reads the reads Dispatch recorded of the project's CI-results runs at commit.";
     expect(refusal({})).toEqual([owner]);
     expect(refusal({ ...project, issue: "DSP-1" })).toEqual([owner]);
-    expect(refusal({ project: "ACME" })).toEqual([
-      "With project, the read needs commit, the 40-character lowercase hex commit whose results it prints.",
-    ]);
+    const missingCommit =
+      "With project, the read needs commit, the 40-character lowercase hex commit whose results, or with reads whose CI-results run reads, it prints.";
+    expect(refusal({ project: "ACME" })).toEqual([missingCommit]);
+    expect(refusal({ project: "ACME", reads: true })).toEqual([missingCommit]);
     expect(
       refusal({ ...project, at: project.commit, brief: true, as_of: "2026-11-10T12:00:00Z" })
     ).toEqual([
-      "With project, the read takes commit, check and json alone, and this call also carries at, brief, as_of.",
+      "With project, the read takes commit, check, reads and json alone, and this call also carries at, brief, as_of.",
     ]);
+    const readsWithCheck = refusal({ ...project, reads: true });
+    expect(readsWithCheck).toHaveLength(1);
+    expect(readsWithCheck?.[0]).toContain("--reads");
+    expect(readsWithCheck?.[0]).toContain("--check");
     expect(schema.safeParse({ issue: "DSP-1", commit: project.commit, json: true }).success).toBe(
       false
     );
     expect(schema.safeParse({ issue: "DSP-1", check: "p-1", json: true }).success).toBe(false);
-    const issueWithProjectFields = { issue: "DSP-1", commit: project.commit, check: "p-1" };
+    expect(schema.safeParse({ issue: "DSP-1", reads: true, json: true }).success).toBe(false);
+    const issueWithProjectFields = {
+      issue: "DSP-1",
+      commit: project.commit,
+      check: "p-1",
+      reads: true,
+    };
     const problems = refusal({ ...issueWithProjectFields, json: true });
     expect(problems).toEqual(refusal(issueWithProjectFields));
-    for (const field of ["at", "brief", "as_of", "json", "commit", "check"]) {
+    for (const field of ["at", "brief", "as_of", "json", "commit", "check", "reads"]) {
       expect(problems?.[0], field).toMatch(new RegExp(`\\b${field}\\b`, "u"));
     }
   });
@@ -1917,6 +1937,78 @@ describe("dispatchToolSpecs", () => {
     ]) {
       expect(schema.safeParse(args).success, JSON.stringify(args)).toBe(false);
     }
+  });
+
+  test("dispatch_answer takes an ask, labels, text or both, and the edited_at the caller read, and nothing else", () => {
+    const schema = schemaFor("dispatch_answer");
+    const ask = "01234567-0000-4000-8000-000000000001";
+    const edited_at = "null";
+
+    for (const args of [
+      { ask, options: ["Hold"], edited_at },
+      { ask, options: ["Hold", "Ship"], edited_at },
+      { ask, text: "Hold it until Monday.", edited_at },
+      { ask, options: ["Hold"], text: "Until Monday.", edited_at: "2026-12-01T10:00:00.123456Z" },
+      { ask: `dispatch://DSP-1/ask/${ask}`, text: "\uFEFF", edited_at },
+      { ask, text: "x".repeat(DISPATCH_EVENT_BODY_MAX), edited_at },
+    ]) {
+      expect(schema.safeParse(args).success, JSON.stringify(args)).toBe(true);
+    }
+    for (const args of [
+      { options: ["Hold"], edited_at },
+      { ask, options: ["Hold"] },
+      { ask, options: ["Hold"], edited_at: "" },
+      { ask, options: ["Hold"], edited_at: null },
+      { ask, options: [""], edited_at },
+      { ask, options: Array.from({ length: 9 }, (_, at) => `Option ${at}`), edited_at },
+      { ask, text: "x".repeat(DISPATCH_EVENT_BODY_MAX + 1), edited_at },
+      { ask, options: ["Hold"], edited_at, expected_edited_at: null },
+    ]) {
+      expect(schema.safeParse(args).success, JSON.stringify(args)).toBe(false);
+    }
+  });
+
+  // ask_transitions.go reads a blank text with Go's strings.TrimSpace, which reads U+0085 as
+  // space, where JavaScript's trim does not (go-blank.ts).
+  test("dispatch_answer refuses an answer with no option and no words, and names the rule", () => {
+    const schema = schemaFor("dispatch_answer");
+    const ask = "01234567-0000-4000-8000-000000000001";
+    const edited_at = "null";
+
+    for (const args of [
+      { ask, edited_at },
+      { ask, options: [], edited_at },
+      { ask, text: "", edited_at },
+      { ask, text: "   ", edited_at },
+      { ask, options: [], text: "\u0085", edited_at },
+    ]) {
+      const result = schema.safeParse(args);
+      expect(result.success, JSON.stringify(args)).toBe(false);
+      expect(result.error?.issues.map((issue) => issue.message)).toEqual([
+        "An answer gives at least one option or a text: options, the labels of the options it chooses, or text, its own words.",
+      ]);
+    }
+  });
+
+  test("dispatch_answer's description, which --help prints, names the scope, each refusal Dispatch answers it with, and the document page for an approval", () => {
+    const { description } = specFor("dispatch_answer");
+
+    for (const words of [
+      "person scope",
+      "403 OAUTH_SCOPE_REQUIRED",
+      "400 INVALID_ANSWER",
+      "409 ASK_EDITED",
+      "409 ASK_CLOSED",
+      "409 ASK_RESOLVED",
+      "409 ISSUE_CLOSED",
+      "before any write",
+      "the document's page in Dispatch",
+      "AskGate",
+    ]) {
+      expect(description, words).toContain(words);
+    }
+    // An approval names no command: dispatch review is not a write AskGate reviews.
+    expect(description).not.toContain("dispatch review");
   });
 
   // reviews.go trims the reason with Go's strings.TrimSpace, which reads U+0085 as space and

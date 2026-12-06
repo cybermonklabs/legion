@@ -398,6 +398,15 @@ export function sessionContext(
   };
 }
 
+/** The real host exposes `abort` on the context's prototype, not among its own keys. */
+export function withSessionAbort(
+  context: SessionContext,
+  abort: SessionContext["abort"]
+): SessionContext {
+  if (abort !== undefined) Object.setPrototypeOf(context, { abort });
+  return context;
+}
+
 // The role arbiter forwards an envelope under its original key behind the forward mark, and a
 // publish the daemon makes carries a key the listener minted, 32 hex digits: `label` stands for it.
 export function forwardedRoleEnvelope(role: string, summary: string, label: string) {

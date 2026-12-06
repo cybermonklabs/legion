@@ -1,4 +1,4 @@
-import { TextSelection } from "@milkdown/kit/prose/state";
+import { TextSelection } from "@legion/proof-editor/testing";
 import { within } from "@testing-library/react";
 
 import { loadDocumentTransport } from "../features/doc/connection";

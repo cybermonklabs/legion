@@ -78,7 +78,6 @@ test(
         () => `${run.state()}\nsubscribed: ${JSON.stringify(run.broker.subscribed)}`,
         PROCESS_WAIT_MS,
       )
-      // It left the old id's subject, and took the new one's once.
       expect(run.broker.unsubscribed).toContain(agentStreamControlSubject(BEFORE))
       expect(
         run.broker.subscribed.filter((subject) => subject === agentStreamControlSubject(AFTER)),

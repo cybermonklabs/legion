@@ -104,13 +104,10 @@ test(
       expect(stderr()).toContain(
         "envoy-channel: the NATS connection closed for good (Authorization Violation); dialing a new one",
       )
-      // Each redial is warned of as the start's dial is: the servers by their setting, never by
-      // any part of their address.
       expect(stderr()).toContain(
         "could not connect to NATS at the server ENVOY_NATS_URL names presenting no credential:",
       )
       expect(stderr()).not.toContain(gate.url.slice("nats://".length))
-      // The refused registration names the failure, and the outage is told once over every refusal.
       const why =
         "this session holds no relay subject, so the listener can give it no consumer and it can receive nothing, because its relay subject could not be opened: Authorization Violation"
       expect(notices("Envoy inbound unavailable")).toHaveLength(1)
@@ -165,7 +162,6 @@ test(
       expect(shown("evt-after-reopen")).toHaveLength(1)
       expect(answers()).toEqual(["received", "done"])
 
-      // The accepted registration ends the outage, told once on stderr and in the session.
       await waitFor(
         async () =>
           notices("Envoy inbound restored").length > 0 &&
@@ -224,7 +220,6 @@ test(
       // Everything it wrote, before reading what it did not write.
       await run.stderrEnded
 
-      // The dial in flight answers now, to nobody: the process that made it is gone.
       broker.release()
       await waitFor(
         async () => broker.liveConnections === 0,
@@ -233,7 +228,6 @@ test(
         PROCESS_WAIT_MS,
       )
       expect(run.requests).toContain(`DELETE /v1/sessions/${SESSION}`)
-      // Nothing reopened the relay or registered after the stop.
       expect(run.relaySubscriptions()).toBe(1)
       expect(run.deliveries).toHaveLength(registered)
       expect(stderr()).not.toContain("Claude Envoy channel server failed")
@@ -371,7 +365,6 @@ test(
       const acceptedAt = broker.connections
       broker.nonce = undefined
       await broker.dropClients()
-      // nats.js's own reconnect reaches the hub, which greets it with no nonce as it opens.
       await waitFor(
         async () => broker.connections > acceptedAt,
         "the reconnect the hub greeted with no nonce",

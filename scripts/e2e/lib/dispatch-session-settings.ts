@@ -578,9 +578,10 @@ async function pickerDuringTurn(context: Context): Promise<void> {
   );
   await main.settled(prompt, 300_000);
   await idle(main);
-  // The run's first request, which asked for the command, was on the old model; every
-  // request the session started after it answered the switch (the run's continuation once the
-  // command returned) is on the picked one.
+  // Oh My Pi chooses the route that serves a run once, at the run boundary: a model picked while
+  // the run streams serves the next run. So every request of the long prompt's run is on the old
+  // model, the requests the session started after it answered the switch (the run's continuation
+  // once the command returned) included, and the next prompt runs on the picked one.
   const answeredAt = pickedAt + answeredMs;
   const run = entries(file)
     .slice(startAt)
@@ -594,8 +595,12 @@ async function pickerDuringTurn(context: Context): Promise<void> {
     `the running turn started on ${turnModel(run[0] as Entry)}, want ${A}`
   );
   expect(
-    later.every((entry) => turnModel(entry) === B),
-    `a request started after the switch's answer ran on ${later.map(turnModel).join(", ")}, want ${B}`
+    later.length > 0,
+    "the long prompt's run started no request after the switch's answer, so nothing shows which model the run's continuation used"
+  );
+  expect(
+    run.every((entry) => turnModel(entry) === A),
+    `a request of the running turn ran on ${run.map(turnModel).join(", ")}, want each on ${A}: the route is chosen at the run boundary`
   );
   const body = "Reply with the one word: bravo";
   const next = await promptFromPage(context, main, body);

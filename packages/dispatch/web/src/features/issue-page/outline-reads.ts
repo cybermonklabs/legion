@@ -106,8 +106,30 @@ export interface OutlineReads {
  *  opening, which read it, see one value; the tree's own where the page gives it none. */
 export const NO_FAILED_READS: readonly FailedRead[] = [];
 
+/** One of the six reads (`sixReads`): its query, the key its line is drawn under (`line`), what
+ *  the line says, and whether the questions come from the read. */
+interface SixRead<Line extends string> {
+  readonly bringsQuestions: boolean;
+  readonly line: Line;
+  readonly message: string;
+  readonly query: object;
+}
+
+/** The six reads, in the order `sixReads` gives them, each by its line's key; `sixReads` is held
+ *  to it place by place. `ReadKey` reads the keys from here, not from `sixReads`' own type: that
+ *  type names a file inside TanStack Query's core, which this package does not depend on, so a
+ *  declaration that read it could not be written (TS2742). */
+type SixReads = readonly [
+  SixRead<"coverage">,
+  SixRead<"decisions">,
+  SixRead<"results">,
+  SixRead<"asks">,
+  SixRead<"comments">,
+  SixRead<"messages">,
+];
+
 /** The key the line of a read rows come from is drawn under (`FailedRead.key`). */
-export type ReadKey = ReturnType<typeof sixReads>[number]["line"] | `blocks:${string}`;
+export type ReadKey = SixReads[number]["line"] | `blocks:${string}`;
 
 /** The key the line of the blocks read of the document `id` is drawn under. */
 export const blocksKey = (id: string): ReadKey => `blocks:${id}`;
@@ -157,7 +179,7 @@ function sixReads(key: string) {
         ...EVENT_FRESH,
       },
     },
-  ] as const;
+  ] as const satisfies SixReads;
 }
 
 /** Each of `reads`' queries, in their order: a tuple, since `useQueries` types each answer by

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -12,7 +12,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isShellCommandReport } from "@legion/contracts";
+import {
+  completedShellOutput,
+  isShellCommandReport,
+  SHELL_COMMAND_REPORT_TEXT,
+  SHELL_OUTPUT_MAX,
+  shellCommandFrom,
+} from "@legion/contracts/agent-stream";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -21,10 +27,8 @@ import { settled, timeLeft } from "@legion/test-fixtures/wait";
 import { procmgr } from "@oh-my-pi/pi-utils";
 import {
   runShellCommand,
-  SHELL_OUTPUT_MAX,
   type ShellCommandResult,
   shellCommandBusyReport,
-  shellCommandFrom,
   shellCommandMessage,
   shellCommandMovedReport,
   shellCommandReport,
@@ -126,27 +130,6 @@ function wroteIn(directory: string, name: string): () => boolean {
 /** The tail of a command that runs until it is killed and answers each `ping` the row writes in
  *  its directory with a `pong`: a row reads that answer as the command still running then. */
 const ANSWERS_PINGS = "while :; do if [ -f ping ]; then rm -f ping; : > pong; fi; sleep 0.01; done";
-
-describe("the command a person's message says to run", () => {
-  test("is the rest of a line whose first character is the mark, trimmed as the CLI trims it", () => {
-    expect(shellCommandFrom("!printf hi")).toBe("printf hi");
-    expect(shellCommandFrom("!!printf hi")).toBe("!printf hi");
-    expect(shellCommandFrom("!   printf hi  ")).toBe("printf hi");
-    expect(shellCommandFrom("!cd /tmp\nls")).toBe("cd /tmp\nls");
-  });
-
-  test("is nothing for a message that is no command, a bare mark included", () => {
-    expect(shellCommandFrom("printf hi")).toBeUndefined();
-    expect(shellCommandFrom(" !printf hi")).toBeUndefined();
-    expect(shellCommandFrom("Where is the dashboard?")).toBeUndefined();
-    expect(shellCommandFrom("")).toBeUndefined();
-    // A mark with nothing after it leaves no command at all, so it is the person's prompt and
-    // starts no empty shell.
-    expect(shellCommandFrom("!")).toBeUndefined();
-    expect(shellCommandFrom("!   ")).toBeUndefined();
-    expect(shellCommandFrom("!\n")).toBeUndefined();
-  });
-});
 
 describe("running a person's command", () => {
   // The host builds its shell configuration once and keeps it until it refreshes it
@@ -423,6 +406,22 @@ describe("running a person's command", () => {
       expect(result.output).toBe("");
     } finally {
       rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("puts multiline spawn errors on one line in the completed report", async () => {
+    const spawn = spyOn(Bun, "spawn").mockImplementationOnce(() => {
+      throw new Error("shell not found\r\nCheck settings.\nTry another shell");
+    });
+    try {
+      const result = await runShellCommand("pwd", { cwd: process.cwd(), limitMs: 10_000 });
+      const report = shellCommandReport("!pwd", result);
+      const output =
+        "The command printed nothing.\n\nThe command could not start: shell not found Check settings. Try another shell.";
+      expect(report).toBe(`!pwd\n\n${output}`);
+      expect(completedShellOutput(report, "!pwd")).toBe(output);
+    } finally {
+      spawn.mockRestore();
     }
   });
 
@@ -711,7 +710,62 @@ describe("the texts a command becomes", () => {
   };
 
   test("carry the person's line and what the command printed, fenced", () => {
-    expect(shellCommandReport(line, ran)).toBe("!printf hi\n\n```\nhi\n```");
+    const report = shellCommandReport(line, ran);
+    expect(report).toBe("!printf hi\n\n```\nhi\n```");
+    expect(completedShellOutput(report, line)).toBe("```\nhi\n```");
+  });
+
+  const nothingPrinted = "The command printed nothing.";
+  const fencedHi = "```\nhi\n```";
+  const cutAtLimit = "The output was cut at 8000 characters.";
+  const withheldNotice =
+    "The agent was not handed this output: this session is no longer the one open here.";
+  const reportCases: [form: string, changes: Partial<ShellCommandResult>, expected: string][] = [
+    ["empty", { output: "" }, nothingPrinted],
+    ["ordinary fence", {}, fencedHi],
+    [
+      "nested backticks",
+      { output: "```sh\nprintf hi\n```\n````\nouter\n````" },
+      "`````\n```sh\nprintf hi\n```\n````\nouter\n````\n`````",
+    ],
+    ["cut", { cut: true }, `${fencedHi}\n\n${cutAtLimit}`],
+    [
+      "exit status",
+      { output: "", status: SHELL_COMMAND_REPORT_TEXT.exitStatus(3) },
+      `${nothingPrinted}\n\nThe command ended with exit status 3.`,
+    ],
+    [
+      "signal",
+      { status: SHELL_COMMAND_REPORT_TEXT.signal("SIGTERM") },
+      `${fencedHi}\n\nThe command was killed by SIGTERM.`,
+    ],
+    [
+      "stopped",
+      { status: SHELL_COMMAND_REPORT_TEXT.stopped },
+      `${fencedHi}\n\nThe command was stopped.`,
+    ],
+    [
+      "timeout",
+      { status: SHELL_COMMAND_REPORT_TEXT.timeout(120_000) },
+      `${fencedHi}\n\nThe command was stopped after 120000 ms.`,
+    ],
+    [
+      "cut plus status",
+      { cut: true, status: SHELL_COMMAND_REPORT_TEXT.timeout(120_000) },
+      `${fencedHi}\n\n${cutAtLimit}\n\nThe command was stopped after 120000 ms.`,
+    ],
+    [
+      "spawn failure",
+      { output: "", status: SHELL_COMMAND_REPORT_TEXT.spawnFailure("shell not found") },
+      `${nothingPrinted}\n\nThe command could not start: shell not found.`,
+    ],
+  ];
+  test.each(reportCases)("reads the writer's %s report", (_form, changes, expected) => {
+    const sent = "! printf hi\t";
+    const report = shellCommandReport(sent, { ...ran, ...changes });
+    expect(completedShellOutput(report, sent)).toBe(expected);
+    const withheld = shellCommandWithheldReport(report);
+    expect(completedShellOutput(withheld, sent)).toBe(`${expected}\n\n${withheldNotice}`);
   });
 
   // Every surface this text reaches reads it as Markdown, so output nobody fenced is read as
@@ -793,8 +847,9 @@ describe("the texts a command becomes", () => {
       const withheld = shellCommandWithheldReport(
         shellCommandReport(sent, { ...ran, output: "one.txt" })
       );
-      expect(withheld).toStartWith(`${sent}\n\n\`\`\`\none.txt\n\`\`\`\n\n`);
-      expect(isShellCommandReport(withheld, sent)).toBe(true);
+      expect(completedShellOutput(withheld, sent)).toBe(
+        "```\none.txt\n```\n\nThe agent was not handed this output: this session is no longer the one open here."
+      );
     }
   });
 
@@ -820,6 +875,9 @@ describe("the texts a command becomes", () => {
       expect(isShellCommandReport(busy, sent)).toBe(true);
       expect(isShellCommandReport(shutdown, sent)).toBe(true);
       expect(isShellCommandReport(moved, sent)).toBe(true);
+      expect(completedShellOutput(busy, sent)).toBeUndefined();
+      expect(completedShellOutput(shutdown, sent)).toBeUndefined();
+      expect(completedShellOutput(moved, sent)).toBeUndefined();
     }
     // What ran is still the trimmed command, which is what the CLI's own bang handler runs.
     expect(shellCommandFrom("! ls")).toBe("ls");

@@ -232,9 +232,11 @@ func (s *Service) storedAskedText(ctx context.Context, artifactID string, stored
 // blocks as it is stored, with no parse, as askedText serves such a document. Every other read
 // reads the markdown back into a tree (pmdoc.ParseRendering) once and serves it from that tree
 // (servedText): rendered again where withBlocks, with its blocks, which for a version that holds
-// no ask block are the version's rendering and its blocks (VersionRenderingBlocks), or where an
-// ask block of it held an attribute the read takes off (servedAskTree), and with the asks of the
-// tree it serves (textAsks). A version that this read cannot read back is refused as its blocks
+// no ask block are the version's rendering and its blocks as VersionRenderingBlocks gives them but
+// for the id of a block whose stored text names none, which this parse mints from the process's
+// generator rather than from the version's text, or where an ask block of it held an attribute
+// the read takes off (servedAskTree), and with the asks of the tree it serves (textAsks). A
+// version that this read cannot read back is refused as its blocks
 // are (documentSchemaError): a NewerContentError for an element this build does not know, an
 // OutsideSchemaError for any other schema refusal. A version that holds an ask block is never
 // served its stored bytes in place of that refusal, since they can hold an answer's words and

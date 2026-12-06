@@ -72,7 +72,6 @@ export type DispatchReadingSurface =
   | "decision-statement-line"
   | "issue-open-question"
   | "item-match-first-line"
-  | "spec-requirement-words"
   | "spec-version-summary"
   | "artifact-version-summary"
   | "change-view-diff"
@@ -85,6 +84,7 @@ export type DispatchReadingSurface =
   | "margin-thread-preview"
   | "anchor-quote"
   | "kept-draft"
+  | "compose-earlier-send"
   | "document-body"
   | "document-version-body"
   | "document-open-decision"
@@ -935,20 +935,10 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: false,
     surface: "decision-statement-line",
   },
-  // A requirement's line in the spec's Requirements list.
-  {
-    files: ["packages/dispatch/web/src/features/issue/SpecRequirements.tsx"],
-    reach: "/issues/<ISSUE>/spec, a requirement's line under Requirements",
-    reason:
-      "A requirement's line is the server's flattened words of a block of the stored spec (`blockWords`, `api/results.go`): its links' addresses are dropped and their words kept, and a bare key or a bare `dispatch://` address is left as the characters it is, so the line holds no markdown to render, and a reference it names reads as its characters, unlinked. The spec block itself is drawn by the document's editor (`document-body`).",
-    record: false,
-    rendered: false,
-    surface: "spec-requirement-words",
-  },
   // A document version's summary, in the spec's version picker and on an artifact's page.
   {
     files: ["packages/dispatch/web/src/features/issue/SpecToolbar.tsx"],
-    reach: "/issues/<ISSUE>/spec, the version picker's options",
+    reach: "/issues/<ISSUE>/spec, the options of the version pick (`components/MultiSelect.tsx`)",
     reason: `A version's summary names the version it was given to. ${ONE_LINE_FIELD_REASON}`,
     record: false,
     rendered: false,
@@ -1077,6 +1067,19 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: false,
     rendered: false,
     surface: "kept-draft",
+  },
+  {
+    files: ["packages/dispatch/web/src/features/inbox/ComposeDialog.tsx"],
+    proof: {
+      file: "packages/dispatch/web/src/features/inbox/ComposeDialog.test.tsx",
+      test: "two stopped issue comments at one address show their own text beside the current refusal",
+    },
+    reach: "/inbox, New message, an earlier unconfirmed send below the editor",
+    reason:
+      "The dialog shows the text it kept from the editor, not a record read from Dispatch. It preserves the exact characters, including Markdown and delivery commands, so the reader can send the same text again.",
+    record: false,
+    rendered: false,
+    surface: "compose-earlier-send",
   },
   {
     files: [
@@ -1329,11 +1332,13 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: false,
     surface: "ref-picker-row-label",
   },
-  // The five places a record's text is still written into an element that can hold no markup.
+  // The places a record's text is still written as the characters it is: four into an element that
+  // can hold no markup, and the shared pick's own option, which takes its label as a string.
   {
     files: ["packages/dispatch/web/src/features/agents/AgentMessageComposer.tsx"],
-    reach: "/agents, a row composer's issue `<option>`",
-    reason: `${NO_MARKUP_REASON} An \`<option>\` can hold no markup, and an issue's key and title are that one line; the plain-text projection (\`PlainText\`) is for a record's own markdown, which a title is not.`,
+    reach: "/agents, the options of a row composer's issue pick (`components/MultiSelect.tsx`)",
+    reason:
+      "The shared pick takes each option's label as a string (`optionLabel`) and draws it as the characters it is, so an issue's key and title are that one line; the plain-text projection (`PlainText`) is for a record's own markdown, which a title is not.",
     record: false,
     rendered: false,
     surface: "agent-message-issue-option",

@@ -38,7 +38,7 @@ func (r *podUpdateRig) refuseRoleThePodLacks(role claim.Role) {
 			if spec.Claim != token {
 				return nil
 			}
-			return fmt.Errorf("launch %s: %w", token, runtime.AwaitsPodUpdate(awaitedLocator(token, podUpdatePod, spec.Generation), podUpdateIssue, role))
+			return fmt.Errorf("launch %s: %w", token, runtime.AwaitsPodUpdate(awaitedLocator(token, podUpdatePod, spec.Generation), podUpdateIssue, string(role)))
 		}
 	}
 	r.rt.OnResume, r.rt.OnSpawn = refuse("Resume"), refuse("Spawn")

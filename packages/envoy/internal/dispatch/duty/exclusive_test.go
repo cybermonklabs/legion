@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,7 +31,7 @@ func TestMain(m *testing.M) {
 }
 
 // leasesOf is the pool Exclusive takes its lease connections from, the one the server gives it.
-func leasesOf(t *testing.T, database *store.Store) *pgxpool.Pool {
+func leasesOf(t *testing.T, database *store.Store) *store.LeasePool {
 	t.Helper()
 	return storetest.Leases(t, database.Pool)
 }
@@ -134,6 +135,53 @@ func TestExclusiveFreesTheLeaseWhenThePassReturns(t *testing.T) {
 		if !duty.Exclusive(ctx, nil, leases, "compaction", time.Time{}, 0, func(context.Context) { ran = true }) || !ran {
 			t.Fatalf("pass %d did not run under its own lease", pass)
 		}
+	}
+}
+
+// A callback stuck past serving shutdown does not keep Pool.Close waiting. Its session still
+// excludes another process until the callback returns, and the cancelled pass serves no period.
+func TestLeaseExitLetsThePoolCloseWhileTheCallbackStillHoldsItsLock(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	other := storetest.SecondProcess(t, database)
+	leases, otherLeases := leasesOf(t, database), leasesOf(t, other)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+
+	const name, period = "exit-held-pass", time.Hour
+	entered, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	letPassReturn := sync.OnceFunc(func() { close(release) })
+	var ran bool
+	go func() {
+		defer close(returned)
+		ran = duty.Exclusive(ctx, nil, leases, name, tickDue, period, func(context.Context) {
+			close(entered)
+			<-release
+		})
+	}()
+	defer func() {
+		letPassReturn()
+		testwait.Receive(t, "the leased pass to return", returned)
+	}()
+	testwait.Receive(t, "the leased callback to start", entered)
+
+	stop()
+	// The deadline is already due. Only the test, not elapsed time, can release the callback.
+	database.Pool.ArmLeaseExit(time.Now())
+	testwait.Returns(t, "the pool to close while the callback is still held", database.Pool.Close)
+	observer := testwait.Context(t)
+	if held, err := duty.LeaseHeld(observer, other.Pool, name); err != nil || !held {
+		t.Fatalf("lease held after the holder's pool closed = %t, %v; want true while the callback runs", held, err)
+	}
+
+	letPassReturn()
+	testwait.Receive(t, "the cancelled pass to close its detached session", returned)
+	if ran {
+		t.Fatal("the cancelled pass reported that it served the period")
+	}
+	waitForRelease(t, other, name)
+	if !duty.Exclusive(observer, nil, otherLeases, name, tickDue, period, func(context.Context) {}) {
+		t.Fatal("the surviving process could not run the same period after the callback returned")
 	}
 }
 

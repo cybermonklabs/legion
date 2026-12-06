@@ -66,6 +66,22 @@ export function concrete(effort: Effort): string[] {
     : effort.available.filter((level) => level !== "off" && level !== "auto");
 }
 
+type OmpRig = Pick<
+  Rig,
+  | "agentDir"
+  | "dispatchTokenFile"
+  | "dispatchUrl"
+  | "envoyTokenFile"
+  | "envoyUrl"
+  | "evidence"
+  | "home"
+  | "natsUrl"
+  | "omp"
+  | "pidFile"
+  | "sessionCwd"
+  | "tmp"
+>;
+
 /** One Oh My Pi process in `--mode rpc`: its requests by id, its `command_output` lines, and every
  *  event it printed, kept in the evidence directory. */
 export class Omp {
@@ -84,7 +100,7 @@ export class Omp {
   sessionFile: string | undefined;
 
   private constructor(
-    rig: Rig,
+    rig: OmpRig,
     keys: Readonly<Record<string, string>>,
     label: string,
     argv: readonly string[]
@@ -130,7 +146,7 @@ export class Omp {
   /** Starts Oh My Pi with the caller's provider `keys` in its environment, `extension` loaded
    *  (none for a bare session) and `extra` arguments, and waits for its `ready` line. */
   static async start(
-    rig: Rig,
+    rig: OmpRig,
     keys: Readonly<Record<string, string>>,
     label: string,
     extension: string | null,

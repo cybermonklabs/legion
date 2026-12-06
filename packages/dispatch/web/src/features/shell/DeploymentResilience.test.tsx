@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the window focus events below have no user-event form - the deployment check runs on the tab regaining focus, not on any element.
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -10,10 +10,18 @@ import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visib
 import { runningPage } from "../../__tests__/running-page";
 import { api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { requireBuildReload, requireEventReload } from "../../api/event-compatibility";
+import { liveViewsOf, liveViewsSignedIn } from "../agent-view/live-views";
+import { composerNameOf } from "../conversation/composer-names";
+import { MentionComposer } from "../conversation/MentionComposer";
+import { draftStoresSignedIn, unsentDraftsOf } from "../conversation/unsent-drafts";
+import { setAnswerDraft } from "../inbox/answer-drafts";
+import { STORE_NAMES, type StoreName } from "../inbox/draft-store";
+import { setReplyDraft } from "../inbox/reply-drafts";
 import { CreateIssueDialog } from "../issue/CreateIssueDialog";
 import * as markdownEngine from "../refs/markdown-engine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { writeStorage } from "../writes/write-storage";
+import { entryNames } from "../writes/tab-storage";
+import { type KeptState, type KeptWrite, writeStorage } from "../writes/write-storage";
 import {
   DeploymentResilience,
   importWhenOnline,
@@ -809,6 +817,298 @@ test("an unknown event on a hidden page offers Reload and reloads nothing", () =
     reload.mockRestore();
   }
 });
+
+// What the tab keeps for a reload outlives a retired build's page, whichever way the
+// page goes - it reloads by itself (the rule above), or offers Reload for the reader to
+// press. Every write the tab keeps (`dispatch.write:`) and every draft (`dispatch.draft:`) stays in
+// it byte for byte, for the build the next load serves to take up. Each row keeps its entries as
+// the app does: a write through the page's write storage, in the format the write store keeps it
+// in (`KeptWrite`), and drafts through the draft stores' own APIs, for the reader signed in. A
+// refused write is settled (`WriteStorage`), so it holds no hidden page back; one still sending
+// does, as does a box with typed text in it. The last row keeps one draft in each store the app
+// has (`STORE_NAMES`), so a store added later is in it.
+
+/** The reader every kept entry is kept for. */
+const KEPT_LOGIN = "alice";
+
+/** When the kept write was pressed, and the start of the recovery reloads a spent tab recorded:
+ *  each row reads the clock a minute later, inside the budget's window. */
+const KEPT_AT = 1_800_000_000_000;
+
+/** The key the kept write goes under, which names its entry (`dispatch.write:<key>`). */
+const KEPT_WRITE_KEY = "kept-write-1";
+
+/** A status change of CORE-1 the reader pressed, kept in `state` as the write store keeps it. */
+function keptWrite(state: KeptState): KeptWrite {
+  return {
+    carried: "PATCH",
+    detail: null,
+    issue: "CORE-1",
+    key: KEPT_WRITE_KEY,
+    keyed: true,
+    kind: "write",
+    label: "CORE-1 set to done",
+    login: KEPT_LOGIN,
+    presentation: "indicator",
+    pressedAt: KEPT_AT,
+    request: { body: { status: "done" }, method: "PATCH", path: "/api/v1/issues/CORE-1" },
+    sent: true,
+    state,
+    target: null,
+  };
+}
+
+/** A write Dispatch refused with a 4xx, and one still out. */
+const REFUSED: KeptState = {
+  refusal: {
+    code: "INPUT_REFUSED",
+    kind: "api",
+    message: "Dispatch refused the change",
+    status: 400,
+  },
+  status: "refused",
+};
+const SENDING: KeptState = { status: "sending" };
+
+/** The issue the composers write on. */
+const KEPT_OWNER = { issueKey: "CORE-1", kind: "issue" } as const;
+
+/** The Inbox column's standing box on a thread, which keeps what the reader types there under
+ *  its send name (`unsent`), and the Conversation's docked composer, which keeps a draft by the
+ *  address it was written at (`away`). */
+const STANDING_KEY: MutationKey = ["inbox-thread", "thread-1"];
+const DOCKED_KEY: MutationKey = ["conversation-composer", "CORE-1"];
+
+/** The session whose live view keeps a draft (`live`), which names its entry. */
+const KEPT_SESSION = "01a0e090-4848-7473-acc5-fc96e6a646d3";
+
+/** One draft for each of the app's draft stores, kept through that store's own API, and the key
+ *  its entry is named by (`dispatch.draft:<store>:<key>`). */
+const KEPT_DRAFTS: Readonly<
+  Record<StoreName, { readonly key: string; readonly keep: (client: QueryClient) => void }>
+> = {
+  answer: { key: "ask-1", keep: () => setAnswerDraft("ask-1", "An answer the reader typed") },
+  away: {
+    key: composerNameOf(DOCKED_KEY),
+    keep: (client) =>
+      unsentDraftsOf(client).keepAway(composerNameOf(DOCKED_KEY), {
+        draft: { body: "A comment the reader typed", replacement: "" },
+        owner: KEPT_OWNER,
+        replyTo: null,
+      }),
+  },
+  // The live views are signed in apart from `draftStoresSignedIn`, as the shell signs them in
+  // (`AuthGate`), and keep a draft only for an open view (`LiveViews.setDraft`).
+  live: {
+    key: KEPT_SESSION,
+    keep: (client) => {
+      liveViewsSignedIn(client, KEPT_LOGIN);
+      const views = liveViewsOf(client);
+      views.keepOpen(KEPT_SESSION);
+      views.setDraft(KEPT_SESSION, "A message to a session the reader typed");
+    },
+  },
+  reply: {
+    key: "ask-1",
+    keep: () => setReplyDraft("ask-1", { text: "A reply the reader typed", writtenSettled: true }),
+  },
+  unsent: {
+    key: composerNameOf(STANDING_KEY),
+    keep: (client) =>
+      unsentDraftsOf(client).write(composerNameOf(STANDING_KEY), {
+        body: "A thread reply the reader typed",
+        replacement: "",
+      }),
+  },
+};
+
+/** One row of the table: the page as the retired build finds it, and what the build does. */
+interface KeptRow {
+  /** The page, in the row's title. */
+  readonly page: string;
+  readonly hidden: boolean;
+  /** The write the tab keeps, in the state it is kept in, or none. */
+  readonly write: KeptState | undefined;
+  /** Whether the Inbox column's box on the page holds text the reader typed. */
+  readonly typed: boolean;
+  /** Whether the tab keeps a draft in each of the app's draft stores (`KEPT_DRAFTS`). */
+  readonly drafts: boolean;
+  /** Whether the tab's recovery reloads are spent. */
+  readonly spent: boolean;
+  /** Whether the build reloads the page by itself, once, rather than offering Reload. */
+  readonly reloads: boolean;
+}
+
+const KEPT_ROWS: readonly KeptRow[] = [
+  {
+    drafts: false,
+    hidden: false,
+    page: "a visible page holding a refused kept write",
+    reloads: false,
+    spent: false,
+    typed: false,
+    write: REFUSED,
+  },
+  {
+    drafts: false,
+    hidden: false,
+    page: "a visible page holding a kept write still sending",
+    reloads: false,
+    spent: false,
+    typed: false,
+    write: SENDING,
+  },
+  {
+    drafts: false,
+    hidden: true,
+    page: "a hidden page holding a refused kept write",
+    reloads: true,
+    spent: false,
+    typed: false,
+    write: REFUSED,
+  },
+  {
+    drafts: false,
+    hidden: true,
+    page: "a hidden page holding a kept write still sending",
+    reloads: false,
+    spent: false,
+    typed: false,
+    write: SENDING,
+  },
+  {
+    drafts: false,
+    hidden: true,
+    page: "a hidden page holding a refused kept write and text typed in a composer",
+    reloads: false,
+    spent: false,
+    typed: true,
+    write: REFUSED,
+  },
+  {
+    drafts: false,
+    hidden: true,
+    page: "a hidden page holding a refused kept write, its recovery reloads spent",
+    reloads: false,
+    spent: true,
+    typed: false,
+    write: REFUSED,
+  },
+  {
+    drafts: true,
+    hidden: true,
+    page: "a hidden page holding no write and one kept draft in each draft store",
+    reloads: true,
+    spent: false,
+    typed: false,
+    write: undefined,
+  },
+];
+
+/** Every entry the tab keeps for a reload - each kept write and each draft - by its name, as the
+ *  text the tab holds. */
+function keptEntries(): Record<string, string> {
+  const storage = window.sessionStorage;
+  return Object.fromEntries(
+    [...entryNames(storage, "dispatch.write:"), ...entryNames(storage, "dispatch.draft:")].map(
+      (name) => [name, storage.getItem(name) ?? ""]
+    )
+  );
+}
+
+/** The names of the entries `row` keeps in the tab, sorted. */
+function keptEntryNames(row: KeptRow): string[] {
+  return [
+    ...(row.write === undefined ? [] : [`dispatch.write:${KEPT_WRITE_KEY}`]),
+    ...(row.typed ? [`dispatch.draft:unsent:${KEPT_DRAFTS.unsent.key}`] : []),
+    ...(row.drafts
+      ? STORE_NAMES.map((name) => `dispatch.draft:${name}:${KEPT_DRAFTS[name].key}`)
+      : []),
+  ].sort();
+}
+
+for (const row of KEPT_ROWS) {
+  test(`${row.page}: a retired build ${row.reloads ? "reloads it once" : "offers Reload"}, and every kept entry stays as it was`, async () => {
+    window.sessionStorage.clear();
+    const dateNow = spyOn(Date, "now").mockReturnValue(KEPT_AT + minute);
+    const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    draftStoresSignedIn(queryClient, KEPT_LOGIN);
+    if (row.write !== undefined) writeStorage().keep(keptWrite(row.write));
+    if (row.drafts) {
+      for (const name of STORE_NAMES) KEPT_DRAFTS[name].keep(queryClient);
+    }
+    if (row.spent) {
+      window.sessionStorage.setItem(
+        "dispatch.chunk-reloads",
+        JSON.stringify([KEPT_AT, KEPT_AT, KEPT_AT])
+      );
+    }
+    const view = render(
+      <MemoryRouter initialEntries={["/"]}>
+        <QueryClientProvider client={queryClient}>
+          {row.typed ? (
+            <MentionComposer
+              box="inbox-thread-reply"
+              inline
+              kind="comment"
+              mutationKey={STANDING_KEY}
+              onClose={() => undefined}
+              onSent={() => undefined}
+              owner={KEPT_OWNER}
+              replyTo={{
+                actor: { id: "bob", kind: "user" },
+                excerpt: "",
+                id: "comment-1",
+                parentKind: "comment",
+              }}
+              standing
+            />
+          ) : null}
+          <DeploymentResilience />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      if (row.typed) {
+        const user = userEvent.setup();
+        await user.click(screen.getByLabelText("Reply"));
+        await user.paste("A thread reply the reader typed");
+      }
+      const before = keptEntries();
+      if (row.hidden) setPageHidden(true);
+      act(() => requireBuildReload());
+      const reloads = reload.mock.calls.length;
+      // A page that reloads goes, and what the tab holds as it goes is all the next load finds.
+      if (reloads > 0) {
+        act(() => {
+          window.dispatchEvent(new Event("pagehide"));
+        });
+      }
+      const spent = storedChunkReloads();
+      expect({
+        entries: keptEntries(),
+        kept: Object.keys(before).sort(),
+        offered: screen.queryByRole("button", { name: "Reload" }) !== null,
+        reloads,
+        spent: Array.isArray(spent) ? spent.length : 0,
+      }).toEqual({
+        entries: before,
+        kept: keptEntryNames(row),
+        offered: !row.reloads,
+        reloads: row.reloads ? 1 : 0,
+        spent: row.spent ? 3 : row.reloads ? 1 : 0,
+      });
+    } finally {
+      restorePageVisibility();
+      view.unmount();
+      queryClient.clear();
+      reload.mockRestore();
+      dateNow.mockRestore();
+      window.sessionStorage.clear();
+    }
+  });
+}
 
 const noNotice: [string, { status: number; body: unknown } | "network failure"][] = [
   [

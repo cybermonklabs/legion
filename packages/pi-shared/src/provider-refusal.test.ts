@@ -88,6 +88,57 @@ describe("a provider's own refusal text", () => {
   });
 });
 
+/** OpenAI's `cyber_policy` refusal as Oh My Pi writes it into the message (the `errorMessage` of
+ * LINUX-2216 entry `e0ac4216`, LINUX-2224's subagent entry `e3ce1bc3` and LINUX-1961 entry
+ * `50f3686d`, one text in all three; dispatch://LINUX-2309/artifact/refused-turns-md, part 2). */
+const CYBER_POLICY_REFUSAL =
+  "cyber_policy: This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. Otherwise, confirm that the access_programs.cyber parameter is set to the appropriate tier, and note that some cybersecurity requests are still limited, even when Daybreak is on.";
+/** The error of a call the host's hold held (`cyberPolicyHoldMessage`,
+ * `packages/coding-agent/src/session/cyber-policy-closure.ts:13-18` at Oh My Pi `7d9fff6d`). */
+const CYBER_POLICY_HOLD =
+  "OpenAI refused content of this session (cyber_policy); no request goes to openai/gpt-6.2-sol or another OpenAI route until the root session's next input from outside it.";
+const CYBER_POLICY: ProviderTurnOutcome = { kind: "content-filter", category: "cyber_policy" };
+
+describe("OpenAI's cyber_policy texts", () => {
+  test("OpenAI's cyber_policy refusal is a content filter", () => {
+    // `finalize` may add the code after the text (`packages/ai/src/error/finalize.ts:88-92`).
+    for (const text of [CYBER_POLICY_REFUSAL, `${CYBER_POLICY_REFUSAL} (code=cyber_policy)`]) {
+      expect(classifyProviderTurn(errorTurn(text))).toEqual(CYBER_POLICY);
+      expect(classifyProviderError(text)).toEqual(CYBER_POLICY);
+    }
+  });
+
+  test("the host's cyber_policy reasons are a content filter, wrapped or not", () => {
+    // The reason of the host's switch before a call on a held route
+    // (`session/turn-recovery.ts:2630-2642` at Oh My Pi `7d9fff6d`), and of its walk after the
+    // refused call (`Request failed: <errorMessage>`, `:3241`).
+    for (const reason of [
+      "OpenAI refused this turn's content (cyber_policy)",
+      `Request failed: ${CYBER_POLICY_REFUSAL}`,
+      `Request failed: ${CYBER_POLICY_REFUSAL} (code=cyber_policy)`,
+      `Request failed: ${CYBER_POLICY_HOLD}`,
+    ]) {
+      expect(classifyProviderError(reason)).toEqual(CYBER_POLICY);
+    }
+  });
+
+  test("the hold's own text is a content filter", () => {
+    expect(classifyProviderTurn(errorTurn(CYBER_POLICY_HOLD))).toEqual(CYBER_POLICY);
+    expect(classifyProviderError(CYBER_POLICY_HOLD)).toEqual(CYBER_POLICY);
+  });
+
+  test("the host's other words for the same refusal are a content filter, in any case", () => {
+    // The host's own pattern (`packages/ai/src/error/flags.ts:268` at Oh My Pi `7d9fff6d`).
+    for (const text of [
+      "Trusted Access for Cyber is required for this request",
+      "This content was FLAGGED FOR POSSIBLE CYBERSECURITY RISK.",
+      "CYBER_POLICY",
+    ]) {
+      expect(classifyProviderError(text)).toEqual(CYBER_POLICY);
+    }
+  });
+});
+
 describe("a structured stop the provider sent", () => {
   test("a content_filter stop is a content filter with no text to read", () => {
     expect(
@@ -121,6 +172,10 @@ describe("a provider failure that is no refusal", () => {
       expect(classifyProviderTurn(errorTurn(text))).toEqual({ kind: "provider-error" });
     }
     expect(classifyProviderTurn({ stopReason: "error" })).toEqual({ kind: "provider-error" });
+    // A word that only contains `cyber_policy` is no cyber_policy refusal.
+    expect(classifyProviderError("my_cyber_policy_flag failed")).toEqual({
+      kind: "provider-error",
+    });
   });
 });
 

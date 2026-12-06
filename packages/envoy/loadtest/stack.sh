@@ -14,13 +14,16 @@
 #   stack.sh start          start Postgres, the proxy, NATS and the listener (one already running is
 #                           kept); refuses a port another process holds, naming it when this PID
 #                           namespace can see it.
-#   stack.sh seed [--force] [--min-events N]
+#   stack.sh seed [--force] [--min-events N] [--polls]
 #                           seed through Dispatch, then its production-shaped references (37 to 50 min
-#                           on 2 vCPU in all), drain the outbox, vacuum, install the commit-time trigger,
-#                           write seed.meta.json and keep the result as the template database
-#                           dispatch_seed. --force drops an existing seed first.
+#                           on 2 vCPU in all), optionally the poll fixtures (--polls), drain the
+#                           outbox, vacuum, install the commit-time trigger, write seed.meta.json and
+#                           keep the result as the template database dispatch_seed. --force drops an
+#                           existing seed first.
 #                           --min-events N clones comment.created events until the event log holds N
 #                           rows; on an existing seed with fewer, it extends that seed in place.
+#                           --polls runs loadgen seed-polls after seed-refs and links the recorded
+#                           reply chains' comments.reply_to in one SQL statement before seed-finish.
 #   stack.sh reset [LOG]    what run-step.sh does before each step: stop Dispatch and the listener,
 #                           recreate database dispatch from dispatch_seed, restart NATS on a fresh store
 #                           and the listener, start Dispatch (its log to LOG) and wait for /healthz.
@@ -962,22 +965,28 @@ extend_events() {
 seed_counts() { sql "$1" "$SEED_COUNTS_SQL"; }
 
 cmd_seed() {
-  local force=false min_events=""
+  local force=false min_events="" polls=false
   while [ $# -gt 0 ]; do
     case $1 in
       --force) force=true ;;
+      --polls) polls=true ;;
       --min-events)
         [[ ${2:-} =~ ^[0-9]+$ ]] || die "--min-events takes a row count, not '${2:-}'"
         min_events=$2
         shift
         ;;
-      *) die "seed takes only --force and --min-events N, not '$1'" ;;
+      *) die "seed takes only --force, --min-events N and --polls, not '$1'" ;;
     esac
     shift
   done
   need_stack
   running postgres || die "Postgres is not running; stack.sh start first"
   if db_exists dispatch_seed && [ -f "$SEED_META" ] && [ "$force" = false ]; then
+    if [ "$polls" = true ]; then
+      if [ ! -f "$ROOT/polls-seed.json" ] || [ "$(jq -r '.polls // false' "$SEED_META")" != true ]; then
+        die "existing seed at $SEED_META was created without --polls; reseed with stack.sh seed --force --polls"
+      fi
+    fi
     local have
     have=$(sql dispatch_seed 'select count(*) from events')
     if [ -z "$min_events" ] || ((have >= min_events)); then
@@ -1003,11 +1012,15 @@ cmd_seed() {
   # the old seed already gone, so it is asked first.
   loadgen seed-refs -h >/dev/null 2>&1 ||
     die "the loadgen at $BIN was built from a checkout that has no seed-refs; seed with a loadgen that has it, then run the older build on that seed"
+  if [ "$polls" = true ]; then
+    loadgen seed-polls -h >/dev/null 2>&1 ||
+      die "the loadgen at $BIN was built from a checkout that has no seed-polls; rebuild loadgen before running stack.sh seed --polls"
+  fi
   local started=$SECONDS
   stop_one dispatch
   sql postgres 'drop database if exists dispatch' >/dev/null
   sql postgres 'drop database if exists dispatch_seed' >/dev/null
-  rm -f -- "$SEED_META" "$ROOT/seed.json"
+  rm -f -- "$SEED_META" "$ROOT/seed.json" "$ROOT/polls-seed.json"
   sql postgres 'create database dispatch' >/dev/null
   trap 'stop_one dispatch' EXIT
   LOADTEST_ENVOY_RTT='' start_dispatch "$LOGS/dispatch-seed.log"
@@ -1017,6 +1030,20 @@ cmd_seed() {
 
   note "writing production-shaped references (about 23 min on 2 vCPU); log $LOGS/seed-refs.log"
   loadgen seed-refs 2>&1 | tee "$LOGS/seed-refs.log" >&2
+  if [ "$polls" = true ]; then
+    note "writing the poll fixtures through Dispatch; log $LOGS/seed-polls.log"
+    loadgen seed-polls -out "$ROOT/polls-seed.json" 2>&1 | tee "$LOGS/seed-polls.log" >&2
+    local chain_sql
+    chain_sql=$(jq -er '
+      ([.reply_chains[] | .comment_ids as $ids | range(1; $ids | length) |
+        "(\u0027\($ids[.])\u0027,\u0027\($ids[. - 1])\u0027)"] | join(",")) as $vals |
+      if ($vals | length) == 0 then error("polls-seed.json holds no reply chain links")
+      else "update comments as c set reply_to = v.parent::uuid from (values " + $vals + ") as v(id, parent) where c.id = v.id::uuid"
+      end
+    ' "$ROOT/polls-seed.json") || die "failed to build reply_to chain SQL from $ROOT/polls-seed.json"
+    sql dispatch "$chain_sql" >/dev/null || die "failed to link reply chains in dispatch database"
+  fi
+
 
   # loadgen seed-finish (seedfinish.go), while Dispatch still runs: it waits until the outbox has
   # published every seed event, then until Dispatch's block-index backfill owes nothing (each wait
@@ -1051,13 +1078,14 @@ cmd_seed() {
   jq -n --argjson migration "$migration" --argjson migrations "$migrations" --arg commit "$(build_commit)" \
     --argjson dirty "$(build_dirty)" \
     --argjson counts "$(seed_counts dispatch)" --arg at "$(date -u +%FT%TZ)" --arg pg "$("$PGBIN/postgres" --version)" \
-    --argjson seconds "$((SECONDS - started))" --argjson extension "$extension" \
+    --argjson seconds "$((SECONDS - started))" --argjson extension "$extension" --argjson polls "$polls" \
     --slurpfile build "$BIN/envoy-dispatch.json" \
     '$build[0] as $b |
-     {migration: $migration, migrations: $migrations, build_commit: $commit, build_dirty: $dirty,
-      dispatch_commit: $b.dispatch_commit, dispatch_binary_sha256: $b.dispatch_binary_sha256,
-      dispatch_build: $b, created_at: $at,
-      seed_seconds: $seconds, postgres_version: $pg, counts: $counts, event_extension: $extension}' >"$SEED_META"
+     ({migration: $migration, migrations: $migrations, build_commit: $commit, build_dirty: $dirty,
+       dispatch_commit: $b.dispatch_commit, dispatch_binary_sha256: $b.dispatch_binary_sha256,
+       dispatch_build: $b, created_at: $at,
+       seed_seconds: $seconds, postgres_version: $pg, counts: $counts, event_extension: $extension} +
+      (if $polls then {polls: true} else {} end))' >"$SEED_META"
   sql postgres 'alter database dispatch rename to dispatch_seed' >/dev/null
   note "seed done in $((SECONDS - started)) s: template database dispatch_seed; $(jq -c 'del(.dispatch_build)' "$SEED_META")"
 }

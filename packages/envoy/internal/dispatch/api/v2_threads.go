@@ -261,8 +261,9 @@ type agentMessagesV2Query struct {
 // whether it holds a reply the caller has not read, the verdict the Agents page's count reads
 // (unreadDirectRepliesCTE).
 type agentMessageV2 struct {
-	messageThreadV2
-	Unread bool `json:"unread"`
+	agentConversationMessage
+	Replies []agentConversationMessage `json:"replies"`
+	Unread  bool                       `json:"unread"`
 }
 
 // broadcastsV2Query is GET /api/v2/broadcasts's query: one page.
@@ -970,8 +971,13 @@ func (s *server) listAgentMessagesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := make([]agentMessageV2, len(reads))
-	for index, read := range reads {
-		items[index] = agentMessageV2{messageThreadV2: messageThreadOf(read), Unread: read.Unread}
+	for index := range reads {
+		read := &reads[index]
+		items[index] = agentMessageV2{
+			agentConversationMessage: read.Message,
+			Replies:                  read.Replies,
+			Unread:                   read.Unread,
+		}
 	}
 	WriteJSON(w, http.StatusOK, newPage(items, total, query.pageQuery))
 }
