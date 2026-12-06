@@ -9,6 +9,8 @@ GATE = gate("tool_fallback", "tool-fallback", reads=reads(
                              "the negative control's second tree is checked out at"),
     (".github/scripts/fetch-depth-if-shallow.sh", f"{at('tool-fallback', TOOL_BASE_STEP)}: "
                                                   "edited-migrations-base.sh fetches the base through it"),
+    (GH_READ, f"{at('tool-fallback', TOOL_BASE_STEP)}: "
+              "fetch-depth-if-shallow.sh fetches the base through its gh_read"),
     (".github/ci-tools.yaml", f"{at('tool-fallback', TOOL_BLOB_STEP)} reads the digest of every ghcr-mirror row, "
                               f"and {at('tool-fallback', TOOL_ROWS_STEP)} reads every row"),
     (".github/scripts/ci-tools.sh", f"{at('tool-fallback', TOOL_STAGE_STEP)}: the rig fetches each row's correct "
