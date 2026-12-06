@@ -359,7 +359,7 @@ jobs:
         run: bash scripts/e2e/stage1-skeleton.sh
 
       # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
@@ -635,7 +635,7 @@ jobs:
           fi
 
       # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
