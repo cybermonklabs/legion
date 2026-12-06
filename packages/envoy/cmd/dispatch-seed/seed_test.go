@@ -122,6 +122,31 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the event counters match the seeded events", func(t *testing.T) {
 		assertEventCountersMatch(t, first)
 	})
+	t.Run("settling event counters again rewrites no owner row", func(t *testing.T) {
+		read := func() []string {
+			t.Helper()
+			rows, err := first.Pool.Query(t.Context(), `
+				select 'issue/' || key || ':' || xmin::text from issues
+				union all select 'artifact/' || id::text || ':' || xmin::text from artifacts
+				union all select 'project/' || key || ':' || xmin::text from projects
+				order by 1`)
+			var versions []string
+			if err == nil {
+				versions, err = pgx.CollectRows(rows, pgx.RowTo[string])
+			}
+			if err != nil {
+				t.Fatalf("read the event owners' row versions: %v", err)
+			}
+			return versions
+		}
+		before := read()
+		if err := firstRun.settleEventCounters(t.Context()); err != nil {
+			t.Fatalf("settle the event counters again: %v", err)
+		}
+		if after := read(); !slices.Equal(before, after) {
+			t.Fatal("settling already-equal event counters changed their owners' row versions")
+		}
+	})
 	t.Run("every ask has the event its reader resolves", func(t *testing.T) {
 		assertEveryAskHasItsOpeningEvent(t, first)
 	})

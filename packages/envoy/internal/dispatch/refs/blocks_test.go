@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -177,6 +178,115 @@ func TestAWindowRecordsTheBlocksItCovers(t *testing.T) {
 	if got := parts["b1"]; !slices.Equal(got.covers, []string{"b1", "b2"}) ||
 		got.text != "Which region?\n\nWhich region?\n\neu — for latency" {
 		t.Errorf("the ask's window is %+v, want its parts under the question that gives them meaning", got)
+	}
+}
+
+// The windows an index queues for the blocks it plans (ItemIndexing.QueueWindows) are the ones
+// the window arm writes once that index has run (WriteItemWindows): the same rows, their ids,
+// covers, text and hash, the same stamp of the state the blocks are in, and the item's marker
+// cleared. Each case writes two comments of one text in one transaction, one indexed and then
+// windowed by the arm, the other with its index and its windows queued on one batch and planned
+// with no read of what the batch writes: a comment written once, and one whose edit rewrote its
+// first block and dropped its last, indexed twice, the second index planned against what the
+// first leaves (Held), so its current blocks are a block it wrote ahead of one it kept.
+//
+// Negative control: with QueueWindows taking the blocks the plan writes alone (i.written), the
+// edited comment's queued windows cover its rewritten first block and not the block it kept.
+func TestAnIndexQueuesTheWindowsTheWindowArmWrites(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tx := windowFixture(t)
+	at := time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
+	insertComment := func(body string, edited bool) string {
+		t.Helper()
+		var editedAt *time.Time
+		if edited {
+			later := at.Add(time.Hour)
+			editedAt = &later
+		}
+		var id string
+		if err := tx.QueryRow(ctx, `
+			insert into comments (issue_key, author, body, edited_at)
+			values ('WIND-1', '{"kind":"user","id":"alice"}', $1, $2) returning id::text
+		`, body, editedAt).Scan(&id); err != nil {
+			t.Fatalf("insert a comment: %v", err)
+		}
+		return id
+	}
+	stateOf := func(id string) (string, bool) {
+		t.Helper()
+		var blockState string
+		var owed bool
+		if err := tx.QueryRow(ctx, `
+			select w.block_state, s.windows_owed_at is not null
+			from comment_block_state s join embedding_window_states w on w.kind = 'comment_block' and w.owner_key = 'comment/' || s.comment_id::text
+			where s.comment_id = $1::uuid
+		`, id).Scan(&blockState, &owed); err != nil {
+			t.Fatalf("read the window stamp and the marker of comment %s: %v", id, err)
+		}
+		return blockState, owed
+	}
+	for _, each := range []struct {
+		name, before, body string
+	}{
+		{name: "a comment written once", body: "The first paragraph cites dispatch://WIND-1.\n\nThe second paragraph."},
+		{name: "a comment whose edit rewrote its first block and dropped its last",
+			before: "The first paragraph as written.\n\nThe second paragraph.\n\nThe third paragraph.",
+			body:   "The first paragraph as edited.\n\nThe second paragraph."},
+	} {
+		edited := each.before != ""
+		armed, queued := insertComment(each.body, edited), insertComment(each.body, edited)
+		bodyAt := at
+		if edited {
+			bodyAt = at.Add(time.Hour)
+			if _, err := IndexItem(ctx, tx, ItemComment, armed, each.before, text.Origins{}, at, text.ExtractAt(each.before, text.Origins{}), nil); err != nil {
+				t.Fatalf("%s: index the arm's comment before its edit: %v", each.name, err)
+			}
+		}
+		if _, err := IndexItem(ctx, tx, ItemComment, armed, each.body, text.Origins{}, bodyAt, text.ExtractAt(each.body, text.Origins{}), nil); err != nil {
+			t.Fatalf("%s: index the arm's comment: %v", each.name, err)
+		}
+		if written, err := WriteItemWindows(ctx, tx, ItemComment, armed); err != nil || !written {
+			t.Fatalf("%s: window the arm's comment = %v, %v; want the window arm to write them", each.name, written, err)
+		}
+
+		index, err := ReadItemIndex(ctx, tx, ItemComment, queued)
+		if err != nil {
+			t.Fatalf("%s: read the index of the queued comment: %v", each.name, err)
+		}
+		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			if edited {
+				first, err := PlanItemIndex(index, ItemComment, queued, each.before, text.Origins{}, at, text.ExtractAt(each.before, text.Origins{}), nil)
+				if err != nil {
+					return err
+				}
+				first.Queue(b)
+				index = first.Held()
+			}
+			indexing, err := PlanItemIndex(index, ItemComment, queued, each.body, text.Origins{}, bodyAt, text.ExtractAt(each.body, text.Origins{}), nil)
+			if err != nil {
+				return err
+			}
+			indexing.Queue(b)
+			return indexing.QueueWindows(b, "Reference issue")
+		}); err != nil {
+			t.Fatalf("%s: index and window the queued comment: %v", each.name, err)
+		}
+
+		want, got := windowRowsOf(t, tx, "comment_block", "comment/"+armed), windowRowsOf(t, tx, "comment_block", "comment/"+queued)
+		if len(want) == 0 {
+			t.Fatalf("%s: the window arm wrote no window, so the comparison holds the queue to nothing", each.name)
+		}
+		if !maps.EqualFunc(want, got, func(armedRow, queuedRow windowRow) bool {
+			return slices.Equal(armedRow.covers, queuedRow.covers) && armedRow.text == queuedRow.text && armedRow.hash == queuedRow.hash
+		}) {
+			t.Errorf("%s: the queued windows are %+v, want the window arm's, %+v", each.name, got, want)
+		}
+		wantState, wantOwed := stateOf(armed)
+		if gotState, gotOwed := stateOf(queued); gotState != wantState || gotOwed || wantOwed {
+			t.Errorf("%s: the queued windows stamp %q with the marker owed %v, and the arm's %q owed %v; want the arm's stamp and no marker on either",
+				each.name, gotState, gotOwed, wantState, wantOwed)
+		}
 	}
 }
 

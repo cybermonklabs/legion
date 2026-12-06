@@ -175,6 +175,38 @@ func TestTheSeedsCommentWriteTakesTheStoreLockOrder(t *testing.T) {
 		requireSeedLockCommitted(t, done)
 		f.requireWritten(t, lower, upper)
 	})
+	t.Run("a resolving comment sees an earlier queued comment", func(t *testing.T) {
+		f.nextBatch()
+		target := &f.run.plan.comments[1]
+		target.ID = "abcdefff-0000-4000-8000-000000000001"
+		target.Body = "The earlier comment."
+		reply := *target
+		reply.ID = "fedcbaaa-0000-4000-8000-000000000001"
+		reply.Body = "See dispatch://" + seedLockIssue + "/comment/abcdefff."
+		reply.ResolveMentions = true
+		f.run.plan.comments = append(f.run.plan.comments, reply)
+		if err := f.run.writeComments(ctx); err != nil {
+			t.Fatalf("write the comments: %v", err)
+		}
+		for _, table := range []string{"refs", "comment_block_refs"} {
+			from := "from_kind = 'comment' and from_id = $1"
+			if table == "comment_block_refs" {
+				from = "comment_id = $1::uuid"
+			}
+			var targets []string
+			rows, err := f.database.Pool.Query(ctx,
+				"select to_id from "+table+" where "+from+" and to_kind = 'comment'", reply.ID)
+			if err == nil {
+				targets, err = pgx.CollectRows(rows, pgx.RowTo[string])
+			}
+			if err != nil {
+				t.Fatalf("read %s of the resolving comment: %v", table, err)
+			}
+			if !slices.Equal(targets, []string{target.ID}) {
+				t.Errorf("%s targets = %v, want the earlier queued comment %s", table, targets, target.ID)
+			}
+		}
+	})
 }
 
 // --- the fixture ------------------------------------------------------------------------

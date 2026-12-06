@@ -115,17 +115,25 @@ type runStep struct {
 }
 
 // runSteps runs steps in order, reporting how long each took, and stops at the first that fails,
-// naming it. After each step it checkpoints the server (checkpoint).
+// naming it. After each step it checkpoints the server (checkpoint), and the step's line says how
+// much of its time that checkpoint took, so a slow step's log tells its own statements from the
+// write-ahead log they left.
 func (r *seedRun) runSteps(ctx context.Context, steps []runStep) error {
 	for _, step := range steps {
 		started := time.Now()
 		if err := step.run(ctx); err != nil {
 			return fmt.Errorf("%s: %w", step.name, err)
 		}
+		checkpointed := time.Now()
 		if err := r.checkpoint(ctx); err != nil {
 			return fmt.Errorf("%s: %w", step.name, err)
 		}
-		fmt.Fprintf(r.out, "%s: done in %s\n", step.name, time.Since(started).Round(time.Millisecond))
+		done := time.Now()
+		checkpoint := ""
+		if !r.checkpointRefused {
+			checkpoint = fmt.Sprintf(" (its checkpoint %s)", done.Sub(checkpointed).Round(time.Millisecond))
+		}
+		fmt.Fprintf(r.out, "%s: done in %s%s\n", step.name, done.Sub(started).Round(time.Millisecond), checkpoint)
 	}
 	return nil
 }
@@ -267,9 +275,10 @@ func (r *seedRun) inBatches(ctx context.Context, label string, total, size int, 
 // (commentStoreWrite), whose upsert holds each author's node row to the batch's commit, and each
 // batch of a shape's comments holds both alice's and bob's, so a second connection would wait out
 // the first; most of them stand on one issue besides, whose owner lock each one's windows take
-// (refs.WriteItemWindows). The events stay so too: their batches are a few seconds of a seed, and
-// each one's deferred trigger upserts issue_sessions rows at commit in the order of its events,
-// which no lock order keeps, so two batches that shared an issue and a session could deadlock.
+// (writeComments, as refs.WriteItemWindows takes it). The events stay so too: their batches are a
+// few seconds of a seed, and each one's deferred trigger upserts issue_sessions rows at commit in
+// the order of its events, which no lock order keeps, so two batches that shared an issue and a
+// session could deadlock.
 const shapeBatchWriters = 4
 
 // preparedBatch is one batch of a step whose rows are drawn before any of them is written

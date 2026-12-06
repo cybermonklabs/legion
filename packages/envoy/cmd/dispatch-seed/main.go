@@ -6,9 +6,10 @@
 // before a change and one taken after it read the same data.
 //
 // It writes the rows and then indexes them with the server's own indexers (refs.PlanBlocks for a
-// document's blocks, refs.IndexItem for a comment's or a message's), runs in its own
-// transaction the plans that PlanBlocks and PlanAskParts return, and settles the state those
-// writes leave owed: the block index, the item blocks, the task counts, the reference excerpts,
+// document's blocks, refs.IndexItem for a message's, and its plan, refs.PlanItemIndex, queued on
+// the comment batch's own write phase for a comment's), runs in its own transaction the plans
+// that PlanBlocks and PlanAskParts return, and settles the state those writes leave owed: the
+// block index, the item blocks, the task counts, the reference excerpts,
 // the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueue)
 // and the document_search fill's record (store.FillDocumentSearch, the server's own pass). A
 // Dispatch server started on the seeded database rewrites none of those; a server that rewrote

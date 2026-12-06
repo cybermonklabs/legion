@@ -997,7 +997,7 @@ var leftOut = []leftOutValue{
 	{table: "document_search", column: "created_at", rows: ofLiveDocument("artifact_id"),
 		writer: "20261101182454's trigger on a version the document service writes, now()"},
 	{table: "embedding_window_states", column: "written_at",
-		writer: "the window writes' now() (refs.WriteDocumentWindows, refs.WriteItemWindows, the block index tick's window arm)"},
+		writer: "the window writes' now() (refs.WriteDocumentWindows, refs.WriteItemWindows and its queued form, refs.ItemIndexing.QueueWindows, the block index tick's window arm)"},
 	{table: "embeddings", column: "created_at", writer: "the embedding queue's default, now()"},
 	{table: "embeddings", column: "next_attempt_at", writer: "the embedding queue's triggers, now()"},
 	{table: "embeddings", column: "pending_since", writer: "the embedding queue's triggers, now()"},

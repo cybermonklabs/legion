@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -399,9 +400,23 @@ func (r *seedRun) askAnswer(ask askPlan, options []model.AskOption) model.AskAns
 }
 
 // writeComments writes the comments, indexes each one's blocks with the server's own indexer
-// (refs.IndexItem) and writes the comment's own mentions. An edited comment is indexed twice, as
-// its write and its edit indexed it: the blocks the edit dropped keep their rows with a null
-// position.
+// (refs.PlanItemIndex and refs.PlanNewItemIndex, queued as refs.IndexItem queues them), writes
+// the windows of those blocks as the window arm writes them (refs.ItemIndexing.QueueWindows, the
+// statement of refs.WriteItemWindows) and writes the comment's own mentions. An edited comment is
+// indexed twice, as its write and its edit indexed it: the blocks the edit dropped keep their rows
+// with a null position.
+//
+// Each batch is one transaction, as before, and its comments' statements are the ones a comment
+// at a time sent, in the same order, but for the reads of what the batch itself wrote, which it
+// plans from the plan instead: the index a comment just inserted holds (none), the owner its row
+// names, its body and its blocks. They are queued on one write phase (store.WriteBatch) and sent
+// as a pipeline, so a batch of 250 comments costs a few round trips rather than eight to twelve
+// a comment. The queue is sent before each read that must see what it holds, and only then: an
+// edited comment's read of its index (refs.ReadItemIndex), which reads the edited_at its queued
+// row holds; a resolving reader (refs.NewReader, commentPlan.ResolveMentions), which resolves among
+// the rows the batch has written so far, its own comment's and the earlier comments' included; and
+// the first lock of each owner (store.LockOwner), taken where refs.WriteItemWindows took it, after
+// the comment's own rows.
 //
 // A reply names the block it answers in replies_to_block, as the create route writes it
 // (api/reply_blocks.go): a block of the comment it replies to, or the part of the ask it answers,
@@ -456,6 +471,14 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 		if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
 			return fmt.Errorf("write the comment nodes of %d to %d: %w", from, to, err)
 		}
+		titles, err := r.commentIssueTitles(ctx, tx, from, to)
+		if err != nil {
+			return err
+		}
+		// pending is the batch's write phase, sent where a read or a lock has to follow what it
+		// holds (writeComments), and locked each owner whose lock the transaction holds.
+		var pending store.WriteBatch
+		locked := map[store.Owner]bool{}
 		mentions := newMentionRows("comment")
 		for index := from; index < to; index++ {
 			comment := r.plan.comments[index]
@@ -521,18 +544,29 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 				arguments = append(arguments, answers)
 			}
 			arguments = append(arguments, graphstore.KindComment, comment.ID)
-			if _, err := tx.Exec(ctx, insert, arguments...); err != nil {
-				return fmt.Errorf("comment %s: %w", comment.ID, err)
-			}
+			pending.Queue("comment "+comment.ID, insert, arguments...)
+			var edited refs.ItemIndex
 			if comment.Edited {
 				// The body before the edit held one block more. Indexing it first and the
 				// stored body second is the order the write and the edit ran in, and it leaves
-				// the dropped block with a null position.
+				// the dropped block with a null position. The first index is planned against the
+				// index read off the comment's row, which reads its edited_at, so its blocks
+				// record no making time; the second against what the first leaves (Held).
 				longer := body + "\n\n" + r.plan.vocabulary.phrase(r.random, 12) + "."
-				if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, longer, seedOrigins,
-					comment.CreatedAt, text.ExtractAt(longer, seedOrigins), nil); err != nil {
+				if err := pending.Send(ctx, tx); err != nil {
+					return err
+				}
+				read, err := refs.ReadItemIndex(ctx, tx, refs.ItemComment, comment.ID)
+				if err != nil {
 					return fmt.Errorf("index comment %s before its edit: %w", comment.ID, err)
 				}
+				before, err := refs.PlanItemIndex(read, refs.ItemComment, comment.ID, longer, seedOrigins,
+					comment.CreatedAt, text.ExtractAt(longer, seedOrigins), nil)
+				if err != nil {
+					return fmt.Errorf("index comment %s before its edit: %w", comment.ID, err)
+				}
+				before.Queue(&pending)
+				edited = before.Held()
 			}
 			at := comment.CreatedAt
 			if comment.Edited {
@@ -540,20 +574,56 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 			}
 			var located []text.Located
 			if comment.ResolveMentions {
+				if err := pending.Send(ctx, tx); err != nil {
+					return err
+				}
 				located = refs.NewReader(ctx, tx, actor, "comment", comment.ID, seedOrigins).Mentions(body)
 			} else {
 				located = text.ExtractAt(body, seedOrigins)
 			}
-			if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, body, seedOrigins, at,
-				located, nil); err != nil {
+			var indexing refs.ItemIndexing
+			if comment.Edited {
+				indexing, err = refs.PlanItemIndex(edited, refs.ItemComment, comment.ID, body, seedOrigins, at, located, nil)
+			} else {
+				var plan refs.NewItemPlan
+				if plan, err = refs.PlanNewItemIndex(refs.ItemComment, body, seedOrigins, located); err == nil {
+					indexing = plan.For(comment.ID, at)
+				}
+			}
+			if err != nil {
 				return fmt.Errorf("index comment %s: %w", comment.ID, err)
 			}
+			indexing.Queue(&pending)
 			// The windows the index no longer writes, as the tick's window arm writes them
-			// (refs.WriteItemWindows): one set, over the body the comment is left holding.
-			if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemComment, comment.ID); err != nil {
+			// (refs.WriteItemWindows): one set, over the body the comment is left holding, under
+			// its owner's lock. An owner's first lock is the one that call takes, after the
+			// comment's own rows; the transaction holds it to its commit, so each later comment
+			// of the owner takes it again in the queue (store.QueueLockOwner), which returns at
+			// once.
+			if owner := store.OwnerOf(issueKey, artifactID); owner != nil {
+				if locked[*owner] {
+					store.QueueLockOwner(&pending, *owner)
+				} else {
+					if err := pending.Send(ctx, tx); err != nil {
+						return err
+					}
+					if err := store.LockOwner(ctx, tx, *owner); err != nil {
+						return fmt.Errorf("write the windows of comment %s: %w", comment.ID, err)
+					}
+					locked[*owner] = true
+				}
+			}
+			title := ""
+			if issueKey != nil {
+				title = titles[*issueKey]
+			}
+			if err := indexing.QueueWindows(&pending, title); err != nil {
 				return fmt.Errorf("write the windows of comment %s: %w", comment.ID, err)
 			}
 			mentions.add(comment.ID, text.Refs(located), comment.CreatedAt)
+		}
+		if err := pending.Send(ctx, tx); err != nil {
+			return err
 		}
 		return mentions.write(ctx, tx)
 	})
@@ -571,6 +641,37 @@ func (r *seedRun) commentsCarryAnswers(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("read whether comments carries answers: %w", err)
 	}
 	return hasAnswers, nil
+}
+
+// commentIssueTitles is the title of each issue a comment of from..to stands on, by key, read in
+// the batch's transaction tx: the context the comments' windows embed their blocks under, which
+// refs.WriteItemWindows reads beside each comment's body (refs.ItemIndexing.QueueWindows). No
+// comment writes an issue's title, so one read serves the batch.
+func (r *seedRun) commentIssueTitles(ctx context.Context, tx pgx.Tx, from, to int) (map[string]string, error) {
+	var keys []string
+	titles := map[string]string{}
+	for index := from; index < to; index++ {
+		if issue := r.plan.comments[index].Issue; issue >= 0 {
+			if key := r.plan.issues[issue].Key; !slices.Contains(keys, key) {
+				keys = append(keys, key)
+			}
+		}
+	}
+	if len(keys) == 0 {
+		return titles, nil
+	}
+	rows, err := tx.Query(ctx, `select key, coalesce(title, '') from issues where key = any($1::text[])`, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read the titles of the comments' issues: %w", err)
+	}
+	var key, title string
+	if _, err := pgx.ForEachRow(rows, []any{&key, &title}, func() error {
+		titles[key] = title
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the titles of the comments' issues: %w", err)
+	}
+	return titles, nil
 }
 
 // commentStoreWrite is what the comments from..to are in the node and tuple store: each

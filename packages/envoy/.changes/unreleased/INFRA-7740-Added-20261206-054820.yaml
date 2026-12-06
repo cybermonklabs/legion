@@ -27,6 +27,10 @@ body: |-
   take no slot; server identity, not URL spelling, decides which budget is shared. A cancelled
   wait frees its partial take and gate and names the shape, step, budget and free slots without
   printing credentials.
+  Comment batches pipeline their inserts, block indexes and embedding windows in the existing
+  serial 250-comment transactions, preserving edited-comment history and resolving mentions
+  against earlier comments in the batch. Event-counter updates skip unchanged rows and report
+  each statement's rows and time; each step also reports its checkpoint time when permitted.
 time: 2026-12-06T05:48:20Z
 custom:
   Issue: INFRA-7740
