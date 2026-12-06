@@ -20,8 +20,10 @@ package api
 //     the row names: a /me/replies row for its thread's root (`kind`, `thread_id`; `agent` rows
 //     are message threads), a /me/answers row for its ask (`ask_id`), a search hit, a person-page
 //     row and an ambiguous id's candidate for their `kind` and `id`, a reference-target member
-//     for the item its `ref` names, and a graph node (the references read's `node` and each
-//     edge's `node`, an issue reference's `node`) for its own `kind` and `id`.
+//     for the item its `ref` names, a graph node (the references read's `node` and each
+//     edge's `node`, an issue reference's `node`) for its own `kind` and `id`, and an entry of the
+//     Decisions read for the ask its `node` names (decisionEntry); a decision's entry, a block of
+//     the document it stands in, carries none, as each reading under it does not.
 //   - An event of the events routes carries it at the event object's top level, beside `trees`,
 //     never inside `payload`: the payload is the bytes stored and sent on the bus, which stay as
 //     they are. It names the document of the text the event is about, payload.id read as a
@@ -107,6 +109,12 @@ const scopedReadAskField = "ask_question_document"
 // text whose block the reply answers, named by the block's ref (or node) as kind and id.
 const scopedReadHolder = "holder"
 
+// scopedReadNode is the id field of a scopedTextAt whose objects name the node that holds them as
+// `node` {kind, id}, as an entry of the Decisions read does (decisionEntry): an object whose node
+// is a comment, an ask or a message is that text, and one whose node is of any other kind, a
+// decision's block, is none.
+const scopedReadNode = "node"
+
 // scopedReadThreadReply is the kind of a scopedTextAt whose objects are /me/replies rows: each is
 // the newest reply the row carries (`reply`), whose own kind is `reply` or `answer` and so names
 // no text kind (scopedThreadReply).
@@ -120,8 +128,8 @@ var scopedTextKinds = []string{"comment", "ask", "message"}
 // the array it names ("[]" alone walks the array it stands on); the empty path is the root
 // itself. kind is the kind of every object found there, empty where each object's own `kind`
 // names it, scopedReadEvent or scopedReadEventAsk. id is the member holding the text's id, "id"
-// where empty, or scopedReadRef or scopedReadHolder. field is the member the object names the
-// text's document in, scopedReadField where empty.
+// where empty, or scopedReadRef, scopedReadHolder or scopedReadNode. field is the member the
+// object names the text's document in, scopedReadField where empty.
 type scopedTextAt struct {
 	path  string
 	kind  string
@@ -534,11 +542,16 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v2/me/answers", kinds: askAndComment, target: fixed("/api/v2/me/answers?limit=200"),
 			texts: scopedAnswerItems, expect: myAnswers, authorOnly: true},
 
-		// The issue's decisions: the open questions of its spec. Each is an ask with no thread: the
-		// v1 read's rows carry none (specOpenQuestions sets no issueAskRow.Thread) and the v2 read
-		// completes its rows without one (openIssueAsksV2), so the read holds no reply.
+		// The issue's decisions: the open questions of its spec, and its entries. An open question
+		// is an ask with no thread: the v1 read's rows carry none (specOpenQuestions sets no
+		// issueAskRow.Thread) and the v2 read completes its rows without one (openIssueAsksV2), so
+		// the read holds no reply. An entry stands for the node that holds it (scopedReadNode): an
+		// ask's entry, open, answered or declined, holds the ask's texts and names their document,
+		// and a decision's entry is a block of the document it stands in (decisionEntry), no text
+		// of this inventory's.
 		{route: "/api/v1/issues/{key}/decisions", kinds: ask, target: issue("/decisions"),
-			texts: []scopedTextAt{{path: "open_questions[]", kind: "ask"}}, expect: scopedNames("bq1")},
+			texts:  []scopedTextAt{{path: "open_questions[]", kind: "ask"}, {path: "entries[]", id: scopedReadNode}},
+			expect: scopedNames("bq1", "bq2", "bn1", "aS", "aD2", "aD3")},
 		{route: "/api/v2/issues/{key}/decisions", form: "open questions", kinds: ask,
 			target: issueV2("/decisions?include=open_questions"),
 			texts:  []scopedTextAt{{path: "open_questions[]", kind: "ask"}}, expect: scopedNames("bq1")},
@@ -1418,6 +1431,15 @@ func (at scopedTextAt) identify(object map[string]any) (string, string) {
 			return "", ""
 		}
 		return segments[len(segments)-2], segments[len(segments)-1]
+	}
+	if at.id == scopedReadNode {
+		node, _ := object["node"].(map[string]any)
+		kind, _ := node["kind"].(string)
+		id, _ := node["id"].(string)
+		if !slices.Contains(scopedTextKinds, kind) {
+			return "", ""
+		}
+		return kind, id
 	}
 	kind := at.kind
 	if kind == "" {

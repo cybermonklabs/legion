@@ -67,9 +67,9 @@ const (
 //
 //   - Protocol 2, one side alone: readerIssueAsksQueryAll, listIssueRootMessagesQuery and
 //     readerArtifactAsksQueryOpen. This release edits the two ask statements only to read each
-//     ask's answer state off its node (askNodeAnswerColumn), and readerArtifactAsksQueryOpen also
-//     to pick its open asks by that state (askNodeStateOf); both, the lists the routes run, also
-//     name each ask's scope for a reader who proves no author. Their gain is
+//     ask's answer state off its node (asks.NodeAnswerColumn), and readerArtifactAsksQueryOpen
+//     also to pick its open asks by that state (asks.NodeStateOf); both, the lists the routes run,
+//     also name each ask's scope for a reader who proves no author. Their gain is
 //     asks_issue_key (20261101182426) and messages_issue_roots (20261101182433), and for the
 //     artifact list the drop of asks_open_artifact (20261101182440), whose before side needs
 //     that index present. No one schema holds both sides of those, so each is measured alone,

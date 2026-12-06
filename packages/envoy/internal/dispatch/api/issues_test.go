@@ -774,7 +774,7 @@ func TestListIssuesQueryUsesAsksOpenIndex(t *testing.T) {
 // call's actual bound values) to a cached generic plan, which it automatically considers
 // starting on a statement's 6th execution. The open list (readerIssueAsksQueryOpen, which the
 // route, the issue detail's open asks and the hints of a refused ask id all run) picks the
-// issue's asks by their node's state (askNodeStateOf, R3), which no index of asks holds, so it
+// issue's asks by their node's state (asks.NodeStateOf, R3), which no index of asks holds, so it
 // reaches them through the issue's own index, asks_issue_key (20261101182426), keyed on the issue
 // the statement binds, and filters each by its node: the partial index asks_open (0001) is keyed
 // on the row's state, which this read no longer tests. The statement also names each ask's

@@ -1296,7 +1296,7 @@ func (s *server) loadAskFor(ctx context.Context, q queryer, scopeFor *model.Acto
 }
 
 // pgx caches prepared plans by query text. State and ownership each have a fixed query, with the
-// state written in as a literal. A state is the ask's node's (askNodeStateOf), which every row
+// state written in as a literal. A state is the ask's node's (asks.NodeStateOf), which every row
 // these read shows (scanAskRead), so a list by state is picked by the state it shows (R3); no
 // index of asks holds it, so the issue's lists read asks_issue_key (20261101182426) and a
 // document's read asks_artifact_id (0032), and each filters the owner's asks by their node's
@@ -1305,7 +1305,7 @@ func (s *server) loadAskFor(ctx context.Context, q queryer, scopeFor *model.Acto
 // (issueSummaryJoins). asks_open_artifact, the partial index 0009 built for a document's open
 // asks, went unused for the nine days the index audit measured and migration 20261101182440 drops
 // it. An issue's asks with no state filter read asks_issue_key too. They are vars, not consts,
-// because askReadFrom builds its anchor join from store.CastableUUID and askNodeStateOf its read
+// because askReadFrom builds its anchor join from store.CastableUUID and asks.NodeStateOf its read
 // of the node from graphstore.CurrentTupleRead.
 //
 // The lists every read of an owner's asks runs (readOwnerAsks) select the ask's scope for the
@@ -1313,11 +1313,11 @@ func (s *server) loadAskFor(ctx context.Context, q queryer, scopeFor *model.Acto
 // order (ownerAsksStatement).
 var (
 	readerIssueAsksQueryAll         = ownerAsksStatement(`a.issue_key = $1`)
-	readerIssueAsksQueryOpen        = ownerAsksStatement(`a.issue_key = $1 and ` + askNodeStateOf("a") + ` = 'open'`)
-	readerIssueAsksQueryAnswered    = ownerAsksStatement(`a.issue_key = $1 and ` + askNodeStateOf("a") + ` = 'answered'`)
+	readerIssueAsksQueryOpen        = ownerAsksStatement(`a.issue_key = $1 and ` + asks.NodeStateOf("a") + ` = 'open'`)
+	readerIssueAsksQueryAnswered    = ownerAsksStatement(`a.issue_key = $1 and ` + asks.NodeStateOf("a") + ` = 'answered'`)
 	readerArtifactAsksQueryAll      = ownerAsksStatement(`a.artifact_id = $1`)
-	readerArtifactAsksQueryOpen     = ownerAsksStatement(`a.artifact_id = $1 and ` + askNodeStateOf("a") + ` = 'open'`)
-	readerArtifactAsksQueryAnswered = ownerAsksStatement(`a.artifact_id = $1 and ` + askNodeStateOf("a") + ` = 'answered'`)
+	readerArtifactAsksQueryOpen     = ownerAsksStatement(`a.artifact_id = $1 and ` + asks.NodeStateOf("a") + ` = 'open'`)
+	readerArtifactAsksQueryAnswered = ownerAsksStatement(`a.artifact_id = $1 and ` + asks.NodeStateOf("a") + ` = 'answered'`)
 )
 
 // ownerAsksStatement is the asks where holds, oldest first, each as askReadColumns reads it with
