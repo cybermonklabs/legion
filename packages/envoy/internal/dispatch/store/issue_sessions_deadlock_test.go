@@ -2,12 +2,12 @@ package store_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func isPGCode(err error, code string) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == code
-}
 
 func pgDeadlockTimeout(t *testing.T, ctx context.Context, db *store.Store) time.Duration {
 	t.Helper()
@@ -1054,8 +1049,8 @@ func TestAWriterOfSeveralIssuesAndSessionsWaitsForAtMostOneFillBatch(t *testing.
 			t.Fatalf("begin probe: %v", err)
 		}
 		defer probe.Rollback(context.Background())
-		if _, err := probe.Exec(ctx, `lock table issue_sessions in exclusive mode nowait`); !isPGCode(err, "55P03") {
-			t.Fatalf("second batch nowait while writer waits = %v, want SQLSTATE 55P03", err)
+		if _, err := probe.Exec(ctx, `lock table issue_sessions in exclusive mode nowait`); !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+			t.Fatalf("second batch nowait while writer waits = %v, want SQLSTATE %s", err, pgerrcode.LockNotAvailable)
 		}
 		_ = probe.Rollback(ctx)
 
@@ -1495,9 +1490,9 @@ func TestTheFillNeverDeadlocksWithAWriter(t *testing.T) {
 		truncErr := testwait.Receive(t, "control truncate result", truncDone)
 		_ = truncTx.Rollback(context.Background())
 
-		if !isPGCode(batchErr, "40P01") && !isPGCode(truncErr, "40P01") {
-			t.Fatalf("control reverse-order lock beside truncate: batchErr=%v, truncErr=%v; want SQLSTATE 40P01 (deadlock detected)", batchErr, truncErr)
+		if !store.ReadSQLState(batchErr).Is(pgerrcode.DeadlockDetected) && !store.ReadSQLState(truncErr).Is(pgerrcode.DeadlockDetected) {
+			t.Fatalf("control reverse-order lock beside truncate: batchErr=%v, truncErr=%v; want SQLSTATE %s (deadlock detected)", batchErr, truncErr, pgerrcode.DeadlockDetected)
 		}
-		t.Logf("negative control failed as required (deadlock detected, SQLSTATE 40P01): batchErr=%v, truncErr=%v", batchErr, truncErr)
+		t.Logf("negative control failed as required (deadlock detected, SQLSTATE %s): batchErr=%v, truncErr=%v", pgerrcode.DeadlockDetected, batchErr, truncErr)
 	})
 }
