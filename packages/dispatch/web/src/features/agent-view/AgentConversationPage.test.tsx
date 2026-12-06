@@ -60,7 +60,7 @@ import {
 } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
-import type { Agent, Message, UserAgentStates } from "../../api/types";
+import type { Agent, Message, MessageDelivery, UserAgentStates } from "../../api/types";
 import { newSendKey } from "../../lib/send-key";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { heldSends } from "../conversation/held-sends";
@@ -472,27 +472,27 @@ function taggedTurn(id: string, text: string, at = "2026-09-27T21:16:15Z"): Agen
   };
 }
 
+function acceptedAttempt(id: string, sessionId: string, withdrawn: boolean): MessageDelivery {
+  return {
+    ...messageDeliveryFields(),
+    accepted_as: "user_turn",
+    accepted_at: "2026-09-27T21:16:16Z",
+    attempt: 1,
+    created_at: "2026-09-27T21:16:15Z",
+    delivery: "steer",
+    envelope_id: `envelope-${id}`,
+    error: null,
+    message_id: id,
+    reply_id: null,
+    session_id: sessionId,
+    state: "sent",
+    ...(withdrawn ? { withdrawn_at: "2026-09-27T21:16:17Z" } : {}),
+  };
+}
+
 function withdrawnRead(id: string, body: string, sessionId = SESSION): AgentConversationRead {
   return {
-    message: message(id, body, {
-      deliveries: [
-        {
-          ...messageDeliveryFields(),
-          accepted_as: "user_turn",
-          accepted_at: "2026-09-27T21:16:16Z",
-          attempt: 1,
-          created_at: "2026-09-27T21:16:15Z",
-          delivery: "steer",
-          envelope_id: `envelope-${id}`,
-          error: null,
-          message_id: id,
-          reply_id: null,
-          session_id: sessionId,
-          state: "sent",
-          withdrawn_at: "2026-09-27T21:16:17Z",
-        },
-      ],
-    }),
+    message: message(id, body, { deliveries: [acceptedAttempt(id, sessionId, true)] }),
     replies: [],
   };
 }
@@ -504,21 +504,7 @@ function roleRead(id: string, body: string, marked: "sent" | "queued"): AgentCon
   return {
     message: message(id, body, {
       deliveries: [
-        {
-          ...messageDeliveryFields(),
-          accepted_as: "user_turn",
-          accepted_at: "2026-09-27T21:16:16Z",
-          attempt: 1,
-          created_at: "2026-09-27T21:16:15Z",
-          delivery: "steer",
-          envelope_id: `envelope-${id}`,
-          error: null,
-          message_id: id,
-          reply_id: null,
-          session_id: SESSION,
-          state: "sent",
-          ...(marked === "sent" ? { withdrawn_at: "2026-09-27T21:16:17Z" } : {}),
-        },
+        acceptedAttempt(id, SESSION, marked === "sent"),
         {
           ...messageDeliveryFields(),
           attempt: 2,
@@ -715,7 +701,6 @@ describe("Stop", () => {
     expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
   });
 
-  // Another session's stop marked the attempt queued for the role: this view shows no withdrawal.
   test("a role message's attempt that names no session, marked by another session's stop, does not mark this one", async () => {
     openStopView({ messages: [roleRead("m1", "Sent to the reviewer's role", "queued")] });
     await screen.findByText("Sent to the reviewer's role");
@@ -723,7 +708,6 @@ describe("Stop", () => {
     expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
   });
 
-  // This session's own mark decides over a newer unmarked attempt queued for the role.
   test("this session's withdrawal of a role message still marks it beside a newer unmarked attempt queued for the role", async () => {
     openStopView({ messages: [roleRead("m1", "Sent to the reviewer's role", "sent")] });
     const turn = within(await screen.findByTestId("agent-message-user"));
