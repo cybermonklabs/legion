@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The shared `dispatch_read_merge_window_tail` tool lets the command bar and CLI read the merge
+  window's tail-removal plan at a repository's queue cap without changing the queue.
+time: 2026-12-06T14:39:12Z
+custom:
+    Issue: pr3924

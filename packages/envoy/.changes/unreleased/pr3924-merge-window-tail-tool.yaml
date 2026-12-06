@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The command bar can read the merge window's tail-removal plan through
+  `GET /api/v1/merge-window/repos/{owner}/{name}/tail` without changing the queue.
+time: 2026-12-06T14:39:12Z
+custom:
+    Issue: pr3924

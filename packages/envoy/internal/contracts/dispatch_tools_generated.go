@@ -874,6 +874,19 @@ var DispatchTools = []DispatchTool{
 		Label: ToolLabel{Kind: "read", Verb: "check", Present: "Checking the GitHub App on {owner}/{repo}", Past: "Checked the GitHub App on {owner}/{repo}"},
 	},
 	{
+		Name:        "dispatch_read_merge_window_tail",
+		Description: "Read the tail-removal plan for a repository's merge queue when a queue cap first applies. This is the plan `envoy-dispatch merge-window-tail <owner/name>` prints. It uses the cap of the Dispatch server that answers. It changes no queue entry. A repository outside that server's merge window is 404 NOT_FOUND.",
+		Arguments: []ToolField{
+			{Name: "owner", Kind: ToolFieldString, Required: true, Description: "The GitHub owner of the repository, such as acme."},
+			{Name: "repo", Kind: ToolFieldString, Required: true, Description: "The repository's name without its owner, such as infra."},
+		},
+		Example: json.RawMessage("{\"owner\":\"acme\",\"repo\":\"infra\"}"),
+		Routes: []ToolRoute{
+			{Method: "GET", Pattern: "/api/v1/merge-window/repos/{owner}/{name}/tail", Path: map[string]string{"owner": "owner", "name": "repo"}},
+		},
+		Label: ToolLabel{Kind: "read", Verb: "read", Present: "Reading the merge queue tail-removal plan for {owner}/{repo}", Past: "Read the merge queue tail-removal plan for {owner}/{repo}"},
+	},
+	{
 		Name:        "dispatch_list_architecture_sources",
 		Description: "List every project's architecture sources, the repositories each project's component model is imported from, with each source's branch and its last import.",
 		Arguments:   []ToolField{},

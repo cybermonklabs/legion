@@ -1086,6 +1086,7 @@ var goingReadTools = map[string]goingReadTool{
 	"dispatch_find_related":                      {},
 	"dispatch_check_result":                      {},
 	"dispatch_check_app_installation":            {},
+	"dispatch_read_merge_window_tail":            {},
 	"dispatch_list_architecture_sources":         {},
 	"dispatch_list_project_architecture_sources": {},
 	"dispatch_read_first_architecture_source":    {},

@@ -936,6 +936,7 @@ var goingPostlessReads = map[string]goingPostlessRead{
 	"GET /api/v1/me/agents/state":                         {reason: "the caller's read mark, pin and Clear per session"},
 	"GET /api/v1/me/documents/{id}/read":                  {reason: "the version of a document the caller last read"},
 	"GET /api/v1/me/state":                                {reason: "the caller's read, pin and dismiss marks per issue"},
+	"GET /api/v1/merge-window/repos/{owner}/{name}/tail":  {reason: "the plan to remove a repository's merge queue tail at its queue cap: the repository, read and plan times, queue length and cap, Dispatch's refusal, and each entry's place, pull request number, commits, queue state and held-verdict flag, which name no post"},
 	"GET /api/v1/near-copy-checks":                        {reason: "the near-copy checks of new issues against documents"},
 	"GET /api/v1/near-copy-checks/{id}":                   {reason: "one near-copy check of a new issue against documents"},
 	"GET /api/v1/priorities":                              {reason: "the priorities and the work under them"},

@@ -405,6 +405,26 @@ export const dispatchRouteToolSpecs = [
     }),
   },
   {
+    name: "dispatch_read_merge_window_tail",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading the merge queue tail-removal plan for {owner}/{repo}",
+      past: "Read the merge queue tail-removal plan for {owner}/{repo}",
+    },
+    example: { owner: "acme", repo: "infra" },
+    description:
+      "Read the tail-removal plan for a repository's merge queue when a queue cap first applies. This is the plan `envoy-dispatch merge-window-tail <owner/name>` prints. It uses the cap of the Dispatch server that answers. It changes no queue entry. A repository outside that server's merge window is 404 NOT_FOUND.",
+    arguments: (z) => ({
+      owner: z.string().describe(REPOSITORY_OWNER),
+      repo: z.string().describe(REPOSITORY_NAME),
+    }),
+    strict: true,
+    routes: get("/api/v1/merge-window/repos/{owner}/{name}/tail", {
+      params: { owner: "owner", name: "repo" },
+    }),
+  },
+  {
     name: "dispatch_list_architecture_sources",
     label: {
       kind: "read",
