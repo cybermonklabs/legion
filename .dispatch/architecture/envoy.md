@@ -7,6 +7,8 @@ The Go-based event transport: webhook ingress, NATS routing and delivery, the na
 
 Dispatch's one capped doubling is `retry.Backoff` (`internal/dispatch/retry`, a package no child component claims, which imports only the standard library): a `Base`, a `Cap` and a `Jitter`, read by attempt (`Ceiling`, or `Wait` with the jitter applied) or by the wait last used (`Next`). Its `Jitter` is none, `AddUpToCeilingOver` (a draw of up to the ceiling over a divisor, added to it) or `DrawBelowCeiling` (the whole wait drawn below the ceiling), each holding the random source it is handed. Every loop of the server that backs off builds its own `Backoff` from its own constants, and `retry.Delay`, the outbox's and the embedding queue's schedule, is one of them.
 
+Dispatch's server reaches the rest of this module only through its public packages: `packages/envoy/.golangci-boundaries.yml`, the boundary lint's file, which the lint job's blocking step runs over `internal/dispatch` and `cmd/dispatch`, refuses there an import of a package under `internal/` that is neither Dispatch's own nor on its allow list and a use of the bus client's raw NATS handles (`bus.Client`'s `JS`, `Connection`, `Conn`, `AddReconnectHook` and `ConfirmMarkedBy`), and excludes, by path and by the package or handle, each import or handle a file holds, until the issue its exclusion names removes it.
+
 Dispatch's stop route uses the live agent stream (`internal/dispatch/agentstream`).
 It sends an `interrupt` for one `turnId` through core NATS, with the same session-scoped reply subject as replay.
 The listener and JetStream do not relay or store the request.

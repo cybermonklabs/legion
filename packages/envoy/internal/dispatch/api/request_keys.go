@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -872,28 +873,54 @@ func (m *boundaryMask) flush() {
 	m.pending = nil
 }
 
+type filePickerUpload struct {
+	artifactID string
+	version    int
+}
+
+// storedFilePickerUpload marks a kept file-picker upload and holds its committed ID and version.
+// The private prefix makes it an invalid HTTP header name and lets older readers strip it.
+// The suffix is not a successor path value.
+const storedFilePickerUpload = storedSuccessorValue + "file-picker upload"
+
+func takeFilePickerUpload(headers http.Header) filePickerUpload {
+	values, ok := headers[storedFilePickerUpload]
+	if !ok {
+		return filePickerUpload{}
+	}
+	delete(headers, storedFilePickerUpload)
+	if len(values) != 2 || values[0] == "" {
+		return filePickerUpload{}
+	}
+	version, err := strconv.Atoi(values[1])
+	if err != nil || version <= 0 {
+		return filePickerUpload{}
+	}
+	return filePickerUpload{artifactID: values[0], version: version}
+}
+
 // heldRequestKey is the row a repeat found under its key. Its headers column holds the first
-// answer's headers and, under storedSuccessorValue, the values its handler recorded for a /api/v1
-// answer's Link (withSuccessorValues); the read takes them out of headers (takeSuccessorValues), so
-// headers holds headers alone and linkValues those values, by path value name. It holds no time of
-// the key's claim: whether a delete ended the key's answer is not timed against it
-// (answerEndedByDelete says why).
+// answer's headers, the values its handler recorded for a /api/v1 answer's Link, and the facts of
+// a marked file-picker upload if it kept that answer. readHeldRequestKey separates those values
+// from the headers. It holds no time of the key's claim: whether a delete ended the key's answer
+// is not timed against it (answerEndedByDelete says why).
 // finished is the recovery point's mark that every step ran (keyedRoute.resumes).
 type heldRequestKey struct {
-	digest     string
-	method     string
-	path       string
-	attempt    int
-	status     *int
-	headers    http.Header
-	linkValues map[string][]string
-	response   []byte
-	kept       bool
-	recovery   json.RawMessage
-	finished   bool
-	committed  bool
-	lapsed     bool
-	expired    bool
+	digest           string
+	method           string
+	path             string
+	attempt          int
+	status           *int
+	headers          http.Header
+	linkValues       map[string][]string
+	filePickerUpload filePickerUpload
+	response         []byte
+	kept             bool
+	recovery         json.RawMessage
+	finished         bool
+	committed        bool
+	lapsed           bool
+	expired          bool
 }
 
 // keyState is what a repeat finds its key holding, decided once from the row (heldRequestKey.state)
@@ -1134,6 +1161,7 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 		return held, false, fmt.Errorf("read an idempotency key: %w", err)
 	}
 	held.linkValues = takeSuccessorValues(held.headers)
+	held.filePickerUpload = takeFilePickerUpload(held.headers)
 	return held, true, nil
 }
 
@@ -1361,7 +1389,9 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		recordStoredSuccessorValues(r, held.linkValues)
 		maps.Copy(w.Header(), held.headers)
 		w.WriteHeader(*held.status)
-		_, _ = w.Write(held.response)
+		if _, err := w.Write(held.response); err == nil && held.filePickerUpload.artifactID != "" {
+			accesslog.NoteFilePickerUpload(r.Context(), held.filePickerUpload.artifactID, held.filePickerUpload.version)
+		}
 		return
 	}
 	cause := fmt.Sprintf("it was larger than the %d bytes a key keeps", keyedAnswerKept)
@@ -1541,7 +1571,8 @@ func storedStatus(status int) bool {
 // logged and the caller is still answered, since the handler has run: its row stays in flight, and
 // a repeat past the lease is answered KEY_COMMITTED (or from its recovery point) when the request
 // committed a write, and runs it again when it did not. The answer is kept with the values the
-// handler recorded on r for a /api/v1 answer's Link (withSuccessorValues), which its replay links.
+// handler recorded on r for a /api/v1 answer's Link and with the facts of a marked file-picker
+// upload. Neither is part of the stored answer's public headers.
 func (s *server) settleRequestKey(ctx context.Context, r *http.Request, claim requestKeyClaim, answer *keyedAnswer, keepsAnswer bool) {
 	status := answer.finalStatus()
 	if !storedStatus(status) || !keepsAnswer {
@@ -1555,10 +1586,17 @@ func (s *server) settleRequestKey(ctx context.Context, r *http.Request, claim re
 	}
 	bookkeeping, cancel := context.WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
 	defer cancel()
+	headers := withSuccessorValues(r, answer.Header())
+	if response != nil {
+		if artifactID, version := accesslog.FilePickerUpload(r.Context()); artifactID != "" && version > 0 {
+			headers = maps.Clone(headers)
+			headers[storedFilePickerUpload] = []string{artifactID, strconv.Itoa(version)}
+		}
+	}
 	if _, err := s.deps.Store.Pool.Exec(bookkeeping, `
 		update request_keys set status = $4, headers = $5, response = $6, leased_at = null
 		where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
-	`, claim.login, claim.key, claim.attempt, status, withSuccessorValues(r, answer.Header()), response); err != nil {
+	`, claim.login, claim.key, claim.attempt, status, headers, response); err != nil {
 		slog.Error("dispatch: store a keyed request's answer", "status", status, "error", err)
 	}
 }
