@@ -521,6 +521,7 @@ After waiting for its checker slots, it starts only if the Job's remaining own t
 Otherwise it gives `NORESULT` naming the continuation, and so do the fault detections and observations that need its baseline; a later Job runs it.
 A check of any kind that ends records its output in `done.json`, with any verdict, and later Jobs replay it without running it again.
 The record includes a simulation's seed and an Apalache check's result.
+A TLC check that has ended keeps no checkpoint: once its `done.json` is written, the runner removes the check's checkpoint generations from the store and keeps `done.json` and `checkpoint.json`, since a later Job reads only `done.json` for an ended check, and a removal that fails is noted on standard error and leaves the check's result as it is.
 A simulation's or Apalache check's directory is keyed by a hash of its scratch tree's files and the check.
 All Jobs of the row share one bound per check: an interrupted check records its spent time, and a later Job has only the unused part left.
 A later Job recovers a TLC check's last checkpoint with `-recover`; a simulation or Apalache check restarts whole, without a mid-run checkpoint.

@@ -292,7 +292,7 @@ func checkKey(module []byte, c tlcCheck, cfg string) string {
 // it reads the output of a check that ended in an earlier Job, recovers the check's latest
 // checkpoint, and otherwise starts it. Each checkpoint TLC completes is copied to the store while
 // TLC is stopped. A run the Job's own time or an interrupt stops keeps its checkpoint and the time
-// it took; one that ends records its output. held is as runTLC's.
+// it took; one that ends records its output and then removes its checkpoint. held is as runTLC's.
 func (q *search) continued(ctx context.Context, ck *Checkpoints, m *tlaModule, module string, c tlcCheck, cfg string, args []string, meta, main string, limit time.Duration, held func()) checker.Output {
 	fail := func(err error) checker.Output {
 		return checker.Output{Code: -1, Problem: manifest.OneLine(err.Error())}
@@ -318,6 +318,12 @@ func (q *search) continued(ctx context.Context, ck *Checkpoints, m *tlaModule, m
 		record := checkRecord{Output: out}
 		if err := writeJSON(filepath.Join(dir, "done.json"), record); err != nil {
 			q.note("cannot record the output of %s in %s: %v", c.op, dir, err)
+			return out // A later Job runs the check again, and recovers its checkpoint.
+		}
+		// A check that has ended keeps no checkpoint: a later Job of the row reads only its
+		// done.json. A removal that fails leaves the result as it is.
+		if err := removeGenerations(dir); err != nil {
+			q.note("cannot remove the checkpoint of %s from %s: %v", c.op, dir, err)
 		}
 		return out
 	}
@@ -403,6 +409,23 @@ func (q *search) continued(ctx context.Context, ck *Checkpoints, m *tlaModule, m
 }
 
 func generation(n int) string { return "g" + strconv.Itoa(n) }
+
+// removeGenerations removes every checkpoint generation of a check's directory: the one
+// checkpoint.json names, and any a Job left that ended inside a copy. It keeps done.json and
+// checkpoint.json.
+func removeGenerations(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, entry := range entries {
+		if n, err := strconv.Atoi(strings.TrimPrefix(entry.Name(), "g")); err == nil && entry.IsDir() && entry.Name() == generation(n) {
+			errs = append(errs, os.RemoveAll(filepath.Join(dir, entry.Name())))
+		}
+	}
+	return errors.Join(errs...)
+}
 
 // publish copies TLC's run directory src, stopped after a checkpoint it completed, into the
 // check's next generation, then names that generation in checkpoint.json, then removes the

@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -33,7 +34,14 @@ func argAfterFlag(c checker.Command, flag string) string {
 // runContinued runs the row of mutex, a hold, and live, a temporal property, with the store at dir.
 func runContinued(t *testing.T, dir string, deadline time.Time, tlc checker.Run) []report.Row {
 	t.Helper()
+	return runContinuedTo(t, dir, deadline, io.Discard, tlc)
+}
+
+// runContinuedTo is runContinued that writes the run's notes to stderr.
+func runContinuedTo(t *testing.T, dir string, deadline time.Time, stderr io.Writer, tlc checker.Run) []report.Row {
+	t.Helper()
 	s, m := searchFixture(t)
+	s.Stderr = stderr
 	m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "live", Kind: "hold", Temporal: true}}
 	ck, err := OpenCheckpoints(dir, "fixture", "ci", "row", continuedCommit, 1, deadline)
 	if err != nil {
@@ -48,6 +56,26 @@ func runContinued(t *testing.T, dir string, deadline time.Time, tlc checker.Run)
 	}
 	s.runSearchForTest(t, *m, []string{"exhaustive"})
 	return s.results.Rows
+}
+
+// checkDirs lists each check directory of the store with the names it holds, sorted.
+func checkDirs(t *testing.T, store string) map[string][]string {
+	t.Helper()
+	dirs, err := filepath.Glob(filepath.Join(store, "checks", "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := map[string][]string{}
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			held[dir] = append(held[dir], entry.Name())
+		}
+	}
+	return held
 }
 
 func rowLines(rows []report.Row) []string {
@@ -128,6 +156,18 @@ func TestARowContinuesFromItsCheckpointInItsNextJob(t *testing.T) {
 	if rows[1].Elapsed == nil || *rows[1].Elapsed != 2*time.Second {
 		t.Fatalf("the check's time %v, want both Jobs' parts", rows[1].Elapsed)
 	}
+	// A check that has ended keeps no checkpoint: live's directory keeps its done.json and its
+	// checkpoint.json, and mutex's, which ended in the first Job without one, its done.json alone.
+	liveDir := filepath.Dir(filepath.Dir(filepath.Dir(matches[0])))
+	held := checkDirs(t, store)
+	if len(held) != 2 || !slices.Equal(held[liveDir], []string{"checkpoint.json", "done.json"}) {
+		t.Fatalf("store holds %v; want live's %s with checkpoint.json and done.json, and no generation", held, liveDir)
+	}
+	for dir, names := range held {
+		if dir != liveDir && !slices.Equal(names, []string{"done.json"}) {
+			t.Fatalf("store holds %v; want mutex's %s with done.json alone", held, dir)
+		}
+	}
 
 	rows = runContinued(t, store, time.Time{}, func(_ context.Context, c checker.Command) checker.Output {
 		t.Errorf("ran a check that ended in an earlier Job: %v", c.Args)
@@ -135,6 +175,52 @@ func TestARowContinuesFromItsCheckpointInItsNextJob(t *testing.T) {
 	})
 	if got := rowLines(rows); !slices.Equal(got, []string{"mutex PASS no violation of mutex found", "live PASS no violation of live found"}) {
 		t.Fatalf("third Job's rows\n%s", strings.Join(got, "\n"))
+	}
+}
+
+// A check whose checkpoint cannot be removed once it has ended keeps its result: the run notes the
+// failure on standard error, where it notes the store's other failures, and a later Job still
+// reads the check's done.json and does not run it. The generation's run directory is made one the
+// run cannot empty, which needs a user the file modes bind.
+func TestACheckpointThatCannotBeRemovedLeavesTheResultAsItIs(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes a directory whatever its mode, so the removal cannot fail here")
+	}
+	store := t.TempDir()
+	var stderr strings.Builder
+	rows := runContinuedTo(t, store, time.Time{}, &stderr, func(_ context.Context, c checker.Command) checker.Output {
+		if tlcCheckOf(t, c) == "q_inv == mutex" {
+			return checker.Output{Text: tlcOK, Elapsed: new(time.Second)}
+		}
+		run := filepath.Join(argAfterFlag(c, "-metadir"), tlcRunDir)
+		file(t, run, "queue.chkpt", "at the checkpoint")
+		pause := func() func() { return func() {} }
+		c.Watch("Checkpointing of run "+run, pause)
+		c.Watch("Checkpointing completed at (2026-12-06 10:01:00)", pause)
+		stored, _ := filepath.Glob(filepath.Join(store, "checks", "*", "g1", tlcRunDir))
+		if len(stored) != 1 {
+			t.Errorf("stored checkpoints %q", stored)
+			return checker.Output{Text: tlcOK, Elapsed: new(time.Second)}
+		}
+		if err := os.Chmod(stored[0], 0o500); err != nil {
+			t.Error(err)
+		}
+		t.Cleanup(func() { os.Chmod(stored[0], 0o755) })
+		return checker.Output{Text: tlcOK, Elapsed: new(time.Second)}
+	})
+	if got := rowLines(rows); !slices.Equal(got, []string{"mutex PASS no violation of mutex found", "live PASS no violation of live found"}) {
+		t.Fatalf("rows\n%s", strings.Join(got, "\n"))
+	}
+	records, _ := filepath.Glob(filepath.Join(store, "checks", "*", "g1"))
+	if len(records) != 1 || !strings.Contains(stderr.String(), "models: cannot remove the checkpoint of q_temporalProps from "+filepath.Dir(records[0])+": ") {
+		t.Fatalf("generations %q; standard error:\n%s\nwant the failed removal noted", records, stderr.String())
+	}
+	rows = runContinued(t, store, time.Time{}, func(_ context.Context, c checker.Command) checker.Output {
+		t.Errorf("ran a check that ended in an earlier Job: %v", c.Args)
+		return checker.Output{}
+	})
+	if got := rowLines(rows); !slices.Equal(got, []string{"mutex PASS no violation of mutex found", "live PASS no violation of live found"}) {
+		t.Fatalf("later Job's rows\n%s", strings.Join(got, "\n"))
 	}
 }
 
