@@ -29,10 +29,10 @@ import type { DisplayMenuProps, DisplayMenuSection } from "../../components/Disp
 import { EmptyState } from "../../components/EmptyState";
 import type { FilterChip } from "../../components/filter-chips";
 import {
+  armAtRowMarks,
   armHandOff,
   firstFocusableIn,
   focusLost,
-  isRowMark,
   pressMadeIn,
 } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
@@ -2155,28 +2155,16 @@ function InboxBody({
   // drawn (`SelectionBar`): with no bar drawn yet, nothing else arms for the mark whose tick brings
   // the bar, and a click that moves no focus, as a script's does, leaves the focus on the list's
   // own bar, which the bar's coming hides. A press that focuses the mark first has dropped the
-  // note (`followFocus`), so it arms nothing here. Heard on the document, in its capture phase,
-  // before the row's own handler marks the row. The handler reads refs alone, so it binds once on
+  // note (`followFocus`), so it arms nothing here. Heard on the document (`armAtRowMarks`), before
+  // the row's own handler marks the row. What it accepts reads refs alone, so it binds once on
   // mount.
-  useEffect(() => {
-    const armOnMark = (event: Event) => {
-      const { target } = event;
-      if (
-        phoneBarFocus.current !== null &&
-        target instanceof Element &&
-        isRowMark(target) &&
-        regionRef.current?.contains(target) === true
-      ) {
-        armHandOff(target);
-      }
-    };
-    document.addEventListener("click", armOnMark, true);
-    document.addEventListener("change", armOnMark, true);
-    return () => {
-      document.removeEventListener("click", armOnMark, true);
-      document.removeEventListener("change", armOnMark, true);
-    };
-  }, []);
+  useEffect(
+    () =>
+      armAtRowMarks(
+        (mark) => phoneBarFocus.current !== null && regionRef.current?.contains(mark) === true
+      ),
+    []
+  );
   // The phone's hand-off between its bars (`phoneBarFocus`). On a phone the selection bar stands
   // in the reading strip's place, and in the list's own bar's, while rows are marked: its coming
   // takes away the strip's control that held the focus, or hides the list bar's, and its going

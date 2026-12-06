@@ -429,8 +429,8 @@ const MARK = 'input[type="checkbox"]';
 
 /** Whether `element` is a row's mark: the one checkbox a row draws (`MARK`), inside a row by
  *  `row-marker.ts`'s one rule (`ROW_SELECTOR`). A press on one is read apart (`pressOnRowMark`),
- *  and the selection bar arms the hand-off for one (`SelectionBar`). */
-export function isRowMark(element: Element): boolean {
+ *  and the selection bar arms the hand-off for one (`armAtRowMarks`). */
+function isRowMark(element: Element): boolean {
   return element.matches(MARK) && element.closest(ROW_SELECTOR) !== null;
 }
 
@@ -1259,6 +1259,25 @@ export function armHandOff(
   }
   before?.end();
   armed = armPress(control, root, rows);
+}
+
+/** Arms the hand-off (`armHandOff`) at each press on a row's mark (`isRowMark`) that `accepts`
+ *  takes, until the function it answers is called. It listens for `click` and `change` on the
+ *  document, in its capture phase, since the rows are the page's and stand outside the component
+ *  that arms for them, so it arms before the row's own handler marks or unmarks the row. It arms
+ *  at no root. The selection bar arms so while it is drawn (`SelectionBar`), and so does the
+ *  Inbox for its phone's hand-off between its bars (`Inbox`). */
+export function armAtRowMarks(accepts: (mark: Element) => boolean): () => void {
+  const armOnMark = (event: Event) => {
+    const { target } = event;
+    if (target instanceof Element && isRowMark(target) && accepts(target)) armHandOff(target);
+  };
+  document.addEventListener("click", armOnMark, true);
+  document.addEventListener("change", armOnMark, true);
+  return () => {
+    document.removeEventListener("click", armOnMark, true);
+    document.removeEventListener("change", armOnMark, true);
+  };
 }
 
 /** The React handler a component that hands its focus off puts on its root, the one that carries
