@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"regexp"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -152,7 +153,13 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	}
 }
 
-// The liveness test must probe a tuple's source, not drive the read of the tuple.
+// liveLookupAlias is an alias a plan gives the graph_nodes read liveVisibleNode writes: Postgres
+// names its first use in a statement live and each further use live_1, live_2 and on.
+var liveLookupAlias = regexp.MustCompile(`^live(?:_[1-9][0-9]*)?$`)
+
+// Each liveness lookup in the ask list's plan, custom and generic, is a subplan that probes a
+// tuple's source after the tuple is found, and the plan holds just the block arm's two lookups,
+// for the asks and for their parts, so a lookup a new arm adds is checked and counted too.
 func TestAskBacklinkCountProbesLivenessAfterFindingTuples(t *testing.T) {
 	t.Parallel()
 	fixture := newBacklinkFixture(t)
@@ -176,7 +183,7 @@ func TestAskBacklinkCountProbesLivenessAfterFindingTuples(t *testing.T) {
 	for mode, plan := range map[string][]byte{"custom": custom, "generic": generic} {
 		lookups := 0
 		for _, node := range explaintest.Nodes(t, plan) {
-			if node.Relation != "graph_nodes" || (node.Alias != "live" && node.Alias != "live_1") {
+			if node.Relation != "graph_nodes" || !liveLookupAlias.MatchString(node.Alias) {
 				continue
 			}
 			lookups++
@@ -185,7 +192,7 @@ func TestAskBacklinkCountProbesLivenessAfterFindingTuples(t *testing.T) {
 			}
 		}
 		if lookups != 2 {
-			t.Errorf("%s plan has %d liveness lookups, want one for asks and one for their parts", mode, lookups)
+			t.Errorf("%s plan has %d liveness lookups, want 2: the block arm's lookup for the asks and its lookup for their parts", mode, lookups)
 		}
 	}
 }
