@@ -1135,7 +1135,7 @@ THE DOWNLOADS, AT ONCE. Each owed leg's rows artifact is downloaded by its exact
 background into a directory and a log of its own. The step waits for every one, prints each log
 in leg order, names each download that failed and fails before leg-rows.ts runs. At once, so that
 the step's bound is one download's and not the sum of six: six one after another would be
-6 x 447 = 2,682 s, which would put this step at 52 minutes and the shard job at 96.
+6 x 447 = 2,682 s, which would put this step at 52 minutes and the shard job at 112.
 
 Its budget is two bounds, one bound and its work. The jobs read and the artifacts read each go
 through gh-read.sh's ladder: 2 x 210 = 420 s. One download's bound is the fetch script's own: its
