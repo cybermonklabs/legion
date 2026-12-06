@@ -492,7 +492,7 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 // a caller that waits on one bounds the wait itself. The listener answers from a direct get of
 // its role-claim bucket, which a lagging copy of the bucket can answer for the milliseconds after
 // a claim write: the race any read of the bucket has, and a forget made on such an answer is no
-// worse than one made a moment earlier (review round 16 of #4220, #64).
+// worse than one made a moment earlier.
 func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, state string, err error) {
 	target := fmt.Sprintf("%s/v1/roles/%s", p.baseURL, url.PathEscape(role))
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
