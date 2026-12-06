@@ -1,0 +1,81 @@
+/// The runs of the merge-window model that TestWindowSequenceAgreesWithTheModel (model_sequence_test.go)
+/// drives the merge window through: the sampled run of every step the replay drives, and scripted runs,
+/// each reaching a step that a sampled run need not reach (sequenceScenarios). Every step is one of the
+/// model's actions (sequence_actions.qnt), from the model's own start.
+
+/// Every step the replay drives, a GitHub event delivered or lost. Its SCRIPT is never run.
+module windowSequence {
+  import windowActions(SCRIPT = [{ kind: "idle", n: 0, failed: false, delivered: true, priority: 0, board: "" }]) as A from "./sequence_actions"
+  action init = A::init
+  action step = A::sampled
+}
+
+/// #1 is approved at its head and the event is lost: a pass changes nothing, the reconcile reads the
+/// approval from GitHub, and the next pass holds #2 and #4 by #1.
+module lostApprovalRecovered {
+  import windowActions(SCRIPT = [
+    { kind: "approve", n: 1, failed: false, delivered: false, priority: 0, board: "" },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, priority: 0, board: "" },
+    { kind: "reconcile", n: 0, failed: false, delivered: true, priority: 0, board: "" },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, priority: 0, board: "" }
+  ]) as A from "./sequence_actions"
+  action init = A::init
+  action step = A::scripted
+}
+
+/// #2, free, enters the merge queue, and a pass judges it queued. #3, of another project at #2's
+/// priority, whose head conflicts with #2's, is then held by the queued #2 (the window's spec, R25).
+module queuedThenJudged {
+  import windowActions(SCRIPT = [
+    { kind: "enter", n: 2, failed: false, delivered: true, priority: 0, board: "" },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, priority: 0, board: "" }
+  ]) as A from "./sequence_actions"
+  action init = A::init
+  action step = A::scripted
+}
+
+/// #1 is approved at its head, a pass holds #2 and #4 by it, it enters the merge queue, and a pass
+/// judges it queued while it still holds #2 and #4, each of which it ranks above.
+module queuedHolderJudged {
+  import windowActions(SCRIPT = [
+    { kind: "approve", n: 1, failed: false, delivered: true, priority: 0, board: "" },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, priority: 0, board: "" },
+    { kind: "enter", n: 1, failed: false, delivered: true, priority: 0, board: "" },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, priority: 0, board: "" }
+  ]) as A from "./sequence_actions"
+  action init = A::init
+  action step = A::scripted
+}
+
+/// #1 is approved at its head and holds #2 and #4; its required check then fails at its head, and the
+/// next pass frees #2 and holds #4 by #2 alone.
+module failedCheckReleasesHolder {
+  import windowActions(SCRIPT = [
+    { kind: "approve", n: 1, failed: false, delivered: true, priority: 0, board: "" },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, priority: 0, board: "" },
+    { kind: "checks", n: 1, failed: true, delivered: true, priority: 0, board: "" },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, priority: 0, board: "" }
+  ]) as A from "./sequence_actions"
+  action init = A::init
+  action step = A::scripted
+}
+
+/// #2's approval, the one #2 holds #4 by, is dismissed: #2 leaves the window and #4 is free.
+module dismissalReleasesHolder {
+  import windowActions(SCRIPT = [
+    { kind: "dismiss", n: 2, failed: false, delivered: true, priority: 0, board: "" },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, priority: 0, board: "" }
+  ]) as A from "./sequence_actions"
+  action init = A::init
+  action step = A::scripted
+}
+
+/// #2's issue loses its priority, so #2 ranks below #4 and holds it no more.
+module rankChangeReleasesHolder {
+  import windowActions(SCRIPT = [
+    { kind: "rank", n: 2, failed: false, delivered: true, priority: 5, board: "V" },
+    { kind: "evaluate", n: 0, failed: false, delivered: true, priority: 0, board: "" }
+  ]) as A from "./sequence_actions"
+  action init = A::init
+  action step = A::scripted
+}
