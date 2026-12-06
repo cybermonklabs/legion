@@ -435,9 +435,10 @@ type linkRow struct {
 // link to a block reaches the block's document while a current version of the document holds
 // that block, and a link to a block that moved reaches the document of the block its moved_to
 // tuples reach (graphstore.MovedTo), or, where a move ends at an ask, the document the ask's row
-// names, the document it was decided in. A retired document's address names its issue
-// (loadArtifactNodes), which each list holds in its place, once however many of its rows name it
-// (related), so it is no member. Every statement it sends, through q, starts with ClosureTag. A
+// names, the document it was decided in. A retired document's address names its issue while the
+// document is not deleted (loadArtifactNodes), which each list holds in its place, once however
+// many of its rows name it (related), so it is no member. Every statement it sends, through q,
+// starts with ClosureTag. A
 // link is a mention, or a typed block's pointer of a kind the installed schema declares while the
 // graph read lists it (blockRefLinked): a decision's decided_by and from_ask, which block_refs
 // holds beside them, are neither and are no link. origins are the server's, whose dashboard URLs
@@ -505,8 +506,9 @@ func readLinkRows(ctx context.Context, q Queryer, statement string, args []any) 
 
 // related is one link for each node of rows that nodes names, in the order of the node's kind,
 // then its id, each named as resolvedNode.name names it under origins. Two rows can name one
-// node: a retired document's address names its issue (loadArtifactNodes), so content that links
-// both the issue and that document, or two retired documents of one issue, reads as a row for each
+// node: a retired document's address names its issue while it is not deleted
+// (loadArtifactNodes), so content that links both the issue and that document, or two retired
+// documents of one issue, reads as a row for each
 // address, which the statement grouped by (oneRowPerNode). Such rows are one link, holding the
 // kinds of both, each once and in order, and the lower of their vias, by kind and then id. It is
 // never nil.

@@ -977,9 +977,11 @@ func loadIssueNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _
 //
 // The address of a retired document of an issue (artifact_retirements, docs.RetireDocument),
 // `dispatch://KEY/artifact/<slug>` read by its ref_key, resolves to the issue KEY, whose node it
-// answers in the document's place: the document plays no part in
-// its issue any more, and a citation of it stays valid and reaches what took its place, the issue
-// and its reads. The document read by its uuid is the document still, so its versions, its blocks
+// answers in the document's place, while the document is not deleted: the document plays no part
+// in its issue any more, and a citation of it stays valid and reaches what took its place, the
+// issue and its reads. Until its restore, a deleted retired document keeps its own address and
+// its deleted mark.
+// The document read by its uuid is the document still, so its versions, its blocks
 // and its own edges stay readable. Whether a document is retired is read through a lateral join
 // that its limit keeps the planner from flattening, so that each document probes
 // artifact_retirements by its primary key, where an exists in the select list, like a flattened
@@ -1021,8 +1023,6 @@ func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string
 		if byRefKey {
 			lookup = refKey
 		}
-		// Deletion keeps the document's own address and mark until its restore, even when a
-		// retirement also stands. Only a non-deleted retired address redirects to the issue.
 		if byRefKey && retired && deletedAt == nil && issueKey != nil {
 			if retiredIssues == nil {
 				retiredIssues = make(map[string]string)

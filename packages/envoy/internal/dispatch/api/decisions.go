@@ -515,24 +515,32 @@ func (s *server) readDecisionNode(ctx context.Context, q queryer, who model.Acto
 
 // issueDecisionOf is the decision a keep under /api/v2 acts on at blockID of issue key, the
 // document that holds it, and whether it is a node's (keptDecision). The path names the issue and
-// the block and no document, so it is the first of the issue's documents, oldest first
-// (loadDocumentReferences), at whose block blockID keptDecision finds a decision; where none does
-// it is 404 BLOCK_NOT_FOUND. Kept is the keep the decision holds, its node's, and for a section
-// heading of the issue's decisions document the decision_keeps row of that heading
-// (headingKeep), which keptDecision does not read, so the /api/v2 keep's no-op rule reads a keep
-// on either.
+// the block and no document, so it is the first of the issue's documents that is not deleted,
+// oldest first (loadDocumentReferences), at whose block blockID keptDecision finds a decision.
+// Only where no such document holds one is it the first deleted document that does, which the
+// caller refuses 410 ARTIFACT_DELETED; where no document holds one it is 404 BLOCK_NOT_FOUND. Kept
+// is the keep the decision holds, its node's, and for a section heading of the issue's decisions
+// document the decision_keeps row of that heading (headingKeep), which keptDecision does not
+// read, so the /api/v2 keep's no-op rule reads a keep on either.
 func (s *server) issueDecisionOf(ctx context.Context, who model.Actor, key, blockID string) (model.Artifact, model.Decision, bool, error) {
 	documents, err := s.loadDocumentReferences(ctx, s.deps.Store.Pool, artifactTarget{IssueKey: &key})
 	if err != nil {
 		return model.Artifact{}, model.Decision{}, false, err
 	}
-	for _, document := range documents {
+	var deleted *model.Artifact
+	for index, document := range documents {
 		decision, onNode, err := s.keptDecision(ctx, who, document, blockID)
 		if refused, ok := errors.AsType[*apiError](err); ok && refused.code == apicode.BlockNotFound {
 			continue
 		}
 		if err != nil {
 			return model.Artifact{}, model.Decision{}, false, err
+		}
+		if artifactDeletedError(document) != nil {
+			if deleted == nil {
+				deleted = &documents[index]
+			}
+			continue
 		}
 		if !onNode {
 			// kept for one release: heading-keep
@@ -541,6 +549,9 @@ func (s *server) issueDecisionOf(ctx context.Context, who model.Actor, key, bloc
 			}
 		}
 		return document, decision, onNode, nil
+	}
+	if deleted != nil {
+		return *deleted, model.Decision{}, false, nil
 	}
 	return model.Artifact{}, model.Decision{}, false, errorf(apicode.BlockNotFound, "issue %s has no document holding a decision %q", key, blockID)
 }

@@ -1325,3 +1325,57 @@ func TestTheDecisionsReadsLeaveOutAShapedLinkIntoADeletedDocument(t *testing.T) 
 		}
 	}, "v1 shaped "+shaped+" of "+decision, "v1 decision link "+shaped+" of "+address, "v2 item link "+shaped+" of "+address)
 }
+
+// TestTheV2KeepTakesALiveDecisionOverADeletedOneOfTheSameBlock: two documents of an issue hold a
+// decision at the block d1, the older a.md and the newer b.md. Once a.md is deleted, the /api/v2
+// Keep of d1, whose path names no document, keeps b.md's decision, the one the Decisions read
+// lists, and not a.md's deleted one (issueDecisionOf). Once b.md is deleted too, the Keep is
+// refused 410 ARTIFACT_DELETED.
+func TestTheV2KeepTakesALiveDecisionOverADeletedOneOfTheSameBlock(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	createReferenceAPIProject(t, handler, "DELK")
+	issue := createSpecIssue(t, handler, "DELK", "A spec to decide about.\n")
+	upload := func(name, words string) model.Artifact {
+		t.Helper()
+		uploaded := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+			"name": name, "actor": sessionActor(), "content": ":::decision{#d1}\n" + words + "\n:::\n",
+		})
+		requireAgentWrite(t, "the agent's "+name, uploaded, http.StatusCreated)
+		return decodeBody[artifactUploadResponse](t, uploaded).Artifact
+	}
+	older := upload("a.md", "We keep one database.")
+	newer := upload("b.md", "We keep two databases.")
+	awaitSettled(t, database, older.ID, newer.ID)
+	removedDocument(t, handler, older.ID)
+
+	newerRef := refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+newer.Slug, "d1")
+	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/decisions", nil, "alice")
+	if listed.Code != http.StatusOK {
+		t.Fatalf("GET the decisions: status=%d body=%s", listed.Code, listed.Body.String())
+	}
+	var live *model.Decision
+	items := decodeBody[struct {
+		Items []model.Decision `json:"items"`
+	}](t, listed).Items
+	for index := range items {
+		if items[index].Ref == newerRef {
+			live = &items[index]
+		}
+	}
+	if live == nil {
+		t.Fatalf("the Decisions read lists no decision at %s: %s", newerRef, listed.Body.String())
+	}
+	keep := "/api/v2/issues/" + issue.Key + "/decisions/d1/state"
+	kept := dispatchRequest(t, handler, http.MethodPut, keep, map[string]any{"state": "kept", "text_sha256": live.TextSHA256}, "alice")
+	if kept.Code != http.StatusOK {
+		t.Fatalf("PUT %s with b.md's sum while a.md is deleted: status=%d body=%s, want 200", keep, kept.Code, kept.Body.String())
+	}
+	if got := decodeBody[model.DecisionKeep](t, kept); got.ArtifactID != newer.ID || got.BlockID != "d1" {
+		t.Fatalf("the Keep = %#v, want d1 of b.md (%s)", got, newer.ID)
+	}
+
+	removedDocument(t, handler, newer.ID)
+	requireDeletedAnswer(t, "PUT "+keep+" once both documents are deleted",
+		dispatchRequest(t, handler, http.MethodPut, keep, map[string]any{"state": "kept", "text_sha256": live.TextSHA256}, "alice"))
+}
