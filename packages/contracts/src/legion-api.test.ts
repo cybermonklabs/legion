@@ -257,7 +257,8 @@ const schemas: Record<string, z.ZodType> = {
   "fresh-session.json": LegionFreshSessionResponse,
   "compact.json": LegionCompactResponse,
   // Four of the controller's six agent actions, stop, retry, suspend and resume (the agent-actions
-  // contract): the claim's state after each, and who holds a suspension over the agent.
+  // contract): the claim's state after each, and whether a suspension is held for the agent; who
+  // holds it is the operator's claim routes' alone (the agent-action-suspender-removal entry).
   "agent-stop.json": LegionAgentActionResponse,
   "agent-retry.json": LegionAgentActionResponse,
   "agent-suspend.json": LegionAgentActionResponse,

@@ -960,14 +960,15 @@ func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, role cla
 // is that pending delivery.
 //
 // Each writer of an open phase's backstop asks it before it arms one, and none of them reads the
-// run c serves before it asks, so all four hold the worker to one rule, its run included: a
-// release (armBackstops), a pause's stop (projectPause.stopTx), a cancel of a release while the
-// project is paused (outbox.cancelRelease) and a workspace check's decline of a release while the
-// project is paused (outbox.declineRelease), the last two through store.ReleaseCancelPause's
-// GetsBackstop, which outbox.pausedCancel sets for both. Each hands it the claim with the pending
-// delivery the store holds: the release, the cancel and the decline read the claim whole
-// (store.ClaimTx), and the stop hands it the claim it writes, with that delivery, in the same
-// transaction.
+// run c serves before it asks, so all five hold the worker to one rule, its run included: a
+// release (armBackstops), a release of a claim with no work
+// (workflowRuntime.releaseWithoutWorkTx), a pause's stop (projectPause.stopTx), a cancel of a
+// release while the project is paused (outbox.cancelRelease) and a workspace check's decline of a
+// release while the project is paused (outbox.declineRelease), the last two through
+// store.ReleaseCancelPause's GetsBackstop, which outbox.pausedCancel sets for both. Each hands it
+// the claim with the pending delivery the store holds: the release, the cancel and the decline
+// read the claim whole (store.ClaimTx), and the release of a claim with no work and the stop each
+// hand it the claim they write, with that delivery, in the same transaction.
 func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, c supervise.Claim) (pods.IdleClaim, bool, error) {
 	at, generation := issue.Phase, issue.Generation
 	facts := []pods.IdleClaim{{Role: c.Role}}

@@ -193,7 +193,7 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		// together: a claim view's `servingGeneration`, `updateReasons`, `providerErrorRun`,
 		// `pendingTask`, `failure` and `pendingCause`, and an issue's `heldFrom`, `lingerUntil`
 		// and `ancestry`. What the caller is served is decided by its own recorded claim
-		// contract (podContracts) and never by the declared constant, which is why these rows
+		// contract (podContractsFor) and never by the declared constant, which is why these rows
 		// name recordFieldsContract rather than DaemonAPIVersion: a pod recording less than it
 		// is served none of the nine, whatever this daemon declares.
 		failure bool
@@ -240,7 +240,7 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		// credential is whether the caller is served `dispatchCredential`, the daemon's Dispatch
 		// credential under dispatch_token_broker (dispatchCredentialContract), the contract that
 		// added it. No pod is placed at it: a plugin at shapedAnswersContract or later states its
-		// contract in the header (podContracts), so every pod this table places is below it and is
+		// contract in the header (podContractsFor), so every pod this table places is below it and is
 		// served no object, and a caller served this daemon's own body is served it.
 		credential bool
 		// repos is whether the caller is served the repositories block repositoriesLiveContract
@@ -258,7 +258,7 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		// a caller at it is served them, and a caller below it that its header places, or a pod
 		// whose claims record a contract below shapedAnswersContract, is not. A pod whose claims
 		// record shapedAnswersContract up to below repositoryCorrectionContract is in no pod
-		// reading (podContracts), so it is served them.
+		// reading (podContractsFor), so it is served them.
 		correction bool
 		// priority is whether the caller is served each issue's `priority` and its waitingLine's
 		// `priority` (priorityContract), the contract that added both, so a pod at it is served
@@ -282,14 +282,14 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		// `caches` (cachesSourceContract), the contract that added the word. The word is a value,
 		// held back from every caller whose pod's lowest contract is below that contract
 		// (withoutUnadmittedCapabilitySources), and every pod this table places is below it: a
-		// claim at shapedAnswersContract or above is in no pod's reckoning (podContracts). So the
+		// claim at shapedAnswersContract or above is in no pod's reckoning (podContractsFor). So the
 		// rows served this daemon's own body are served the word, and every other row the row
 		// without it.
 		caches bool
 		// giveUps is whether the caller is served `intakeGiveUps`, the intake's open give-ups
 		// (intakeGiveUpsContract, the contract that added the key): a pod whose claims record a
 		// contract below shapedAnswersContract is not served the key and a pod at or above it is
-		// (podContracts counts no such claim), and a caller that states a contract below
+		// (podContractsFor counts no such claim), and a caller that states a contract below
 		// intakeGiveUpsContract is not (TestAnOlderPluginContractGetsTheStateWithoutIntakeGiveUps).
 		giveUps bool
 		// basis is whether the caller is served what gateBasisContract added, this daemon's own
@@ -297,7 +297,7 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		// stands open or pending on an ancestor's basis (withoutGateBasis, and the strip of the
 		// two status words beside it, withoutUnadmittedStepStatuses). They leave together for
 		// every row here, so one column answers for both. No pod reading places a caller at that
-		// contract (podContracts), so only the rows served this daemon's own body are served it.
+		// contract (podContractsFor), so only the rows served this daemon's own body are served it.
 		basis bool
 	}{
 		{name: "a pod whose plugin is a contract behind", remote: statePodAddr + ":41000", claims: podClaims(memoryContract - 1), rounds: true, contract: memoryContract - 1},
@@ -389,7 +389,7 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		// the band's foot and at its top alike. The populated state holds no pause, so these rows
 		// read as the band below them. The pause's band is read over pausedState, by
 		// TestTheStateRouteServesAPodItsPluginContractsPause. A claim at shapedAnswersContract or
-		// above is in no pod's reading (podContracts), since its build states its contract in the
+		// above is in no pod's reading (podContractsFor), since its build states its contract in the
 		// header, so the bands above this one reach a caller by its header alone
 		// (contract_shapes_test.go).
 		{name: "a pod at pauseContract", remote: statePodAddr + ":41000", claims: podClaims(pauseContract), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, contract: pauseContract},

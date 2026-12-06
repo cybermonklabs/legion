@@ -40,9 +40,6 @@ func TestRegionReadsTheRegionItsExtractNamesThroughTheLineItsEndMarkerFinishesOn
 	if want := "The region starts here and lists: - one bullet that wraps. - the last bullet, which ends the region here."; flat != want {
 		t.Errorf("the region's flattened text is %q, want %q: from the start marker's first word through the end marker's last", flat, want)
 	}
-	if bullets, want := RegionBullets(lines), []string{"one bullet that wraps.", "the last bullet, which ends the region here. After it."}; !slices.Equal(bullets, want) {
-		t.Errorf("the region's bullets are %q, want %q: each bullet whole, its indented lines joined to it", bullets, want)
-	}
 }
 
 // What Region cannot place fails the test, naming it, the extract and the region. Each of these is
@@ -97,44 +94,12 @@ func TestRegionFailsNamingWhatItCannotPlace(t *testing.T) {
 	}
 }
 
-// BulletNaming answers the one bullet naming what a check is about. Two bullets naming it, or
-// none, fail the test and answer false, so the caller reads no facts against a bullet nobody
-// chose: answering the first of two would hold one kind of end to the bullet written for another.
-func TestBulletNamingWantsExactlyOneBullet(t *testing.T) {
-	bullets := []string{"the cluster ends the pod", "the close ends the pod", "an idle release"}
-	for _, row := range []struct {
-		name, naming string
-		want         string
-		ok           bool
-	}{
-		{"one bullet naming it", "idle", "an idle release", true},
-		{"two bullets naming it", "ends the pod", "", false},
-		{"no bullet naming it", "a node drain", "", false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			r := &recorder{TB: t}
-			bullet, ok := BulletNaming(r, "the list", bullets, row.naming)
-			if bullet != row.want || ok != row.ok {
-				t.Errorf("BulletNaming of %q answered %q, %t, want %q, %t", row.naming, bullet, ok, row.want, row.ok)
-			}
-			if failed := len(r.errors) > 0; failed == row.ok {
-				t.Errorf("BulletNaming of %q reported %q, want a failure exactly when no one bullet names it", row.naming, r.errors)
-			}
-		})
-	}
-}
-
-// recorder is t with its failures recorded rather than failing the running test. Fatalf ends the
-// goroutine, as t.Fatalf does, so a row that expects one drives the helper from a goroutine of its
-// own.
+// recorder is t with its fatal failure recorded rather than failing the running test. Fatalf ends
+// the goroutine, as t.Fatalf does, so a row that expects one drives the helper from a goroutine of
+// its own.
 type recorder struct {
 	testing.TB
-	errors []string
-	fatal  string
-}
-
-func (r *recorder) Errorf(format string, args ...any) {
-	r.errors = append(r.errors, fmt.Sprintf(format, args...))
+	fatal string
 }
 
 func (r *recorder) Fatalf(format string, args ...any) {

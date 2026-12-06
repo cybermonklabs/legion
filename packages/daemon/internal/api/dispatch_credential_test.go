@@ -62,7 +62,7 @@ func TestTheStateServesTheDaemonsDispatchCredential(t *testing.T) {
 // from a caller that did not ask for it. The route authenticates nobody, so it knows that plugin by
 // the contract the request states, which every plugin from shapedAnswersContract on does, or else
 // by the pod the request came from, whose claims are read only below shapedAnswersContract
-// (podContracts). The daemon's log says what was dropped, named here as a literal rather than read
+// (podContractsFor). The daemon's log says what was dropped, named here as a literal rather than read
 // from stateNarrowings, so a strip applied beside the table, which writes no line, fails here.
 func TestTheDispatchCredentialIsStrippedBelowItsContract(t *testing.T) {
 	state := populatedState(t)

@@ -5476,10 +5476,11 @@ func (m *Machine) relaunchDeath(raise func() error) error {
 // (endedFromOutside), and the claim's record of what that end ended says so: it is of the launch
 // the claim records and typed as an end from outside the pod (EndedWork.FromOutside,
 // decidedFromOutside), where a death's record is not, is of an earlier launch, or is none. Such
-// an end is relaunched as that end relaunched it, through launch itself (launchAfter), which
-// charges no launch failure and waits no backoff, passing endFromOutside as the let-go's cause;
-// no death raised it, so its wake is not marked as a death's relaunch (relaunchDeath,
-// wake.deathRelaunch).
+// an end's recovery is decided again as endedFromOutside decides it (decideUnchargedEnd): the
+// claim is released where it holds no work (releaseWithoutWork), and otherwise relaunched through
+// launch itself (launchAfter), which charges no launch failure and waits no backoff, passing
+// endFromOutside as the let-go's cause; no death raised it, so its wake is not marked as a
+// death's relaunch (relaunchDeath, wake.deathRelaunch).
 // The let-go records nothing over the decided end (recordEnd), so what the next process is told
 // is the record the decision left of this launch, which an end from outside the pod always
 // leaves (markFromOutside): this end's own, a displacement's that markFromOutside typed, or an
@@ -5505,7 +5506,9 @@ func (m *Machine) relaunchDeath(raise func() error) error {
 // It writes one line for each claim whose relaunch it raises or moves, which is what the boot's
 // count of recorded deaths is read against; endedFromOutside on that line says whether the end
 // it relaunches is one from outside the pod. The line of such an end carries no lastDeathCause:
-// the claim's last death cause is none, or an older death's, and names nothing of this end.
+// the claim's last death cause is none, or an older death's, and names nothing of this end. An
+// end from outside the pod that the recovery releases writes no such line: its recovery's line
+// (unchargedEndDecisionLine) says what the claim got.
 func relaunchRecordedDeath(m *Machine, ctx context.Context, ev Event) error {
 	recorded := ev.(RecordedDeath)
 	outside := m.claim.decidedFromOutside()

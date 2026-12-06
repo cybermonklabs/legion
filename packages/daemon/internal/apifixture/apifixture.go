@@ -47,9 +47,7 @@ const StateFixturesRewrite = "go test ./internal/daemon/ -run '^TestTheStateFixt
 // and every other byte as it stands; and the number each mark it took out held, by name. A state
 // fixture holds no mark that names the daemon's own contract, since every contract entry moves
 // that number, so its test takes those marks out here and holds the numbers they held to
-// api.DaemonAPIVersion() itself. The comparison stays in the test's own file: internal/api's
-// TestEveryContractComparisonHasARow holds each comparison of a contract number in a Go file that
-// is not a test, this one too, to a row of the Design's table, and this package compares none.
+// api.DaemonAPIVersion() itself.
 func WithoutContractMarks(t testing.TB, body []byte, names ...string) (json.RawMessage, map[string]int) {
 	t.Helper()
 	var state jsonObject

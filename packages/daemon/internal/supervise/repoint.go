@@ -53,23 +53,27 @@ func (m *Machine) repoint(ctx context.Context, observation runtime.Observation) 
 // daemon running the project under kubernetes recorded — that this daemon takes over
 // (`runtime.tmux.take_over`) and cannot see. The observation's detail names which. An end that
 // something outside the pod made (runtime.PodEndNotOurs) is no fault of the process either:
-// endedFromOutside recovers it through this one's two steps (recordDisplaced, replaceProcess),
-// with the take-back and its decision between them. The process did nothing wrong, so it is
-// recovered as repoint recovers a stale one: nothing is charged, neither a launch failure nor a
-// death with work outstanding, and the claim's session is relaunched at once (replaceProcess). A
-// turn the process was in is lost, and its task goes back to waiting, sent again once the session
-// resumes; a held suspension ends in a suspension. The process is gone, so a compaction running
-// over it is dropped before this runs and its end gives the claim back nothing (judge,
-// compactionLostProcess). It and endedFromOutside are the recoveries that carry an out-of-memory
-// end's note (runtime.Observation.OutOfMemory), since a pod the daemon replaced can also have run
-// out of memory before the replacement landed, and the role whose turn that end cut off is told
-// so wherever the end is recovered.
+// endedFromOutside recovers it through this one's steps (recordDisplaced, the take-back,
+// decideUnchargedEnd, then replaceProcess or releaseWithoutWork), with its own decision's write
+// before the replacement. The process did nothing wrong, so nothing is charged, neither a launch
+// failure nor a death with work outstanding. With the task of a turn the end cut off taken back
+// (interrupted), the decision (decideUnchargedEnd) releases a claim that holds no task and no
+// message mark, is no controller and whose release prerequisites pass (releaseWithoutWork), and
+// otherwise the claim's session is relaunched at once, as repoint recovers a stale one
+// (replaceProcess). A turn the process was in is lost, and its task goes back to waiting, sent
+// again once the session resumes; a held suspension ends in a suspension. The process is gone, so
+// a compaction running over it is dropped before this runs and its end gives the claim back
+// nothing (judge, compactionLostProcess). It and endedFromOutside are the recoveries that carry
+// an out-of-memory end's note (runtime.Observation.OutOfMemory), since a pod the daemon replaced
+// can also have run out of memory before the replacement landed, and the role whose turn that end
+// cut off is told so wherever the end is recovered.
 //
-// Every claim the runtime observes is recovered this way, the project controller's included: what
-// decides the recovery is the cause of the end and never the kind of pod or the role in it.
+// Every claim the runtime observes is recovered without a charge, the project controller's
+// included: the cause of the end decides that, never the kind of pod or the role in it. The
+// controller is never released for having no work (decideUnchargedEnd).
 //
 // What the displacement ended is recorded first, as a death's is (died): the process is gone
-// whatever the replacement goes on to do, and the take-back it begins with changes the task the
+// whatever the recovery goes on to do, and the take-back that follows changes the task the
 // record reads (recordGoneEnd). That take-back comes whatever the claim's state, so a confirmed
 // task is marked as taken by this decision before the record is read (Machine.cutTurnOf), and
 // the record says its turn was cut off. A held suspension's stop then finds that record standing
@@ -92,9 +96,9 @@ func (m *Machine) repoint(ctx context.Context, observation runtime.Observation) 
 // report read neither way would decide a death of the daemon's own replacement: a launch
 // failure, a death where the claim held work, and the relaunch in the first queue. Here it is
 // that displacement again: its line, no record over displaced's, the take-back of a task whose
-// turn it cut off where displaced's own take-back was refused, and the relaunch, charged
-// nothing and waiting in the second queue, whose next process is told the replacement
-// displaced recorded.
+// turn it cut off where displaced's own take-back was refused, and the decision again: the
+// relaunch, charged nothing and waiting in the second queue, whose next process is told the
+// replacement displaced recorded, or the release of a claim with no work.
 func (m *Machine) displaced(ctx context.Context, observation runtime.Observation) error {
 	m.recordDisplaced(ctx, observation, endDisplaced, false)
 	m.markDisplaced()
@@ -109,12 +113,13 @@ func (m *Machine) displaced(ctx context.Context, observation runtime.Observation
 }
 
 // recordDisplaced is displaced's first step: the line that says the process was displaced, and
-// the record of what that ended (recordGoneEnd), made before the replacement's take-back changes
-// the task the record reads. Its second step is the replacement (replaceProcess).
-// endedFromOutside takes the task back and writes its decision after this step and before that
-// one, so the claim it writes carries the record. cause is who ended the process, in the
-// daemon's words, and fromOutside whether that was something outside the pod, which the record
-// carries from its making (EndedWork.FromOutside), and otherwise that displaced judged it
+// the record of what that ended (recordGoneEnd), made before the take-back changes the task the
+// record reads. Its last step is the replacement (replaceProcess), or the release of a claim with
+// no work (releaseWithoutWork). Between the two, displaced and endedFromOutside each take the task
+// back (interrupted) and decide the recovery (decideUnchargedEnd), and endedFromOutside writes its
+// decision there, so the claim it writes carries the record. cause is who ended the process, in
+// the daemon's words, and fromOutside whether that was something outside the pod, which the
+// record carries from its making (EndedWork.FromOutside), and otherwise that displaced judged it
 // (EndedWork.Displaced): endDisplaced and false for displaced, endFromOutside and true for
 // endedFromOutside.
 func (m *Machine) recordDisplaced(ctx context.Context, observation runtime.Observation, cause string, fromOutside bool) {
@@ -137,9 +142,10 @@ const displacedMidTurn = "the process was displaced mid-turn, its pod replaced b
 // endedFromOutside is the claim's process gone with a pod the runtime read as ended by something
 // outside it (runtime.PodEndNotOurs): an eviction the cluster marked a disruption target, a
 // preemption, a node going down, or a delete no act of the daemon's accounts for. Such an end is
-// continued in the claim's own session as a displacement is (recordDisplaced, replaceProcess),
+// recovered as a displacement is (recordDisplaced, decideUnchargedEnd): continued in the claim's
+// own session (replaceProcess), or released where the claim holds no work (releaseWithoutWork);
 // recorded as an end from outside the pod (endFromOutside, EndedWork.FromOutside) and never as
-// the daemon's replacement of it, and charged nothing — neither a death nor a launch failure —
+// the daemon's replacement of it; and charged nothing — neither a death nor a launch failure —
 // however often it comes, whatever the claim's agent was doing and whether it was ready or still
 // starting. Nothing the role in the pod can do fixes a cause outside it, and stopping the role
 // fixes a cause that stays no better: a charge at some count would only turn a loop of restarts
@@ -180,10 +186,11 @@ const displacedMidTurn = "the process was displaced mid-turn, its pod replaced b
 //
 // It decides the end once. A report over an end already decided (decidedFromOutside, read on
 // entry) — a restarted daemon's first report over a stored decision, or a sweep report over a
-// relaunch the lifecycle refused — writes this end's line, leaves the record of this launch as
-// it stands (recordDisplaced), finds nothing confirmed to take back and replaces the process,
-// but records none of the three things below again and writes nothing for them. The claim
-// reads working while its relaunch waits, so the end of the turn, which operators are shown
+// relaunch the lifecycle refused — leaves the record of this launch as it stands
+// (recordDisplaced), finds nothing confirmed to take back and decides the recovery again
+// (decideUnchargedEnd): it releases a claim with no work, or writes this end's line and replaces
+// the process, but records none of the three things below again and writes nothing for them. The
+// claim reads working while its relaunch waits, so the end of the turn, which operators are shown
 // (Claim.LastTurnEnd), would otherwise move to the moment of each such report.
 //
 // The first judgement of the process stands. A report over a death of this launch that died
@@ -194,10 +201,10 @@ const displacedMidTurn = "the process was displaced mid-turn, its pod replaced b
 // uncharged only where the daemon read it as one from outside the pod before died judged it, so
 // an end decided on entry (Claim.DeathCharged) is one this decided (decidedFromOutside).
 //
-// With the task back, over an end not decided yet (Claim.DeathCharged false on entry), it
-// records three things, before the relaunch, because a parked relaunch writes nothing until its
-// turn; a write the store would not take is owed and the relaunch goes on under it (died states
-// why):
+// With the task back and the claim not released, over an end not decided yet
+// (Claim.DeathCharged false on entry), it records three things, before the relaunch, because a
+// parked relaunch writes nothing until its turn; a write the store would not take is owed and the
+// relaunch goes on under it (died states why):
 //
 //   - the end of the turn the end cut off (Claim.LastTurnEnd), as a charged death records it
 //     (chargeDeath), for the reason chargeDeath gives: the agent that turn belonged to is gone
@@ -216,16 +223,20 @@ const displacedMidTurn = "the process was displaced mid-turn, its pod replaced b
 //     the claim's own session and sends its task again, and the next process is told that its pod
 //     was ended from outside it where the end cut off its work (relaunchRecordedDeath, judge).
 //
+// A claim the recovery releases instead is typed the same way (markFromOutside) before the
+// release (releaseWithoutWork), whose own transaction writes the record.
+//
 // The write comes after the record and the take-back and before the replacement, so the stored
 // claim carries that record over a task taken back, and the replacement's own take-back finds
 // nothing confirmed. Written before the record, the store would hold the decided process with
 // no record of this end, which the boot reads as a charged death: one launch failure, its
 // backoff, and a next process told that the process died.
 //
-// Each end writes one line for the claim saying what it got (continuedFromOutsideLine) before
-// recordDisplaced writes displaced's. The runtime's line for the pod's end is written before any
-// claim is decided and names every role the end ended, so this line, one per claim, is what says
-// what each role got.
+// Each end writes the recovery's line for the claim (unchargedEndDecisionLine) after
+// recordDisplaced writes displaced's, and an end the claim is continued over writes one more that
+// says so (continuedFromOutsideLine). The runtime's line for the pod's end is written before any
+// claim is decided and names every role the end ended, so these lines, one recovery per claim,
+// are what says what each role got.
 func (m *Machine) endedFromOutside(ctx context.Context, observation runtime.Observation) error {
 	decided := m.claim.decidedFromOutside()
 	starting := slices.Contains(unready, m.claim.State)
@@ -734,12 +745,14 @@ func (c Claim) judgedDeath() bool {
 	return c.chargedDeath() || c.EndedWork.Died && c.EndedWork.Generation == c.Generation
 }
 
-// continuedFromOutsideLine is the line, at Info, of an end from outside the claim's pod: the
-// claim's own session is resumed and nothing is charged (endedFromOutside). It carries
-// `starting`, whether the claim's agent was still starting when its pod ended, and the `detail`
-// of the reading. It is pinned as a constant because an operator and a production check read it
-// whole beside the runtime's line for the pod's end: that line says what ended, and each claim's
-// line says what that claim got.
+// continuedFromOutsideLine is the line, at Info, of an end from outside the claim's pod that the
+// recovery continues (endedFromOutside): the claim's own session is resumed and nothing is
+// charged. A claim the recovery releases with no work writes none; its recovery's line
+// (unchargedEndDecisionLine) says so. It carries `starting`, whether the claim's agent was still
+// starting when its pod ended, and the `detail` of the reading. It is pinned as a constant
+// because an operator and a production check read it whole beside the runtime's line for the
+// pod's end: that line says what ended, and each claim's recovery line, with this one where the
+// claim is continued, says what that claim got.
 const continuedFromOutsideLine = "supervise: the claim's pod ended from outside it; continued in its own session and charged nothing"
 
 // ProcessEnd is what a replacement did to the claim's process (replaceProcess): the end the

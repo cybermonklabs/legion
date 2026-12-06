@@ -52,7 +52,7 @@ type leftOutLine struct {
 // stateServedWithLog is GET /legion/v1/state asked by a caller that states contract in
 // pluginContractHeader, the body decoded, the narrowing lines that call wrote and the lines of
 // each claim left out. A pod's claims could not place a caller just below deploymentRolesContract:
-// a pod's reckoning counts no claim at shapedAnswersContract or above (podContracts), since a
+// a pod's reckoning counts no claim at shapedAnswersContract or above (podContractsFor), since a
 // build of that contract or later states its own.
 func stateServedWithLog(t *testing.T, state State, contract int) (servedRoles, []narrowingLine, []leftOutLine) {
 	t.Helper()

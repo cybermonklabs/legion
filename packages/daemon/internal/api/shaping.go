@@ -78,7 +78,7 @@ func ownBody() placement {
 // no contract moves neither; a claim with no locator, in another pod, or recording a contract
 // that states itself in the header is in no pod's reckoning at all, which is why a retired,
 // failed or suspended claim counts for nothing and why a process of this change's own build
-// counts for nothing either (podContracts). A caller the daemon cannot place in a pod — every
+// counts for nothing either (podContractsFor). A caller the daemon cannot place in a pod — every
 // caller under the tmux runtime, where Options.CallerPod is nil — and one whose pod holds no
 // such claim are served the body this contract writes, both numbers DaemonAPIVersion.
 //
@@ -1796,7 +1796,7 @@ func issueCarriesBackwardMoves(issue Issue) bool {
 
 // recordsContract is whether c holds a process in a pod and records the contract that process's
 // plugin speaks. It is the one test both readings of the claims make, so a caller's pod and the
-// fleet count the same claims (podContracts, lowestPluginContract).
+// fleet count the same claims (podContractsFor, lowestPluginContract).
 //
 // A claim with no locator, and one whose locator names no pod, holds no such process:
 // suspending, failing or retiring a claim ends what the machine had with its process, and the
@@ -1806,11 +1806,12 @@ func recordsContract(c supervise.Claim) bool {
 	return c.Locator != nil && c.Locator.Sandbox != nil && c.PluginContract != 0
 }
 
-// podContracts is the lowest and the highest plugin contract recorded by the claims that run in
-// pod and read the body this reading shapes, and the claim the lowest was read from. All three
+// podContractsFor is the lowest and the highest plugin contract recorded by the claims that run
+// in pod and read the body this reading shapes, and the claim the lowest was read from. All three
 // are zero where the pod holds no such claim: a claim of another pod, a claim recordsContract
-// answers false for, and a claim recording shapedAnswersContract or more are in no pod's
-// reckoning.
+// answers false for, and, with the cutoff at shapedAnswersContract on, a claim recording
+// shapedAnswersContract or more are in no pod's reckoning. Every answer but the agent actions'
+// reads the pod with the cutoff on (includeNewer false).
 //
 // The last of the three is left out because its process never reads a body this reading shaped.
 // Every build at shapedAnswersContract or later states its own contract in
@@ -1826,18 +1827,12 @@ func recordsContract(c supervise.Claim) bool {
 // Every role of a pod is served by the plugin that pod runs, so the lowest is the contract whose
 // removed keys every counted process there can read, and the highest the contract whose later
 // keys the pod's newest counted process requires (contractsFor says why the two halves differ).
-// The agent actions' answer reads the pod through podContractsFor with the cutoff off, for the
-// reason contractsForAnswer gives.
-func podContracts(claims []supervise.Claim, pod string) (lowest, highest int, recorded claim.Token) {
-	return podContractsFor(claims, pod, false)
-}
-
-// podContractsFor is podContracts with the cutoff at shapedAnswersContract on, as every answer
-// but the agent actions' reads the pod, or off (includeNewer), as the agent actions' answer
-// reads it (contractsForAnswer): the routes of that answer arrived after the cutoff, so every
-// process that calls them records a contract at it or above, and a reading with the cutoff
-// would place none of them. The claim's eligibility (recordsContract), the pod's identity and
-// the lowest and highest it answers are the same either way.
+//
+// The agent actions' answer reads the pod with the cutoff off (includeNewer), for the reason
+// contractsForAnswer gives: the routes of that answer arrived after the cutoff, so every process
+// that calls them records a contract at it or above, and a reading with the cutoff would place
+// none of them. The claim's eligibility (recordsContract), the pod's identity and the lowest and
+// highest it answers are the same either way.
 func podContractsFor(claims []supervise.Claim, pod string, includeNewer bool) (lowest, highest int, recorded claim.Token) {
 	for _, c := range claims {
 		if !recordsContract(c) || c.Locator.Sandbox.PodUID != pod || (!includeNewer && c.PluginContract >= shapedAnswersContract) {
@@ -1855,7 +1850,7 @@ func podContractsFor(claims []supervise.Claim, pod string, includeNewer bool) (l
 
 // lowestPluginContract is the lowest contract the claims that hold a process record, over every
 // pod of the project rather than one caller's: the claims recordsContract answers true for, with
-// the pod left out of the question podContracts asks. Nil where no such claim exists.
+// the pod left out of the question podContractsFor asks. Nil where no such claim exists.
 func lowestPluginContract(claims []supervise.Claim) *int {
 	lowest := 0
 	for _, c := range claims {
@@ -2226,7 +2221,7 @@ type fieldArrivals struct {
 // value's knows the field and reads it with an enumeration that does not name the value, so it
 // refuses the whole body for it. No reader requires a value, so the strip follows restore where
 // a band follows strip (contractsFor). The pod's reading keeps its lowest and its highest contract
-// alone (podContracts), so a pod whose lowest contract is below the field's arrival may hold
+// alone (podContractsFor), so a pod whose lowest contract is below the field's arrival may hold
 // such a reader too, and the value is held back from that pod as well.
 //
 // A value that arrived with its field is never held back here, whatever restore is: it leaves

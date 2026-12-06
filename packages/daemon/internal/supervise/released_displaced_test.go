@@ -316,13 +316,14 @@ func TestRecordedEndReplayAndMessageMarkedWakeReleasedClaim(t *testing.T) {
 
 // releaseTransaction is the daemon's release transaction as a double (Deps.ReleaseWithoutWorkTx):
 // it writes the claim, and the delivery the claim carries, as the plain write would, and records
-// each call with what the daemon's transaction does beside the claim row
-// (workflowRuntime.releaseWithoutWorkTx in internal/daemon): it closes the role's stale open
-// resume, and arms the role's backstop unless a message mark stands. The next fails calls fail
-// with err instead, writing nothing. A call that lands answers mark, as the daemon answers a mark
-// that a listener's report committed before the release locked the claim row. order is every
-// store transaction the claim's writes made, in order: this one's, and a pause stop's that a test
-// notes beside it (note).
+// each call. What the daemon's transaction does beside the claim row
+// (workflowRuntime.releaseWithoutWorkTx in internal/daemon), closing the role's stale open resume
+// and arming its backstop unless a message mark stands, is the booted daemon's to prove
+// (internal/daemon's TestABootedDaemonRepairsAFailedReleaseWithoutWorkThroughItsTransaction). The
+// next fails calls fail with err instead, writing nothing. A call that lands answers mark, as the
+// daemon answers a mark that a listener's report committed before the release locked the claim
+// row. order is every store transaction the claim's writes made, in order: this one's, and a
+// pause stop's that a test notes beside it (note).
 type releaseTransaction struct {
 	store *memStore
 	mu    sync.Mutex
@@ -333,13 +334,11 @@ type releaseTransaction struct {
 	mark  time.Time
 }
 
-// releaseCall is one call of the release transaction: the claim it was handed, whether it landed,
-// and the effects a landed call made beside the claim row.
+// releaseCall is one call of the release transaction: the claim it was handed, and whether it
+// landed.
 type releaseCall struct {
-	claim         Claim
-	landed        bool
-	closedResume  bool
-	armedBackstop bool
+	claim  Claim
+	landed bool
 }
 
 func (tx *releaseTransaction) ReleaseWithoutWorkTx(ctx context.Context, c Claim) (time.Time, error) {
@@ -365,7 +364,7 @@ func (tx *releaseTransaction) ReleaseWithoutWorkTx(ctx context.Context, c Claim)
 	}
 	tx.mu.Lock()
 	defer tx.mu.Unlock()
-	tx.calls = append(tx.calls, releaseCall{claim: copyClaim(c), landed: true, closedResume: true, armedBackstop: mark.IsZero()})
+	tx.calls = append(tx.calls, releaseCall{claim: copyClaim(c), landed: true})
 	return mark, nil
 }
 
@@ -458,15 +457,15 @@ func (h *harness) owedNow() *owedClaimWrite {
 }
 
 // A release of a claim with no work whose own transaction the store did not take is owed whole:
-// the claim's next decision makes that transaction, with the stale resume closed and the backstop
-// armed beside the claim row, never the plain claim write that records the release alone. A mark
-// the repaired transaction finds wakes the claim, as it does at the release's own write. An owed
-// pause stop goes through its own transaction first, and the release's after it. A claim that
-// another suspension takes over before the repair lands owes the release no more. Nothing else
-// follows a release, so the machine retries it itself at the probe interval; a release that lands
-// in a section that may not change the claim's state leaves the wake of the mark it finds to the
-// timer the section's end arms; a launch that goes ahead, though still waiting in the pacing,
-// replaces the release for good; and a wake the store failed is tried again at the probe interval.
+// the claim's next decision makes that transaction, never the plain claim write that records the
+// release alone. A mark the repaired transaction finds wakes the claim, as it does at the
+// release's own write. An owed pause stop goes through its own transaction first, and the
+// release's after it. A claim that another suspension takes over before the repair lands owes the
+// release no more. Nothing else follows a release, so the machine retries it itself at the probe
+// interval; a release that lands in a section that may not change the claim's state leaves the
+// wake of the mark it finds to the timer the section's end arms; a launch that goes ahead, though
+// still waiting in the pacing, replaces the release for good; and a wake the store failed is tried
+// again at the probe interval.
 func TestAnOwedReleaseWithoutWorkIsMadeThroughItsOwnTransaction(t *testing.T) {
 	// released fails the release's transaction failures times and answers the release's decision,
 	// which fails while the transaction does; the machine holds the claim released all the same.
@@ -499,14 +498,14 @@ func TestAnOwedReleaseWithoutWorkIsMadeThroughItsOwnTransaction(t *testing.T) {
 		return RuntimeObservation{Observation: runtime.Observation{Locator: loc, Kind: runtime.Gone, At: h.clock.Now()}}
 	}
 
-	t.Run("the repair makes the release transaction with its effects", func(t *testing.T) {
+	t.Run("the repair makes the release transaction", func(t *testing.T) {
 		h, tx, loc := released(t, 1)
 
 		h.must(late(h, loc))
 
 		calls := tx.want(t, false, true)
-		if c := calls[1]; !c.claim.Released() || c.claim.Locator != nil || !c.closedResume || !c.armedBackstop {
-			t.Fatalf("the repair's release transaction = %+v, want the released claim with no locator, its resume closed and its backstop armed", c)
+		if c := calls[1]; !c.claim.Released() || c.claim.Locator != nil {
+			t.Fatalf("the repair's release transaction = %+v, want the released claim with no locator", c)
 		}
 		if row := h.store.load(h.token); !row.Released() || row.Locator != nil {
 			t.Fatalf("the row after the repair = %s by %s with locator %+v, want it released with none", row.State, row.SuspendedBy, row.Locator)
@@ -523,13 +522,13 @@ func TestAnOwedReleaseWithoutWorkIsMadeThroughItsOwnTransaction(t *testing.T) {
 	t.Run("a mark the repaired transaction finds wakes the claim", func(t *testing.T) {
 		h, tx, loc := released(t, 1)
 		// A listener's report marks the claim's row while the release is owed, so the repaired
-		// transaction reads that mark under the claim row's lock and arms no backstop over it.
+		// transaction reads that mark under the claim row's lock.
 		tx.answerMark(h.clock.Now().Add(time.Second))
 
 		h.must(late(h, loc))
 
-		if c := tx.want(t, false, true)[1]; !c.claim.Released() || !c.closedResume || c.armedBackstop {
-			t.Fatalf("the repair's release transaction = %+v, want the released claim with its resume closed and no backstop over the mark", c)
+		if c := tx.want(t, false, true)[1]; !c.claim.Released() {
+			t.Fatalf("the repair's release transaction = %+v, want the released claim", c)
 		}
 		h.wantState(StateLaunching)
 		h.wantCalls("Resume", 1)
@@ -556,8 +555,8 @@ func TestAnOwedReleaseWithoutWorkIsMadeThroughItsOwnTransaction(t *testing.T) {
 		h.observeDisplaced(runtime.Gone)
 
 		stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7}}, stopCall{stop: PauseStop{Pause: 7}, landed: true})
-		if c := tx.want(t, true)[0]; !c.claim.Released() || !c.closedResume || !c.armedBackstop {
-			t.Fatalf("the release transaction = %+v, want the released claim with its resume closed and its backstop armed", c)
+		if c := tx.want(t, true)[0]; !c.claim.Released() {
+			t.Fatalf("the release transaction = %+v, want the released claim", c)
 		}
 		if order, want := tx.madeInOrder(), []string{"PauseStopped", "PauseStopped", releaseWithoutWorkMethod}; !slices.Equal(order, want) {
 			t.Fatalf("the claim's writes went through %v, want %v", order, want)
@@ -606,8 +605,8 @@ func TestAnOwedReleaseWithoutWorkIsMadeThroughItsOwnTransaction(t *testing.T) {
 		// The retry after it, a probe interval on, lands the release's own transaction.
 		h.clock.Advance(testProbe)
 		h.settle(h.m)
-		if c := tx.want(t, false, false, true)[2]; !c.claim.Released() || c.claim.Locator != nil || !c.closedResume || !c.armedBackstop {
-			t.Fatalf("the retry's release transaction = %+v, want the released claim with no locator, its resume closed and its backstop armed", c)
+		if c := tx.want(t, false, false, true)[2]; !c.claim.Released() || c.claim.Locator != nil {
+			t.Fatalf("the retry's release transaction = %+v, want the released claim with no locator", c)
 		}
 		if row := h.store.load(h.token); !row.Released() || row.Locator != nil {
 			t.Fatalf("the row after the retry = %s by %s with locator %+v, want it released with none", row.State, row.SuspendedBy, row.Locator)
@@ -636,8 +635,8 @@ func TestAnOwedReleaseWithoutWorkIsMadeThroughItsOwnTransaction(t *testing.T) {
 		if err := h.m.Retree(h.ctx, "LEGION-300"); err != nil {
 			t.Fatalf("re-point the released claim = %v", err)
 		}
-		if c := tx.want(t, false, true)[1]; !c.claim.Released() || !c.closedResume || c.armedBackstop {
-			t.Fatalf("the section's release transaction = %+v, want the released claim with its resume closed and no backstop over the mark", c)
+		if c := tx.want(t, false, true)[1]; !c.claim.Released() {
+			t.Fatalf("the section's release transaction = %+v, want the released claim", c)
 		}
 		h.wantState(StateSuspended)
 		h.wantCalls("Resume", 0)

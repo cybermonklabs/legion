@@ -1110,7 +1110,7 @@ func (k callerKind) claims(contract int) []supervise.Claim {
 // reaches is whether a caller of this kind can be at contract at all. A caller that states its
 // contract in the header can be at every contract. A caller of a pod can be at no contract from
 // shapedAnswersContract on: every build from that contract on states its contract in the header,
-// so podContracts leaves its claims out of the pod reading, and a pod that records such a
+// so podContractsFor leaves its claims out of the pod reading, and a pod that records such a
 // contract is served the body this daemon writes, at DaemonAPIVersion. While
 // shapedAnswersContract is the daemon's own number, that body is the shape of the same contract
 // by chance. When a later contract lands, it is the shape of the later contract, so a question to
@@ -1494,7 +1494,7 @@ func shapeGate(t *testing.T, dir string) {
 // the route hands contractsFor the claims, as the state and the record routes do. That is why
 // one record stands for both. The pod reading is asked only about the contracts a caller
 // of a pod can be at (callerKind.reaches): every build from shapedAnswersContract on states its
-// contract in the header, so podContracts leaves its claims out, and the pod reading of such a
+// contract in the header, so podContractsFor leaves its claims out, and the pod reading of such a
 // contract answers DaemonAPIVersion(), which equals the contract only while it is the daemon's own.
 func TestTheTwoCallersAreServedTheSameContracts(t *testing.T) {
 	for _, contract := range SupportedContracts() {

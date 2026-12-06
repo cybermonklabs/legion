@@ -228,10 +228,10 @@ type composition struct {
 	// consumers is the durable consumers' lag as NATS answers it after the state's commit
 	// (api.Options.ConsumerLag); nil is a daemon with no workflow, which serves none.
 	consumers []intake.ConsumerLag
-	// armed restores each claim's machine with the read's clock and a fake runtime, as the boot
-	// restores one (supervisorOn): a claim restored not yet ready arms its boot and registration
-	// timers on them. false restores each with neither (supervisorOf), which every fixture's claims
-	// allow.
+	// armed restores each claim's machine with the read's clock, a fake runtime and the
+	// deployment's own bounds, as the boot restores one (armedStateFixtureMachines): a claim
+	// restored not yet ready arms its boot and registration timers on them. false restores each
+	// with neither (supervisorOf), which every fixture's claims allow.
 	armed bool
 }
 

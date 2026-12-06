@@ -96,7 +96,7 @@ func TestTheStateShowsARepositoryCorrectionAndAChangeStillToBeApplied(t *testing
 // a key it does not name, which is every `read_record` of every worker in that pod. Such a caller
 // is placed as every caller is: by the contract its header states, which every build from
 // shapedAnswersContract on states, else by the claims of its pod, which count no claim at
-// shapedAnswersContract or above (podContracts). So the band reaches a caller that states a
+// shapedAnswersContract or above (podContractsFor). So the band reaches a caller that states a
 // contract below entryNumber(repositoryCorrectionContract), the number this build gives the entry
 // that added the four keys, and a pod whose claims record one below shapedAnswersContract. This
 // daemon's own contract is never below that number: a caller at this contract is served them.

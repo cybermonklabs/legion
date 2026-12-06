@@ -230,7 +230,7 @@ func TestAMixedPodIsServedTheHighestsKeysAndTheLowestsStandIns(t *testing.T) {
 // contract in the header, so contractsFor answers it there and it never reads the body the pod
 // decides; the build at 46 does read it, and it is the only process that does. Counting the
 // newer one would serve that reader `admission.trees`, the memory fields and the rest, which
-// its own schema refuses the whole body for (podContracts).
+// its own schema refuses the whole body for (podContractsFor).
 //
 // This narrows no rule: where both builds of a pod read the pod-decided body, that body is still
 // the union, which the `{46, 73}` case above holds. The union carries the 73 reader's required
@@ -506,7 +506,7 @@ func valueStripCases() map[string]valueStripCase {
 		// row without its `source`: `caches` arrived at cachesSourceContract, and the pod's 178
 		// process parses `source` with an enum of `configuration` and `boot`. The pod's process at
 		// cachesSourceContract states its contract in its header and is in no pod's reckoning
-		// (podContracts), so this pod is read by its 178 process alone, the reader the strip is for,
+		// (podContractsFor), so this pod is read by its 178 process alone, the reader the strip is for,
 		// and a pod whose every claim records cachesSourceContract is served this daemon's own body.
 		// Every other field of that row stays, and so does every row of another source, whose word
 		// the 178 process admits. The field is older than the floor, so the case names no value
@@ -532,7 +532,7 @@ func valueStripCases() map[string]valueStripCase {
 			}}},
 		},
 		// The two strips of gateBasisContract's values read a mixed pod recording 178 and
-		// gateBasisContract, and no pod reading counts the gateBasisContract claim: podContracts
+		// gateBasisContract, and no pod reading counts the gateBasisContract claim: podContractsFor
 		// leaves out a claim at shapedAnswersContract or above, since every build from there states
 		// its contract in the header. So the pod is served as its 178 process alone, on both sides,
 		// and these cases hold each strip to the body that process reads; a strip keyed to the pod's
@@ -623,7 +623,7 @@ func valueStripCases() map[string]valueStripCase {
 		// The hold's `heldFrom` stays, served as implementing where it is step, since such a pod is
 		// below deploymentRolesContract too, and so does every escalated hold. No pod's reckoning holds
 		// a claim at or above shapedAnswersContract, since a build from that contract on states
-		// its own (podContracts), so the pod's claim at OwnerPlanContract moves neither half and
+		// its own (podContractsFor), so the pod's claim at OwnerPlanContract moves neither half and
 		// the pod alone at it is served this daemon's own body, as production serves it. The
 		// field is older than the floor, so the case names no value that arrived with it.
 		droppedHoldReason: {
@@ -704,7 +704,7 @@ func valueStripCases() map[string]valueStripCase {
 		// the pod's older process reads both with a `z.enum` of the seven words before it. The
 		// failure record's other keys stay, its `detail` naming cyber_policy among them, and so
 		// does every view naming another word. The pod's claim at the entry's number states its
-		// own contract and is in no pod's reckoning (podContracts), so the pod alone at it is
+		// own contract and is in no pod's reckoning (podContractsFor), so the pod alone at it is
 		// served this daemon's own body. The field is older than the floor's records of it only
 		// through recordFieldsContract's band, which the low contract is above, so the case names
 		// no value that arrived with it.
@@ -1081,7 +1081,7 @@ var keysOfThisContract = []string{`"lowestPluginContract"`, `"updateState"`, `"w
 //
 // The pod's live claims record claimsToRefreshContract rather than this daemon's own, because a
 // claim at shapedAnswersContract or above is in no pod's reckoning either: it states its own
-// contract and reads no pod-decided body (podContracts).
+// contract and reads no pod-decided body (podContractsFor).
 func TestAClaimThatHoldsNoProcessIsInNoPodsReckoning(t *testing.T) {
 	stopped := []supervise.Claim{
 		{Token: "legion-legion-legion-207-tester", State: supervise.StateRetired, PluginContract: 30},
@@ -1094,7 +1094,7 @@ func TestAClaimThatHoldsNoProcessIsInNoPodsReckoning(t *testing.T) {
 		}
 	}
 
-	lowest, highest, recorded := podContracts(append(podClaims(claimsToRefreshContract), stopped...), statePodUID)
+	lowest, highest, recorded := podContractsFor(append(podClaims(claimsToRefreshContract), stopped...), statePodUID, false)
 
 	if lowest != claimsToRefreshContract || highest != claimsToRefreshContract {
 		t.Errorf("the pod's contracts = %d and %d, want %d on both sides: a claim with no process is in no pod",
@@ -1108,16 +1108,16 @@ func TestAClaimThatHoldsNoProcessIsInNoPodsReckoning(t *testing.T) {
 // A claim that states its own contract is in no pod's reckoning either: every build at
 // shapedAnswersContract or later writes its number in pluginContractHeader, and contractsFor
 // answers on the header before it reads the pod, so counting such a claim would shape the
-// pod-decided body for a process that never reads it (podContracts). A pod of those alone
+// pod-decided body for a process that never reads it (podContractsFor). A pod of those alone
 // reports nothing, and its callers that state no contract are served this daemon's own body.
 func TestAClaimThatStatesItsOwnContractIsInNoPodsReckoning(t *testing.T) {
-	lowest, highest, recorded := podContracts(podClaims(DaemonAPIVersion()), statePodUID)
+	lowest, highest, recorded := podContractsFor(podClaims(DaemonAPIVersion()), statePodUID, false)
 
 	if lowest != 0 || highest != 0 || recorded != "" {
 		t.Errorf("a pod of claims at this daemon's own contract reports %d, %d and %q, want nothing on all three",
 			lowest, highest, recorded)
 	}
-	mixedLowest, mixedHighest, _ := podContracts(mixedPodClaims(ServingFloor, DaemonAPIVersion()), statePodUID)
+	mixedLowest, mixedHighest, _ := podContractsFor(mixedPodClaims(ServingFloor, DaemonAPIVersion()), statePodUID, false)
 	if mixedLowest != ServingFloor || mixedHighest != ServingFloor {
 		t.Errorf("the rolled pod reports %d and %d, want the floor on both sides: its 193 build reads no body this decides",
 			mixedLowest, mixedHighest)

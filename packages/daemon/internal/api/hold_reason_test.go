@@ -117,7 +117,7 @@ func recordHoldServed(t *testing.T, handler http.Handler, key string, contract i
 // rule is the value strip's (withoutUnadmittedHoldReason), so it follows the contract the caller
 // states, else its pod's lowest, and the record route serves each issue as the state does. The
 // pod reads a contract below shapedAnswersContract, since a build from that contract on states
-// its own and is in no pod's reckoning (podContracts). The state the source answered keeps the
+// its own and is in no pod's reckoning (podContractsFor). The state the source answered keeps the
 // two reasons for the next caller.
 func TestAnOlderCallerIsServedNoNewHoldReason(t *testing.T) {
 	const remote = "192.0.2.1:41000"
