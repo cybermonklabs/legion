@@ -1,19 +1,25 @@
 kind: Changed
 body: |-
-  A new issue commits its spec text and first version without waiting for the spec's block
-  index, references, excerpts and block graph. Those are written after the commit, and the
-  commit wakes the writer at once. Until then a reference into the new spec's blocks answers
-  404, and the spec's links are missing from the reference and backlink reads. A document
+  A new issue commits its spec text and first version without waiting for the spec's ordinary
+  block index, references, excerpts and block graph. The one exception is its typed nodes:
+  decisions, readings and asks, with their tuples and projections, are written in the create's
+  transaction. New asks keep their native initialization, including their own references,
+  parts, follows and ask.opened events. The rest is written after the commit, which wakes the
+  writer at once. Until then a reference into the new spec's blocks answers 404, and the spec's
+  ordinary links are missing from the reference and backlink reads. A document
   upload whose block pointer names one of those blocks is taken in that time, as it is once
   they are written. `issue.created` no longer names the spec's references in
-  `references_changed`. A new quiet event, `artifact.references_indexed`, names them once they
-  are written: on the issue for an issue's document, on the document for a project's. Any
-  version that this release indexes after its commit appends it, such as one of more than
-  2,000 blocks. The mentions that index writes take the event's id as their `source_seq`, so
+  `references_changed`. A new quiet event, `artifact.references_indexed`, names those
+  references on the issue's stream when reconciliation settles the spec's unpaid create debt.
+  The spec's mentions take that event's id as their `source_seq`, so
   `GET /api/v1/references?since=` and `GET /api/v2/references?after=` miss none of them.
-  During a rolling release, this build also advances mentions that the previous release indexed
-  first to the settlement event's stamp. Both builds read the current block-link stamp through
-  the shared graph view; the immutable graph facts keep `issue.created` as their cause. An
+  Other deferred versions and re-indexes append no settlement event.
+  They preserve existing provenance and fill missing stamps on newly indexed mentions from
+  the original version event, or leave them empty without one.
+  During a rolling release, this build also advances spec mentions that the previous release
+  indexed while create debt remained to the settlement event's stamp.
+  Both builds read the current block-link stamp through the shared graph view.
+  The immutable graph facts keep `issue.created` as their cause. An
   edit that commits before those mentions are written keeps its own index and stamps; the superseded
   first version has no block index. `/metrics` carries
   `envoy_dispatch_created_spec_index_lag_seconds`, the time from a create's debt mark, in its

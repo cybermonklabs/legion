@@ -205,7 +205,7 @@ type catchUpSeed struct {
 // version's one author.
 func seedTheCatchUp(t *testing.T, firstAuthors string) catchUpSeed {
 	t.Helper()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, settleCreatedSpecs: true})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	seeded := catchUpSeed{handler: handler, database: database, documents: deps.Docs.(*docs.Service)}
 
 	createReferenceAPIProject(t, handler, "CORE")

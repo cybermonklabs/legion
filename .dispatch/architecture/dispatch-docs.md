@@ -13,6 +13,12 @@ The prepared value holds the read-back tree, task count, render stamp, block poi
 In the create transaction, `SeedText` checks pointer targets and stored CI results at the pending address and queues the prepared update through `AppendUpdateTx`.
 It records the prepared rendering and read-back on the ledger for the first version.
 The create queues the prepared task count after the version it describes (`RecordPreparedTaskProgress`).
+The typed-node pass is the exception to deferring the spec's index: `Ledger.CreatedSpecNodes` works from the prepared tree under the project's owner lock, and `PrepareSeed` has already found whether the tree holds a decision, reading or ask block, so a spec with none costs the pass no statement.
+Before `SeedText`, `CreatedSpecNodes.OpenAsks` opens each ask through settlement's own `openAskBlock`: the ask's node, row, author's follow, its own references and parts, and the write of its block's server attributes for the fleet as it stands (`askReadableWrite`), which the seed then stores.
+After the version's insert, `IndexTypedNodes` writes the decisions and readings with their tuples and typed-tie projections through the pass a deferred version takes (`indexTypedVersion`).
+The decision and reading facts carry `issue.created`; after it, `QueueAskEvents` writes each opened ask's shaped ties and appends its native `ask.opened`, which causes that ask's facts.
+The ledger publishes `issue.created` before those ask events, only after commit.
+Document settlement finds each ask open and its block written, and opens or writes neither again.
 
 `refuseBlockPointers` reads the latest stored version of another document only for an index miss while that document owes its index.
 It renders the stored Yjs state as the index does, because the version's Markdown does not record untyped block IDs.
@@ -38,13 +44,30 @@ It tries the owner advisory locks without waiting or locking issue rows in the r
 Every version write records its own count, so no timer follows. The reference excerpt reconciliation is a woken loop (`duty.RunWoken`, lease `reference-excerpts`) on the `refs` trigger's `dispatch_excerpts_owed`: batches of 20 documents at least 2 s apart, and a document it cannot read or record deferred in `reference_excerpt_backoff`, one minute after its first failure and doubling to six hours, so failing documents neither hold the loop's pace nor keep the documents after them waiting. The edit notice sweep is a woken loop too (lease `edit-notices`) on the `document_edit_notices` trigger's `dispatch_edit_notices`, which a notice given a due time announces: each sweep sends the due notices as `artifact.human_edited` events and waits for the earliest due time left, sweeps at least 5 s apart.
 
 An issue create leaves `document_block_versions.version` null and sets its rule-2 and create-debt marks in the same transaction.
-The create records its whole-index debt before the version insert, so that version's reference triggers leave their separate queues alone.
+The create records its remaining index debt before the version insert, so that version's reference triggers leave their separate queues alone.
+The asks the create opens on that version owe no scope re-index either (migration `20261203230957`): the debt's settlement indexes the spec with them present, and the new issue holds no other text.
 The commit sends `dispatch_block_index_owed` to `RunBlockIndexReconciliation`, which takes the `block-index` lease and coalesces wakes for up to 100 ms between pass starts.
 The 30-second tick still runs if a wake is missed.
-`indexOwedDocument` writes the block index, references and block graph together, without requiring any of the creating process's memory.
-The first index of a deferred version of an issue or project document stamps its new mentions with the settlement's `artifact.references_indexed` id and keeps the version's event as the graph cause (`issue.created` for a new spec).
-A marking-rule or `rebuild-refs` pass over an already indexed version appends no event.
+`indexOwedDocument` writes the remaining block index, references and block graph together, without requiring any of the creating process's memory.
+It reads the typed nodes and ties already written by the create as held, as it does for an oversized deferred version, and neither restates nor retracts them.
+Only the typed ties' `block_refs` projections exist before this pass; ordinary spec mentions do not.
+
+Settling an issue's unpaid create debt stamps the spec's mentions with the settlement's `artifact.references_indexed` id.
+This includes mentions an older build indexed while that debt remained.
+The graph facts keep `issue.created` as their cause.
+
+Other deferred versions and re-indexes append no settlement event.
+They preserve existing stamps and fill missing stamps on newly indexed mentions from the version's original event.
+With no version event, those stamps stay empty.
+
 For a created spec, `envoy_dispatch_created_spec_index_lag_seconds` measures from the debt mark to the index commit.
+The Info record `dispatch: created spec typed-node pass` reports `issue`, `artifact`, `version` and `status` for each create whose prepared tree holds a decision, reading or ask.
+`planning_ms` measures the client's reads and planning.
+`typed_write_ms` sums up to three Postgres clock intervals in the same pipelined batch: the asks' opening (for a spec that holds an ask), before the seed's append; the typed projections, after the version's insert; and the typed caused appends, ask ties and native ask events after `issue.created` and the issue/spec node facts.
+`duration_ms` adds only planning and those typed write segments, excluding the earlier issue/artifact batch, the seed's append, the version's insert, `issue.created`, its own node facts and COMMIT.
+The diagnostic `queued_write_envelope_ms` runs from the first segment's start to the last one's end, gaps included; neither duration is pure server execution time.
+`timing_complete` records whether every marker returned in order.
+Failed or aborted creates and incomplete markers report no duration, not a zero duration.
 If an edit indexes a later version first, that version clears the debt and the superseded first version has no block index.
 
 A room's browser updates go to the store in batches. ygo's persistence hands each update to `StoreUpdateContext`; the call waits until 50 ms after the room's observer took the update for the room's queue to fill, cut short when something waits on the room's appends (`waitForRoomIdle`, `askRoomAppends`), and then stores, in one transaction with one row per update, the room instance's unstored updates queued before its own, its own, and the run of queued updates after it, which the caps bound at 256 updates and 1 MiB (`batchRunLocked`; the earlier updates are not counted against them): the rows the same updates leave stored one at a time. The transaction runs on a connection of the `RoomAppends` pool (8 connections, `application_name=dispatch-room-appends`; the rooms pool that loads documents is `dispatch-rooms`) in about three round trips per batch: the document's session lock, the transaction and the gate in one pipeline, the insert with both notifications and the document's compaction entry, the owed settlement, the pending authors and the ask blocks' authors and the commit in a second, and the unlock in a third. A batch whose gate read finds a prune's checkpoint spends one more round trip reading the gate again under that checkpoint's ceiling. It finishes that prune at the head of its second pipeline, before its own writes, so the transaction holds a transaction id in that pipeline alone. The transaction takes no advisory lock of its own: the session already holds the document's lock on that connection. A batch takes no second connection while it holds the document's lock, and no holder of a document lock waits for a `RoomAppends` connection (settlements, live writes and the other `withRoomLock` writers keep theirs), so the pool cannot deadlock.

@@ -369,9 +369,15 @@ func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error
 func eventSink(ctx context.Context) func(model.Event) {
 	ledger := ledgerFrom(ctx)
 	return func(event model.Event) {
-		if ledger != nil {
-			ledger.events = append(ledger.events, event)
-		}
+		ledger.RecordEvent(event)
+	}
+}
+
+// RecordEvent records an appended event in append order for publication after Commit.
+// A discarded or failed transaction publishes none of its recorded events.
+func (l *Ledger) RecordEvent(event model.Event) {
+	if l != nil {
+		l.events = append(l.events, event)
 	}
 }
 
@@ -566,8 +572,9 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 	return queueVersionInsert(withLedger(ctx, l), l.writer, artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown))
 }
 
-// OweCreatedSpecIndex records whole-index debt before the version insert, so that insert's
-// version trigger still marks it owed but its reference triggers do not enqueue the same work.
+// OweCreatedSpecIndex records the spec's remaining index debt before the version insert,
+// so that insert's version trigger still marks it owed but its reference triggers do not
+// enqueue the same work. Typed nodes and their projections are the create's one exception.
 // Postgres sends the wake only if the create commits.
 func (l *Ledger) OweCreatedSpecIndex(artifactID string) error {
 	return l.Queue(func(b *store.WriteBatch) error {

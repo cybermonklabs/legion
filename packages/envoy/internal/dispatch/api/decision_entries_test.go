@@ -572,7 +572,7 @@ func TestTheDecisionsReadNamesASessionDeciderByTheTitleItStamped(t *testing.T) {
 		titledSession = "session-titled-0123456789"
 		title         = "Legion planner · CORE-1"
 	)
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, settleCreatedSpecs: true})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", ":::decision{#p1}\nAlice's spec decides.\n:::\n")
 	agentUploadAs(t, handler, issue.Key, "titled.md", ":::decision{#t1}\nThe titled session decides.\n:::\n",
@@ -626,7 +626,7 @@ func TestTheDecisionsReadNamesASessionDeciderByTheTitleItStamped(t *testing.T) {
 // that left waiting_review out fails as neither value.
 func TestADecisionAPersonDecidedWaitsForNoReviewAndAnAgentsDoes(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, settleCreatedSpecs: true})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", ":::decision{#p1}\nAlice's spec decides.\n:::\n")
 	agentUploadAs(t, handler, issue.Key, "agent.md", ":::decision{#a1}\nThe agent decides.\n:::\n", nil)

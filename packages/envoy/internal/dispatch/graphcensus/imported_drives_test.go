@@ -527,8 +527,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// A session writes an ask as a block of the notes through the edits route, which writes
 		// the version holding it, and the settlement opens the ask, in the notes and part of them,
 		// and follows it for that session.
-		Name: "docs/settlement.go#appendEvents", Database: r.database,
-		Sites: []string{"docs/settlement.go#appendEvents", "docs/ask_blocks.go#createAskBlock", "asks/followers.go#Queue",
+		Name: "docs/settlement.go#appendCausedEvents", Database: r.database,
+		Sites: []string{"docs/settlement.go#appendCausedEvents", "docs/ask_blocks.go#createAskBlock", "asks/followers.go#Queue",
 			"asks/followers.go#queueFollow"},
 		Ready: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/artifacts/"+r.notes+"/edits", map[string]any{

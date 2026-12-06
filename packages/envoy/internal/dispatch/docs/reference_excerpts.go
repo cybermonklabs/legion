@@ -99,6 +99,237 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 	return s.indexDocument(ctx, tx, artifactID, version, versionAt, markdown, rendered, nil)
 }
 
+// CreatedSpecNodes is an issue create's pass over its spec's typed nodes, the one part of the
+// spec's index the create writes in its own transaction, under the project's owner lock that it
+// holds to its commit, since the nodes' addresses name the new issue's key. It reuses the seed
+// PrepareSeed checked before the locks. OpenAsks opens the spec's asks before SeedText stores the
+// seed, including native block repairs; only a repair that changes the tree renders and encodes
+// it again (PreparedSeed.storeRepairs). IndexTypedNodes plans the decisions' and readings' nodes
+// once the version's insert is queued; the caller appends Stated under issue.created, after
+// QueueCausedStart; and QueueAskEvents appends each ask's own ask.opened. Every write rides the
+// ledger's one batch. The spec's other index debt (OweCreatedSpecIndex) is indexOwedDocument's.
+type CreatedSpecNodes struct {
+	// Stated is what the decision and reading pass states, for the caller to append under
+	// issue.created.
+	Stated     graphstore.Uncaused
+	ledger     *Ledger
+	artifactID string
+	version    model.Version
+	prepared   PreparedSeed
+	asks       settlementReconciliation
+	// planning is the client time the pass spends reading and planning under the create's locks.
+	planning time.Duration
+	// segments are Postgres clock reads around the pass's own writes in the batch, each a
+	// select of clock_timestamp() queued in place: the asks' opening (only for a spec that holds
+	// one), the decisions' and readings' projections, and the writes caused after issue.created.
+	segments [createdSpecSegments]writeSegment
+	reported bool
+}
+
+// writeSegment is the Postgres clock before and after one run of the pass's writes.
+type writeSegment struct{ started, finished time.Time }
+
+// The pass's write segments, in the order the batch runs them.
+const (
+	askSegment = iota
+	projectionSegment
+	causedSegment
+	createdSpecSegments
+)
+
+// CreatedSpecNodes is the typed-node pass of a spec this transaction creates as artifactID, nil
+// for a seed that holds no decision, reading or ask block, which so costs no statement.
+func (l *Ledger) CreatedSpecNodes(artifactID string, prepared PreparedSeed) *CreatedSpecNodes {
+	if !prepared.holdsTypedNodes() {
+		return nil
+	}
+	return &CreatedSpecNodes{ledger: l, artifactID: artifactID, prepared: prepared}
+}
+
+// markClock queues a read of Postgres's clock into at, as one statement of the batch.
+func (nodes *CreatedSpecNodes) markClock(what string, at *time.Time) error {
+	return nodes.ledger.Queue(func(b *store.WriteBatch) error {
+		queueClock(b, what, at)
+		return nil
+	})
+}
+
+// queueClock queues a read of Postgres's clock_timestamp() into at on b.
+func queueClock(b *store.WriteBatch, what string, at *time.Time) {
+	b.Queue(what, `select clock_timestamp()`).QueryRow(func(row pgx.Row) error { return row.Scan(at) })
+}
+
+// OpenAsks opens each ask block of the prepared spec, by author, through settlement's own opening
+// (openAskBlock): the ask's node, row and author's follow, its own references and parts, its
+// ask.opened, and the write of its block's server attributes for the fleet as it stands. It
+// answers the seed the create stores (PreparedSeed.storeRepairs). The asks' references and parts
+// are theirs, not the spec's mention index, which stays owed. The later document settlement finds
+// each ask open and its block written, and opens and writes nothing again.
+func (nodes *CreatedSpecNodes) OpenAsks(ctx context.Context, author model.Actor) (PreparedSeed, error) {
+	if len(nodes.prepared.asks) == 0 {
+		return nodes.prepared, nil
+	}
+	started := time.Now()
+	defer func() { nodes.planning += time.Since(started) }()
+	l := nodes.ledger
+	ctx = withLedger(ctx, l)
+	// kept for one release: roll-window-attributes
+	twoBuilds, err := anotherBuildServes(ctx, l.writer)
+	if err != nil {
+		return PreparedSeed{}, err
+	}
+	segment := &nodes.segments[askSegment]
+	if err := nodes.markClock("start the created spec's ask opening", &segment.started); err != nil {
+		return PreparedSeed{}, err
+	}
+	address := l.artifacts[nodes.artifactID]
+	owner := artifactOwner{IssueKey: &address.IssueKey, Project: address.Project, Slug: "spec", Name: "spec.md", Primary: true}
+	for _, block := range nodes.prepared.asks {
+		if err := l.service.openAskBlock(ctx, l.writer, nodes.artifactID, owner, block, author, twoBuilds, &nodes.asks); err != nil {
+			return PreparedSeed{}, err
+		}
+	}
+	if err := nodes.markClock("finish the created spec's ask opening", &segment.finished); err != nil {
+		return PreparedSeed{}, err
+	}
+	if err := nodes.prepared.storeRepairs(&nodes.asks); err != nil {
+		return PreparedSeed{}, err
+	}
+	return nodes.prepared, nil
+}
+
+// IndexTypedNodes plans and queues the decision and reading nodes of version, the spec's first,
+// whose insert is queued, with their tuples and typed-tie projections (indexTypedVersion), and
+// holds what they state in Stated.
+func (nodes *CreatedSpecNodes) IndexTypedNodes(ctx context.Context, version model.Version) error {
+	if nodes == nil {
+		return nil
+	}
+	nodes.version = version
+	started := time.Now()
+	defer func() { nodes.planning += time.Since(started) }()
+	l := nodes.ledger
+	ctx = withLedger(ctx, l)
+	segment := &nodes.segments[projectionSegment]
+	if err := nodes.markClock("start the created spec's typed projections", &segment.started); err != nil {
+		return err
+	}
+	record, err := indexedVersionOf(ctx, l.writer, nodes.artifactID, version.Number)
+	if err != nil {
+		return err
+	}
+	typed, err := l.service.indexTypedVersion(ctx, l.writer, nodes.artifactID, version.Number, version.CreatedAt,
+		offsetBlocks(nodes.prepared.rendered.offsets), nodes.prepared.rendered, record)
+	if err != nil {
+		return err
+	}
+	nodes.Stated = typed.Stated()
+	return nodes.markClock("finish the created spec's typed projections", &segment.finished)
+}
+
+// QueueCausedStart starts the last write segment on b, right after issue.created and the issue's
+// and spec's own node facts, before the caller appends Stated.
+func (nodes *CreatedSpecNodes) QueueCausedStart(b *store.WriteBatch) {
+	if nodes == nil {
+		return
+	}
+	queueClock(b, "start the created spec's typed caused writes", &nodes.segments[causedSegment].started)
+}
+
+// QueueAskEvents queues the shaped ties of the asks OpenAsks opened (writeOpenedAskTies) and each
+// ask's ask.opened, with what that event causes, after issue.created. The events take the new
+// issue's append, which takes no owner lock: the create holds the board's rank lock by now, and no
+// other transaction can write the issue before it commits.
+func (nodes *CreatedSpecNodes) QueueAskEvents(ctx context.Context) error {
+	if nodes == nil {
+		return nil
+	}
+	started := time.Now()
+	defer func() { nodes.planning += time.Since(started) }()
+	l := nodes.ledger
+	ctx = withLedger(ctx, l)
+	if err := nodes.asks.writeOpenedAskTies(ctx, l.writer, nodes.artifactID, nodes.version.Number,
+		nodes.prepared.rendered.tree, nodes.prepared.rendered.offsets); err != nil {
+		return err
+	}
+	caused, err := nodes.asks.causedByEvent(nodes.asks.events)
+	if err != nil {
+		return err
+	}
+	project := l.artifacts[nodes.artifactID].Project
+	if err := appendCausedEvents(ctx, l.service.events, l.writer, nodes.artifactID, project, nodes.asks.events, caused); err != nil {
+		return err
+	}
+	return nodes.markClock("finish the created spec's typed caused writes", &nodes.segments[causedSegment].finished)
+}
+
+// EventCount is the ask.opened events this pass adds to the new issue's sequence.
+func (nodes *CreatedSpecNodes) EventCount() int {
+	if nodes == nil {
+		return 0
+	}
+	return len(nodes.asks.events)
+}
+
+// Report writes the pass's one timing record, once, with its status: committed, failed, or
+// aborted for a create refused after the pass began. Its times are a client's planning plus
+// server clock segments, neither the request's whole time nor the pass's pure server time:
+//
+//   - planning_ms is the client time spent in the pass's reads and plans, under the create's locks.
+//   - typed_write_ms is the sum of the segments, each the Postgres clock between two selects of
+//     clock_timestamp() queued in the batch around the pass's own writes: the asks' opening, which
+//     the batch runs before the spec's seed append, the decisions' and readings' projections,
+//     after the version's insert and task count, and the writes caused after issue.created and the
+//     issue's and spec's own node facts. It leaves out those other writes.
+//   - queued_write_envelope_ms is the Postgres clock from the first segment's start to the last's
+//     end, a diagnostic that also holds the seed append, the debt mark, the version's insert, the
+//     task count, issue.created and the issue's and spec's node facts between the segments.
+//   - duration_ms is planning_ms plus typed_write_ms.
+//
+// None of them covers the create's earlier statements of the issue and its spec or its COMMIT. A
+// create that did not commit, or one a clock read of which did not come back in order, reports
+// timing_complete false where it applies and no time but planning_ms, never a zero.
+func (nodes *CreatedSpecNodes) Report(status string) {
+	if nodes == nil || nodes.reported {
+		return
+	}
+	nodes.reported = true
+	complete := true
+	var first, previous time.Time
+	var written time.Duration
+	for index, segment := range nodes.segments {
+		if index == askSegment && len(nodes.prepared.asks) == 0 {
+			continue
+		}
+		if segment.started.IsZero() || segment.finished.Before(segment.started) || segment.started.Before(previous) {
+			complete = false
+			break
+		}
+		if first.IsZero() {
+			first = segment.started
+		}
+		previous = segment.finished
+		written += segment.finished.Sub(segment.started)
+	}
+	fields := []any{
+		"issue", nodes.ledger.artifacts[nodes.artifactID].IssueKey, "artifact", nodes.artifactID,
+		"version", nodes.version.Number, "status", status, "timing_complete", complete,
+		"planning_ms", milliseconds(nodes.planning),
+	}
+	if status == "committed" && complete {
+		fields = append(fields,
+			"typed_write_ms", milliseconds(written),
+			"queued_write_envelope_ms", milliseconds(previous.Sub(first)),
+			"duration_ms", milliseconds(nodes.planning+written))
+	}
+	nodes.ledger.log().Info("dispatch: created spec typed-node pass", fields...)
+}
+
+// milliseconds is d as fractional milliseconds, the unit of the pass's timing record.
+func milliseconds(d time.Duration) float64 {
+	return float64(d) / float64(time.Millisecond)
+}
+
 // indexDeferredVersion indexes one document version whose blocks its write leaves to the
 // block-index reconciliation (deferBlockIndexBlocks), written at versionAt, in a transaction
 // holding the document owner's lock: its references, as indexUnrenderedVersion indexes them, and
@@ -120,26 +351,37 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, rendered.tree, blockPointers(blocks, rendered),
-		typedSources(ctx, tx, artifactID, rendered.tree, nil))
+	decisions, err := s.indexTypedVersion(ctx, tx, artifactID, version, versionAt, blocks, rendered, record)
 	if err != nil {
-		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
-	}
-	index, err := heldBlockIndex(ctx, tx, artifactID)
-	if err != nil {
-		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
-	}
-	decisions, err := refs.PlanDecisionNodes(ctx, tx, index, artifactID, version, versionAt, facts, removalsOf(ctx, artifactID))
-	if err != nil {
-		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
-	}
-	recordBlockIndex(ctx, tx, artifactID, decisions.Held())
-	if err := write(ctx, tx, decisions.Queue); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	reader := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins)
 	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), decisions.Moved(), nil, false)
 	return changes, decisions.Stated(), err
+}
+
+// indexTypedVersion is the typed-node pass shared by a deferred version and a created spec.
+// It writes only typed nodes, their values, parents and tie projections, never the ordinary
+// block index, mentions or document references, and preserves the removals held for the event.
+func (s *Service) indexTypedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, blocks []model.ArtifactBlock, rendered renderedTree, record refs.IndexedVersion) (refs.DecisionIndexing, error) {
+	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, rendered.tree, blockPointers(blocks, rendered),
+		typedSources(ctx, tx, artifactID, rendered.tree, nil))
+	if err != nil {
+		return refs.DecisionIndexing{}, err
+	}
+	index, err := heldBlockIndex(ctx, tx, artifactID)
+	if err != nil {
+		return refs.DecisionIndexing{}, err
+	}
+	decisions, err := refs.PlanDecisionNodes(ctx, tx, index, artifactID, version, versionAt, facts, removalsOf(ctx, artifactID))
+	if err != nil {
+		return refs.DecisionIndexing{}, err
+	}
+	recordBlockIndex(ctx, tx, artifactID, decisions.Held())
+	if err := write(ctx, tx, decisions.Queue); err != nil {
+		return refs.DecisionIndexing{}, err
+	}
+	return decisions, nil
 }
 
 // indexDocument indexes one document version, written at versionAt, in its writer's transaction,

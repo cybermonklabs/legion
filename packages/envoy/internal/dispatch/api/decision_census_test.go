@@ -73,7 +73,7 @@ func requireReadingParent(t *testing.T, database *store.Store, document decision
 // stands reads every such reading as a row and a node that disagree, and refuses.
 func TestTheCensusReadsAReadingInAnAnsweredAskAsTheAskBlocksChild(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, settleCreatedSpecs: true})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	documents := deps.Docs.(*docs.Service)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", ":::requirement{#r1}\nOne.\n:::\n")
@@ -114,7 +114,7 @@ func TestTheCensusReadsAReadingInAnAnsweredAskAsTheAskBlocksChild(t *testing.T) 
 // both as a live node no row projects.
 func TestTheCensusHoldsAnAgentWhoseOnlyActsAreADecisionAndAReading(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRigOn(t, testServerOptions{settleCreatedSpecs: true})
+	rig := newBrokerTokenRig(t)
 	ctx := context.Background()
 	asBob := func(method, path string, body any) {
 		t.Helper()
@@ -172,7 +172,7 @@ func TestTheCensusHoldsAnAgentWhoseOnlyActsAreADecisionAndAReading(t *testing.T)
 // before and after, the person kind counting alice, who asked, and bob both times.
 func TestTheCensusHoldsAPersonWhoseAnswerWasTakenOff(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, settleCreatedSpecs: true})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	documents := deps.Docs.(*docs.Service)
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "CORE")

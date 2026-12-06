@@ -42,10 +42,14 @@ It is one id, the ask's own document, not every document whose map holds a copy 
 Readers take it as optional: an event written before the field, or by a process of the release before during a rollout, holds none, and neither does an event of an ask on no document (an issue's ask whose issue holds no spec, which only raw SQL makes).
 `model.Ask`, `/api/v1`'s ask answer, never carries it.
 
-The first index of a deferred document version appends a quiet `artifact.references_indexed` on the issue's stream for an issue document and on the document's own stream for a project document.
+Settling an issue's unpaid spec-index create debt appends a quiet `artifact.references_indexed` on that issue's stream.
 Its payload identifies the document by `artifact_id` and names the references ready for backlink panels in `references_changed`.
-It supplies the new mentions' `source_seq`, while the graph keeps the version's original cause (`issue.created` for a new spec).
+It supplies the spec mentions' `source_seq`, including mentions an older build indexed while create debt remained.
+The graph facts keep `issue.created` as their cause.
 This is not a saved version or an approval action.
+
+Other deferred versions and re-indexes append no settlement event and preserve existing provenance.
+Newly indexed mentions with no stamp take the original version event's id when one exists, otherwise no stamp.
 
 `Stream[T]` is the in-process fan-out: `Subscribe(buffer)` gives each subscriber a channel of the size it chooses, and a subscriber whose channel is full is dropped and its channel closed rather than waited for.
 `Broker` fans this process's committed events out to the outbox through one, and the API's event stream relay publishes every committed event, with its encoded frame, through another.

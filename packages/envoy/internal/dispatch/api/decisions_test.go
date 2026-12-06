@@ -209,7 +209,7 @@ const oldMembersSpec = ":::requirement{#r1}\nThe service answers over one transp
 // `decisions_artifact_id` "".
 func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, settleCreatedSpecs: true})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	documents := deps.Docs.(*docs.Service)
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "CORE")
@@ -306,7 +306,7 @@ func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
 // with her Keep, which that page lists as hers.
 func TestTheOldDecisionsMemberAnswersAPersonsUnkeptDecisionAsAPersons(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, settleCreatedSpecs: true})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", ":::decision{#p1}\nAlice's spec decides.\n:::\n")
 	agentUploadAs(t, handler, issue.Key, "agent.md", ":::decision{#a1}\nThe agent decides.\n:::\n", nil)

@@ -227,7 +227,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		// it is open: the settlement versions it and carries the approval, whose answer of the
 		// request goes through the one writer of an ask's answer state (answerApprovalAsk).
 		Name: "docs/approval_carry.go#answerApprovalAsk", Database: r.database,
-		Sites: []string{"docs/approval_carry.go#answerApprovalAsk", "asks/settle.go#Queue", "docs/settlement.go#appendEvents", "refs/blocks.go#Queue"},
+		Sites: []string{"docs/approval_carry.go#answerApprovalAsk", "asks/settle.go#Queue", "docs/settlement.go#appendCausedEvents", "refs/blocks.go#Queue"},
 		Ready: func(t *testing.T) {
 			carried = decoded[struct {
 				Artifact model.Artifact `json:"artifact"`
@@ -420,6 +420,11 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 				model.Actor{Kind: "session", ID: "ses_decider"})
 			if err := r.documents.SettleIssueDocuments(ctx, issue); err != nil {
 				t.Fatalf("settle the documents of %s: %v", issue, err)
+			}
+			// Settlement opens ask blocks but need not change this new spec's version.
+			// Settle its separate create-index debt before measuring the conversion.
+			if _, err := r.documents.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil {
+				t.Fatalf("index the newly created spec before converting %s: %v", issue, err)
 			}
 			rows, err := r.database.Pool.Query(ctx, `select block_id from document_blocks where artifact_id = $1::uuid and type = 'heading'`, decisions)
 			if err != nil {

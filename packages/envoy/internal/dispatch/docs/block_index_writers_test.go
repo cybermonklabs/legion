@@ -597,15 +597,14 @@ var indexPasses = map[string]string{
 	// The boot step's backfill of the asks and their followers written before this release.
 	"graphcensus/backfill_asks.go#writeAskBatch":         "each pre-store asks row's own content",
 	"graphcensus/backfill_asks.go#writeAskFollowerBatch": "each pre-store ask_followers row's own content",
-	// A settlement states right after each event it appends what waited for it: its version's
-	// block index after the artifact.version, and each ask it opened, its node and its follow,
-	// after that ask's ask.opened, with those asks' ties and the answer states it wrote
-	// (graphstore.QueueCaused, causedByEvent).
-	"docs/settlement.go#appendEvents": "the facts the settlement's index pass, its asks' nodes, ties and follows and its answer states stated and the events it appended after them",
+	// A settlement or create states the held facts right after the event that causes them:
+	// a settlement's version index after artifact.version, and each new ask's node, follow
+	// and ties after its ask.opened, with any answer states the settlement wrote.
+	"docs/settlement.go#appendCausedEvents": "the facts held for each event by the settlement's index and ask pass or the create's ask opening",
 	// The node of every ask and message a request or a settlement creates, before its row, in the
 	// project or between the parties it belongs to, and caused by the event the create appends.
 	"api/reviews.go#openApprovalAsk":             "the approval request the request opens and the ask.opened it appended",
-	"docs/ask_blocks.go#createAskBlock":          "the ask block the settlement opens and the document that holds it",
+	"docs/ask_blocks.go#createAskBlock":          "the ask block the settlement or issue create opens and the document that holds it",
 	"docs/new_document.go#QueueNewArtifact":      "the document the write creates, the node the store holds at its address, and the event its caller appends",
 	"api/messages.go#createStoredMessage":        "the message the request stores and the event it appended",
 	"api/message_delivery.go#insertSessionReply": "the session's reply the request stores and the event it appended",
@@ -638,7 +637,7 @@ var indexPasses = map[string]string{
 	// projection and mends nothing.
 	"api/artifacts.go#storeArtifact":                "the facts the upload's index pass stated, the uploaded document and the event the upload appended",
 	"api/artifacts.go#commitArtifactVersionEvent":   "the facts the version's index pass stated and the event that recorded the version",
-	"api/issue_create.go#createIssueFrom":           "the issue and spec nodes the request creates, and the issue's own event",
+	"api/issue_create.go#createIssueFrom":           "the issue and spec nodes, the spec's typed-node facts and the issue's own event",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "the facts the seeded version's index pass stated and the seed's own plan",
 	"docs/block_index.go#indexOwedDocument":         "the facts the tick's index pass stated and the event that recorded the version",
 	// The seed's comments: their nodes, their author's person node and each comment's

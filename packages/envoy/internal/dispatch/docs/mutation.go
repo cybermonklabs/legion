@@ -820,10 +820,19 @@ type PreparedSeed struct {
 	blockTypes         map[string]string
 	checks             []introducedCICheck
 	progress           pmdoc.TaskProgress
+	// typed is whether the tree holds a decision, a reading or an ask block, the blocks an issue
+	// create's typed-node pass reads (CreatedSpecNodes), and asks the readable ask blocks it
+	// opens, both found before the create takes its locks.
+	typed bool
+	asks  []askBlock
 }
 
 // TaskProgress returns the count of task items in the seed's read-back.
 func (seed PreparedSeed) TaskProgress() pmdoc.TaskProgress { return seed.progress }
+
+// holdsTypedNodes reports whether the prepared tree needs the typed-node pass, as prepareSeed
+// found before any lock or database read.
+func (seed PreparedSeed) holdsTypedNodes() bool { return seed.typed }
 
 // PrepareSeed does the work of seeding a new document that needs neither a transaction nor
 // the document's address.
@@ -847,6 +856,23 @@ func prepareSeed(markdown string, maxItems int) (PreparedSeed, error) {
 	rendered.seed = &seedRenderingMetadata{stamp: stamp, stampErr: err, pointers: pmdoc.BlockPointers(read.Tree)}
 	introduced := pmdoc.IntroducedBlockPointers(rendered.tree, nil)
 	blockTypes := introducedBlockTypes(introduced, rendered.offsets)
+	// One walk of the rendered blocks, before any lock, says whether the typed-node pass has work
+	// and whether the tree holds an ask, whose blocks are only then collected.
+	typed, holdsAsk := false, false
+	for _, block := range rendered.offsets {
+		switch block.Type {
+		case "ask":
+			typed, holdsAsk = true, true
+		case refs.DecisionSupertag, refs.ReadingSupertag:
+			typed = true
+		}
+	}
+	var asks []askBlock
+	if holdsAsk {
+		if asks, _, err = collectAskBlocksForSettlement(rendered.tree); err != nil {
+			return PreparedSeed{}, err
+		}
+	}
 	return PreparedSeed{
 		rendered:           rendered,
 		readBack:           read,
@@ -855,7 +881,40 @@ func prepareSeed(markdown string, maxItems int) (PreparedSeed, error) {
 		blockTypes:         blockTypes,
 		checks:             checks,
 		progress:           pmdoc.CountTasks(read.Tree),
+		typed:              typed,
+		asks:               asks,
 	}, nil
+}
+
+// storeRepairs makes the seed the one an issue create stores once its asks are open
+// (CreatedSpecNodes.OpenAsks): each write openAskBlock made of an ask block's server attributes on
+// the prepared tree (askReadableWrite, recorded in r) is made on the read-back too, and the tree is
+// rendered and encoded again, so the first version and the stored update hold the block as
+// settlement writes it. Only a fleet that holds a build reading ask attributes from the block
+// changes a new ask's block; on a fleet of one build r holds no repair and the seed stands as
+// prepared, neither rendered nor encoded again.
+func (seed *PreparedSeed) storeRepairs(r *settlementReconciliation) error {
+	if !r.changedTree() {
+		return nil
+	}
+	markdown, offsets, err := renderTreeWithOffsets(seed.rendered.tree)
+	if err != nil {
+		return err
+	}
+	update, err := encodeDocumentTree(seed.rendered.tree)
+	if err != nil {
+		return fmt.Errorf("seed live document tree: %w", err)
+	}
+	if err := refuseUpdateItemCap(update, maxUpdateItems); err != nil {
+		return fmt.Errorf("seed live document: %w", err)
+	}
+	r.repairLive(seed.readBack.Tree)
+	seed.readBack.Markdown = markdown
+	stamp, stampErr := stampTree(seed.readBack.Tree)
+	seed.rendered.markdown, seed.rendered.offsets = markdown, offsets
+	seed.rendered.seed = &seedRenderingMetadata{stamp: stamp, stampErr: stampErr, pointers: seed.rendered.seed.pointers}
+	seed.update = update
+	return nil
 }
 
 // ReplacementRendering is the markdown the most permissive replacement of a whole document stores
@@ -881,6 +940,9 @@ func ReplacementRendering(markdown string) (string, error) {
 // SeedText checks the prepared pointer targets, issue ties, CI check results and readings'
 // answers and writes a new room's first Yjs update inside the caller's artifact creation
 // transaction.
+// An issue create writes only its typed nodes from this same prepared tree, and opens its asks
+// on it before this write (Ledger.CreatedSpecNodes); its remaining index stays owed until
+// reconciliation.
 //
 // The seed owes a settlement unless WriteDocumentText marked the append as unowed. Such a
 // seed writes no pending-settlement row and records no edit source or room state at commit.
@@ -905,10 +967,10 @@ func (s *Service) SeedText(ctx context.Context, artifactID string, prepared Prep
 	if _, err := s.persistence.AppendUpdateTx(ctx, tx, artifactID, prepared.update, true); err != nil {
 		return "", fmt.Errorf("seed live document: %w", err)
 	}
-	// The seeding actor is the caller's own first version author (written directly by the
-	// caller, never through writeVersionTx), so it must not join `pending` - only the
-	// settlement that indexes the seeded ask blocks needs to know who wrote them. The ledger
-	// records it once the transaction commits (Ledger.creditRooms), so a seed that never commits
+	// The seeding actor is already the caller's first version author, so it must not
+	// join `pending`. The create's typed pass credits that actor now; document settlement
+	// still needs that credit for live repairs and for asks of other seeded documents.
+	// The ledger records it once the transaction commits (Ledger.creditRooms), so a seed that never commits
 	// leaves the document no state, and a seed that owes no settlement leaves it none either.
 	ledger := ledgerFrom(ctx)
 	ledger.seeded(artifactID, prepared.rendered, actor, !isUnowedAppend(ctx))
