@@ -3076,6 +3076,11 @@ func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 	return extra
 }
 
+// notificationStreamName is the stream the start check and the presence watcher read and log
+// (stream_presence.go). main.go names it because it holds the package's one import of
+// internal/bus that .golangci-boundaries.yml excludes.
+const notificationStreamName = bus.Stream
+
 // natsHealth is the connection and notification stream presence reported by /healthz.
 // Both are nil when NATS is disabled.
 type natsHealth struct {

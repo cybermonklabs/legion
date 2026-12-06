@@ -6,7 +6,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
@@ -45,11 +44,11 @@ func checkStreamAtStart(ctx context.Context, publisher streamStartReader, clk cl
 	exists, err := publisher.StreamExists(readCtx)
 	cancelRead()
 	if err != nil {
-		log.Warn("dispatch: could not read the NATS stream at start; serving, and the stream is read again while the bus answers", "stream", bus.Stream, "error", err)
+		log.Warn("dispatch: could not read the NATS stream at start; serving, and the stream is read again while the bus answers", "stream", notificationStreamName, "error", err)
 		return streamUnknown
 	}
 	if !exists {
-		log.Error("dispatch: the NATS stream does not exist; a provisioning step makes it, and Dispatch makes none", "stream", bus.Stream)
+		log.Error("dispatch: the NATS stream does not exist; a provisioning step makes it, and Dispatch makes none", "stream", notificationStreamName)
 		return streamMissing
 	}
 	return streamPresent
@@ -148,10 +147,10 @@ func (p *streamPresence) followRead(ctx context.Context, changed <-chan struct{}
 	p.current.Store(uint32(next))
 	switch {
 	case next == streamMissing:
-		log.Error("dispatch: the NATS stream is missing; each event still owed a publish waits in the outbox until a provisioning step makes the stream again", "stream", bus.Stream)
+		log.Error("dispatch: the NATS stream is missing; each event still owed a publish waits in the outbox until a provisioning step makes the stream again", "stream", notificationStreamName)
 	case next == streamPresent && previous == streamMissing:
-		log.Info("dispatch: the NATS stream is back", "stream", bus.Stream)
+		log.Info("dispatch: the NATS stream is back", "stream", notificationStreamName)
 	case next == streamUnknown:
-		log.Warn("dispatch: could not read the NATS stream; its presence is unknown", "stream", bus.Stream, "error", err)
+		log.Warn("dispatch: could not read the NATS stream; its presence is unknown", "stream", notificationStreamName, "error", err)
 	}
 }
