@@ -351,15 +351,28 @@ A project's value also names `private_since`, the time of the first put of its k
 
 The listener answers each project public, private or unknown from its view of the bucket, and each person limited, not limited or unknown, and every route and the relay act on those answers alone.
 The listener's NATS user needs a read of the bucket for that.
-A refusal of the bucket, or a bucket that does not exist, reads as no project closing or private and no person limited only while the view holds no key, a project's or `limited-members`: none in its copy, none carried from a lost or recreated bucket, and none it held without seeing it go.
-A grant that refuses the bucket then logs `private projects: the hub refuses the bucket under this connection's grant, …` at WARN, and the listener serves as all-public and opens the bucket again at its next connection.
-An edge listener's grant refuses it, so an edge listener serves as all-public, and a listener that connects by an nkey seed asks for no bucket, logs `private projects: the listener connects by an nkey seed, …` at INFO, and serves as all-public too.
-While the bucket does not exist and the view holds no key, the listener logs `private projects: the bucket does not exist, …` at INFO and asks again every 2 seconds.
-Once it exists, the listener keeps a copy of it and confirms the copy every 2 seconds against the bucket's stream.
+An absent project is public, and an absent `limited-members` key means nobody is limited, only in a complete watched generation.
+Dispatch writes `reconciled` after each successful full reconciliation, with exactly `reconciled_at` (its transaction time) and `generation` (the stream's `Created` time).
+The listener requires an exact marker of the generation its watch follows, without an age bound.
+A missing bucket, an incomplete snapshot, or a marker of an earlier generation leaves absent projects and limitations unknown.
+A present valid project or `limited-members` value still decides its own rows.
+A token connection whose grant refuses the bucket answers unknown, never all-public.
+It logs an ERROR once per connection, naming its configured listener mode and missing bucket grant, and opens the bucket again at the next connection.
+The diagnostic includes `configured_mode`, `credential_kind`, and `expected_broker_kinds`.
+Session mode cannot distinguish its broker grant from Dispatch's, so it names both `listener` and `dispatch`.
+Webhook mode names `webhook-listener`.
+Only a listener that connects by an nkey seed settles as all-public without a bucket request, under the enforced hub contract that such a hub supports no private project.
+The separate edge listener is unsupported, and this release adds no edge privacy relay.
+While the bucket is missing, the listener asks again every 2 seconds.
+Once it exists, the listener watches it and confirms the copy every 2 seconds against that stream's generation and sequence.
+Deploy the broker's service grants that read the bucket before this release's Dispatch, and deploy Dispatch before the session and webhook listeners that require its marker.
 With no confirmation for 30 seconds it logs `private projects: no confirmation of the bucket within 30s; failing closed until the next one` at ERROR, and until the next confirmation (`private projects: the bucket is confirmed again; …` at INFO) every project answers unknown, and who is limited follows the last valid `limited-members` value the copy holds: a limited member's requests are held to the projects that value names for the person which its session saw by the copy's last record of each, its Slack follows stay, and the relay holds its messages.
 A refusal or a missing bucket once the view holds a key says nothing of which projects are private, and the view fails closed as a lost bucket: it logs `private projects: the hub refuses the bucket or holds it no longer while the view held keys of it, …` at WARN, keeps every value, answers every project unknown and who is limited by the last valid `limited-members` value it keeps, or unknown where it keeps none, and asks again every 2 seconds until the bucket answers and the view has read it whole (`private projects: the bucket answers again and the view has read it whole; …` at INFO).
-Dispatch's reconcile creates a lost bucket again within 15 seconds, so the view carries each key it held for 15 seconds from the watch of the new bucket, and a carried key the new bucket does not yet hold with a valid value answers unknown; a bucket deleted and created again before the probe finds it gone is carried the same way.
-A value of the bucket that is no record of its key is logged at ERROR with its key and revision and removes or narrows nothing: the key keeps its last valid value, and a key that has had no valid value answers unknown.
+Dispatch creates a missing bucket at its first non-seed reconcile and recreates one within 15 seconds, whether or not any project is private.
+The view carries each key it held for 15 seconds from the watch of a new bucket; a carried key absent from the new copy remains unknown during that carry.
+After the carry, an absent key is still unknown until the new generation has a valid `reconciled` marker.
+A project or member value that is no exact record is logged at ERROR with its key and revision and removes or narrows nothing: the key keeps its last valid value, or answers unknown if it has none.
+An invalid newest `reconciled` marker instead invalidates completeness until a valid current-generation marker arrives.
 
 While a project answers unknown, the listener answers `503` with `Retry-After: 2` and code `private_projects_unconfirmed`:
 
@@ -371,7 +384,8 @@ While a project answers unknown, the listener answers `503` with `Retry-After: 2
 
 - every Slack event, while any project answers unknown, since only the copy can say whose channel it is.
 
-Every `/v1` request on a secrets-broker token that names a person gets the same `503` while the view cannot tell whether that person is limited: while the bucket is lost and the view kept no valid `limited-members` value, or while it holds that key with no valid value.
+Every `/v1` request on a secrets-broker token that names a person gets the same `503` while that person's limitation is unknown.
+An absent `limited-members` key is unknown in an incomplete generation; a present valid value decides each person even before the marker.
 A send whose `project` is not empty and is no project key (`^[A-Z][A-Z0-9]{1,9}$`, as Dispatch creates keys), such as the key in another case or in its private form `private.<P>`, is refused `400` with `expected: ["project"]`, and nothing is stored: such a name names no project, and read as a public one it would store a closing or private project's message in the public form.
 A send from a token held to one project that names another project is refused `403` with reason `send_project_not_held`, and nothing is stored.
 A request with no secrets-broker token (the shared token, a platform identity token other than `ENVOY_DISPATCH_PRINCIPAL`, or none where `/v1` is open) that acts as a session — a send or a publish naming it in `source_session`, a registration, an unsubscribe, a role claim, or a `DELETE` of its registration or its interests — is refused `403` with reason `session_token_required`, naming the session and no project, when that session's registration lists a project that answers closing or private, and `503` with code `private_projects_unconfirmed` when none answers closing or private and one answers unknown; only that session's own broker token or Dispatch's own principal (`ENVOY_DISPATCH_PRINCIPAL`) acts as it.

@@ -126,9 +126,16 @@ func allPublicSessionDelivery() *sessionDelivery {
 type privateRigOptions struct {
 	// grant is the listener user's grant.
 	grant privateRigGrant
+	// mode is the configured process mode used in refusal diagnostics.
+	mode privateProjectsMode
 	// bucket has the hub's own user create the bucket, empty, before the listener starts, as
 	// Dispatch does before its first key; otherwise no bucket exists until createBucket.
 	bucket bool
+	// incomplete leaves an explicitly requested bucket without its full-snapshot marker.
+	// Existing privacy rows start from a complete watched generation.
+	incomplete bool
+	// hub supplies the real seed or auth-callout service mode, without injecting a grant.
+	hub *movedAloneHub
 	// roleLane opens the listener's role lane (bus.ConnectRoleLane) as its user, as main does.
 	roleLane bool
 	// knownSessions opens the known-session store (envoy_known_sessions) on every copy of the
@@ -151,6 +158,7 @@ type privateRigOptions struct {
 // reads what the stream stored.
 type privateRig struct {
 	*relayRig
+	owner       *testing.T
 	adminURL    string
 	admin       *natsgo.Conn
 	adminJS     natsgo.JetStreamContext
@@ -185,11 +193,26 @@ type privateRig struct {
 // another grant (restartHub).
 func newPrivateRig(t *testing.T, options privateRigOptions) *privateRig {
 	t.Helper()
-	grant := privateRigPermissions(options.grant)
-	server, uri := testnats.StartConfig(t, privateRigConfig(grant), []string{"-js"}, false)
-	rig := &privateRig{adminURL: privateRigUser(t, uri, "admin"), clock: &edgeClock{}, server: server}
-	rig.admin = testnats.Connect(t, rig.adminURL)
-	t.Cleanup(rig.admin.Close)
+	var server *testnats.Server
+	var uri, listenerURL string
+	var environment func(string) (string, bool)
+	if options.hub == nil {
+		grant := privateRigPermissions(options.grant)
+		server, uri = testnats.StartConfig(t, privateRigConfig(grant), []string{"-js"}, false)
+		listenerURL = privateRigUser(t, uri, "listener")
+		environment = testnats.SeedOnly("")
+	} else {
+		server, uri, listenerURL = options.hub.server, options.hub.url, options.hub.url
+		environment = options.hub.environment
+	}
+	rig := &privateRig{owner: t, clock: &edgeClock{}, server: server}
+	if options.hub == nil {
+		rig.adminURL = privateRigUser(t, uri, "admin")
+		rig.admin = testnats.Connect(t, rig.adminURL)
+		t.Cleanup(rig.admin.Close)
+	} else {
+		rig.admin = options.hub.admin(t)
+	}
 	js, err := rig.admin.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream as the hub's own user: %v", err)
@@ -197,15 +220,19 @@ func newPrivateRig(t *testing.T, options privateRigOptions) *privateRig {
 	rig.adminJS = js
 	if options.bucket {
 		rig.createBucket(t)
+		if !options.incomplete {
+			rig.markComplete(t)
+		}
 	}
 
-	listenerURL := privateRigUser(t, uri, "listener")
-	client, err := bus.ConnectOwningStream([]string{listenerURL}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{listenerURL}, bus.WithReplicas(1), bus.WithEnvironment(environment))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	rig.relayRig = newRelayRigUnownedOn(t, client, listenerURL, relayPauseFirst, relayPauseMax)
+	rig.relayRig = relayRigOver(t, newSessionConsumerRigWithConnections(t, client, listenerURL, listenerURL,
+		[]bus.ConnectOption{bus.WithEnvironment(environment)}, []bus.ConnectOption{bus.WithEnvironment(environment)}),
+		listenerURL, relayPauseFirst, relayPauseMax, nil)
 	rig.relays.receiptWait = relayReceiptWait
 	withPublishRoute(t, rig.deps)
 	logger := rig.harness.config.logger
@@ -214,6 +241,7 @@ func newPrivateRig(t *testing.T, options privateRigOptions) *privateRig {
 	rig.deps.wakes = newWakeReporter(wakes, rig.harness.client)
 
 	rig.view = newPrivateProjects(logger)
+	rig.view.mode = options.mode
 	rig.view.now = rig.clock.now
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -235,7 +263,7 @@ func newPrivateRig(t *testing.T, options privateRigOptions) *privateRig {
 	rig.relays.setOwned(true)
 
 	if options.roleLane {
-		lane, _, err := bus.ConnectRoleLane([]string{listenerURL}, privateRigMachine, rig.harness.coreHandler, bus.WithLogger(logger.Slog()))
+		lane, _, err := bus.ConnectRoleLane([]string{listenerURL}, privateRigMachine, rig.harness.coreHandler, bus.WithLogger(logger.Slog()), bus.WithEnvironment(environment))
 		if err != nil {
 			t.Fatalf("open the role lane as the listener's user: %v", err)
 		}
@@ -352,7 +380,7 @@ func (r *privateRig) restartHub(t *testing.T, grant privateRigGrant) {
 	t.Helper()
 	r.server.Restart(t, privateRigConfig(privateRigPermissions(grant)))
 	r.admin = testnats.Connect(t, r.adminURL)
-	t.Cleanup(r.admin.Close)
+	r.owner.Cleanup(r.admin.Close)
 	js, err := r.admin.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream as the hub's own user after the restart: %v", err)
@@ -435,6 +463,17 @@ func (r *privateRig) failClosed(t *testing.T) (release func()) {
 func (r *privateRig) createBucket(t *testing.T) natsgo.KeyValue {
 	t.Helper()
 	return testnats.CreateKeyValueOn(t, r.admin, privatebucket.KeyValueConfig(1))
+}
+
+// markComplete writes the full-snapshot marker for a fixture whose keys are already installed.
+// Integration rows instead run Dispatch's own reconcile.
+func (r *privateRig) markComplete(t *testing.T) uint64 {
+	t.Helper()
+	info, err := r.adminJS.StreamInfo("KV_" + privatebucket.Bucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.putValue(t, privatebucket.Reconciled{ReconciledAt: time.Now().UTC(), Generation: info.Created.UTC()})
 }
 
 // openOrCreateBucket is the hub's own user's handle on the bucket, which it creates, empty, as

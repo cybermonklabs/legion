@@ -144,11 +144,11 @@ func TestDispatchStartsUnderTheGrantOfAnAllPublicHub(t *testing.T) {
 			t.Fatalf("the start's reconcile with no closing or private project and no limited member = %v, want no error", err)
 		}
 		if _, err := rig.publisher.JS().StreamInfo("KV_" + privatebucket.Bucket); !errors.Is(err, natsgo.ErrStreamNotFound) {
-			t.Fatalf("the hub's stream of the bucket after the reconcile: %v, want none: the reconcile creates nothing", err)
+			t.Fatalf("the hub's stream of the bucket after the reconcile: %v, want none: the static grant refuses the bucket's create", err)
 		}
-		// The reconcile asks the hub for the bucket, and the hub refuses it: the bus reports that
-		// refusal on the reconcile's connection, naming the bucket's stream, as it reports the private
-		// durable's ("envoy nats async error"), and the access package logs no line of its own.
+		// Even an all-public reconcile now creates a missing bucket. This static grant refuses
+		// its lookup before the create. The bus reports that refusal on this connection, and
+		// the access package logs no refusal of its own.
 		refusedBucket := func() bool {
 			for _, record := range hub.records(t)[logged:] {
 				if record["msg"] == "envoy nats async error" && record["name"] == reconcileConnectionName &&

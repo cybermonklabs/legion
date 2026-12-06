@@ -80,12 +80,21 @@ The bucket holds one key for each closing or private project, whose value names 
 `privatebucket.Decode` takes only the exact, byte-for-byte canonical record of the key it was read at, since a client with a JetStream API grant can have the server store an answer on a key.
 The view settles on one of four answers of the bucket, and from them answers each project public, private or unknown (`privateProjects.project`) and each person a limited member, none or unknown (`privateProjects.limitation`).
 What it answers of a project's private form in a session's filter (`privateFilter`), of a follower's followed-topic wake (`owesFollowedWake`) and of a Slack channel's project (`slackChannel`, `limitedSlackChannel`) it reads from the same state, so every reader asks the view and keeps no rule of its own.
-Refused: the hub refuses the bucket under the connection's grant (`bus.ErrPublishDenied`) while the view has held no key, logged at WARN, which reads as no project closing or private and no person limited, until the next connection opens the bucket again.
-An edge listener's grant (`natsgrant.Edge`) refuses it, so an edge listener serves as all-public.
-Missing: the hub answers that the bucket does not exist while the view holds no key, and the view asks again every 2 seconds (`privatebucket.ProbeEvery`), each answer a confirmation.
+Refused under a token: unknown, with an ERROR once per connection naming the configured listener mode and missing grant.
+Only the next connection retries that refused open.
+Only a seed client settles as all-public without asking for the bucket, under the enforced hub contract that a seed cannot connect to a hub supporting private projects.
+The diagnostic records `configured_mode` and `credential_kind`, with `expected_broker_kinds`: `["listener","dispatch"]` for their shared session mode, or `["webhook-listener"]` for webhook mode.
+The separate edge mode is unsupported and receives no privacy relay in this release.
+Missing: unknown, with another open every 2 seconds (`privatebucket.ProbeEvery`).
 Lost: the hub refuses the bucket or answers that it does not exist, or the copy's watch finds its stream gone, while the view holds a key, a project's or `limited-members`, of its copy, carried from an earlier loss, or in its held set.
 The view keeps every value, logs the loss once at WARN, and is not current, so every project answers unknown and each person's limitation follows the last valid `limited-members` value the view keeps, until a later open finds the bucket and that watch's first complete read confirms the copy, logged at INFO.
-Dispatch's reconcile creates a lost bucket again within 15 seconds (`privatebucket.ReconcileEvery`), first empty and then with each key.
+Dispatch creates the bucket at its first non-seed reconcile, including in an all-public deployment, and recreates a lost one within 15 seconds (`privatebucket.ReconcileEvery`).
+After all writes and stale deletes succeed, Dispatch writes `reconciled` last: exactly the transaction's `reconciled_at` and the stream's `Created` as `generation`, both UTC RFC 3339 times retaining nanoseconds.
+It never deletes that marker as stale, and writes no fresh one after a failed write or delete.
+It rechecks the generation immediately before publishing with `Nats-Expected-Last-Sequence`.
+A delayed marker can still land in a recreated stream at the same sequence, so readers must compare generations.
+`privatebucket.Complete` requires an exact marker of the current generation and, for a one-shot reader, its age bound.
+The listener follows writes in a watch and uses no marker-age bound.
 So the view carries each key it held at the loss, with its last value, for one `ReconcileEvery` on its own clock after the watch of the new bucket began, whatever the new bucket's first read found (`carried`).
 A bucket lost and created again before the view's own probe finds it gone, whose read `kvwatch` marks `Recreated` (`privateProjectsCopy.BeginRead`), carries each key the view holds at that read's start the same way, for one `ReconcileEvery` from the read's start on the view's clock; a view that holds no key carries nothing and reads the new bucket as it is.
 Until the carry ends a carried key the new bucket does not hold with a valid value answers unknown, and one the new bucket holds with a valid value answers private.
@@ -97,9 +106,16 @@ Watched: a `kvwatch` copy of the bucket, which the view's own probe, a `STREAM.I
 The view is current while its last confirmation is at most 30 seconds old (`privatebucket.FailClosedAfter`), and past that it has failed closed, logged at ERROR, until the next confirmation.
 A lost view is not current from the loss on.
 While the view is not current every project answers unknown, and a person's limitation follows the last valid `limited-members` value the view holds, its copy's or the one it carries (`limitationLocked`): a person that value names is a limited member, and one it does not name is none.
-The limitation is unknown before the view's first answer, on a lost view that holds no valid value of the key, and for a key the view holds with no valid value or in its held set alone.
-A value `Decode` refuses is logged at ERROR with its key and revision and removes or narrows nothing: the key keeps its last valid value, and a key with no valid value yet, a project's or `limited-members`, answers unknown.
-A project answers private while the view is current and its copy holds the project's key with a valid value; public while the view is current, holds no key of it and has not held one since it last saw that key go, and also on a view that never held any key and met a refused or missing bucket; and unknown otherwise: before the first answer, while the view is not current or lost, for a key with no valid value, and for a key the view holds in its held set alone.
+The limitation is unknown before the first answer, for an absent `limited-members` key in an incomplete generation, on a lost view with no valid value, and for a key held with no valid value or in the held set alone.
+An absent key means nobody limited only in a complete watched generation.
+A present valid value decides each person even in an incomplete one.
+A project or member value `Decode` refuses is logged at ERROR with its key and revision and keeps its last valid value, or answers unknown if it has none.
+A present valid project key answers private while the view is current, even in an incomplete snapshot.
+An absent project answers public only in a complete watched generation, after any carry of its earlier key ends, or under the seed client's all-public contract.
+Every other absence is unknown, including a missing bucket and a token permission refusal.
+An invalid newest marker invalidates completeness rather than retaining an earlier valid marker.
+Deploy the broker's bucket-reading service grants first, this release's Dispatch second, and its session and webhook listeners last.
+Dispatch's own listener waits for its first complete reconcile.
 Both starting gates, `/v1`'s and the webhooks', wait for the view's first answer (a refusal, a missing bucket or the copy's first complete read), so a request before it gets the gate's `service starting` and never a fail-closed answer.
 A project that answers unknown is refused `503` with code `private_projects_unconfirmed` and `Retry-After: 2` by the publish route, for a topic whose project `contracts.SubjectProject` reads, and by the send route, for a send of that project (`refuseUnknown`); the Slack route answers every event so while any project answers unknown; a publish that names no project, a team topic, passes.
 

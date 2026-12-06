@@ -154,15 +154,13 @@ func gateEvent(n int) string {
 //     stream stores it in neither form, and no person's limitation can be told; once the bucket is
 //     created again with PRIV's key, naming gateMember and gateOutsider, the view takes that value
 //     and is current, and a publish of PRIV is 200 and stored in PRIV's form;
-//   - empty_bucket_lost_reads_missing: a bucket the view holds no key of that the hub loses reads
-//     as one that does not exist: the view is current, and a publish of PUB is 200 and stored
-//     in the public form;
+//   - empty_bucket_lost_reads_missing: a lost bucket that held no project key becomes missing,
+//     and absent projects and limitations are unknown;
 //   - recreated_empty_keeps_the_lost_keys: the hub loses the bucket while the view holds PRIV's
 //     key, and the bucket is created again empty, as Dispatch's reconcile creates it before it puts
 //     each key: once the view has read the new bucket whole it is current again, and PRIV, whose
 //     key it carries from the lost bucket, answers unknown, so a publish of PRIV is 503 and stored
-//     in neither form; one privatebucket.ReconcileEvery later on the view's clock, with still no
-//     key of PRIV, it answers PRIV public.
+//     in neither form. After the carry it still needs a complete marker before PRIV is public.
 //
 // The messages of PRIV the sessions follow are issue events, which Dispatch's outbox, not a
 // listener route, stores (storeEvent); the publish route's answers are read on a Legion notice of
@@ -622,6 +620,7 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 
 		rig.createBucket(t)
 		rig.putValue(t, rig.projectValue(gatePrivate, nil, []string{gateMember, gateOutsider}))
+		rig.markComplete(t)
 		testwait.Eventually(t, "the view to be current with the recreated bucket's value of PRIV", func() bool {
 			return rig.view.project(gatePrivate).seenBy([]string{gatePrivate}, gateOutsider)
 		})
@@ -640,7 +639,9 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 			t.Fatalf("list the bucket's keys: %v", err)
 		}
 		for _, key := range keys {
-			rig.deleteKey(t, key)
+			if key != privatebucket.ReconciledKey {
+				rig.deleteKey(t, key)
+			}
 		}
 		// The key of PRIV that bucket_lost_fails_closed's lost bucket held is carried for one
 		// privatebucket.ReconcileEvery after the view found the new bucket: the view's clock moves
@@ -652,26 +653,30 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 			}
 			rig.view.mu.Lock()
 			defer rig.view.mu.Unlock()
-			return rig.view.watcher != nil && rig.view.values.Len() == 0 && rig.view.currentLocked()
+			return rig.view.watcher != nil && rig.view.values.Len() == 1 && rig.view.currentLocked()
 		})
 		if err := rig.adminJS.DeleteKeyValue(privatebucket.Bucket); err != nil {
 			t.Fatalf("delete the bucket: %v", err)
 		}
 		testwait.Eventually(t, "the view to read the deleted bucket as missing", func() bool { return rig.viewState() == privateProjectsMissing })
-		if limit := rig.view.limitation(gateMember, []string{gatePrivate}); !rig.viewCurrent() || limit.state != limitNone {
-			t.Fatalf("the view of a missing bucket it held no key of is current %t, answers %s's limitation %d; want current and no one limited",
-				rig.viewCurrent(), gateMember, limit.state)
+		if limit := rig.view.limitation(gateMember, []string{gatePrivate}); !rig.viewCurrent() || limit.state != limitUnknown {
+			t.Fatalf("the missing view is current %t, limitation %d; want current and unknown",
+				rig.viewCurrent(), limit.state)
 		}
 		const notice = "notifications.legion.pub.PUB-22"
 		before := rig.lastSeq(t)
-		event := publish(t, notice, "a publish of PUB with no bucket")
-		requireTopicStoredOnce(t, rig, before, "a publish of PUB with no bucket", event, notice, notice)
+		refused := rig.post(t, senderToken, "/v1/messages/publish", publishFields(gateSender, notice, "a publish of PUB with no bucket"))
+		requireStatus(t, refused, http.StatusServiceUnavailable, "a publish with a missing bucket")
+		if len(rig.storedSince(t, before)) != 0 {
+			t.Fatal("the missing bucket allowed a public message")
+		}
 	})
 
 	t.Run("recreated_empty_keeps_the_lost_keys", func(t *testing.T) {
 		const notice = "notifications.legion.priv.PRIV-31"
 		rig.openOrCreateBucket(t)
 		rig.putValue(t, rig.projectValue(gatePrivate, nil, []string{gateMember}))
+		rig.markComplete(t)
 		testwait.Eventually(t, "the view to watch the bucket, current, with PRIV's key", func() bool {
 			return rig.viewState() == privateProjectsWatched && rig.view.project(gatePrivate).state == projectPrivate
 		})
@@ -698,6 +703,8 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		}
 
 		rig.clock.advance(privatebucket.ReconcileEvery + time.Second)
+		requireViewAnswer(t, rig.view, gatePrivate, projectUnknown, "after the carry with no complete marker")
+		rig.markComplete(t)
 		testwait.Eventually(t, "the view to read PRIV as public one reconcile period after it found the new bucket", func() bool { return rig.view.project(gatePrivate).public() })
 		before = rig.lastSeq(t)
 		event := publish(t, notice, "a publish of PRIV once the carry of the lost bucket's keys has ended")

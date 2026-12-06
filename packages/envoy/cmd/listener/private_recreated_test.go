@@ -62,10 +62,12 @@ func TestABucketRecreatedUnderTheWatchKeepsTheKeysItHeld(t *testing.T) {
 		requireStatus(t, answer, http.StatusOK, "a publish of PRIV before Dispatch puts PRIV's key in the recreated bucket")
 	}
 
-	// One reconcile period after the view found the new bucket, the bucket as Dispatch has made it
-	// stands: PRIV, which Dispatch never put again, reads public.
+	// Time alone cannot complete a recreated bucket. A successful full reconcile's marker
+	// is also required before an absent carried project can become public.
 	rig.clock.advance(privatebucket.ReconcileEvery + time.Second)
-	testwait.Eventually(t, "the view to read PRIV as public one reconcile period after it found the new bucket", func() bool { return rig.view.project(gatePrivate).public() })
+	requireViewAnswer(t, rig.view, gatePrivate, projectUnknown, "past the carry while the new bucket is incomplete")
+	rig.markComplete(t)
+	testwait.Eventually(t, "the view to read PRIV public after the carry and a complete marker", func() bool { return rig.view.project(gatePrivate).public() })
 }
 
 // A carry that has ended is still the view's until its loop drops it at the next tick (endCarry),
@@ -89,15 +91,20 @@ func TestACarryBegunBeforeTheLoopDropsAnEndedOneTakesItsKeysOver(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the value of %s: %v", gatePrivate, err)
 	}
-	first := kvwatch.Read{Epoch: 1}
+	first := kvwatch.Read{Epoch: 1, Stream: clock.now()}
 	cache.BeginRead(first)
 	cache.Apply(kvwatch.Entry{Key: gatePrivate, Revision: 1, Value: data, Op: kvwatch.OpPut, Created: clock.now()}, first)
 	cache.CompleteRead(first)
 	requireViewAnswer(t, view, gatePrivate, projectPrivate, "once the view has read the bucket that holds its key")
 
 	recreated := func(epoch uint64) {
-		read := kvwatch.Read{Epoch: epoch, Recreated: true}
+		read := kvwatch.Read{Epoch: epoch, Recreated: true, Stream: clock.now()}
 		cache.BeginRead(read)
+		marker, err := privatebucket.Encode(privatebucket.Reconciled{ReconciledAt: clock.now().UTC(), Generation: read.Stream.UTC()}, 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cache.Apply(kvwatch.Entry{Key: privatebucket.ReconciledKey, Revision: 1, Value: marker}, read)
 		cache.CompleteRead(read)
 	}
 	recreated(2)
@@ -114,10 +121,9 @@ func TestACarryBegunBeforeTheLoopDropsAnEndedOneTakesItsKeysOver(t *testing.T) {
 // A callback of a watcher the view has retired changes nothing in the view: the view retires its
 // watcher as it settles or ends, and a callback that waited on the view's lock meanwhile lands
 // after that. The view is driven by hand, with no loop: it reads an empty bucket whole through
-// the copy of one watcher, and settles missing, as a probe that finds the bucket's stream gone
-// settles it. That watcher's Apply of PRIV's key lands next. The view of a missing bucket answers
-// every project public, so its copy and its held set must hold no key of PRIV then, and they do
-// not. Then the clock passes privatebucket.FailClosedAfter, so the view of the missing bucket is
+// the copy of one watcher, and settles missing when its stream disappears. Every project is
+// unknown, and a retired callback must change no copied or held key.
+// Then the clock passes privatebucket.FailClosedAfter, so the missing view is
 // no longer current, and the retired watcher's CompleteRead lands: it confirms nothing, and the
 // view stays not current until its own probe answers.
 func TestACallbackOfAWatcherTheViewRetiredChangesNothing(t *testing.T) {
@@ -145,13 +151,13 @@ func TestACallbackOfAWatcherTheViewRetiredChangesNothing(t *testing.T) {
 		t.Fatalf("encode the value of %s: %v", gatePrivate, err)
 	}
 	retired.Apply(kvwatch.Entry{Key: gatePrivate, Revision: 1, Value: data, Op: kvwatch.OpPut, Created: clock.now()}, read)
-	requireViewAnswer(t, view, gatePrivate, projectPublic, "once the view settled missing and the watcher it retired applied the key")
+	requireViewAnswer(t, view, gatePrivate, projectUnknown, "once the view settled missing and the watcher it retired applied the key")
 	view.mu.Lock()
 	_, copied := view.values.Get(gatePrivate)
 	_, held := view.held[gatePrivate]
 	view.mu.Unlock()
 	if copied || held {
-		t.Fatalf("the view answers %s public while its copy holds the key (%t) or its held set does (%t), once the watcher it retired applied the key; want neither", gatePrivate, copied, held)
+		t.Fatalf("the retired watcher changed PRIV's copy (%t) or held set (%t), want neither", copied, held)
 	}
 
 	clock.advance(privatebucket.FailClosedAfter + time.Second)

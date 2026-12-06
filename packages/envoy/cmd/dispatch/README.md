@@ -4975,9 +4975,9 @@ A project's key also names `private_since`, the time of the key's first put, fro
 
 An access write that reaches a closing or private project, names a limited member directly or through a group, changes a member's kind or registers a limited member reads and writes the bucket before its transaction commits, and fails when that fails: the start of a switch to private, its end, a switch back to public, an owner change, an access list change or a group write that reaches one, a change of a member's kind and a limited member's registration.
 It writes each closing or private project's key it reaches even when the value does not change, the end of a switch to private among them, and `limited-members` only when its value changes.
-Any other write reads and writes nothing of the bucket and needs no bus, so a deployment with no closing or private project and no limited member writes no bucket and has none.
-Dispatch creates the bucket, at `ENVOY_NATS_REPLICAS` copies, before its first key write.
-A switch to public whose key delete finds no bucket creates it, empty, only when this server process has seen the bucket since it started, and otherwise creates nothing.
+Any other access write reads and writes nothing of the bucket and needs no bus.
+Dispatch's reconcile creates the bucket at `ENVOY_NATS_REPLICAS` copies even when no project is closing or private and nobody is limited.
+A delete-only write, such as a switch to public, also creates a missing bucket.
 A write that needs the bucket while the hub refuses it, the server connects by an nkey seed, the hub does not answer within 5 seconds, or the server's bus is not connected is answered `503 PRIVATE_BUCKET_UNAVAILABLE`, and one whose value is larger than the hub's max payload `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`.
 Each answers a fixed message that names no project, since a write can reach the key of a private project its caller does not see (a group's owner changes a group that another owner's private project lists), and the server logs the whole error, which names the key and, for a value too large, both sizes, at WARN (`dispatch: the bucket envoy_private_projects did not take an access write`).
 A switch to private's closing state refuses a Slack channel that another closing or private project lists, one its caller does not see among them, `409 SLACK_CHANNEL_SHARED`.
@@ -4985,9 +4985,20 @@ A switch to public deletes the project's key only after its commit, and a write 
 Every write takes one Postgres advisory lock and computes each value from the tables under it, so two processes, two builds of a rolling update among them, never leave a value that misses either's commit.
 
 At its start, once its bus connects, the server makes the bucket equal to its tables while the rest of the start goes on, and then again every 15 seconds until it stops.
-A run on a bucket that already equals the tables writes nothing.
-A run that finds no bucket creates it with each closing or private project's key and `limited-members`; with none of them, it creates the bucket, empty, only when this process has seen the bucket since it started.
-So a bucket the hub lost comes back within 15 seconds, and each listener that held one of its keys, and failed closed meanwhile, serves again.
+A run creates a missing bucket, writes each missing or changed value, and deletes each stale key except `reconciled`.
+After every successful full reconcile it writes `reconciled` last, even when the project and member values did not change.
+That key holds exactly `{"reconciled_at":"<RFC 3339 UTC time>","generation":"<RFC 3339 UTC time>"}`, retaining nanoseconds.
+The first time is the reconcile transaction's database time.
+The second is the `Created` time of the bucket's stream.
+A failed write or stale delete writes no fresh marker.
+Immediately before publishing the marker, Dispatch checks the stream generation again and sends `Nats-Expected-Last-Sequence`.
+That sequence check cannot distinguish a recreated stream at the same sequence, so every reader also compares the marker's generation with the current stream's `Created`.
+A missing bucket returns within 15 seconds, even in a process that never saw one and in an all-public deployment.
+A reader treats absent projects as public, and an absent `limited-members` key as nobody limited, only in a complete generation.
+A one-shot reader also bounds the marker's age with `privatebucket.Complete`.
+A watch following that generation uses no age bound.
+Deploy the broker's bucket-reading service grants first, this release's Dispatch second, and its session and webhook listeners last.
+Dispatch's own listener rolls with Dispatch and waits for that first complete reconcile.
 A run the bucket does not take is logged at ERROR, naming each project and limited member it did not write, once for each run of failures, and the first run that succeeds after one is logged at INFO.
 A Dispatch that connects by an nkey seed (`NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED`) makes no request for the bucket, logging `dispatch: NATS connects by an nkey seed, so the hub holds no private project and Dispatch asks for no bucket envoy_private_projects` once at start: its reconcile reads the bucket as refused, writes nothing and makes no NATS request, and every write that must put or delete a key fails `503 PRIVATE_BUCKET_UNAVAILABLE`.
 A Dispatch that connects with a service token, or with no credential, keeps asking for the bucket as above.

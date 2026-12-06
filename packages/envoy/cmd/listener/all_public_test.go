@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/privatebucket"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The public project of every row, which no key of envoy_private_projects names, its Legion
@@ -38,10 +39,8 @@ var allPublicTopics = []string{
 	"notifications.dispatch.issue.PUB-1.>",
 }
 
-// An all-public listener of this build behaves as main's on a hub whose grants refuse
-// envoy_private_projects (bucket_refused, the listener's static grant of this build, which names no
-// bucket), on a hub that grants the bucket and holds it empty (bucket_empty), and on one that
-// grants it and has none (bucket_missing), with no Dispatch running and no privacy setting:
+// An all-public listener behaves as main's once it watches a complete generation. The refused
+// and missing rows first prove unknown, then give it the read grant and a complete empty bucket.
 //
 //   - stored_subjects: a team publish, a role message, a Legion notice, a state-lane publish, a
 //     send, a role wake, an agent wake and a signed Slack event are each stored once, on the
@@ -58,10 +57,9 @@ var allPublicTopics = []string{
 //   - role_lane_serves (bucket_refused): the role lane's private subscription is refused, and a
 //     role message on the core lane still reaches its holder as on main.
 //
-// The negative controls: a view that reads a refused bucket as an outage answers the project
-// publish 503 and fails stored_subjects and no_bucket_503; gates that do not wait for the view
-// answer starting_gate's request with the route's answer; a changed subject, filter or
-// Envoy-Subject fails its row.
+// The negative controls include missing grants and incomplete snapshots, which must answer
+// unknown before readiness for absent rows. Changed subjects, filters or Envoy-Subject fail
+// their existing assertions after the complete snapshot.
 func TestAnAllPublicListenerIsUnchanged(t *testing.T) {
 	t.Parallel()
 	for _, hub := range []struct {
@@ -76,6 +74,22 @@ func TestAnAllPublicListenerIsUnchanged(t *testing.T) {
 		t.Run(hub.name, func(t *testing.T) {
 			rig := newPrivateRig(t, hub.options)
 			holderToken := rig.token(allPublicHolder, "holder@example.com", allPublicProject)
+			ready := func(t *testing.T) {
+				t.Helper()
+				rig.startView(t)
+				if hub.first != privateProjectsWatched && !rig.view.project(allPublicProject).public() {
+					if hub.first == privateProjectsRefused {
+						reconnects := rig.roleLane.Connection().Stats().Reconnects
+						rig.restartHub(t, listenerBucketGrant)
+						rig.awaitRoleLaneSubscribed(t, reconnects)
+					}
+					rig.openOrCreateBucket(t)
+					rig.markComplete(t)
+					testwait.Eventually(t, "the complete empty bucket to answer public", func() bool {
+						return rig.view.project(allPublicProject).public()
+					})
+				}
+			}
 			followerToken := rig.token(allPublicFollower, "follower@example.com", allPublicProject)
 			senderToken := rig.token(allPublicSender, "", allPublicProject)
 			namedToken := rig.namedToken(allPublicNamed, "named@example.com", allPublicProject)
@@ -109,6 +123,14 @@ func TestAnAllPublicListenerIsUnchanged(t *testing.T) {
 					}
 				}
 				t.Logf("the view's first answer: %s after %s (%v)", state, took, err)
+				if hub.first != privateProjectsWatched {
+					requireViewAnswer(t, rig.view, allPublicProject, projectUnknown, "before a complete readable snapshot")
+					refused := rig.post(t, senderToken, "/v1/messages/publish", publishFields(allPublicSender, "notifications.legion.pub.PUB-1", "before a complete snapshot"))
+					requireStatus(t, refused, http.StatusServiceUnavailable, "an absent project before completeness")
+					slack, _ := rig.slackEvent(t, allPublicChannel, "before a complete snapshot")
+					requireStatus(t, slack, http.StatusServiceUnavailable, "Slack before completeness")
+				}
+				ready(t)
 
 				notice = rig.post(t, senderToken, "/v1/messages/publish", publishFields(allPublicSender, "notifications.legion.pub.PUB-1", "after the view answered"))
 				requireStatus(t, notice, http.StatusOK, "a publish of a Legion notice of "+allPublicProject+" after the view's first answer")
@@ -117,7 +139,7 @@ func TestAnAllPublicListenerIsUnchanged(t *testing.T) {
 			})
 			// The rows below need the view's answer, which starting_gate makes; a run that leaves
 			// that row out starts the view here.
-			rig.startView(t)
+			ready(t)
 
 			holder := rig.startSession(t, holderToken, allPublicHolder)
 			follower := rig.startSession(t, followerToken, allPublicFollower, allPublicTopics...)
@@ -212,8 +234,8 @@ func TestAnAllPublicListenerIsUnchanged(t *testing.T) {
 			t.Run("no_bucket_503", func(t *testing.T) {
 				rig.clock.advance(privatebucket.FailClosedAfter + time.Second)
 				rig.awaitCurrent(t)
-				if state := rig.viewState(); state != hub.first {
-					t.Fatalf("the view is %s with its clock moved past %s, want %s still", state, privatebucket.FailClosedAfter, hub.first)
+				if state := rig.viewState(); state != privateProjectsWatched {
+					t.Fatalf("the complete watched view is %s with its clock moved past %s, want watched", state, privatebucket.FailClosedAfter)
 				}
 				withProject := sendFields(allPublicSender, allPublicHolder, "a send naming its project", allPublicProject)
 				named := sendFields(allPublicNamed, allPublicHolder, "a send from a token held to one project", "")

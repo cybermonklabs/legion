@@ -100,15 +100,13 @@ type viewRow struct {
 //     both copies are stored in PRIV's private form;
 //   - key_put: PRIV private, PUB public;
 //   - key_delete: once PRIV's key is deleted, PRIV answers public again and is stored public;
-//   - refused_before_any_key: a grant that refuses the bucket on a view that never held a key
-//     answers every project public;
+//   - refused_before_any_key: a token grant refusal answers every project unknown;
 //   - refused_after_a_key_settles_lost: a refusal after PRIV's key was held settles the view lost:
 //     PRIV and PUB unknown and every caller refused 503; with the grant back and PRIV's key deleted
 //     meanwhile, PRIV stays unknown for the carry and answers public at its end;
-//   - missing_bucket: a hub with no bucket, on a view that never held a key, answers every project
-//     public;
-//   - recreated_empty_carries_the_key: the bucket deleted and created again empty: PRIV unknown for
-//     the carry, and never public while the view still carries it, PUB public; public at its end;
+//   - missing_bucket: absent projects and limitations are unknown;
+//   - recreated_empty_carries_the_key: PRIV is unknown during the carry and remains unknown
+//     after it until that generation has a complete marker;
 //   - recreated_with_the_key: the bucket deleted and created again with PRIV's key: PRIV private;
 //   - forged_after_a_valid_value: a value that is no record on PRIV's key and on limited-members, on
 //     a view that saw a valid value of each: each keeps its last valid value;
@@ -190,7 +188,7 @@ func TestNoMessageOfAProjectThatHeldAKeyIsStoredInThePublicForm(t *testing.T) {
 		{
 			name: "refused_before_any_key", options: privateRigOptions{grant: listenerStaticGrant, roleLane: true},
 			reach: func(t *testing.T, rig *privateRig) { viewStart(t, rig) },
-			priv:  projectPublic, pub: projectPublic, limit: limitNone,
+			priv:  projectUnknown, pub: projectUnknown, limit: limitUnknown,
 		},
 		{
 			name: "refused_after_a_key_settles_lost", options: withKey,
@@ -221,7 +219,7 @@ func TestNoMessageOfAProjectThatHeldAKeyIsStoredInThePublicForm(t *testing.T) {
 		{
 			name: "missing_bucket", options: privateRigOptions{grant: listenerBucketGrant, roleLane: true},
 			reach: func(t *testing.T, rig *privateRig) { viewStart(t, rig) },
-			priv:  projectPublic, pub: projectPublic, limit: limitNone,
+			priv:  projectUnknown, pub: projectUnknown, limit: limitUnknown,
 		},
 		{
 			name: "recreated_empty_carries_the_key", options: withKey, copies: true,
@@ -232,7 +230,7 @@ func TestNoMessageOfAProjectThatHeldAKeyIsStoredInThePublicForm(t *testing.T) {
 					return rig.viewState() == privateProjectsWatched && rig.viewCurrent() && rig.view.project(viewPriv).state != projectPrivate
 				})
 			},
-			priv: projectUnknown, pub: projectPublic, limit: limitNone,
+			priv: projectUnknown, pub: projectUnknown, limit: limitUnknown,
 			after: func(t *testing.T, rig *privateRig) {
 				rig.clock.advance(privatebucket.ReconcileEvery + time.Second)
 				// Until the loop drops the carried keys, the view still holds PRIV's: it never
@@ -243,6 +241,8 @@ func TestNoMessageOfAProjectThatHeldAKeyIsStoredInThePublicForm(t *testing.T) {
 				if carried && answer.public() {
 					t.Fatal("the view answers PRIV public while it still carries PRIV's key, once the carry's time has passed")
 				}
+				requireAnswer(t, rig, viewPub, projectUnknown, "before the new generation's complete marker")
+				rig.markComplete(t)
 				testwait.Eventually(t, "PRIV to answer public once the carry has ended", func() bool { return rig.view.project(viewPriv).public() })
 			},
 		},
@@ -253,6 +253,7 @@ func TestNoMessageOfAProjectThatHeldAKeyIsStoredInThePublicForm(t *testing.T) {
 				watcher, epoch := viewWatcher(t, rig)
 				viewRecreate(t, rig)
 				rig.putValue(t, viewPrivValue(rig))
+				rig.markComplete(t)
 				testwait.Eventually(t, "the view to read the recreated bucket holding PRIV's key", func() bool {
 					rig.view.mu.Lock()
 					now := rig.view.watcher
@@ -399,6 +400,12 @@ func viewStart(t *testing.T, rig *privateRig, values ...privatebucket.Value) {
 		rig.awaitApplied(t, revision)
 	}
 	_, target, holder, _ := viewTokens(rig)
+	if rig.view.limitation(viewMember, []string{viewPriv, viewPub}).state == limitUnknown {
+		// Set up service sessions without acting for an undecidable person. The row's original
+		// person tokens still exercise every refusal after setup.
+		target = rig.tokenAs("setup-service-"+viewTarget, viewTarget, "", viewPriv, viewPub)
+		holder = rig.tokenAs("setup-service-"+viewHolder, viewHolder, "", viewPriv, viewPub)
+	}
 	rig.register(t, target, viewTarget)
 	rig.register(t, holder, viewHolder)
 }
@@ -447,23 +454,26 @@ func viewCarryEnded(t *testing.T, rig *privateRig) {
 	rig.view.state = privateProjectsWatched
 	rig.view.mu.Unlock()
 	watch := privateProjectsCopy{v: rig.view}
-	first := kvwatch.Read{Epoch: 1}
+	first := kvwatch.Read{Epoch: 1, Stream: rig.clock.now()}
 	watch.BeginRead(first)
 	watch.Apply(put(1, viewPrivValue(rig)), first)
 	watch.Apply(put(2, privatebucket.NewLimitedMembers(map[string][]string{viewLimited: {viewPub}})), first)
-	first.LastSeq = 2
+	watch.Apply(put(3, privatebucket.Reconciled{ReconciledAt: rig.clock.now().UTC(), Generation: first.Stream.UTC()}), first)
+	first.LastSeq = 3
 	watch.CompleteRead(first)
 	testwait.Receive(t, "the view's first answer of the bucket", rig.view.answeredCh())
 	_, target, holder, _ := viewTokens(rig)
 	rig.register(t, target, viewTarget)
 	rig.register(t, holder, viewHolder)
 
-	recreated := kvwatch.Read{Epoch: 2, Recreated: true}
+	recreated := kvwatch.Read{Epoch: 2, Recreated: true, Stream: first.Stream.Add(time.Second)}
 	watch.BeginRead(recreated)
+	watch.Apply(put(1, privatebucket.Reconciled{ReconciledAt: rig.clock.now().UTC(), Generation: recreated.Stream.UTC()}), recreated)
 	watch.CompleteRead(recreated)
 	rig.clock.advance(privatebucket.ReconcileEvery + time.Second)
-	again := kvwatch.Read{Epoch: 2}
+	again := kvwatch.Read{Epoch: 2, Stream: recreated.Stream}
 	watch.BeginRead(again)
+	watch.Apply(put(1, privatebucket.Reconciled{ReconciledAt: rig.clock.now().UTC(), Generation: again.Stream.UTC()}), again)
 	watch.CompleteRead(again)
 	if !rig.viewCurrent() {
 		t.Fatal("the view is not current once a read past the carry's end has confirmed it")

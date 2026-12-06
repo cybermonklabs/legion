@@ -56,7 +56,14 @@ A filter write that gives a consumer a project's private form restarts the consu
 The relay checks each frame again against the session's admission and the bucket's copy, holding it unacknowledged while the listener has failed closed or has not admitted the session, and the frame names the public `S` in `Envoy-Subject`.
 The copy is confirmed every 2 seconds against the bucket's stream, and with no confirmation for 30 seconds the listener fails closed: a publish of a topic that names a project, a send that names one or comes from a token held to one, a claim of a project's role and every Slack event are answered 503 `private_projects_unconfirmed` until the next confirmation.
 A limited member is held meanwhile to the projects the last valid `limited-members` value names for the person which its session last saw, and the relay holds its messages.
-A hub whose grant refuses the bucket reads as no project being closing or private and no person limited.
+Dispatch creates a missing bucket at its first non-seed reconcile and recreates a lost one within 15 seconds, even with no private project.
+Each successful full reconcile writes `reconciled` last, holding exactly its transaction's `reconciled_at` and the stream's creation time as `generation`.
+Every reader requires that exact marker to match the current stream generation before it reads an absent project as public or an absent `limited-members` key as nobody limited.
+A one-shot reader also bounds its age; the listener's watch needs no age bound while it follows that generation.
+A valid present project or member value decides its own rows even in an incomplete snapshot.
+A token permission refusal means unknown and logs one missing-grant ERROR per connection.
+Only a seed client settles as all-public without asking, under the hub contract that seeds cannot connect where private projects are supported.
+Deploy the broker's bucket-reading service grants, then this release's Dispatch, then its session and webhook listeners.
 
 ## Listener API
 

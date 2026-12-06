@@ -1501,6 +1501,13 @@ func main() {
 	// bucket or its copy's first complete read. A request or a webhook event before it gets the
 	// gate's "service starting", never the view's fail-closed 503 private_projects_unconfirmed.
 	privateProjects := newPrivateProjects(logger)
+	// Only these process modes are configured here. A session listener and Dispatch's listener
+	// use the same mode; their distinct NATS service grants are not exposed to this process.
+	if edge != nil {
+		privateProjects.mode = privateProjectsEdgeMode
+	} else if webhookCfg.GitHub != nil || webhookCfg.Slack != nil {
+		privateProjects.mode = privateProjectsWebhookMode
+	}
 	webhookGate, v1Gate := listenerStartingGates(logger, privateProjects)
 	hooks := webhookRoutes(webhookCfg, met.NewCounter(webhookBodyRefusedMetric, "Webhook deliveries answered 503 because their body found no room in the listener's webhook body budget within the route's room wait, by route path"), privateProjects)
 	for _, hook := range hooks {

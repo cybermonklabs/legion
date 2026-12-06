@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Dispatch creates the private-projects bucket at its first non-seed reconciliation, even with no
+  private project, and recreates a lost bucket within 15 seconds. Each successful full reconcile
+  writes `reconciled` last, with exactly its transaction time and stream creation generation.
+  Readers reject incomplete snapshots and markers from another generation. A watched listener
+  reads absent projects as public and an absent limited-members key as nobody limited only in a
+  complete generation, without a marker-age limit while its watch follows that generation.
+  Valid present project and member values still decide their own rows. Token permission refusals
+  mean unknown and produce one missing-grant ERROR per connection. Seed clients keep their
+  enforced all-public behavior without a bucket request.
+  At deploy, install the broker's bucket-reading service grants first, then this release's
+  Dispatch, then its session and webhook listeners. Dispatch's own listener waits for the first
+  complete reconcile beside it. Agent grants do not gain the bucket.
+time: 2026-12-06T09:00:00Z

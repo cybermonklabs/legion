@@ -1,9 +1,8 @@
 // Package privatebucket is the one Go shape of the KV bucket envoy_private_projects (Bucket),
 // which Dispatch writes and every listener reads to decide which sessions a closing or private
-// project's messages reach. The bucket holds one key per closing or
-// private project, the project's key, whose value is a Project, and the one key LimitedMembersKey,
-// whose value is LimitedMembers. Encode is the one encoder of a value and Decode the one decoder,
-// so the writer and the readers hold one form.
+// project's messages reach. It holds each closing or private project's Project, the
+// LimitedMembers at LimitedMembersKey, and a Reconciled marker at ReconciledKey.
+// Encode and Decode keep every writer and reader on one exact record format.
 //
 // The package links no database code, neither pgx nor internal/dispatch/store, because the
 // listener links neither (TestEdgeListenerLinksNoDispatchStore in cmd/listener).
@@ -32,6 +31,9 @@ const Bucket = bus.PrivateProjectsBucket
 // LimitedMembers. No project key (contracts.ProjectKeyPattern) can be it.
 const LimitedMembersKey = "limited-members"
 
+// ReconciledKey marks a successful full reconciliation. It names no project or person.
+const ReconciledKey = "reconciled"
+
 const (
 	// FailClosedAfter is how old the listener's last confirmation of its copy of the bucket may
 	// be before the listener fails closed (cmd/listener/private_projects.go) until the next one.
@@ -51,13 +53,9 @@ const (
 	// FailClosedAfter's bound, and a new bucket's first key reaches a listener at most 2 seconds
 	// after Dispatch creates the bucket.
 	ProbeEvery = 2 * time.Second
-	// ReconcileEvery is the period of Dispatch's reconcile of the bucket with its tables
-	// (internal/dispatch/access, ReconcilePrivateBucketEvery), which runs at Dispatch's start and
-	// then this often until it stops. A bucket the hub lost comes back within it: the reconcile
-	// creates it again, with each closing or private project's key and limited-members, and, once
-	// this Dispatch process has seen the bucket, empty when the tables hold neither. A listener that
-	// held a key of the lost bucket fails closed until then (cmd/listener/private_projects.go), and
-	// serves again once its next open, at most ProbeEvery later, has read the new bucket whole.
+	// ReconcileEvery is Dispatch's full-reconciliation period. Its first non-seed run creates
+	// the bucket even with no closing or private project or limited member. Each successful run
+	// writes ReconciledKey last, so a lost bucket returns complete within this period.
 	ReconcileEvery = 15 * time.Second
 	// WriteTimeout bounds each call Dispatch makes on the bucket (internal/dispatch/access): its
 	// create, a read of a key, and a put or a delete of one. Dispatch makes them holding the
@@ -86,8 +84,7 @@ var (
 // projectKey is a whole project key, the one rule Dispatch creates keys by.
 var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
-// Value is one value of the bucket, a Project or a LimitedMembers: what Encode takes and Decode
-// answers. No other type is one.
+// Value is one value of the bucket: a Project, LimitedMembers or Reconciled.
 type Value interface {
 	// Key is the bucket key the value is stored at, which the value names.
 	Key() string
@@ -272,6 +269,44 @@ type limitedMembersRecord struct {
 	Members map[string][]string `json:"members"`
 }
 
+// Reconciled marks the end of a complete reconciliation. ReconciledAt is that transaction's
+// database time. Generation is the bucket stream's Created time. Both retain nanoseconds in UTC.
+type Reconciled struct {
+	ReconciledAt time.Time `json:"reconciled_at"`
+	Generation   time.Time `json:"generation"`
+}
+
+func (Reconciled) Key() string { return ReconciledKey }
+
+func (r Reconciled) check() error {
+	if r.ReconciledAt.IsZero() || r.Generation.IsZero() {
+		return errors.New("reconciled_at or generation is absent, null or the zero time")
+	}
+	if r.ReconciledAt.Location() != time.UTC || r.Generation.Location() != time.UTC {
+		return errors.New("reconciled_at or generation is not in UTC")
+	}
+	return nil
+}
+
+func (r Reconciled) record() any { return r }
+
+// Complete checks the generation and optional age of a marker already accepted by Decode.
+// A watch uses bound 0: later writes arrive through that generation's watch, irrespective of age.
+func (r Reconciled) Complete(info bus.StreamState, now time.Time, bound time.Duration) bool {
+	return r.check() == nil && r.Generation.Equal(info.Created) &&
+		(bound == 0 || now.Sub(r.ReconciledAt) <= bound)
+}
+
+// Complete reports whether value is an exact Reconciled record for info's generation, within
+// bound of now. A missing bucket has a zero StreamState. Bound 0 checks generation alone.
+func Complete(info bus.StreamState, value []byte, now time.Time, bound time.Duration) bool {
+	decoded, err := Decode(ReconciledKey, value)
+	if err != nil {
+		return false
+	}
+	return decoded.(Reconciled).Complete(info, now, bound)
+}
+
 // The rules each entry of a value keeps, as the refusals of Encode and Decode name them.
 const (
 	personForm     = "a person in the form ciphertoken.Caller.Person takes (fold.Login)"
@@ -342,9 +377,8 @@ func Encode(value Value, maxPayload int64) ([]byte, error) {
 // project's private_since a time in UTC at microsecond precision that is not the zero time, and
 // data byte for byte the one encoding Encode writes for that value, so a field name in another
 // letter case, a repeated field or added whitespace, which encoding/json reads past, is no record
-// either. LimitedMembersKey decodes only as LimitedMembers, and any other key only as the Project
-// of a project key. Anything else is an error that wraps ErrNotARecord, for the reason its doc
-// gives.
+// either. ReconciledKey decodes only as Reconciled, LimitedMembersKey as LimitedMembers,
+// and a project key as Project. Anything else wraps ErrNotARecord.
 func Decode(key string, data []byte) (Value, error) {
 	value, err := decode(key, data)
 	if err == nil {
@@ -366,6 +400,12 @@ func Decode(key string, data []byte) (Value, error) {
 // checks nothing else.
 func decode(key string, data []byte) (Value, error) {
 	switch {
+	case key == ReconciledKey:
+		var record Reconciled
+		if err := decodeExact(data, &record); err != nil {
+			return nil, err
+		}
+		return record, nil
 	case key == LimitedMembersKey:
 		var record limitedMembersRecord
 		if err := decodeExact(data, &record); err != nil {
@@ -401,7 +441,7 @@ func decode(key string, data []byte) (Value, error) {
 		return Project{key: record.Key, slackChannels: record.SlackChannels, people: record.People,
 			privateSince: *record.PrivateSince}, nil
 	default:
-		return nil, errors.New("the key is neither " + LimitedMembersKey + " nor a project key")
+		return nil, errors.New("the key is neither " + ReconciledKey + ", " + LimitedMembersKey + " nor a project key")
 	}
 }
 
