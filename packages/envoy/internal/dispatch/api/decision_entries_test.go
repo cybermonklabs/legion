@@ -1,5 +1,7 @@
 package api
 
+//ci:reads packages/envoy-client/bin/dispatch.ts TestAReadingIsAChildNodeOfTheDecisionItReads runs it under bun through runDispatchCLI, which reads ../../../../envoy-client/bin/dispatch.ts
+
 import (
 	"bytes"
 	"context"
