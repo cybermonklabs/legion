@@ -58,7 +58,13 @@
       "target": "//packages/envoy:go_vet_cipher_no_kubernetes",
       "why": "packages/envoy/BUILD.bazel: go vet -tags cipher_no_kubernetes over the broker's packages",
       "module": "packages/envoy",
-      "packages": ["./cmd/cipherd/", "./cmd/cipher/", "./cmd/cipher-helper/", "./internal/cipher/...", "./internal/cipherclient/..."],
+      "packages": [
+        "./cmd/cipherd/",
+        "./cmd/cipher/",
+        "./cmd/cipher-helper/",
+        "./internal/cipher/...",
+        "./internal/cipherclient/..."
+      ],
       "tags": [["cipher_no_kubernetes"]],
       "tests": true
     },
@@ -66,7 +72,13 @@
       "target": "//packages/envoy:go_vet_cipher_no_google",
       "why": "packages/envoy/BUILD.bazel: go vet -tags cipher_no_google over the broker's packages",
       "module": "packages/envoy",
-      "packages": ["./cmd/cipherd/", "./cmd/cipher/", "./cmd/cipher-helper/", "./internal/cipher/...", "./internal/cipherclient/..."],
+      "packages": [
+        "./cmd/cipherd/",
+        "./cmd/cipher/",
+        "./cmd/cipher-helper/",
+        "./internal/cipher/...",
+        "./internal/cipherclient/..."
+      ],
       "tags": [["cipher_no_google"]],
       "tests": true
     },
@@ -74,7 +86,13 @@
       "target": "//packages/envoy:go_vet_cipher_no_github",
       "why": "packages/envoy/BUILD.bazel: go vet -tags cipher_no_github over the broker's packages",
       "module": "packages/envoy",
-      "packages": ["./cmd/cipherd/", "./cmd/cipher/", "./cmd/cipher-helper/", "./internal/cipher/...", "./internal/cipherclient/..."],
+      "packages": [
+        "./cmd/cipherd/",
+        "./cmd/cipher/",
+        "./cmd/cipher-helper/",
+        "./internal/cipher/...",
+        "./internal/cipherclient/..."
+      ],
       "tags": [["cipher_no_github"]],
       "tests": true
     },
@@ -82,7 +100,12 @@
       "target": "//packages/envoy:go_vet_windows",
       "why": "packages/envoy/BUILD.bazel: GOOS=windows GOARCH=amd64 go vet of the packages whose files only a system that is no Unix, or neither Linux nor Darwin, builds",
       "module": "packages/envoy",
-      "packages": ["./clitest/", "./cmd/spec-check/", "./internal/cipher/secretstore/memory/", "./listenfd/"],
+      "packages": [
+        "./clitest/",
+        "./cmd/spec-check/",
+        "./internal/cipher/secretstore/memory/",
+        "./listenfd/"
+      ],
       "goos": "windows",
       "goarch": "amd64",
       "tags": [[]],
