@@ -1664,8 +1664,13 @@ type plan struct {
 	// rows only that project's daemon runs, and each caller says so rather than report a row it
 	// did not write.
 	enqueue func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
-	// enqueueOnce also marks an event in processed_events, for adoption notices across restarts.
-	enqueueOnce func(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error)
+	// enqueueOnce writes one outbox row of an issue and marks eventID in processed_events in the
+	// same transaction (workflowRuntime.enqueueOutboxOnce), so a restarted daemon that asks again
+	// under the same event writes no second row: the architect's adoption notice
+	// (adoptionBackgroundStalled) and the holder's background hold notice (backgroundHoldNotice).
+	// It answers false both for an event already processed and, as enqueue does, for an issue
+	// of another project.
+	enqueueOnce func(ctx context.Context, issue, eventID string, payload record.OutboxPayload) (bool, error)
 	// holdOutbox, beforeStartTask, gateRegistrationRead, statusWriteRead, afterSignOffStatusWrite,
 	// beforeOutboxStatusWrite and dropConsumedEvent are the overrides of those names; nil holds,
 	// runs, tells and drops nothing.
@@ -1796,6 +1801,50 @@ func (p plan) adoptionBackgroundStalled(ctx context.Context, waiting supervise.C
 		Reason: fmt.Sprintf("Phase task %s for %s cannot adopt. %s reported %s running %s ago. End the job in that session, or ask the controller to stop or retry the claim.",
 			stall.DeliveryID, waiting.Token, stall.Holder, work, stall.Age.Round(time.Second)),
 	})
+}
+
+// backgroundHoldNotice queues the notice to the claim whose reported background work holds held's
+// phase task (supervise.Deps.BackgroundHoldNotice): one role message to the holder's role topic,
+// under the processed event of the hold's episode, in one transaction (enqueueOnce). The episode is
+// minted and persisted when the hold opens and never built from a report time a refresh moves, so
+// however many decisions, retries and restarts ask for one episode's notice, one row is written.
+//
+// enqueueOnce answers not written both for an episode whose notice an earlier attempt queued and
+// for an issue of another project, and only the first is queued. So the project is read here
+// first: an issue of another project, whose rows only that project's daemon runs, is refused with
+// supervise.ErrHoldNoticeRefused, which no retry can change. Otherwise it answers written when the
+// row went in now, and queued both then and when the episode's event was already processed.
+func (p plan) backgroundHoldNotice(ctx context.Context, held supervise.Claim, notice supervise.BackgroundHoldNotice) (queued, written bool, err error) {
+	if !claim.KeyOfProject(p.project, held.Issue) {
+		return false, false, supervise.ErrHoldNoticeRefused
+	}
+	written, err = p.enqueueOnce(ctx, held.Issue, "background-hold-notice:"+notice.Episode, record.RoleMessage{
+		Role: string(notice.Holder), Body: backgroundHoldMessage(held, notice),
+	})
+	if err != nil {
+		return false, false, err
+	}
+	return true, written, nil
+}
+
+// backgroundHoldMessage is the plain body of the holder's notice. It names the held task by its
+// role, phase and issue and the work by its known kinds, never by a claim token, and dates the
+// hold by the time of the report that opened its episode. It gives no command to stop work: the
+// message keeps the role-message lifecycle (outbox.roleMessage), so it can arrive after the hold
+// has ended, and it says only what ends the wait.
+func backgroundHoldMessage(held supervise.Claim, notice supervise.BackgroundHoldNotice) string {
+	kinds := "no known kind reported"
+	if len(notice.Kinds) > 0 {
+		kinds = strings.Join(notice.Kinds, ", ")
+	}
+	since := notice.Since.UTC().Format(time.RFC3339)
+	hold := fmt.Sprintf("Your background work (%s) holds the %s's %s task of %s since %s.",
+		kinds, held.Role, notice.Phase, held.Issue, since)
+	if notice.Self {
+		hold = fmt.Sprintf("Your own background work (%s) holds your own %s task of %s since %s.",
+			kinds, notice.Phase, held.Issue, since)
+	}
+	return hold + " The daemon sends that task once this work is finished or stopped and a turn of yours has ended."
 }
 
 // prepare is every refusal that needs nothing but the configuration and the machine (readBoot's,
@@ -2658,6 +2707,12 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		PluginRelaunchable: p.pluginRelaunchable,
 		NoPluginInstall:    func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
 	}
+	// A daemon with no workflow has no outbox to queue a holder's notice in (plan.enqueueOnce), so
+	// its machines ask for none (supervise.Deps.BackgroundHoldNotice) rather than ask again, at
+	// every hold read, for a notice no write can queue.
+	if p.enqueueOnce != nil {
+		sup.deps.BackgroundHoldNotice = p.backgroundHoldNotice
+	}
 	if pauses != nil {
 		sup.deps.Paused, sup.deps.PauseStopped, sup.deps.WakeLetOut, sup.deps.WakeQueued =
 			pauses.service.Paused, pauses.stopped, pauses.wakeLetOut, pauses.wakeQueued
@@ -2760,7 +2815,7 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 //
 // A listener that refuses the delete, keeps the registration, or cannot be reached costs the
 // session nothing beyond the wait it already had: the registration lapses on its own when its
-// record expires (the session bucket's maximum age, 5 minutes by default). With no listener
+// record expires, at the session bucket's configured maximum age. With no listener
 // configured nothing is told.
 func cleanSessionStop(inFlight *sessionStopsInFlight, envoyURL, token string, log *slog.Logger) func(string) {
 	if envoyURL == "" {
