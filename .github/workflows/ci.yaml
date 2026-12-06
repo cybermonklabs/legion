@@ -226,7 +226,7 @@ jobs:
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
       - name: Find the commit this run's change is measured against
         id: base
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job) }}
         timeout-minutes: 3
         run: |
           sha=$(.github/scripts/edited-migrations-base.sh)
@@ -234,17 +234,17 @@ jobs:
       # The base's filters as the push of that commit to main computed them, which the generation
       # reads rather than generating the base tree again.
       # why: .github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores
-      - if: github.event.merge_group.base_sha || steps.base.outputs.sha
+      - if: steps.base.outputs.sha
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         timeout-minutes: 3
         with:
           path: ${{ runner.temp }}/ci-filters-base
-          key: ci-filters-${{ runner.os }}-${{ runner.arch }}-${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
+          key: ci-filters-${{ runner.os }}-${{ runner.arch }}-${{ steps.base.outputs.sha }}
       - name: Compute every filter from what each job reads
         id: generate
         timeout-minutes: 9
         env:
-          CI_FILTERS_BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
+          CI_FILTERS_BASE: ${{ steps.base.outputs.sha }}
           CI_FILTERS_BASE_COMPUTED: ${{ runner.temp }}/ci-filters-base
         run: .github/scripts/ci-filters-generate.sh "$RUNNER_TEMP/ci-filters.yaml"
       - name: Keep the filters this run computed
@@ -262,7 +262,7 @@ jobs:
         with:
           predicate-quantifier: some-with-excludes
           filters: ${{ runner.temp }}/ci-filters.yaml
-          base: ${{ github.event_name == 'workflow_dispatch' && 'main' || '' }}
+          base: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.event_name == 'merge_group' && steps.base.outputs.sha || '' }}
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || '' }}
       # why: .github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite
       - name: Say what decided each slow suite on this run
@@ -308,12 +308,18 @@ jobs:
       actions: read
       checks: write
     steps:
-      # The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources and
-      # the ci-ok-report action, so the .github cone is the whole checkout it needs.
+      # The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources, the
+      # merge-group-entries.sh it runs on a merge group for the group's pull requests, with the
+      # edited-migrations-base.sh that one runs for main's commit under the group and its fetch
+      # helper (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), and the
+      # ci-ok-report action, so the .github cone is the whole checkout it needs.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
+      # On a merge group, `.github/scripts/merge-group-entries.sh#base_seconds` bounds the base
+      # script's fetch as the changes job's base step is bounded, so the step's other reads keep the
+      # rest of the job's 10.
       - name: Check this change against every approved or queued priority pull request
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1020,6 +1026,10 @@ jobs:
           sparse-checkout: .github
           persist-credentials: false
 
+      # pr-title-check.sh checks the text of every pull request the run lands: on a merge group the
+      # entries ahead of the group's own among them, which merge-group-entries.sh lists with the
+      # base script's fetch bounded by `.github/scripts/merge-group-entries.sh#base_seconds`, as the
+      # changes job's base step is bounded. The step fails when any fails.
       # why: .github/ci-notes/ci.md#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts
       # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       - name: Check the pull request's title, body, branch name, commits, comments and reviews
@@ -1027,9 +1037,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
-        run: |
-          payload=$("$GITHUB_WORKSPACE/.github/scripts/find-pr-payload.sh")
-          GITHUB_EVENT_PATH="$payload" "$GITHUB_WORKSPACE/.github/scripts/check-pr-text.sh"
+        run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'
 
   # why: .github/ci-notes/ci.md#the-private-names-job-on-a-merge-group
   private-names:
