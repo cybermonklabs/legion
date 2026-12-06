@@ -282,8 +282,6 @@ export function MountedLiveViews({
       }
     }
 
-    workspace.focusOnNarrowing();
-
     const toggle = columnToggleFocus.current;
     if (toggle !== null) {
       if (!shown || compact) columnToggleFocus.current = null;
@@ -302,6 +300,9 @@ export function MountedLiveViews({
       }
     }
   });
+  // The fallback moves the focus only for a loss this tab's reader or viewport caused, and runs the
+  // pane area's narrowing hand-off with the same test (`focusOnNarrowing`): a sidebar shown in
+  // another tab that takes the focused right pane away is no act of this tab's reader's.
   useWorkspaceFocusFallback(root, sheetTriggerRef, workspace, (lastPane, { surface, row }) => {
     const fromCompact = surface === "sheet" || surface === "header";
     const fromDesktopRow = !fromCompact && row !== null && sheetTriggerRef !== undefined;

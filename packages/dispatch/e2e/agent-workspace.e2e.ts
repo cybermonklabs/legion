@@ -1261,6 +1261,59 @@ test("a resize absorbed by the open column does not excuse a later streamed focu
   }
 });
 
+// Another tab's sidebar is no act of this tab's reader's. Both tabs keep the one
+// sidebar preference, so Show sidebar pressed in the other tab shows this tab's sidebar too, at the
+// same viewport, and narrows its pane area below two panes' room: the right pane that holds the
+// focus goes, while the left conversation stays. The focus stays on the page's body with nothing
+// scrolled, since the workspace moves a focus only for a loss this tab's press, key or viewport
+// caused (`workspace-focus.ts`). At 1300 px the pane area is 932 px wide with the sidebar hidden
+// and 707 px with it shown, where the open column takes its 200 px least: two panes need 804.
+// SLOW(>=2s): seed two agents, hide the sidebar, load a split, then show the sidebar in another tab.
+test("a sidebar shown in another tab that takes away the focused right conversation leaves the focus on the body and scrolls nothing", async ({
+  context,
+  page,
+}) => {
+  const [first, second] = await seedWorkspaceAgents(2);
+  const other = await context.newPage();
+  try {
+    await other.goto("/agents");
+    await other.getByRole("button", { name: "Hide sidebar" }).click();
+    const showInOther = other.getByRole("button", { name: "Show sidebar" });
+    await expect(showInOther).toBeVisible();
+    await page.setViewportSize({ width: 1300, height: 900 });
+    await page.goto(liveAddress(first, second));
+    await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
+    const left = pane(page, "left");
+    const right = pane(page, "right");
+    await expectPane(left, first);
+    await expectPane(right, second);
+    const area = page.getByTestId("agent-pane-area");
+    await expect.poll(async () => (await area.boundingBox())?.width).toBeGreaterThanOrEqual(804);
+
+    // Focused by the page's own call, not by a press: no press or key of the reader's is armed.
+    const box = composer(right);
+    await box.focus();
+    await expect(box).toBeFocused();
+    await nextFrames(page);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    await showInOther.click();
+    await expect(page.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
+    await expect.poll(async () => (await area.boundingBox())?.width).toBeLessThan(804);
+    await expect(right).toHaveCount(0);
+    await expectPane(left, first);
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      "another tab showed the sidebar and took the right pane away"
+    );
+  } finally {
+    await other.close();
+  }
+});
+
 // SLOW(>=2s): exercise each workspace shortcut and check actual text entry in the composer.
 test("c6 workspace keys act outside the composer and shortcut help lists them", async ({
   page,

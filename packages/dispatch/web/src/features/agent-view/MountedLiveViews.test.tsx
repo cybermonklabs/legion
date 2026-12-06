@@ -7,7 +7,7 @@ import { type ReactNode, useRef } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 import { disarm } from "../../__tests__/armed-press";
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import {
   type FakeLiveSocket,
   type FakeLiveSockets,
@@ -25,6 +25,7 @@ import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { userAgentStateQuery } from "../../api/queries";
 import type { Agent, MessageRead, UserAgentStates } from "../../api/types";
+import { armHandOff } from "../../components/focus-place";
 import { AgentWorkspaceNavigation, WorkspaceLink } from "../refs/WorkspaceLink";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useAgentWorkspace } from "./agent-workspace";
@@ -654,11 +655,18 @@ test("normal live links replace the active pane, and narrowing sleeps the right 
 
   act(() => viewOf(TESTER).focus());
   expect(viewOf(TESTER)).toHaveFocus();
-  areaWidth = 803;
-  resize.resize(screen.getByTestId("agent-pane-area"));
-  await waitFor(() => expect(dropped(socket)).toEqual([REVIEWER, TESTER]));
-  expect(mountedSessions()).toEqual([PLANNER]);
-  expect(viewOf(PLANNER)).toHaveFocus();
+  // The window narrows, the reader's own act, and the pane area with it below two panes' room:
+  // the right pane goes, and its focus goes to the left pane.
+  const restoreWidth = setWindowWidth(window.innerWidth - 4);
+  try {
+    areaWidth = 803;
+    resize.resize(screen.getByTestId("agent-pane-area"));
+    await waitFor(() => expect(dropped(socket)).toEqual([REVIEWER, TESTER]));
+    expect(mountedSessions()).toEqual([PLANNER]);
+    expect(viewOf(PLANNER)).toHaveFocus();
+  } finally {
+    restoreWidth();
+  }
   expect(column().getByRole("link", { name: "Tester" }).closest("li")).toHaveAttribute(
     "data-view-state",
     "asleep"
@@ -750,9 +758,15 @@ test("a resize-caused loss waits for its target after the resize settles", async
     const root = useRef<HTMLDivElement>(null);
     const target = useRef<HTMLDivElement>(null);
     // happy-dom lays nothing out: the area measures 0 px wide, the width the workspace committed.
-    useWorkspaceFocusFallback(root, undefined, { area: root, areaWidth: 0, shown: true }, () => {
-      return ready ? target.current : FOCUS_PENDING;
-    });
+    // It draws no panes, so it has no narrowing to hand on.
+    useWorkspaceFocusFallback(
+      root,
+      undefined,
+      { area: root, areaWidth: 0, focusOnNarrowing: () => {}, shown: true },
+      () => {
+        return ready ? target.current : FOCUS_PENDING;
+      }
+    );
     return (
       <div ref={root}>
         {removed ? null : <button type="button">Resizing source</button>}
@@ -912,6 +926,71 @@ test("a pane area that narrows in a window of the same width leaves the focus on
     expect(scrolls).toEqual([]);
   } finally {
     stopWatching();
+  }
+});
+
+// Another tab's sidebar is no act of this tab's reader's. Shown there, it narrows this
+// tab's pane area below two panes' room at the same viewport, with no press or key of the reader's
+// in this tab, and the right pane that holds the focus goes: the focus stays on the page's body,
+// with nothing scrolled, though the left conversation is still there to take it. This harness draws
+// no shell, so no sidebar or `storage` event: the pane area narrows in a window of the same width,
+// as that preference narrows it.
+test("a pane area that narrows in a window of the same width and takes away the focused right pane leaves the focus on the body and scrolls nothing", async () => {
+  mockDispatch();
+  renderShell(`/agents/${PLANNER}/live?beside=${REVIEWER}`);
+  await within(viewOf(PLANNER)).findByTestId("agent-conversation");
+  await within(viewOf(REVIEWER)).findByTestId("agent-conversation");
+  const right = viewOf(REVIEWER);
+  expect(right).toHaveAttribute("data-pane", "right");
+  // Focused by the page's own call, not by a press: no press or key of the reader's is armed.
+  act(() => right.focus());
+  expect(right).toHaveFocus();
+  const scrolls: WatchedScroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
+  try {
+    areaWidth = 803;
+    resize.resize(screen.getByTestId("agent-pane-area"));
+    await waitFor(() => expect(mountedSessions()).toEqual([PLANNER]));
+    expect(right.isConnected).toBe(false);
+    expect(viewOf(PLANNER)).toHaveAttribute("data-pane", "left");
+    await afterFrameAndTasks();
+
+    expect(document.activeElement).toBe(document.body);
+    expect(scrolls).toEqual([]);
+  } finally {
+    stopWatching();
+  }
+});
+
+// Shift+S is the reader's own key in this tab: with the focus in the workspace, the shell arms its
+// press at the workspace's root (`app.tsx`), then shows the sidebar, which narrows the pane area
+// below two panes' room. React commits that width in a task of its scheduler, which can come after
+// a press that nothing holds has ended, a frame and a task after it (`afterComponents` in
+// `focus-place.ts`). The workspace holds the press from its measure to its next commit, so the
+// focus the narrowing takes from the right pane goes to the left pane.
+test("a press armed at the workspace's root, as Shift+S arms it, hands the right pane's focus to the left pane once the pane area it narrowed commits a frame and a task later", async () => {
+  mockDispatch();
+  renderShell(`/agents/${PLANNER}/live?beside=${REVIEWER}`);
+  await within(viewOf(PLANNER)).findByTestId("agent-conversation");
+  await within(viewOf(REVIEWER)).findByTestId("agent-conversation");
+  const right = viewOf(REVIEWER);
+  act(() => right.focus());
+  expect(right).toHaveFocus();
+  const area = screen.getByTestId("agent-pane-area");
+  const region = area.parentElement;
+  if (region === null) throw new Error("the pane area has no workspace root around it");
+  try {
+    // The commit waits for this act scope to end, after a frame and two tasks.
+    await act(async () => {
+      armHandOff(right, region);
+      areaWidth = 803;
+      resize.resize(area);
+      await frameAndTasks();
+    });
+    await waitFor(() => expect(mountedSessions()).toEqual([PLANNER]));
+    expect(viewOf(PLANNER)).toHaveFocus();
+  } finally {
+    disarm();
   }
 });
 

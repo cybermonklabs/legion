@@ -46,6 +46,8 @@ interface WorkspaceFocusSource {
 
 export const FOCUS_PENDING = "pending";
 
+const NO_CAUSE = () => false;
+
 /**
  * Hands the workspace's focus on (`targetFor`) when the element holding it goes, is hidden or is
  * disabled with no focus event, and only for a loss the reader caused: a press or key made in the
@@ -56,12 +58,23 @@ export const FOCUS_PENDING = "pending";
  * the new size (`onResize`). A surviving focus consumes it there, even if the area kept its
  * size. A loss found during the resize keeps its cause while its target mounts (`FOCUS_PENDING`).
  * A box resize alone proves nothing: another tab's sidebar preference or a live update can change
- * the pane area's width too. Those changes leave an unsolicited loss on the body with no scroll.
+ * the pane area's width too. A sidebar folded or shown in another tab is no act of this tab's
+ * reader's, even where the pane area it narrows takes the focused right pane away. Those changes
+ * leave an unsolicited loss on the body with no scroll.
+ *
+ * The workspace's own hand-off of a focus the pane area's narrowing took (`focusOnNarrowing`)
+ * runs at each commit with this same test of a cause, read for the loss found then, so that
+ * hand-off and this one answer to the one cause.
  */
 export function useWorkspaceFocusFallback(
   root: RefObject<HTMLDivElement | null>,
   sheetTrigger: RefObject<HTMLButtonElement | null> | undefined,
-  { area, areaWidth, shown }: Pick<AgentWorkspace, "area" | "areaWidth" | "shown">,
+  {
+    area,
+    areaWidth,
+    focusOnNarrowing,
+    shown,
+  }: Pick<AgentWorkspace, "area" | "areaWidth" | "focusOnNarrowing" | "shown">,
   targetFor: (
     lastPane: AgentPane | null,
     source: WorkspaceFocusSource
@@ -73,6 +86,8 @@ export function useWorkspaceFocusFallback(
   // what a resize runs after each commit while it waits for the width it measured there.
   const committedWidth = useRef(areaWidth);
   const settle = useRef<(() => void) | null>(null);
+  // The test of a cause the shown workspace reads (`lossCaused`); none while it is not shown.
+  const caused = useRef(NO_CAUSE);
 
   useLayoutEffect(() => {
     const region = root.current;
@@ -84,9 +99,18 @@ export function useWorkspaceFocusFallback(
     let height = window.innerHeight;
     // The resize being answered: its watch on the pane area (`onResize`), until it ends.
     let resizing: ResizeObserver | null = null;
-    // The loss being answered is the reader's or the window's. Read once, as the loss is found, so
-    // a hand-off it waits for (`FOCUS_PENDING`) still lands after the press or the resize ends.
-    let excused = false;
+    // Whether the loss found now is the reader's or the window's. A loss already accepted
+    // and waiting for its target (`FOCUS_PENDING`) keeps its cause after the press or the
+    // resize ends.
+    const lossCaused = () =>
+      retry.current !== null ||
+      pressMadeIn(region) ||
+      resizing !== null ||
+      // A viewport the `resize` listener has not answered yet is a resize whose event is still
+      // to come, not the absence of one.
+      window.innerWidth !== width ||
+      window.innerHeight !== height;
+    caused.current = lossCaused;
 
     const finishResize = () => {
       resizing?.disconnect();
@@ -95,7 +119,6 @@ export function useWorkspaceFocusFallback(
     };
     const clear = () => {
       focused = null;
-      excused = false;
       retry.current = null;
       finishResize();
       observer.disconnect();
@@ -105,19 +128,10 @@ export function useWorkspaceFocusFallback(
       focusLostFrom(node) && (document.activeElement === node || !workspaceFocusAvailable(node));
     const restore = () => {
       if (focused === null || !lostFocus(focused.node)) return;
-      if (
-        !excused &&
-        !pressMadeIn(region) &&
-        resizing === null &&
-        // A viewport the `resize` listener has not answered yet is a resize whose event is still
-        // to come, not the absence of one.
-        window.innerWidth === width &&
-        window.innerHeight === height
-      ) {
+      if (!lossCaused()) {
         clear();
         return;
       }
-      excused = true;
       const next = target.current(lastPane, focused);
       if (next === FOCUS_PENDING) {
         retry.current = restore;
@@ -195,7 +209,7 @@ export function useWorkspaceFocusFallback(
           return;
         }
         settle.current = () => {
-          if (resizing !== watch || committedWidth.current !== measured) return;
+          if (committedWidth.current !== measured) return;
           restore();
           if (resizing === watch) finishResize();
         };
@@ -213,15 +227,18 @@ export function useWorkspaceFocusFallback(
       document.removeEventListener("focusin", remember, true);
       document.removeEventListener("focusout", forgetOnBlur, true);
       clear();
+      caused.current = NO_CAUSE;
     };
   }, [area, root, sheetTrigger, shown]);
 
   // A target in the shell can attach its ref later in the same commit, and a layout effect's own
-  // update commits again before the task ends. Only a pending hand-off, or a resize waiting for
-  // the pane area's width it measured (`settle`), needs another read.
+  // update commits again before the task ends. The narrowing's hand-off reads this commit, with
+  // the fallback's own test of a cause. Only a pending hand-off, or a resize waiting for the pane
+  // area's width it measured (`settle`), needs another read.
   useLayoutEffect(() => {
     target.current = targetFor;
     committedWidth.current = areaWidth;
+    focusOnNarrowing(caused.current);
     const restore = retry.current;
     const settled = settle.current;
     if (restore === null && settled === null) return;
