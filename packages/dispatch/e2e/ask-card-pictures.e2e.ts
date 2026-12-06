@@ -690,14 +690,32 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
       picture(DESKTOP, async (page, shoot) => {
         await open(page, "/issues/PANE-5/spec", documentEditor(page));
         await expect(connectedDot(page)).toBeVisible();
+        // The coverage read draws each requirement's check line and its Referenced by toggle
+        // (`requirement-marks.tsx`) after the editor connects, which moves R3's words down; the
+        // editor's bar is placed at the selection and does not follow a move of the text under
+        // it, so the words are selected once every requirement holds its toggle.
+        const references = documentEditor(page).locator('[data-requirement-slot="references"]');
+        await expect(references.first()).toBeAttached();
+        await expect(references.filter({ hasText: "Referenced by" })).toHaveCount(
+          await references.count()
+        );
         await selectTextIn(page, documentEditor(page), "Flip audit");
         if (name === "ask-card-11-define-document-edit-bar") {
-          await expect(
-            page
-              .locator(".dispatch-action-bar")
-              .filter({ visible: true })
-              .getByRole("button", { exact: true, name: "Define" })
-          ).toBeVisible();
+          const bar = page.locator(".dispatch-action-bar").filter({ visible: true });
+          await expect(bar.getByRole("button", { exact: true, name: "Define" })).toBeVisible();
+          // The bar stands just above the selected words: its bottom above their top, and no
+          // more than 40 px from it (dispatch://INFRA-4741/comment/ca925227-253a-42bd-b0ea-d9ea2abe46ad).
+          await expect(async () => {
+            const box = await bar.boundingBox();
+            const wordsTop = await page.evaluate(
+              () => window.getSelection()?.getRangeAt(0).getBoundingClientRect().top ?? null
+            );
+            expect(box).not.toBeNull();
+            expect(wordsTop).not.toBeNull();
+            const gap = (wordsTop ?? 0) - ((box?.y ?? 0) + (box?.height ?? 0));
+            expect(gap).toBeGreaterThanOrEqual(0);
+            expect(gap).toBeLessThanOrEqual(40);
+          }).toPass();
           await shoot(name);
           return;
         }
