@@ -603,7 +603,7 @@ done
 # token exchange stand's records and lists, and the field reader every judgement of k47 goes
 # through. Each has a control in which the fixture is wrong in the one way the reader is there to
 # see, and the reader must say so.
-for function in k47_kind k47_lines k47_api k47_exchanges k47_hits k47_secrets_json k47_field k47_control_edit k8_copies k8_names k8_named k8_untagged; do
+for function in k47_kind k47_lines k47_api k47_exchanges k47_hits k47_secrets_json k47_field k47_control_edit k8_copies k8_names k8_named k8_untagged k8_settings_json; do
   definition="$(sed -n "/^${function}() {/,/^}/p" "$script_dir/airlock-check.sh")"
   [[ -n "$definition" ]] || { printf 'FAIL: airlock-check.sh defines no %s()\n' "$function"; exit 1; }
   eval "$definition"
@@ -723,24 +723,29 @@ for defect in kind-allow lifetime; do
 done
 
 # --- k8's copies of a profiles file of the stack's shape: each of the nine it writes differs from
-# the head's file, the malformed one is no JSON, and each passing copy's output names what k8_named
-# wants. The control is a head with none of the kinds the copies edit, whose copies are the head.
+# the head's file in what it names, beside its generation, which is the head's plus one, the
+# malformed one is no JSON, and each passing copy's output names what k8_named wants. The control is
+# a head with none of the kinds the copies edit, whose copies are the head but for the generation.
 k8d="$work/k8"
 mkdir -p "$k8d"
-jq -n --argjson allow "$allow3" '{kinds: [{name: "stest", hosts: ["s.airlock.test"], ways: ["swap"]},
+jq -n --argjson allow "$allow3" '{generation: 4, kinds: [{name: "stest", hosts: ["s.airlock.test"], ways: ["swap"]},
   {name: "scoped", hosts: ["s.airlock.test"], headers: ["authorization", "x-key"], ways: ["swap"], allow: [{method: "GET", pathPrefix: "/read"}]},
   {name: "aws", hosts: ["aws.airlock.test"], ways: ["sign"]},
   {name: "anthropic", hosts: ["api.anthropic.com"], ways: ["mint"], allow: $allow}],
   profiles: [{name: "AIRLOCK_ANTHROPIC_NARROWED", allow: $allow}]}' >"$k8d/head.json"
 k8_copies "$k8d/head.json" "$k8d"
-same=""
+same="" ungenerated=""
 while read -r copy want; do
   [[ "$want" == unknown || "$copy" == malformed ]] && continue
-  [[ "$(jq -cS . "$k8d/$copy.json")" != "$(jq -cS . "$k8d/head.json")" ]] || same+=" $copy"
+  [[ "$(jq -cS 'del(.generation)' "$k8d/$copy.json")" != "$(jq -cS 'del(.generation)' "$k8d/head.json")" ]] || same+=" $copy"
+  [[ "$(jq -c '.generation' "$k8d/$copy.json")" == 5 ]] || ungenerated+=" $copy"
 done <"$k8d/copies"
 output="copies equal to the head:${same:- none}; listed: $(tr '\n' ',' <"$k8d/copies")"
 label="k8_copies writes nine copies, each changed from the head's file, and lists fields as not run"
 check test -z "$same" -a "$(wc -l <"$k8d/copies")" -eq 10 -a "$(grep -c ' unknown$' "$k8d/copies")" -eq 1
+output="copies not at generation 5:${ungenerated:- none}"
+label="each copy k8_copies writes is at the generation after the head's 4, as a changed profiles file must be"
+check test -z "$ungenerated"
 status=0
 jq . "$k8d/malformed.json" >/dev/null 2>&1 || status=$?
 output="jq exited $status"
@@ -750,8 +755,8 @@ mkdir -p "$k8d/empty"
 printf '{"kinds": [], "profiles": []}\n' >"$k8d/empty/head.json"
 k8_copies "$k8d/empty/head.json" "$k8d/empty"
 output="$(jq -cS . "$k8d/empty/no-host.json")"
-label="control: on a head with none of the kinds it edits, k8_copies' no-host copy is the head itself, which the row above would report"
-check test "$output" = "$(jq -cS . "$k8d/empty/head.json")"
+label="control: on a head with none of the kinds it edits and no generation, k8_copies' no-host copy is the head itself at generation 1, which the rows above would report"
+check test "$(jq -cS 'del(.generation)' "$k8d/empty/no-host.json")" = "$(jq -cS . "$k8d/empty/head.json")" -a "$(jq -c '.generation' "$k8d/empty/no-host.json")" = 1
 output='kind "stest": hosts extra.airlock.test added'
 label="k8_named reads a passing copy's added host off the report line"
 check k8_named new-host "$output"
@@ -759,6 +764,21 @@ label="control: k8_named does not read another kind's line as the copy's"
 check test "$(k8_named new-host 'kind "scoped": hosts extra.airlock.test added' && echo yes || echo no)" = no
 label="k8_named reads the parse position of the malformed copy"
 check k8_named malformed 'profiles check: k8/malformed.json: invalid character ] after object key:value pair at byte 74'
+
+# --- k8's settings file, read out of airlock-check.sh and run on a stand-in BROKER_ENV: each listed
+# setting takes the environment's value, its last entry winning, and "" where the environment has
+# none; no setting outside the list is written, the database URL's password among them. The
+# control is an entry whose name only begins with a listed one, which is no value of it.
+printf '%s\n' BROKER_SECRETS_PREFIX BROKER_SECRETS_STORE BROKER_UPPERCASE_NAMES >"$k8d/policy-settings.txt"
+BROKER_ENV=('BROKER_DATABASE_URL=postgres://broker:not-a-secret-k8@127.0.0.1:5999/db' 'BROKER_SECRETS_STORE=memory'
+  'BROKER_SECRETS_PREFIX=first/' 'BROKER_SECRETS_PREFIX=dev/agent-secrets/' 'BROKER_SECRETS_PREFIX_OTHER=other/')
+output="$(k8_settings_json "$k8d/policy-settings.txt" | jq -cS .)"
+label="k8_settings_json writes each listed setting with the broker's value, its last entry winning, \"\" where it has none, and no other setting or password"
+check test "$output" = '{"BROKER_SECRETS_PREFIX":"dev/agent-secrets/","BROKER_SECRETS_STORE":"memory","BROKER_UPPERCASE_NAMES":""}'
+BROKER_ENV=('BROKER_SECRETS_PREFIX_OTHER=other/')
+output="$(k8_settings_json "$k8d/policy-settings.txt" | jq -cS .)"
+label="control: an entry whose name only begins with a listed setting's gives that setting no value"
+check test "$output" = '{"BROKER_SECRETS_PREFIX":"","BROKER_SECRETS_STORE":"","BROKER_UPPERCASE_NAMES":""}'
 
 # --- The verdict: a property this head does not build is no pass, and a run that judged nothing
 # is no pass either.

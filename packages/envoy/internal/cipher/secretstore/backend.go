@@ -12,6 +12,11 @@ type Config interface {
 	Store() string
 	// Prefix is BROKER_SECRETS_PREFIX, the namespace every agent secret's name starts with.
 	Prefix() string
+	// KeySelection is the agent-secrets key the store was configured with, its name or ARN as the
+	// store's setting gives it, and "" for a store with no key of its own. It is a static policy
+	// input (policy.Configuration's key_selection): it names a key, holds no credential and reads
+	// no value.
+	KeySelection() string
 	// Settings is the store's own fields of GET /v1/settings, by JSON name, each "" left out:
 	// settingsfields.Of of the store's SettingsFields struct.
 	Settings() map[string]string

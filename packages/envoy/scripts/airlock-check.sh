@@ -2124,9 +2124,11 @@ check_k7() {
 #
 # The rules test of the head's profiles file and of ten changed copies, each run as the
 # deployment's pull-request check runs it (`envoy-broker profiles check <copy> --against <head's
-# file>`), the local broker on each failing copy, and the policy load's refusal of a judge tag of
-# 1800 seconds. The pull request half of k8 (a draft pull request whose required check goes red)
-# is the deployment's and is not run here.
+# file> --config <descriptor> --against-config <descriptor>`, each copy at the generation after the
+# head's and each descriptor the stack broker's own, from its settings), the local broker on each
+# failing copy, and the policy load's refusal of a judge tag of 1800 seconds. The pull request half
+# of k8 (a draft pull request whose required check goes red) is the deployment's and is not run
+# here.
 
 # k8_start_broker starts a broker on one profiles file and answers 0 when it refused to start
 # for that file, leaving why in K8_WHY. Its environment is the running stack broker's own, with
@@ -2153,22 +2155,41 @@ k8_start_broker() { # <profiles file> <label>
 # what it changes, and the list of them, one "<label> <what it should do>" a line, where the
 # second word is fail or pass: a kind with no host, a kind's new host, header and variable, a
 # kind's changed fields, a new row of a kind's allow, a new row inside its kind's allow of a
-# profile's allow, a kind removed, a kind naming a secret, and a file that is not JSON. The fields
-# copy is listed as unknown: a kind's fields are the named-fields slice's, which this head does
-# not build, so the copy is not written.
+# profile's allow, a kind removed, a kind naming a secret, and a file that is not JSON. Each copy
+# but the one that is not JSON is at the generation after the head's, as a change of the file must
+# be. The fields copy is listed as unknown: a kind's fields are the named-fields slice's, which this
+# head does not build, so the copy is not written.
 k8_copies() { # <head's file> <directory>
-	local head="$1" d="$2"
-	jq '(.kinds[] | select(.name == "stest") | .hosts) = []' "$head" >"$d/no-host.json"
-	jq '(.kinds[] | select(.name == "stest") | .hosts) += ["extra.airlock.test"]' "$head" >"$d/new-host.json"
-	jq '(.kinds[] | select(.name == "scoped") | .headers) += ["x-extra"]' "$head" >"$d/new-header.json"
-	jq '(.kinds[] | select(.name == "stest") | .variables) = ["STEST_TOKEN"]' "$head" >"$d/new-variable.json"
-	jq '(.kinds[] | select(.name == "scoped") | .allow) += [{"method": "GET", "pathPrefix": "/other"}]' "$head" >"$d/kind-allow-row.json"
-	jq '(.profiles[] | select(.name == "AIRLOCK_ANTHROPIC_NARROWED") | .allow) += [{"method": "GET", "pathPrefix": "/v1/organizations/workspaces"}]' "$head" >"$d/profile-allow-row.json"
-	jq '.kinds |= map(select(.name != "aws"))' "$head" >"$d/removed-kind.json"
-	jq '(.kinds[] | select(.name == "stest")) += {"secrets": ["AIRLOCK_DEMO_TOKEN"]}' "$head" >"$d/names-secret.json"
+	local head="$1" d="$2" next=' | .generation = ((.generation // 0) + 1)'
+	jq '(.kinds[] | select(.name == "stest") | .hosts) = []'"$next" "$head" >"$d/no-host.json"
+	jq '(.kinds[] | select(.name == "stest") | .hosts) += ["extra.airlock.test"]'"$next" "$head" >"$d/new-host.json"
+	jq '(.kinds[] | select(.name == "scoped") | .headers) += ["x-extra"]'"$next" "$head" >"$d/new-header.json"
+	jq '(.kinds[] | select(.name == "stest") | .variables) = ["STEST_TOKEN"]'"$next" "$head" >"$d/new-variable.json"
+	jq '(.kinds[] | select(.name == "scoped") | .allow) += [{"method": "GET", "pathPrefix": "/other"}]'"$next" "$head" >"$d/kind-allow-row.json"
+	jq '(.profiles[] | select(.name == "AIRLOCK_ANTHROPIC_NARROWED") | .allow) += [{"method": "GET", "pathPrefix": "/v1/organizations/workspaces"}]'"$next" "$head" >"$d/profile-allow-row.json"
+	jq '.kinds |= map(select(.name != "aws"))'"$next" "$head" >"$d/removed-kind.json"
+	jq '(.kinds[] | select(.name == "stest")) += {"secrets": ["AIRLOCK_DEMO_TOKEN"]}'"$next" "$head" >"$d/names-secret.json"
 	printf '{"kinds": [{"name": "a", "hosts": ["a.airlock.test"], "ways": ["swap"]},], "profiles": []}' >"$d/malformed.json"
 	printf '%s\n' "no-host fail" "new-host pass" "new-header pass" "new-variable pass" "fields unknown" \
 		"kind-allow-row pass" "profile-allow-row pass" "removed-kind leaves" "names-secret fail" "malformed fail" >"$d/copies"
+}
+
+# k8_settings_json writes the settings file `envoy-broker policy-config descriptor` reads, from the
+# environment broker_env read (BROKER_ENV): one JSON object naming each setting <listed settings>
+# lists, one a line as `envoy-broker policy-config settings` prints them, with BROKER_ENV's value
+# of it, the last entry of the name winning as it does for the broker, and "" for one BROKER_ENV
+# does not hold. A setting outside the list, a credential among them, is never written, and every
+# value goes to jq on its standard input, never in an argument.
+k8_settings_json() { # <listed settings>
+	local name entry value
+	while IFS= read -r name; do
+		[ -n "$name" ] || continue
+		value=""
+		for entry in "${BROKER_ENV[@]}"; do
+			[[ "$entry" == "$name="* ]] && value="${entry#"$name="}"
+		done
+		printf '%s\0%s\0' "$name" "$value"
+	done <"$1" | jq -Rs 'split("\u0000") | .[:-1] as $f | [range(0; $f | length; 2) | {key: $f[.], value: $f[. + 1]}] | from_entries'
 }
 
 # k8_names is what each copy's output must name, beside its exit status: the kind and the value a
@@ -2247,6 +2268,16 @@ check_k8() {
 	k8_untagged "$d/secrets.json" aws >"$d/secrets-aws-untagged.json"
 	local aws_tagged
 	aws_tagged="$(jq -r '[.[] | select(.annotations.proxy == "aws") | .name] | length' "$d/secrets.json")"
+	# Each run compares the policy configuration too, as the deployment's gate does: the stack
+	# broker's own settings, each one envoy-broker policy-config settings lists, made a settings
+	# file, and that file's descriptor on both sides, since this check changes the profiles file
+	# alone. A run without the two would answer 3 (UNKNOWN) for the head's file against itself.
+	"$BROKER_BIN" policy-config settings >"$d/policy-settings.txt"
+	broker_env
+	k8_settings_json "$d/policy-settings.txt" >"$d/policy-settings.json"
+	"$BROKER_BIN" policy-config descriptor --settings-json "$d/policy-settings.json" >"$d/descriptor.json"
+	observe "the stack broker's policy configuration, policy-config descriptor's digest of its settings: $(jq -r '.digest' "$d/descriptor.json" 2>/dev/null || echo none)"
+	local configs=(--config "$d/descriptor.json" --against-config "$d/descriptor.json")
 
 	local label want status out failing=()
 	while read -r label want <&3; do
@@ -2254,9 +2285,9 @@ check_k8() {
 			unknown "the $label copy: a kind's fields are the named-fields slice's (s-fields), which this head does not build, so the copy was not run"
 			continue
 		fi
-		out="$("$BROKER_BIN" profiles check "$d/$label.json" --against "$d/head.json" --secrets-json "$d/secrets.json" 2>&1)"
+		out="$("$BROKER_BIN" profiles check "$d/$label.json" --against "$d/head.json" --secrets-json "$d/secrets.json" "${configs[@]}" 2>&1)"
 		status=$?
-		observe "$label: exit $status; $(printf '%s' "$out" | grep -vE '^profiles check: (compared against|.* is valid:)' | head -n 4 | tr '\n' ' ')"
+		observe "$label: exit $status; $(printf '%s' "$out" | grep -vE '^profiles check: (compared against|.* is valid:|generation |policy configuration)' | head -n 4 | tr '\n' ' ')"
 		case "$want" in
 		fail)
 			failing+=("$label")
@@ -2275,7 +2306,7 @@ check_k8() {
 			judge "$([ "$aws_tagged" -ge 1 ] 2>/dev/null && [ "$status" = 1 ] && contains "proxy-kind-unknown" "$out" && printf '%s' "$out" | grep -qiE 'airlock[-_]aws[-_]key' && echo 0 || echo 1)" \
 				"the $label copy, while a secret carries the aws kind's proxy tag, is refused, naming that secret and proxy-kind-unknown" \
 				"$aws_tagged secret(s) in the store list carry proxy=aws; it exited $status saying '$(printf '%s' "$out" | grep -iE 'proxy-kind-unknown|leaving' | head -n 2 | tr '\n' ' ')'"
-			out="$("$BROKER_BIN" profiles check "$d/$label.json" --against "$d/head.json" --secrets-json "$d/secrets-aws-untagged.json" 2>&1)"
+			out="$("$BROKER_BIN" profiles check "$d/$label.json" --against "$d/head.json" --secrets-json "$d/secrets-aws-untagged.json" "${configs[@]}" 2>&1)"
 			status=$?
 			observe "$label, with the aws kind's secrets untagged: exit $status; $(printf '%s' "$out" | grep -F 'kind "aws"' | head -n 2 | tr '\n' ' ')"
 			judge "$([ "$status" = 0 ] && k8_named "$label" "$out" && echo 0 || echo 1)" \
@@ -2298,7 +2329,7 @@ check_k8() {
 	judge "$([ "${#failing[@]}" -gt 0 ] && [ "$refusals" = "${#failing[@]}" ] && echo 0 || echo 1)" \
 		"the local broker refuses to start on each failing copy" "$refusals of ${#failing[@]} refused, naming the file"
 
-	out="$("$BROKER_BIN" profiles check "$d/head.json" --against "$d/head.json" --secrets-json "$d/secrets.json" 2>&1)"
+	out="$("$BROKER_BIN" profiles check "$d/head.json" --against "$d/head.json" --secrets-json "$d/secrets.json" "${configs[@]}" 2>&1)"
 	status=$?
 	control "the head's file against itself exited $status saying: $(printf '%s' "$out" | tail -n 1)"
 	judge "$([ "$status" = 0 ] && contains "nothing changed" "$out" && echo 0 || echo 1)" \

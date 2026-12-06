@@ -1446,10 +1446,12 @@ of the Workspace or out of `BROKER_SIGNIN_DOMAIN` first.
 
 ### Running a subcommand
 
-The broker takes four subcommands, `end-sessions`, `versions` ([A migration recorded under
+The broker takes six subcommands, `end-sessions`, `versions` ([A migration recorded under
 another file](#a-migration-recorded-under-another-file)), `revoke-dispatch-signins` (step 3 of
-rolling `BROKER_DISPATCH_SIGNIN` back, above) and `profiles check`, which reads the
-file `BROKER_PROFILES_FILE` names and needs no setting; the removed `airlock-check` is refused
+rolling `BROKER_DISPATCH_SIGNIN` back, above), `profiles check`, which reads the
+file `BROKER_PROFILES_FILE` names and needs no setting, `approvals count`, which reads a file of
+log entries, and `policy-config`, which reads a settings file and no setting
+([Ordering a profiles change](#ordering-a-profiles-change)); the removed `airlock-check` is refused
 naming `profiles check`, anything else is refused with a usage line, and `envoy-broker` with no
 argument serves. The first three read the broker's database, sign in to it as the server does,
 and bind no listener. `end-sessions` and `versions` read the broker's settings, so either runs in
@@ -2298,6 +2300,56 @@ it to fewer people. The AWS counterpart is a policy of `secretsmanager:CreateSec
 `RestoreSecret` on `arn:aws:secretsmanager:<region>:<account>:secret:<prefix>*`, with
 `kms:GenerateDataKey` and `kms:Decrypt` through Secrets Manager on the agent-secrets key, and no
 name or owner condition, so both backends behave alike (unproved: no check runs this policy).
+
+## Ordering a profiles change
+
+A profiles file carries a top-level `generation`, an integer literal from 0 through
+9223372036854775807, PostgreSQL's bigint maximum. A file that writes none is generation 0, the
+legacy baseline, so the file a deployment runs today keeps its meaning unchanged. One generation
+names one file and one policy configuration: a changed file, a changed configuration, and earlier
+content restored all take a greater generation, and a generation never moves back. `null`, a
+negative number, a string, a fraction, an exponent and a number past the maximum are refused naming
+the field.
+
+The pull-request gate runs `profiles check` with both files and both configurations:
+
+```sh
+envoy-broker policy-config descriptor --settings-json new-settings.json >new-descriptor.json  # the image to deploy
+envoy-broker policy-config descriptor --settings-json old-settings.json >old-descriptor.json  # the image that runs
+envoy-broker profiles check profiles.json --against old-profiles.json \
+  --config new-descriptor.json --against-config old-descriptor.json --secrets-json secrets.json
+```
+
+`envoy-broker policy-config settings` prints the settings the image's policy parse reads, one a
+line: the secret store, its prefixes and key, the services, the service-account bindings, logins
+and enrollers, the project check's URL, the sign-in, uppercase-names and GitHub-field switches and
+lists, and `BROKER_VM_SERVICES`. A settings file is one JSON object naming each of them, with its
+value as a string and `""` for a setting the deployment leaves unset. It holds the deployment's
+private configuration, so the deployment repository builds it for each run, for that image's own
+list, and commits it nowhere public; it holds no credential, since the list names none. The
+descriptor command reads that file alone, never its environment, and refuses with exit 2, naming
+the key and never its value, a key outside the list, a listed setting the file leaves out and a
+value that is not a string; a value the broker's parser refuses, a required setting given `""`
+among them, exits 1. It prints one line: `descriptor_version`, `digest`, `inputs`, the policy
+configuration with each default resolved, and `defaulted`, the settings given `""` that took the
+image's defaults. The inputs are names, prefixes and switches: the memory store's file path and
+which account proves a service are not among them. Since a default is resolved before the digest,
+a new default in an image changes the digest of an unchanged settings file and needs a greater
+generation, as an edited setting does.
+
+`profiles check` recomputes each descriptor's digest and exits 1 for one that does not match. It
+reads every descriptor version up to its own and refuses a newer one, so run it with the image
+whose descriptor version is the higher of the two: the new image on a roll forward, the running
+image on a rollback. It reports the generation (`profiles check: generation <old> → <new>`) and the
+configuration's digest and each input that changed, old → new. At an equal generation a file whose
+bytes differ, or a configuration that changed, exits 1 naming it; a lower generation exits 1
+whatever changed; a greater generation passes with the changes listed. Without `--config` and
+`--against-config` it writes that the configuration was not compared, and at an equal generation,
+where it cannot know, it writes an `UNKNOWN` line and exits 3, never 0, so a gate that must know
+fails on it. One of the two flags without the other, or both without `--against`, exits 2.
+
+A broker before this change exports no descriptor: for the first rollout of a broker that does,
+compute the old descriptor with the new image on the old settings file.
 
 ## Changing the proxy's hosts
 

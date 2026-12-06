@@ -101,7 +101,15 @@ var instancePatternChars = regexp.MustCompile(`^[a-z0-9*?\[\]^-]+$`)
 // BROKER_VM_INSTANCES, BROKER_VM_EXCHANGE_ACCOUNTS and BROKER_VM_EXCHANGE_JOB_ACCOUNTS, and last
 // BROKER_NATS_GOOGLE_AUDIENCE. Every refusal is the one config.Load answered, word for word.
 // BROKER_SIGNIN_DOMAIN is the broker's own setting, which config fills in (Config.SignInDomain).
+// It parses BROKER_VM_SERVICES itself (ParseServiceBindings); LoadConfigWithServiceBindings takes
+// that parse from the caller instead.
 func LoadConfig(getenv func(string) string) (Config, error) {
+	return loadConfig(getenv, func() (ServiceBindings, error) { return ParseServiceBindings(getenv) })
+}
+
+// loadConfig is LoadConfig with BROKER_VM_SERVICES' parse given as bindings, which it asks for
+// where LoadConfig always read the setting, so every refusal keeps its order.
+func loadConfig(getenv func(string) string, bindings func() (ServiceBindings, error)) (Config, error) {
 	c := Config{
 		Issuer:         orDefault(strings.TrimSpace(getenv("BROKER_GOOGLE_OIDC_ISSUER")), DefaultIssuer),
 		Audience:       strings.TrimSpace(getenv("BROKER_GOOGLE_OIDC_AUDIENCE")),
@@ -121,10 +129,11 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 			}
 		}
 	}
-	services, err := parseServiceAccounts("BROKER_VM_SERVICES", getenv("BROKER_VM_SERVICES"))
+	parsed, err := bindings()
 	if err != nil {
 		return Config{}, err
 	}
+	services := parsed.entries
 	if c.PersonAudience != "" && len(services) == 0 {
 		return Config{}, fmt.Errorf("BROKER_SIGNIN_DEVICE_AUDIENCE needs BROKER_VM_SERVICES: a person's device sign-in requires a listed machine's Google identity token as its actor")
 	}

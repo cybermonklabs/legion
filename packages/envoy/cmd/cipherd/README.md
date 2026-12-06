@@ -47,7 +47,7 @@ everything the broker depends on, and its generated configuration reference list
 with its default.
 
 `envoy-broker` with no argument serves.
-It takes five subcommands in place of serving; one of them, `envoy-broker versions`, is in the
+It takes six subcommands in place of serving; one of them, `envoy-broker versions`, is in the
 operate page's "A migration recorded under another file".
 `envoy-broker end-sessions <login>` ends every browser session that login holds on the approval
 page and prints how many it ended;
@@ -58,7 +58,7 @@ sign-in issued, and prints how many it revoked: step 3 of rolling `BROKER_DISPAT
 the operate page's "What to run".
 It reads no broker setting but `BROKER_DATABASE_URL`, signs in to the database as the broker does,
 binds no listener and applies no migration.
-`envoy-broker profiles check <file> [--against <old file>] [--secrets-json <file>] [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]]`
+`envoy-broker profiles check <file> [--against <old file>] [--secrets-json <file>] [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]] [--config <descriptor> --against-config <old descriptor>]`
 reads a profiles file with the broker's own code and exits 1, naming the kind or the profile and
 the field, or the parse position, when the broker would not serve that file: its parser holds the
 results profile `DISPATCH_RESULTS_TOKEN` to a name and a proxy block of kind `dpop`, and the
@@ -150,7 +150,31 @@ the boot's rules for it: one exact host, a non-empty `allow` list none of whose 
 Its host must also be one private destination's, which only the broker's own
 `BROKER_PROXY_PRIVATE_UPSTREAM` names: `--private-upstream '<host>=<url> ...'` checks that too, and
 without the flag each such profile gets one line saying its tie to the destination was not checked.
-`profiles check` reads no configuration, opens no database and binds nothing.
+A profiles file may write a top-level `generation`, an integer literal from 0 through
+9223372036854775807 (PostgreSQL's bigint maximum), which orders the files a deployment activates;
+a file that writes none is generation 0, the legacy baseline, and `null`, a negative number, a
+string, a fraction, an exponent or a number past the maximum is refused naming the field, by the
+reader of the file and by the reader of the `--against` file alike.
+With `--against` the report writes the generation, `profiles check: generation <old> → <new>`, or
+`profiles check: generation <n>, unchanged`.
+A changed file needs a greater generation: at an equal generation a file whose bytes differ exits 1,
+and so does a lower generation, whatever changed; restoring earlier content is a change too, at a
+greater generation.
+`--config` and `--against-config` compare the policy configuration as well: each names the line
+`envoy-broker policy-config descriptor` prints (below), the new one computed with the image that
+will deploy the file and the old one with the image that runs the file in force.
+The check recomputes each digest from its `descriptor_version` and `inputs`, exits 1 for a digest
+that does not match, and refuses a `descriptor_version` newer than its own, naming the image to run
+it with: run it with the image whose descriptor version is the higher of the two.
+The report writes the configuration's digest, unchanged or old → new, and each input that changed,
+`profiles check: policy configuration: <input> <old> → <new>`; at an equal generation a changed
+configuration exits 1 naming those inputs, and at a greater generation it passes.
+Without the two flags it writes that the configuration was not compared, and at an equal generation
+it cannot know, so it writes an `UNKNOWN` line saying so and exits 3, never 0.
+One of the two flags without the other, or both without `--against`, is a usage error, exit 2.
+A file checked without `--against` is validated alone, with no generation or configuration line.
+`profiles check` reads no configuration, opens no database and binds nothing: its files and its
+flags are all it reads.
 The removed `envoy-broker airlock-check` exits 2 naming `profiles check`.
 `envoy-broker approvals count --from <day> --to <day> <file>` counts the person decisions of the
 UTC days `--from` to `--to` (the period `[from 00:00, the day after to 00:00)`), and the waits that
@@ -173,6 +197,33 @@ enrollment and names alone, and its class is labelled scope-unverified.
 A day that is not a date or a `--to` before `--from` exits 2 with the usage line; a file that cannot
 be read, or that is not a JSON array of log entries, exits 1 naming why.
 `approvals count` reads no configuration, opens no database and binds nothing.
+`envoy-broker policy-config settings` prints, one a line, every setting the broker's policy parse
+reads in this build (`config.LoadPolicyInputs`, which the boot runs): the secret store, its
+prefixes and key, the registered services, `BROKER_SERVICE_ACCOUNT_SECRETS`, the service logins and
+enrollers, the project check's URL, the sign-in, uppercase-names and GitHub-field switches and
+lists, and the identity providers' service bindings (`BROKER_VM_SERVICES`).
+It holds no credential and no setting whose value is one, and no sign-in client setting.
+`envoy-broker policy-config descriptor --settings-json <file>` reads that file and nothing else,
+never the process environment: one JSON object naming every listed setting, each a string, `""` for
+a setting the deployment leaves unset.
+It prints one RFC 8785 line, `descriptor_version`, `digest` (`sha256:` and the hex SHA-256 of the
+canonical `{"descriptor_version", "inputs"}`), `inputs`, the policy configuration with each default
+resolved, and `defaulted`, the settings given `""` that took this binary's defaults, which no digest
+covers.
+The inputs are the store, its prefix and second prefix, the source prefixes, the key selection, the
+registered services, the service-account restrictions, whether project checks run, the uppercase
+names, the service enrollers, the sign-in switch and the three GitHub-field settings; the memory
+store's file path, which locates values, and which account proves a service, which is identity, are
+not among them.
+A key outside the list, a listed setting the file leaves out, a value that is not a string and a
+file that is not one JSON object exit 2, naming the key and never its value; a value the parser
+refuses, a required setting given `""` among them, exits 1 in the parser's words.
+A deployment builds its settings file privately for each run, for that image's own list, and
+commits it nowhere public; a new default in an image changes the digest of an unchanged settings
+file, as an edited setting does, and so needs a greater profiles generation.
+For the first fence rollout, when the running broker exports nothing, the old descriptor is the new
+image's on the old settings file.
+`policy-config` opens no database, network connection or credential and binds nothing.
 
 For a local stack (Postgres in Docker, or one you run named by `DEV_BROKER_POSTGRES_URL`, the
 memory store over a file the script writes, and the clients), run
