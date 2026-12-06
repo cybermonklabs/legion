@@ -22,7 +22,8 @@ import type {
   MyRepliesResponse,
 } from "../../api/types";
 import { ASK_HAND_ON_WORDS } from "../ask-body/ask-body-words";
-import { anchorQuote, decisionsDocumentId } from "../decision-card/change-anchor";
+import { anchorQuote, decisionBlockId } from "../decision-card/change-anchor";
+import { decisionHeading } from "../issue/decision-heading";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
@@ -95,7 +96,7 @@ function questions(count: number): Store {
     id: `q-${index}`,
     last_reply: null,
   })) as IssueAskRow[];
-  store.decisions = { ...store.decisions, decisions: [] };
+  store.decisions = { ...store.decisions, entries: [] };
   store.replies = { ...store.replies, rows: [] };
   store.issue = {
     ...store.issue,
@@ -161,7 +162,7 @@ function Harness({ store, page }: { store: Store; page: "new" | "today" }): Reac
     settled: false,
     texts: items.flatMap((item) =>
       item.kind === "decision"
-        ? [item.decision.heading, item.decision.text]
+        ? [decisionHeading(item.decision), item.decision.text]
         : item.kind === "question" || item.kind === "approval"
           ? [item.ask.question]
           : []
@@ -177,7 +178,6 @@ function Harness({ store, page }: { store: Store; page: "new" | "today" }): Reac
     <PublishedReferenceNames published={names.published}>
       <HeaderCount />
       <WaitingList
-        decisionsDocument={decisionsDocumentId(store.issue.artifacts, store.decisions)}
         drawn={drawn}
         issue={store.issue}
         items={items}
@@ -287,14 +287,23 @@ test("K4: a kept decision leaves even where a decisions read still out answers i
     await expectCount(before.length);
     const decision = before.flatMap((one) => (one.kind === "decision" ? [one.decision] : []))[0];
     if (decision === undefined) throw new Error("the decisions fixture holds none to review");
-    const kept = { block_id: decision.block_id, kept_at: "2026-11-25T12:00:00Z", kept_by: READER };
+    const blockId = decisionBlockId(decision) ?? decision.node.id;
+    const kept = {
+      artifact_id: store.issue.primary_artifact_id,
+      block_id: blockId,
+      changed_version: decision.changed_version,
+      kept_at: "2026-11-25T12:00:00Z",
+      kept_by: READER,
+    };
     spies.push(
       spyOn(api, "keepDecision").mockImplementation(async () => {
         // The server keeps it: every read after the Keep answers it kept.
         store.decisions = {
           ...store.decisions,
-          decisions: (store.decisions.decisions ?? []).map((one) =>
-            one.block_id === decision.block_id ? { ...one, kept, waiting_review: false } : one
+          entries: (store.decisions.entries ?? []).map((one) =>
+            one.ref === decision.ref
+              ? { ...one, kept, kept_by: READER, waiting_review: false }
+              : one
           ),
         } as IssueDecisions;
         return kept as never;
@@ -309,13 +318,13 @@ test("K4: a kept decision leaves even where a decisions read still out answers i
         .mockImplementation(async () => store.decisions)
     );
     void client.invalidateQueries({ queryKey: ["decisions", KEY] });
-    const item = screen.getByTestId(`dashboard-item-decision-${decision.block_id}`);
+    const item = screen.getByTestId(`dashboard-item-decision-${blockId}`);
     await userEvent.setup().click(within(item).getByRole("button", { name: "Keep" }));
     await act(async () => {
       read.resolve(stillWaiting);
     });
     await expectCount(before.length - 1);
-    expect(screen.queryByTestId(`dashboard-item-decision-${decision.block_id}`)).toBeNull();
+    expect(screen.queryByTestId(`dashboard-item-decision-${blockId}`)).toBeNull();
     expect(mismatches).toEqual([]);
   } finally {
     view.unmount();
@@ -325,7 +334,7 @@ test("K4: a kept decision leaves even where a decisions read still out answers i
 test("K5: a thread leaves once the reply lands and the event refreshes the replies read", async () => {
   const store = fixtures();
   store.asks = [];
-  store.decisions = { ...store.decisions, decisions: [] };
+  store.decisions = { ...store.decisions, entries: [] };
   const { client, view } = draw(store);
   try {
     const rows = (store.replies.rows ?? []).filter(
@@ -508,7 +517,7 @@ test.each(["Approve v3", "Request changes"] as const)(
 test("K6: a stale approval leaves once the issue read says approved, and holds until then", async () => {
   const store = fixtures();
   store.asks = [];
-  store.decisions = { ...store.decisions, decisions: [] };
+  store.decisions = { ...store.decisions, entries: [] };
   store.replies = { ...store.replies, rows: [] };
   const stale = (store.issue.artifacts ?? []).find(
     (artifact) => artifact.approval?.state === "stale"

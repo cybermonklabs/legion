@@ -183,7 +183,10 @@ function useUnsettledRead(
     (listener: () => void) => holds.subscribe(hash, listener),
     [hash, holds]
   );
-  const latest = useSyncExternalStore(subscribe, () => holds.latest(hash));
+  // The same read serves a first paint that runs no effect (`renderToString`), which React
+  // refuses a store with no server snapshot.
+  const snapshot = () => holds.latest(hash);
+  const latest = useSyncExternalStore(subscribe, snapshot, snapshot);
   const holdThrough = useCallback(
     async (row: string | undefined, read: Promise<unknown>, press: WritePress) => {
       const answered = holdHandOff(press);

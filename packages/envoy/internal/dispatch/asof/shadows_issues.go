@@ -249,11 +249,11 @@ func issueExternalLinksShadow(cut string) string {
 // issueComponentsShadow is the issue's own attachment at the cut, read from the effective
 // attachment its newest payload carries (model.IssueComponents): the issue has a row of its own
 // exactly when that attachment is its own, mode explicit or none with no inherited_from. A write
-// deletes the row and inserts the new one with the write's now() (writeIssueComponents,
-// api/issue_components.go); a present row last written at or before the cut gives its times,
-// and one written again since takes the time of the payload's own event. The members of an
-// explicit attachment are issue_component_members, which no shadow holds: the component split is
-// left out at a cut (reason M).
+// leaves the row stamped with the write's now(), created_at and updated_at both, whether it inserts
+// the row or updates it in place (writeIssueComponents, api/issue_components.go); a present row
+// last written at or before the cut gives its times, and one written again since takes the time
+// of the payload's own event. The members of an explicit attachment are issue_component_members,
+// which no shadow holds: the component split is left out at a cut (reason M).
 func issueComponentsShadow(cut string) string {
 	return `select i.key as issue_key,
 		s.payload->'components'->>'mode' as mode,

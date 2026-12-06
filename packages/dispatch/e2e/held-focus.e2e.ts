@@ -13,9 +13,10 @@ import {
   createAsk,
   createComment,
   createIssue,
-  createIssueArtifact,
   createMessage,
   createProject,
+  editArtifact,
+  getIssueDecisions,
   markThreadRead,
   mintAgentToken,
   patchIssue,
@@ -810,7 +811,7 @@ for (const scope of [
 }
 
 for (const label of ["Keep", "Send change"] as const) {
-  // SLOW(>=2s): Index the decision's reference to its spec block and draw the review card.
+  // SLOW(>=2s): Write the decision into the spec, wait for its read, and draw the review card.
   test(`Decision ${label} keeps keyboard focus during its write`, async ({ page }) => {
     const issue = await seedIssue(
       "Decision records",
@@ -819,10 +820,30 @@ for (const label of ["Keep", "Send change"] as const) {
     const artifact = issue.primary_artifact_id;
     if (!artifact) throw new Error(`${label}: issue needs a primary artifact`);
     const id = await blockId(artifact, "Store each notice.");
-    await createIssueArtifact(issue.key, {
-      content: `## Store notices in a table\n\nChosen for the simplest storage. Shapes dispatch://${issue.key}/spec#b-${id}.\n`,
-      name: "decisions.md",
-    });
+    // A decision is a `decision` block of the spec that shapes one of its statements, and an
+    // agent's waits for the reader's review (`writeDecision`, `e2e/dashboard-seed.ts`).
+    await editArtifact(
+      artifact,
+      {
+        ops: [
+          {
+            after: "end",
+            markdown: `## Decisions\n\n:::decision{#d-store shaped="dispatch://${issue.key}/spec#b-${id}"}\n### Store notices in a table\n\nChosen for the simplest storage.\n:::`,
+            op: "insert",
+          },
+        ],
+      },
+      agent
+    );
+    await expect
+      .poll(
+        async () =>
+          ((await getIssueDecisions(issue.key)).entries ?? []).some(
+            (entry) => entry.document?.block_id === "d-store" && entry.waiting_review
+          ),
+        { message: `${label}: the decision waits for review` }
+      )
+      .toBe(true);
     await page.goto(`/issues/${issue.key}/decisions`);
     const waiting = page.getByRole("region", { name: "Waiting for your review" });
     if (label === "Keep") {

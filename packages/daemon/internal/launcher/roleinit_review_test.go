@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -36,14 +37,15 @@ type reviewStagePlan struct{ Self, Mount, Path string }
 // In a pod the reviewer works in its own clone of the issue on the issue's volume, which no
 // other role's process sees or writes. Its role-init, in the reviewer's own namespace once it is
 // built, makes the clone from the pod's shared clone at the head the daemon gives it
-// (LEGION_REVIEW_HEAD), and starts the reviewer's shim in it; the next start of the reviewer
-// brings the clone to the new head it is given, though another role moved the shared clone's
-// record of the issue's branch elsewhere; and a start at a head the shared clone does not hold,
-// which the stage, with no network of its own, cannot fetch from GitHub either, is refused before
-// the shim runs, naming the head, and leaves the clone there as it was. Every other role's
-// role-init covers the volume's reviews directory with an empty filesystem of the role's own and
-// starts the role in the issue's workspace: the role sees no clone there, and what it writes there
-// never reaches the volume.
+// (LEGION_REVIEW_HEAD), and starts the reviewer's shim in it, though it is the first role on the
+// volume and no shim has yet made the TMPDIR on the volume that every role is told; the next start
+// of the reviewer brings the clone to the new head it is given, though another role moved the
+// shared clone's record of the issue's branch elsewhere; and a start at a head the shared clone
+// does not hold, which the stage, with no network of its own, cannot fetch from GitHub either, is
+// refused before the shim runs, naming the head, and leaves the clone there as it was. Every other
+// role's role-init covers the volume's reviews directory with an empty filesystem of the role's
+// own and starts the role in the issue's workspace: the role sees no clone there, and what it
+// writes there never reaches the volume.
 func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 	requireRoleNamespaces(t)
 	self, err := os.Executable()
@@ -81,6 +83,7 @@ func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 	}
 	report := reported(string(output))
 	for _, want := range []struct{ key, value, why string }{
+		{"stage tmpdir-before", "absent", "nothing made the roles' TMPDIR on the volume before the reviewer, the first role, started"},
 		{"stage reviewer status", "0", "the reviewer's role-init made its clone and ran its shim"},
 		{"agent-reviewer pwd", report["stage review"], "the reviewer's shim starts in its own clone"},
 		{"agent-reviewer head", report["stage first"], "the reviewer's clone stands on the head it is given"},
@@ -236,13 +239,23 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	if err := os.MkdirAll(located.Dir, 0o755); err != nil {
 		return err
 	}
-	fmt.Printf("stage review=%s\nstage workspace=%s\nstage first=%s\n", review, located.Dir, first)
+	// Every generation is told the TMPDIR the runtime tells a pod's roles, on the issue's volume
+	// (sandbox.roleEnvironment's scratch), and no other scratch variable: the stage's own are the
+	// machine's, and the reviewer's role-init makes the directories its environment names
+	// (podsafety.EnsureScratch). Nothing makes that TMPDIR before the reviewer, the first role,
+	// starts.
+	tmp := filepath.Join(state, "scratch", "tmp")
+	fmt.Printf("stage review=%s\nstage workspace=%s\nstage first=%s\nstage tmpdir-before=%s\n", review, located.Dir, first, presence(tmp))
+	roleBase := slices.DeleteFunc(slices.Clone(env), func(pair string) bool {
+		name, _, _ := strings.Cut(pair, "=")
+		return slices.Contains(podsafety.ScratchVariables, name)
+	})
 
 	roleInitLaunch = roleInitHelperLaunch(t, self)
 	cover := RoleCover{RolesDir: rolesDir, Home: home, HomeMounts: homeMounts, FixedRoot: fixedRoot}
 	generation := func(role, label, workspaceDir, head string) error {
-		roleEnv := append(slices.Clip(env), "LEGION_WORKSPACE="+workspaceDir, "LEGION_ISSUE=ACME-1", "LEGION_DEFAULT_BRANCH=main",
-			reviewAgentEnv+"="+label+" "+workspace.ReviewRoot(state))
+		roleEnv := append(slices.Clip(roleBase), "LEGION_WORKSPACE="+workspaceDir, "LEGION_ISSUE=ACME-1", "LEGION_DEFAULT_BRANCH=main",
+			"TMPDIR="+tmp, reviewAgentEnv+"="+label+" "+workspace.ReviewRoot(state))
 		if head != "" {
 			roleEnv = append(roleEnv, "LEGION_REVIEW_HEAD="+head)
 		}

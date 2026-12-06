@@ -24,6 +24,7 @@ import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { useDialog } from "../shell/useDialog";
 import { NO_COMPONENT, NO_ISSUE, NO_SESSION, PLACEHOLDER_LABELS } from "./lib/facets";
+import { formatMinutes } from "./lib/format";
 import { parentAgentLabel } from "./lib/parentAgent";
 import { issuePriorityLabel, leadTimeMinutes } from "./lib/prList";
 import { storedSessionTitle } from "./lib/sessionTitles";
@@ -118,7 +119,7 @@ function PRDetail({
         <dt className={textMutedOnSurface}>Deployed</dt>
         <dd>{fmt(pr.deployed_at)}</dd>
         <dt className={textMutedOnSurface}>Lead time (merge→prod)</dt>
-        <dd>{leadTime === undefined ? "not yet deployed" : `${Math.round(leadTime)} min`}</dd>
+        <dd>{leadTime === undefined ? "not yet deployed" : formatMinutes(leadTime)}</dd>
       </dl>
       {pr.partial ? (
         <p className={`text-sm ${textMutedOnSurface}`}>
@@ -148,7 +149,7 @@ function RunJobs({ runId, durations }: { runId: number; durations: boolean }): R
         <span className={textPrimaryOnSurface}>{job.name}</span>
         <span className={job.conclusion === "failure" ? dangerText : textSecondaryOnSurface}>
           {job.conclusion}
-          {durations && durationMs !== null ? ` (${Math.round(durationMs / 1000)}s)` : ""}
+          {durations && durationMs !== null ? ` (${formatMinutes(durationMs / 60_000)})` : ""}
         </span>
       </div>
     );
