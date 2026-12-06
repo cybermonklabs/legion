@@ -1088,6 +1088,7 @@
             "Accept": "application/json",
             "Authorization": "Bearer secret",
             "Content-Type": "application/json",
+            "Prefer": "return=representation; include=\"dispatch-recipients\"",
             "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
@@ -2539,6 +2540,7 @@
             "Accept": "application/json",
             "Authorization": "Bearer secret",
             "Content-Type": "application/json",
+            "Prefer": "return=representation; include=\"dispatch-recipients\"",
             "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {

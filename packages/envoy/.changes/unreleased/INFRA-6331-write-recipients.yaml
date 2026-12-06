@@ -1,0 +1,6 @@
+kind: Added
+body: |
+  Dispatch write answers name receiving people, sessions and addressed roles in an optional `write_recipients` member.
+  The answer uses the publisher's non-publishing destination selection, actual event subscriptions and recorded delivery attempts, and distinguishes an unknown audience from nobody.
+  Keyed replays refresh the audience without recording the write again.
+  Existing broadcast recipient arrays and unnegotiated array or bodiless answers keep their original shapes.

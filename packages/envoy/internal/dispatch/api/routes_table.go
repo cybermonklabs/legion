@@ -581,6 +581,9 @@ func (s *server) routes() []apiRoute {
 	// index, the OpenAPI document and each client generated from it carry it, and the
 	// declarations keep their own text: each route is this table's copy.
 	for index, route := range routes {
+		if reportsWriteRecipients(route) {
+			routes[index].Description += writeRecipientAnswerDescription
+		}
 		if !route.decoded() {
 			routes[index].Description += asOfDescription(route.Method+" "+route.Pattern, route.Read)
 		}

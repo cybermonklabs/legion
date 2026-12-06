@@ -1,0 +1,5 @@
+kind: Added
+body: |
+  Dispatch write-answer contracts include optional `write_recipients` metadata with audience completeness, stored event identities, named recipients and recorded delivery attempts.
+  Shared read rows remain unchanged, and negotiated value wrappers preserve legacy array and bodiless answers.
+  Write-command help explains that the audience is a routing snapshot rather than a delivery receipt.

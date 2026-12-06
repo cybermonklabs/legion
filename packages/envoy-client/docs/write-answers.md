@@ -199,6 +199,37 @@ So is a 2xx whose body, read whole, is not the JSON that its `Content-Type` says
 A 2xx whose body the call's deadline or its caller's stop ends is that stop, with an attempt in flight: the write ends, and its outcome is unknown.
 When the asking runs out after such an answer, the write ends with it as `last`.
 
+## Who a write reaches
+
+A write's optional `write_recipients` member names receiving people, sessions and addressed roles.
+It belongs to the write answer, not the row returned by a read.
+The existing `recipients` array of a broadcast still holds its delivery copies.
+
+`known: true` with an empty `items` list means nobody.
+`known: false` means the audience could not be fully resolved, even when `items` is empty.
+An absent member establishes no audience either.
+A command that makes several writes reports an unknown audience if some write answers include the member and others do not.
+The command prints no recipient line when the server sends no member.
+Otherwise `withWriteRecipients` in `src/dispatch-commands/results.ts` prints the recipients, `Recipients: nobody.`, or `Recipients: unknown` with any known recipients.
+Commands that print JSON keep the member in their JSON instead of appending prose.
+
+Each item names a `person`, `session` or `role`, with its routing state.
+A role can name its holder or say that Envoy will keep the copy for the next holder.
+Recorded delivery attempts retain their item, target, session, attempt number, delivery mode, state and kept flag.
+A session reached through a subscription and another route is counted once.
+An owner's event topic is not itself a recipient.
+
+The audience is a routing snapshot at the time of the answer, not proof of delivery.
+Claims, routes and subscriptions can change before publication.
+The published destinations and recorded mention deliveries remain the delivery record.
+A keyed replay reads the stored event identities against the present routing state without recording the write again or replacing its original advice.
+
+For an array or bodiless success, the client requests `Prefer: return=representation; include="dispatch-recipients"`.
+The answer is then an object with the original answer under `value` and optional `write_recipients` beside it.
+A bodiless 204 becomes 200 with `value: null`.
+Without the preference, the server preserves the original array or 204, including on keyed replay.
+The preference changes neither the write's idempotency identity nor its stored canonical answer.
+
 ## What the `dispatch` command prints
 
 A session's `dispatch` command prints what the model reads, and the README ("The `dispatch` command") gives its exit codes.

@@ -2,6 +2,7 @@ import type { Handoff, HandoffSummary } from "@legion/contracts";
 import { actorText } from "../actor-text";
 import { type CommandContext, type DispatchToolResult, optionalNumber, stringArg } from "./context";
 import { refusalWithCode } from "./failures";
+import { withWriteRecipients } from "./results";
 
 /** `dispatch handoff-write`: record this phase's handoff on the issue. */
 export async function handoffWriteCommand(context: CommandContext): Promise<DispatchToolResult> {
@@ -22,15 +23,18 @@ export async function handoffWriteCommand(context: CommandContext): Promise<Disp
     // The description names ISSUE_CLOSED and CAP_EXCEEDED, so the code reaches the caller.
     throw refusalWithCode(error);
   }
-  return {
-    text: `Recorded the ${recorded.phase} handoff of ${recorded.issue_key}, version ${recorded.version} (id ${recorded.id})`,
-    details: {
-      issue: recorded.issue_key,
-      phase: recorded.phase,
-      version: recorded.version,
-      handoff: recorded.id,
+  return withWriteRecipients(
+    {
+      text: `Recorded the ${recorded.phase} handoff of ${recorded.issue_key}, version ${recorded.version} (id ${recorded.id})`,
+      details: {
+        issue: recorded.issue_key,
+        phase: recorded.phase,
+        version: recorded.version,
+        handoff: recorded.id,
+      },
     },
-  };
+    recorded
+  );
 }
 
 /** `dispatch handoff-read`: the newest handoff of one phase, or the version named. */

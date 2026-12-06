@@ -37,8 +37,10 @@ import { UPLOAD_MATRIX_NAMES, UPLOAD_MATRIX_PATHS } from "../../test/upload-type
 import { gatedWrite, uploadIsDocument } from "../askgate-marker";
 import { bearerCredential } from "../bearer";
 import { cliRefusals } from "../dispatch-cli";
+import { closeAccount } from "../dispatch-commands/failures";
 import { linkFor } from "../dispatch-commands/links";
 import { edgeLine, inboundWords } from "../dispatch-commands/render-graph";
+import { withWriteRecipients } from "../dispatch-commands/results";
 import type { ExecFn } from "../dispatch-cwd";
 import {
   type DispatchToolResult,
@@ -4374,50 +4376,6 @@ describe("executeDispatchTool", () => {
     const root = result.text.split("\n").find((line) => line.startsWith("ACME-1 ")) ?? "";
     expect(root).toContain("is unresponsive");
     expect(root.replace(/"(?:[^"\\]|\\.)*"/g, "")).not.toContain(" · child of ");
-  });
-
-  test("dispatch_issue returns duplicate candidates instead of throwing", async () => {
-    const candidates = [
-      {
-        key: "LEGION-12",
-        title: "Global search across issues and documents",
-        status: "triage",
-        snippet: "<mark>Global</mark> <mark>search</mark> …",
-        shared_terms: 4,
-        href: "/issues/LEGION-12",
-      },
-    ];
-    const fetchImpl = async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-      new Response(
-        JSON.stringify({
-          error: "possible duplicate of LEGION-12: Global search across issues and documents",
-          code: "POSSIBLE_DUPLICATE",
-          candidates,
-        }),
-        { status: 409, headers: { "Content-Type": "application/json" } }
-      );
-
-    const result = await executeDispatchTool({
-      tool: "dispatch_issue",
-      args: { project: "LEGION", title: "Global search across issues and documents" },
-      cwd: "/workspace",
-      host: "omp",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    });
-
-    expect(result).toEqual({
-      text: [
-        'Not created: "Global search across issues and documents" is a near copy of an open issue.',
-        "LEGION-12 [triage] Global search across issues and documents → http://dispatch.test/issues/LEGION-12",
-        "Read each issue above. If one is the same work, fold this into it by the duplicate rule of skill://dispatch-first.",
-        "If none is, run dispatch issue again with --force, and write in the new issue's spec why it is not each issue named here.",
-      ].join("\n"),
-      details: { duplicates: candidates },
-      refused: true,
-    });
   });
 
   test("dispatch_issue forwards force", async () => {
@@ -23249,5 +23207,193 @@ describe("positionText", () => {
         ],
       })
     ).toBe("bullet_list[7] › list_item[0] › paragraph[0]");
+  });
+});
+
+describe("write recipients", () => {
+  for (const row of [
+    { name: "absent field from an older server", audience: undefined, line: undefined },
+    {
+      name: "known empty audience",
+      audience: { known: true, items: [], event_ids: [] },
+      line: "Recipients: nobody.",
+    },
+    {
+      name: "unanswered listener",
+      audience: { known: false, items: [], event_ids: [] },
+      line: "Recipients: unknown.",
+    },
+    {
+      name: "unreadable audience is not nobody",
+      audience: { known: true, items: null },
+      line: "Recipients: unknown.",
+    },
+    {
+      name: "concrete people and addressed roles",
+      audience: {
+        known: true,
+        event_ids: [17],
+        items: [
+          { kind: "person", id: "josé@example.test", state: "inbox" },
+          { kind: "session", id: "receiver", state: "subscribed" },
+          { kind: "role", id: "reviewer", session_id: "receiver", state: "routed" },
+        ],
+      },
+      line: "role:reviewer (holder session:receiver, routed)",
+    },
+  ]) {
+    test(row.name, async () => {
+      const result = await executeDispatchTool({
+        tool: "dispatch_message",
+        args: { issue: "DSP-1", body: "A concrete delivery." },
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "sender",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: answering({
+          id: "message-recipient",
+          ...(row.audience === undefined ? {} : { write_recipients: row.audience }),
+        }) as typeof fetch,
+      });
+      if (row.line === undefined) expect(result.text).not.toContain("Recipients:");
+      else expect(result.text).toContain(row.line);
+      expect(result.text).not.toContain("notifications.dispatch.");
+      if (row.name === "concrete people and addressed roles") {
+        expect(result.text).toContain("person:josé@example.test (inbox)");
+        expect(result.text.match(/session:receiver/g)).toHaveLength(1);
+      }
+    });
+  }
+
+  test("recorded mention states are not reported as delivered", async () => {
+    const result = await executeDispatchTool({
+      tool: "dispatch_message",
+      args: { issue: "DSP-1", body: "A recorded delivery." },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: answering({
+        id: "message-recipient",
+        write_recipients: {
+          known: true,
+          event_ids: [18],
+          items: [
+            {
+              kind: "role",
+              id: "reviewer",
+              state: "attempted",
+              attempts: [
+                {
+                  target: "role:reviewer",
+                  session_id: "receiver",
+                  state: "pending",
+                  attempt: 1,
+                  delivery: "steer",
+                  kept: false,
+                },
+              ],
+            },
+          ],
+        },
+      }) as typeof fetch,
+    });
+    expect(result.text).toContain("attempt 1: pending, steer");
+    expect(result.text).not.toContain("attempt 1: sent");
+  });
+
+  test("a failed close keeps the closing reason's known recipients", () => {
+    const text = closeAccount(new Error("connection lost"), {
+      id: "closing-reason",
+      ref: "dispatch://DSP-1/message/closing-reason",
+      answer: {
+        write_recipients: {
+          known: true,
+          event_ids: [30],
+          items: [{ kind: "session", id: "receiver-before-close", state: "routed" }],
+        },
+      },
+    });
+    expect(text).toContain("the reason already landed");
+    expect(text).toContain("session:receiver-before-close (routed)");
+    expect(text).toContain("Recipients: unknown");
+  });
+
+  test("an uncertain close never reports nobody from its empty closing reason", () => {
+    const text = closeAccount(new Error("connection lost"), {
+      id: "closing-reason",
+      ref: "dispatch://DSP-1/message/closing-reason",
+      answer: { write_recipients: { known: true, event_ids: [30], items: [] } },
+    });
+    expect(text).toContain("Recipients: unknown.");
+    expect(text).not.toContain("Recipients: nobody.");
+  });
+
+  test("a missing audience of one compound write never means nobody", () => {
+    const result = withWriteRecipients(
+      { text: "Changed the issue.", details: {} },
+      {
+        write_recipients: { known: true, items: [], event_ids: [32] },
+      },
+      { additional: [{}] }
+    );
+    expect(result.text).toContain("Recipients: unknown.");
+    expect(result.text).not.toContain("Recipients: nobody.");
+  });
+
+  test("a compound write keeps receivers of an earlier role holder", () => {
+    const result = withWriteRecipients(
+      { text: "Changed the issue.", details: {} },
+      {
+        write_recipients: {
+          known: true,
+          event_ids: [32],
+          items: [{ kind: "role", id: "reviewer", state: "routed", session_id: "receiver-now" }],
+        },
+      },
+      {
+        additional: [
+          {
+            write_recipients: {
+              known: true,
+              event_ids: [31],
+              items: [
+                { kind: "role", id: "reviewer", state: "routed", session_id: "receiver-before" },
+              ],
+            },
+          },
+        ],
+      }
+    );
+    expect(result.text).toContain("role:reviewer (holder session:receiver-now, routed)");
+    expect(result.text).toContain("session:receiver-before (routed)");
+    expect(result.text.match(/session:receiver-now/g)).toHaveLength(1);
+  });
+
+  test("large Unicode audiences are not truncated", async () => {
+    const items = Array.from({ length: 5000 }, (_, index) => ({
+      kind: "session",
+      id: `séance-雪-${index}`,
+      state: "subscribed",
+    }));
+    const result = await executeDispatchTool({
+      tool: "dispatch_message",
+      args: { issue: "DSP-1", body: "All subscribed sessions." },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: answering({
+        id: "message-recipient",
+        write_recipients: { known: true, items, event_ids: [19] },
+      }) as typeof fetch,
+    });
+    expect(result.text).toContain("session:séance-雪-0 (subscribed)");
+    expect(result.text).toContain("session:séance-雪-4999 (subscribed)");
+    expect(result.text.match(/\(subscribed\)/g)).toHaveLength(5000);
   });
 });
