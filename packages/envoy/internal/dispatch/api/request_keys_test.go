@@ -83,10 +83,12 @@ func newKeyedRigWith(t *testing.T, options testServerOptions, pattern string, an
 	_, database, _, served := newRegisteredTestServer(t, options)
 	rig := &keyedRig{database: database, server: served}
 	mux := http.NewServeMux()
-	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(served.keyedWrites(
+	// Behind the viewer layer, as routeHandler mounts the keyed layer: its bookkeeping and the run
+	// read the request store under the caller's viewer.
+	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(viewed(served, served.keyedWrites(
 		v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern}, nil),
 		func(w http.ResponseWriter, r *http.Request) { answer(rig.runs.Add(1), w, r) },
-	)))
+	))))
 	rig.handler = mux
 	return rig
 }

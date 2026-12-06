@@ -219,7 +219,7 @@ func newCadenceRelay(t *testing.T, deps Deps, database *store.Store) (*eventStre
 	horizon := &cadenceHorizonDB{HorizonDB: database.Pool}
 	served := directServer(deps)
 	served.horizonOnce.Do(func() { served.eventHorizon = events.NewHorizon(horizon) })
-	lifetime, stop := context.WithCancel(t.Context())
+	lifetime, stop := context.WithCancel(store.WithSystemWork(t.Context()))
 	relay := newEventStreamRelay(served, lifetime)
 	fake := newRelayClock(relay)
 	relay.gapFallback = time.Hour

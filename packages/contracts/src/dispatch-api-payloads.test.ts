@@ -28,6 +28,7 @@ const SOURCE = import.meta.dir;
  *  `DERIVED_TYPES` below reads that same set out of the sources, and the two must agree: a
  *  member added to the union with a payload nobody listed here fails. */
 const PAYLOAD_TYPES = [
+  "AccessGroupEventPayload",
   "ArchitectureSourceUpdatedEventPayload",
   "ArchitectureSyncFailedEventPayload",
   "ArchitectureSyncedEventPayload",
@@ -125,8 +126,11 @@ const CONSTANT_LIST_TYPES = [
  * compile time, over the union `scripts/gen-api.ts` renders from the same list it filters the
  * aliases by. So a regeneration that moves one of the twelve reds the typecheck by that name, and
  * a thirteenth is added by passing that assertion rather than by being written here.
+ *
+ * The count holds `AccessGroupEventPayload` (`access_group.changed`) and
+ * `MessageWithdrawnEventPayload` (`message.withdrawn`).
  */
-const SCHEMA_DERIVATIONS = 73;
+const SCHEMA_DERIVATIONS = 74;
 
 /** The payloads whose shape the Go route table holds, so the generated module is their one
  *  definition and the split declares none of them: a `project.*` event carries the project row a

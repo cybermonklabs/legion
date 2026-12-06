@@ -942,6 +942,8 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 		// The caller's identity is resolved on the untraced pool, so a count is the read's own
 		// statements and not the sign-in lookup every request makes.
 		identity: headerIdentity(database),
+		// The request's viewer is resolved on the untraced system store too (access.Resolve).
+		system: database,
 		// As blockIndexHandler's: no document settles during the test, so every version a read
 		// answers is one its own requests wrote, and no settlement runs on the traced pool.
 		settle: time.Hour,

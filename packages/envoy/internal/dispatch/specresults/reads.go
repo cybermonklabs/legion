@@ -102,8 +102,10 @@ func ReadOf(ctx context.Context, q RowQueryer, key RunKey) (StoredRead, bool, er
 // (ReadAt in UTC), and a non-nil empty slice where there is none: newest first by the time its
 // row was written, then the higher run first, then the higher attempt first, and by repository
 // where two reads share all three. GET /api/v1/projects/{key}/results answers them as its
-// run_reads, so a refusal is read with its code and words through Dispatch itself. The index
-// spec_check_run_reads_project_commit (20261203134531) serves the read.
+// run_reads. The reasons are the stored words: a viewer-facing caller must rebuild any reason
+// that can name a project from data that viewer reads, unless the viewer reads every row
+// (api's readSpecCheckRunReadReasons). The index spec_check_run_reads_project_commit
+// (20261203134531) serves the read.
 func ReadsAt(ctx context.Context, q Queryer, project, commit string) ([]model.SpecCheckRunRead, error) {
 	rows, err := q.Query(ctx,
 		`select `+storedReadColumns+`

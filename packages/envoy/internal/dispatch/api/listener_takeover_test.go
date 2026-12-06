@@ -634,7 +634,7 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 			); err != nil {
 				t.Fatalf("age the attempt: %v", err)
 			}
-			if err := directServer(deps).resumeOwedDeliveries(context.Background()); err != nil {
+			if err := directServer(deps).resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 				t.Fatalf("delivery sweep pass during the wait: %v", err)
 			}
 			var id string

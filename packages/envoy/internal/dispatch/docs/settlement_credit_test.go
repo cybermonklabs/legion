@@ -805,7 +805,8 @@ func TestAnUploadsFullReleaseKeepsABrowserEditCreditedWhileItsTransactionWasOpen
 
 // newTestServiceInstance is one more *Service sharing database with whatever other instances a
 // test already built: a second (or third) Dispatch task's own process, for tests that model a
-// rolling deploy's overlap.
+// rolling deploy's overlap. Its document sockets' admission reads on a request store beside
+// database (storetest.Request), as production's does.
 func newTestServiceInstance(t *testing.T, database *store.Store) (*Service, *httptest.Server) {
 	t.Helper()
 	return newTestServiceInstanceTo(t, database, nil)
@@ -826,6 +827,7 @@ func newTestServiceInstanceTo(t *testing.T, database *store.Store, logger *slog.
 func newTestServiceInstanceOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *httptest.Server) {
 	t.Helper()
 	deps := testServiceDeps(database)
+	deps.Request = storetest.Request(t, database)
 	deps.Settle, deps.Logger, deps.Clock = time.Hour, logger, serviceClock
 	service := New(deps)
 	testcleanup.Add(t, func() {

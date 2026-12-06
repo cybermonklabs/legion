@@ -132,7 +132,7 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 	// takes core NATS, whose publish carries no count (the doc above).
 	recipients := func(t *testing.T, subject string) int {
 		t.Helper()
-		total, _ := recipientCounts(t.Context(), rig.deps, subject, recipientSender, true)
+		total, _ := recipientCounts(t.Context(), rig.deps, subject, recipientSender, rig.deps.topicAnswer(subject), true)
 		if total == nil {
 			t.Fatalf("a publish on %s carries no count, so the count cannot be read", subject)
 		}

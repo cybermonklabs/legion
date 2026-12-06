@@ -195,9 +195,11 @@ func TestATestHookStopsWaitingForAProcessWhoseLockIsGone(t *testing.T) {
 		t.Fatalf("close the silent process's connection: %v", err)
 	}
 	// The lock goes once the server has ended the closed connection's backend, which the third
-	// poll must find gone.
+	// poll must find gone. The read runs as the hook call's own does, on the request store under
+	// the viewer of its caller, alice.
+	viewed := store.WithViewer(ctx, personViewer(t, served.deps.System, "alice"))
 	testwait.Until(t, "the silent process's lock to go with its connection", func() ([]int32, bool) {
-		held, err := served.testHooks.heldKeys(ctx)
+		held, err := served.testHooks.heldKeys(viewed)
 		if err != nil {
 			t.Fatalf("read the held test-hook locks: %v", err)
 		}
@@ -228,8 +230,10 @@ func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: second, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond})
 	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
+	stores := testDeps(t, second)
 	deps, err := NewDeps(DepsInput{
-		Store:            second,
+		Store:            stores.Store,
+		System:           stores.System,
 		Identity:         headerIdentity(second),
 		AgentTokens:      sharedAgentTokens(t, "agent-token"),
 		ServerURL:        "https://dispatch.example",
@@ -244,7 +248,9 @@ func secondHookProcess(t *testing.T, database *store.Store) *httptest.Server {
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
 	t.Cleanup(func() { waitBackgroundOf(t, served) })
-	if _, err := served.testHooks.awaitOwnLock(testwait.Context(t)); err != nil {
+	// The wait a hook call makes for its own lock (testHookFanout.call), under the viewer of the
+	// call's caller, alice.
+	if _, err := served.testHooks.awaitOwnLock(store.WithViewer(testwait.Context(t), personViewer(t, second, "alice"))); err != nil {
 		t.Fatalf("the second process's test-hook listener did not take its lock: %v", err)
 	}
 	server := httptest.NewServer(mux)

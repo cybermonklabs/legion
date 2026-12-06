@@ -351,7 +351,7 @@ func (r *hourRig) claim(l *hourListener, sessionID, role string, entry session.S
 // session renews nothing of the claim the process before it made (store.Registry.RenewRoleClaims).
 func (r *hourRig) register(l *hourListener, sessionID, instance string) {
 	r.t.Helper()
-	l.route.consumers = setupSessionConsumers(r.t, l.harness.client)
+	l.route.consumers = setupSessionConsumers(r.t, l.harness.client, l.route.sessions)
 	registerThrough(r.t, subscribeHandler(l.route, "test-machine", logging.New("test")), sessionID, instance)
 }
 
@@ -433,7 +433,7 @@ func outboxCopy(role, sender, summary string) contracts.Envelope {
 // bus.KeptMsgID, and returns the copy the stream holds for it.
 func (r *hourRig) keep(role string, item contracts.Envelope) laneCopy {
 	r.t.Helper()
-	if err := r.client().PublishStoredAs(r.ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role)); err != nil {
+	if err := r.client().PublishStoredAs(r.ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, bus.KeptRoleSubject(role))); err != nil {
 		r.t.Fatalf("write event %s to role %s's kept lane: %v", item.EventID, role, err)
 	}
 	stored, err := r.client().LastStoredMessage(r.ctx, bus.KeptRoleSubject(role))
@@ -761,8 +761,8 @@ func (s *publishSeam) installExpiryNotices(t *testing.T, rig *hourRig) {
 	t.Helper()
 	for i, l := range rig.listeners {
 		client := l.harness.client
-		l.cfg.publishExpiryNotice = func(ctx context.Context, notice bus.KeptCopyExpiry) error {
-			return s.call(ctx, rig, i, client, bus.KeptExpiredSubject(s.role), func() error { return client.PublishKeptCopyExpiry(ctx, notice) })
+		l.cfg.publishExpiryNotice = func(ctx context.Context, subject string, notice bus.KeptCopyExpiry) error {
+			return s.call(ctx, rig, i, client, subject, func() error { return client.PublishKeptCopyExpiry(ctx, subject, notice) })
 		}
 		l.rewire(t)
 	}

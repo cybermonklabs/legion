@@ -37,13 +37,23 @@ func NewPgPeopleStore(pool *Pool, keys auth.SigningKeys, revoker RefreshTokenRev
 	return &PgPeopleStore{pool: pool, seal: newRefreshTokenSeal(keys), revoker: revoker}
 }
 
-// Record notes that email has signed in, keeping any membership it already holds. Its error does
-// not name email: a header identity (identity.HeaderIdentity) passes the request's own header
-// value here, and the error reaches the operator's log through writeHandlerError, which writes no
-// value a request's header carries (CodeQL go/clear-text-logging).
+// Record inserts a new signed-in person or stamps a pre-registered person's first sign-in
+// without changing their membership. A person who has already signed in takes no row lock.
+// Its errors omit email because a header identity can pass a request header value here and
+// writeHandlerError logs the error (CodeQL go/clear-text-logging).
 func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
-	if _, err := s.pool.Exec(ctx, `insert into people (email) values ($1) on conflict (email) do nothing`, email); err != nil {
+	inserted, err := s.pool.Exec(ctx, `
+		insert into people (email) values ($1) on conflict (email) do nothing
+	`, email)
+	if err != nil {
 		return fmt.Errorf("record the person a request names: %w", err)
+	}
+	if inserted.RowsAffected() == 0 {
+		if _, err := s.pool.Exec(ctx, `
+			update people set signed_in_at = now() where email = $1 and not (`+PersonSignedInFilterSQL+`)
+		`, email); err != nil {
+			return fmt.Errorf("stamp the person's first sign-in: %w", err)
+		}
 	}
 	return nil
 }
@@ -92,14 +102,11 @@ func (s *PgPeopleStore) SignIn(ctx context.Context, email, refreshToken string) 
 // the database's now(); a refresh token the row holds in plain text is retired first
 // (retirePlainBeforeSignIn), as SignIn's. It creates email's row when there is none and then locks
 // it, so two sign-ins to one address take turns, two first sign-ins included: the second waits on
-// the first's insert, then reads the subject it committed. A row this sign-in's own insert just
-// created has no session to end, however its subject reads. For a row that already existed, when
-// its recorded subject is not subject (Google gave the address to another account, or the row
-// recorded no Google account at all: a Cognito-era, header- or dev-recorded row, which may hold a
-// cookie from before a switch to domain mode) it ends every session of email (revokeSessionsSQL)
-// before it records subject with the refresh token. A revoke that fails rolls the sign-in back,
-// leaving the old subject for the next sign-in to revoke again; one that commits is logged at WARN
-// with the address.
+// the first's insert, then reads the subject it committed. A new or pre-registered person has no
+// session to end. For a person who has signed in, a subject change ends every session of email
+// (revokeSessionsSQL) before it records subject with the refresh token. This covers an address
+// Google reassigned and a row that recorded no Google account. A revoke that fails rolls the sign-in back,
+// leaving the old subject for the next sign-in to revoke again. One that commits is logged at WARN.
 func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken string) error {
 	if err := s.retirePlainBeforeSignIn(ctx, email); err != nil {
 		return err
@@ -109,15 +116,16 @@ func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refre
 		return fmt.Errorf("record sign-in of %q: %w", email, err)
 	}
 	defer tx.Rollback(ctx)
-	inserted, err := tx.Exec(ctx, `insert into people (email) values ($1) on conflict (email) do nothing`, email)
+	_, err = tx.Exec(ctx, `insert into people (email, signed_in_at) values ($1, null) on conflict (email) do nothing`, email)
 	if err != nil {
 		return fmt.Errorf("record sign-in of %q: %w", email, err)
 	}
 	var stored string
-	if err := tx.QueryRow(ctx, `select coalesce(sub, '') from people where email = $1 for update`, email).Scan(&stored); err != nil {
+	var signedIn bool
+	if err := tx.QueryRow(ctx, `select coalesce(sub, ''), `+PersonSignedInFilterSQL+` from people where email = $1 for update`, email).Scan(&stored, &signedIn); err != nil {
 		return fmt.Errorf("read the subject the sign-in of %q replaces: %w", email, err)
 	}
-	revoked := inserted.RowsAffected() == 0 && stored != subject
+	revoked := signedIn && stored != subject
 	if revoked {
 		if _, err := tx.Exec(ctx, revokeSessionsSQL, email); err != nil {
 			return fmt.Errorf("end the sessions of %q, which another Google account signs in to now: %w", email, err)
@@ -151,7 +159,7 @@ func (s *PgPeopleStore) Membership(ctx context.Context, email string) (auth.Pers
 	var sealed *string
 	var age *time.Duration
 	membership := auth.PersonMembership{}
-	err := s.pool.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`, email).Scan(&sealed, &age, &membership.Subject)
+	err := s.pool.QueryRow(ctx, `select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1 and `+PersonSignedInFilterSQL, email).Scan(&sealed, &age, &membership.Subject)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return auth.PersonMembership{}, false, nil
 	}

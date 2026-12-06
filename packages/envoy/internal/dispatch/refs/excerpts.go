@@ -134,9 +134,16 @@ func RecordExcerpts(ctx context.Context, q Queryer, fromID string, version int, 
 // owner's lock, so it reads no version (rule 1). Its statement reads the mention rows and the
 // freshness as they stand when it runs, after the reconciliation of the references queued before
 // it.
+//
+// The statement runs as the owner (store.QueueAsOwner), as Replacement.Queue writes the rows: each
+// excerpt is the document's own text, and a row whose far end the writer does not see is the
+// document's too, so the rule reads and writes every mention row of the document and its
+// freshness whatever the writer sees. Nothing reads the targets the statement returns.
 func QueueRecordExcerpts(b *store.WriteBatch, fromID string, version int, excerpts map[Target]model.GraphExcerpt) {
 	kinds, ids, blockIDs, texts := ExcerptColumns(excerpts)
-	b.Queue("record reference excerpts of "+fromID, queueRecordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts)
+	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+		b.Queue("record reference excerpts of "+fromID, queueRecordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts)
+	})
 }
 
 // unnestedExcerpts is e, the excerpts $3 to $6 hold as the four parallel arrays ExcerptColumns
@@ -219,7 +226,10 @@ const queueRecordExcerptsStatement = `
 // stamped below version where the freshness is missing or below it, serves excerpts' cut after
 // the write, whether the record writes it or finds it holding that cut already, and every other
 // row serves what it serves now. It names each target whose served answer after the write differs
-// from the one the rows it read serve, and writes nothing.
+// from the one the rows it read serve, and writes nothing. In a request's version write it reads
+// under the writer's row security: refs' policy passes the rows whose far end the writer sees,
+// and reference_excerpt_freshness's passes the document's row through the document, which its
+// writer sees.
 //
 // Nothing in the writer's transaction writes those rows before the record, and the owner lock the
 // writer holds keeps every other recorder of this build, and so every write of the freshness, out
@@ -554,20 +564,26 @@ func NextExcerptRetryAt(ctx context.Context, q Queryer, at *time.Time) (wait tim
 // there too (refs_excerpts_owed_notify, migration 0153), and Postgres folds the two into one
 // notification; the call is what wakes the reconciliation where every row was owed already and the
 // statement writes none.
+//
+// Both statements run as the owner (store.QueueAsOwner), as QueueRecordExcerpts does: a row whose
+// far end the writer does not see is the document's too, so the lock takes it, and the mark owes
+// it, where it would otherwise keep its older excerpt. Nothing reads the rows they return.
 func ClearExcerpts(b *store.WriteBatch, fromID string) {
-	b.Queue("lock the reference excerpts of "+fromID, `
-		select 1 from refs where from_kind = 'artifact' and from_id = $1
-		order by to_kind, to_id
-		for no key update
-	`, fromID)
-	b.Queue("mark the reference excerpts of "+fromID+" owed", `
-		with owed as (
-			update refs set excerpt_version = null
-			where from_kind = 'artifact' and from_id = $1 and excerpt_version is not null
-		)
-		select pg_notify('dispatch_excerpts_owed', '')
-		where exists (select 1 from refs where from_kind = 'artifact' and from_id = $1)
-	`, fromID)
+	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+		b.Queue("lock the reference excerpts of "+fromID, `
+			select 1 from refs where from_kind = 'artifact' and from_id = $1
+			order by to_kind, to_id
+			for no key update
+		`, fromID)
+		b.Queue("mark the reference excerpts of "+fromID+" owed", `
+			with owed as (
+				update refs set excerpt_version = null
+				where from_kind = 'artifact' and from_id = $1 and excerpt_version is not null
+			)
+			select pg_notify('dispatch_excerpts_owed', '')
+			where exists (select 1 from refs where from_kind = 'artifact' and from_id = $1)
+		`, fromID)
+	})
 }
 
 // staleExcerptsBatch is how many documents one transaction of MarkStaleExcerpts takes. A batch

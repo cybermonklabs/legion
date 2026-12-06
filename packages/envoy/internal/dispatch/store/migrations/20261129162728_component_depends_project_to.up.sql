@@ -1,0 +1,17 @@
+-- pgmigrate:non-transactional
+-- A component's dependants are the rows of component_depends whose to_id it is. refs.edgesAt reads
+-- the depends_on arm of graph_edges keyed at a component's end from component_depends itself
+-- (refs/graph.go typedEdgeArms), and refs/backlink_counts.go counts a component's dependants the
+-- same way, comparing project_key and to_id one by one with the address's two halves: under row
+-- security PostgreSQL uses no index for a condition that calls a function that is not leakproof,
+-- so component_depends_to_node, whose expression `project_key || '/' || to_id` calls textcat,
+-- serves no read of the request role (plan D6, group F; departure 18), and the primary key leads
+-- with from_id. This index keys the two columns themselves, so each such read is an index probe of
+-- one component's dependants rather than a read of every dependency.
+-- It is built `concurrently`, outside the runner's transaction, because while a release rolls the
+-- build before this one keeps serving and its architecture import writes component_depends: a
+-- plain build holds SHARE on the table for the length of one read of it, which blocks those writes,
+-- and that read grows with the table. A concurrent build takes no lock that blocks a write.
+-- A failed concurrent build leaves an INVALID index of this name on component_depends, which the
+-- runner drops with DROP INDEX CONCURRENTLY and builds again on the next attempt.
+create index concurrently if not exists component_depends_project_to on component_depends (project_key, to_id);

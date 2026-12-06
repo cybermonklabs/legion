@@ -316,9 +316,9 @@ func (reaper SessionReaper) streamState(ctx context.Context) nats.StreamState {
 }
 
 // storedAfterLastSeen counts the messages the notification stream holds on sessionID's own agent
-// subject that it stored after lastSeen. It seeks the first of them (storedWalk.firstAfter) and
-// reads forward from there (bus.Client.NextStoredMessage), stopping where the stream holds no
-// more (nats.ErrMsgNotFound).
+// subject, in any form, that it stored after lastSeen. It seeks the first of them
+// (storedWalk.firstAfter) and reads forward from there (bus.Client.NextStoredMessage), stopping
+// where the stream holds no more (nats.ErrMsgNotFound).
 //
 // The seek is what spends the count's reads on the messages that answer the question. The stream
 // stores in sequence order, so the messages stored after the registration are the ones from one
@@ -340,9 +340,11 @@ func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID s
 	if reaper.Client == nil || stream.LastSeq == 0 || lastSeen <= 0 {
 		return 0, false
 	}
-	// The session's agent subject in either form, the session alone and under any project
-	// (contracts.TopicForms), each walked on its own: its consumer filters on both.
-	for _, subject := range contracts.TopicForms(contracts.LegacyAgentSubject(sessionID)) {
+	// The session's agent subject in every form, the session alone and under any project
+	// (contracts.TopicForms), and each of those in a private project's form under any project
+	// (bus.InEitherForm), which a private project's message for the session is stored under: each
+	// walked on its own, since none of them knows the session's projects.
+	for _, subject := range bus.InEitherForm(contracts.TopicForms(contracts.LegacyAgentSubject(sessionID))...) {
 		stored, partial := reaper.storedOnAfter(ctx, subject, lastSeen, stream, deadline)
 		count += stored
 		if partial {

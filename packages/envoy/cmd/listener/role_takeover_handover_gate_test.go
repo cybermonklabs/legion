@@ -72,7 +72,7 @@ func newGateRig(t *testing.T) *gateRig {
 	}
 	return &gateRig{
 		copiesRig: rig,
-		front:     apiAuth(listenerAPIAuth{brokers: tokens, logger: rig.harness.config.logger}, rig.mux),
+		front:     apiAuth(listenerAPIAuth{brokers: tokens, privateProjects: rig.harness.config.privateProjects, logger: rig.harness.config.logger}, rig.mux),
 		broker:    broker,
 		caller:    ciphertokentest.NewCaller(t),
 	}

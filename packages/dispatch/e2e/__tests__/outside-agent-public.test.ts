@@ -84,7 +84,7 @@ const firstRefusal = scenario.trades.indexOf(false);
 const closes = scenario.holdCode !== undefined && firstRefusal !== -1;
 switch (command) {
   case "whoami":
-    print({ status: 200, code: null, detail: null, kind: "agent", owner: "outside-e2e@example.com", project: "EXAMPLE", scopes: [] });
+    print({ status: 200, code: null, detail: null, kind: "agent", owner: "outside-e2e@example.com", project: null, project_scope: "person", scopes: ["person"] });
     break;
   case "interest":
     print(refusal(args[0].startsWith("notifications.github.") ? "repository_not_in_project" : "topic_not_in_project"));

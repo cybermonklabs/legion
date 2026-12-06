@@ -156,7 +156,7 @@ func AuthorOf(actor model.Actor) (kind, id string, ok bool) {
 // writes the thing's own node in a write of its own puts these nodes beside that one and these
 // tuples beside its own, so the write takes every node row before it appends a tuple, as the
 // lock order on api/inbox_read.go's markInboxReadThreads has it (graphcensus's
-// writeCommentBatch).
+// writeCommentBatch), and a request's writer marks them the facts of its actor (PlanAuthored).
 func AuthorFacts(kind, id string, actor model.Actor, at time.Time, event int64) (nodes []Node, tuples []Tuple, named bool) {
 	authorKind, authorID, ok := AuthorOf(actor)
 	// A session id carries no length bound (R14), so a comment whose author is a session past
@@ -179,6 +179,30 @@ func AuthorFacts(kind, id string, actor model.Actor, at time.Time, event int64) 
 		}
 	}
 	return nodes, tuples, true
+}
+
+// PlanAuthored is PlanUncaused for a write that states who wrote what it makes beside the thing's
+// own facts, as AskFacts states them, author being the request's actor its route accepted. Where
+// that author is a session (AuthorOf), each authored_by and alias_of of stated, AuthorFacts' facts
+// of it, is marked a fact to the party the write is made in the name of (UncausedTuple.ToActor), so
+// the session's node, its owner's where a credential proved one, and those facts are written as
+// the owner (QueueNodes, QueueCaused), and the rest under the request role: a session a
+// shared-token request names in its body is seen by no viewer but its own while a project is
+// private (access.SessionClause), so graph_nodes' policy refuses its node to its own request. A
+// person author is their viewer's own person (access.PersonClause), and their facts stay under
+// the request role.
+func PlanAuthored(nodes []Node, stated []Tuple, author model.Actor) Uncaused {
+	write := PlanUncaused(nodes, stated)
+	if kind, _, _ := AuthorOf(author); kind != KindSession {
+		return write
+	}
+	for index := range write.Tuples {
+		switch write.Tuples[index].Kind {
+		case TupleAuthoredBy, TupleAliasOf:
+			write.Tuples[index].ToActor = true
+		}
+	}
+	return write
 }
 
 // provedOwner is the person a session author's credential proved the session belongs to: a token
@@ -217,6 +241,19 @@ func provedSession(actor model.Actor) (string, bool) {
 // or session moves nothing: what Dispatch holds of them is not this comment's to restate. The
 // tuples it appends carry the event as their cause, under which a repeat appends nothing.
 //
+// A session author's rows are facts of the write's actor, the party the write is made in the name
+// of (UncausedTuple.ToActor), whose ends are the thing the same transaction writes and the session
+// its route accepted, so for such an author the statement runs as the owner (store.QueueAsOwner),
+// as PlanAuthored's writers write those facts: a session a shared-token request names in its body
+// is seen by no viewer but its own while a project is private (access.SessionClause), and
+// graph_nodes' policy refused its node to its own request. A person author's runs under the
+// request role. The request reads nothing the statement answers. A session the request only
+// claims that is tied to a project the viewer does not see (store.ClaimedSessionHidden) is written
+// the same way and asks no test: the node arm is `do nothing` where the node is there, and the
+// authored_by is a fact of the thing this write makes, whose far end its caller does not read
+// (dispatch_tuple_end_visible), so the statement neither reads nor changes a row that session
+// already holds.
+//
 // It writes no page for a session: a session's own page belongs to a session that claimed no
 // role, and whether a run holds a role is resolved where the roles are read (outbox.recordBatch),
 // never here.
@@ -229,7 +266,14 @@ func QueueAuthored(b *store.WriteBatch, kind, id string, actor model.Actor, at t
 	if err != nil {
 		return err
 	}
-	b.Queue(fmt.Sprintf("write who wrote %s %s", kind, id), "with "+arms+"\nselect 1", params...)
+	queue := func(b *store.WriteBatch) {
+		b.Queue(fmt.Sprintf("write who wrote %s %s", kind, id), "with "+arms+"\nselect 1", params...)
+	}
+	if nodes[0].Kind != KindSession {
+		queue(b)
+		return nil
+	}
+	store.QueueAsOwner(b, queue)
 	return nil
 }
 
@@ -240,27 +284,42 @@ func QueueAuthored(b *store.WriteBatch, kind, id string, actor model.Actor, at t
 // moment an attempt reaches a session is the moment the listener took its send, which is where
 // its settling transaction writes that state, so that transaction is where the node belongs.
 //
-// An attempt the listener took is a delivery, which model.DeliveryTaken answers for: `sent` to
-// a session that is running, and `queued` for one that is not, which reaches it when it runs
-// again. A pending or failed attempt is passed over, and so is an attempt that resolved no
-// session: neither reached anybody, so neither records one. That is the same sentence the store
-// census binds its session row side with (graphcensus's recordedSessions), so the writer and
-// the census read one rule and a reader of either finds the other. The later move of a queued
+// Which session an attempt reached is ReachedSession's to answer, the one rule this and the
+// settles that append its receipt (api's appendSettleReceipt) read. The later move of a queued
 // attempt to answered states nothing new, the node being there from the settle on.
 //
 // It writes the node alone (QueueSessionRecorded), with its cause in hand: event is the receipt
-// that records the settle, which the settle appends earlier in the same batch and so passes as
-// LatestEvent, and the node and its two base attributes are stated under it in one statement. A
-// resend of one attempt, and a second attempt reaching the same session, finds the node there and
-// states nothing, so the settle moves nothing another write made.
+// that records the settle. The settle appends that receipt earlier in the same batch and so passes
+// LatestEvent; where the settle's viewer may not see every project, it appends the receipt first
+// and passes its id, and queues the node on a batch of its own run as the owner (api's
+// appendSettleReceipt). Either way the node and its two base attributes are stated under it in one
+// statement. A resend of one attempt, and a second attempt reaching the same session, finds the
+// node there and states nothing, so the settle moves nothing another write made.
 func QueueReached(b *store.WriteBatch, state, session string, who model.Actor, at time.Time, event int64) error {
-	if !model.DeliveryTaken(state) {
+	reached := ReachedSession(state, session)
+	if reached == "" {
 		return nil
 	}
-	if err := QueueSessionRecorded(b, strings.TrimSpace(session), who, at, event); err != nil {
-		return fmt.Errorf("record the session %s a delivery reached: %w", session, err)
+	if err := QueueSessionRecorded(b, reached, who, at, event); err != nil {
+		return fmt.Errorf("record the session %s a delivery reached: %w", reached, err)
 	}
 	return nil
+}
+
+// ReachedSession is the session a delivery attempt in state reached, addressed as session, and ""
+// where it reached no node. An attempt the listener took is a delivery, which model.DeliveryTaken
+// answers for: `sent` to a session that is running, and `queued` for one that is not, which
+// reaches it when it runs again. A pending or failed attempt reached nobody, and so did one that
+// resolved no session or a session past the store's address bound, which is no node the store can
+// key (AddressFits). That is the same sentence the store census binds its session row side with
+// (graphcensus's recordedSessions), so the writer and the census read one rule and a reader of
+// either finds the other.
+func ReachedSession(state, session string) string {
+	session = strings.TrimSpace(session)
+	if !model.DeliveryTaken(state) || session == "" || !AddressFits(session) {
+		return ""
+	}
+	return session
 }
 
 // QueueSessionRecorded queues the node of a session a write records on that write's batch. An
@@ -282,6 +341,16 @@ func QueueReached(b *store.WriteBatch, state, session string, who model.Actor, a
 // the store can key: nothing is written for it, as the comment path writes none for a session
 // author past the bound (AuthorFacts). The census leaves such a session out of both sides
 // (graphcensus's recordedSessions).
+//
+// The statement runs as the owner (store.QueueAsOwner), as QueueAuthored's does for a session
+// author. The session is an end of the caller's own write, as the party a write is made in the
+// name of is (UncausedTuple.ToActor): the session the stored attempt names, which the settle of
+// the caller's own send reached or whose answer flips that attempt to sent, and never one the
+// caller's body names. While a project is private a session that nothing ties to a project is
+// seen by no viewer but its own (access.SessionClause), the writer's included, so graph_nodes'
+// policy refused its node to the request that reached it, and to its own answer under the shared
+// token. The policy judges the row before the upsert finds one there, so it refused a node
+// another write had made too. The request reads nothing the statement answers.
 func QueueSessionRecorded(b *store.WriteBatch, session string, who model.Actor, at time.Time, event int64) error {
 	if session == "" || !AddressFits(session) {
 		return nil
@@ -290,7 +359,9 @@ func QueueSessionRecorded(b *store.WriteBatch, session string, who model.Actor, 
 	if err != nil {
 		return err
 	}
-	b.Queue(fmt.Sprintf("record the session %s", session), "with "+arms+"\nselect count(*) from graph_nodes_written", params...)
+	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+		b.Queue(fmt.Sprintf("record the session %s", session), "with "+arms+"\nselect count(*) from graph_nodes_written", params...)
+	})
 	return nil
 }
 

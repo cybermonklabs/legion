@@ -40,8 +40,11 @@ import (
 //   - a settlement whose version holds again the text a person approved, while an approval request
 //     of the document is open: the block index, the request moved to the new version and its
 //     ask.edited, then the carry's answer of the request (answerApprovalAsk) - the approver's
-//     node, the request's row, its ask.answered and the answer's facts under it - and the
-//     artifact.approved and the artifact.version after it.
+//     node, written as the owner, the request's row, its ask.answered and the answer's facts under
+//     it: its values first, a plain insert, and then, as the owner, its facts to the approver with
+//     the base attributes and the move of the approver's node (graphstore.UncausedTuple.ToActor),
+//     which take no lock the path does not hold by then - and the artifact.approved and the
+//     artifact.version after it.
 //
 // A step whose table the path wrote at an earlier step is held by a gate (gatedDocsWrites): a
 // trigger on that table that makes the one row the step writes wait on an advisory key the holder
@@ -206,12 +209,16 @@ func (r *docsWriterRig) settledInvalidAsk() docsWriter {
 // approved, while the approval request an agent opened over the version that changed it is open.
 // The settlement indexes the version, moves the request to it (MoveApprovalAsk: the request's row
 // and its ask.edited), and carries the approval (carryApproval), whose answer of the request goes
-// through the one writer of an ask's answer state (answerApprovalAsk): the approver's node, then
-// the request's row, then the ask.answered and the answer's facts under it. The approval's
-// artifact.approved and the version's artifact.version follow. The approver is new to each run, so
-// the approver's node is held as a row another transaction inserted and has not committed; the
-// request's answered row, the ask.answered, the answer's facts and the two events after them come
-// after a write of their tables and are held by their gates.
+// through the one writer of an ask's answer state (answerApprovalAsk): the approver's node,
+// written as the owner, then the request's row, then the ask.answered and the answer's facts under
+// it. Those facts take graph_tuples first in the plain insert of the answer's values, so that is
+// where the step is waited at; the owner's statement after it appends the facts to the approver
+// (graphstore.UncausedTuple.ToActor) and states and moves the approver's node, on graph_tuples,
+// which the path holds by then, and on the node's row, which it has held since the node step. The
+// approval's artifact.approved and the version's artifact.version follow. The approver is new to
+// each run, so the approver's node is held as a row another transaction inserted and has not
+// committed; the request's answered row, the ask.answered, the answer's facts and the two events
+// after them come after a write of their tables and are held by their gates.
 func (r *docsWriterRig) settledCarry() docsWriter {
 	// request is the approval request the run under way answers, which its gates name.
 	var request string
@@ -235,7 +242,7 @@ func (r *docsWriterRig) settledCarry() docsWriter {
 				return "new.id = " + docsLiteral(request) + "::uuid and new.state = 'answered'"
 			})),
 			docsGatedEventStep(r, "the answer's event", "ask.answered"),
-			docsCausedTuplesStep("the answer's facts", "the answer's event", gatedDocsWrites(r, "insert", "graph_tuples", func() string {
+			docsCausedPlainTuplesStep("the answer's facts", "the answer's event", gatedDocsWrites(r, "insert", "graph_tuples", func() string {
 				return docsAnswerStateTuples(request)
 			})),
 			docsGatedEventStep(r, "the approval's event", "artifact.approved"),

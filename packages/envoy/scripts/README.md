@@ -546,7 +546,7 @@ cd packages/envoy && LEGION_TEST_PG_DSN=... bash scripts/project-secrets-check.s
 | Caller | What passes |
 | --- | --- |
 | PRIV's pod (`legion-priv-worker`, mapped to PRIV for carol by its exchange entry) | its trade is `named` with `["PRIV"]`; after `agent-secrets enroll --pod --service legion-priv`, `PRIV_KEY` and `PUB_KEY` are granted |
-| carol's session listing PRIV (`AGENT_SECRETS_PROJECTS=PRIV`) on the stack's machine, which no machine registration names | avenue F's refusal (`machine_not_registered` at the trade, `MACHINE_NOT_REGISTERED` at enrollment); before F's check exists, only a `person`-scope token with `["PRIV"]`, and both secrets granted. The line says which branch ran |
+| carol's session listing PRIV (`AGENT_SECRETS_PROJECTS=PRIV`) on the stack's machine, which no machine registration names | Before F's check, the trade returns the developer-box refusal (`invalid_target` naming `PRIV`), and enrollment grants both secrets. With avenue F's check, the trade returns `machine_not_registered` and enrollment returns `MACHINE_NOT_REGISTERED`. |
 | alice's session listing PRIV | her trade is refused (her person cannot see PRIV) and her enrollment is refused `PROJECT_NOT_VISIBLE` |
 | carol's session naming nothing | `PUB_KEY` granted, `PRIV_KEY` denied `project-not-named` |
 | the machine's own session | its trade names no project, `PUB_KEY` granted, `PRIV_KEY` denied `project-not-named` |
@@ -1440,9 +1440,8 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   user sits in, the clients' own (`$G` on a hub with no private project). Every server
   `--hub-statefulset` names (its pods, `<name>-<ordinal>`, as each server names itself) and every
   `--hub-server` must answer every page, and no other server may. Each connection must end its
-  name with its build, or with its build and then `privacy-required`, which a listener in required
-  privacy mode keeps last: `legion@<commit>`, judged by GitHub's compare of `--new-form-commit`
-  with that commit, or `@sjawhar/<plugin>@<version>`, judged by its release tag
+  name with its build: `legion@<commit>`, judged by GitHub's compare of `--new-form-commit` with
+  that commit, or `@sjawhar/<plugin>@<version>`, judged by its release tag
   (`pi-envoy-v<version>`; `claude-envoy-v<version>` for claude-envoy and codex-envoy). A build
   behind or beside the commit makes it false; a connection that names no build, a server that does
   not answer, a census that moved between its pages (a count that changed, or a page that does not
@@ -2219,7 +2218,7 @@ cd packages/envoy && COVERAGE_SCALE_SCRATCH=/scratch COVERAGE_SCALE_SERVE=1 DISP
 
 At S, once the corpus is loaded, analyzed, its issues' sources recorded and the corpus checked, and before the window indexes are built again or anything is counted,
 the test closes every connection to that scale's database and copies it (`create database <name>_serve template <name> strategy file_copy`).
-The load ran with its tables' triggers off, so the copy holds the corpus with every vector and no row of `search_coverage_filled`, `search_coverage_counts`, `search_coverage_deltas` or `search_coverage_issues`:
+The load ran with its tables' triggers off, so the copy holds the corpus with every vector and no row of `search_coverage_project_filled`, `search_coverage_project_counts`, `search_coverage_project_deltas` or `search_coverage_issues`:
 `done_at` is unset, as the first deploy of the counts finds production.
 On a connection of its own, closed before the test goes on, it makes the copy what a production database is beside that:
 autovacuum on `embeddings` as the migrations leave it, every session committing synchronously,

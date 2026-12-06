@@ -192,8 +192,8 @@ var errHolderUnjudged = errors.New("claim holder was not covered by the liveness
 // ago, so the two can disagree by that much and only this one decides a write.
 //
 // It must be called with nothing held: it is a cross-service HTTP call of up to five seconds,
-// and each process's pool is bounded (store.sharedPoolSize), so a connection held across it is
-// one fewer for that process's other requests, and a row lock held across it stalls every
+// and each process's request pool is bounded (store.requestPoolSize), so a connection held across
+// it is one fewer for that process's other requests, and a row lock held across it stalls every
 // process that writes the issue. An unreachable or unconfigured listener is a 503, never
 // "unknown, therefore free" — Dispatch does not hand one session's work to another on a
 // transport error, which is also why only the read answers "unknown" and goes on. Only a
@@ -754,6 +754,12 @@ func (s *server) claimIssue(w http.ResponseWriter, r *http.Request) {
 // /api/v1/issues/{key}/claim and PUT /api/v2/issues/{key}/claim. A claim its holder sends again
 // keeps the claim as it stands and writes nothing, which is the no-op rule of the /api/v2 PUT
 // (dispatch://INFRA-4071/spec R8: a claim's holder is the caller who set it).
+//
+// A claim made in a session's name is refused, 403 SESSION_OUTSIDE_PROJECT, when that session does
+// not see the issue's project (refuseSessionOutsideIssue): the claimant is sent what a person tells
+// the issue (the outbox's addClaimantRoute). It is read before the claim's cycle, which writes
+// nothing until it decides; an issue the caller does not see answers no project here and is the
+// missing issue that cycle answers.
 func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input claimIssueInput) {
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -766,6 +772,12 @@ func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input clai
 		return
 	}
 	key := r.PathValue("key")
+	if actor.Kind == "session" {
+		if err := s.refuseSessionOutsideIssue(r.Context(), key, actor.ID, "claim this issue"); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	rule := personRule{override: input.Force, forcible: true}
 	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged judgement) (claimChange, error) {
 		if before.ClosedAt != nil {

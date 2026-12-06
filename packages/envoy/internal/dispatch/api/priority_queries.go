@@ -13,9 +13,10 @@
 // statement (priorityReadQuery) reads the issues that advance each of those priorities from
 // priority_members (priorityStoredMemberTerms), and answers the counts, the newest event under
 // each priority and the two fault lists from those rows, as four jsonb columns of one row. Until
-// the fill of priority_members has recorded itself done, and at a cut, the statement reads the
-// `advances` relations of those priorities and walks the issues that advance each of them once
-// (priorityReadWalkQuery, priorityMemberTerms) instead: readPriorities says which.
+// the fill of priority_members has recorded itself done, at a cut, and for a viewer that does not
+// read every row (priorityMembersSeen), the statement reads the `advances` relations of those
+// priorities and walks the issues that advance each of them once (priorityReadWalkQuery,
+// priorityMemberTerms) instead: readsPriorityMembers says which.
 //
 // A summary, /api/v1's `?summary=true` and /api/v2's limit=0 with no include=fault_issues
 // (listPrioritiesV2), answers the two fault counts alone, so its one statement
@@ -38,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // priorityInFlightStatuses are the four statuses work is running in, which is what the first
@@ -92,8 +94,9 @@ const (
 
 // priorityMemberTerms are the issues that advance each live priority ($1, the live priority ids),
 // walked: the terms of a `with recursive` that both statements of the read open with until the
-// fill of priority_members has recorded itself done, and at a cut (priorityReadWalkQuery,
-// prioritySummaryWalkQuery). priorityStoredMemberTerms read the same rows from priority_members.
+// fill of priority_members has recorded itself done, at a cut, and for every viewer off the fast
+// path, as readsPriorityMembers answers (priorityReadWalkQuery, prioritySummaryWalkQuery).
+// priorityStoredMemberTerms read the same rows from priority_members.
 //
 // `members_seed` is the `advances` relation of every live priority as it stands now, one row per
 // (issue, priority): the newest tuple of each pair, kept when it asserts the relation. It is
@@ -156,11 +159,11 @@ var priorityMemberWalk = prioritystore.AdvancesMemberWalk(priorityMemberChildren
 
 // priorityStoredMemberTerms are priorityMemberTerms read from the stored membership rather than
 // walked: the terms of a `with recursive` that both statements of the read open with once the fill
-// of priority_members has recorded itself done (readPriorities). priority_members holds one row for
-// each (priority, issue) pair the walk reaches whose issue exists, kept by the triggers on the
-// walk's two sources in the transaction of each write (migrations 20261203101732 and
-// 20261203101733), and `own` where the issue's own newest tuple for the pair asserts it, which is
-// the walk's seed.
+// of priority_members has recorded itself done, except at a cut and for every viewer off the fast
+// path (readPriorities, readsPriorityMembers). priority_members holds one row for each (priority,
+// issue) pair the walk reaches whose issue exists, kept by the triggers on the walk's two sources
+// in the transaction of each write (migrations 20261203101732 and 20261203101733), and `own` where
+// the issue's own newest tuple for the pair asserts it, which is the walk's seed.
 //
 // `members` is each pair of a live priority ($1), read once and materialized, as the walk's
 // `members` is: every part of the full read takes its rows. `members_seed` is its rows whose issue
@@ -368,13 +371,13 @@ var priorityReadQuery = `with recursive ` + priorityStoredMemberTerms + `, ` + p
 	), ` + priorityReadParts
 
 // priorityReadWalkQuery is the same full read over the walk (priorityMemberTerms), which
-// readPriorities sends until the fill of priority_members has recorded itself done and at a cut.
-// Its `member_issue` is the issues row of each member issue alone: the join of the distinct keys
-// of `members` to issues, which the planner hashes from one read of issues, with the same
-// `collate "C"` on the keys and the distinct below the join so the generic plan sizes the join
-// from the keys it is given. Its `unplaced` reads issues in a scan of its own, of the open issues
-// in flight, each tested against `members` in an anti-join. Every other term is the stored read's
-// (priorityReadParts).
+// readPriorities sends until the fill of priority_members has recorded itself done, at a cut, and
+// for every viewer off the fast path (readsPriorityMembers). Its `member_issue` is the issues row
+// of each member issue alone: the join of the distinct keys of `members` to issues, which the
+// planner hashes from one read of issues, with the same `collate "C"` on the keys and the distinct
+// below the join so the generic plan sizes the join from the keys it is given. Its `unplaced` reads
+// issues in a scan of its own, of the open issues in flight, each tested against `members` in an
+// anti-join. Every other term is the stored read's (priorityReadParts).
 var priorityReadWalkQuery = `with recursive ` + priorityMemberTerms + `, ` + priorityMemberIssueTerm + ` as materialized (
 		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at,
 		       i.closed_at, i.last_seq, i.last_event_at, i.last_event_at_seq
@@ -525,25 +528,25 @@ var prioritySummaryQuery = `with recursive ` + priorityStoredMemberTerms + `, op
 // listing's `?moved=true` (issueSummaryJoins) both splice, so the two answer the same cells for
 // one issue. An issue whose events do not reach back to the move answers both null.
 //
-// The lateral walks the partial index events_backlog_moves (migration 20261125131100), whose
-// predicate is the lateral's own conditions on the event, backwards from the issue's newest move
-// and stops at the first row, so a read costs the issues it is asked for rather than the table.
-// gate, where it is not empty, is a condition the read runs under at all; it is written against
-// the request's parameters and the outer issue alone, so the planner makes it a one-time filter
-// above the index scan and a row it is false for reads no event.
+// The move is read by dispatch_issue_backlog_move (plan D6, form F2, migration 20261129182417),
+// given the key of the issue the statement read under row security: it walks the partial index
+// events_backlog_moves (migration 20261125131100), whose predicate is the move's own conditions
+// on the event and applies ->> and @>, which are not leakproof, so under row security only the
+// owner reads it. The function walks it backwards from the issue's newest move and stops at the
+// first row, so a read costs the issues it is asked for rather than the table. gate, where it is
+// not empty, is a condition the read runs under at all; it is written against the request's
+// parameters and the outer issue alone, and the `offset 0` keeps it in the lateral's own
+// subquery, so the planner makes it a one-time filter above the function and a row it is false
+// for reads no event.
 func backlogMoveLateral(issue, gate string) string {
 	if gate != "" {
-		gate += `
-			and `
+		gate = `
+			where ` + gate
 	}
 	return `left join lateral (
-			select e.created_at, e.actor
-			from events e
-			where ` + gate + `e.issue_key = ` + issue + `.key and e.type = 'issue.updated'
-				and e.payload->'changed' @> '"status"'::jsonb
-				and e.payload->>'status' in (` + sqlStringList(priorityBacklogStatuses) + `)
-			order by e.seq desc
-			limit 1
+			select move.created_at, move.actor
+			from public.dispatch_issue_backlog_move(` + issue + `.key) move` + gate + `
+			offset 0
 		) moved on true`
 }
 
@@ -560,15 +563,17 @@ type priorityMembersRead struct {
 	rereadAt atomic.Int64
 }
 
-// priorityMembersFilled answers whether readPriorities reads the stored membership: whether the
-// fill of priority_members has recorded itself done (store.PriorityMembersFillDone) and the read is
-// of the present. A read at a cut keeps the walk, since priority_members holds the membership now
-// and no shadow gives it at a cut (asof). The server reads the fill's record once and keeps a true
-// answer for the life of the process, so a filled deployment pays no read of it per request. A
-// false answer it reads again at most once a priorityMembersReread, on the first request after
-// that, so a process started before the fill finished turns to the stored membership within a
-// second of the finish. A read of the record that fails answers false, since the walk answers right
-// on any store, and the next read after priorityMembersReread tries again.
+// priorityMembersFilled answers whether a read may take the stored membership as far as the fill
+// goes (readsPriorityMembers): whether the fill of priority_members has recorded itself done
+// (store.PriorityMembersFillDone) and the read is of the present. A read at a cut keeps the walk,
+// since priority_members holds the membership now and no shadow gives it at a cut (asof). The
+// server reads the fill's record once and keeps a true answer for the life of the process, so a
+// filled deployment pays no read of it per request. A false answer it reads again at most once a
+// priorityMembersReread, on the first request after that, so a process started before the fill
+// finished turns to the stored membership within a second of the finish. A read of the record that
+// fails answers false, since the walk answers right on any store, and the next read after
+// priorityMembersReread tries again. The record is the deployment's machinery, read as the
+// server's own work on the system store whatever viewer ctx carries.
 func (s *server) priorityMembersFilled(ctx context.Context) bool {
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		return false
@@ -581,7 +586,7 @@ func (s *server) priorityMembersFilled(ctx context.Context) bool {
 	if now < at || !s.priorityMembers.rereadAt.CompareAndSwap(at, now+int64(priorityMembersReread)) {
 		return false
 	}
-	done, err := s.deps.Store.PriorityMembersFillDone(ctx)
+	done, err := s.deps.System.PriorityMembersFillDone(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("dispatch: read whether the priority_members fill is finished; the priorities read walks the issues until a read answers", "error", err)
@@ -594,24 +599,52 @@ func (s *server) priorityMembersFilled(ctx context.Context) bool {
 	return done
 }
 
+// priorityMembersSeen answers whether every row of priority_members is the read's to take: ctx
+// carries no viewer, so the read is the server's own work, which runs as the owner on the system
+// pool (store.WithSystemWork), or is refused before any SQL (store.ErrNoViewer); or its viewer reads
+// every row by the fast path (model.Viewer.ReadsEveryRow), an open viewer while no project is
+// private, the one reader of the request role that priority_members' policy passes. priority_members
+// is computed as the owner over every issue, so it holds a pair the walk under any other viewer
+// leaves out: a visible issue that takes a priority only through an issue above it that the viewer
+// does not see, such as a public child of a private parent. Every other viewer reads the walk,
+// which reads only the issues and tuples it sees, so no read tells it that a hidden issue advances a
+// priority.
+func priorityMembersSeen(ctx context.Context) bool {
+	viewer, ok := store.ViewerFrom(ctx)
+	return !ok || viewer.ReadsEveryRow()
+}
+
+// readsPriorityMembers answers whether a read of the present takes the `advances` membership from
+// priority_members, the one switch readPriorities and the issue listings (storedListing) read: its
+// reader sees every row of the table (priorityMembersSeen) and the fill has recorded itself done
+// (priorityMembersFilled). That reader is an open viewer while no project is private, or the
+// server's own work, since priority_members' policy passes its rows to the request role only on the
+// fast path: every other viewer reads no row of it, so the stored membership would tell it that no
+// issue advances a priority. Such a viewer, and every read at a cut, walks the issues and relations
+// it sees instead.
+func (s *server) readsPriorityMembers(ctx context.Context) bool {
+	return priorityMembersSeen(ctx) && s.priorityMembersFilled(ctx)
+}
+
 // readPriorities answers the whole body of GET /api/v1/priorities: the priorities in rank order,
 // the work under each, and the two faults, narrowed to `projects` where it is narrowed at all; and
 // how many live priorities there are, which a summary's empty list does not say and GET
 // /api/v2/priorities answers as its total.
 //
 // It is two round trips: prioritystore.List, then the one statement of the form asked for, which
-// takes the live priority ids and reads their member issues itself: from priority_members once the
-// fill has recorded itself done (priorityReadQuery, prioritySummaryQuery), and by the walk until
-// then and at a cut (priorityReadWalkQuery, prioritySummaryWalkQuery), as priorityMembersFilled
-// answers; a process's first read, and the first read a second after one that found the fill not
-// done, reads the fill's record before them. A summary reads no issue of a priority that has no
-// fault under it beyond the member issues, and fills no priority's row. A deployment that has
-// written no priority sends an empty list of ids, so the statement reads no member issue and every
-// open issue in flight is work under no priority.
+// takes the live priority ids and reads their member issues itself: from priority_members for a
+// reader that sees every row of it once the fill has recorded itself done (priorityReadQuery,
+// prioritySummaryQuery), and by the walk until then, at a cut and for every other viewer, which
+// reads no row of the table (priorityReadWalkQuery, prioritySummaryWalkQuery), as
+// readsPriorityMembers answers; a process's first read on the fast path, and the first read a
+// second after one that found the fill not done, reads the fill's record before them. A summary
+// reads no issue of a priority that has no fault under it beyond the member issues, and fills no
+// priority's row. A deployment that has written no priority sends an empty list of ids, so the
+// statement reads no member issue and every open issue in flight is work under no priority.
 func (s *server) readPriorities(ctx context.Context, projects []string, summary bool) (model.Priorities, int, error) {
-	read, summarize := priorityReadQuery, prioritySummaryQuery
-	if !s.priorityMembersFilled(ctx) {
-		read, summarize = priorityReadWalkQuery, prioritySummaryWalkQuery
+	read, summarize := priorityReadWalkQuery, prioritySummaryWalkQuery
+	if s.readsPriorityMembers(ctx) {
+		read, summarize = priorityReadQuery, prioritySummaryQuery
 	}
 	nodes, err := prioritystore.List(ctx, s.deps.Store.Pool)
 	if err != nil {

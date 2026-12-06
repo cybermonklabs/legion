@@ -82,8 +82,25 @@ const pullRequestURLPattern = `^https://github\.com/(` + refs.GitHubOwnerPattern
 // from a `pull_request` envelope carries GitHub's own spelling of the repository and a link is
 // read lowercased. Every read of the linked heads joins them so. In a read of the results path,
 // pull_request_heads is the relation its WITH list names (headsStatement), so the linked rows a
-// read-only caller reads carry its request's answers as the attributed rows do.
+// read-only caller reads carry its request's answers as the attributed rows do. Under row security
+// no index serves lower(h.repo), so each such read's relation holds the stored rows linkedHeads
+// names alone (storedHeadsRelation), each read by its key, and the join is read again over them.
 const linkedHeadJoin = `join pull_request_heads h on lower(h.repo) = lower(l.repo) and h.number = l.number`
+
+// linkedHeads is the key of the stored row of each pull request linked_pulls names that the
+// caller's row security passes: dispatch_pull_request_head_of reads it through
+// pull_request_heads_repo_head's leading column by the same comparison as linkedHeadJoin, as the
+// owner, and applies the table's policy, given a pull request the issue's external links name,
+// which the statement read under row security (plan D6, group G).
+const linkedHeads = `select found.repo, found.number from linked_pulls l
+		cross join lateral public.dispatch_pull_request_head_of(l.repo, l.number) found`
+
+// attributedOrLinkedHeads is the key of each stored row attributed to issue $1, read by
+// pull_request_heads_issue_head under row security, and of each linkedHeads names: the stored rows
+// of a read of both arms.
+const attributedOrLinkedHeads = `select attributed.repo, attributed.number from public.pull_request_heads attributed
+		where attributed.issue_key = $1
+		union all ` + linkedHeads
 
 // LinkedPullRequest is one pull request an issue's external links name in a repository the
 // issue does not resolve to (linkedPullRequestTerms).
@@ -124,10 +141,12 @@ func (a *Attributor) LinkedPullRequests(ctx context.Context, q refs.Queryer, iss
 }
 
 // headAttributedQuery is HeadAttributedTo's statement: its first arm the attributed rows, read
-// through pull_request_heads_issue_head, and its second the linked ones, read through
-// pull_request_heads_repo_head (`lower(repo), head_sha`).
+// through pull_request_heads_issue_head, and its second the linked ones, read by the keys
+// linkedHeads finds through pull_request_heads_repo_head (`lower(repo), head_sha`). It reads the
+// stored rows alone, as a writer's read of the results path does (storedHeadsRelation), those
+// attributedOrLinkedHeads names.
 func headAttributedQuery(renames refs.Renames) string {
-	return `with recursive ` + linkedPullRequestTerms(renames) + `
+	return newHeadsStatement(headsText{terms: linkedPullRequestTerms(renames), statement: `
 	select exists (
 		select 1 from pull_request_heads
 		where issue_key = $1 and head_sha = $2 and state in ('open', 'merged')
@@ -135,7 +154,7 @@ func headAttributedQuery(renames refs.Renames) string {
 		select 1 from linked_pulls l
 		` + linkedHeadJoin + `
 		where h.head_sha = $2 and h.state in ('open', 'merged')
-	)`
+	)`, args: 2, keys: attributedOrLinkedHeads}).writer
 }
 
 // HeadAttributedTo reports whether sha is the head of an open or merged pull request that is
@@ -153,9 +172,10 @@ func (a *Attributor) HeadAttributedTo(ctx context.Context, pool *store.Pool, iss
 	return found, nil
 }
 
-// mergeInRead lists linked merged pull requests over the same stored or request-local heads.
+// mergeInRead lists linked merged pull requests over the same stored or request-local heads, its
+// stored rows those linkedHeads names.
 func mergeInRead(renames refs.Renames) headsStatement {
-	return newHeadsStatement(linkedPullRequestTerms(renames), mergeInQuery, 2, "")
+	return newHeadsStatement(headsText{terms: linkedPullRequestTerms(renames), statement: mergeInQuery, args: 2, keys: linkedHeads})
 }
 
 var mergeInQuery = `

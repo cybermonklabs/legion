@@ -677,6 +677,86 @@ test("API client sends project default repository requests to their route", asyn
   expect(JSON.parse(stub.requests[1]?.body as string)).toEqual({ repo: null });
 });
 
+test("project access writes use encoded paths and only PATCH sends the key", async () => {
+  const stub = stubFetch(({ path }) => {
+    if (path.endsWith("/token-id")) return new Response(null, { status: 204 });
+    if (path.endsWith("/tokens")) {
+      return Response.json({ items: [], total: 0, limit: 100, offset: 0 });
+    }
+    return Response.json({});
+  });
+  const api = createApiClient(stub.fetch);
+  const bounds = keyed("access-press");
+  const access = "/api/v1/projects/CORE/access";
+  const person = `${access}/people/alice%2Bwork%40example.com`;
+  const group = `${access}/groups/platform.ops`;
+  await api.getProjectAccess("CORE");
+  await api.patchProjectAccess("CORE", { owner: "alice+work@example.com" }, bounds);
+  await api.addProjectAccessPerson("CORE", "alice+work@example.com", bounds);
+  await api.removeProjectAccessPerson("CORE", "alice+work@example.com", bounds);
+  await api.addProjectAccessGroup("CORE", "platform.ops", bounds);
+  await api.removeProjectAccessGroup("CORE", "platform.ops", bounds);
+  await api.listProjectAccessTokens("CORE");
+  await api.revokeProjectAccessToken("CORE", "token-id", bounds);
+
+  expect(
+    stub.requests.map(({ init, path }) => [
+      init?.method ?? "GET",
+      path,
+      new Headers(init?.headers).get("Idempotency-Key"),
+    ])
+  ).toEqual([
+    ["GET", access, null],
+    ["PATCH", access, "access-press"],
+    ["PUT", person, null],
+    ["DELETE", person, null],
+    ["PUT", group, null],
+    ["DELETE", group, null],
+    ["GET", `${access}/tokens`, null],
+    ["DELETE", `${access}/tokens/token-id`, null],
+  ]);
+  expect(JSON.parse(String(stub.requests[1]?.body))).toEqual({ owner: "alice+work@example.com" });
+  expect(stub.requests.slice(2).every(({ body }) => body === undefined)).toBe(true);
+});
+
+test("the access group list follows each offset in order", async () => {
+  const stub = stubFetch(({ path }) => {
+    switch (path) {
+      case "/api/v1/access-groups":
+        return Response.json({ items: [{ name: "first" }], total: 3, limit: 1, offset: 0 });
+      case "/api/v1/access-groups?offset=1":
+        return Response.json({ items: [{ name: "second" }], total: 3, limit: 1, offset: 1 });
+      case "/api/v1/access-groups?offset=2":
+        return Response.json({ items: [{ name: "third" }], total: 3, limit: 1, offset: 2 });
+      default:
+        throw new Error(`Unexpected request: ${path}`);
+    }
+  });
+  const api = createApiClient(stub.fetch);
+  expect((await api.listAccessGroups()).map(({ name }) => name)).toEqual([
+    "first",
+    "second",
+    "third",
+  ]);
+  expect(stub.requests).toHaveLength(3);
+});
+
+test("the Access tab's token list reads more than one page", async () => {
+  const stub = stubFetch(({ path }) => {
+    const offset = path.endsWith("?offset=1") ? 1 : 0;
+    return Response.json({ items: [{ id: `token-${offset}` }], total: 2, limit: 1, offset });
+  });
+  const api = createApiClient(stub.fetch);
+  expect((await api.listProjectAccessTokens("CORE")).map(({ id }) => id)).toEqual([
+    "token-0",
+    "token-1",
+  ]);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v1/projects/CORE/access/tokens",
+    "/api/v1/projects/CORE/access/tokens?offset=1",
+  ]);
+});
+
 test("API client sends architecture source requests to their routes", async () => {
   const stub = stubFetch(() =>
     Response.json({ project: "CORE", repo: "legion/arch", branch: "main" })

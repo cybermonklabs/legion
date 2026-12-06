@@ -741,3 +741,48 @@ func TestPgPeopleStoreEndSubjectEndsOnlyTheAccountItNames(t *testing.T) {
 		t.Fatalf("EndSubject of no row: ended %t, %v; want false", ended, err)
 	}
 }
+
+// Every sign-in path stamps a pre-registered row without changing its member kind.
+func TestPgPeopleStoreFirstSignInKeepsPreRegisteredKind(t *testing.T) {
+	ctx := t.Context()
+	database := migratedEmptyStore(t)
+	people := NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	sessions := NewPgSessionStore(database.Pool)
+	logs := captureLogs(t)
+	for _, row := range []struct {
+		email  string
+		signIn func(context.Context, string) error
+	}{
+		{"header@example.com", people.Record},
+		{"pool@example.com", func(ctx context.Context, email string) error { return people.SignIn(ctx, email, "token") }},
+		{"workspace@example.com", func(ctx context.Context, email string) error {
+			return people.SignInSubject(ctx, email, "workspace-subject", "token")
+		}},
+	} {
+		t.Run(row.email, func(t *testing.T) {
+			if _, err := database.Pool.Exec(ctx, `insert into people (email, member_kind, signed_in_at) values ($1, 'restricted', null)`, row.email); err != nil {
+				t.Fatal(err)
+			}
+			if membership, found, err := people.Membership(ctx, row.email); err != nil || found || membership != (auth.PersonMembership{}) {
+				t.Fatalf("before first sign-in: membership %+v, found %t, error %v; want no membership", membership, found, err)
+			}
+			if err := row.signIn(ctx, row.email); err != nil {
+				t.Fatal(err)
+			}
+			if _, found, err := people.Membership(ctx, row.email); err != nil || !found {
+				t.Fatalf("after first sign-in: found %t, error %v; want membership", found, err)
+			}
+			var at time.Time
+			var kind string
+			if err := database.Pool.QueryRow(ctx, `select signed_in_at, member_kind from people where email = $1`, row.email).Scan(&at, &kind); err != nil || at.IsZero() || kind != "restricted" {
+				t.Fatalf("after first sign-in: timestamp %v, kind %q (%v); want sign-in timestamp and restricted", at, kind, err)
+			}
+			if _, found := sessionGeneration(t, sessions, row.email); found {
+				t.Fatal("first sign-in revoked sessions")
+			}
+		})
+	}
+	if strings.Contains(logs.String(), "another Google account") {
+		t.Fatalf("first sign-in logged a session revocation:\n%s", logs.String())
+	}
+}

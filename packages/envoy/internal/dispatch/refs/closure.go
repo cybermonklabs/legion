@@ -242,8 +242,10 @@ var linksOutQuery = sync.OnceValue(func() string {
 // their current blocks (document_blocks, by its primary key's document), and its asks, comments
 // and messages by the issue's key and their current blocks (itemBlockCurrent). Then it reads each
 // link table once for each kind of target, `to_kind = <kind> and to_id = any(<the ids of that
-// kind>)` (keys), through the table's index of targets (refs_to, block_refs_to_source,
-// ask_block_refs_to, comment_block_refs_to, message_block_refs_to), in a lateral that `offset 0`
+// kind>)` (keys), through the table's index of targets (refs_to, block_refs_to_source, and for an
+// item's links ask_block_refs_to_ask_id, comment_block_refs_to_comment_id and
+// message_block_refs_to_message_id, migrations 20261129165555 to 20261129165557, whose first two
+// columns are those of the older text indexes beside them), in a lateral that `offset 0`
 // keeps a nested loop keyed by the kind, as the out statement keeps its reads: a source block of
 // an item while it is current (itemBlockLinks, itemBlockCurrent), a block's pointer while
 // block_refs lists it (blockRefListed), and an item's own mention of a target that a block of
@@ -252,10 +254,13 @@ var linksOutQuery = sync.OnceValue(func() string {
 // Each link's source is reduced to its node: a document's block to its document and a block of
 // an item to the item. A source document, or a source block's document, is named by its ref_key,
 // read from artifacts by its id in a lateral that stops at its first row, as the out statement
-// names a document, so one naming pass serves both. Each link's target is reduced to the node it
-// counts as (targetNode), its via: the id a link to that node stores, the issue's key, a
-// document's ref_key or an item's uuid. The issue and its own content are left out (targets).
-// Its rows are one for each node, with the kinds of its links and its lowest via (oneRowPerNode).
+// names a document, so one naming pass serves both: a refs row's from_id is read as a canonical
+// uuid (uuidParam) and compared with the id itself, which artifacts' primary key serves under row
+// security, where the id cast to text calls uuid_out, which is not leakproof (form F1, plan D6).
+// Each link's target is reduced to the node it counts as (targetNode), its via: the id a link to
+// that node stores, the issue's key, a document's ref_key or an item's uuid. The issue and its own
+// content are left out (targets). Its rows are one for each node, with the kinds of its links and
+// its lowest via (oneRowPerNode).
 //
 // A link is read only where the acting person may see both its ends. Its target is one of the
 // targets they may see, each held to the predicate of its kind, so a node that links into content
@@ -296,7 +301,7 @@ var linksInQuery = sync.OnceValue(func() string {
 		byTarget(`r.from_kind, case when r.from_kind = 'artifact' then src.ref_key else r.from_id end, r.kind, r.to_kind, r.to_id`,
 			`refs r
 				left join lateral (
-					select a.ref_key from artifacts a where r.from_kind = 'artifact' and a.id::text = r.from_id limit 1
+					select a.ref_key from artifacts a where r.from_kind = 'artifact' and a.id = `+uuidParam(`r.from_id`)+` limit 1
 				) src on true`,
 			`not `+heldByABlock("r")),
 		byTarget(`'artifact', src.ref_key, r.kind, r.to_kind, r.to_id`,

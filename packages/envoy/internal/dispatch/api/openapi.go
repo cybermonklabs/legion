@@ -120,6 +120,8 @@ type openAPIEmitter struct {
 	rawFragments map[rawFieldKeyOf]map[string]any
 	// rawFieldsSeen is every rawFieldSchemas row a reflected field matched.
 	rawFieldsSeen map[rawFieldKeyOf]bool
+	// unservedSeen is every unservedFields row a reflected field matched.
+	unservedSeen map[rawFieldKeyOf]bool
 	// requestBodies are the Go types the document reflects as a request body and nowhere else,
 	// whose required set is the fields that tag themselves required rather than the fields Go's
 	// marshaller always writes (openAPIRequestBodyTypes).
@@ -139,6 +141,7 @@ func newOpenAPIEmitter(version apiVersion, routes []apiRoute) (*openAPIEmitter, 
 		schemaOwners:  map[string]reflect.Type{},
 		rawFragments:  map[rawFieldKeyOf]map[string]any{},
 		rawFieldsSeen: map[rawFieldKeyOf]bool{},
+		unservedSeen:  map[rawFieldKeyOf]bool{},
 		requestBodies: bodies,
 		schemas:       map[reflect.Type]map[string]any{},
 	}
@@ -181,6 +184,12 @@ func openAPIDocuments() (map[apiVersion]openAPIEmit, error) {
 	for key := range rawFieldSchemas {
 		if !v1.rawFieldsSeen[key] && !v2.rawFieldsSeen[key] {
 			failures = append(failures, fmt.Sprintf("rawFieldSchemas names %s, which is no field of "+
+				"any type either document describes: drop the row or name the field it meant", key))
+		}
+	}
+	for key := range unservedFields {
+		if !v1.unservedSeen[key] && !v2.unservedSeen[key] {
+			failures = append(failures, fmt.Sprintf("unservedFields names %s, which is no field of "+
 				"any type either document describes: drop the row or name the field it meant", key))
 		}
 	}
@@ -587,6 +596,14 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 	if !p.Processed {
 		return nil
 	}
+	// A field no answer carries is no property of the object: the document leaves it out, so no
+	// client is told of a member it will never read (unservedFields).
+	if key, carried := carrierKey(p); carried {
+		if _, unserved := unservedFields[key]; unserved {
+			e.unservedSeen[key] = true
+			return jsonschema.ErrSkipProperty
+		}
+	}
 	if named, key := e.rawFieldKey(p); named {
 		e.rawFieldsSeen[key] = true
 		if p.Field.Type != reflect.TypeOf(json.RawMessage{}) {
@@ -749,6 +766,20 @@ func openAPIAllowNullEnum(schema *jsonschema.Schema) {
 		return
 	}
 	schema.Enum = append(schema.Enum, nil)
+}
+
+// carrierKey is the unservedFields key of one property: the struct that carries it, the one that
+// declares the field or one that embeds it, and the property's json name, so one row leaves out a
+// field and the embedded one it shadows alike; false where the reflector names no such struct.
+func carrierKey(p jsonschema.InterceptPropParams) (rawFieldKeyOf, bool) {
+	if p.ParentSchema == nil || p.ParentSchema.ReflectType == nil {
+		return rawFieldKeyOf{}, false
+	}
+	carrier := openAPIStructOf(p.ParentSchema.ReflectType)
+	if carrier == nil {
+		return rawFieldKeyOf{}, false
+	}
+	return rawFieldKeyOf{Owner: carrier, Field: p.Name}, true
 }
 
 // rawFieldKey answers the rawFieldSchemas key of one property, the rawFieldKeyOf of the struct

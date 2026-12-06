@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // An issue's comment list and its activity feed are the two answers a dashboard tab reads again
@@ -37,6 +38,15 @@ import (
 // is what goes on the wire, and one shared entry would mean compressing on every gzip read or
 // expanding on every read without it, which is the work the cache exists to remove. The cost is
 // one body held twice at most, under a bound that holds whole answers anyway.
+//
+// Both shortcuts, the 304 under a validator of metadata and the kept bytes, are for a reader that
+// sees every project (model.Viewer.SeesEveryProject) alone. Any other reader's list holds what its
+// sight decides outside the list's own rows: each delivery to a session it does not see is masked
+// (maskCommentDeliveryReads, maskDeliveryEvents), and an ask event's referenced_by_count leaves out
+// the backlinks from projects it does not see (attachAskEventFields). Its sight moves with no
+// write that either validator reads - a session acts in another project, a project is made
+// private, an access list changes - so such a reader's list is read whole on every request and
+// goes out under a validator of its own bytes (sightBound, writeSightBoundListAnswer).
 
 // listAnswerCacheBytes bounds the answers kept here. 64 MiB holds the warm lists of a few
 // thousand issues at the size the trees make them, which is every list a deployment's readers
@@ -47,10 +57,11 @@ import (
 const listAnswerCacheBytes = 64 << 20
 
 // listAnswerEntryBytes is what one entry costs beyond the answer's buffer and the bytes of the
-// key's own strings: the map's slot, the list's element, the entry and the key inside it, and the
-// four string headers among them. It is a round number above what those come to on a 64-bit
-// build, because the figure it keeps honest is the memory a flood of tiny answers under keys a
-// caller chooses takes, and that flood is all entry and no answer.
+// key's own strings: the map's slot, the list's element and the entry (bytelru), the key held in
+// both the map's slot and the entry, each copy with the three string headers of route, owner and
+// etag, and the entry's slice header of the answer. It is a round number above what those come to
+// on a 64-bit build, because the figure it keeps honest is the memory a flood of tiny answers
+// under keys a caller chooses takes, and that flood is all entry and no answer.
 const listAnswerEntryBytes = 256
 
 // The lists kept here, each named by its route, so one issue's comment list and its activity
@@ -74,6 +85,9 @@ const (
 // which is as long as it likes to make it, so the bytes of the key are charged to the entry that
 // holds it (listAnswerEntrySize) and an answer for an owner no row holds is never kept at all
 // (writeListAnswer).
+//
+// It names no viewer: only a reader that sees every project is written a kept answer or keeps one
+// (sightBound), and such an answer is every such reader's.
 type listAnswerKey struct {
 	route string
 	owner string
@@ -183,6 +197,33 @@ func (s *server) writeListAnswer(w http.ResponseWriter, key listAnswerKey, encod
 		s.listAnswers.keep(key, body)
 	}
 	writeListAnswerBytes(w, gzipped, body)
+}
+
+// sightBound reports whether the request's viewer does not see every project, so that its list
+// answer holds what its sight decides (list_answers.go's header): such a reader takes neither
+// shortcut, the 304 under a validator of metadata or the kept bytes, and its list is read fresh and
+// written by writeSightBoundListAnswer.
+func sightBound(r *http.Request) bool {
+	viewer, ok := store.ViewerFrom(r.Context())
+	return ok && !viewer.SeesEveryProject()
+}
+
+// writeSightBoundListAnswer writes encoded, a list read fresh for a sight-bound reader
+// (sightBound), and keeps it under no key. On /api/v2 it sets no ETag, so the conditional-read
+// layer tags it with the hash of the bytes it sends and answers a reader that holds that tag 304
+// (tagAnswers). On /api/v1, where that layer is not mounted, it goes out under an ETag that hashes
+// its own bytes, closed with the lines every list ETag carries (listETag), and a reader whose
+// If-None-Match names that ETag is answered 304 (answerNotModified). On either version the
+// validator moves whenever the reader's sight changes what the answer holds.
+func (s *server) writeSightBoundListAnswer(w http.ResponseWriter, r *http.Request, encoded listAnswerBytes, trees bool) {
+	if requestAPIVersion(r) == apiV1 {
+		hash := sha256.New()
+		_, _ = hash.Write(encoded)
+		if answerNotModified(w, r, s.listETag(hash, trees)) {
+			return
+		}
+	}
+	writeListAnswerBytes(w, false, encoded)
 }
 
 // writePastListAnswer writes encoded as a list answer at cut, the comment list's or the feed's.

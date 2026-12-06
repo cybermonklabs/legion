@@ -18,23 +18,22 @@ package asof
 // delete renames the version its accepted suggestion named (renameAcceptedVersion,
 // api/comment_delete.go), and a post deleted after the cut reads at the cut as deleted, with no
 // part of its body (decision 14).
+//
+// It reads the document's row under the viewer's row security, and its events through owner-run
+// functions given the document's id alone (plan D6, form F2): dispatch_artifact_renamed_after,
+// which reads events_artifact_renamed as the owner, and dispatch_artifact_last_seq_at.
 func artifactsShadow(cut string) string {
 	return `select a.id as id,
 		a.issue_key as issue_key,
 		a.slug as slug,
-		coalesce((
-			select r.payload->>'previous_name' from public.events r
-			where r.type = 'artifact.renamed' and r.payload->'artifact'->>'id' = a.id::text
-				and r.created_at > ` + cut + `
-			order by r.id limit 1), a.name) as name,
+		coalesce((select r.previous_name from public.dispatch_artifact_renamed_after(a.id::text, ` + cut + `) r), a.name) as name,
 		a.kind as kind,
 		a.is_primary as is_primary,
 		a.created_by as created_by,
 		a.created_at as created_at,
 		a.project_key as project_key,
 		a.ref_key as ref_key,
-		coalesce((select e.seq from public.events e where e.artifact_id = a.id and e.created_at <= ` + cut + `
-			order by e.seq desc limit 1), 0) as last_seq,
+		coalesce((select l.seq from public.dispatch_artifact_last_seq_at(a.id, ` + cut + `) l), 0) as last_seq,
 		a.session_id as session_id,
 		a.role as role
 	from public.artifacts a

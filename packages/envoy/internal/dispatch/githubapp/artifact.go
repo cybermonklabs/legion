@@ -42,10 +42,15 @@ import (
 // shared limit holds it, it carries no token the rate reading counts, and it is noted nowhere. It
 // is one round trip of the same transport (oneTrip), so a redirect of storage's own is an error
 // that names its status alone, whatever its Location. Its errors name the artifact and never the
-// location, whose query is the signature that grants the read.
+// location, whose query is the signature that grants the read. A context held to a repository
+// (HoldToRepository) is refused with ErrHeldArtifactDownload before anything is sent, since this
+// download follows GitHub's redirect itself and no redirect policy holds it.
 func (c *Client) ArtifactZip(ctx context.Context, token, owner, repo string, id, limit int64) ([]byte, int, http.Header, error) {
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
+	}
+	if _, held := ctx.Value(heldRepositoryKey{}).(heldRepository); held {
+		return nil, 0, nil, fmt.Errorf("artifact %d of %s/%s: %w", id, owner, repo, ErrHeldArtifactDownload)
 	}
 	target := c.base + repoPath(owner, repo) + "/actions/artifacts/" + strconv.FormatInt(id, 10) + "/zip"
 	body, status, header, err := c.requestVia(ctx, c.oneTrip, c.TokenScope(token), http.MethodGet, target, "Bearer "+token, mediaTypeJSON, "", nil, responseLimit)

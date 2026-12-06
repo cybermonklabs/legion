@@ -1,0 +1,32 @@
+kind: Added
+body: |-
+  Dispatch writes the NATS key-value bucket `envoy_private_projects`, which every listener reads:
+  one key for each closing or private project, naming its Slack channels and the people who see it,
+  and `limited-members`, naming each limited member with every project the person sees. Every
+  access write that changes what the bucket holds (a change of an owner, an access list, a group or
+  a member's kind, and the start and end of a switch to private or back to public) writes it before
+  its transaction commits, and fails when that write fails: `503 PRIVATE_BUCKET_UNAVAILABLE` while
+  the hub refuses the bucket, Dispatch connects by an nkey seed, the hub does not answer within 5
+  seconds or the server's NATS is not connected, and `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, naming
+  both sizes, for a value larger than the hub's max payload. The closing state of a switch to
+  private writes the project's key before it sets `closing_since`, so the 60 seconds the switch
+  waits count from after that write. A write that changes nothing the bucket holds needs no NATS,
+  so a deployment with no closing or private project and no limited member writes no bucket and
+  has none. At its start, once NATS connects, and then every 15 seconds, the server makes the
+  bucket equal to its tables, writing nothing to a bucket that already is, and logs at ERROR what
+  it could not write, once for each run of failures.
+  So a bucket the hub lost comes back within 15 seconds: with each closing or private project's key
+  and `limited-members`, or, once this server process has seen the bucket, empty when the tables
+  hold neither, as a switch to public that finds no bucket also creates it. A process that has
+  never seen the bucket creates none. A Dispatch that connects by an nkey seed asks the hub for no
+  bucket at all: its reconcile reads the bucket as refused without sending a request, and any write
+  that must put or delete a key fails `503 PRIVATE_BUCKET_UNAVAILABLE`. With
+  `DISPATCH_NATS_DISABLED=1` no write writes the bucket.
+  **At deploy:** no route of this release makes a project private, so only a project whose stored
+  visibility is already private is closing or private; the first start of this Dispatch writes its
+  key, and its events then travel only in its private form. Dispatch's NATS user needs the right to
+  create and write `envoy_private_projects`, and each listener's the right to read it; the grants
+  `natsgrant` renders in this release name neither.
+time: 2026-11-29T14:49:20Z
+custom:
+    Issue: pr6268

@@ -305,9 +305,18 @@ func TestResponseShapes(t *testing.T) {
 			before: map[string]string{"error": "not found", "code": "NOT_FOUND"},
 		},
 		{
-			name:   "whoamiUser",
-			named:  whoamiUser{Kind: "user", Login: "alice", Scopes: scopes},
-			before: map[string]any{"kind": "user", "login": "alice", "scopes": scopes},
+			name:  "whoamiUser",
+			named: whoamiUser{Kind: "user", Login: "alice", Scopes: scopes, Admin: false, MemberKind: "full"},
+			// A map would sort the new fields among the original fields instead of appending them.
+			before: struct {
+				Kind       string   `json:"kind"`
+				Login      string   `json:"login"`
+				Scopes     []string `json:"scopes"`
+				Admin      bool     `json:"admin"`
+				MemberKind string   `json:"member_kind"`
+			}{
+				Kind: "user", Login: "alice", Scopes: scopes, Admin: false, MemberKind: "full",
+			},
 		},
 		{
 			name: "whoamiAgent",

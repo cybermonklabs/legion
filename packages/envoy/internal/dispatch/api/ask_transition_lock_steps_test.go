@@ -24,8 +24,11 @@ import (
 // its own store.RunWrite sends. The paths are:
 //
 //   - a person's answer of an open ask (closeAskTx, through the answer route): the issue's owner
-//     lock, then in the write phase the answerer's node, which the settle writes before the row it
-//     settles, the ask's row written, the ask.answered, and the answer's facts under it;
+//     lock, then in the write phase the answerer's node, which the settle writes as the owner
+//     before the row it settles, the ask's row written, the ask.answered, and the answer's facts
+//     under it: its values under the request role first, a plain insert, and then, as the owner,
+//     its facts to the answerer with the base attributes and the move of the answerer's node
+//     (graphstore.UncausedTuple.ToActor), which take no lock the path does not hold by then;
 //   - the close of an issue that holds an open ask (recordWithdrawnAsksTx, through the issue's
 //     PATCH): the issue's owner lock, then the ask's row written withdrawn, the ask.resolved, and
 //     the withdrawal's facts under it, which come before the issue.closed;
@@ -83,9 +86,13 @@ func runOwnerLockStep(issue *string) storeStep {
 
 // askAnswer is a person's answer of an open ask of the issue (closeAskTx), through its route. It
 // takes the issue's owner lock (requireOpenOwner), reads the ask under it, and plans its settle
-// (asks.PlanSettle); its write phase writes the answerer's node, held for the event, and then the
-// ask's row, queues the answer's part, then appends ask.answered and the answer's facts under it
-// (graphstore.QueueCaused). Each run answers an ask of its own, opened just before it.
+// (asks.PlanSettle); its write phase writes the answerer's node as the owner, held for the event,
+// and then the ask's row, queues the answer's part, then appends ask.answered and the answer's
+// facts under it (graphstore.QueueCaused). Those facts take graph_tuples first in the plain
+// insert of the answer's values, under the request role, so that is where the tuple append is
+// waited at; the owner's statement after it appends the facts to the answerer and states and moves
+// the answerer's node, on graph_tuples, which the path holds by then, and on the node's row, which
+// it has held since the node step. Each run answers an ask of its own, opened just before it.
 func (r *storeWriterRig) askAnswer() storeWriter {
 	return storeWriter{
 		name: "closeAskTx answering",
@@ -98,7 +105,7 @@ func (r *storeWriterRig) askAnswer() storeWriter {
 			},
 			askRowWrittenStep(),
 			eventAppendStep(),
-			tupleAppendStep(),
+			plainTupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			ask := decodeBody[model.Ask](t, created(t, "open the ask the run answers", dispatchRequest(t, r.handler, http.MethodPost,
@@ -139,8 +146,9 @@ func patchIssueSteps(issue *string) []storeStep {
 	return []storeStep{runOwnerLockStep(issue), askRowWrittenStep(), eventAppendStep(), plainTupleAppendStep()}
 }
 
-// plainTupleAppendStep is tupleAppendStep for a write that wrote no node, whose tuples graphstore
-// appends with a plain insert (queueAppend).
+// plainTupleAppendStep is tupleAppendStep for a write whose first tuple statement is graphstore's
+// plain insert (queueAppend): a write that wrote no node, and an answer, whose values go in under
+// the request role before the owner's statement of its facts to the answerer and of that node.
 func plainTupleAppendStep() storeStep {
 	step := tupleAppendStep()
 	step.at = plainTupleAppendStatement

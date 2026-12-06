@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The Dispatch OpenAPI documents describe `403 SESSION_OUTSIDE_PROJECT` and its
+  `503 ENVOY_UNAVAILABLE` on the writes that route an issue to a session, add a session to an ask's
+  followers, claim an issue in a session's name, mention a session or a role it holds, or send a
+  session a targeted message, in `/api/v1` and `/api/v2`. No field is added, removed or retyped.
+time: 2026-11-29T21:10:51Z
+custom:
+    Issue: INFRA-6668

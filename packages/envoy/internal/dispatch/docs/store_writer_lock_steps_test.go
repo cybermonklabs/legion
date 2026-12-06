@@ -447,8 +447,8 @@ func (r *docsWriterRig) settledVersion() docsWriter {
 // the fence row all the same, first in its write phase, since whether it writes a version is
 // decided only after the follow (lockSettlementFence). The ask's node is the settlement's first
 // write of graph_nodes and its row the first write of asks, so each is held as its table; the
-// session is new, so its node, which comes after the ask's in the same statement, is held as a row
-// another transaction inserted and has not committed.
+// session is new, so its node, which comes after the ask's in a node write of its own, is held as
+// a row another transaction inserted and has not committed.
 func (r *docsWriterRig) settledAsk() docsWriter {
 	return docsWriter{
 		name: "appendEvents",
@@ -637,9 +637,10 @@ func askRowStep() docsStep {
 
 // askerNodeStep is the node of the session that wrote the block a settlement opens an ask of, the
 // ask's author: createAskBlock's node write states it beside the ask's node (graphstore.AskFacts,
-// through AuthorFacts), in that one statement and after the ask's in ascending (kind, id), marked
-// for its cause, before the asks row. The follow after that row (asks.PlanFollowNewAsk) finds the
-// node there. It is one of the settlement's node rows, which the fence row comes before.
+// through AuthorFacts), in a node write of its own as the owner (graphstore.PlanAuthored) after the
+// ask's, in ascending (kind, id), marked for its cause, before the asks row. The follow after that
+// row (asks.PlanFollowNewAsk) finds the node there. It is one of the settlement's node rows, which
+// the fence row comes before.
 func askerNodeStep() docsStep {
 	return docsStep{
 		name: "the asker's node", order: docsNodeStep, fenced: true,

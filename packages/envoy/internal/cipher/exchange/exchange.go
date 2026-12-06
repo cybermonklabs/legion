@@ -1,10 +1,10 @@
 // Package exchange holds what the RFC 8693 token exchange decides with and every identity
 // provider shares: the claims a minted Dispatch access token carries — the session that is
 // writing, the person it acts for or the service it is, and its list of projects, either the one
-// its operator's entry names, the whole list a job's entry names, the one a restricted member's
-// machine login asked for, or the ones a trade acting as its person asked for, or none at all
-// for a token that only reads — and, beside them, the principal the session name belongs to; the
-// entries an operator lists; the rules every entry and every trade share (CheckGrant,
+// its operator's entry names, the whole list a job's entry names, the ones a trade acting as its
+// person asked for (a restricted member's machine login and Dispatch sign-in among them), or none
+// at all for a token that only reads — and, beside them, the principal the session name belongs
+// to; the entries an operator lists; the rules every entry and every trade share (CheckGrant,
 // Claims.Grant, EntryProjects, ResolveSession, ValidSession, ClaimString); and the sentinels a
 // refusal wraps.
 //
@@ -13,7 +13,8 @@
 // lists its entries as Listings; a Set is built once from every provider's listings and is then
 // immutable, and it decides the one trade no provider verifies: a dev box session's machine
 // credential, which no entry lists, because the person is the approver the credential already
-// records (Machine).
+// records (Machine). The token acts as that person; if Dispatch calls the approver a restricted
+// member, the token lives at most RestrictedLifetime.
 //
 // An entry of any provider that names a job list (JobProjects) names no person: the job's own
 // identity writes. Its token names that identity as its service — the account subject, the
@@ -57,8 +58,7 @@ import (
 // (ErrNoComputeEngine), run the machine where its entry allows (ErrMachineNotAllowed), of a
 // registration, leave an entry that fixes a session alone (ErrSessionFixed), ask for no project
 // but those an operator's entry gives (ErrProjectsFixed), ask for no project at all for a token
-// that names no person and no job list (ErrProjectsNoPerson), ask for exactly one project for a
-// restricted member's machine login (ErrRestrictedOneProject), or say what kind of member a
+// that names no person and no job list (ErrProjectsNoPerson), or say what kind of member a
 // machine login's approver is (ErrApproverKindUnknown).
 var (
 	ErrNoEntry           = errors.New("exchange: no entry lists this identity")
@@ -76,13 +76,6 @@ var (
 	ErrSessionFixed      = errors.New("exchange: the entry fixes the session name its tokens carry")
 	ErrProjectsFixed     = errors.New("exchange: the request names projects other than the one its entry gives")
 	ErrProjectsNoPerson  = errors.New("exchange: a token that names no person names no project")
-	// ErrRestrictedOneProject is a restricted member's machine login asking for no project or for
-	// several: its token is held to exactly one (Machine).
-	ErrRestrictedOneProject = errors.New("exchange: a restricted member's machine login names exactly one project")
-	// ErrRestrictedSignIn is a Dispatch sign-in whose person is a restricted member: its token
-	// acts in every project its person may reach (ProjectScopePerson), which a restricted member's
-	// token never does (Machine).
-	ErrRestrictedSignIn = errors.New("exchange: a restricted member's Dispatch sign-in is given no token")
 	// ErrApproverKindUnknown is a machine login's decision made with no word on what kind of
 	// member its approver is (ApproverUnknown), which no caller of this package means to make.
 	ErrApproverKindUnknown = errors.New("exchange: the machine login's approver is of no member kind the decision was told")
@@ -102,23 +95,22 @@ const (
 	// person, as it always has.
 	ApproverUnrestricted
 	// ApproverRestricted is a person an access list admitted from outside the deployment's
-	// sign-in domain, who sees only the projects that name them: their machine is held to one of
-	// them, named, for at most RestrictedLifetime.
+	// sign-in domain, who sees only the projects that name them. Their machine login and
+	// Dispatch sign-in act as their person for at most RestrictedLifetime.
 	ApproverRestricted
 )
 
-// RestrictedLifetime is the longest a restricted member's machine-login token lives, whatever
-// BROKER_ACCESS_TOKEN_SECONDS says when that is longer: 270 seconds. It bounds how long a person
-// taken off a project's access list keeps a token for it, with no revoke at all: every trade names
-// the project and is checked against Dispatch (projectaccess.Visible), so the last token minted
-// for it is minted on a check that read the broker's earlier answer that they see the project, at
-// most projectaccess.CacheTTL (30 s) after the removal, and since its lifetime counts from that
-// check's return and not from its mint (oauthstore.ExchangeSession.StartAccessLifetime), it ends
-// at most 30 + 270 = 300 seconds after the removal; the edge listener's live check closes its
-// socket within 25 seconds more, so the person keeps nothing of the project past 325 seconds
-// (TestARestrictedTokenEndsWithinTheBound holds the sum). Dispatch's revocation of the member's
-// machine logins, which it pays after the removal commits, ends their refresh and their tokens
-// sooner, never later.
+// RestrictedLifetime caps the access token from a restricted member's machine login or Dispatch
+// sign-in at 270 seconds, even if BROKER_ACCESS_TOKEN_SECONDS is longer. It bounds how long either
+// token can outlive removal from a project's access list. A trade may name no projects or several.
+// The exchange checks each project the trade names against Dispatch (projectaccess.DeveloperBoxAsOf,
+// which asks whether its person sees it before it reads the closing word).
+// The broker can use a cached answer that the person sees the project for at most
+// projectaccess.CacheTTL (30 seconds) after removal. The lifetime starts when the check returns,
+// not when the token is minted (oauthstore.ExchangeSession.StartAccessLifetime). The token thus
+// expires at most 300 seconds after removal for a project it lists. The edge listener's live
+// check closes its socket within another 25 seconds (TestARestrictedTokenEndsWithinTheBound).
+// Revoking the member's machine logins after the removal commits can end their tokens sooner.
 const RestrictedLifetime = 270 * time.Second
 
 // MaxSessionBytes is the longest session name a request may carry. A session name is written into
@@ -136,19 +128,17 @@ const (
 	// refuses the token: a Claims built by anything but this package's constructors has decided
 	// nothing, and 'no project named' must not read as 'no oversight'.
 	ProjectScopeUnset ProjectScope = iota
-	// ProjectScopeNamed is a token held to one project: one an operator's entry mapped, which acts
-	// for the entry's person, or as the account itself for an account entry naming no person,
-	// Claims.Projects holding the entry's one project or none for an account entry naming none;
-	// a job entry's whose list names one project (JobProjects), which names the job as its
-	// service and no person, Claims.Projects holding that one project, never none; and a
-	// restricted member's machine login's, which acts for that member, Claims.Projects holding
-	// the one project its trade asked for (Machine).
+	// ProjectScopeNamed is a token whose project comes from an operator's entry. It acts for
+	// the entry's person or as the account itself if the account entry names no person.
+	// Claims.Projects holds the entry's project, or none for an account entry naming none.
+	// A named job token (JobProjects) names the job as its service and no person.
+	// Its Claims.Projects holds the job entry's one project.
 	ProjectScopeNamed
 	// ProjectScopePerson is a token that acts as its person: Claims.Projects holds the projects
 	// its trade asked for, none or more, which the exchange holds to what Dispatch says that
-	// person may see before it mints (internal/cipher/oauth). It is what a person's own
-	// credential gets, a restricted member's machine login apart, and what a machine whose entry
-	// names neither a person nor a job list gets, with no project.
+	// person may see before it mints (internal/cipher/oauth). A person's own credential gets
+	// this scope, including a restricted member's machine login and Dispatch sign-in. A machine
+	// whose entry names neither a person nor a job list gets this scope with no project.
 	ProjectScopePerson
 	// ProjectScopeNone is a token that may write no project and names none: it holds the OAuth
 	// scope oauthwire.ScopeRead and nothing else, so it reads only the routes a resource server
@@ -216,17 +206,20 @@ type Claims struct {
 	// ProjectScopePublic, the latter a job entry's alone.
 	Scope ProjectScope
 	// Projects is the token's list of projects, sorted, each once: the entry's one project for a
-	// ProjectScopeNamed token (none for an account entry naming none) and a restricted member's
-	// machine login's one project, for a ProjectScopePerson token the projects its trade asked
-	// for, nil for none, the result entry's one project for a ProjectScopeResults token, whose
-	// results alone it writes, for a job entry's token its entry's whole list whatever the trade
-	// asked for (one project under ProjectScopeNamed, the private projects under
+	// ProjectScopeNamed token (none for an account entry naming none), for a ProjectScopePerson
+	// token the projects its trade asked for (a restricted member's machine login and Dispatch
+	// sign-in among them), nil for none, the result entry's one project for a ProjectScopeResults
+	// token, whose results alone it writes, for a job entry's token its entry's whole list
+	// whatever the trade asked for (one project under ProjectScopeNamed, the private projects under
 	// ProjectScopePublic, nil for none), and nil for a ProjectScopeNone token, which names no
 	// project. The slice is this Claims' own.
 	Projects []string
 	// Consented is non-nil only for a Dispatch sign-in, and names the consentable OAuth scopes
 	// its person approved. An empty slice is the deliberate approval of no scopes.
 	Consented []string
+	// DeveloperBox marks a token from a machine login's trade, a Dispatch sign-in's trade,
+	// or a person's sign-in on a machine, whatever its project scope.
+	DeveloperBox bool
 	// Job is whether a job entry made this decision, which Grant sets from the entry's job list
 	// (JobProjects.Listed), so a job's token names the entry's listed identity as its service, no
 	// person and the list's projects. Like Principal it is no claim of the minted token: the
@@ -285,10 +278,10 @@ type Claims struct {
 	// onto the stored session and an introspection answers it (oauthwire.ClaimCI), as it does Actor,
 	// so a resource server holds the token's writes to that run's commit and job.
 	CI *oauthwire.CIRun
-	// Lifetime is the longest the minted token may live, and is zero for every decision but a
-	// restricted member's machine login's, whose token lives at most RestrictedLifetime; zero
-	// leaves the broker's own BROKER_ACCESS_TOKEN_SECONDS. Like Principal it is no claim of the
-	// minted token: the provider shortens the token's expiry to it, never lengthens it.
+	// Lifetime caps the minted token for a restricted member's machine login or Dispatch sign-in
+	// at RestrictedLifetime. Zero leaves the broker's BROKER_ACCESS_TOKEN_SECONDS in effect.
+	// Like Principal it is not a claim of the minted token. The provider can use it to shorten
+	// the token's expiry, never to extend it.
 	Lifetime time.Duration
 }
 
@@ -543,28 +536,21 @@ func CheckGrant(where, person, project string, job JobProjects, session string, 
 // another's session name or under one an entry fixes. A Dispatch sign-in's principal is the
 // sign-in itself (below).
 //
-// A full member's token acts as its person, and says so: its scope is ProjectScopePerson, and it
-// carries the projects the trade asked for. A machine credential is a person's own identity on
-// their own machine, as their browser cookie and their personal token are: the person reaches
-// whichever projects they may reach, and the list says which of them this session works on, which
-// the exchange holds to what Dispatch says that person may see before it mints. Naming the scope
-// is what keeps a reader of an introspection answer from mistaking an empty list for a token no
-// project check applies to. kind is ApproverUnrestricted for that person, and for one Dispatch
+// The token acts as its person: its scope is ProjectScopePerson and it carries the projects
+// the trade asked for, which may be none, one or more.
+// The list says which projects the session works on. The exchange checks each against what
+// Dispatch says the person may see before it mints. The scope tells readers that the check applies
+// even to an empty list. kind is ApproverUnrestricted for a full member or a person Dispatch
 // holds no row for.
 //
-// A restricted member's token is held to one project instead (kind ApproverRestricted): an
-// outside person's agents act in the one project they work on and in nothing of the person's
-// own. Its scope is ProjectScopeNamed, which a resource server gives no scope of a person's own
-// (Dispatch's minting of personal tokens and its approvals among them), and it carries exactly
-// the one project the trade asked for, which the exchange then holds to what Dispatch says that
-// person sees; a trade asking for none or for several is refused, ErrRestrictedOneProject. It
-// lives at most RestrictedLifetime.
+// A restricted member's machine-login token or Dispatch sign-in token has the same scope and
+// list rules as a full member's. Both live at most RestrictedLifetime, which bounds how long
+// either token can outlive removal from a project's access list.
 //
 // consented is nil for a machine login, and for a Dispatch sign-in the scopes its person approved
 // (also when empty), which the claims carry as Consented: such a token acts as its person's
 // session with those scopes alone (the oauth package writes it as the consented project scope,
-// which a verifier reads under its person scope). So a restricted member's Dispatch sign-in is
-// refused, ErrRestrictedSignIn, never held to one project in a scope it cannot carry.
+// which a verifier reads under its person scope).
 //
 // A sign-in's claims hold oauthwire.ConsentedPrincipal of its person and its credential rather
 // than PersonPrincipal, so each sign-in is a principal of its own: a name its person's machine
@@ -591,20 +577,19 @@ func (s *Set) Machine(credential, approver, session string, projects []string, k
 	if consented != nil {
 		principal = oauthwire.ConsentedPrincipal(approver, credential)
 	}
-	claims := Claims{Session: name, Person: approver, Projects: slices.Clone(projects), Principal: principal}
+	claims := Claims{
+		Session:      name,
+		Person:       approver,
+		Projects:     slices.Clone(projects),
+		Principal:    principal,
+		DeveloperBox: true,
+	}
 	switch kind {
 	case ApproverUnrestricted:
 		claims.Scope = ProjectScopePerson
 	case ApproverRestricted:
-		if consented != nil {
-			return Claims{}, fmt.Errorf("%w: %s is a restricted member, whose machine's token is held to one project, and a Dispatch sign-in acts in every project its person may reach; sign in to Dispatch in a browser instead",
-				ErrRestrictedSignIn, approver)
-		}
-		if len(projects) != 1 {
-			return Claims{}, fmt.Errorf("%w: %s is a restricted member, who sees only the projects that name them, and the trade asked for %d; set AGENT_SECRETS_PROJECTS to the one project this session works on",
-				ErrRestrictedOneProject, approver, len(projects))
-		}
-		claims.Scope, claims.Lifetime = ProjectScopeNamed, RestrictedLifetime
+		claims.Scope = ProjectScopePerson
+		claims.Lifetime = RestrictedLifetime
 	default:
 		return Claims{}, fmt.Errorf("%w: %s's machine login was decided with member kind %d", ErrApproverKindUnknown, approver, int(kind))
 	}

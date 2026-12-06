@@ -37,7 +37,7 @@ assert_project_access() {
   if [[ "$want" == true ]]; then
     grep -q "project-access=http://127\.0\.0\.1:${kept_port} project-access-token=${work_dir}/broker-access-token\$" "$broker_log" ||
       fail "$label: the broker was not pointed at its own Dispatch's access routes with its own token"
-    grep -q "oidc-issuer=http://127\.0\.0\.1:${process_port[dev-oidc-issuer]} oidc-audience=dispatch oidc-accounts=${access_account} access-accounts=${access_account}\$" "$dispatch_log" ||
+    grep -q "oidc-issuer=http://127\.0\.0\.1:${process_port[dev-oidc-issuer]} oidc-audience=dispatch access-accounts=${access_account}\$" "$dispatch_log" ||
       fail "$label: Dispatch does not admit the broker's account to its access routes"
     # The airlock: the profiles file declaring the one kind priv, whose one host is the stand-in
     # host, by the way swap, and naming no profile, since PRIV_KEY is behind the kind by its own
@@ -55,7 +55,7 @@ assert_project_access() {
   else
     grep -q 'project-access= project-access-token=$' "$broker_log" ||
       fail "$label: a run without --project-access gave the broker a project-access client"
-    grep -q 'oidc-issuer= oidc-audience= oidc-accounts= access-accounts=$' "$dispatch_log" ||
+    grep -q 'oidc-issuer= oidc-audience= access-accounts=$' "$dispatch_log" ||
       fail "$label: a run without --project-access changed Dispatch's service-account settings"
     grep -q 'profiles= airlock-ca= airlock-proxy= airlock-resolve= airlock-dial=$' "$broker_log" ||
       fail "$label: a run without --project-access started the airlock"

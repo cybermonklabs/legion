@@ -270,7 +270,7 @@ func TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFive
 	// the handler the listener serves rather than a handler built for the test. consumers is nil,
 	// as it is in every test that builds the deps without session delivery: the unsubscribe
 	// route's refollow answers nothing for a session with no consumer.
-	registerV1Routes(mux, &listenerDeps{registry: registry, sessions: sessions}, "test-machine", logging.New("test"))
+	registerV1Routes(mux, &listenerDeps{registry: registry, sessions: sessions, delivery: allPublicDelivery()}, "test-machine", logging.New("test"))
 
 	roleKV := registryRoleKV(t, registry)
 	for _, testCase := range cases {
@@ -427,7 +427,7 @@ func TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotARea
 	mux := http.NewServeMux()
 	// The route is registered as main registers it, so the request goes through the mux and the
 	// handler the listener serves rather than one built for the test.
-	registerV1Routes(mux, &listenerDeps{registry: registry, sessions: sessions}, "test-machine", logging.New("test"))
+	registerV1Routes(mux, &listenerDeps{registry: registry, sessions: sessions, delivery: allPublicDelivery()}, "test-machine", logging.New("test"))
 
 	roleKV := registryRoleKV(t, registry)
 	claimRoles(t, registry, sessionID, onRecordRole)

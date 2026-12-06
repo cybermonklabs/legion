@@ -358,6 +358,7 @@ packages/envoy:
       - internal/dispatch/cipher
       - internal/dispatch/testlimits
       - internal/dispatch/model
+      - internal/dispatch/deliverymask
       - internal/dispatch/accesslog
       - internal/dispatch/accesslog/accesslogtest
       - internal/dispatch/searchorigin
@@ -466,6 +467,7 @@ packages/envoy:
       - internal/kvchunk/kvchunktest
       - internal/logtest
       - internal/ordertest
+      - internal/keyordertest
       - internal/pgmigrate/cmd/edited-migrations
       - internal/redirects
       - internal/smoke/systemroots

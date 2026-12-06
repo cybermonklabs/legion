@@ -18,23 +18,25 @@ import (
 // pooledDocumentHandler serves a Dispatch API whose pool is maxConns wide and whose documents
 // settle after settle, and returns the document service so a test can evict or settle a room.
 func pooledDocumentHandler(t *testing.T, maxConns int32, settle time.Duration) (http.Handler, *docs.Service) {
-	handler, service, _ := pooledDocumentHandlerWith(t, maxConns, settle, nil)
+	handler, service, _, _ := pooledDocumentHandlerWith(t, maxConns, settle, nil)
 	return handler, service
 }
 
 // pooledDocumentHandlerWith lets a test wrap the document service the API sees, so it can hold
 // one document call open while it arranges the rest of the pool. The service's shutdown at the
 // test's end is waited for with one bound, the test binary's deadline (testwait.Receive): a
-// shutdown a loaded machine runs slowly passes, and one that never returns fails by name.
+// shutdown a loaded machine runs slowly passes, and one that never returns fails by name. It
+// answers the system store, maxConns wide, which the document service runs on, and the server's
+// request store, opened beside it no wider (storetest.Request), which the routes run on.
 func pooledDocumentHandlerWith(
 	t *testing.T,
 	maxConns int32,
 	settle time.Duration,
 	wrap func(*docs.Service) docs.API,
-) (http.Handler, *docs.Service, *store.Store) {
+) (http.Handler, *docs.Service, *store.Store, *store.Store) {
 	t.Helper()
 	var service *docs.Service
-	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
+	handler, database, deps, _ := newInteractionServer(t, func(database *store.Store) docs.API {
 		config := database.Pool.Config().Copy()
 		config.MaxConns = maxConns
 		database.Pool.Close()
@@ -57,7 +59,7 @@ func pooledDocumentHandlerWith(
 		}
 		return service
 	})
-	return handler, service, database
+	return handler, service, database, deps.Store
 }
 
 func TestConditionalEditFloodDoesNotStarveSmallPool(t *testing.T) {

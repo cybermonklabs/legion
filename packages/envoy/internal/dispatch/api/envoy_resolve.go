@@ -11,19 +11,20 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Dispatch's Envoy listener client is a cross-service HTTP call bounded only by its five
-// second timeout (internal/dispatch/envoy/client.go), and each Dispatch process serves every
-// request it takes from its own pool of store.sharedPoolSize connections. A listener call made
-// while a transaction is open therefore holds one of them - and the rows that transaction
-// locked, which the other processes' requests wait on too - for as long as the listener takes
-// to answer, so that many concurrent ones empty the pool and stall every unrelated Dispatch
-// request until the listener replies. A listener restart, which happens on every listener
-// deploy, is enough to trigger it.
+// second timeout (internal/dispatch/envoy/client.go), and each Dispatch process runs the
+// statements of every request it takes on its own request pool of store.requestPoolSize
+// connections. A listener call made while a transaction is open therefore holds one of them - and
+// the rows that transaction locked, which the other processes' requests wait on too - for as long
+// as the listener takes to answer, so that many concurrent ones empty the pool and stall every
+// unrelated Dispatch request until the listener replies. A listener restart, which happens on
+// every listener deploy, is enough to trigger it.
 //
 // So no listener call runs with a transaction or a pooled connection held, and this file is
 // the one place the shape is spelled, for that call and for any other slow read a write
@@ -146,14 +147,14 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, d
 	} else {
 		target, err = s.deps.Envoy.SessionIncludingStopped(ctx, route.ID)
 		if errors.Is(err, dispatchenvoy.ErrNotFound) {
-			return route.ID, "", noLiveSessionPrefix + " " + route.ID
+			return route.ID, "", deliverymask.NoLiveSessionPrefix + " " + route.ID
 		}
 	}
 	if err != nil {
 		return "", "", deliveryErrorText(err)
 	}
 	if target.State == dispatchenvoy.StateGone {
-		return target.SessionID, target.Title, noLiveSessionPrefix + " " + target.SessionID
+		return target.SessionID, target.Title, deliverymask.NoLiveSessionPrefix + " " + target.SessionID
 	}
 	if !advertisesDelivery(target, delivery) {
 		return target.SessionID, target.Title,
@@ -195,14 +196,6 @@ const listenerNotConfiguredText = "envoy listener: ENVOY_URL is not configured"
 // answered (dispatchenvoy.ErrUnreachable): a connection refused, reset or timed out, or an outage
 // status (a 408, a 429, a 502, 503 or 504, any other 5xx but the listener's own 500).
 const listenerUnreachablePrefix = "envoy listener: "
-
-// noLiveSessionPrefix begins the failure a delivery records when the listener holds no live
-// session under the id it names, which follows it after a space: resolveDeliveryTarget writes it
-// for no entry and no record and for a record the registry calls gone, and the listener's send
-// words its own 404 the same way (cmd/listener/api.go). sendResolvedDelivery records it bare for
-// a target that names no session. retryableDeliveryFailure, a mention's session pin
-// (resolveMentionTarget) and Dispatch's own queueing (mayQueueForUnknownSession) read it.
-const noLiveSessionPrefix = "no live session"
 
 // listenerAnsweredPrefix begins the failure deliveryErrorText records for every other
 // dispatchenvoy.ErrUnavailable: a status the listener chose, such as the 401 it gives a token it
@@ -258,14 +251,16 @@ const (
 // 408, a 429 or a 5xx but 500, but never listenerNotConfiguredText), a receipt timeout, a send
 // whose store the listener could not confirm (storeUnconfirmedText), or the listener holding no
 // record of the session yet - "no live session", as the registry read is recorded and as the
-// send's own 404 words it - and an account token Dispatch could not present
-// (listenerAccountTokenPrefix), which the next try reads again. A receipt timeout and an
+// send's own 404 words it - an account token Dispatch could not present
+// (listenerAccountTokenPrefix), which the next try reads again, and a read of the session's sight
+// that failed (sightUnreadPrefix), which the next try makes again. A receipt timeout and an
 // unconfirmed store are safe to repeat because the retry carries the same idempotency key, which
 // the listener recognises as a repeat (DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts).
 // Anything else is the listener's answer - a session that does not take this mode, a send it
 // refused, a status it chose such as a 401 for a token it refuses or a 500 for a record it cannot
 // decode (listenerAnsweredPrefix) - which no successor answers differently, and the attempt
-// settles with it at once.
+// settles with it at once; so does a send withheld from a session that does not see the
+// delivery's project (deliverymask.ProjectWithheldPrefix).
 //
 // It reads the recorded text rather than the error behind it because a resumed mention's first
 // try sends with the resolve error its row already holds (mentionResolutionFor), which survives
@@ -278,7 +273,8 @@ func retryableDeliveryFailure(failure string) bool {
 		failure == storeUnconfirmedText,
 		strings.HasPrefix(failure, listenerUnreachablePrefix),
 		strings.HasPrefix(failure, listenerAccountTokenPrefix),
-		strings.HasPrefix(failure, noLiveSessionPrefix):
+		strings.HasPrefix(failure, sightUnreadPrefix),
+		strings.HasPrefix(failure, deliverymask.NoLiveSessionPrefix):
 		return true
 	}
 	return false
@@ -421,7 +417,7 @@ func (r *takeoverRetry) again(ctx context.Context, failure string) bool {
 // resumed attempt's frame goes under the key its earlier frame went under whichever mode either
 // was sent in (claimCommentDeliveryAttempt). A targeted message's key is mode-scoped, so a retry
 // there in another mode may not ride that row at all: it settles the stranded attempt and opens
-// an attempt of its own (deliverMessageResuming).
+// an attempt of its own (deliverMessageWith).
 type attemptClaim struct {
 	attempt   int
 	claimedAt time.Time
@@ -476,14 +472,13 @@ func receiptError(failure *string) string {
 // receipt from the row, stating what the reply recorded rather than what this send reported -
 // so every attempt carries exactly one receipt and that receipt agrees with its row.
 //
-// stated queues what the attempt states in the node and tuple store in the batch that appends the
-// receipt, right after the receipt: the node of the session a sent attempt reached
-// (graphstore.QueueReached), caused by the receipt as the id sequence left it
-// (graphstore.LatestEvent), as a comment's node is caused by the event that stored it. The
-// receipt and the facts are one statement batch, so the store costs the settle no statement of
-// its own. It runs only where settle itself wrote the row; an owed receipt the answered branch
-// appends states nothing, the reply that answered the attempt having written its own facts. A
-// settle that states nothing passes nil.
+// reached is what the attempt states in the node and tuple store, appended with the receipt by
+// appendSettleReceipt: the callback that queues the node of the session a sent attempt reached
+// under the receipt (graphstore.QueueReached), as a comment's node is caused by the event that
+// stored it. It is read only where settle itself wrote the row; an owed receipt the answered
+// branch appends states nothing, the reply that answered the attempt having written its own
+// facts. A settle that states nothing passes nil, and a closure returns nil for an attempt that
+// reached nobody so appendSettleReceipt appends the receipt alone.
 func settleDeliveryAttempt[T any](
 	ctx context.Context,
 	s *server,
@@ -491,7 +486,7 @@ func settleDeliveryAttempt[T any](
 	settle func(context.Context, pgx.Tx) (T, error),
 	answered func(context.Context, pgx.Tx) (row T, mine bool, replyID *string, err error),
 	answeredReceipt func(T) model.Event,
-	stated func(b *store.WriteBatch, attempt T) error,
+	reached func(attempt T) func(b *store.WriteBatch, cause int64) error,
 ) (T, error) {
 	var zero T
 	tx, err := s.begin(ctx)
@@ -526,16 +521,12 @@ func settleDeliveryAttempt[T any](
 		// owner is the one locked above.
 		attempt, receipt = settled, answeredReceipt(settled)
 	}
-	var event model.Event
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		if err := s.deps.Events.QueueAppend(b, receipt, func(written model.Event) { event = written }); err != nil {
-			return err
-		}
-		if stated == nil || !wrote {
-			return nil
-		}
-		return stated(b, attempt)
-	}); err != nil {
+	var stated func(b *store.WriteBatch, cause int64) error
+	if reached != nil && wrote {
+		stated = reached(attempt)
+	}
+	event, err := s.appendSettleReceipt(ctx, tx, receipt, stated)
+	if err != nil {
 		return zero, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -543,4 +534,22 @@ func settleDeliveryAttempt[T any](
 	}
 	s.publish(ctx, event)
 	return attempt, nil
+}
+
+// appendSettleReceipt appends a delivery settle's receipt and, under it, what reached queues: the
+// node of the session the attempt reached, which graphstore.QueueReached writes only for an
+// attempt the listener took, sent or queued (model.DeliveryTaken), that named a session. A nil
+// reached appends the receipt alone, so a pending or failed settle (or one naming no session)
+// takes no owner switch under a viewer that does not see every project. Where the request's viewer
+// may not see every project (model.Viewer.SeesEveryProject), graph_nodes' policy may hide or refuse
+// that session, so the node is written as the owner, caused by the receipt's id: the bookkeeping
+// of the caller's own send. Otherwise - no viewer, or one that sees every project - the receipt
+// and the node are one statement batch, so the store costs the settle no statement of its own
+// (appendEventStating).
+func (s *server) appendSettleReceipt(ctx context.Context, tx pgx.Tx, receipt model.Event, reached func(b *store.WriteBatch, cause int64) error) (model.Event, error) {
+	if reached == nil {
+		return s.appendEvent(ctx, tx, receipt)
+	}
+	viewer, ok := store.ViewerFrom(ctx)
+	return s.appendEventStating(ctx, tx, receipt, ok && !viewer.SeesEveryProject(), reached)
 }

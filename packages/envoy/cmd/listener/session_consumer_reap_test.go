@@ -64,7 +64,7 @@ func newSessionConsumerReapRig(t *testing.T) *sessionConsumerReapRig {
 	waitForSessions(t, sessions)
 	logger := logging.NewWithWriter("test", io.Discard)
 	delivery, err := connectSessionDelivery([]string{url},
-		inactiveThresholdFor(sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval), client, logger)
+		inactiveThresholdFor(sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval), client, allPublicView(), sessions, logger)
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}
@@ -77,7 +77,7 @@ func newSessionConsumerReapRig(t *testing.T) *sessionConsumerReapRig {
 	}
 	t.Cleanup(consumers.Close)
 	mux := http.NewServeMux()
-	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery}
+	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery, delivery: allPublicDelivery()}
 	registerV1Routes(mux, deps, "test-machine", logger)
 	return &sessionConsumerReapRig{sessions: sessions, delivery: delivery, deps: deps, consumers: consumers, mux: mux, now: now}
 }

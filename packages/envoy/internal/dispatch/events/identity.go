@@ -60,18 +60,26 @@ func QueueOpenedEventIDs(ctx context.Context, b *pgx.Batch, askIDs []string, int
 }
 
 // openedEventTypes are the events of an ask that OpenedEventIDs takes the lowest id of, as a SQL
-// list.
+// list: the predicate of the partial index events_ask_payload_id (migration 0030), which
+// dispatch_ask_opened_event_ids (migration 20261203222830) writes out in its body at the present.
 const openedEventTypes = `('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')`
 
-// openedEventIDsStatement is the query both halves run at the present, $1 the ask ids. The
-// partial index events_ask_payload_id (migration 0030) serves it, and that index's `type in (...)`
-// list mirrors this one.
+// openedEventIDsStatement is the query both halves run at the present, $1 the ask ids: the lowest
+// id of each ask's events of openedEventTypes, from dispatch_ask_opened_event_ids, an owner lookup
+// given the ids of the asks the statement read under row security (plan D6, form F2). Under row
+// security the payload's ->> is not leakproof, so no index condition serves a read of events by
+// the id in their payload: the request role would read every event of openedEventTypes and test
+// its payload after the policy. The function reads events_ask_payload_id as its owner, keyed by
+// the ids. Each ask is read by its id under the viewer's row security (asks_pkey), as
+// asof.AskEventsAtCut reads it at a cut, so an id that is no uuid, or that names no ask the viewer
+// reads, names no event.
 const openedEventIDsStatement = `
-		select payload->>'id', min(id)
-		from events
-		where type in ` + openedEventTypes + `
-		  and payload->>'id' = any($1)
-		group by payload->>'id'
+		select o.ask, o.id
+		from public.dispatch_ask_opened_event_ids(array(
+			select k.id::text
+			from (select distinct u.id from unnest($1::text[]) as u(id)) u
+			cross join lateral (select case when pg_input_is_valid(u.id, 'uuid') then u.id::uuid end as uuid offset 0) u_id
+			join asks k on k.id = u_id.uuid)) o
 	`
 
 // openedEventIDsQuery is the query both halves run under ctx, $1 the ask ids:

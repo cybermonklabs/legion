@@ -60,7 +60,8 @@ func storeRouter(t *testing.T, database *store.Store) http.Handler {
 		SigningKey: testSigningKey,
 		People:     people,
 		Identity:   identity.HeaderIdentity{People: people},
-		Store:      database,
+		Store:      storetest.Request(t, database),
+		System:     database,
 		Docs:       documents,
 		Events:     broker,
 		Lifetime:   t.Context(),
@@ -242,8 +243,11 @@ func TestWhoamiRefusesWhenItCannotReadTheEventHead(t *testing.T) {
 		"a router with no store": func(*testing.T) AppContextOptions { return AppContextOptions{} },
 		"a database that stopped answering": func(t *testing.T) AppContextOptions {
 			database := storetest.Open(t)
+			// The request store opens beside the system store before it stops answering, and the
+			// system store closes it with itself.
+			request := storetest.Request(t, database)
 			testwait.Returns(t, "the database pool to close before whoami reads the event head", database.Pool.Close)
-			return AppContextOptions{Store: database}
+			return AppContextOptions{Store: request, System: database}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

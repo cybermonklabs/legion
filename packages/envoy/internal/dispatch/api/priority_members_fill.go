@@ -26,8 +26,12 @@ const priorityMembersFillRetry = 30 * time.Second
 // cursor row (`priority_members_fill for update`), holding no connection between batches. Two
 // processes running at boot therefore serialize batch by batch, share the remaining cursor range
 // without repeating work, and both exit as soon as `done` reads true.
+//
+// It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
+// statements under it run on the system pool whatever context its caller hands it (plan D3), so
+// the fill reads every issue and writes the whole projection as the owner.
 func RunPriorityMembersFill(ctx context.Context, database *store.Store) {
-	runPriorityMembersFillOn(ctx, clock.Real(), database)
+	runPriorityMembersFillOn(store.WithSystemWork(ctx), clock.Real(), database)
 }
 
 // runPriorityMembersFillOn is RunPriorityMembersFill with its retry wait on c, so a test can

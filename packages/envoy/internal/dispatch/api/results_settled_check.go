@@ -24,12 +24,12 @@ import (
 // Verification document of the set holds — or one that is not a `check` block — is 400
 // UNKNOWN_CHECK.
 //
-// caller is the one project the request's credential names, empty for a credential that names
-// none. Such a caller does not see a check of an issue of a private project that the credential
-// does not name, so resolveCheck leaves out each such check before it counts the matches (seenBy):
-// a private check alone is 400 UNKNOWN_CHECK, the answer of a check that does not exist, and a
-// 409 CHECK_AMBIGUOUS names no issue that the caller does not see.
-func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, value string) (resolvedCheck, error) {
+// The scope is the recording issue and every issue above it, read as the owner
+// (refs.IssueAncestors), and the checks are read under the request's viewer. A check of an issue
+// whose project the viewer does not see is left out before the matches are counted (seenBy),
+// whatever the credential lists: such a check alone is 400 UNKNOWN_CHECK, the answer of a check
+// that does not exist, and a 409 CHECK_AMBIGUOUS names no issue that the viewer does not see.
+func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, value string) (resolvedCheck, error) {
 	ancestors, err := refs.IssueAncestors(ctx, q, issueKey)
 	if err != nil {
 		return resolvedCheck{}, err
@@ -85,9 +85,7 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	if err != nil {
 		return resolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)
 	}
-	if caller != "" {
-		found = seenBy(caller, found, func(match matchedCheck) (string, bool) { return match.project, match.private })
-	}
+	found = seenBy(ctx, found, func(match matchedCheck) (string, bool) { return match.project, match.private })
 	if len(found) == 0 {
 		return resolvedCheck{}, unknownCheck(value)
 	}

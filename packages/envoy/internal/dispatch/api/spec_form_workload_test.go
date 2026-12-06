@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/cputest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -15,9 +16,12 @@ import (
 )
 
 // countingQueryer is q with a count of the statements a judgment sends through it, each statement
-// of a batch among them.
+// of a batch among them, and each statement sent on a transaction it opens (Begin).
 type countingQueryer struct {
-	q          queryer
+	q interface {
+		queryer
+		Begin(context.Context) (pgx.Tx, error)
+	}
 	statements int
 }
 
@@ -34,6 +38,45 @@ func (c *countingQueryer) Query(ctx context.Context, sql string, args ...any) (p
 func (c *countingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	c.statements += batch.Len()
 	return c.q.SendBatch(ctx, batch)
+}
+
+// Begin opens a transaction on q, as the pool it stands for opens one, whose statements count as
+// the judgment's too: a rule the judgment reads as the owner (store.AsOwner, refs.IssueAncestors's
+// walk) runs in a transaction store.AsOwnerIn opens on the queryer it is handed, since a role
+// switch lasts only for its transaction.
+func (c *countingQueryer) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := c.q.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &countingTx{Tx: tx, counter: c}, nil
+}
+
+// countingTx is a transaction countingQueryer opened, counting each statement sent on it into
+// that queryer's count. Its begin and its end are no statement of the judgment's.
+type countingTx struct {
+	pgx.Tx
+	counter *countingQueryer
+}
+
+func (c *countingTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	c.counter.statements++
+	return c.Tx.QueryRow(ctx, sql, args...)
+}
+
+func (c *countingTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	c.counter.statements++
+	return c.Tx.Query(ctx, sql, args...)
+}
+
+func (c *countingTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	c.counter.statements++
+	return c.Tx.Exec(ctx, sql, args...)
+}
+
+func (c *countingTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	c.counter.statements += batch.Len()
+	return c.Tx.SendBatch(ctx, batch)
 }
 
 // levelTwoWorkGrowth is how many times the work of a judgment may grow when its document grows

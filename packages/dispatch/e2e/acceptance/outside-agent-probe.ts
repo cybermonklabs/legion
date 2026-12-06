@@ -18,8 +18,8 @@
  *  never opened. It prints no token, no proof and no secret value.
  *
  *  Commands:
- *    whoami                  GET /api/v1/whoami at Dispatch, with its kind, owner, project and
- *                            scopes.
+ *    whoami                  GET /api/v1/whoami at Dispatch, with its kind, owner, project,
+ *                            project_scope and scopes.
  *    interest <topic>        POST /v1/interests/subscribe for the session's own agent subject and
  *                            <topic>; an admitted topic is unsubscribed again.
  *    publish <topic>         POST /v1/messages/publish of <topic>.
@@ -625,6 +625,7 @@ async function main(): Promise<void> {
         kind: read("kind") ?? null,
         owner: read("owner") ?? null,
         project: read("project") ?? null,
+        project_scope: read("project_scope") ?? null,
         scopes: read("scopes") ?? null,
       });
       return;

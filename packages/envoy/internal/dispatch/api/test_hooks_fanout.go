@@ -50,9 +50,11 @@ const (
 	// "OWNG"), a conditional edit's admission's (docs.conditionalEditQueueLockNamespace, "QUEU"),
 	// a person's marks' (personMarksLockNamespace, "MARK"), the issue dependencies'
 	// (lockProjectIssueDependencies), the deployment's own issue dependencies'
-	// (lockDeploymentIssueDependencies) and the boot's repository rename pass's
-	// (store.repoRenameLockNamespace, "RNAM"). The second key is the listening connection's
-	// backend pid, which no other live connection has, so two processes' keys never meet.
+	// (lockDeploymentIssueDependencies), the boot's repository rename pass's
+	// (store.repoRenameLockNamespace, "RNAM") and the session projects fill's
+	// (access.sessionProjectsFillLockNamespace, "SESP"). The second key is the listening
+	// connection's backend pid, which no other live connection has, so two processes' keys never
+	// meet.
 	testHookLockNamespace int32 = 0x484F4F4B
 	// testHookTimeout bounds a call: the wait for this process's own listener, and then for every
 	// other process's acknowledgement. A hook's own work - closing streams, or quiesce's flush of
@@ -174,7 +176,7 @@ func (f *testHookFanout) dial(ctx context.Context) (*pgx.Conn, error) {
 	f.key = 0
 	clear(f.partial)
 	f.mu.Unlock()
-	conn, err := f.server.deps.Store.Pool.Listener(ctx)
+	conn, err := f.server.deps.System.Pool.Listener(ctx)
 	if err != nil {
 		return nil, err
 	}

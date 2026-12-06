@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Every read of the graph answers only the nodes the acting person may see. A node carries that
@@ -20,12 +21,12 @@ import (
 // behind it cannot disagree: a row the count includes is a row the list shows.
 //
 // nodeRegistry (below) is the registry: one entry per node kind, the loader that reads its
-// nodes, and every read binds its predicate through VisibleKind, VisibleEnd or VisibleKindRow
-// rather than writing a test of its own. Every kind answers the same rule - the store's row for
-// the node says whether the acting person may see it (visibleWhere) - so an entry carries no
-// rule of its own: being a key of the registry is what makes a read of the kind bind that rule
-// rather than answer false. The one thing kinds differ in is how the from side of an edge spells
-// an artifact, which VisibleEnd rewrites (artifactStoreAddress).
+// nodes, and every read binds its predicate through VisibleKind, VisibleKindKeyed, VisibleEnd or
+// VisibleKindRow rather than writing a test of its own. Every kind answers the same rule - the
+// store's row for the node says whether the acting person may see it (visibleWhere) - so an
+// entry carries no rule of its own: being a key of the registry is what makes a read of the kind
+// bind that rule rather than answer false. The one thing kinds differ in is how the from side of
+// an edge spells an artifact, which VisibleEnd rewrites (artifactStoreAddress).
 // TestEveryNodeKindAnswersAVisibilityPredicate holds the registry's keys to the node kinds the
 // store resolves, in both directions, and holds every read's own SQL to predicates this file
 // rendered.
@@ -108,9 +109,16 @@ func resolvedNodeKinds() []string {
 // the id the from side of an edge carries into the id `graph_nodes` keys the node by, which every
 // other kind spells the same. Only an artifact differs: an edge names it by uuid where it writes
 // one and by ref_key where it is written at, and the store holds it under the ref_key its
-// `dispatch://` address spells.
+// `dispatch://` address spells. The uuid column is compared as itself with expr read as a
+// canonical uuid, the one spelling an edge writes, through artifacts' primary key: compared as
+// text, its cast calls uuid_out, which is not leakproof, so under row security no index served it
+// and the request role read artifacts whole for every edge (form F1, plan D6). The uuid is read in
+// a sub-select run with offset 0 and joined as a plain column, since expr is a column of the
+// enclosing row and PostgreSQL holds a cast or a pattern test of such a column leaky in the
+// lookup's own condition, as it holds one of the table's own column.
 func artifactStoreAddress(expr string) string {
-	return `(select store_artifact.ref_key from artifacts store_artifact where store_artifact.id::text = ` + expr + `)`
+	return `(select store_artifact.ref_key from (select ` + store.CanonicalUUID(expr) + ` as id offset 0) addressed
+		join artifacts store_artifact on store_artifact.id = addressed.id)`
 }
 
 // VisibilityMarker opens every predicate the registry renders and names the kinds that
@@ -150,6 +158,24 @@ func VisibleKind(kind, address, param string) string {
 		return "false"
 	}
 	return VisibilityMarker + kind + ` */` + visibleWhere(`'`+kind+`'`, address, param)
+}
+
+// VisibleKindKeyed is VisibleKind with the author rule (visibleHeldRow) in the lookup's
+// condition rather than its select list. The lookup answers false for a hidden node and no row
+// otherwise; coalesce makes both a visible node and a missing node visible.
+//
+// The planner charges the author rule's calls for each row a scan would examine, making a
+// primary-key lookup cheaper even on a small graph. This matters when the enclosing read probes
+// one node for each of many rows, as the comment arm of a search at a cut does. address must be
+// a plain column of the enclosing read: a non-leakproof expression there prevents the id from
+// serving as an Index Cond under row security. The author rule runs after the table's policy.
+// The lookup stays a scalar subquery for the reason visibleWhere is one.
+func VisibleKindKeyed(kind, address, param string) string {
+	if _, held := nodeRegistry[kind]; !held {
+		return "false"
+	}
+	return VisibilityMarker + kind + ` */coalesce((select false from graph_nodes visible_node where visible_node.kind = '` + kind +
+		`' and visible_node.id = ` + address + ` and not ` + visibleHeldRow("visible_node", param) + `), true)`
 }
 
 // VisibleEnd is the predicate over an end of an edge, whose node kind is a column rather than a
@@ -195,14 +221,15 @@ func VisibleKindRow(kind, alias, param string) string {
 	return VisibilityMarker + kind + ` */` + visibleHeldRow(alias, param)
 }
 
-// visibleHeldRow is the body both of those render: the row itself says whether the acting
-// person may see the node, with no read of the table to find it.
+// visibleHeldRow is the test of one `graph_nodes` row: the row itself says whether the acting
+// person may see the node. VisibleRow and VisibleKindRow render it over a row a read already
+// holds, with no read of the table to find it, and VisibleKindKeyed in the condition of its read.
 func visibleHeldRow(alias, param string) string {
 	return `(` + alias + `.visibility <> '` + graphstore.VisibilityAuthor +
 		`' or ` + graphstore.AuthorIsSQL(alias+`.made_by`, param) + `)`
 }
 
-// visibleWhere is the body every rendered predicate shares: the store's row for the node, if it
+// visibleWhere is the body VisibleKind and VisibleEnd render: the store's row for the node, if it
 // holds one, says whether the acting person may see it.
 //
 // It is a scalar subquery and not an `exists`, so the planner keeps it a sub-plan over the

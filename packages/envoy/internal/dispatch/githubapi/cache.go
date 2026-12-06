@@ -53,9 +53,15 @@ const (
 // an answer read with different credentials. The server uses one client for all these reads.
 var proxyResponses = newResponseCache()
 
+// responseKey names one kept answer, one shared read and one repository found with no
+// installation. held is whether the read is held to the repository its path names
+// (githubapp.HoldToRepository): a read that is not held follows GitHub's redirects, so its answer
+// to a path can come from the repository a redirect led to, and a held read neither shares it nor
+// joins its read. Every reader of one hold reads the same App data and shares the rest.
 type responseKey struct {
 	client *githubapp.Client
 	path   string
+	held   bool
 }
 
 type proxyResponse struct {

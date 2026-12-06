@@ -330,7 +330,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 				t.Fatalf("lapse the attempt's claim: %v", err)
 			}
 			for pass := range 2 {
-				if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+				if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 					t.Fatalf("sweep pass %d: %v", pass+1, err)
 				}
 				if sent := listener.answered(key); sent != 1 {
@@ -526,7 +526,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 		`, live, overtaken, unclaimed)
 		return tag.RowsAffected(), err
 	})
-	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatal(err)
 	}
 	at.requireRestamped(t, "the sweep's pass", 3)
@@ -567,7 +567,7 @@ func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runMaintenanceSweepOn(ctx, ticks, database.Pool, MaintenanceSweepInterval, leases, served.resumeOwedDeliveries)
+		runMaintenanceSweepOn(store.WithSystemWork(ctx), ticks, database.Pool, MaintenanceSweepInterval, leases, served.resumeOwedDeliveries)
 	}()
 	// The loop's first pass is one interval after its start, on the clock the test moves.
 	first := start.Add(MaintenanceSweepInterval)
@@ -817,7 +817,7 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 		"attempts left pending":          unsendable,
 	}
 	for pass := range 2 {
-		if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+		if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 			t.Fatalf("sweep pass %d: %v", pass+1, err)
 		}
 		if keys := keysOf(sends); !slices.Equal(keys, want) {
@@ -828,7 +828,7 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 			t.Fatalf("after sweep pass %d: %v, want %v", pass+1, got, wantSettled)
 		}
 	}
-	undeliverable, full, err := served.undeliverableDeliveries(context.Background())
+	undeliverable, full, err := served.undeliverableDeliveries(store.WithSystemWork(context.Background()))
 	if err != nil {
 		t.Fatalf("read what the pass cannot send: %v", err)
 	}
@@ -880,7 +880,7 @@ func TestTheDeliverySweepSendsTheAttemptItFoundOwed(t *testing.T) {
 			values ($1, 'session:s1', 2, 'btw', 's1', 'pending', now() - interval '5 minutes', now() - interval '5 minutes')
 		`, comment)
 		before := keysOf(sends)
-		if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+		if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 			t.Fatal(err)
 		}
 		// Every attempt of one mention sends under its one key - the mention's target and the
@@ -922,7 +922,7 @@ func TestTheDeliverySweepSendsTheAttemptItFoundOwed(t *testing.T) {
 			values ($1, 1, 'steer', 's1', 'pending', now() - interval '10 minutes', now() - interval '10 minutes', '{"kind":"user","id":"alice"}'),
 			       ($1, 2, 'steer', 's2', 'pending', now() - interval '5 minutes', now() - interval '5 minutes', '{"kind":"user","id":"alice"}')
 		`, message)
-		if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+		if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 			t.Fatal(err)
 		}
 		if targets := sends.targets(); !slices.Equal(targets, []string{"s2"}) {
@@ -996,7 +996,10 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 	issue := createTestIssue(t, handler, "STUCK", "A mention that is gone")
 	gone := rig.strandMentions(issue, 1, "10 minutes", false)
 	ctx := context.Background()
-	owed, _, err := served.undeliverableDeliveries(ctx)
+	// The pass is the maintenance sweep's, on the context cmd/dispatch marks as the server's own
+	// work (RunMaintenanceSweep).
+	sweep := store.WithSystemWork(ctx)
+	owed, _, err := served.undeliverableDeliveries(sweep)
 	if err != nil || len(owed) != 1 {
 		t.Fatalf("the pass reads %v (%v), want the one attempt whose mention is gone", owed, err)
 	}
@@ -1015,7 +1018,7 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 	}
 	settled := make(chan settle, 1)
 	go func() {
-		ok, err := served.settleUndeliverableMention(ctx, owed[0])
+		ok, err := served.settleUndeliverableMention(sweep, owed[0])
 		settled <- settle{settled: ok, err: err}
 	}()
 	if early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the sweep's settle", settled); answered {

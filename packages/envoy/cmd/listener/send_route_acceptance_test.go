@@ -73,7 +73,7 @@ func budgetRouteDeps(t *testing.T, client *bus.Client, fake *clocktest.Fake, liv
 	for _, id := range live {
 		rig.register(t, id, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + id})
 	}
-	return &listenerDeps{client: client, registry: rig.registry, sessions: rig.sessions, clock: fake}
+	return &listenerDeps{client: client, registry: rig.registry, sessions: rig.sessions, clock: fake, delivery: allPublicDelivery()}
 }
 
 // serveRecorded serves one request through a handler built over a logger of its own and returns

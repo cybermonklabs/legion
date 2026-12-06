@@ -129,8 +129,8 @@ func startOutbox(t *testing.T, deps Deps, timers clock.Clock) (stop func()) {
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: deps.Store, Publisher: acceptingPublisher{}, Broker: events.NewBroker(),
-			Listen: deps.Store.Pool.Listener, Clock: timers,
+			Store: deps.System, Publisher: acceptingPublisher{}, Broker: events.NewBroker(),
+			Listen: deps.System.Pool.Listener, Clock: timers,
 		}).Run(ctx)
 	}()
 	return func() {
@@ -148,10 +148,10 @@ func publishedToSession(t *testing.T, deps Deps, issueKey, commentID, sessionID 
 	stop := startOutbox(t, deps, nil)
 	defer stop()
 	testwait.Until(t, "the outbox to publish every event of "+issueKey, func() (string, bool) {
-		unpublished := unpublishedEvents(t, deps.Store, issueKey)
+		unpublished := unpublishedEvents(t, deps.System, issueKey)
 		return fmt.Sprintf("%d events unpublished", unpublished), unpublished == 0
 	})
-	rows, err := deps.Store.Pool.Query(context.Background(), `
+	rows, err := deps.System.Pool.Query(context.Background(), `
 		select published_destinations from events
 		where issue_key = $1 and (payload->>'id' = $2 or payload->>'comment_id' = $2)
 	`, issueKey, commentID)
@@ -205,7 +205,7 @@ func TestAnAbandonedMentionIsDeliveredOnceByTheOutboxOrTheSweepNotBoth(t *testin
 	routeCopy := publishedToSession(t, deps, issue.Key, stranded.ID, "s1")
 
 	// Then the next process's delivery sweep runs.
-	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	waitForCommentDeliveries(t, database, stranded.ID, "no attempt pending", func(attempts []model.CommentDelivery) bool {
@@ -270,7 +270,7 @@ func TestAMentionInFlightAtAKillReachesItsSessionOnceAfterTheClaimLapses(t *test
 	landed.Body.Close()
 
 	routeCopy := publishedToSession(t, deps, issue.Key, inFlight.ID, "s1")
-	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	waitForCommentDeliveries(t, database, inFlight.ID, "no attempt pending", func(attempts []model.CommentDelivery) bool {
@@ -415,7 +415,7 @@ func TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails
 		})
 
 	swept := make(chan error, 1)
-	go func() { swept <- served.resumeOwedDeliveries(context.Background()) }()
+	go func() { swept <- served.resumeOwedDeliveries(store.WithSystemWork(context.Background())) }()
 	settledCommentDeliveriesOn(t, database, claimed.ID, clock, &calls)
 	if err := testwait.Receive(t, "the delivery sweep's pass to return", swept); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)

@@ -3,6 +3,10 @@ package refs
 import (
 	"context"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // ForgetDocument deletes what the reference tables hold for the document artifactID, inside the
@@ -32,24 +36,36 @@ import (
 // deletes (migration 20261117025906). The excerpt freshness is deleted in that same statement, so
 // the removal sends no statement more than it did before the table: its transaction runs inside
 // the xid window the removal route holds to (api's TestXidWindowRouteTable).
-func ForgetDocument(ctx context.Context, q Execer, artifactID string) error {
-	if _, err := q.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, artifactID); err != nil {
+//
+// The refs rows are deleted as the owner (store.AsOwner, in tx), as Replacement.Queue writes
+// them: a row whose far end the remover does not see is the document's too, and would otherwise
+// outlive it as a backlink its viewers read. The delete returns no row. The statement that settles
+// the queues and deletes the freshness runs under the remover's row security: the queues hold no
+// project's content, and reference_excerpt_freshness passes its row through the document, which
+// the remover sees.
+func ForgetDocument(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, artifactID)
+		return err
+	}); err != nil {
 		return fmt.Errorf("delete the references of the removed document %s: %w", artifactID, err)
 	}
-	if _, err := q.Exec(ctx, `
+	if _, err := tx.Exec(ctx, `
 		with grammar as (delete from refs_grammar_owed where id = $1::uuid),
 		freshness as (delete from reference_excerpt_freshness where artifact_id = $1::uuid)
 		delete from refs_forms_owed where kind = 'artifact' and id = $1::uuid
 	`, artifactID); err != nil {
 		return fmt.Errorf("settle the index owed by the removed document %s and delete its excerpt freshness: %w", artifactID, err)
 	}
-	return ClearExcerptBackoff(ctx, q, artifactID)
+	return ClearExcerptBackoff(ctx, tx, artifactID)
 }
 
 // DocumentIsCited answers whether any other node cites the document whose id is artifactID and
 // whose reference key is refKey, or a block of it. A removal reads it to refuse a document
 // somebody's text names (api.artifactIsUntouched), since the row it would delete is the row that
-// reference resolves to.
+// reference resolves to. The removal reads it as the owner (store.AsOwner, in its own
+// transaction): a citation the caller does not see still refuses the removal, and the `like` on
+// to_id keeps its index, which it would not under the request role's row security.
 //
 // Three tables hold a link by its target, and a citation of a document can be in any of them:
 // refs, where a document's, a comment's, a message's and an ask's question's own mentions are;

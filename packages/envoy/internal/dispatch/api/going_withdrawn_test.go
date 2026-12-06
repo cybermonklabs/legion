@@ -248,7 +248,7 @@ func TestGoingRunStillAnsweringAtTheDeleteSlipsNoFramePastIt(t *testing.T) {
 		stored:   make(chan error, 1),
 	}
 	rig := newGoingRoutesRig(t, answerer)
-	ctx := context.Background()
+	ctx := rig.asker
 	issue := createInteractionIssue(t, rig.handler, "GWH", "Where the answer reads", "The issue the comment is on.")
 	comment := createThreadComment(t, rig.handler, issue.Key, map[string]any{"body": "The " + phrase + " drifted."}, "alice")
 	answerer.rest = quotingFrames("comment", comment.ID, phrase)

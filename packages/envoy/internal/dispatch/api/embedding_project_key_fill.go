@@ -46,7 +46,11 @@ const embeddingProjectKeyFillRetry = 5 * time.Minute
 // (store.FillEmbeddingProjectKeys) and duty's "leased pass skipped" for each try that found the
 // lease held. It stops for good on the progress row not being there to read
 // (store.ErrEmbeddingProjectKeyProgressGone).
+//
+// It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
+// statements under it run on the system pool whatever context its caller hands it (plan D3).
 func RunEmbeddingProjectKeyFill(ctx context.Context, database *store.Store, leases duty.Leases) {
+	ctx = store.WithSystemWork(ctx)
 	runEmbeddingProjectKeyFillOn(ctx, clock.Real(), database, leases)
 }
 
