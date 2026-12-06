@@ -874,6 +874,15 @@ func main() {
 	// the API's merge-order check writes a merge order only for one of these repositories
 	// (api.Deps.MergeWindowRepos): a window that does not run enforces no order.
 	built.MergeWindowRepos = mergeWindow
+	// The window's rules observation of each of its repositories, which its reconcile and its
+	// evaluator write (delivery.WindowRulesSource): the API's merge-order check holds a merge_after
+	// write to it, and the evaluator's Load judges each pass's coverage by it (Snapshot.Coverage).
+	// None where the window does not run, where every nonempty merge order is refused.
+	var windowRules *delivery.WindowRulesSource
+	if len(mergeWindow) > 0 {
+		windowRules = delivery.NewWindowRulesSource(database.Pool, nil)
+		built.MergeWindowRules, built.MergeWindowTrunks = windowRules, windowRules
+	}
 	// Set only when configured: a nil *oidc.LazyVerifier in the interface field would read as a
 	// configured verifier, and every JWT-shaped bearer would be sent to it.
 	if serviceTokens != nil {
@@ -1276,9 +1285,12 @@ func main() {
 	var mergeWindowWakes []<-chan struct{}
 	if len(mergeWindow) > 0 {
 		windowRefreshWake = listenerHub.Wake(delivery.MergeWindowRefreshChannel)
-		// The evaluator wakes on writes of window facts and on events, which carry priority,
-		// board rank or issue link changes.
-		mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
+		// The evaluator wakes on writes of window facts; on events, which carry priority, board
+		// rank or issue link changes; and on each record of a Legion daemon's state
+		// (legion.StateChannel), which carries a predecessor's move out of merging, so a merge
+		// order's release is judged at the next pass rather than at the PassInterval backstop.
+		mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(api.EventsChannel),
+			listenerHub.Wake(legion.StateChannel)}
 	}
 	// The keyword fill's own wakes (textversions.Run): a commit that wrote an event wakes its
 	// holder's next pass, and a hold's release its standby's next try for the hold. A Wake is a
@@ -1563,7 +1575,13 @@ func main() {
 			Repos:  mergeWindow,
 			Log:    slog.Default(),
 			Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
-				return delivery.LoadWindowSnapshot(ctx, database.Pool, repo, now)
+				s, err := delivery.LoadWindowSnapshot(ctx, database.Pool, repo, now)
+				if err != nil {
+					return s, err
+				}
+				// A source read that fails is the zero observation, which judges unread.
+				s.Coverage = mergewindow.CoverageAt(ctx, windowRules, windowRules, repo, now)
+				return s, nil
 			},
 		}
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "worker", redact.URL(boot.MergeWindowWorkerURL))

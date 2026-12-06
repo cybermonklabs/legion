@@ -133,8 +133,8 @@ export function IssueLinksControl({
         )}
         {isClosed || editing ? null : (
           <button
-            // The name is the list's own (`details-names.ts`). The add menu reaches Blocked by's
-            // control by it rather than drawing a second copy of it (`IssueAddMenu.tsx`).
+            // The name is the list's own (`details-names.ts`), which the add menu reaches this
+            // control by rather than drawing a second copy of it (`IssueAddMenu.tsx`).
             aria-label={list.controlName(issue.key, linked.length)}
             className={pageHeaderControl}
             onClick={open}

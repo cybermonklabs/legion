@@ -23,8 +23,8 @@ export function blockedByControlName(issueKey: string, blockerCount: number): st
 
 /** The name the merge-after control answers to, as `blockedByControlName` names the blocked-by
  *  one and for the same reasons of reading and voice: "Add issues CORE-1 merges after", in the
- *  words of the box it opens ("Issues CORE-1 merges after"). The add menu has no entry for it
- *  (`IssueAddMenu.tsx`): Details draws the control only for an issue that holds a merge order. */
+ *  words of the box it opens ("Issues CORE-1 merges after"), which the add menu reaches it by
+ *  (`IssueAddMenu.tsx`). */
 export function mergeAfterControlName(issueKey: string, count: number): string {
   const verb = count === 0 ? CONTROL_LABELS.add : CONTROL_LABELS.edit;
   return `${verb} issues ${issueKey} merges after`;

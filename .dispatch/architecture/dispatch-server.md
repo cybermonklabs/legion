@@ -12,7 +12,8 @@ It also starts the background loops. The README sorts most of them into three sh
 
 `cmd/dispatch` starts the merge window only for the repositories `DISPATCH_MERGE_WINDOW_REPOS` names, and only with the GitHub App's private key.
 It then runs the window's reconcile (`delivery.WindowReconcile.Run`, lease `merge-window-reconcile`) and its evaluator (`mergewindow.Run`, lease `merge-window`), which asks the conflict worker at `DISPATCH_MERGE_WINDOW_WORKER_URL`, a setting the boot requires beside a repository.
-With the list empty, neither starts, so the window reads nothing from GitHub and posts no `merge-window` check run.
+It wires the window's rules observation (`delivery.WindowRulesSource`) into the API's check of a `merge_after` write (`api.DepsInput.MergeWindowRules`, `MergeWindowTrunks`, through `routes.AppContextOptions`) and into the evaluator's `Load`, which fills `mergewindow.Snapshot.Coverage` from it.
+With the list empty, neither starts and no source is wired, so the window reads nothing from GitHub, posts no `merge-window` check run, and every nonempty merge order is refused.
 The deployment's `envoy-infra:gcp:Dispatch` renders the list from its input `mergeWindowRepos`, which is empty by default, and the worker's address from `mergeWindowImage`.
 
 The keyword fill (`textversions.Run`, `dispatch-textversions`) takes nothing and writes nothing until the server listens and the registry of live server processes admits the process.

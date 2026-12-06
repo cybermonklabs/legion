@@ -35,7 +35,7 @@ import { IssueMarginPanel } from "./IssueMargin";
 import { patchAnswer } from "./issue-fixtures";
 import { type MarginDrawer, MarginSlotProvider } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
-import { MARGIN_SECTION_NAMES, PROPERTY_LABELS } from "./page-structure";
+import { PROPERTY_LABELS } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 
@@ -43,11 +43,11 @@ import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
  * An issue's merge order on its page (dispatch://INFRA-6597): the issues whose merge must
  * complete before its merge enters the merge queue (`merge_after`), which hold no start, apart
  * from the issues it waits on to start (`blocked_by`). Details draws and edits the order in a row
- * of its own, but only for an issue that holds one: until a merge window enforces merge order,
- * Dispatch refuses every new order (409 MERGE_ORDER_UNAVAILABLE), so an issue with none is
- * offered no control to write one. A child's row of the outline names the order beside what the
- * child waits on, and the issue it names lists the issues that merge after it, in Details and in
- * Referenced by.
+ * of its own on every issue, as it does Blocked by, and Add offers it where the issue holds none
+ * (dispatch://INFRA-7889). Where the issue's repository runs no merge window that enforces merge
+ * order, Dispatch refuses the order (409 MERGE_ORDER_UNAVAILABLE), and the editor says so in
+ * place. A child's row of the outline names the order beside what the child waits on, and the
+ * issue it names lists the issues that merge after it, in Details and in Referenced by.
  */
 
 const issue: IssueDetails = { ...marginIssue, last_seq: 250, status: "todo" };
@@ -194,25 +194,37 @@ test("Details draws the issues this one merges after in a row of their own, apar
   }
 });
 
-test("an issue that merges after none draws no Merges after row, and Add offers none", async () => {
+test("Add offers Merges after on an issue that merges after none, and its entry opens the row's editor", async () => {
   const user = userEvent.setup();
-  const { restore } = stubIssueApi();
+  const { patchIssue, restore } = stubIssueApi();
   const { unmount } = renderDetails();
 
   try {
-    // Blocks is drawn for every issue, so its row says Details has drawn.
-    await waitFor(() => detailsRow(PROPERTY_LABELS.blocks));
+    // The row is drawn for every issue, as Blocked by is: None, and the control that adds one.
     expect(
-      screen.queryByText(PROPERTY_LABELS.merge_after, {
-        exact: true,
-        selector: "[data-page-chrome]",
-      }),
-      "Details drew a Merges after row for an issue that holds no merge order"
-    ).toBeNull();
-    expect(screen.queryByRole("button", { name: mergeAfterControlName("CORE-1", 0) })).toBeNull();
+      await screen.findByRole("button", { name: mergeAfterControlName("CORE-1", 0) }),
+      "Details drew no control that adds a merge order to an issue that holds none"
+    ).toHaveTextContent(CONTROL_LABELS.add);
+    expect(detailsRow(PROPERTY_LABELS.merge_after)).toHaveTextContent(CONTROL_LABELS.none);
     await user.click(screen.getByRole("button", { name: CONTROL_LABELS.add }));
-    const entries = (await screen.findAllByRole("menuitem")).map((entry) => entry.textContent);
-    expect(entries, "the add menu offers Merges after").not.toContain(PROPERTY_LABELS.merge_after);
+    await user.click(await screen.findByRole("menuitem", { name: PROPERTY_LABELS.merge_after }));
+    const box = (await screen.findByLabelText("Issues CORE-1 merges after")) as HTMLInputElement;
+    await waitFor(() =>
+      expect(box, "the menu's Merges after left the focus off its box").toHaveFocus()
+    );
+    expect(box.value).toBe("");
+    await user.paste("CORE-5");
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_merge_after }));
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenLastCalledWith(
+        "CORE-1",
+        { merge_after: ["CORE-5"] },
+        keyedAttempt
+      )
+    );
+    await waitFor(() =>
+      expect(linkedKeys(detailsRow(PROPERTY_LABELS.merge_after))).toEqual(["CORE-5"])
+    );
   } finally {
     unmount();
     restore();
@@ -264,26 +276,30 @@ test("the merge-after editor of an issue that holds an order saves merge_after a
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { merge_after: [] }, keyedAttempt)
     );
     expect(Object.keys(patchIssue.mock.calls.at(-1)?.[1] ?? {})).toEqual(["merge_after"]);
-    // With the order cleared the issue holds none, and the row goes with it, in the render that
-    // closes the editor: the focus the reader left on Save goes to Development's heading, the
-    // button that opens and closes the section the row was in, and not to the page's body.
-    await waitFor(() =>
-      expect(
-        screen.queryByText(PROPERTY_LABELS.merge_after, {
-          exact: true,
-          selector: "[data-page-chrome]",
-        })
-      ).toBeNull()
-    );
+    // With the order cleared the issue holds none, and the row says so, with the control that
+    // adds one.
     expect(
-      document.activeElement,
-      "clearing the merge order left the focus on the page's body rather than on Development's heading"
-    ).toBe(screen.getByRole("button", { name: MARGIN_SECTION_NAMES.development }));
+      await screen.findByRole("button", { name: mergeAfterControlName("CORE-1", 0) })
+    ).toHaveTextContent(CONTROL_LABELS.add);
+    expect(linkedKeys(detailsRow(PROPERTY_LABELS.merge_after))).toEqual([]);
+    expect(detailsRow(PROPERTY_LABELS.merge_after)).toHaveTextContent(CONTROL_LABELS.none);
   } finally {
     unmount();
     restore();
   }
 });
+
+/** Dispatch's refusal of a merge order on an issue whose repository runs no merge window that
+ *  enforces merge order, with what the reader typed, and the page's sentence for it. */
+const UNAVAILABLE = {
+  error: new ApiError(409, {
+    code: "MERGE_ORDER_UNAVAILABLE",
+    error:
+      "CORE-1 cannot hold a merge order (merge_after): its repository acme/widgets is not one this Dispatch runs a merge window for (DISPATCH_MERGE_WINDOW_REPOS). Record the wait as blocked_by instead, which holds the issue's start until the other issue is done, and write no more merge_after where no merge window enforces merge order",
+  }),
+  said: "This issue's repository has no merge window that enforces merge order, so keep the wait in Blocked by.",
+  typed: ["CORE-5"],
+} as const;
 
 /** Each refusal of a merge-after list Dispatch answers, with what the reader typed, and the
  *  page's sentence for it. */
@@ -332,15 +348,7 @@ const REFUSALS: readonly {
     said: "These issues wait on one another through more links than Dispatch follows, so it cannot check them for a loop.",
     typed: ["CORE-7"],
   },
-  {
-    error: new ApiError(409, {
-      code: "MERGE_ORDER_UNAVAILABLE",
-      error:
-        "CORE-1 cannot hold a merge order (merge_after): its repository acme/widgets is not one this Dispatch runs a merge window for (DISPATCH_MERGE_WINDOW_REPOS). Record the wait as blocked_by instead, which holds the issue's start until the other issue is done, and write no more merge_after where no merge window enforces merge order",
-    }),
-    said: "This issue's repository has no merge window that enforces merge order, so keep the wait in Blocked by.",
-    typed: ["CORE-5"],
-  },
+  UNAVAILABLE,
 ];
 
 test("each refusal of a merge-after list is the page's own sentence, and the list stays as it was", async () => {
@@ -378,6 +386,41 @@ test("each refusal of a merge-after list is the page's own sentence, and the lis
       expect(linkedKeys(detailsRow(PROPERTY_LABELS.merge_after))).toEqual(["CORE-4"]);
       expect(linkedKeys(detailsRow(PROPERTY_LABELS.blocked_by))).toEqual(["CORE-3"]);
     }
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
+test("a first merge order the repository's merge window does not enforce is refused in its row, with the typed list kept and no order written", async () => {
+  const user = userEvent.setup();
+  const { patchIssue, restore } = stubIssueApi();
+  const { unmount } = renderDetails();
+
+  try {
+    await screen.findByRole("button", { name: mergeAfterControlName("CORE-1", 0) });
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.add }));
+    await user.click(await screen.findByRole("menuitem", { name: PROPERTY_LABELS.merge_after }));
+    const box = (await screen.findByLabelText("Issues CORE-1 merges after")) as HTMLInputElement;
+    patchIssue.mockImplementationOnce(() => Promise.reject(UNAVAILABLE.error));
+    await user.click(box);
+    await user.paste(UNAVAILABLE.typed.join(" "));
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_merge_after }));
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenLastCalledWith(
+        "CORE-1",
+        { merge_after: [...UNAVAILABLE.typed] },
+        keyedAttempt
+      )
+    );
+    const alert = await within(detailsRow(PROPERTY_LABELS.merge_after)).findByRole("alert");
+    await waitFor(() => expect(alert.textContent).toBe(UNAVAILABLE.said));
+    expect(box.value, "the refusal took the typed list out of the box").toBe(
+      UNAVAILABLE.typed.join(" ")
+    );
+    // Dispatch changed neither list, and the rows still draw the issue's own: none.
+    expect(linkedKeys(detailsRow(PROPERTY_LABELS.merge_after))).toEqual([]);
+    expect(linkedKeys(detailsRow(PROPERTY_LABELS.blocked_by))).toEqual([]);
   } finally {
     unmount();
     restore();

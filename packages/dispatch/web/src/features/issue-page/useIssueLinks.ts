@@ -29,9 +29,9 @@ interface RefusalSentence {
  * What tells one list from the other, everywhere Details draws or writes it: the code Dispatch
  * refuses its input with and the cap on that input (`packages/envoy/internal/dispatch/api/
  * issue_parent.go`'s `blockedByLink` and `mergeAfterLink`), the page's sentences for its
- * refusals, the words its row and its editor say, and the name its control answers to
- * (`details-names.ts`), by which the add menu reaches Blocked by's control. `relation` is how a
- * sentence names the list: "CORE-1 waits on CORE-2", "what CORE-1 merges after".
+ * refusals, the words its row and its editor say, and the name its control answers to, which the
+ * add menu reaches it by (`details-names.ts`). `relation` is how a sentence names the list: "CORE-1
+ * waits on CORE-2", "what CORE-1 merges after".
  */
 export const ISSUE_LINK_LISTS = {
   blocked_by: {

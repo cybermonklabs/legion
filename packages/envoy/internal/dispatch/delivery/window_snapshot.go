@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -24,6 +25,12 @@ var windowIssuesQuery = `
 // issue key, its checked time, whether a link's read of it is owed and the selected in-repository
 // stack layer come from that read; this adapter neither rereads a head's issue link nor chooses a
 // different stack branch. A queue stay comes from the same row as the pull request's queue facts.
+//
+// It attaches the merge order (LoadMergeOrderInputs) of every issue a head row names, which the
+// rank of its pull request reads, and of every issue the relation reaches from them, with the
+// completion of each predecessor. A failed read of the order is no failed load: it sets
+// OrderUnread to mergewindow.MergeOrderNotRead and leaves both maps nil, and the window judges what
+// it can. It leaves Coverage and Peers to the evaluator.
 func LoadWindowSnapshot(ctx context.Context, q refs.Queryer, repo string, now time.Time) (mergewindow.Snapshot, error) {
 	read, err := ReadWindow(ctx, q, repo)
 	if err != nil {
@@ -60,7 +67,12 @@ func LoadWindowSnapshot(ctx context.Context, q refs.Queryer, repo string, now ti
 	}); err != nil {
 		return mergewindow.Snapshot{}, err
 	}
-	return mergewindow.BuildSnapshot(in, now), nil
+	s := mergewindow.BuildSnapshot(in, now)
+	if s.MergeOrders, s.MergeCompletions, err = LoadMergeOrderInputs(ctx, q, keys); err != nil {
+		slog.Warn("dispatch: merge window: read the merge order", "repository", repo, "error", err)
+		s.OrderUnread = mergewindow.MergeOrderNotRead
+	}
+	return s, nil
 }
 
 // windowPullRequest is one pull request ReadWindow read, as the window judges it: its standing
@@ -82,7 +94,7 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 		pr.Unread = []string{mergewindow.UnreadState}
 		return pr
 	}
-	pr.FactsHead, pr.Queued, pr.FailedChecks, pr.ChecksHead, pr.Unread = f.HeadSHA, f.Queued, f.FailedChecks, f.ChecksHead, f.Unread
+	pr.FactsHead, pr.Queued, pr.QueueHead, pr.FailedChecks, pr.ChecksHead, pr.Unread = f.HeadSHA, f.Queued, f.QueueHead, f.FailedChecks, f.ChecksHead, f.Unread
 	if f.Draft != nil {
 		pr.Draft = *f.Draft
 	}
