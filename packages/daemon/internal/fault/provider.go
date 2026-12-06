@@ -20,6 +20,14 @@ const (
 	CyberPolicy = "cyber_policy"
 	// CostCap is the host code for a session that reached its configured cost limit.
 	CostCap = "cost_cap"
+	// NoRoute is Oh My Pi's route stop for a turn that no model the session may use can serve,
+	// with none of them cooling: each is above the session's effort cap, or the turn holds it back
+	// (spent usage, a usage reserve that the `fail-closed` policy keeps). The run ends before its
+	// first request, with retryable false and no status. Only the result of the daemon's own prompt
+	// carries the code: the pinned Oh My Pi gives an extension no route stop, so pi-legion reports
+	// such a run as refused with no code (packages/pi-legion/src/turn-outcome.ts), and a turn that
+	// ran no prompt of the daemon's is named as a provider error.
+	NoRoute = "no_route"
 )
 
 // ProviderTurn sorts a turn already known to have failed. A zero status means
@@ -39,12 +47,16 @@ const (
 // A statusless content filter can clear after the plugin changes models.
 // A statusless credential failure (empty !command output or temporarily
 // unavailable stored credentials, as of Oh My Pi 18.18.6-sami.20261119-162325)
-// instead retries on the same model. A cost cap can clear when raised.
+// instead retries on the same model. A cost cap can clear when raised. A turn
+// that no model the session may use can serve (NoRoute) sent no request, and
+// clears when the usage that held its models back resets or a person raises
+// the effort cap; it is named by its class, so the notice at a run of six says
+// that no model may serve the session.
 // Claude Code reports a status only on a result marked api_error; its
 // statusless turns also retry.
 func ProviderTurn(status int, code string, err error) *Error {
 	in := providerInput{status: status, code: code}
-	if status != 0 && code != CostCap {
+	if status != 0 && code != CostCap && code != NoRoute {
 		in.statusText = strconv.Itoa(status)
 	}
 	f := classifyRules(ProviderBoundary, Turn, err, providerRows[:], in)
@@ -54,6 +66,8 @@ func ProviderTurn(status int, code string, err error) *Error {
 		cause = "OpenAI's cyber_policy refusal of this session's content"
 	case CostCap:
 		cause = "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)"
+	case NoRoute:
+		cause = "no model this session may use can serve its turn (no_route)"
 	}
 	if in.statusText != "" {
 		cause += " (HTTP " + in.statusText + ")"
@@ -84,8 +98,8 @@ type providerInput struct {
 }
 
 func providerHTTPCode(in providerInput) string {
-	if in.code == CostCap {
-		return CostCap
+	if in.code == CostCap || in.code == NoRoute {
+		return in.code
 	}
 	return in.statusText
 }
@@ -107,13 +121,18 @@ var providerRows = [...]ruleRow[providerInput]{
 			},
 		},
 		{
-			input: "other 4xx, including cost_cap", class: Permanent, codeFrom: providerHTTPCode,
+			input: "other 4xx, including cost_cap and no_route", class: Permanent, codeFrom: providerHTTPCode,
 			matches: func(in providerInput) bool { return in.status >= 400 && in.status <= 499 },
 		},
 		// A cost cap can clear when raised.
 		{
 			input: "cost_cap without a permanent HTTP status", class: Transient, code: CostCap,
 			matches: func(in providerInput) bool { return in.code == CostCap },
+		},
+		// A usage limit or reserve that held the session's models back clears with time.
+		{
+			input: "no_route without a permanent HTTP status", class: Transient, code: NoRoute,
+			matches: func(in providerInput) bool { return in.code == NoRoute },
 		},
 	}},
 }

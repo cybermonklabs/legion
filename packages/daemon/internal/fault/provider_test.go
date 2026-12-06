@@ -36,6 +36,9 @@ func TestTheProviderPolicySortsEachTurnStatus(t *testing.T) {
 		{0, fault.CostCap, fault.Transient, "cost_cap", "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)"},
 		{400, fault.CostCap, fault.Permanent, "cost_cap", "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)"},
 		{429, fault.CostCap, fault.Transient, "cost_cap", "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)"},
+		{0, fault.NoRoute, fault.Transient, "no_route", "no model this session may use can serve its turn (no_route)"},
+		{400, fault.NoRoute, fault.Permanent, "no_route", "no model this session may use can serve its turn (no_route)"},
+		{429, fault.NoRoute, fault.Transient, "no_route", "no model this session may use can serve its turn (no_route)"},
 		{0, "unrecognized", fault.Transient, "unknown", "a provider error"},
 	} {
 		cause := errors.New("untrusted provider prose")
