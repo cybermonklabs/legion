@@ -30,9 +30,10 @@ import {
 import { type WaitingMerge, waitingSeries } from "./lib/waiting";
 
 // ECharts is loaded only here, dynamically, through `echarts-parts.ts`, which registers only the
-// parts this chart draws: it ships in a chunk that only the /delivery route's own chunk imports,
-// never in the app shell. Nothing else imports `echarts-parts.ts`, and no module but it imports
-// ECharts' code (this one imports its types alone).
+// parts this chart draws: it ships in a chunk that only the open merge timeline's chunk imports
+// (`features/evals/OpenTimeline.tsx`, which the Evals tab loads once a reader opens the
+// timeline), never in the app shell. Nothing else imports `echarts-parts.ts`, and no module but it
+// imports ECharts' code (this one imports its types alone).
 
 const GLOBAL_DEPLOY_X = 0.15;
 const GLOBAL_FAILURE_X = 0.85;

@@ -41,6 +41,7 @@ import { type StackBus, stackBus } from "./harness-bus";
 import type { HarnessListener } from "./harness-listeners";
 import {
   pgBinVariable,
+  pgDataDirectory,
   pgImageVariable,
   type StackDatabase,
   stackPostgres,
@@ -63,11 +64,11 @@ export interface Stack {
 }
 
 export interface StackPoolOptions {
-  /** Where this run's own inputs are read: `DATABASE_URL`, the file store and the Postgres
-   *  provider (`e2e/harness-postgres.ts`). This process's environment when absent, which is what
-   *  both callers pass; a test names one of its own to reach a refusal whatever the machine it
-   *  runs on has. The harness itself always starts from this process's environment with the
-   *  stack's own variables on top (`e2e/harness-start.ts`). */
+  /** Where this run's own inputs are read: `DATABASE_URL`, the file store, the Postgres provider
+   *  (`e2e/harness-postgres.ts`) and the bus (`e2e/harness-bus.ts`). This process's environment
+   *  when absent, which is what both callers pass; a test names one of its own to reach a refusal
+   *  whatever the machine it runs on has. The harness itself always starts from this process's
+   *  environment with the stack's own variables on top (`e2e/harness-start.ts`). */
   readonly env?: NodeJS.ProcessEnv;
   /** Whether each stack runs a bus (`e2e/harness-bus.ts`): the run's projects are all bus
    *  projects (`busRunOf`, e2e/configurations.ts), which `e2e/global-setup.ts` reads. */
@@ -86,6 +87,8 @@ interface ControlServer {
 /** One stack and what it takes to stop it. */
 interface Running extends Stack {
   readonly database: StackDatabase | undefined;
+  /** Its bus, unset where the run is no bus run or a bus run of one stack names a bus of its own
+   *  (`DISPATCH_E2E_NATS_URLS`). */
   readonly bus: StackBus | undefined;
   readonly control: ControlServer | undefined;
   readonly harness: Harness;
@@ -391,7 +394,7 @@ function clearRunDir(keepLogs: boolean): void {
   // entry among them, and those copies are the bulk this branch is here to lose.
   const removed = keep
     ? readdirSync(root).flatMap((entry) => [
-        join(root, entry, "pgdata"),
+        join(root, entry, pgDataDirectory),
         join(root, entry, "nats-store"),
       ])
     : [root];

@@ -12,7 +12,7 @@ import { expect, test } from "./test";
 // of. This row stands one up and requires the next reset to end it and empty the database:
 //
 // - The abandoned reset is a psql under the harness's name (`harnessApplicationName`) that holds
-//   ACCESS EXCLUSIVE on agent_read_tokens, the first table the reset locks, inside a statement that
+//   ACCESS EXCLUSIVE on agent_read_tokens, a table the reset locks, inside a statement that
 //   does not end on its own: it waits for an advisory lock a second psql holds.
 // - That psql is ended with SIGTERM, as the worker's exit ends the harness's own psql, and its
 //   backend is read still running its statement.

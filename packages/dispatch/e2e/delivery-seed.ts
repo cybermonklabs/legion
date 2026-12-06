@@ -7,36 +7,56 @@ import { sql } from "./psql";
 
 const SEED_ACTOR = `'{"kind":"system","id":"e2e-seed"}'`;
 
-const SETTINGS = `INSERT INTO delivery_settings (
-     singleton, deploy_repo, deploy_workflow_path, production_job_names,
-     pr_checks_workflow_path, population_authors, excluded_repos, updated_by
-   ) VALUES (
-     true, 'acme/widgets', '.github/workflows/deploy.yml', ARRAY['widgets-release / widgets-release'],
-     '.github/workflows/pr-checks.yml', ARRAY['octocat'], ARRAY[]::text[], ${SEED_ACTOR}
-   )`;
-
-/** The hex digit of each fixture that seeds delivery runs, so that one run id in two fixtures
- *  (run 501 of the timeline and of the measures) gives two shas. */
-const RUN_SHA_PREFIX = { live: "d", measures: "b", pipeline: "c", timeline: "a" } as const;
-
-/** The head sha of a seeded run: its fixture's hex digit, then its run id in hex, padded with
- *  zeros to 40 lower-case hex digits in all. A whole commit sha, because the delivery reconcile
- *  records each production deploy's run under its head sha, and the `deploys` table takes only
- *  40 lower-case hex there (`deploys_commit_sha_check`): a short sha such as `deadbeef` failed
- *  every reconcile pass that ran during a row. One run, one sha, shared with no other run. */
-export function seededRunSha(fixture: keyof typeof RUN_SHA_PREFIX, runId: number): string {
-  return RUN_SHA_PREFIX[fixture] + runId.toString(16).padStart(39, "0");
+/** The statements that give `project` the delivery settings every delivery fixture reads: the
+ *  project (made, under `name`, where it does not exist yet) with `acme/widgets` as its default
+ *  repository, its settings row with delivery on, and one `github_workflow` source that names no
+ *  repository, so it reads the default. Every project names a default assignee: alice, the person
+ *  every row of these fixtures is read as. */
+function deliverySettingsSql(project = "ACME", name = "Acme"): string[] {
+  return [
+    `INSERT INTO projects (key, name, default_assignee, default_repo)
+     VALUES ('${project}', '${name}', 'alice', 'acme/widgets')
+     ON CONFLICT (key) DO UPDATE SET default_repo = excluded.default_repo`,
+    `INSERT INTO project_delivery_settings (
+       project_key, delivery, population_authors, excluded_repos, updated_by
+     ) VALUES ('${project}', true, ARRAY['octocat'], ARRAY[]::text[], ${SEED_ACTOR})`,
+    `INSERT INTO project_deploy_sources (
+       project_key, position, kind, repo, deploy_workflow_path, production_job_names,
+       pr_checks_workflow_path
+     ) VALUES (
+       '${project}', 0, 'github_workflow', null, '.github/workflows/deploy.yml',
+       ARRAY['widgets-release / widgets-release'], '.github/workflows/pr-checks.yml'
+    )`,
+    // Kept for the previous build's server during the two-builds roll (`cross-build.multiprocess.e2e.ts`),
+    // which reads the singleton row while this build reads `project_delivery_settings` and its sources.
+    `INSERT INTO delivery_settings (
+      singleton, deploy_repo, deploy_workflow_path, production_job_names,
+      pr_checks_workflow_path, population_authors, excluded_repos, updated_by
+    ) VALUES (
+      true, 'acme/widgets', '.github/workflows/deploy.yml', ARRAY['widgets-release / widgets-release'],
+      '.github/workflows/pr-checks.yml', ARRAY['octocat'], ARRAY[]::text[], ${SEED_ACTOR}
+    ) ON CONFLICT (singleton) DO NOTHING`,
+  ];
 }
+
+/** A run's head commit in the form GitHub names one, 40 hex digits: `tag`, the hex digits the
+ *  fixture names the run's commit by (its run id where it names none other), behind zeros. Every
+ *  run a browser row seeds takes its head commit from here. The reconcile records a production
+ *  run's deploy with its commit only in that form (`deploys.commit_sha`'s check, the migration
+ *  20261125125702_after_merge_states), so a shorter one fails each pass that runs while a row reads
+ *  the page, and the freshness line then shows that failure where the row reads Live. */
+export function commitSha(tag: string): string {
+  return tag.padStart(40, "0");
+}
+
+const SETTINGS = deliverySettingsSql();
 
 /** The slice 1 timeline's fixture, in 2024-06-01: two population pull requests (#1 shipped by
  *  deploy run 500 and attributed to ACME-1, a P0 issue; #2 waiting, a rework, with no issue),
  *  the deploy run with its jobs, and a failed run (501). */
 export async function seedDeliveryFixture(): Promise<void> {
   await sql(
-    SETTINGS,
-    // Every project names a default assignee, so the column takes none of these rows without
-    // one; alice is the person every row of this fixture is read as.
-    `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`,
+    ...SETTINGS,
     `INSERT INTO issues (key, project_key, number, title, status, priority, created_by, rank)
      VALUES ('ACME-1', 'ACME', 1, 'Ship the widgets', 'todo', 0, ${SEED_ACTOR}, 'U')`,
     `INSERT INTO delivery_pull_requests (
@@ -49,9 +69,9 @@ export async function seedDeliveryFixture(): Promise<void> {
     `INSERT INTO delivery_runs (
        repo, run_id, kind, head_sha, head_commit_at, started_at, created_at, completed_at, conclusion, url, head_branch, event
      ) VALUES
-       ('acme/widgets', 500, 'deploy', '${seededRunSha("timeline", 500)}', '2024-06-01T01:00:00Z',
+       ('acme/widgets', 500, 'deploy', '${commitSha("deadbeef")}', '2024-06-01T01:00:00Z',
         '2024-06-01T01:30:00Z', '2024-06-01T01:30:00Z', '2024-06-01T01:40:00Z', 'success', 'https://github.com/acme/widgets/actions/runs/500', 'main', 'push'),
-       ('acme/widgets', 501, 'deploy', '${seededRunSha("timeline", 501)}', '2024-06-01T03:00:00Z',
+       ('acme/widgets', 501, 'deploy', '${commitSha("cafef00d")}', '2024-06-01T03:00:00Z',
         '2024-06-01T12:00:00Z', '2024-06-01T12:00:00Z', '2024-06-01T12:20:00Z', 'failure', 'https://github.com/acme/widgets/actions/runs/501', 'main', 'push')`,
     `INSERT INTO delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion) VALUES
        ('acme/widgets', 500, 'build', '2024-06-01T01:30:00Z', '2024-06-01T01:32:00Z', 'success'),
@@ -77,8 +97,7 @@ export const TIMELINE_FIXTURE_QUERY = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-
  *  wrote with its origin's `session_title` (delivery/agents.go's ResolveSessionTitles). */
 export async function seedSessionGroupsFixture(): Promise<void> {
   await sql(
-    SETTINGS,
-    `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`,
+    ...SETTINGS,
     `INSERT INTO issues (key, project_key, number, title, status, priority, created_by, rank)
      VALUES ('ACME-7', 'ACME', 7, 'Group the planners', 'todo', 1, ${SEED_ACTOR}, 'U')`,
     `INSERT INTO delivery_pull_requests (
@@ -111,8 +130,7 @@ export const FIXTURE_WINDOW = { from: "2026-08-30T00:00:00Z", to: "2026-09-27T20
  *  by its own containment (LEGION-567 slice 2 plan, "How the expected values are produced"). */
 export async function seedMeasuresFixture(): Promise<void> {
   await sql(
-    SETTINGS,
-    `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`,
+    ...SETTINGS,
     `INSERT INTO issues (key, project_key, number, title, status, priority, route, claimed_by, claimed_at, created_by, rank) VALUES
        ('ACME-100', 'ACME', 100, 'Build timeline UI', 'in_progress', 1, null,
         '{"kind":"session","id":"01a1-e2e-session"}', now(), ${SEED_ACTOR}, 'U100'),
@@ -154,21 +172,21 @@ export async function seedMeasuresFixture(): Promise<void> {
     `INSERT INTO delivery_runs (
        repo, run_id, kind, head_sha, head_commit_at, started_at, created_at, completed_at, conclusion, url, head_branch, event
      ) VALUES
-      ('acme/widgets', 501, 'deploy', '${seededRunSha("measures", 501)}', '2026-09-05T12:30:00Z', '2026-09-05T12:01:00Z', '2026-09-05T12:01:00Z',
+      ('acme/widgets', 501, 'deploy', '${commitSha("aaa101")}', '2026-09-05T12:30:00Z', '2026-09-05T12:01:00Z', '2026-09-05T12:01:00Z',
         '2026-09-05T13:05:00Z', 'success', 'https://github.com/acme/widgets/actions/runs/501', 'main', 'push'),
-       ('acme/widgets', 502, 'deploy', '${seededRunSha("measures", 502)}', '2026-09-06T13:30:00Z', '2026-09-06T13:35:00Z', '2026-09-06T13:35:00Z',
+       ('acme/widgets', 502, 'deploy', '${commitSha("aaa102")}', '2026-09-06T13:30:00Z', '2026-09-06T13:35:00Z', '2026-09-06T13:35:00Z',
         '2026-09-06T14:05:00Z', 'success', 'https://github.com/acme/widgets/actions/runs/502', 'main', 'push'),
-       ('acme/widgets', 503, 'deploy', '${seededRunSha("measures", 503)}', '2026-09-09T09:30:00Z', '2026-09-09T09:35:00Z', '2026-09-09T09:35:00Z',
+       ('acme/widgets', 503, 'deploy', '${commitSha("aaa103")}', '2026-09-09T09:30:00Z', '2026-09-09T09:35:00Z', '2026-09-09T09:35:00Z',
         '2026-09-09T10:05:00Z', 'success', 'https://github.com/acme/widgets/actions/runs/503', 'main', 'push'),
-       ('acme/widgets', 504, 'deploy', '${seededRunSha("measures", 504)}', '2026-09-13T08:45:00Z', '2026-09-13T08:50:00Z', '2026-09-13T08:50:00Z',
+       ('acme/widgets', 504, 'deploy', '${commitSha("aaa104")}', '2026-09-13T08:45:00Z', '2026-09-13T08:50:00Z', '2026-09-13T08:50:00Z',
         '2026-09-13T09:05:00Z', 'success', 'https://github.com/acme/widgets/actions/runs/504', 'main', 'push'),
-       ('acme/widgets', 505, 'deploy', '${seededRunSha("measures", 505)}', '2026-09-17T07:45:00Z', '2026-09-17T07:50:00Z', '2026-09-17T07:50:00Z',
+       ('acme/widgets', 505, 'deploy', '${commitSha("aaa105")}', '2026-09-17T07:45:00Z', '2026-09-17T07:50:00Z', '2026-09-17T07:50:00Z',
         '2026-09-17T08:05:00Z', 'success', 'https://github.com/acme/widgets/actions/runs/505', 'main', 'push'),
-       ('acme/widgets', 506, 'deploy', '${seededRunSha("measures", 506)}', '2026-09-11T08:00:00Z', '2026-09-11T08:30:00Z', '2026-09-11T08:30:00Z',
+       ('acme/widgets', 506, 'deploy', '${commitSha("aaa106")}', '2026-09-11T08:00:00Z', '2026-09-11T08:30:00Z', '2026-09-11T08:30:00Z',
         '2026-09-11T09:05:00Z', 'failure', 'https://github.com/acme/widgets/actions/runs/506', 'main', 'push'),
-       ('acme/widgets', 507, 'deploy', '${seededRunSha("measures", 507)}', '2026-09-14T08:30:00Z', '2026-09-14T08:35:00Z', '2026-09-14T08:35:00Z',
+       ('acme/widgets', 507, 'deploy', '${commitSha("aaa107")}', '2026-09-14T08:30:00Z', '2026-09-14T08:35:00Z', '2026-09-14T08:35:00Z',
         '2026-09-14T09:05:00Z', 'failure', 'https://github.com/acme/widgets/actions/runs/507', 'main', 'push'),
-       ('acme/widgets', 508, 'deploy', '${seededRunSha("measures", 508)}', '2026-09-19T09:50:00Z', '2026-09-19T10:00:00Z', '2026-09-19T10:00:00Z',
+       ('acme/widgets', 508, 'deploy', '${commitSha("aaa108")}', '2026-09-19T09:50:00Z', '2026-09-19T10:00:00Z', '2026-09-19T10:00:00Z',
         null, 'cancelled', 'https://github.com/acme/widgets/actions/runs/508', 'main', 'push')`,
     `INSERT INTO delivery_run_jobs (repo, run_id, name, completed_at, conclusion) VALUES
        ('acme/widgets', 501, 'widgets-release / widgets-release', '2026-09-05T13:00:00Z', 'success'),
@@ -214,7 +232,7 @@ function pipelineRun(run: {
   const prNumber = run.kind === "pr_checks" ? "7" : "null";
   const started = Date.parse(run.jobStart);
   return {
-    run: `('acme/widgets', ${run.id}, '${run.kind}', ${prNumber}, '${seededRunSha("pipeline", run.id)}', '${run.started}', '${run.started}', '${run.started}', '${run.completed}', '${run.conclusion}', 'https://github.com/acme/widgets/actions/runs/${run.id}', ${quote(run.branch)}, '${run.event}')`,
+    run: `('acme/widgets', ${run.id}, '${run.kind}', ${prNumber}, '${commitSha(String(run.id))}', '${run.started}', '${run.started}', '${run.started}', '${run.completed}', '${run.conclusion}', 'https://github.com/acme/widgets/actions/runs/${run.id}', ${quote(run.branch)}, '${run.event}')`,
     jobs: run.jobs.map(
       (job) =>
         `('acme/widgets', ${run.id}, '${job.name}', '${run.jobStart}', '${new Date(started + job.minutes * 60_000).toISOString()}', ${quote(job.conclusion)})`
@@ -225,7 +243,7 @@ function pipelineRun(run: {
 /** The Pipeline page's rows: the ones the prototype's collector/tests/test_pipeline.py builds in
  *  code, with placeholder job names (the API test `api/delivery_pipeline_test.go` seeds the same
  *  rows), dated so `?at=PIPELINE_AT` shows them, and the three job names set on the stored
- *  settings row. PR checks: the failing-jobs runs (today, two failures and a cancelled run;
+ *  deploy source. PR checks: the failing-jobs runs (today, two failures and a cancelled run;
  *  yesterday, a success and a failure before the 24 hours) and 50 build / unit results to rank
  *  among the slowest jobs, every one a `pull_request` run, plus a `merge_group` run no card
  *  counts. Deploys (run ids 601-606, clear of the measures fixture's 501-508, so the docs harness
@@ -317,9 +335,9 @@ export async function seedPipelineRows(): Promise<void> {
     ]),
   ];
   await sql(
-    `UPDATE delivery_settings SET staging_e2e_job_name = 'staging-e2e / run',
+    `UPDATE project_deploy_sources SET staging_e2e_job_name = 'staging-e2e / run',
        staging_apply_job_name = 'staging-release / apply', pr_checks_rollup_job_name = 'checks-complete'
-     WHERE singleton`,
+     WHERE kind = 'github_workflow'`,
     `INSERT INTO delivery_pull_requests (
        repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
      ) VALUES
@@ -335,8 +353,9 @@ export async function seedPipelineRows(): Promise<void> {
   );
 }
 
-/** The Pipeline page's fixture on a reset database: the delivery settings, then its rows. */
-export async function seedPipelineFixture(): Promise<void> {
-  await sql(SETTINGS);
+/** The Pipeline page's fixture on a reset database: the delivery settings, of `project` (the
+ *  fixture's ACME unless named), then its rows. */
+export async function seedPipelineFixture(project = "ACME"): Promise<void> {
+  await sql(...deliverySettingsSql(project, project === "ACME" ? "Acme" : project));
   await seedPipelineRows();
 }

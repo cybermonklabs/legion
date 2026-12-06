@@ -98,6 +98,17 @@
               );
             })();
     </script>
+    <!--
+      The page's head script (src/head.ts), which web/vite.config.ts's headScript bundles into one
+      classic script and writes here whole, in a build and in the dev server alike. It runs as the
+      document is parsed: on an address of a project's Evals tab it opens the page's live socket
+      and subscribes the views of the tab's first paint, so Dispatch reads them while the page's
+      scripts load, and keeps what Dispatch sends until the page's own live socket takes the socket
+      over (src/api/live-boot.ts). It stands before the stylesheet the build links below it, which
+      a classic script after it would wait for. Dispatch sends no Content-Security-Policy; one
+      would have to allow this script by its hash.
+    -->
+    <script data-head-script></script>
   </head>
   <body>
     <div id="root"></div>

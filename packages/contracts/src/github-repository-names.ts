@@ -5,11 +5,11 @@
  * checks a repository before it sends one, so the rule refuses every name the server refuses, and
  * takes every name the server takes but the few it reads more loosely (named below). The server
  * trims the space around a value (`strings.TrimSpace`) before it reads it. Of Dispatch's boxes,
- * RepoControl's and ProjectsSection's default-repository cell trim what is typed (`.trim()`)
- * before they check it, and the repository boxes of ArchitectureSourcesSection and
- * DeliverySettingsForm are held by their `pattern` attribute alone, which a browser checks
- * against the value as typed. So the rule reads a value trimmed or as typed, and refuses a space
- * left at either end.
+ * RepoControl's, ProjectsSection's default-repository cell and the deploy sources' repository boxes
+ * of `features/project/DeliverySettingsSection.tsx` trim what is typed (`.trim()`) before they
+ * check it, and the repository box of ArchitectureSourcesSection is held by its `pattern`
+ * attribute alone, which a browser checks against the value as typed. So the rule reads a value
+ * trimmed or as typed, and refuses a space left at either end.
  *
  * The rule: the whole value is an owner, one `/` and a name. The owner is a letter or digit and
  * then up to 38 letters, digits, hyphens and underscores, which is how GitHub serves logins and
@@ -22,9 +22,10 @@
  * end that its pattern does not refuse, such as a vertical tab or U+00A0, which `ExternalRepo`
  * trims away, and a non-ASCII letter that Go lower-cases to an ASCII one, such as the Kelvin sign.
  * A box held by its `pattern` alone refuses both. A box that trims what is typed (RepoControl's
- * list and box, ProjectsSection's default-repository cell) refuses a Kelvin sign wherever it
- * stands, and such a space at a half's inner edge. At the value's ends it removes what
- * JavaScript's `trim()` removes, then checks the rest and sends it where the rule takes it.
+ * list and box, ProjectsSection's default-repository cell, DeliverySettingsSection's deploy
+ * sources' boxes) refuses a Kelvin sign wherever it stands, and such a space at a half's inner
+ * edge. At the value's ends it removes what JavaScript's `trim()` removes, then checks the rest
+ * and sends it where the rule takes it.
  * `trim()` and Go's `strings.TrimSpace`, which the server reads a value through, remove the same
  * characters but two: U+0085, which only Go removes, so a box that trims refuses `owner/name`
  * with U+0085 at an end, which the server takes; and U+FEFF, which only `trim()` removes, so it

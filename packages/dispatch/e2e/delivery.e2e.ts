@@ -1,25 +1,40 @@
 /** @stack real facet counts come from the server; a reconcile error must arrive from the server
- *  mid-gesture; the title says it: the server narrows */
-import { mintAgentToken } from "./api";
+ *  mid-gesture; the title says it: the server narrows; a KPI's target and verdict are the
+ *  server's reading of the eval a person registers */
+import { createProject, mintAgentToken, registerEval } from "./api";
 import {
-  FIXTURE_WINDOW as MEASURES_WINDOW,
+  FIXTURE_WINDOW,
   seedDeliveryFixture,
   seedMeasuresFixture,
   TIMELINE_FIXTURE_QUERY,
 } from "./delivery-seed";
+import { deploySource, projectWithDefault, saveDeliverySettings } from "./delivery-settings-steps";
+import { expectNumberStands, showP0Link, windowQuery } from "./evals-seed";
+import {
+  DELIVERY_PROJECT,
+  evalsSection,
+  evalsTabPath,
+  expectEvalsTab,
+  openEvalsTimeline,
+  openMergeTimeline,
+  paintedSection,
+} from "./evals-tab";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { listTrigger, openFilterPanel, pickFromList } from "./filters";
 import { sql } from "./psql";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { pressFinger } from "./touch";
 import { asUser } from "./users";
 
-/** Where the chart draws a run's shape: its series' name, its column on the x axis (the deploys
- *  at 0.15 and the failures at 0.85 of the Deploys/fails column, `Timeline.tsx`'s
- *  GLOBAL_DEPLOY_X/GLOBAL_FAILURE_X) and its time. Run 500's production job finished at 01:40 and
- *  run 501's integration tests failed at 12:20 (`seedDeliveryFixture`). */
-const DEPLOY_500 = { series: "Deploys", x: 0.15, at: "2024-06-01T01:40:00Z" };
-const FAILURE_501 = { series: "Pipeline failures", x: 0.85, at: "2024-06-01T12:20:00Z" };
+/** The chart shapes the rows point at, each by its series' name and the time the chart draws it
+ *  at (`Timeline.tsx`): run 500's production job finished at 01:40, run 501's integration tests
+ *  failed at 12:20, and #1 merged at 01:00 (`seedDeliveryFixture`). A merge dot's place on the x
+ *  axis carries a per-PR jitter, so a shape is named by its time, and the chart's own point gives
+ *  its place; and the project-timeline view the chart draws lists its rows newest first, so the
+ *  first point of "PR merges" is #2's, not #1's. */
+const DEPLOY_500 = { series: "Deploys", at: "2024-06-01T01:40:00Z" };
+const FAILURE_501 = { series: "Pipeline failures", at: "2024-06-01T12:20:00Z" };
+const MERGE_1 = { series: "PR merges", at: "2024-06-01T01:00:00Z" };
 
 /** One reading of the chart the page made: where a point of a series stands on the page, and
  *  whether the chart has taken the size of its host. Both answers come from ECharts' own
@@ -27,21 +42,19 @@ const FAILURE_501 = { series: "Pipeline failures", x: 0.85, at: "2024-06-01T12:2
  *  element to click. The page loads ECharts through one module,
  *  `features/delivery/echarts-parts.ts`, whose chunk the build names `echarts-parts-<hash>.js`
  *  and whose exports hold `getInstanceByDom`. The page loads that chunk once, so importing the
- *  same URL here hands back that module, whose `getInstanceByDom` finds the chart. `x` and `at`
- *  name the point; without them it is the series' first data point (a merge dot's x carries a
- *  per-PR jitter).
- *  Null until the chart exists, and `position` is null on its own until the chart has painted
- *  the series, the moments it holds an instance that has drawn nothing included: `Timeline.tsx`
- *  registers the chart with `echarts.init` in its mount effect and pushes the first `setOption`
- *  from a second effect React runs in a later task, and in between `getOption()` answers
- *  undefined (`this._model && this._model.getOption()`, echarts' own `core/echarts.js`). A
- *  caller polls this function, and a poll fails on a throw rather than asking again, so those
- *  moments have to read as "nothing painted yet". */
+ *  same URL here hands back that module, whose `getInstanceByDom` finds the chart. The point is
+ *  the series' data point drawn at `at`. Null until the chart exists, and `position` is null on
+ *  its own until the chart has painted that point, the moments it holds an instance that has
+ *  drawn nothing included: `Timeline.tsx` registers the chart with `echarts.init` in its mount
+ *  effect and pushes the first `setOption` from a second effect React runs in a later task, and
+ *  in between `getOption()` answers undefined (`this._model && this._model.getOption()`,
+ *  echarts' own `core/echarts.js`). A caller polls this function, and a poll fails on a throw
+ *  rather than asking again, so those moments have to read as "nothing painted yet". */
 async function chartReading(
   page: Page,
-  shape: { series: string; x?: number; at?: string }
+  shape: { series: string; at: string }
 ): Promise<{ position: { x: number; y: number } | null; tookItsHost: boolean } | null> {
-  return page.evaluate(async ({ series, x, at }) => {
+  return page.evaluate(async ({ series, at }) => {
     interface Chart {
       convertToPixel: (finder: { seriesName: string }, value: number[]) => number[];
       getHeight: () => number;
@@ -66,11 +79,13 @@ async function chartReading(
     if (chart === undefined) return null;
     const tookItsHost =
       chart.getWidth() === host.clientWidth && chart.getHeight() === host.clientHeight;
-    const painted = chart.getOption()?.series?.find((candidate) => candidate.name === series);
-    const first = painted?.data?.[0]?.value;
-    if (first === undefined) return { position: null, tookItsHost };
-    const value = x !== undefined && at !== undefined ? [x, Date.parse(at)] : first;
-    const [px, py] = chart.convertToPixel({ seriesName: series }, value);
+    const time = Date.parse(at);
+    const point = chart
+      .getOption()
+      ?.series?.find((candidate) => candidate.name === series)
+      ?.data?.find((datum) => datum.value?.[1] === time)?.value;
+    if (point === undefined) return { position: null, tookItsHost };
+    const [px, py] = chart.convertToPixel({ seriesName: series }, point);
     if (px === undefined || py === undefined) return { position: null, tookItsHost };
     const rect = host.getBoundingClientRect();
     return { position: { x: rect.left + px, y: rect.top + py }, tookItsHost };
@@ -78,10 +93,10 @@ async function chartReading(
 }
 
 /** The page position of a chart point, from ECharts' own coordinate conversion. Null until the
- *  chart has painted the series the shape names. */
+ *  chart has painted the point the shape names. */
 async function shapePosition(
   page: Page,
-  shape: { series: string; x?: number; at?: string }
+  shape: { series: string; at: string }
 ): Promise<{ x: number; y: number } | null> {
   return (await chartReading(page, shape))?.position ?? null;
 }
@@ -167,8 +182,7 @@ function chartColours(page: Page): Promise<Record<string, string | undefined> | 
  *  around it. The poll's answer names both so a failure says which of the two the chart never
  *  reached. */
 async function openTimeline(page: Page, query = ""): Promise<void> {
-  await page.goto(`/delivery?${TIMELINE_FIXTURE_QUERY}${query}`);
-  await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
+  await openEvalsTimeline(page, `${TIMELINE_FIXTURE_QUERY}${query}`);
   await page.getByTestId("delivery-chart").scrollIntoViewIfNeeded();
   await expect
     .poll(async () => {
@@ -180,27 +194,23 @@ async function openTimeline(page: Page, query = ""): Promise<void> {
 
 /** Clicks a run's shape, placed again at the moment of the click: a phone's browser can scroll
  *  the page between a hover and the click that follows it. */
-async function clickShape(page: Page, shape: { series: string; x: number; at: string }) {
+async function clickShape(page: Page, shape: { series: string; at: string }) {
   const position = await shapePosition(page, shape);
   if (position === null) throw new Error(`no ${shape.series} shape painted at ${shape.at}`);
   await page.mouse.click(position.x, position.y);
 }
 
-test("the Delivery sidebar nav entry opens the delivery timeline", async ({ browser }) => {
+test("the Delivery address opens the default project's Evals tab", async ({ browser }) => {
   await seedDeliveryFixture();
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
 
-  // Start from another page (the Inbox, at "/") rather than navigating to /delivery directly,
-  // so this exercises the Sidebar's own "Delivery" rail link (`features/sidebar/Sidebar.tsx`)
-  // rather than only the route itself.
-  await page.goto("/");
-  const deliveryLink = page.getByRole("link", { name: "Delivery" });
-  await expect(deliveryLink).toBeVisible();
-  await deliveryLink.click();
-
-  await expect(page).toHaveURL(/\/delivery$/);
-  await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
+  // The old page's address keeps working: it opens the tab of the one project with delivery on,
+  // with the window the address named.
+  await page.goto(`/delivery?${TIMELINE_FIXTURE_QUERY}`);
+  await expect(page).toHaveURL(evalsTabPath(TIMELINE_FIXTURE_QUERY));
+  await expectEvalsTab(page);
+  await openMergeTimeline(page);
 
   await context.close();
 });
@@ -404,9 +414,8 @@ test("on a phone a finger dragged along the chart sets a brush window and moves 
   // here, word for word what that pass writes, so the page the finger meets is already the one
   // the pass leaves and a pass landing mid-row moves nothing (INFRA-1260).
   await sql(
-    `UPDATE delivery_settings
-       SET last_error = 'the GitHub App is not installed on acme/widgets'
-     WHERE singleton`
+    `UPDATE project_deploy_sources
+       SET last_error = 'the GitHub App is not installed on acme/widgets'`
   );
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
@@ -423,8 +432,8 @@ test("on a phone a finger dragged along the chart sets a brush window and moves 
   // scrolled the chart into view, which waits for it to show, so the chart's box is there.
   const box = await page.getByTestId("delivery-chart").boundingBox();
   if (box === null) throw new Error("no chart");
-  const dot = await shapePosition(page, { series: "PR merges" });
-  if (dot === null) throw new Error("no merge dot painted");
+  const dot = await shapePosition(page, MERGE_1);
+  if (dot === null) throw new Error("no merge dot painted for #1");
   const layout = () =>
     page.evaluate(() => ({
       scrollY: Math.round(window.scrollY),
@@ -473,8 +482,8 @@ test("on a phone a reconcile error arriving under the finger widens nothing @pho
   const page = await context.newPage();
   await openTimeline(page);
 
-  const dot = await shapePosition(page, { series: "PR merges" });
-  if (dot === null) throw new Error("no merge dot painted");
+  const dot = await shapePosition(page, MERGE_1);
+  if (dot === null) throw new Error("no merge dot painted for #1");
   // The width alone, not the row above's whole layout: a row that turns red carries a longer
   // sentence and the freshness rows rewrap, which moves what is under them down and takes the
   // page's scroll offset with it. Standing past the viewport's right edge is the defect.
@@ -486,10 +495,9 @@ test("on a phone a reconcile error arriving under the finger widens nothing @pho
   // socket instead: reconcile.go's RecordReconcileError leaves last_reconcile_at set and
   // last_error naming the failure, and the PRs row carries that name.
   await sql(
-    `UPDATE delivery_settings
+    `UPDATE project_deploy_sources
        SET last_reconcile_at = '2024-06-01T01:00:00Z',
-           last_error = 'the installation lacks Actions: read on acme/widgets'
-     WHERE singleton`
+           last_error = 'the installation lacks Actions: read on acme/widgets'`
   );
   await expect(page.locator('[data-source="prs"]')).toHaveText(
     /the installation lacks Actions: read on acme\/widgets/
@@ -501,15 +509,6 @@ test("on a phone a reconcile error arriving under the finger widens nothing @pho
 
 test("the Repository facet narrows the list through the server", async ({ browser }) => {
   await seedDeliveryFixture();
-  // A pull request of a second repository in the same window, so that a pick of acme/widgets has
-  // a row to take away.
-  await sql(
-    `INSERT INTO delivery_pull_requests (
-       repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
-     ) VALUES
-       ('acme/gadgets', 3, 'feat: a gadget', 'https://github.com/acme/gadgets/pull/3', 'octocat',
-        '2024-06-01T04:00:00Z', '2024-06-01T05:00:00Z', 2, 1, false, null, ARRAY[]::text[], false)`
-  );
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   await openTimeline(page);
@@ -517,11 +516,14 @@ test("the Repository facet narrows the list through the server", async ({ browse
   await page.getByRole("button", { name: "List", exact: true }).click();
   await expect(page).toHaveURL(/mode=list/);
   // The rows carry `data-pr-row`; their cells stand in whatever column order the reader kept.
-  const listed = page.locator("tbody tr[data-pr-row]");
-  await expect(listed).toHaveCount(3);
+  const listed = evalsSection(page, "timeline").locator("tbody tr[data-pr-row]");
+  await expect(listed).toHaveCount(2);
 
   // The Repository facet narrows the list in Dispatch's answer: the pick rides in the address and
-  // the live view, and the acme/gadgets pull request leaves the list. Each option carries its count.
+  // the live view. ACME's rows are all acme/widgets's, its one repository (a pull request of
+  // another repository with no ACME issue is no row of ACME's timeline), so the pick keeps both
+  // rows but proves the picker and the facet round-trip to the server. Each option carries its
+  // count.
   await openFilterPanel(page);
   const repository = page.getByRole("button", { name: /^Repository:/ });
   await repository.click();
@@ -539,11 +541,11 @@ test("the list reaches a deploy's drill-down by keyboard, and Escape hands focus
   await seedDeliveryFixture();
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
-  await page.goto(`/delivery?${TIMELINE_FIXTURE_QUERY}&mode=list`);
+  await openEvalsTimeline(page, `${TIMELINE_FIXTURE_QUERY}&mode=list`);
 
   // No row is a Tab stop: the first row takes the focus by script here, and the arrow key moves
   // it to the next.
-  const rows = page.locator("tbody tr[data-pr-row]");
+  const rows = evalsSection(page, "timeline").locator("tbody tr[data-pr-row]");
   await expect(rows).toHaveCount(2);
   await rows.first().focus();
   await page.keyboard.press("ArrowDown");
@@ -586,17 +588,16 @@ test("the freshness row shows a named reconcile failure, distinct from mere stal
     "acme/widgets": { contents: "read", installation_id: 690, pull_requests: "read" },
   });
   await sql(
-    `UPDATE delivery_settings
+    `UPDATE project_deploy_sources
        SET last_reconcile_at = '2024-06-01T01:00:00Z',
-           last_error = 'the installation lacks Actions: read on acme/widgets'
-       WHERE singleton`
+           last_error = 'the installation lacks Actions: read on acme/widgets'`
   );
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
 
-  await page.goto(`/delivery?${TIMELINE_FIXTURE_QUERY}`);
+  await page.goto(evalsTabPath(TIMELINE_FIXTURE_QUERY));
 
-  await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
+  await expectEvalsTab(page);
   await expect(
     page.getByText(/^PRs \d+ d ago: the installation lacks Actions: read on acme\/widgets$/)
   ).toBeVisible();
@@ -619,9 +620,9 @@ test("an unfetchable pull request shows on the freshness row by count", async ({
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
 
-  await page.goto(`/delivery?${TIMELINE_FIXTURE_QUERY}`);
+  await page.goto(evalsTabPath(TIMELINE_FIXTURE_QUERY));
 
-  await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
+  await expectEvalsTab(page);
   await expect(
     page.getByText(/1 pull request can no longer be fetched from GitHub/i)
   ).toBeVisible();
@@ -629,118 +630,173 @@ test("an unfetchable pull request shows on the freshness row by count", async ({
   await context.close();
 });
 
-// @pr: Live delivery: the Delivery page from nothing - the setup form saved against the GitHub App's own read, then the timeline it draws.
-test("an unconfigured Delivery page sets itself up from its form and then shows the timeline @pr", async ({
+// @pr: Live delivery: the Delivery page from nothing - a project's settings tab saved against the GitHub App's own read, then the timeline it draws.
+test("an unconfigured Delivery page links to the project settings tabs, and a save there brings the timeline @pr", async ({
   browser,
 }, testInfo) => {
-  // The save proves the GitHub App can read the deploy repository (the installation with
+  // The save proves the GitHub App can read each source's repository (the installation with
   // Contents: read, a minted token, then the repository read under it); the fake answers all
   // three for a seeded repository and 404s an unseeded one.
   await seedFakeGithub({ "acme/widgets": { contents: "read", installation_id: 301 } });
+  await projectWithDefault("ACME", "Acme", "acme/widgets");
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
 
   try {
-    await page.goto(`/delivery?${TIMELINE_FIXTURE_QUERY}`);
-    await expect(page.getByRole("heading", { name: "Set up the delivery timeline" })).toBeVisible();
-    await expect(page.getByLabel("Deploy repository")).toHaveValue("");
-    await expect(page.getByLabel("Deploy repository")).toHaveAttribute("placeholder", "owner/repo");
+    // ACME has no Legion daemon and no delivery settings: its Evals tab shows one line that links
+    // to both settings, the delivery settings on its own settings tab.
+    await page.goto(evalsTabPath(TIMELINE_FIXTURE_QUERY));
+    await expectEvalsTab(page);
+    const missing = page.locator("[data-missing-sources]");
+    await expect(missing).toContainText("Nothing to show yet");
+    await missing.getByRole("link", { name: "delivery settings" }).click();
+    await expect(page).toHaveURL(/\/projects\/ACME\/settings$/);
+    const delivery = page.getByRole("switch", { name: "Delivery" });
+    await expect(delivery).not.toBeChecked();
+    await delivery.check();
+    const source = deploySource(page, 1);
+    const repository = source.getByLabel("Repository", { exact: true });
+    await expect(repository).toHaveValue("");
+    await expect(repository).toHaveAttribute("placeholder", "acme/widgets");
 
     // A repository the App cannot read is refused with the server's own reason, and nothing is
-    // stored: the page still offers the setup form.
-    await page.getByLabel("Deploy repository").fill("acme/unseen");
-    await page.getByLabel("Deploy workflow").fill(".github/workflows/deploy.yml");
-    await page
-      .getByLabel("Production jobs")
+    // stored: the switch and the draft stay.
+    await repository.fill("acme/unseen");
+    await source
+      .getByLabel("Deploy workflow", { exact: true })
+      .fill(".github/workflows/deploy.yml");
+    await source
+      .getByLabel("Production jobs", { exact: true })
       .fill("widgets-release / widgets-release\nrelease / release");
-    await page.getByLabel("Production apply step").fill("Run ./.github/actions/apply");
-    await page.getByLabel("PR checks workflow").fill(".github/workflows/pr-checks.yml");
-    await page.getByLabel("Population authors").fill("octocat\noctocat-agent[bot]");
-    await page.getByLabel("Excluded repositories").fill("acme/dojo");
+    await source
+      .getByLabel("Production apply step", { exact: true })
+      .fill("Run ./.github/actions/apply");
+    await source
+      .getByLabel("PR checks workflow", { exact: true })
+      .fill(".github/workflows/pr-checks.yml");
+    await page
+      .getByLabel("Population authors", { exact: true })
+      .fill("octocat\noctocat-agent[bot]");
+    await page.getByLabel("Excluded repositories", { exact: true }).fill("acme/dojo");
     await page.getByRole("button", { name: "Save delivery settings" }).click();
     await expect(
       page.getByRole("alert").filter({ hasText: "the GitHub App is not installed on acme/unseen" })
     ).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Set up the delivery timeline" })).toBeVisible();
-    expect(await sql("SELECT count(*) FROM delivery_settings")).toBe("0");
+    await expect(delivery).toBeChecked();
+    expect(await sql("SELECT count(*) FROM project_delivery_settings")).toBe("0");
     await page.screenshot({
       path: testInfo.outputPath("delivery-setup-refused.png"),
       fullPage: true,
     });
 
-    await page.getByLabel("Deploy repository").fill("acme/widgets");
-    const saved = page.waitForResponse(
-      (response) =>
-        response.request().method() === "PUT" &&
-        response.url().endsWith("/api/v1/settings/delivery") &&
-        response.ok()
-    );
-    await page.getByRole("button", { name: "Save delivery settings" }).click();
-    await saved;
-
-    // The timeline replaces the form: nothing has been reconciled yet, so the freshness row
-    // reads never-happened and the list view is empty.
-    await expect(page.getByRole("heading", { name: "Set up the delivery timeline" })).toHaveCount(
-      0
-    );
-    await expect(page.getByText("PRs never checked")).toBeVisible();
-    await page.screenshot({
-      path: testInfo.outputPath("delivery-after-save.png"),
-      fullPage: true,
-    });
-    await page.getByRole("button", { name: "List", exact: true }).click();
-    await expect(page.getByText("No PRs in the current filter/window.")).toBeVisible();
+    // Emptied, the source reads the project's default repository, which the App can read.
+    await repository.fill("");
+    await saveDeliverySettings(page, "ACME");
     expect(
       await sql(
-        `SELECT deploy_repo || ' ' || array_to_string(population_authors, ',') || ' ' || array_to_string(excluded_repos, ',') || ' ' || array_to_string(production_job_names, ',') || ' ' || production_apply_step_name FROM delivery_settings`
+        `SELECT s.delivery || ' ' || coalesce(d.repo, 'default') || ' ' || array_to_string(s.population_authors, ',') || ' ' || array_to_string(s.excluded_repos, ',') || ' ' || array_to_string(d.production_job_names, ',') || ' ' || d.production_apply_step_name
+           FROM project_delivery_settings s JOIN project_deploy_sources d USING (project_key)
+          WHERE s.project_key = 'ACME'`
       )
     ).toBe(
-      "acme/widgets octocat,octocat-agent[bot] acme/dojo widgets-release / widgets-release,release / release Run ./.github/actions/apply"
+      "true default octocat,octocat-agent[bot] acme/dojo widgets-release / widgets-release,release / release Run ./.github/actions/apply"
     );
-
-    // Settings shows the same record, to change it later.
-    await page.goto("/settings");
-    await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
-    await expect(page.getByLabel("Deploy repository")).toHaveValue("acme/widgets");
-    await expect(page.getByLabel("Population authors")).toHaveValue("octocat\noctocat-agent[bot]");
     await page.screenshot({
       path: testInfo.outputPath("delivery-settings.png"),
       fullPage: true,
     });
+
+    // The Evals tab now draws its sections and the merge timeline: nothing has been reconciled
+    // yet, so the freshness row reads never-happened and the list view is empty.
+    await page.goto(evalsTabPath(TIMELINE_FIXTURE_QUERY));
+    await expectEvalsTab(page);
+    await expect(page.locator("[data-missing-sources]")).toHaveCount(0);
+    await expect(page.getByText("PRs never checked")).toBeVisible();
+    const timeline = await openMergeTimeline(page);
+    await page.screenshot({
+      path: testInfo.outputPath("delivery-after-save.png"),
+      fullPage: true,
+    });
+    await timeline.getByRole("button", { name: "List", exact: true }).click();
+    await expect(timeline.getByText("No PRs in the current filter/window.")).toBeVisible();
   } finally {
     await context.close();
   }
 });
 
-const MEASURES_QUERY = `from=${encodeURIComponent(MEASURES_WINDOW.from)}&to=${encodeURIComponent(MEASURES_WINDOW.to)}`;
+/** The window the measures rows read: the measures fixture's (`FIXTURE_WINDOW`) from 2026-09-05,
+ *  the day its input begins, its first merge and its first deploy run. The tab reads "no data
+ *  before <day>" over a window that starts before a series' first day (spec R18), so over the
+ *  fixture's own window, six days earlier, every card and chart reads no value where the old
+ *  measures route reads one (`evals-tab.e2e.ts`'s K24_WINDOW starts there for the same reason). */
+const MEASURES_WINDOW = { from: "2026-09-05T00:00:00Z", to: FIXTURE_WINDOW.to } as const;
 
+const MEASURES_QUERY = windowQuery(MEASURES_WINDOW);
+
+/** The numbers the measures rows compare, each its eval's slug, series and statistic. */
+const MEASURED = [
+  ["deploy-frequency", "deploys", "deploys"],
+  ["merge-to-production", "minutes", "median"],
+  ["rework-share", "prs", "rate"],
+] as const;
+
+/** The measures fixture, with each number the rows compare standing over MEASURES_WINDOW
+ *  (`expectNumberStands`): until the refresher's walk has built every day of a window, the tab
+ *  reads no value over it. */
+async function seedMeasures(): Promise<void> {
+  await seedMeasuresFixture();
+  for (const [slug, series, statistic] of MEASURED) {
+    await expectNumberStands(
+      DELIVERY_PROJECT,
+      MEASURES_WINDOW,
+      "delivery",
+      slug,
+      series,
+      statistic
+    );
+  }
+}
+
+/** The measures fixture's Evals tab once its target cards have painted. */
+async function openMeasures(page: Page, query = ""): Promise<Locator> {
+  await page.goto(evalsTabPath(`${MEASURES_QUERY}${query}`));
+  await expectEvalsTab(page);
+  return paintedSection(page, "cards");
+}
+
+/** A target card's figure over the window (`TargetCards.tsx`, `EvalChart.tsx`'s
+ *  `data-window-statistic`): its eval's slug, its series and its statistic. */
+function cardFigure(cards: Locator, slug: string, series: string, statistic: string): Locator {
+  return cards.locator(
+    `[data-card="${slug}"] [data-window-series="${series}"] [data-window-statistic="${statistic}"]`
+  );
+}
+
+// SLOW(>=2s): waits for the refresher to build the fixture's days, then opens the tab twice.
 test("the measures panel shows the four measures for the window and follows a facet", async ({
   browser,
 }) => {
-  await seedMeasuresFixture();
+  await seedMeasures();
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
-  await page.goto(`/delivery?mode=list&${MEASURES_QUERY}`);
+  const cards = await openMeasures(page);
 
-  const kpis = page.getByLabel("KPI targets");
-  await expect(kpis).toBeVisible();
-  await expect(kpis.locator('[data-kpi="Deploys a day"]')).toContainText("5 deploys");
+  await expect(cardFigure(cards, "deploy-frequency", "deploys", "deploys")).toHaveText(/^5(?!\d)/);
   // The stored-path median: 510 minutes, each PR's deploy derived from the stored runs.
-  await expect(kpis.locator('[data-kpi="Merge → production"]')).toContainText("8.5h");
-  const p0 = kpis.locator('[data-kpi="P0 issues with no owner"]').getByRole("link", {
-    name: "ACME-103",
-  });
-  await expect(p0).toHaveAttribute("href", /\/issues\/ACME-103$/);
-  const strip = page.getByTestId("measures-strip");
-  await expect(strip).toContainText("28.6%");
+  await expect(cardFigure(cards, "merge-to-production", "minutes", "median")).toHaveText("8.5h");
+  const rework = (await paintedSection(page, "deploys")).locator('[data-eval="rework-share"]');
+  await expect(rework).toContainText("28.6%");
 
-  // The Repository facet narrows the measures: acme/gadgets#20 drops out, 4 rework of 13. It
-  // is in the panel the row's one **Filter** trigger opens.
-  await openFilterPanel(page);
-  await page.getByRole("button", { name: /^Repository/ }).click();
-  await page.getByRole("option", { name: /^acme\/widgets/ }).click();
-  await page.keyboard.press("Escape");
-  await expect(strip).toContainText("30.8%");
+  // The repository narrows every number: acme/gadgets#20 drops out, 4 rework of 13.
+  await page.getByLabel("Repository", { exact: true }).fill("acme/widgets");
+  await page.getByRole("button", { exact: true, name: "Add" }).click();
+  await expect(page).toHaveURL(/[?&]repo=acme%2Fwidgets/);
+  await expect(rework).toContainText("30.8%");
+
+  // ACME-103 is the one open P0 with neither a claim nor a route. unowned-p0 counts the P0 issues
+  // open now, so its input begins today, and over the window above its card reads "no data before
+  // <today>" (spec R18): the card counts it over its own days (`showP0Link`).
+  expect((await showP0Link(page)).count).toBe(1);
   await context.close();
 });
 
@@ -759,22 +815,54 @@ test("the measures API gives an agent the numbers the panel shows", async ({ bro
   await context.close();
 });
 
+// dispatch://INFRA-2916's R5: a card judges its figure by the target a person sets on the
+// project's eval, not a constant of the code (dispatch://INFRA-978, D9). A target written on
+// deploy-frequency moves the card's verdict, and a null target turns it off.
+// SLOW(>=2s): waits for the refresher to build the fixture's days; reopens the tab per target.
+test("the measures panel judges deploys a day by the target a person set on the eval", async ({
+  browser,
+}) => {
+  // Made through the API, so its evals are seeded in the create's own transaction and ACME holds
+  // them once it has answered, before the fixture's settings name it.
+  await createProject({ key: "ACME", name: "Acme" });
+  await seedMeasures();
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const verdict = (cards: Locator) =>
+    cards.locator('[data-card="deploy-frequency"] [data-target-met]');
+
+  // 5 deploys over the window: under the catalogue's 20 a day, which is also the target ACME's seed
+  // wrote.
+  await expect(verdict(await openMeasures(page))).toHaveAttribute("data-target-met", "false");
+
+  // Each write is a new version of ACME's eval, which the tab's evals view reads at its next
+  // answer, so the tab is opened again until it judges by the new target.
+  await registerEval("ACME", { slug: "deploy-frequency", target: 0.1, target_inclusive: true });
+  await expect
+    .poll(async () => await verdict(await openMeasures(page)).getAttribute("data-target-met"))
+    .toBe("true");
+
+  await registerEval("ACME", { slug: "deploy-frequency", target: null });
+  await expect.poll(async () => verdict(await openMeasures(page)).count()).toBe(0);
+  await context.close();
+});
+
+// SLOW(>=2s): waits for the refresher to build the measures fixture's days.
 test("a brush window narrows the measures to it", async ({ browser }) => {
-  await seedMeasuresFixture();
+  await seedMeasures();
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   // The prototype's own computeDora over the brush window 2026-09-05..2026-09-12 (PRs #101-#107,
-  // each deploy derived by its containment): 3 deploys, merge → production median 1140 minutes
-  // (`bun /tmp/measures567a/dump-dora-stored-window.ts 2026-09-05T00:00:00Z 2026-09-12T00:00:00Z`
-  // from the prototype's web/).
+  // each deploy derived by its containment): 3 deploys, merge → production median 1140 minutes.
+  // The target cards read the whole UTC days the brush touches.
   const brush = `ws=${encodeURIComponent("2026-09-05T00:00:00.000Z")}&we=${encodeURIComponent("2026-09-12T00:00:00.000Z")}`;
-  await page.goto(`/delivery?mode=list&${MEASURES_QUERY}&${brush}`);
-  const kpis = page.getByLabel("KPI targets");
-  await expect(kpis.locator('[data-kpi="Deploys a day"]')).toContainText("3 deploys");
-  await expect(kpis.locator('[data-kpi="Merge → production"]')).toContainText("19.0h");
+  const cards = await openMeasures(page, `&${brush}`);
+  await expect(cards.locator("[data-card-days]").first()).toBeVisible();
+  await expect(cardFigure(cards, "deploy-frequency", "deploys", "deploys")).toHaveText(/^3(?!\d)/);
+  await expect(cardFigure(cards, "merge-to-production", "minutes", "median")).toHaveText("19.0h");
 
   await page.getByRole("button", { name: "clear brush window" }).click();
-  await expect(kpis.locator('[data-kpi="Deploys a day"]')).toContainText("5 deploys");
+  await expect(cardFigure(cards, "deploy-frequency", "deploys", "deploys")).toHaveText(/^5(?!\d)/);
   await context.close();
 });
 
@@ -782,12 +870,13 @@ test("the definitions fold opens to the per-day table", async ({ browser }, test
   await seedMeasuresFixture();
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
-  await page.goto(`/delivery?mode=list&${MEASURES_QUERY}`);
-  await expect(page.getByLabel("KPI targets")).toBeVisible();
+  await openMeasures(page);
 
-  await page.getByRole("button", { name: "Definitions & alternatives" }).click();
-  const table = page.getByRole("table").filter({ hasText: "Reached production" });
-  await expect(table.locator("tbody tr").first()).toHaveText(/^2026-09-27 \(partial\)/);
+  // Each chart of the Deploys and lead time section turns to its per-day table.
+  const deploys = await paintedSection(page, "deploys");
+  const chart = deploys.locator('[data-eval="deploy-run-success"]');
+  await chart.getByRole("button", { name: "Table" }).click();
+  await expect(chart.getByRole("table").locator('[data-x="2026-09-27"]').first()).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("delivery-measures.png"), fullPage: true });
   await context.close();
 });

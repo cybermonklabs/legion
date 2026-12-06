@@ -16,6 +16,8 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { documentEditor, openSpec, placeCaret } from "./editor";
+import { DEPLOY_RECORD, seedDeployRecord } from "./evals-seed";
+import { openDeployRun, openEvalsTimeline } from "./evals-tab";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { expectIssuePageDrawn } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
@@ -764,8 +766,10 @@ test("the keyboard keeps each option inside the scrollable picker", async ({ bro
   }
 });
 
-// SLOW(>=2s): a project, an issue and a priority, then the three pages that hold the five boxes
-// the writing list leaves without a picker, each written into at every door.
+// SLOW(>=2s): a project, an issue and a priority, a deploy record, then the pages that hold the
+// seven boxes the writing list leaves without a picker - the priority's title, the project's
+// Settings tab, a deploy's drill-down on its Evals tab and the issue's title - each written into
+// at every door.
 test("each box the writing list leaves without a picker opens none at any door", async ({
   browser,
 }) => {
@@ -805,11 +809,50 @@ test("each box the writing list leaves without a picker opens none at any door",
     await expectNone("priority-title", page.getByRole("textbox", { name: "Title" }));
     await page.keyboard.press("Escape");
 
-    await page.goto("/delivery");
-    await expect(page.getByRole("heading", { name: "Set up the delivery timeline" })).toBeVisible();
-    await expectNone("delivery-production-jobs", page.getByLabel("Production jobs"));
-    await expectNone("delivery-population-authors", page.getByLabel("Population authors"));
-    await expectNone("delivery-excluded-repos", page.getByLabel("Excluded repositories"));
+    // The delivery settings are a section of the project's Settings tab, which shows the switch
+    // alone while delivery is off. Turning the switch on draws the three boxes with nothing saved.
+    // Each box is found by its role and name: its label wraps it, so the label's text holds what
+    // the row types, and a label locator stops matching once the box holds a door.
+    await page.goto("/projects/CORE/settings");
+    await page.getByRole("switch", { name: "Delivery" }).check();
+    await expectNone(
+      "delivery-production-jobs",
+      page.getByRole("textbox", { exact: true, name: "Production jobs" })
+    );
+    await expectNone(
+      "delivery-population-authors",
+      page.getByRole("textbox", { exact: true, name: "Population authors" })
+    );
+    await expectNone(
+      "delivery-excluded-repos",
+      page.getByRole("textbox", { exact: true, name: "Excluded repositories" })
+    );
+
+    // A deploy's drill-down on the Evals tab: Flag's Note box on a deploy no failure blames, and
+    // Reject's Reason box on the deploy a check failure blames, as evals-tab.e2e.ts's k17 opens
+    // them. Nothing is submitted.
+    const record = await seedDeployRecord(true);
+    const timeline = await openEvalsTimeline(page, "window=7d&mode=list", DEPLOY_RECORD);
+    let details = await openDeployRun(timeline, page, record.flagRun);
+    await details.getByRole("button", { exact: true, name: "Flag" }).click();
+    await expectNone(
+      "delivery-flag-note",
+      details
+        .getByRole("form", { name: "Flag this deploy" })
+        .getByRole("textbox", { exact: true, name: "Note" })
+    );
+    await details.getByRole("button", { name: "Close details" }).click();
+    details = await openDeployRun(timeline, page, record.failedRun);
+    const check = details
+      .getByRole("list", { name: "Failures of this deploy" })
+      .locator('li[data-signal="check_fail"]');
+    await check.getByRole("button", { exact: true, name: "Reject" }).click();
+    await expectNone(
+      "delivery-reject-reason",
+      check
+        .getByRole("form", { name: "Reject this failure" })
+        .getByRole("textbox", { exact: true, name: "Reason" })
+    );
 
     await withIssuePage(page.context(), "alice");
     await page.goto(`/issues/${issue.key}/conversation`);

@@ -20,9 +20,10 @@ lane; the nightly workflow calls it with
 the full lane, under the job id dispatch-browser. Each caller passes its own id as `job`, which
 GitHub puts before every job name of this file (`dispatch-browser-pr / shard (1)`) and which
 starts every artifact name, so two callers of one run share no artifact. Separate jobs build the
-Go binaries and the dashboard. The rows run on the shards, the three `-alone` projects, the
-`chromium-bus` project, and the two-process, fake-embedder and visual jobs. The merge job combines
-the reports from the shard and alone legs and publishes the run's flake rate.
+Go binaries and the dashboard. The rows run on the shards, the three `-alone` projects and the
+`chromium-bus` project (the alone job's legs, a machine each), and the two-process, fake-embedder
+and visual jobs. The merge job combines the reports from the shard and alone legs and publishes
+the run's flake rate.
 
 Two lanes, one input. `pull-request` runs the projects a pull request is held to
 (.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the
@@ -131,7 +132,8 @@ check-ci-filters.sh's reduction and be counted as reading every Go file of the r
 which is the opposite of what the `dispatch_browser` filter is for. So the builds live in
 this job, which takes no container, and the suite's own scripts execute what it built
 instead of building it (packages/dispatch/e2e/run-server.sh's DISPATCH_E2E_SERVER_BIN,
-run-signin-issuer.sh's DISPATCH_E2E_ISSUER_BIN and run-broker.sh's DISPATCH_E2E_BROKER_BIN_DIR).
+run-signin-issuer.sh's DISPATCH_E2E_ISSUER_BIN, and the DISPATCH_E2E_BROKER_BIN_DIR of
+run-broker.sh and of harness-bus.ts, which finds natsd there).
 
 It carries no `if:` of its own, as no job of a reusable workflow needs one: the caller has
 already decided the call. ci.yaml's three callers hold the `dispatch_browser`,
@@ -173,7 +175,7 @@ go-envoy-test entry 427 of the 1,034 packages of this job's closure were stale
 
 One `go build -o <directory>/` writes one binary per package, each named after it:
 dispatch, dev-oidc-issuer, requestseed and natsd; a second build names the broker's, from
-./cmd/cipherd, broker. CGO_ENABLED=0 is pinned on the build
+./cmd/cipherd, broker. CGO_ENABLED=0 is pinned on each build
 rather than left to the runner's default, so each binary is static by construction: the
 shard and alone jobs run them in a container of this repository's own image, and a
 binary with a PT_INTERP has a glibc there to disagree with. They are written under
@@ -275,12 +277,13 @@ packages/dispatch/e2e/shard-reporter.ts, which the browser step names beside the
 reporter, takes the split over: every leg places every row of every project the lane selects
 by the row times that main's full-lane runs, and each run that `--run <id>` named, measured
 (packages/dispatch/e2e/shard-weights.json), heaviest first onto the lightest leg, and keeps its
-own rows. A row is placed on its own unless Playwright must run it in order with others - a
-`serial` or `default`-mode `describe`, or a file of a project that is not fully parallel - and
-then with them; every project of this lane is fully parallel and no spec sets a mode, so every
-row is its own unit today. Until 2026-11-27 the unit was the file, and on 2026-11-26 that left
-the heaviest leg at 1.21 times the mean (1.06 to 1.38 over the 28 merge-group runs of 17:03Z to
-23:04Z): two files that had landed after the table was read, placed whole by their project's
+own rows. A row is placed on its own unless Playwright must run it in order with others - in a
+file or a `describe` that runs in `serial` or `default` mode, or in a file of a project that is
+not fully parallel - and then with them; every project of this lane is fully parallel, so every
+row is its own unit today but the two of packages/dispatch/e2e/reset-unnamed-table.e2e.ts, a
+file that runs in `serial` mode. Until 2026-11-27 the unit was the file, and on 2026-11-26 that
+left the heaviest leg at 1.21 times the mean (1.06 to 1.38 over the 28 merge-group runs of 17:03Z
+to 23:04Z): two files that had landed after the table was read, placed whole by their project's
 median row, held a median 853 s of the lane's 9,086 and sat on leg 4 and leg 2, the slowest two
 legs of every one of those runs. Placed row by row over those runs' own rows, the same table
 puts the heaviest leg at 1.03 times the mean at those runs' four legs, and at 1.10 at six.
@@ -533,7 +536,9 @@ the directory `packages/dispatch/e2e/real-broker.ts#requestseed` points into, so
 binary rides along in it and is named by path in DISPATCH_E2E_SERVER_BIN, and the dev-oidc-issuer
 of the broker's three is named by path in DISPATCH_E2E_ISSUER_BIN as well, for the sign-in issuer
 e2e/served-addresses.e2e.ts starts (.github/scripts/dispatch-browser-shard-suite.sh). natsd rides
-along in it too, which this job starts none of: only the alone job's `chromium-bus` leg runs a bus.
+along in it too, which this job starts none of: only the alone job's `chromium-bus` leg runs a
+bus, since a bus is every stack's of a run or none, and these legs' rows run on servers with
+NATS disabled ([the bus leg's section](#the-bus-leg-chromium-bus)).
 
 A BOUND OF ITS OWN AND A SECOND ATTEMPT. A read of this artifact took 2 to 6 s on every
 leg but one, which took 428 s (the budget note above), so a slow read is answered by
@@ -941,12 +946,19 @@ too, and so do their reasons.
 ## The alone job's measured steps and its budget
 
 This job takes the container because its matrix holds webkit-alone and firefox-alone,
-which launch the two engines the image exists for; chromium-alone is a leg of a container
-job and rides in it, which is what keeps one job list and not two
+which launch the two engines the image exists for; chromium-alone and chromium-bus are legs of
+a container job and ride in it, which is what keeps one job list and not two
 (dispatch://INFRA-1443). The shard job's head says what each option is for and why the
 digest is a literal.
 
-The browser step's budget, its `timeout-minutes: 3`, is measured, on the full-lane run of the head that sharded
+Each leg's budgets are its own, in the matrix's `include`: the browser step's `step_minutes` and
+the job's `job_minutes`, each with its arithmetic beside it, as .github/workflows/dispatch-unit-repeat.yaml
+carries its legs' budgets. The job names itself `alone (${{ matrix.project }})`, which is the name
+GitHub gives a matrix job of one key, because those two keys would join the project in it, and
+.github/scripts/dispatch-browser-run-reads.sh reads the leg out of that name. What follows is the
+three wall-clock legs'; the bus leg's are in its own section.
+
+The browser step's budget, the wall-clock legs' `step_minutes: 3`, is measured, on the full-lane run of the head that sharded
 this suite, 42316487530. The pull-request lane runs no leg of this job, so there is one
 run and three legs behind each figure, in seconds:
 
@@ -1013,7 +1025,7 @@ image, and the 6-minute budget cancelled it 3 s into its checkout. The download 
 same budget and second attempt as there, and the pull is counted at that 355 s. The job's
 budget counts the browser step (180 s), four bounded artifact attempts (120 s each), and
 137 - 5 - 45 + 355 - 35 + 1 = 408 s for the steps without a budget. The total is 1,068 s,
-or 17 min 48 s, rounded up to 18 minutes.
+or 17 min 48 s, rounded up to 18 minutes, the `job_minutes` of each wall-clock leg.
 The browser step's own budget is unchanged, and it still
 fires first.
 
@@ -1021,21 +1033,30 @@ fires first.
 
 The fourth entry of the alone job's matrix is the Playwright project
 `packages/dispatch/e2e/configurations.ts#busProjectNames` names, `chromium-bus`
-(`packages/dispatch/e2e/playwright.config.ts#busProjects`): the rows whose claim is a delivery
-Dispatch's outbox makes. An answer goes to each agent its text names, an agent the answer named
-that replies in the ask's thread gets the next reply there, and the writing list's answer box
-holds its answer to the copy its party gets. They are the rows of the one file
-`packages/dispatch/e2e/configurations.ts#busSpecPattern` selects, answer-parties.bus.e2e.ts,
-whose box rows run the driver writing-surfaces.e2e.ts runs every other box with.
+(`packages/dispatch/e2e/playwright.config.ts#busProjects`): the rows whose claim rests on what
+Dispatch's server does only with a bus. Some claim a delivery its outbox makes: an answer goes
+to each agent its text names, an agent the answer named that replies in the ask's thread gets
+the next reply there, and the writing list's answer box holds its answer to the copy its party
+gets. The others, k25 and k28 of the Evals tab's admission eval, claim what its Legion intake
+makes of the state lane a row feeds it over the bus
+(`packages/dispatch/e2e/legion-state-feed.ts#openStateFeed`). They are the rows of the two files
+`packages/dispatch/e2e/configurations.ts#busSpecPattern` selects: answer-parties.bus.e2e.ts,
+whose box rows run the driver writing-surfaces.e2e.ts runs every other box with, and
+evals-admission.bus.e2e.ts.
 
 Why a project of its own. The outbox runs only for a server that has NATS
-(`packages/envoy/cmd/dispatch/main.go#OutboxPublishes`), and a server with NATS is another
-server for every row of its stack: a mention's send waits for the events before it
+(`packages/envoy/cmd/dispatch/main.go#OutboxPublishes`), and so does the Legion intake, and a
+server with NATS is another server for every row of its stack: a mention's send waits for the
+events before it
 (`packages/envoy/internal/dispatch/api/comment_delivery.go#mentionCopyHolderFor`), and
-`GET /api/v1/messages/_test/queued` answers 404. So no other row may share the stack, and
-`packages/dispatch/e2e/global-setup.ts#globalSetup` refuses a run that selects the bus project
-beside any other (`packages/dispatch/e2e/configurations.ts#busRunOf`); every default project
-that would see the file ignores it, and the project carries `default: false`.
+`GET /api/v1/messages/_test/queued` answers 404, where the queued rows of agents.e2e.ts and
+delivery-queued.e2e.ts read the queue the server's test hook keeps. So no other row may share
+the stack, and `packages/dispatch/e2e/global-setup.ts#globalSetup` refuses a run that selects the
+bus project beside any other (`packages/dispatch/e2e/configurations.ts#busRunOf`); every default
+project that would see the files ignores them, and the project carries `default: false`. A row
+that feeds the intake fails by name on a stack with no bus
+(`packages/dispatch/e2e/legion-state-feed.ts#requireNats`), and
+packages/dispatch/e2e/__tests__/nats-specs.test.ts holds each spec that calls it to a bus file.
 
 Why a leg of this job and not a shard leg. A shard leg runs a lane's ten projects in one run,
 which that refusal turns down, and its four stacks would need four buses; a leg of this job
@@ -1052,13 +1073,14 @@ Where its bus comes from. Each stack of a bus run starts one natsd of its own be
 harness (`packages/dispatch/e2e/harness-pool.ts#startPool`), the nats-server of
 `packages/envoy/internal/testnats/cmd/natsd/main.go#run`, JetStream on and 127.0.0.1 alone, on a
 port the kernel chooses and read back from its log; the starter is
-packages/dispatch/e2e/harness-bus.ts, beside harness-postgres.ts. Its address reaches both
+packages/dispatch/e2e/harness-bus.ts, beside harness-postgres.ts. Its address reaches its
 readers as the stack's
 `DISPATCH_E2E_NATS_URLS`: `packages/dispatch/e2e/run-server.sh#nats_urls` hands it to the
-server as its NATS_URLS, and `packages/dispatch/e2e/fake-envoy.ts#readBusFrames` reads the
+server as its NATS_URLS, `packages/dispatch/e2e/fake-envoy.ts#readBusFrames` reads the
 frames the outbox publishes on `notifications.agent.>` off it, which the rows read through
-`GET /__fixture/bus-frames`; a listener started with no bus answers that read 409, and a row
-fails on it. The binary is the one the binaries job builds beside the server
+`GET /__fixture/bus-frames`, and a row's state feed publishes a daemon's state lane to it; a
+listener started with no bus answers that read 409, and a row fails on it. The binary is the one
+the binaries job builds beside the server
 (`.github/scripts/ci_job_reads.py#BUS_PKGS` in `.github/scripts/ci_job_reads.py#BROWSER_BINARIES_SCRIPT`),
 from the go-browser-binaries objects that job restores, which ci-caches.yaml's fill builds with
 the same text, natsd included: this job runs no Go, for the container reason the binaries job's
@@ -1068,15 +1090,32 @@ script exports as DISPATCH_E2E_BROKER_BIN_DIR
 with the rest. A run outside CI builds natsd once itself, with the caller's toolchain, into
 packages/envoy/out.
 
-What it costs. It has no reading of this job yet. Three rows on one stack: the two answer rows,
-each an answer through the Inbox and the outbox's publish and record of it, and the answer
-box's row, a walk of the writing list's box with a question back and an answer, so 10 to 20 s
-each for the first two and 30 to 60 s for the third is the expectation, with natsd's start of
-well under a second added to the stack's. The leg takes the 3 minutes of the browser step and
-the 15 of the job until its first full-lane run measures it, and that reading - the jobs API's
-time for the browser step of `alone (chromium-bus)`, and the list reporter's time for each row -
-replaces this estimate. Either way it is well under one shard leg, whose browser step took a
-median 428 s over the legs its budget was read from.
+What it costs, and its budgets. One worker, as every leg of this job, which the project sets
+too. The leg has no reading of this job yet. The two rows of evals-admission.bus.e2e.ts were
+read at one worker on the issue's Kubernetes Job, on a nats-server the stack pool started for
+the stack, before they were this project's: Playwright's own totals over two runs, 4.4 and 5.9
+minutes, stacks included. The three rows of answer-parties.bus.e2e.ts have no reading at all:
+the two answer rows, each an answer through the Inbox and the outbox's publish and record of
+it, and the answer box's row, a walk of the writing list's box with a question back and an
+answer, so 10 to 20 s each for the first two and 30 to 60 s for the third is the expectation,
+100 s at the most, with natsd's start of well under a second added to the stack's.
+
+The browser step's budget is a hang guard read from those: 354 s, the slower run of the two
+rows, and that 100 s, times 1.75, the slowest runner the shard job's browser step was measured
+against (run 44985914477 ran its rows 1.75 times slower than a runner of the same minute), times
+the rule's 1.15 is 914 s, 16 minutes of `step_minutes`. The job's `job_minutes` is that 960 s,
+the four bounded artifact attempts' 120 s each and the wall-clock legs' 408 s of steps without a
+budget: 1,848 s, 30 min 48 s, rounded up to 31. Read the first full-lane runs' legs again - the jobs
+API's time for the browser step of `alone (chromium-bus)`, and the list reporter's time for each
+row - and set both from them.
+
+The leg's other steps summed 72 to 137 s on the wall-clock legs (the readings above), so with
+the rows' 5 to 8 minutes the leg runs about 6 to 10 minutes and bills 7 to 10, each job being
+rounded up to a whole minute, on a standard ubuntu-24.04 runner, in every run of the full lane -
+each merge group, the nightly, a dispatched run and a pull request labelled `full-ci` or
+`lane:dispatch_browser` - and in no run of the other two lanes. Its rows' time is inside the
+shard legs' own (their browser step's p90 is 529 s, before their other steps), so the lane
+should end no later for it.
 
 ## What the alone job downloads in place of a Go build
 
@@ -1130,7 +1169,7 @@ pgvector; the binaries directory is set on the command line, not in this step's
 `env:`, for the reason the job's head gives.
 
 No file store on this machine, and no DISPATCH_E2E_FILE_STORE_* names: the specs the three clock
-legs run are clock specs, and neither they nor the bus leg's spec upload or download anything.
+legs run are clock specs, and neither they nor the bus leg's specs upload or download anything.
 chromium-alone runs both wall-clock specs (`packages/dispatch/e2e/configurations.ts#clockSpecNames`:
 heavy-bodies and nested-directive, the list `clockSpecPattern` is built from, which is
 that project's `testMatch`), firefox-alone and webkit-alone run heavy-bodies alone.
@@ -1552,9 +1591,10 @@ the multiprocess job has a step that builds the same binary.
 ## The visual review, its docker run and its budgets
 
 The containerised visual review: every page of packages/dispatch/e2e/review-routes.ts's shot
-set compared against a committed baseline, in light and in dark, at a desktop width and two
-of them again at a phone width. Eighteen pages and two, so forty comparisons, which is the
-number of PNGs under `packages/dispatch/e2e/__screenshots__`.
+set compared against a committed baseline, in light and in dark, at a desktop width and six
+of them again at a phone width. Twenty pages and two, so forty-four comparisons at a desktop
+width and twelve at a phone width: the 56 PNGs under `packages/dispatch/e2e/__screenshots__`,
+44 in `visual` and 12 in `visual-phone`.
 
 The full lane only. A snapshot difference holds the merge queue, which is the point: a palette
 or a layout regression is refused at the merge rather than found the next morning, and the

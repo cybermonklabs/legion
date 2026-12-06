@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Dispatch serves the small part of a project's evals that the Evals tab's boxes are sized from
+  (`GET /api/v1/projects/{key}/evals-layout`, and the `evals-layout` live view): the evals list's
+  page for the same window, compare range, kind, repositories and page, cut down to each eval's id,
+  slug, name, unit, kind, source and verdict, and to each series' own figures and the two facts a
+  box reads of its per-day arrays. The `card` key, repeated, names up to 10 evals whose primary
+  series the answer carries whole, the very series the evals list answers. The live view follows
+  the evals view of the same query: while that view is open, one read of the list answers both and
+  the layout's frame goes out first, so the page can size its boxes before it applies the evals
+  frames, which are several times larger. Neither takes a facet or the search.
+time: 2026-12-01T07:31:26.000000000Z
+custom:
+    Issue: INFRA-2918

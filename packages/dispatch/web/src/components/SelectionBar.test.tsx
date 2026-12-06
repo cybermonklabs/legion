@@ -14,7 +14,7 @@ import { createRef, type ReactNode, type RefObject, useRef, useState } from "rea
 import { disarm } from "../__tests__/armed-press";
 import { SIZE_CSS, sizeUnder } from "../__tests__/control-size";
 import { FootFloat } from "../__tests__/foot-float";
-import { nextFrame } from "../__tests__/frames";
+import { afterFirstFootMeasure, nextFrame } from "../__tests__/frames";
 import { COMPOSING, KEY_CODE_229 } from "../__tests__/input-method-keys";
 import { drawOver, layRowsOut, layRowsOutWithScroll, watchMoves } from "../__tests__/laid-out-rows";
 import { DOCUMENT_SCROLL_ATTRIBUTE, footPassNow, MARK_ATTRIBUTE } from "../hooks/useFootInset";
@@ -2727,6 +2727,7 @@ test("with the foot's pass still to come as the bar goes, the table's own landin
   const view = render(placed(1));
   const float = render(<FootFloat />);
   try {
+    await act(afterFirstFootMeasure);
     await act(nextFrame);
     pressInBar("Dismiss");
     view.rerender(placed(0));
@@ -2894,6 +2895,7 @@ test("a landing that scrolls a box off its end releases kept foot room and refit
   const mark = rowBox("CORE-10");
   try {
     // Let the foot pass mark main with 80 px of end room while the float is up.
+    await act(afterFirstFootMeasure);
     await act(nextFrame);
     expect(main).toHaveAttribute(MARK_ATTRIBUTE, "padding");
     expect(main.style.paddingBottom).toBe("80px");
@@ -2927,6 +2929,7 @@ test("the first fit releases stale float room before choosing the row now at the
     // CORE-11 is below the 400 px box but visible in the 430 px box. CORE-9 is in sight in either.
     page.layOutMark(rowBox("CORE-11"));
     rowBox("CORE-9").getBoundingClientRect = () => new DOMRect(10, 650, 16, 16);
+    await act(afterFirstFootMeasure);
     await act(nextFrame);
     expect(main.style.paddingBottom).toBe("80px");
 
@@ -2958,6 +2961,7 @@ test("a deferred drawRow landing that scrolls a box off its end releases kept fo
   const page = mountEndRoomPage({ id: "deferred", markTop: 720, drawRow, undrawn });
   const { main, scrollHeight, fitHeights, moved } = page;
   try {
+    await act(afterFirstFootMeasure);
     await act(nextFrame);
     expect(main).toHaveAttribute(MARK_ATTRIBUTE, "padding");
     page.placeBox(scrollHeight - page.boxHeight);

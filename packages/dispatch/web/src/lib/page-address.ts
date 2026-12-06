@@ -425,8 +425,9 @@ export function fieldsAddress<S extends AddressSpec>(
 
 /** Whether a value a parameter read back is the one it was given: the same primitive, or lists
  *  of the same length whose items are the same, in the same order. Every parameter kind reads a
- *  primitive or a flat `readonly string[]`, so a list's items are compared as primitives. */
-function sameAddressValue(read: unknown, given: unknown): boolean {
+ *  primitive or a flat `readonly string[]`, so a list's items are compared as primitives; the
+ *  delivery settings' draft compares its leaves, of the same shapes, by it too. */
+export function sameAddressValue(read: unknown, given: unknown): boolean {
   if (Array.isArray(read) && Array.isArray(given)) {
     return read.length === given.length && read.every((one, index) => one === given[index]);
   }
@@ -570,7 +571,16 @@ const TABLE_GROUP = textParam();
 const TABLE_SEARCH = textParam();
 const TABLE_FILTER = repeatedParam();
 
-function sortingText(sorting: SortingState): string {
+/** `?sort=`'s text as the sorted columns it names in order, `-` before a descending one. */
+export function sortingOf(text: string): SortingState {
+  return text
+    .split(",")
+    .filter((part) => part !== "" && part !== "-")
+    .map((part) => ({ id: part.replace(/^-/, ""), desc: part.startsWith("-") }));
+}
+
+/** `sorting` as `?sort=` spells it (`sortingOf`). */
+export function sortText(sorting: SortingState): string {
   return sorting.map(({ id, desc }) => `${desc ? "-" : ""}${id}`).join(",");
 }
 
@@ -599,7 +609,7 @@ export function tableAddressGrammar(options: TableAddressOptions = {}): TableAdd
   const filterPrefix = `${prefix}f.`;
   const page = numberParam(1);
   const size = numberParam(defaultPageSize);
-  const defaultSort = sortingText(defaultSorting);
+  const defaultSort = sortText(defaultSorting);
   const named = columns === undefined ? undefined : new Set(columns.map(({ id }) => id));
   const grouped =
     columns === undefined
@@ -608,11 +618,9 @@ export function tableAddressGrammar(options: TableAddressOptions = {}): TableAdd
   return {
     read: (params) => {
       const sort = params.get(sortName);
-      const sorting = (sort ?? "")
-        .split(",")
-        .filter((part) => part !== "" && part !== "-")
-        .map((part) => ({ id: part.replace(/^-/, ""), desc: part.startsWith("-") }))
-        .filter(({ id }) => named === undefined || named.has(id));
+      const sorting = sortingOf(sort ?? "").filter(
+        ({ id }) => named === undefined || named.has(id)
+      );
       const group = TABLE_GROUP.read(params, groupName);
       const pageSize = size.read(params, sizeName);
       return {
@@ -644,7 +652,7 @@ export function tableAddressGrammar(options: TableAddressOptions = {}): TableAdd
         if (!key.startsWith(filterPrefix)) continue;
         if (named === undefined || named.has(key.slice(filterPrefix.length))) next.delete(key);
       }
-      const sort = sortingText(view.sorting);
+      const sort = sortText(view.sorting);
       if (sort === defaultSort) next.delete(sortName);
       else next.set(sortName, sort);
       TABLE_GROUP.write(next, groupName, view.grouping[0] ?? "");

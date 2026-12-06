@@ -16,6 +16,13 @@ import {
   patchIssue,
 } from "./api";
 import {
+  evalsSection,
+  evalsTabPath,
+  expectEvalsTab,
+  openEvalsTimeline,
+  openMergeTimeline,
+} from "./evals-tab";
+import {
   control,
   controlRow,
   openDisplayMenu,
@@ -39,14 +46,14 @@ export type SurfaceName =
   | "project List"
   | "project Board"
   | "Agents page"
-  | "Delivery page"
+  | "Evals merge timeline"
   | "search bar"
   | "Artifacts tab"
   | "priorities page"
   | "priority page";
 
-/** The eight a recording can answer: the Agents page and the Delivery page are read on the real
- *  stack alone, because a recording freezes a session's last-seen time and the delivery
+/** The eight a recording can answer: the Agents page and the Evals merge timeline are read on the
+ *  real stack alone, because a recording freezes a session's last-seen time and the delivery
  *  window's dates (`packages/dispatch/e2e/stub/README.md`, "The stubbed layer"). */
 export const STUBBABLE_SURFACES: readonly SurfaceName[] = [
   "Inbox",
@@ -60,7 +67,7 @@ export const STUBBABLE_SURFACES: readonly SurfaceName[] = [
 ];
 
 /** The two the real stack reads. */
-export const REAL_STACK_SURFACES: readonly SurfaceName[] = ["Agents page", "Delivery page"];
+export const REAL_STACK_SURFACES: readonly SurfaceName[] = ["Agents page", "Evals merge timeline"];
 
 /**
  * The `data-control` value of every control each page draws, and nothing else: the control bar's
@@ -74,12 +81,6 @@ export const REAL_STACK_SURFACES: readonly SurfaceName[] = ["Agents page", "Deli
  * where its bar is 640 px wide or wider and as items of **More** below. The priorities page
  * draws the priorities table's bar, with no trigger, and the project List's bar above each issues
  * table; a priority's own page draws the project List's bar above its issues table.
- *
- * The Delivery page's measures table, which R8 keeps and which draws the shared table markup,
- * is not here and is no exception to it: that table is inside a fold the page opens shut
- * (`MeasuresPanel.tsx`, "Definitions & alternatives"), so a reader who opens `/delivery` meets
- * no `table-shell` at all. It is read where it belongs, among the tables that offer no
- * controls.
  */
 export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
   Inbox: [
@@ -118,7 +119,7 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
   ],
   "project Board": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.chip],
   "Agents page": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.chip],
-  "Delivery page": [
+  "Evals merge timeline": [
     CONTROL.controlRow,
     CONTROL.searchBox,
     CONTROL.panelTrigger,
@@ -162,9 +163,10 @@ export const STRIP_CONTROLS: readonly ControlName[] = [
 ];
 
 /** What the openers need of the seed: the project both project pages read, the issue whose
- *  Artifacts tab is read, the priority whose own page is read, and the query `/delivery` is
- *  opened on, where the caller has one. A scene recorded before the priority was seeded names
- *  none, and `openPriorityPage` throws `the seed named no priority to open` for that scene. */
+ *  Artifacts tab is read, the priority whose own page is read, and the query the Evals tab's
+ *  merge timeline is opened on, where the caller has one. A scene recorded before the priority
+ *  was seeded names none, and `openPriorityPage` throws `the seed named no priority to open` for
+ *  that scene. */
 export interface SurfaceScene {
   readonly project: string;
   readonly issue: string;
@@ -1044,19 +1046,20 @@ async function openAgentsPage(page: Page): Promise<Surface> {
   };
 }
 
-/** The Delivery page's pull-request list, read on the real stack alone. */
-async function openDeliveryPage(page: Page, scene: SurfaceScene): Promise<Surface> {
-  const root = page.getByTestId("main-content");
-  await page.goto(`/delivery?${scene.deliveryQuery ?? ""}&mode=list`);
-  await expect(root.getByRole("heading", { level: 1, name: "Delivery timeline" })).toBeVisible();
-  const firstRow = page.locator("[data-pr-row]").first();
+/** The Evals tab's merge timeline pull-request list, read on the real stack alone. */
+async function openEvalsMergeTimeline(page: Page, scene: SurfaceScene): Promise<Surface> {
+  const query = scene.deliveryQuery ? `${scene.deliveryQuery}&mode=list` : "mode=list";
+  const root = await openEvalsTimeline(page, query);
+  const head = root.getByRole("heading", { level: 2, name: "Merge timeline" });
+  await expect(head).toBeVisible();
+  const firstRow = root.locator("[data-pr-row]").first();
   await expect(firstRow).toBeVisible();
   return {
-    name: "Delivery page",
+    name: "Evals merge timeline",
     root,
     row: controlRow(root),
     firstRow,
-    head: root.getByRole("heading", { level: 1, name: "Delivery timeline" }),
+    head,
     // One of the window's own repositories: every seeded pull request is in it, so the list
     // keeps a first row. The facet's trigger is named for what it picked (`Repository: ...`), and
     // not the chip of that pick, which the panel lists at its top (R8).
@@ -1078,16 +1081,18 @@ async function openDeliveryPage(page: Page, scene: SurfaceScene): Promise<Surfac
 
 /**
  * Makes a session group named `name` of the session groups fixture's "Planner, first run"
- * (`seedSessionGroupsFixture`), in the Session groups dialog the Delivery page's filter panel
- * opens, and waits for its create to end. The page is open on the fixture's window. Hands back
- * the dialog (`editor`), the group's card, and the id its create answered.
+ * (`seedSessionGroupsFixture`), in the Session groups dialog the Filter panel of the Evals tab's
+ * merge timeline opens, and waits for its create to end. The tab is open on the fixture's window
+ * with its merge timeline open. Hands back the dialog (`editor`), the group's card, and the id its
+ * create answered.
  */
 export async function createSessionGroup(
   page: Page,
   name: string
 ): Promise<{ card: Locator; editor: Locator; id: string }> {
-  await expect(page.getByText("3 PRs in current filter/window")).toBeVisible();
-  await openFilterPanel(page);
+  const timeline = evalsSection(page, "timeline");
+  await expect(timeline.getByText("3 PRs in current filter/window")).toBeVisible();
+  await openFilterPanel(page, timeline);
   await page.getByRole("button", { name: "Edit groups" }).click();
   const editor = page.getByRole("dialog", { name: "Session groups" });
   await editor.getByRole("checkbox", { exact: true, name: "Planner, first run" }).check();
@@ -1246,8 +1251,8 @@ export async function openSurface(
       return openProjectBoard(page, scene);
     case "Agents page":
       return openAgentsPage(page);
-    case "Delivery page":
-      return openDeliveryPage(page, scene);
+    case "Evals merge timeline":
+      return openEvalsMergeTimeline(page, scene);
     case "search bar":
       return openSearchBar(page, options.phone ?? false, options.searchTerm ?? "rollout");
     case "Artifacts tab":
@@ -1261,8 +1266,8 @@ export async function openSurface(
 
 // R8's control bar, read page by page: the bodies of `k-one-row`, `k-bar` and `k-no-growth`,
 // which the stubbed rows run over the stubbable pages on the bar's slots and the real-stack rows
-// over the Agents page and the Delivery page. Each failure names the page, the width and what was
-// read.
+// over the Agents page and the Evals tab's merge timeline. Each failure names the page, the width
+// and what was read.
 
 /** The name of a bar's `+N more` chip, `<N> more filters`, and of the panel it opens. */
 export const MORE_CHIPS = /^\d+ more filters?$/;
@@ -1360,8 +1365,8 @@ function faultAddress(fault: (typeof PRIORITY_FAULTS)[number], count: number): s
  *  Inbox keeps every row under all six: each of its asks is a question on CORE, and its one
  *  thread a reply on CORE. The Board narrows by every label it names at once and each seeded
  *  issue carries one, so its last two leave it no card; a priority's own issue has no ask, so
- *  `needs-you` leaves its table no row; the Agents page's role and the Delivery page's last four
- *  name nothing the seed holds; no reading of a bar needs a row. The search bar keeps its
+ *  `needs-you` leaves its table no row; the Agents page's role and the Evals merge timeline's last
+ *  four name nothing the seed holds; no reading of a bar needs a row. The search bar keeps its
  *  narrowings in its dialog, and an issue's Artifacts tab has none but its words (`narrowBar`). */
 const BAR_NARROWINGS: Partial<Record<SurfaceName, readonly string[]>> = {
   Inbox: [
@@ -1396,7 +1401,7 @@ const BAR_NARROWINGS: Partial<Record<SurfaceName, readonly string[]>> = {
     "group=idle",
     "group=quiet",
   ],
-  "Delivery page": [
+  "Evals merge timeline": [
     "repo=acme/widgets",
     "author=octocat",
     "priority=P1",
@@ -1427,8 +1432,9 @@ export const INBOX_PICKS: readonly (readonly [string, RegExp])[] = [
 ];
 
 /** The page `name` with its first `count` narrowings on. The Inbox and the Agents page write
- *  each field's values as one comma list (`group=active,idle`), and the Delivery page is opened
- *  on its list over the scene's window, as `openSurface` opens it. */
+ *  each field's values as one comma list (`group=active,idle`), and the Evals tab is opened with
+ *  its merge timeline on its list over the scene's window, as `openSurface` opens it; the tab
+ *  draws that timeline shut on every load, which `narrowBar` opens again. */
 export function narrowedAddress(name: SurfaceName, scene: SurfaceScene, count: number): string {
   const picked = (BAR_NARROWINGS[name] ?? []).slice(0, count);
   if (name === "Inbox" || name === "Agents page") {
@@ -1440,8 +1446,8 @@ export function narrowedAddress(name: SurfaceName, scene: SurfaceScene, count: n
     const path = name === "Inbox" ? "/" : "/agents";
     return `${path}?${[...lists].map(([key, values]) => `${key}=${values.join(",")}`).join("&")}`;
   }
-  if (name === "Delivery page") {
-    return `/delivery?${scene.deliveryQuery ?? ""}&mode=list&${picked.join("&")}`;
+  if (name === "Evals merge timeline") {
+    return evalsTabPath(`${scene.deliveryQuery ?? ""}&mode=list&${picked.join("&")}`);
   }
   const path =
     name === "priorities page"
@@ -1595,6 +1601,12 @@ async function narrowBar(
     return on;
   }
   await page.goto(narrowedAddress(name, scene, count));
+  // The Evals tab draws its merge timeline shut on every load (`openMergeTimeline`), and the bar
+  // with it.
+  if (name === "Evals merge timeline") {
+    await expectEvalsTab(page);
+    await openMergeTimeline(page);
+  }
   const on = `${count} narrowings on`;
   await settledBar(page, name, surface.row, count, `${where}, ${on}`);
   return on;
@@ -1997,7 +2009,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
       return ['search-box "Search issues"', 'panel-trigger "Filters"'];
     case "Agents page":
       return ['search-box "Search agents"', 'panel-trigger "Filter"'];
-    case "Delivery page":
+    case "Evals merge timeline":
       return ['search-box "Search pull requests"', 'panel-trigger "Filter"'];
     case "search bar":
       return ['search-box "Search"', 'panel-trigger "Filter"'];
@@ -2590,8 +2602,15 @@ async function expectSurfaceNoGrowth(
   // the viewport the row set before it opened the page.
   const width = await surface.row.evaluate((node) => node.getBoundingClientRect().width);
   const where = `${at}, its bar ${Math.round(width)}px wide (the ${width < NARROW_BELOW ? "narrow" : "wide"} layout)`;
+  // The Evals tab's merge timeline is read from its own heading: its Repository facet is the tab
+  // header's repository filter too (`web/src/features/evals/timeline-url.ts`), so a pick of it
+  // adds that value to the header's list above the section, and every section between them reads
+  // the new repository; neither is this bar's.
+  const topOfFirstRow = async () =>
+    (await topOf(surface.firstRow)) -
+    (name === "Evals merge timeline" ? await topOf(surface.head) : 0);
   await resetScroll(page, surface.firstRow);
-  const first = await topOf(surface.firstRow);
+  const first = await topOfFirstRow();
   // The Agents page marks rows for a broadcast: a checkbox on each row and one over the list for
   // every row the filters match (`features/agents/AgentsPage.tsx`). A mark draws the broadcast
   // composer, which sticks to the bottom of the viewport rather than standing above the rows.
@@ -2623,7 +2642,7 @@ async function expectSurfaceNoGrowth(
     await run();
     await expect(surface.firstRow, `${where}: ${act} left no first row`).toBeVisible();
     await resetScroll(page, surface.firstRow);
-    const after = await topOf(surface.firstRow);
+    const after = await topOfFirstRow();
     expect(
       Math.abs(after - first),
       `${where}: ${act} moved the first row from ${Math.round(first)}px to ${Math.round(after)}px`

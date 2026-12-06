@@ -100,6 +100,16 @@ var envoySupportList = []supportListEntry{
 		reason: "The NATS auth hub fixture for packages/daemon's tests.",
 	},
 	{
+		kind:   entryTestSupport,
+		entry:  "internal/dispatch/evals/evalfixture",
+		reason: "The eval bench's fixture writer, which writes each history's delivery rows through deliveryseed.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/dispatch/evals/evalbench",
+		reason: "The eval bench's measurement driver, which seeds its database from evalfixture's histories.",
+	},
+	{
 		kind:   entryNamedMain,
 		entry:  "cmd/dispatch-seed",
 		reason: "Seeds a measurement database.",
@@ -133,6 +143,21 @@ var envoySupportList = []supportListEntry{
 		kind:   entryNamedMain,
 		entry:  "internal/dispatch/legionfacts/independent/cmd",
 		reason: "Runs the independent check of stored Legion facts against production's database after a deploy.",
+	},
+	{
+		kind:   entryNamedMain,
+		entry:  "internal/dispatch/evals/evalbench/cmd",
+		reason: "Runs the eval bench's measurements on a seeded database.",
+	},
+	{
+		kind:   entryNamedMain,
+		entry:  "internal/dispatch/evals/evalbench/measure",
+		reason: "Measures one view's reads on the eval bench's or a browser row's database.",
+	},
+	{
+		kind:   entryNamedMain,
+		entry:  "internal/dispatch/evals/evalfixture/cmd",
+		reason: "Writes the eval bench's fixture into a measurement database.",
 	},
 	{
 		kind:   entryKeptImport,

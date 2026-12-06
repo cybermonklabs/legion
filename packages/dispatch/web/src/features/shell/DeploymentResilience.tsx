@@ -19,6 +19,7 @@ import {
 } from "../../theme/shell-classes";
 import * as markdownEngine from "../refs/markdown-engine";
 import { writeStorage } from "../writes/write-storage";
+import { deferBootWork } from "./boot-work";
 
 // The tab's recovery reloads, as a JSON array of the epoch-millisecond times they started: a chunk
 // that failed to download reloads the page while fewer than CHUNK_RELOAD_BUDGET of them fall in the
@@ -339,12 +340,12 @@ export function DeploymentResilience(): ReactNode {
   const bannerRef = useRef<HTMLElement>(null);
   useFootInset(bannerRef, updateAvailable, "banner");
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void markdownEngine.warmMarkdownRenderer().catch(() => undefined);
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, []);
+  // Warmed on the turn after the first commit, or, where a route's first paint holds the boot
+  // work (`boot-work.ts`), once that paint is drawn.
+  useEffect(
+    () => deferBootWork(() => void markdownEngine.warmMarkdownRenderer().catch(() => undefined)),
+    []
+  );
 
   useEffect(
     () =>

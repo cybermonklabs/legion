@@ -147,9 +147,10 @@ type Deps struct {
 	Renames refs.Renames
 	// Attributor attributes the pull requests a results read or a recorded result reads through
 	// for (delivery.Attributor.ReadThroughCommitPulls), owes the merge window the reads of the
-	// pull requests whose links an issue write changes (delivery.Attributor.QueueLinkedReads), and
-	// marks their head rows after the write (delivery.Attributor.LeaveLinkedHeadsUnread). NewDeps
-	// builds it of Renames and MergeWindowRepos, so it attributes by the same pairs renamedRepo and
+	// pull requests whose links an issue write changes (delivery.Attributor.QueueLinkedReads),
+	// marks their head rows after the write (delivery.Attributor.LeaveLinkedHeadsUnread), and
+	// attributes those the eval registry's delivery day rows count (evals.New). NewDeps builds it
+	// of Renames and MergeWindowRepos, so it attributes by the same pairs renamedRepo and
 	// resolveIssueRef read, and owes the merge window the reads the process's own Attributor does.
 	Attributor *delivery.Attributor
 	// OIDC verifies a JWT-shaped bearer as a Kubernetes pod's projected
@@ -278,6 +279,15 @@ type Deps struct {
 	// serves, "" when it serves none; GET /api/v1/dashboard/builds answers it as serving, and GET
 	// /api/v2/dashboard-builds marks the build whose entry it is as serving.
 	DashboardEntry string
+	// Build is the build this process runs as, which the eval day rows a readings write keeps
+	// record as the build that wrote them (eval_days.built_by): the string the eval day-row
+	// refresher records against every row it writes (cmd/dispatch's processBuild), so the
+	// refresher never reads a row this process wrote as another build's. It differs from
+	// BuildCommit where nothing stamped the binary: BuildCommit is then empty, and Build is a
+	// string of this one process (buildversion's answer and a suffix drawn at its start). Empty in
+	// a process that names none, whose readings write then fails rather than write a row no build
+	// owns.
+	Build string
 	// BuildCommit is the legion commit this process was built from, which cmd/dispatch holds in
 	// its own `buildCommit` and the image build stamps (docker/Dockerfile's LEGION_COMMIT). It
 	// is hashed into every list validator (listETag), so two builds never answer one ETag for
@@ -307,14 +317,15 @@ type Deps struct {
 	// budget and context bound (boundedClosure), a failed feed's retry (endEventsAfterFailure), a
 	// test-hook call's timeout and its poll (testHookFanout.call), the moment each agent-state
 	// cutoff is judged against (parseAgentStateCutoff refuses a cutoff that stands more than
-	// agentStateCutoffSkew ahead of this clock's reading) and the time each access-log line records
-	// (accesslog.HandlerOn), which a test hands AnswersLatency's clock too. A test that hands the
-	// server a fake standing at another moment than the wall clock therefore sends its marks from
-	// that fake. This clock also runs the keyed run bound (keyedHandlerLimit), the ticker for lease
-	// renewals (keyedLeaseRenewal, renewRequestKeyLease), and the slow-write hook's delay
-	// (waitSlowWrite). It runs the related-item check's meaning deadline (relatedMeaningAllowance)
-	// and cross-project grace (crossProjectGrace), its record and retry bounds
-	// (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on embedQuery
+	// agentStateCutoffSkew ahead of this clock's reading), the time each access-log line records
+	// (accesslog.HandlerOn), which a test hands AnswersLatency's clock too, and the moment a GET of
+	// a Legion board closes its stored rows at (getLegionBoard). A test that hands the server a fake
+	// standing at another moment than the wall clock therefore sends its marks from that fake. This
+	// clock also runs the keyed run bound (keyedHandlerLimit), the ticker for lease renewals
+	// (keyedLeaseRenewal, renewRequestKeyLease), and the slow-write hook's delay (waitSlowWrite). It
+	// runs the related-item check's meaning deadline (relatedMeaningAllowance) and cross-project
+	// grace (crossProjectGrace), its record and retry bounds (relatedRecordTimeout,
+	// relatedRecordRetryTimeout), the bound on embedQuery
 	// (searchEmbedTimeout), and the near-copy gate and record bounds (duplicateGate,
 	// nearCopyRecordTimeout). Every bound this package puts on a listener lookup runs on it, as
 	// the listener client's own window does. The deploy routes (POST /api/v1/deploys and POST
@@ -452,6 +463,8 @@ type DepsInput struct {
 	AnswersLatency *sessionanswers.Latency
 	// DashboardEntry is this process's dashboard entry chunk; see Deps.DashboardEntry.
 	DashboardEntry string
+	// Build is the build this process runs as; see Deps.Build.
+	Build string
 	// BuildCommit is the commit this process was built from; see Deps.BuildCommit.
 	BuildCommit string
 	// DashboardAssets is the store of every dashboard build's files; see Deps.DashboardAssets.
@@ -565,6 +578,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Metrics:                input.Metrics,
 		AnswersLatency:         input.AnswersLatency,
 		DashboardEntry:         input.DashboardEntry,
+		Build:                  input.Build,
 		BuildCommit:            input.BuildCommit,
 		DashboardAssets:        input.DashboardAssets,
 		Clock:                  input.Clock,
@@ -994,6 +1008,7 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 		ResumeDeliveries:  s.resumeOwedDeliveries,
 		EventHead:         s.eventFeedHead,
 		EventHorizon:      s.horizon,
+		Agent:             s.dashboardAgent,
 		PostSystemMessage: s.postSystemMessage,
 	}
 }
@@ -1020,6 +1035,12 @@ type Background struct {
 	// its own: one per process is what lets its readers share an observation. Only a server
 	// registered with a Store has an event log to answer for.
 	EventHorizon func() *events.Horizon
+	// Agent answers the agent a request's Authorization header proves, resolved by the code every
+	// route of the table resolves its caller by and answered as GET /api/v1/whoami answers it,
+	// and false where that route would answer no agent or the credential is a read-only token,
+	// which saves nothing (dashboardAgent). GET /auth/whoami draws the dashboard for it when the
+	// request carries no browser credential.
+	Agent func(*http.Request) (AgentCaller, bool)
 	// PostSystemMessage posts message on its issue under its own id (model.SystemMessage), written
 	// by actor, a system actor of Dispatch's own, through the one writer every issue message goes
 	// through (postSystemMessage, createStoredMessage), and answers the message's id; a post made
@@ -2784,11 +2805,22 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 	return read.Bytes(), nil
 }
 
-// WriteJSON writes body as the JSON response with the given status.
+// WriteJSON writes body as the JSON response with the given status. The body is encoded whole
+// before the status is written, as json.Encoder.Encode builds it, with the newline Encode ends it
+// with, so a body that cannot be encoded (a +Inf, a time past year 9999) answers the server's 500
+// INTERNAL, and is logged, rather than the status with an empty body: an empty 2xx is a success
+// that carries nothing, and a keyed write would answer its retry the same nothing.
 func WriteJSON(w http.ResponseWriter, status int, body any) {
+	var encoded bytes.Buffer
+	if err := json.NewEncoder(&encoded).Encode(body); err != nil {
+		slog.Error("dispatch: a JSON answer cannot be encoded", "status", status, "error", err)
+		// WriteJSON holds no request, so it names a version; INTERNAL answers alike in both.
+		writeVersionedError(w, apiV2, apicode.InternalError, 0, "internal server error")
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(body); err != nil {
+	if _, err := w.Write(encoded.Bytes()); err != nil {
 		slog.Warn("dispatch: write json failed", "error", err)
 	}
 }

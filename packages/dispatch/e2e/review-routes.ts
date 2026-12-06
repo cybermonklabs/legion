@@ -473,6 +473,18 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   },
   {
     kind: "reviewed",
+    // Scanned and not shot: the tab is a form whose first state depends on the seeded
+    // project's stored settings, and its scan reads the DOM, which needs no baseline image.
+    layers: ["scan"],
+    name: "project-settings",
+    path: (seed) => `/projects/${seed.project}/settings`,
+    pattern: "/projects/:key/settings",
+    // The switch is drawn only once the project's settings have answered
+    // (`DeliverySettingsSection.tsx`, "Loading delivery settings…" until then).
+    ready: (page) => [page.locator("#project-settings-panel").getByRole("switch")],
+  },
+  {
+    kind: "reviewed",
     layers: bothLayers,
     name: "project-document",
     path: (seed) => `/projects/${seed.project}/documents/${seed.projectDocumentSlug}`,
@@ -497,28 +509,6 @@ export const reviewRoutes: readonly ReviewRoute[] = [
       page.getByRole("heading", { level: 1, name: "Settings" }),
       page.getByRole("checkbox", { name: "Set P0 (new token)" }),
     ],
-  },
-  {
-    kind: "reviewed",
-    layers: bothLayers,
-    name: "delivery",
-    path: (seed) => `/delivery?${seed.deliveryQuery}`,
-    pattern: "/delivery",
-    // The chart's own canvas, which ECharts creates only once the timeline query has answered
-    // (`web/src/features/delivery/Timeline.tsx:550`, as `e2e/two-builds.multiprocess.e2e.ts`
-    // locates it). The page's heading is drawn while that query is still pending, under
-    // "Loading delivery timeline…" (`DeliveryPage.tsx:446`), and that is the whole page the
-    // probe found missing in one run: the measure cards, the facets and the chart all wait on
-    // the same answer.
-    ready: (page) => [page.getByTestId("delivery-chart").locator("canvas").first()],
-  },
-  {
-    kind: "reviewed",
-    layers: bothLayers,
-    name: "pipeline",
-    path: (seed) => `/pipeline?at=${seed.pipelineAt}`,
-    pattern: "/pipeline",
-    ready: (page) => [page.getByRole("heading", { level: 1, name: "Pipeline" })],
   },
   {
     kind: "reviewed",
@@ -567,6 +557,40 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     reason:
       "It needs a fake-GitHub repository and a synced architecture source, and without one the " +
       "tab does not render at all (e2e/architecture.e2e.ts).",
+  },
+  {
+    kind: "excluded",
+    name: "project-evals",
+    pattern: "/projects/:key/evals",
+    reason:
+      "The tab's own browser rows read every section it draws (e2e/evals-tab.e2e.ts, " +
+      "e2e/evals-inventory.e2e.ts), and the project-evals layout row reads its boxes " +
+      "(e2e/layout-routes.ts).",
+  },
+  {
+    kind: "excluded",
+    name: "evals",
+    pattern: "/evals",
+    reason:
+      "It draws every project's evals with the Evals tab's chart: its own browser row reads it on " +
+      "the two projects it seeds (e2e/evals-tab.e2e.ts, @evals k11), and the evals layout row " +
+      "reads its boxes (e2e/layout-routes.ts).",
+  },
+  {
+    kind: "excluded",
+    name: "delivery",
+    pattern: "/delivery",
+    reason:
+      "It redirects to the default project's Evals tab, which the project-evals entry stands " +
+      "for.",
+  },
+  {
+    kind: "excluded",
+    name: "pipeline",
+    pattern: "/pipeline",
+    reason:
+      "It redirects to the default project's Evals tab, which the project-evals entry stands " +
+      "for.",
   },
   {
     kind: "excluded",

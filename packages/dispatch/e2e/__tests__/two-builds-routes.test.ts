@@ -7,6 +7,7 @@ import {
   AGENT_LIVE_PATH,
   AGENT_WORKSPACE_PATH,
   ANSWERS_PATH,
+  EVALS_PATH,
   PERSON_PATH,
 } from "../../web/src/features/refs/page-routes";
 import { walkRoutes } from "../two-builds-routes";
@@ -22,6 +23,7 @@ const pathConstants: Record<string, string> = {
   AGENT_LIVE_PATH,
   AGENT_WORKSPACE_PATH,
   ANSWERS_PATH,
+  EVALS_PATH,
   PERSON_PATH,
 };
 

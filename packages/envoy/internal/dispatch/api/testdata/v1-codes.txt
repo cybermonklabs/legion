@@ -299,13 +299,19 @@ CHECK_RUN_NOT_THE_RUNS 403 # #4184, a CI run's token writes its project's result
 CHECK_RUN_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 COMMIT_NOT_THE_RUNS 403 # #4184, a CI run's token writes its project's results and nothing else
 DELETE_CONTENDED 409 # #3512, the author of a comment or an issue message can correct or delete it
+DELIVERY_NEEDS_REPOSITORY 409 # #5834, the default repository a delivery-on project's source reads moves under the source's rules
+DELIVERY_NO_DEFAULT_REPOSITORY 409 # #5834, each project's delivery settings, and its sources' repositories
+DELIVERY_REPOSITORY_SHARED 409 # #5834, a repository is the deploy source of one delivery-on project at most
+DELIVERY_SETTINGS_CHANGED 409 # #5834, a delivery settings save another write moved under each of its attempts is refused
 DEPLOY_COMMIT_UNKNOWN 400 # #5416, a deploy names a commit its repository holds
 DEPLOY_INPUT 400 # #5416, record a program's deployed build
 DEPLOY_NOT_NEWEST 409 # #5416, a deploy older than the program's current one is refused
 DOCUMENT_WRITER_NOT_ARCHITECT 403 # #4725, only a person or an architect of its tree writes the spec or Verification document of an issue Legion runs
+EVAL_NOT_FOUND 404 # #5834, the eval registry's reads of one eval and of its rows
 FILES_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 FOREIGN_CHILD_OPEN 409 # #4884, an acceptance write waits for an open child of another project
 FORWARDED_FOR_INVALID 400 # #5550, a request from a trusted proxy whose X-Forwarded-For that proxy could not have written is refused before any route runs
+IDEMPOTENCY_KEY_REQUIRED 400 # #5834, a readings write requires its Idempotency-Key
 INVALID_AS_OF 400 # #4639, read routes answer as they stood at a past time
 INVALID_COMMENT 409 # #6102, dispatch follow and dispatch unfollow, and a session can leave a comment thread
 INVALID_REPOSITORY 400 # #4457, each project has an optional default repository, and Dispatch writes no repository mapping
@@ -323,8 +329,15 @@ PLAN_INPUT 400 # #4488, each retro rates the plan its issue ran
 PLAN_OTHER_ISSUE 409 # #4488, each retro rates the plan its issue ran
 POST_DELETED 409 # #3512, the author of a comment or an issue message can correct or delete it
 PRIORITY_CHANGED 409 # #4316, a priority write refuses one whose expected title or description is no longer stored
+PRODUCTION_EVENT_DEPLOY_FORBIDDEN 403 # #5834, the record of a project's deploys and failed changes
+PRODUCTION_EVENT_INPUT 400 # #5834, the record of a project's deploys and failed changes
+PRODUCTION_EVENT_NO_DEPLOY 409 # #5834, the record of a project's deploys and failed changes
+PRODUCTION_EVENT_NOT_FOUND 404 # #5834, the record of a project's deploys and failed changes
+PRODUCTION_EVENT_STATE_FORBIDDEN 403 # #5834, the record of a project's deploys and failed changes
+PRODUCTION_EVENT_STATE_INPUT 400 # #5834, the record of a project's deploys and failed changes
 QUEUED_ON_BUS 404 # #4088, a message to a session the listener knows nothing about is queued
 READ_ONLY_TOKEN 403 # #4113, mint a read-only Dispatch token and serve it on the read list alone
+READING_APPEND_ONLY 405 # #5834, an eval reading is append-only
 REFERENCES_TIMEOUT 503 # #4554, an issue's reference closure walk runs under a 2 s statement_timeout
 REPLACE_FIELDS 400 # #4610, a doc-edit replace with no with, or a member it does not take, is refused
 REPOSITORY_NOT_THE_PROJECTS 403 # #4184, a CI run's token writes its project's results and nothing else

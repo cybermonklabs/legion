@@ -6,6 +6,8 @@ import {
   clockFileOnCommandLine,
   clockProjectNames,
   clockSpecPattern,
+  k21ProjectName,
+  k21SpecPattern,
   multiprocessSpecs,
   stubProjectNames,
   stubSpecs,
@@ -126,34 +128,32 @@ const readersPlaceRows =
 // that `row-configurations.test.ts` refuses (e2e/README.md, "The Playwright configuration").
 const visualSpecs = /visual\.e2e\.ts$/;
 
+// What `chromium`, `iphone`, `webkit` and `firefox` each ignore: the specs other projects own
+// (the plain-HTTP, multiprocess, clock-read, bus, k21, visual and stubbed ones).
+const parallelIgnores = [
+  plainHttpSpecs,
+  multiprocessSpecs,
+  clockSpecPattern,
+  busSpecPattern,
+  k21SpecPattern,
+  visualSpecs,
+  stubSpecs,
+];
+
 // Groups projects that scale across all `--workers` without conflicting with single-worker
 // timing, bus or visual projects (e2e/README.md, "The Playwright configuration").
 const parallelProjects = [
-  // Desktop Chromium runs every general spec and skips phone-only, WebKit-only, bus, clock,
+  // Desktop Chromium runs every general spec and skips phone-only, WebKit-only, bus, k21, clock,
   // visual, multiprocess and stub rows (e2e/README.md, "The Playwright configuration").
   {
     name: "chromium",
-    testIgnore: [
-      plainHttpSpecs,
-      multiprocessSpecs,
-      clockSpecPattern,
-      busSpecPattern,
-      visualSpecs,
-      stubSpecs,
-    ],
+    testIgnore: parallelIgnores,
     grepInvert: [phoneOnlyTagged, webkitPhoneDeliveryRow],
     use: { ...devices["Desktop Chrome"] },
   },
   {
     name: "iphone",
-    testIgnore: [
-      plainHttpSpecs,
-      multiprocessSpecs,
-      clockSpecPattern,
-      busSpecPattern,
-      visualSpecs,
-      stubSpecs,
-    ],
+    testIgnore: parallelIgnores,
     grep: phoneRowTagged,
     use: { ...devices["iPhone 13"], browserName: "chromium" as const },
   },
@@ -161,14 +161,7 @@ const parallelProjects = [
   // spec groups so clock rows stay in `-alone` (e2e/README.md, "The Playwright configuration").
   {
     name: "webkit",
-    testIgnore: [
-      plainHttpSpecs,
-      multiprocessSpecs,
-      clockSpecPattern,
-      busSpecPattern,
-      visualSpecs,
-      stubSpecs,
-    ],
+    testIgnore: parallelIgnores,
     grep: webkitTagged,
     use: { ...devices["Desktop Safari"] },
   },
@@ -205,14 +198,7 @@ const parallelProjects = [
   // `testIgnore` so special specs stay out (e2e/README.md, "The Playwright configuration").
   {
     name: "firefox",
-    testIgnore: [
-      plainHttpSpecs,
-      multiprocessSpecs,
-      clockSpecPattern,
-      busSpecPattern,
-      visualSpecs,
-      stubSpecs,
-    ],
+    testIgnore: parallelIgnores,
     grep: firefoxTagged,
     use: { ...devices["Desktop Firefox"] },
   },
@@ -244,6 +230,13 @@ const parallelProjects = [
       baseURL: plainHttpOrigin,
       launchOptions: { args: [`--host-resolver-rules=MAP ${plainHttpHost} 127.0.0.1`] },
     },
+  },
+  // Chromium runs every row of the k21 spec files, which read check k21's private documents from
+  // `EVALS_K21_DIR`, and no other project does (e2e/README.md, "The Playwright configuration").
+  {
+    name: k21ProjectName,
+    testMatch: k21SpecPattern,
+    use: { ...devices["Desktop Chrome"] },
   },
 ] satisfies Project[];
 
@@ -277,8 +270,9 @@ const aloneProjects = [
   },
 ] satisfies Project[];
 
-/** Non-default NATS outbox project with `workers: 1` and `retries: 0` so each row reads its own
- * bus frames and lost deliveries fail red (e2e/README.md, "The Playwright configuration"). */
+/** Non-default NATS project for outbox and Legion intake rows, with `workers: 1` and `retries: 0`
+ * so each row reads its own bus frames and lost deliveries fail red
+ * (e2e/README.md, "The Playwright configuration"). */
 const busProjects = [
   {
     name: "chromium-bus",

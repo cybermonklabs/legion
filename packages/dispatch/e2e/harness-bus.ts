@@ -3,12 +3,21 @@
  *  the harness. A run is a bus run when every project it selected is a bus project (`busRunOf`,
  *  e2e/configurations.ts), which `e2e/global-setup.ts` reads.
  *
- *  Both readers of that variable are the stack's own: e2e/run-server.sh hands it to the Dispatch
- *  server as its `NATS_URLS`, which turns the server's outbox on, and e2e/fake-envoy.ts reads the
- *  frames the outbox publishes on `notifications.agent.>` off it and writes the role claims the
- *  outbox reads. One server per stack, as one Postgres per stack: the server creates the
+ *  The readers of that variable are the stack's own: e2e/run-server.sh hands it to the Dispatch
+ *  server as its `NATS_URLS`, which turns the server's outbox and its intakes on,
+ *  e2e/fake-envoy.ts reads the frames the outbox publishes on `notifications.agent.>` off it and
+ *  writes the role claims the outbox reads, and a row's state feed publishes a Legion daemon's
+ *  state lane to it (e2e/legion-state-feed.ts, a worker's read of its stack's record of the
+ *  manifest). One server per stack, as one Postgres per stack: the server creates the
  *  ENVOY_NOTIFICATIONS stream in it at boot, and a stack's fake listener reads every session's
- *  frames, so two stacks on one bus would read each other's.
+ *  frames, so two stacks on one bus would read each other's. The server also binds three
+ *  durables there, the two delivery intakes' and the Legion state intake's, each under a hold it
+ *  takes in its own database (packages/envoy/internal/dispatch/delivery/held_durable.go): of two
+ *  stacks on one bus, the one whose server bound a durable first would keep it, and the other
+ *  would find it bound to a deliver subject its hold never recorded and stand by for as long as
+ *  the run lasts (`boundElsewhere` there), so its Legion intake would make no starting read of a
+ *  daemon a row names, and the state messages its rows publish would reach the other stack's
+ *  server, which holds no setting of their project.
  *
  *  The server is natsd (packages/envoy/internal/testnats/cmd/natsd): nats-server in one process,
  *  JetStream on and 127.0.0.1 alone, which packages/envoy/scripts/e2e-local.sh and

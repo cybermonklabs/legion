@@ -4,7 +4,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig, type Plugin, type Rollup } from "vite";
+import { build, defineConfig, type Plugin, type Rollup } from "vite";
 import {
   type GeneratedCode,
   packageRoot,
@@ -100,6 +100,70 @@ function thirdPartyNoticesFile(): { page: Plugin; worker: () => Plugin } {
 }
 
 const notices = thirdPartyNoticesFile();
+
+/** The element index.html holds where the head script is written. */
+const HEAD_SCRIPT = "<script data-head-script></script>";
+
+/**
+ * The page's head script, web/src/head.ts (`entry`), which opens the Evals tab's live socket while
+ * the page's scripts load (dispatch://INFRA-2918): a module script runs only once the document is
+ * parsed and the modules it imports have loaded, so the head script is bundled on its own, with
+ * every module it imports, into one classic script (an IIFE), and written whole into index.html in
+ * place of HEAD_SCRIPT, in a build and in the dev server alike. The dev server builds it again at
+ * the next page load once one of the modules it holds changes, and after a build that failed. Its
+ * modules are the app's own, so THIRD_PARTY_NOTICES.txt lists nothing of it; a module of a package
+ * it came to import would need its notice there.
+ */
+export function headScript(entry = fileURLToPath(new URL("src/head.ts", import.meta.url))): Plugin {
+  let bundled: Promise<string> | undefined;
+  /** The modules the bundle in `bundled` was built from. */
+  let held = new Set<string>();
+  const bundle = async () => {
+    const result = await build({
+      build: {
+        rollupOptions: { input: entry, output: { format: "iife" } },
+        write: false,
+      },
+      configFile: false,
+      logLevel: "warn",
+      publicDir: false,
+    });
+    const chunks = (Array.isArray(result) ? result : [result]).flatMap((one) =>
+      "output" in one ? one.output : []
+    );
+    const [chunk] = chunks;
+    if (chunks.length !== 1 || chunk?.type !== "chunk") {
+      throw new Error(`${entry} bundled into ${chunks.length} files, not one script`);
+    }
+    // HTML ends a script at its end tag in any case.
+    if (/<\/script/i.test(chunk.code)) {
+      throw new Error(`${entry} bundled into a script that holds "</script", which ends it early`);
+    }
+    held = new Set(chunk.moduleIds);
+    return chunk.code.trim();
+  };
+  return {
+    name: "head-script",
+    // The dev server's watcher reports each changed file; a build reports none.
+    watchChange(id) {
+      if (held.has(id)) bundled = undefined;
+    },
+    transformIndexHtml: {
+      order: "pre",
+      async handler(html) {
+        if (!html.includes(HEAD_SCRIPT)) {
+          throw new Error(`index.html holds no ${HEAD_SCRIPT} to write ${entry} in`);
+        }
+        bundled ??= bundle().catch((error: unknown) => {
+          bundled = undefined;
+          throw error;
+        });
+        const code = await bundled;
+        return html.replace(HEAD_SCRIPT, () => `<script>${code}</script>`);
+      },
+    },
+  };
+}
 
 /**
  * The repository's root, below which each source map names its sources: this file is
@@ -205,7 +269,7 @@ const precompressedAssets: Plugin = {
 
 export default defineConfig({
   root: "web",
-  plugins: [react(), tailwindcss(), notices.page, hiddenSourceMaps, precompressedAssets],
+  plugins: [react(), tailwindcss(), notices.page, headScript(), hiddenSourceMaps, precompressedAssets],
   // The Mermaid worker (features/refs/mermaid-render.worker.ts) is created with
   // `{ type: "module" }`, so it is bundled as an ES module.
   worker: {
@@ -244,14 +308,14 @@ export default defineConfig({
     // adds no `sourceMappingURL` comment to the chunk, so a browser never fetches a map.
     sourcemap: "hidden",
     rollupOptions: { output: sourceMapOutput },
-    // The largest chunk is the entry (`index-*.js`, 1,425,376 bytes raw where `__DISPATCH_BUILD__`
-    // is a 13-digit time, as in the image's build), past Vite's 500 kB default and past this
-    // limit, so every build warns about it. ECharts is in `echarts-parts-*.js` (541,778 bytes),
-    // the chunk of features/delivery/echarts-parts.ts, which registers only the parts the Delivery
-    // timeline draws and which only the Delivery page loads. `web/scripts/today-chunks.ts`
-    // (rule 4) holds the ECharts chunks to 600,000 bytes, and this limit matches it (Vite counts
-    // it in thousands of characters of a chunk's code), so the build also warns about any other
-    // chunk that grows past it.
+    // The largest chunk is the entry (`index-*.js`), past Vite's 500 kB default and past this
+    // limit, so every build warns about it. ECharts is in `echarts-parts-*.js`, the chunk of
+    // features/delivery/echarts-parts.ts, which registers only the parts the merge timeline draws
+    // (features/delivery/Timeline.tsx) and which the Evals tab loads only once a reader opens that
+    // timeline (features/evals/OpenTimeline.tsx). `web/scripts/today-chunks.ts` (rule 4) holds the
+    // ECharts chunks to 600,000 bytes, and this limit matches it (Vite counts it in thousands of
+    // characters of a chunk's code), so the build also warns about any other chunk that grows past
+    // it.
     // beautiful-mermaid and ELK live only in the Mermaid worker's bundle
     // (features/refs/mermaid-render.worker.ts, 1,565,608 bytes), fetched once a body or a
     // document holds a mermaid block; Vite emits it as an asset and holds it to no chunk limit.

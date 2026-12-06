@@ -8234,7 +8234,7 @@
     },
     "/api/v2/delivery/measures": {
       "get": {
-        "description": "The four delivery measures and the default KPI targets for [from, to) (default the last 7 days) and the same facets the timeline takes: deploys a day, lead time (merge, first commit and open to production; open to merge), change failure rate per PR and per deploy (flags_source says whether stored flags fed it), time to restore, rework share, deploy-run success, a per-UTC-day series, the open P0 issues with no owner, and whether each target is met; 404 DELIVERY_NOT_CONFIGURED without a delivery_settings row. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED. As a GET that writes, it refuses every read-only token with 403 READ_ONLY_TOKEN, a token that carries a cut too.",
+        "description": "The delivery measures for [from, to) (default the last 7 days) and the same facets the timeline takes, and the six targets of the evals that judge them: deploys a day, lead time (merge, first commit and open to production; open to merge), change failure rate per deploy, failed deployment recovery time with the failures not restored, deployment rework rate, rework share, deploy-run success, a per-UTC-day series, the open P0 issues with no owner, and whether each target is met. The three failure measures fold their evals' stored day rows: each is null where no row holds a part of it, \"no data\" with no verdict, since a rate nothing measured is no 0. The runs are every deploy source's repository's of every project with delivery on, each judged by the rule its repository's stored eval day rows stand built under, as the timeline does. The six targets are those of the evals of the one project whose deploy sources read every deploy repository, where one project owns them all. Where two or more projects own them, or none is read, the route cannot name one project and reads the seeded catalogue's targets. 400 INVALID_QUERY for a from or to that is no RFC3339 time or no moment of the UTC years 1 to 9999, a from not before to, a window over 84 days, or from, to or q named more than once; 404 DELIVERY_NOT_CONFIGURED when no project has delivery on. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED. As a GET that writes, it refuses every read-only token with 403 READ_ONLY_TOKEN, a token that carries a cut too.",
         "operationId": "getApiV2DeliveryMeasures",
         "parameters": [
           {
@@ -8374,7 +8374,7 @@
     },
     "/api/v2/delivery/pipeline": {
       "get": {
-        "description": "The Pipeline page: over the seven UTC days ending today (now, or ?at= for a fixed day), by the day each run started, the PR-checks workflow's run wall time and success, its five slowest jobs (50 timed results to rank) and the jobs that failed in the last 24 hours, the duration and result of the staging end-to-end, staging deploy and production deploy jobs the settings name in push runs on main, and merge-to-production and PR-open-to-merge per merge day against their targets; not filtered by the timeline's window or facets; 400 INVALID_QUERY for a malformed at, 404 DELIVERY_NOT_CONFIGURED without a delivery_settings row. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED. As a GET that writes, it refuses every read-only token with 403 READ_ONLY_TOKEN, a token that carries a cut too.",
+        "description": "The Pipeline page: over the seven UTC days ending today (now, or ?at= for a fixed day), by the day each run started, the PR-checks workflow's run wall time and success, its five slowest jobs and the jobs that failed in the last 24 hours, the duration and result of the staging end-to-end, staging deploy and production deploy jobs the settings name in push runs on main, and merge-to-production and PR-open-to-merge per merge day against their targets, over every deploy source's repository of every project with delivery on, each repository's runs judged by the rule its stored eval day rows stand built under, as the timeline does. The answer states the six targets of the evals of the one project whose deploy sources read every deploy repository, where one project owns them all. Where two or more projects own them, or none is read, the route cannot name one project and reads the seeded catalogue's targets. A job is ranked among the slowest with as many timed results as pr_checks.slowest_min_results states: the min_n of the job series (job:*) of the pr-ci eval of the project whose sources read every deploy repository, or 50 where two or more projects own them, none is read, or that project holds no pr-ci eval yet, and 1 where that min_n is null, since a job needs a timed result to have a median; the ranking is the one pr-ci's items read with sort=median. Not filtered by the timeline's window or facets; 400 INVALID_QUERY for a malformed at, one named more than once, or one whose seven days start before the UTC year 1, 404 DELIVERY_NOT_CONFIGURED when no project has delivery on. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED. As a GET that writes, it refuses every read-only token with 403 READ_ONLY_TOKEN, a token that carries a cut too.",
         "operationId": "getApiV2DeliveryPipeline",
         "parameters": [
           {
@@ -8420,7 +8420,7 @@
     },
     "/api/v2/delivery/timeline": {
       "get": {
-        "description": "The delivery timeline within [from, to) (default the last 7 days), the search q (title or PR id) and the given facets (repeatable repo, parent_agent, session, issue, priority (P0-P3, the priority the PR's issue resolves to: its own, else that of the nearest issue above it that has one), component (a parent includes its children), author, rework, deployed; __no_issue__, __no_priority__, __no_component__ and __no_session__ select by cause): merges with each PR's issue title, priority (that resolved priority's label) with priority_from (the key of the issue it comes from, null where it is the issue's own) and effective components, successful production deploys with every window PR they shipped first, pipeline failures with each run's production job and failing step, and merged work waiting to deploy, each PR's deployed_status (deployed, waiting, not_tracked) computed from stored facts; facet_counts (each facet counted with every other facet applied and its own ignored), color_counts (with none applied), the components and issue titles the window names, data freshness, and measures (what GET /api/v1/delivery/measures answers for the same window, search and facets); 404 DELIVERY_NOT_CONFIGURED without a delivery_settings row. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED. As a GET that writes, it refuses every read-only token with 403 READ_ONLY_TOKEN, a token that carries a cut too.",
+        "description": "The delivery timeline within [from, to) (default the last 7 days), the search q (title or PR id) and the given facets (repeatable repo, parent_agent, session, issue, priority (P0-P3, the priority the PR's issue resolves to: its own, else that of the nearest issue above it that has one), component (a parent includes its children), author, rework, deployed; __no_issue__, __no_priority__, __no_component__ and __no_session__ select by cause): merges with each PR's issue title, priority (that resolved priority's label) with priority_from (the key of the issue it comes from, null where it is the issue's own) and effective components, successful production deploys with every window PR they shipped first, pipeline failures with each run's production job and failing step, and merged work waiting to deploy, each PR's deployed_status (deployed, waiting, not_tracked) computed from stored facts; facet_counts (each facet counted with every other facet applied and its own ignored), color_counts (with none applied), the components and issue titles the window names, data freshness, and measures (what GET /api/v1/delivery/measures answers for the same window, search and facets). The runs are every deploy source's repository's of every project with delivery on, each judged by the rule its repository's stored eval day rows stand built under, as the Evals tab does, so a save of a source's rule moves it once the eval refresher has rewritten the rows the save moves. 400 INVALID_QUERY for a from or to that is no RFC3339 time or no moment of the UTC years 1 to 9999, a from not before to, a window over 84 days, or from, to or q named more than once; 404 DELIVERY_NOT_CONFIGURED when no project has delivery on. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED. As a GET that writes, it refuses every read-only token with 403 READ_ONLY_TOKEN, a token that carries a cut too.",
         "operationId": "getApiV2DeliveryTimeline",
         "parameters": [
           {
@@ -8560,7 +8560,7 @@
     },
     "/api/v2/deploy-runs/{id}": {
       "get": {
-        "description": "One run of the deployment's deploy repository, by its GitHub run id, with the jobs it ran, by start, each with its result and timings. The repository is the deployment's own (GET /api/v2/settings/delivery), so the path names no project. 400 RUN_ID_INPUT for an id that is not a positive integer, 404 DEPLOY_RUN_NOT_FOUND for a run of the deploy repository Dispatch holds no record of, 404 DELIVERY_NOT_CONFIGURED without the delivery settings.",
+        "description": "One run of a deploy source's repository of a project with delivery on, by its GitHub run id, with the jobs it ran, by start, each with its result and timings. The repositories are those every delivery-on project's deploy sources read, so the path names no project. 400 RUN_ID_INPUT for an id that is not a positive integer, 404 DEPLOY_RUN_NOT_FOUND for a run of those repositories Dispatch holds no record of, 404 DELIVERY_NOT_CONFIGURED when no project has delivery on.",
         "operationId": "getApiV2DeployRunsById",
         "parameters": [
           {
@@ -8878,6 +8878,197 @@
           "UNAUTHORIZED": 401
         },
         "x-write-scope": "deployment"
+      }
+    },
+    "/api/v2/evals": {
+      "get": {
+        "description": "The evals of several projects in the project read's item shape and envelope {items, total, limit, offset}, by project in the order named and then by slug, the page running across them, delivery_freshness always null: ?project=, repeated, names the projects read, and with none named every project the store holds is read, by key, with no project picked for the caller. The window, compare range, kind, repo and page keys are the project read's, their bounds included. 400 INVALID_QUERY names a malformed key, or a key the route does not take (any but these and the global session parameter), 404 PROJECT_NOT_FOUND an unknown project. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV2Evals",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "compare_from",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "compare_to",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "delivery",
+                "legion",
+                "ci",
+                "experiment"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "parent_agent",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "issue",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "priority",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "component",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "author",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "rework",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "deployed",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvalListResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any"
       }
     },
     "/api/v2/events": {
@@ -19041,7 +19232,7 @@
     },
     "/api/v2/projects/{key}": {
       "patch": {
-        "description": "Change a project, a bearer naming its session in actor; a patch naming default_assignee or proven_sessions false is written as the person the credential acts for instead, with the session that credential proved or the session query parameter names, and its actor is ignored. default_assignee moves the person a project's unowned work lands on: who an issue created with no assignee, by nobody, under no parent or under a parent with nobody on it, goes to, and who a question on an issue nobody holds reaches to another person, the email of a person who has signed in (400 ASSIGNEE_NOT_ALLOWED otherwise), and appends settings.project_default_assignee.updated naming the people; a body naming default_assignee at all, null included, needs the person scope (403 OAUTH_SCOPE_REQUIRED otherwise), and since a project always names a person, the default cannot be cleared (null leaves it as it stands). gated_steps publishes the design-gate steps the Legion deployment that serves the project gates, a list of decisions, criteria and spec in the order it gates them or [] for none, which needs no scope: the deployment's daemon writes it at every boot. default_repository sets the repository, owner/name, an issue of the project resolves to when neither the issue nor an issue above it names one: \"owner/name\" sets it, read lowercase with one trailing .git trimmed and stored under its new name where the repository was renamed, and null clears it. The default belongs to the deployment and needs no scope, so a credential scoped to one project is refused it (403 PROJECT_SCOPE_DEPLOYMENT), the project this path names included. proven_sessions turns the project's proven-sessions setting on (true) or off (false): with it on, an architect's write of an issue's spec or Verification document passes only on a credential that proves the architect's session, and a role-holder publication only on one that proves legion-daemon:\u003cproject\u003e, or legion-daemon:\u003cP\u003e of another project's daemon on a broker token that names P. Turning it on makes a check stronger, so any credential that may write the project's issues turns it on and it needs no scope, a token scoped to another project included; a token scoped to one project gets 403 PROJECT_SCOPE for a project that does not exist and for a private project that it does not name. Turning it off weakens the check, so proven_sessions false needs the person scope (403 OAUTH_SCOPE_REQUIRED otherwise), and its event names the person. A list, a default repository or a setting the project already holds changes nothing and appends no event; another appends project.updated. A body that names none of the fields with a value (a null default_assignee, gated_steps or proven_sessions names nothing; a null default_repository clears it), a blank default_assignee, a step that is none of the three or is named twice, and a default_repository that is not a repository GitHub could hold are 400 INVALID_PROJECT. Every field is written in one transaction. Answers the project as GET /api/v2/projects lists it, with default_assignee where the patch named it. 404 PROJECT_NOT_FOUND for a project that does not exist.",
+        "description": "Change a project, a bearer naming its session in actor; a patch naming default_assignee or proven_sessions false is written as the person the credential acts for instead, with the session that credential proved or the session query parameter names, and its actor is ignored. default_assignee moves the person a project's unowned work lands on: who an issue created with no assignee, by nobody, under no parent or under a parent with nobody on it, goes to, and who a question on an issue nobody holds reaches to another person, the email of a person who has signed in (400 ASSIGNEE_NOT_ALLOWED otherwise), and appends settings.project_default_assignee.updated naming the people; a body naming default_assignee at all, null included, needs the person scope (403 OAUTH_SCOPE_REQUIRED otherwise), and since a project always names a person, the default cannot be cleared (null leaves it as it stands). gated_steps publishes the design-gate steps the Legion deployment that serves the project gates, a list of decisions, criteria and spec in the order it gates them or [] for none, which needs no scope: the deployment's daemon writes it at every boot. default_repository sets the repository, owner/name, an issue of the project resolves to when neither the issue nor an issue above it names one: \"owner/name\" sets it, read lowercase with one trailing .git trimmed and stored under its new name where the repository was renamed, and null clears it. Where a github_workflow deploy source of the project names no repository and so reads the default, and the project has delivery on, a move onto a repository another delivery-on project's source reads or another source of the project names is 409 DELIVERY_REPOSITORY_SHARED, and a clear 409 DELIVERY_NEEDS_REPOSITORY, each naming the field, the source's index and the project that reads it. The default belongs to the deployment and needs no scope, so a credential scoped to one project is refused it (403 PROJECT_SCOPE_DEPLOYMENT), the project this path names included. proven_sessions turns the project's proven-sessions setting on (true) or off (false): with it on, an architect's write of an issue's spec or Verification document passes only on a credential that proves the architect's session, and a role-holder publication only on one that proves legion-daemon:\u003cproject\u003e, or legion-daemon:\u003cP\u003e of another project's daemon on a broker token that names P. Turning it on makes a check stronger, so any credential that may write the project's issues turns it on and it needs no scope, a token scoped to another project included; a token scoped to one project gets 403 PROJECT_SCOPE for a project that does not exist and for a private project that it does not name. Turning it off weakens the check, so proven_sessions false needs the person scope (403 OAUTH_SCOPE_REQUIRED otherwise), and its event names the person. A list, a default repository or a setting the project already holds changes nothing and appends no event; another appends project.updated. A body that names none of the fields with a value (a null default_assignee, gated_steps or proven_sessions names nothing; a null default_repository clears it), a blank default_assignee, a step that is none of the three or is named twice, and a default_repository that is not a repository GitHub could hold are 400 INVALID_PROJECT. Every field is written in one transaction. Answers the project as GET /api/v2/projects lists it, with default_assignee where the patch named it. 404 PROJECT_NOT_FOUND for a project that does not exist.",
         "operationId": "patchApiV2ProjectsByKey",
         "parameters": [
           {
@@ -19108,6 +19299,23 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/DeliverySettingsRefusal"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-auth": "any",
@@ -19140,6 +19348,8 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "DELIVERY_NEEDS_REPOSITORY": 409,
+          "DELIVERY_REPOSITORY_SHARED": 409,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_JSON": 400,
@@ -20285,6 +20495,1011 @@
         "x-write-scope": "project"
       }
     },
+    "/api/v2/projects/{key}/deploy-runs/{id}": {
+      "get": {
+        "description": "One run of a deploy source's repository with every job it ran, by start, each with its result and timings, as GET /api/v1/delivery/runs/{id} answers a run, for the project its path names: ?repo= (required) names the repository the run is in, as the project timeline's deploy and failed_run rows do, and must be the repository of a github_workflow deploy source of a project with delivery on; the run is answered where it counts for the project as the project timeline's rows are kept (a deploy run on main counts for the projects the pull requests it ships first count for, or, shipping none, for the project whose deploy source reads its repository). Beside its jobs it answers its record: deploy, the deploy row the GitHub adapter wrote for the run under the project that owns its repository (null where it wrote none), and failures, every failure of any project and in any state that blames that row, oldest detection first, each with its signal, its state with that state's reason and writer, its restore and its note. 400 INVALID_PROJECT for a key that is no project key, 400 RUN_ID_INPUT for an id that is not a positive integer, 400 INVALID_QUERY for no repo or repo named twice, 404 PROJECT_NOT_FOUND, 404 NOT_FOUND for a repository no delivery-on project's source reads, no such run of it, or a run that counts for no project with this key. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV2ProjectsByKeyDeployRunsById",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectDeployRunView"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          }
+        },
+        "x-auth": "any"
+      }
+    },
+    "/api/v2/projects/{key}/evals": {
+      "get": {
+        "description": "The project's evals, one page {items, total, limit, offset} by slug (limit 1-200, default 50), each its current definition (every field of eval_versions but charts, which the eval's own read answers, read through evals_current; answer, the short text that answers the eval's question, among them), its owner, each listed series with its statistics over the window [from, to) (RFC3339, a moment of the UTC years 1 to 9999, default the last 7 days, at most 84) and over compare_from..compare_to (both or neither, at most 84 days; the two need not be of one length), the change between them, data_since (the series' first day; a range that starts before it reads every statistic null, \"no data\", never 0), the count of rows that reached the project through a repository, and for a headline series a per-day array; and the verdict of its target (null where the target is off). Every figure is folded from the stored day rows of the UTC days the range covers, which end by 9999-12-31, through the one fold the eval's source names, or its series' agg for a logged eval; a figure past what a float holds is null; window and compare state those days, freshness the oldest row folded and the day-row refresher's age. ?kind= (delivery, legion, ci, experiment) keeps one kind; ?repo=, repeated, folds those repositories' rows in place of the project's: at most 100 repositories, a repeated one counted once, each name of at most 512 bytes. With kind=delivery, delivery_freshness is the freshness of the project's deploy sources {last_event_at, last_reconcile_at, last_error, unfetchable_count}, the delivery timeline's freshness folded over the project's sources in their order (the newest event, the oldest reconcile, null while any source never reconciled, each failing source's error prefixed with its repository) with the unfetchable pull requests that count for the project; null for any other kind or none and for a project with no deploy source. 400 INVALID_QUERY names a malformed key, a repo list or name past its bound, or a key the route does not take (any but these and the global session parameter), 404 PROJECT_NOT_FOUND an unknown project. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV2ProjectsByKeyEvals",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "compare_from",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "compare_to",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "delivery",
+                "legion",
+                "ci",
+                "experiment"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "parent_agent",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "issue",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "priority",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "component",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "author",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "rework",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "deployed",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvalListResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any"
+      },
+      "post": {
+        "description": "Register an eval or change its definition {slug, actor?, name?, question?, number_rule?, decision?, doc_block?, doc_text?, failure_modes?, unit?, direction?, target?, target_inclusive?, target_judges?, owner_role?, person?, issue_key?, kind?, source?, state?, replaced_by?, links?, charts?, answer?, series?}: the next version, written in one transaction with every field the body leaves out copied from the newest version (target: null turns the target off); a series named in series is registered or changed the same way, each series named once (one named twice is refused EVAL_SERIES_INVALID naming the second), and a version that lists or unlists a logged eval's series lists or unlists its stored day rows with it. doc_text replaces the eval's method in its section of the project's evals-md document (not with doc_block) unless that section holds it already; doc_block names a block of that document, and one the document does not hold is refused EVAL_FIELD_INVALID. Each link {rel, href, label}, its href an absolute http or https URL, is stored with the server's recorded_at, and its far side is never fetched. charts is the eval's whole list of declared charts, which the eval's own read answers and no list read does, and answer the short text that answers its question: a write that changes either writes a version, and one that names neither carries both forward. Before anything is written, charts are held to the eval platform's validate_charts rules at its commit 4f9223b9, with three differences (no kind requires approved, and approved and kept stand in any order; a network or architecture chart needs no graph; kind module is refused): a list those rules refuse is 400 CHART_SPEC_INVALID, its field the first refusal's path (charts[2].y.series) and its error every refusal's message, one a line, and charts that are no JSON value the platform's reader takes (text that is no UTF-8, an integer of more than 4,300 digits) are 400 INVALID_JSON naming charts. A slug and a series' name hold at most 512 bytes. An eval holds at most 234 series, listed or not, so that each of its stored rows is written in one statement of at most 256 KiB: a write that names more, or that would leave a logged eval holding more, is refused EVAL_SERIES_LIMIT naming the first series past the bound. A version of the definition, or of one series, takes at most 32768 bytes as JSON once the fields the body leaves out are copied forward: a write that would store a larger one is refused EVAL_VERSION_TOO_LARGE naming the version's largest field as the body spells it (question, series[3].links, actor for the writer the body names), so no run of writes each within the bound leaves a version past it. source is logged: only the seeded catalogue makes an eval computed, and a write naming another source is refused EVAL_FIELD_INVALID. A series' min_n is the fewest timed results a job needs before pr-ci ranks it among its slowest jobs, so it is taken on pr-ci's job series (job:*) alone and refused EVAL_FIELD_INVALID on any other series, which no read ranks by one. On a computed eval the write sets only how the number is judged, drawn and answered and who answers for it: target, target_inclusive, target_judges, the min_n of pr-ci's job series, owner_role, person, issue_key, links, state, replaced_by, its method (doc_text or doc_block), charts and answer; its code defines the rest, and a write naming any other field, or a series the eval does not hold, is refused EVAL_FIELD_COMPUTED. Answers 201 {items, total, limit, offset} where it wrote a version of the definition or of a series, and 200 where the body changed nothing, its one item {definition, series, series_total, wrote} the versions that stand: series lists the eval's series by name, as many as keep the answer within 258048 bytes, so that the statement that keeps it under the Idempotency-Key takes at most 256 KiB, as every statement of the write does, and a repeat under the key is answered this answer, and at least one of an eval that holds any; series_total counts every series the eval holds. 400 {code, error, field} with a stable code and the one field it refuses (EVAL_SLUG_INVALID, EVAL_KEY_TOO_LONG, EVAL_FIELD_INVALID, EVAL_FIELD_COMPUTED, EVAL_SERIES_INVALID, EVAL_SERIES_LIMIT, EVAL_VERSION_TOO_LARGE, EVAL_DOC_TEXT_EMPTY, LINK_HREF_NOT_ABSOLUTE, LINK_HREF_NOT_HTTP, LINK_REL_MISSING, CHART_SPEC_INVALID, INVALID_JSON), its error at most 1,024 bytes and its field 128 as JSON encodes them, a value of the body it names cut to fit, so the answer the Idempotency-Key keeps stays small whatever the body; 404 PROJECT_NOT_FOUND, 409 EVALS_DOCUMENT_NOT_A_DOCUMENT where the project's evals-md slug names a file.",
+        "operationId": "postApiV2ProjectsByKeyEvals",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvalRegisterInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvalRegisterResponse"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvalRegisterResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/EvalReadingsRefusal"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/EvalReadingsRefusal"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/EvalReadingsRefusal"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-write-scope": "project"
+      }
+    },
+    "/api/v2/projects/{key}/evals-layout": {
+      "get": {
+        "description": "The small part of the project's evals list that the Evals tab's boxes are sized from: the page GET /api/v1/projects/{key}/evals answers for the same from, to, compare_from, compare_to, kind, repo, limit and offset, {items, total, limit, offset, window, compare} with no freshness, each eval cut down to its id (\u003cproject_key\u003e/\u003cslug\u003e), the definition's slug, name, unit, kind and source, its verdict, and each listed series' series, unit, agg, listed, data_since, via_repository, window, compare, change and narrowed exactly as the list states them, with day_statistics (the sorted ids of the statistics any day of the window states, a null value among them) and compare_stated (null where the list's compare_days is null; else the sorted ids of the statistics some day of the compare range, at an offset from its first day of at least 0 and under the shorter of the two ranges' lengths, holds a value of, the last point of a day counting). ?card=, repeated, names by slug the evals whose primary series (the first marked primary, else the first) the item carries whole in card, the very value the list answers; every other item's card is null: at most 10, each of at most 512 bytes, a slug no eval of the page holds naming nothing. No search and no facet narrows it, so the answer is the list's for the unnarrowed query; the same body is the snapshot of the evals-layout live view. 400 INVALID_QUERY names a malformed key, an empty card, a card past its bound or more than 10 of them, or a key the route does not take (any but those named here), session among them; 404 PROJECT_NOT_FOUND an unknown project. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV2ProjectsByKeyEvalsLayout",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "compare_from",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "compare_to",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "delivery",
+                "legion",
+                "ci",
+                "experiment"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "card",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvalLayoutResponse"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          }
+        },
+        "x-auth": "any"
+      }
+    },
+    "/api/v2/projects/{key}/evals/{slug}": {
+      "get": {
+        "description": "One eval's versions, newest first, one page {items, total, limit, offset} of the list's item shape, each with charts, the version's declared charts ([] for none), which no list read answers: the newest states the window's values as the list read does (the same window, compare range, repo and freshness, repo held to the list read's bounds), every older version its definition alone; and doc_text, the method the eval's section of the project's evals-md document holds (null where the document holds none). 400 INVALID_QUERY names a malformed key, or a key the route does not take (any but these and the global session parameter), 404 PROJECT_NOT_FOUND an unknown project and EVAL_NOT_FOUND a slug no eval of it holds. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV2ProjectsByKeyEvalsBySlug",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "compare_from",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "compare_to",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvalDetailResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any"
+      }
+    },
+    "/api/v2/projects/{key}/evals/{slug}/items": {
+      "get": {
+        "description": "The rows behind an eval's numbers over the window and the compare range, one page {items, total, limit, offset, min_n}, every row {row_key, row_kind, cols, measured_at, source, href, links, range} whatever its kind, range compare for a row of the compare range: the eval's readings (a reading logged under a computed eval's slug among them), its stored day rows (day), and for a computed eval the rows its numbers count, as its project's day rows counted them: a Legion eval's issues closed in the range and legion-splitting's filings (issue), a delivery eval's pull requests and deploy runs (pull_request, deploy), a CI eval's runs (run) and pr-ci's jobs (job), unowned-p0's open P0 issues with no owner (issue). measured_at is when a row's value was measured, the moment its eval dates it by: a reading's own, a pull request's merge, a deploy run's and a CI run's start, a Legion issue's close, a filing's filing, a day row's day, a job's newest day, a failing job's latest failure, and the read itself for an open P0 issue with no owner. ?series= narrows to a series (a Legion series' :roots or :children cut, a filed:\u003cclass\u003e series, a job:\u003cname\u003e series), ?row_kind= and ?row= to a row kind and a row key, ?repo=, repeated, to those repositories (at most 100, a repeated one counted once, each name of at most 512 bytes); ?sort=median answers pr-ci's jobs with their series' min_n timed results, slowest first, and names the floor it ranked by in min_n (that min_n, and 1 where it is none, since a job needs a timed result to have a median), and ?sort=failures the jobs that failed in the 24 hours before the range's end; min_n is null for every other read. 400 INVALID_QUERY names a malformed key, a repo list or name past its bound, or a key the route does not take (any but these and the global session parameter), 404 PROJECT_NOT_FOUND and EVAL_NOT_FOUND as the eval's read answers them. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV2ProjectsByKeyEvalsBySlugItems",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "compare_from",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "compare_to",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "series",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "row_kind",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "row",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "schema": {
+              "items": {
+                "enum": [
+                  "computed",
+                  "readings",
+                  "days"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "median",
+                "failures"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "buckets",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "col",
+                "row",
+                "row_group"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvalItemsResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any"
+      }
+    },
+    "/api/v2/projects/{key}/evals/{slug}/readings": {
+      "post": {
+        "description": "Log one batch of readings of one eval {readings, actor?}, each reading {series, row_kind, measured_at, value or value_absent_reason, row_key?, col?, unit?, n?, n_unit?, ci_low?, ci_high?, ci_level?, attributes?, links?, source?, note?, replaces?}: stored in one transaction or not at all, under an Idempotency-Key the write requires (400 IDEMPOTENCY_KEY_REQUIRED), a repeat under the key answered the first write's answer. A slug no eval holds registers its eval with the caller as owner, no target and state active; a reading under a computed eval's slug is stored and answered by its items, never folded into its value. A correction is a new reading naming the one it replaces. The server sets recorded_by and recorded_at, and refuses a row carrying either. measured_at lies from 2025-01-01T00:00:00Z to 24 hours after the server's time; series, row_kind, row_key and attributes.repo hold at most 512 bytes each; a link's href is an absolute http or https URL. A logged eval holds at most 234 series and a day row of it at most 21,626 values, and a reading's fields together take at most what one statement of the write sends, so that every statement of the write takes at most 256 KiB. A refused batch stores nothing and answers 400 {code, error, rows, rows_omitted?}: rows names the first 206 refused rows by index, each by its field with its own code (READING_INVALID, READING_VALUE_OR_REASON, READING_FIELD_SERVER_SET, READING_SERIES_INVALID, READING_REPLACES_UNKNOWN, READING_ALREADY_REPLACED, MEASURED_AT_OUT_OF_RANGE, EVAL_KEY_TOO_LONG, LINK_HREF_NOT_ABSOLUTE, LINK_HREF_NOT_HTTP, LINK_REL_MISSING, READING_DAY_OVERFLOW for a value that would take a sum of its day row, its values or each weighted by its n, past what a float holds, EVAL_SERIES_LIMIT for the one row whose new series would first make the eval hold more than 234, READING_DAY_SAMPLES_LIMIT for a value that would make its day row hold more than 21,626 where it held fewer, EVAL_VERSION_TOO_LARGE naming unit for a row whose new series, its unit the row's, would take more than 32768 bytes as JSON, and READING_TOO_LARGE for a reading whose fields take more than one statement of the write sends, naming its largest field), and rows_omitted counts the refused rows past those, absent where rows names every one; each error holds at most 1,024 bytes and each field 128 as JSON encodes them, so the answer the Idempotency-Key keeps stays under 256 KiB whatever the body. A slug that is no slug is 400 EVAL_SLUG_INVALID, one over 512 bytes 400 EVAL_KEY_TOO_LONG, a batch of no reading 400 READINGS_EMPTY, a first reading whose writer (the body's actor) would make its eval's first version take more than 32768 bytes as JSON 400 EVAL_VERSION_TOO_LARGE naming actor, an unknown project 404 PROJECT_NOT_FOUND, and a project whose evals-md slug names a file 409 EVALS_DOCUMENT_NOT_A_DOCUMENT. The write takes no query key but session: any other is 400 INVALID_QUERY naming it. Answers 201 {items, total, limit, offset, definition, registered}: total counts every reading the write stored, and items lists the first of them in the batch's order, limit how many, as many as keep the answer within 258048 bytes, so that the statement that keeps it under the Idempotency-Key takes at most 256 KiB, as every statement of the write does, and a repeat under the key is answered this answer; the ids of the readings it leaves out are read from GET /api/v1/projects/{key}/evals/{slug}/items, each reading's cols.id. One reading may take more than that as JSON (a note of some hundred kilobytes), so items may list none while total counts them.",
+        "operationId": "postApiV2ProjectsByKeyEvalsBySlugReadings",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvalReadingsInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvalReadingsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/EvalReadingsRefusal"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/EvalReadingsRefusal"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/EvalReadingsRefusal"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-write-scope": "project"
+      }
+    },
+    "/api/v2/projects/{key}/evals/{slug}/readings/{id}": {
+      "put": {
+        "description": "Refused, whatever the id names: 405 READING_APPEND_ONLY. A reading is append-only; a correction is a new reading naming the one it replaces in replaces.",
+        "operationId": "putApiV2ProjectsByKeyEvalsBySlugReadingsById",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-write-scope": "no-write"
+      },
+      "delete": {
+        "description": "Refused, whatever the id names: 405 READING_APPEND_ONLY. A reading is never deleted; a correction is a new reading naming the one it replaces in replaces.",
+        "operationId": "deleteApiV2ProjectsByKeyEvalsBySlugReadingsById",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-write-scope": "no-write"
+      }
+    },
     "/api/v2/projects/{key}/issues": {
       "get": {
         "description": "List one project's issues, filtered: the rows GET /api/v2/issues?project={key} answers for the same filters. status=, repeatable, keeps the issues standing in any of those statuses (a blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no issue); parent=\u003ckey\u003e an issue's children; label=, repeatable, the issues carrying every label named; priority=, repeatable, 0 to 3 or none, a value matching the priority each issue resolves to, its resolved_priority, so a child with no priority of its own under a P0 issue is listed under 0, and none listing the issues that resolve none; advances=, repeatable, a priority id, none for the work that advances no live priority or any for the work that advances one, own or inherited, several a union; own=true keeps, of the issues the advances values answer, those whose own row names a priority a value matches and no issue above them carries it, so a child that only inherits a priority or restates one an issue above it carries is left out and none keeps nothing, and without an advances value it filters nothing (advances=any\u0026own=true over backlog and icebox is the second fault of GET /api/v2/priorities); open=true the open issues; updated_from and updated_to window updated_at, and closed_from and closed_to closed_at, RFC3339, each from inclusive and to exclusive, so an open issue matches no closed window (a closed_to at or before closed_from is 400 INVALID_CLOSED_WINDOW, an updated_to at or before updated_from 400 INVALID_QUERY); route_status=live, holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was moved there and by whom. Issues come in lifecycle order of their status, then by rank, creation time and key. Each is one row: its own fields (priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included), its route's reach (route_status, route_holder, route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress {tasks, children}, tasks and children each null when it has none. limit 1 to 250 (default 50) and offset; total counting every issue the filters match. 404 PROJECT_NOT_FOUND for a project that does not exist.",
@@ -20743,6 +21958,56 @@
         "x-write-scope": "deployment"
       }
     },
+    "/api/v2/projects/{key}/legion/read": {
+      "get": {
+        "description": "The newest read of the Legion daemon of the project its path names, as the header of GET /api/v1/projects/{key}/legion/board gives it (its read_at, read_ok and read_error): read_at, when the newest record Dispatch made of that daemon was made, a batch of its state events or a whole read of its state, null where Dispatch made none; ok, whether that read succeeded, false where none was made; and error, why it did not, null where it did or none was made. While the project owes a whole read, ok and error are the newest whole read's, good or failed, so a batch of state events applied after a failed whole read does not show a good read. The `/ws/live` `legion-read` view carries the same body and sends each change, at every batch the Legion intake applies and every whole read it makes, failed or not. 400 INVALID_PROJECT for a key that is not a project key, 404 PROJECT_NOT_FOUND for a project that does not exist, 404 LEGION_NOT_CONFIGURED for a project that names no daemon. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV2ProjectsByKeyLegionRead",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LegionReadResponse"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          }
+        },
+        "x-auth": "any"
+      }
+    },
     "/api/v2/projects/{key}/near-copy-checks": {
       "get": {
         "description": "List a project's near-copy gate answers, one row for a create the gate answered (an external create runs no gate and has none, and a written create whose row could not be written has none), recorded when the create was refused or once it was written, oldest first: those within from and to on created_at, RFC3339, from inclusive and to exclusive (400 INVALID_QUERY when from is not before to). A row written in its create's transaction holds that transaction's start as created_at and is seen only once it commits, so a window should end some time before now. A row is {id, created_at, project, actor_kind, actor_id, outcome, reason, force, title, spec_sha256, parent, issue, candidates, refuse_score, nudge_score, build_commit, read_ms, read_stage}, with no spec: GET /api/v2/near-copy-checks/{id} reads one row with it. outcome is refused (nothing was written; an issue create the gate refused has this row, written before the answer), forced, nudged, passed or not_made, and reason bound, failed or unrecorded for not_made and null otherwise; candidates are the issues the gate read at or above nudge_score, at most 5, best first; read_ms is how long the create waited on the gate's read, in milliseconds, and read_stage the step that read ended in (connect, terms, keys or score), both null on a row written before they were recorded. limit 1 to 1000 (default 1000) and offset. 404 PROJECT_NOT_FOUND for a project that does not exist.",
@@ -21022,6 +22287,245 @@
         ]
       }
     },
+    "/api/v2/projects/{key}/production-events": {
+      "get": {
+        "description": "The project's deploys and failed changes, one page {items, total, limit, offset} newest first (limit 1-200, default 50): a deploy by its finished_at and a failure by its detected_at within [from, to) (RFC3339, a moment of the UTC years 1 to 9999, default the last 7 days, at most 84); kind keeps deploy or failure rows, state counted or rejected ones (a deploy is always counted), and deploy_id (a uuid) the project's failures that blame that deploy, an empty page for an id of no row. 400 INVALID_QUERY names a malformed key, or a key the route does not take (any but these and the global session parameter), 404 PROJECT_NOT_FOUND an unknown project. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV2ProjectsByKeyProductionEvents",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "deploy",
+                "failure"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "counted",
+                "rejected"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "deploy_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductionEventList"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          }
+        },
+        "x-auth": "any"
+      },
+      "post": {
+        "description": "Post one deploy or failure {kind, source_ref, environment?, status?, url?, started_at?, finished_at?, detected_at?, repo?, commits?, pull_requests?, deploy_id?, commit_sha?, actor?}, taking OpenTelemetry's deployment.environment.name, deployment.status, cicd.pipeline.run.url.full and cicd.pipeline.run.id beside environment, status and url (both names alike, or one): 201 with the new row, or 200 with the row the project already holds under source_ref, writing nothing. A deploy needs finished_at and an agent or service token; a credential holding the person scope is 403 PRODUCTION_EVENT_DEPLOY_FORBIDDEN. A failure names the deploy it blames one way, by deploy_id, by cicd.pipeline.run.id (the GitHub run of repo) or by commit_sha (the first deploy that shipped it), 409 PRODUCTION_EVENT_NO_DEPLOY when no deploy row matches; a system's failure is the signal api, and a person's is the signal person with the person as actor and the server's source_ref person:\u003cdeploy id\u003e:\u003clogin\u003e. A system's post without source_ref, or under one that starts with an automatic source's prefix (github:, person:, check:, revert: or incident:, the keys of the rows the GitHub adapter, a person's flag and the signals write), and any field no row can hold, is 400 PRODUCTION_EVENT_INPUT naming it; 404 PROJECT_NOT_FOUND an unknown project.",
+        "operationId": "postApiV2ProjectsByKeyProductionEvents",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductionEventInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductionEvent"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductionEvent"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-write-scope": "project"
+      }
+    },
+    "/api/v2/projects/{key}/production-events/{id}/state": {
+      "put": {
+        "description": "Reject, re-count or restore one failure of the project {state, reason, restored_by_deploy?}: rejected and counted keep their reason (required), writer and time, and restored sets the restore time, its writer and the restoring deploy where named; the answer is the row. A reject and a re-count are a person's (the person scope) or the project's controller's: the session the project's Legion daemon names as its controller, proven by that session's broker-issued token. A restore is a person's. Anyone else is 403 PRODUCTION_EVENT_STATE_FORBIDDEN; a row the project does not hold 404 PRODUCTION_EVENT_NOT_FOUND, a deploy's row or a missing reason 400 PRODUCTION_EVENT_STATE_INPUT, a restoring deploy no deploy row is 409 PRODUCTION_EVENT_NO_DEPLOY, an unknown project 404 PROJECT_NOT_FOUND.",
+        "operationId": "putApiV2ProjectsByKeyProductionEventsByIdState",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductionEventStateInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductionEvent"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-write-scope": "project"
+      }
+    },
     "/api/v2/projects/{key}/related-searches": {
       "post": {
         "description": "Run the related-item check an issue create runs over a title and a text as long as an issue's spec (checked as the title, a newline and the text; either alone is enough), writing nothing - no issue, ask, suggestion or related_checks record - and waiting at most 5 seconds. A title over 1000 characters is 400 CAP_EXCEEDED, and the text is held to the body's 1 MiB bound. exclude_issue leaves that issue of the project and everything it holds out of the results and out of the word statistics; exclude_issues leaves each of up to 50 issues of the project out of the results alone (400 EXCLUDE_ISSUE_INPUT for a key the project does not hold, or a longer list); keywords_only true skips meaning search. Answers the create's advice.suggestions shape: outcome found, none or not_made (a blank text is not_made, the reason in missing), search, search_note, search_query and related, with up to 3 open issues before any item of another kind and everything a done issue owns last. include=other_projects adds other_projects beside related where the check searched by meaning (never with keywords_only true, nor where it fell back to keywords): at most 2 answered question asks of other projects, each with its state, a link to the ask and its project, ranked by meaning alone and offered with no claim that they answer the question. 404 PROJECT_NOT_FOUND for a project that does not exist. It answers for the forms of /api/v1/projects/{key}/related, so the Link of that route's GET names this POST: the GET's query fields go in this route's JSON body.",
@@ -21147,6 +22651,315 @@
           "UNAUTHORIZED": 401
         },
         "x-write-scope": "project"
+      }
+    },
+    "/api/v2/projects/{key}/settings/delivery": {
+      "get": {
+        "description": "The project's delivery settings, or null when it has none: delivery (on or off), its deploy sources in order (each github_workflow, with an optional repo, null for the project's default repository, its deploy workflow, production jobs, optional production apply step, optional staging end-to-end and staging deploy jobs, pull-request checks workflow and optional roll-up job, or events, the project's posted deploys), each with its id, its resolved_repo (the repository it reads, null where it names none and the project has no default) and reconciled_through (how far the reconcile has imported that repository's deploy runs, pull-request check runs and merged pull requests; null for an events source, a project with delivery off, and a repository whose import has not finished), the population authors and excluded repositories, the failure sources with failures_measured_since (YYYY-MM-DD), and the targets of deploy-frequency, change-fail-rate, merge-to-production, pr-open-to-merge, deploy-run-success, failed-deploy-recovery and unowned-p0, each a number or \"off\", read from the project's eval rows. Every reader of the project may read them. 404 PROJECT_NOT_FOUND for a project that does not exist. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV2ProjectsByKeySettingsDelivery",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ProjectDeliverySettings"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+          }
+        },
+        "x-auth": "any"
+      },
+      "put": {
+        "description": "Update the project's delivery settings {delivery?, sources?, population_authors?, excluded_repos?, failure_sources?, failures_measured_since?, targets?} and answer them as GET does. Every top-level field is optional and keeps its stored value when the body leaves it out, the value it holds when the save is written, so a save that waited for another save of the project keeps what that one wrote; null clears a field that may be empty; sources, when present, replaces the list; targets sets each named eval's target, a number or \"off\", as a new version of the project's eval row in the same transaction, changing that target alone (a target left out, or one the eval holds already, writes nothing). A source whose repository and rule are unchanged keeps its id and its repository's reconcile progress; every other source's repository is imported again. 400 DELIVERY_SETTINGS_INPUT names the field, and the source's index for a source's field; with delivery on, 409 DELIVERY_SETTINGS_ACCESS names a source whose repository Dispatch's GitHub App cannot read, 409 DELIVERY_NO_DEFAULT_REPOSITORY a source naming no repository of a project with no default repository, and 409 DELIVERY_REPOSITORY_SHARED a repository another delivery-on project's source reads, naming that project; 409 DELIVERY_SETTINGS_CHANGED a save under each of whose two attempts another write moved the settings or a target it names; a refused save writes nothing. The settings belong to the deployment, so a project-scoped credential is refused them, the project this path names included. 404 PROJECT_NOT_FOUND for a project that does not exist.",
+        "operationId": "putApiV2ProjectsByKeySettingsDelivery",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectDeliverySettingsInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectDeliverySettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/DeliverySettingsRefusal"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/DeliverySettingsRefusal"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-write-scope": "deployment"
+      }
+    },
+    "/api/v2/projects/{key}/timeline": {
+      "get": {
+        "description": "One page of the delivery timeline's rows the project its path names counts, newest first, {items, total, limit, offset} (limit 1-500, default 200; offset from 0), within [from, to) (default the last 7 days), the search q and the facets the delivery timeline takes (repeatable repo, parent_agent, session, issue, priority, component, author, rework, deployed): each row a merge (kind merge, every field of the delivery timeline's prs[], priority and priority_from among them, with resolved_priority, the priority the PR's issue resolves to as a number: its own, else that of the nearest issue above it that has one, null where there is none) or a deploy run started in the window (kind deploy, or failed_run for a run with a failed job or a failed production job, every field of its runs[], with repo, the repository the run is in, and created_at), in one order: by the row's time (a merge's merged_at, a run's created_at), newest first, then by kind (merge, deploy, failed_run), then by id. The rows are those the project counts as the eval registry's day rows count them, under the published default repositories: a pull request for its issue's project, or, naming none, for each project whose default repository holds it; a deploy run for the projects the pull requests it ships first count for, or, shipping none (every failed run among them), for the project whose deploy source reads its repository. Beside them facet_counts and color_counts over the whole window on every page; waiting, the project's pull requests waiting at the window's start, on the page that reaches that start and null on every other; issue_titles, session_titles, session_pr_counts, components and session_groups over the whole window on the first page and null on every other; window and freshness. No measures: the eval routes answer those. The /ws/live project-timeline view carries the same body for its limit of rows from the newest. 400 INVALID_PROJECT for a key that is no project key, 400 INVALID_QUERY for a malformed query, 404 PROJECT_NOT_FOUND, 404 DELIVERY_NOT_CONFIGURED. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED. As a GET that writes, it refuses every read-only token with 403 READ_ONLY_TOKEN, a token that carries a cut too.",
+        "operationId": "getApiV2ProjectsByKeyTimeline",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "repo",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "parent_agent",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "issue",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "priority",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "component",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "author",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "rework",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "deployed",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectTimelineResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any"
       }
     },
     "/api/v2/reference-targets": {
@@ -22836,7 +24649,7 @@
     },
     "/api/v2/settings/delivery": {
       "get": {
-        "description": "The delivery timeline's one configuration record (deploy repository, workflow paths, production job names, optional production apply step, population authors, excluded repositories, and the Pipeline page's optional staging end-to-end, staging deploy and PR-checks roll-up job names), or null when it has not been set. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "The delivery timeline's one configuration record of the release before this one (deploy repository, workflow paths, production job names, optional production apply step, population authors, excluded repositories, and the Pipeline page's optional staging end-to-end, staging deploy and PR-checks roll-up job names), or null when it has not been set. This release reads it nowhere else: each project's settings, GET /api/v1/projects/{key}/settings/delivery, replace it, and the next release removes this route. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV2SettingsDelivery",
         "parameters": [
           {
@@ -22883,7 +24696,7 @@
         "x-auth": "any"
       },
       "put": {
-        "description": "Set the delivery timeline's configuration after proving the GitHub App can read the deploy repository; 409 DELIVERY_SETTINGS_ACCESS a credential or repository problem.",
+        "description": "Set the delivery timeline's one configuration record of the release before this one after proving the GitHub App can read the deploy repository; 409 DELIVERY_SETTINGS_ACCESS a credential or repository problem. This release reads it nowhere else: each project's settings, PUT /api/v1/projects/{key}/settings/delivery, replace it, and the next release removes this route.",
         "operationId": "putApiV2SettingsDelivery",
         "parameters": [
           {
@@ -27560,22 +29373,6 @@
         ],
         "type": "object"
       },
-      "ChangeFailureRate": {
-        "additionalProperties": false,
-        "properties": {
-          "per_deploy": {
-            "$ref": "#/components/schemas/DeliveryDeployFlagCounts"
-          },
-          "per_pr": {
-            "$ref": "#/components/schemas/DeliveryFlagCounts"
-          }
-        },
-        "required": [
-          "per_pr",
-          "per_deploy"
-        ],
-        "type": "object"
-      },
       "CheckBasis": {
         "additionalProperties": false,
         "properties": {
@@ -30495,6 +32292,43 @@
         },
         "type": "object"
       },
+      "DeliveryChangeFailRate": {
+        "additionalProperties": false,
+        "properties": {
+          "failed": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "per_deploy": {
+            "$ref": "#/components/schemas/DeliveryRetiredDeployFlagCounts"
+          },
+          "per_pr": {
+            "$ref": "#/components/schemas/DeliveryRetiredPRFlagCounts"
+          },
+          "rate": {
+            "type": [
+              "null",
+              "number"
+            ]
+          },
+          "total": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          }
+        },
+        "required": [
+          "failed",
+          "total",
+          "rate",
+          "per_pr",
+          "per_deploy"
+        ],
+        "type": "object"
+      },
       "DeliveryComponent": {
         "additionalProperties": false,
         "properties": {
@@ -30553,48 +32387,6 @@
         ],
         "type": "object"
       },
-      "DeliveryDeployFlagCounts": {
-        "additionalProperties": false,
-        "properties": {
-          "confirmed": {
-            "type": "integer"
-          },
-          "confirmed_or_pending": {
-            "type": "integer"
-          },
-          "pending": {
-            "type": "integer"
-          },
-          "rate": {
-            "format": "double",
-            "type": "number"
-          },
-          "rejected": {
-            "type": "integer"
-          },
-          "reverts": {
-            "type": "integer"
-          },
-          "total": {
-            "type": "integer"
-          },
-          "upper_bound_rate": {
-            "format": "double",
-            "type": "number"
-          }
-        },
-        "required": [
-          "confirmed",
-          "pending",
-          "rejected",
-          "reverts",
-          "total",
-          "rate",
-          "confirmed_or_pending",
-          "upper_bound_rate"
-        ],
-        "type": "object"
-      },
       "DeliveryDeployJobTiming": {
         "additionalProperties": false,
         "properties": {
@@ -30647,39 +32439,6 @@
           "results",
           "last_failed_at",
           "last_run_url"
-        ],
-        "type": "object"
-      },
-      "DeliveryFlagCounts": {
-        "additionalProperties": false,
-        "properties": {
-          "confirmed": {
-            "type": "integer"
-          },
-          "pending": {
-            "type": "integer"
-          },
-          "rate": {
-            "format": "double",
-            "type": "number"
-          },
-          "rejected": {
-            "type": "integer"
-          },
-          "reverts": {
-            "type": "integer"
-          },
-          "total": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "confirmed",
-          "pending",
-          "rejected",
-          "reverts",
-          "total",
-          "rate"
         ],
         "type": "object"
       },
@@ -30753,12 +32512,6 @@
               "boolean"
             ]
           },
-          "change_failure_rate_upper_bound": {
-            "type": [
-              "null",
-              "boolean"
-            ]
-          },
           "deploy_run_success": {
             "type": [
               "null",
@@ -30766,7 +32519,10 @@
             ]
           },
           "deploys_per_day": {
-            "type": "boolean"
+            "type": [
+              "null",
+              "boolean"
+            ]
           },
           "merge_to_production": {
             "type": [
@@ -30787,13 +32543,15 @@
             ]
           },
           "unowned_p0": {
-            "type": "boolean"
+            "type": [
+              "null",
+              "boolean"
+            ]
           }
         },
         "required": [
           "deploys_per_day",
           "change_failure_rate",
-          "change_failure_rate_upper_bound",
           "merge_to_production_median",
           "merge_to_production",
           "opened_to_merge",
@@ -30902,7 +32660,7 @@
         "additionalProperties": false,
         "properties": {
           "change_failure_rate": {
-            "$ref": "#/components/schemas/ChangeFailureRate"
+            "$ref": "#/components/schemas/DeliveryChangeFailRate"
           },
           "daily": {
             "items": {
@@ -30919,6 +32677,26 @@
           "deploy_run_success": {
             "$ref": "#/components/schemas/DeployRunSuccess"
           },
+          "deployment_rework_rate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryReworkRate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failed_deployment_recovery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryRecovery"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "lead_time": {
             "$ref": "#/components/schemas/LeadTime"
           },
@@ -30927,7 +32705,7 @@
             "type": "number"
           },
           "time_to_restore": {
-            "$ref": "#/components/schemas/TimeToRestore"
+            "$ref": "#/components/schemas/DeliveryRetiredTimeToRestore"
           }
         },
         "required": [
@@ -30935,6 +32713,8 @@
           "lead_time",
           "change_failure_rate",
           "time_to_restore",
+          "failed_deployment_recovery",
+          "deployment_rework_rate",
           "rework_share",
           "deploy_run_success",
           "daily"
@@ -30946,9 +32726,6 @@
         "properties": {
           "computed_at": {
             "format": "date-time",
-            "type": "string"
-          },
-          "flags_source": {
             "type": "string"
           },
           "freshness": {
@@ -30980,7 +32757,6 @@
           "window",
           "computed_at",
           "measures",
-          "flags_source",
           "unowned_p0",
           "targets",
           "status",
@@ -31170,11 +32946,15 @@
               "array",
               "null"
             ]
+          },
+          "slowest_min_results": {
+            "type": "integer"
           }
         },
         "required": [
           "run",
           "slowest_jobs",
+          "slowest_min_results",
           "failing_jobs"
         ],
         "type": "object"
@@ -31230,6 +33010,9 @@
               }
             ]
           },
+          "status": {
+            "$ref": "#/components/schemas/DeliveryPipelineStatus"
+          },
           "targets": {
             "$ref": "#/components/schemas/DeliveryTargets"
           }
@@ -31244,7 +33027,184 @@
           "merge_to_production",
           "opened_to_merge",
           "targets",
+          "status",
           "freshness"
+        ],
+        "type": "object"
+      },
+      "DeliveryPipelineStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "merge_to_production": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "opened_to_merge": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          }
+        },
+        "required": [
+          "merge_to_production",
+          "opened_to_merge"
+        ],
+        "type": "object"
+      },
+      "DeliveryRecovery": {
+        "additionalProperties": false,
+        "properties": {
+          "median_minutes": {
+            "type": [
+              "null",
+              "number"
+            ]
+          },
+          "n": {
+            "type": "integer"
+          },
+          "not_restored": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "n",
+          "median_minutes",
+          "not_restored"
+        ],
+        "type": "object"
+      },
+      "DeliveryRetiredDeployFlagCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "confirmed_or_pending": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "rate": {
+            "type": [
+              "null",
+              "number"
+            ]
+          },
+          "total": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "upper_bound_rate": {
+            "type": [
+              "null",
+              "number"
+            ]
+          }
+        },
+        "required": [
+          "confirmed",
+          "total",
+          "rate",
+          "confirmed_or_pending",
+          "upper_bound_rate"
+        ],
+        "type": "object"
+      },
+      "DeliveryRetiredPRFlagCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "pending": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "rate": {
+            "type": [
+              "null",
+              "number"
+            ]
+          },
+          "rejected": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "reverts": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "total": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          }
+        },
+        "required": [
+          "confirmed",
+          "pending",
+          "rejected",
+          "reverts",
+          "total",
+          "rate"
+        ],
+        "type": "object"
+      },
+      "DeliveryRetiredTimeToRestore": {
+        "additionalProperties": false,
+        "properties": {
+          "median_minutes": {
+            "type": [
+              "null",
+              "number"
+            ]
+          }
+        },
+        "required": [
+          "median_minutes"
+        ],
+        "type": "object"
+      },
+      "DeliveryReworkRate": {
+        "additionalProperties": false,
+        "properties": {
+          "rate": {
+            "type": [
+              "null",
+              "number"
+            ]
+          },
+          "restoring": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "restoring",
+          "total",
+          "rate"
         ],
         "type": "object"
       },
@@ -31556,6 +33516,9 @@
               "null"
             ]
           },
+          "project": {
+            "type": "string"
+          },
           "staging_apply_job_name": {
             "type": [
               "null",
@@ -31677,6 +33640,31 @@
         ],
         "type": "object"
       },
+      "DeliverySettingsRefusal": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "field": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "source": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error"
+        ],
+        "type": "object"
+      },
       "DeliveryShippedPRView": {
         "additionalProperties": false,
         "properties": {
@@ -31722,31 +33710,121 @@
         ],
         "type": "object"
       },
+      "DeliveryTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "enum": [
+              "higher_better",
+              "lower_better"
+            ],
+            "type": "string"
+          },
+          "inclusive": {
+            "type": "boolean"
+          },
+          "judges": {
+            "items": {
+              "enum": [
+                "deploys.deploys",
+                "deploys.per_day",
+                "deploys.with_prs",
+                "deploys.with_prs_per_day",
+                "issues.value",
+                "minutes.max",
+                "minutes.median",
+                "minutes.n",
+                "minutes.p90",
+                "per_deploy.failed",
+                "per_deploy.rate",
+                "per_deploy.total",
+                "runs.cancelled",
+                "runs.concluded",
+                "runs.rate",
+                "runs.reached_production"
+              ],
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "value": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "value",
+          "inclusive",
+          "direction",
+          "judges"
+        ],
+        "type": "object"
+      },
       "DeliveryTargets": {
         "additionalProperties": false,
         "properties": {
           "change_failure_rate": {
-            "format": "double",
-            "type": "number"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "deploy_run_success_rate": {
-            "format": "double",
-            "type": "number"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "deploys_per_day": {
-            "format": "double",
-            "type": "number"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "merge_to_production_minutes": {
-            "format": "double",
-            "type": "number"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "opened_to_merge_median_minutes": {
-            "format": "double",
-            "type": "number"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "unowned_p0": {
-            "type": "integer"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -32808,6 +34886,1667 @@
         "required": [
           "code",
           "error"
+        ],
+        "type": "object"
+      },
+      "EvalDayPoint": {
+        "additionalProperties": false,
+        "properties": {
+          "day": {
+            "type": "string"
+          },
+          "statistics": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvalStatistics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "day",
+          "statistics"
+        ],
+        "type": "object"
+      },
+      "EvalDefinition": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "decision": {
+            "type": "string"
+          },
+          "direction": {
+            "type": "string"
+          },
+          "doc_block": {
+            "type": "string"
+          },
+          "eval_id": {
+            "type": "string"
+          },
+          "failure_modes": {
+            "items": {
+              "$ref": "#/components/schemas/EvalFailureMode"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "issue_key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/EvalLink"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "number_rule": {
+            "type": "string"
+          },
+          "owner_role": {
+            "type": "string"
+          },
+          "person": {
+            "type": "string"
+          },
+          "project_key": {
+            "type": "string"
+          },
+          "question": {
+            "type": "string"
+          },
+          "replaced_by": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "target": {
+            "type": [
+              "null",
+              "number"
+            ]
+          },
+          "target_inclusive": {
+            "type": "boolean"
+          },
+          "target_judges": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "unit": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "written_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "written_via": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "eval_id",
+          "version",
+          "project_key",
+          "slug",
+          "name",
+          "question",
+          "number_rule",
+          "decision",
+          "failure_modes",
+          "unit",
+          "direction",
+          "kind",
+          "source",
+          "doc_block",
+          "target",
+          "target_inclusive",
+          "target_judges",
+          "owner_role",
+          "person",
+          "issue_key",
+          "state",
+          "replaced_by",
+          "links",
+          "written_via",
+          "written_by",
+          "created_at",
+          "answer"
+        ],
+        "type": "object"
+      },
+      "EvalDetailResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "compare": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvalRange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "doc_text": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/EvalFreshness"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EvalVersionItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "window": {
+            "$ref": "#/components/schemas/EvalRange"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset",
+          "window",
+          "compare",
+          "freshness",
+          "doc_text"
+        ],
+        "type": "object"
+      },
+      "EvalFailureMode": {
+        "additionalProperties": false,
+        "properties": {
+          "guard": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode",
+          "guard"
+        ],
+        "type": "object"
+      },
+      "EvalFreshness": {
+        "additionalProperties": false,
+        "properties": {
+          "refresher_age_seconds": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "rows_updated_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "rows_updated_at",
+          "refresher_age_seconds"
+        ],
+        "type": "object"
+      },
+      "EvalItemRow": {
+        "additionalProperties": false,
+        "properties": {
+          "before_window": {
+            "type": "boolean"
+          },
+          "cols": {
+            "additionalProperties": {},
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "href": {
+            "type": "string"
+          },
+          "kept": {
+            "items": {
+              "enum": [
+                "first",
+                "last",
+                "min",
+                "max",
+                "no_value",
+                "min_low",
+                "max_high"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/EvalLink"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "measured_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "range": {
+            "enum": [
+              "window",
+              "compare"
+            ],
+            "type": "string"
+          },
+          "row_key": {
+            "type": "string"
+          },
+          "row_kind": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "row_key",
+          "row_kind",
+          "cols",
+          "measured_at",
+          "source",
+          "href",
+          "links",
+          "range"
+        ],
+        "type": "object"
+      },
+      "EvalItemsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "compare": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvalRange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EvalItemRow"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "min_n": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "window": {
+            "$ref": "#/components/schemas/EvalRange"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset",
+          "window",
+          "compare",
+          "min_n"
+        ],
+        "type": "object"
+      },
+      "EvalJudge": {
+        "additionalProperties": false,
+        "properties": {
+          "judge": {
+            "type": "string"
+          },
+          "met": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "value": {
+            "type": [
+              "null",
+              "number"
+            ]
+          }
+        },
+        "required": [
+          "judge",
+          "value",
+          "met"
+        ],
+        "type": "object"
+      },
+      "EvalLayoutDefinition": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "name",
+          "unit",
+          "kind",
+          "source"
+        ],
+        "type": "object"
+      },
+      "EvalLayoutItem": {
+        "additionalProperties": false,
+        "properties": {
+          "card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvalSeriesValues"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "definition": {
+            "$ref": "#/components/schemas/EvalLayoutDefinition"
+          },
+          "id": {
+            "type": "string"
+          },
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/EvalLayoutSeries"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvalVerdict"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "definition",
+          "verdict",
+          "series",
+          "card"
+        ],
+        "type": "object"
+      },
+      "EvalLayoutResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "compare": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvalRange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EvalLayoutItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "window": {
+            "$ref": "#/components/schemas/EvalRange"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset",
+          "window",
+          "compare"
+        ],
+        "type": "object"
+      },
+      "EvalLayoutSeries": {
+        "additionalProperties": false,
+        "properties": {
+          "agg": {
+            "type": "string"
+          },
+          "change": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvalStatistics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "compare": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvalStatistics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "compare_stated": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "data_since": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "day_statistics": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "listed": {
+            "type": "boolean"
+          },
+          "narrowed": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "series": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "via_repository": {
+            "type": "integer"
+          },
+          "window": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvalStatistics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "series",
+          "unit",
+          "agg",
+          "listed",
+          "data_since",
+          "via_repository",
+          "window",
+          "compare",
+          "change",
+          "narrowed",
+          "day_statistics",
+          "compare_stated"
+        ],
+        "type": "object"
+      },
+      "EvalLink": {
+        "additionalProperties": false,
+        "properties": {
+          "href": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "rel": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rel",
+          "href",
+          "label",
+          "recorded_at"
+        ],
+        "type": "object"
+      },
+      "EvalLinkInput": {
+        "properties": {
+          "href": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "rel": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rel",
+          "href"
+        ],
+        "type": "object"
+      },
+      "EvalListItem": {
+        "additionalProperties": false,
+        "properties": {
+          "declared_charts": {
+            "type": "integer"
+          },
+          "definition": {
+            "$ref": "#/components/schemas/EvalDefinition"
+          },
+          "id": {
+            "type": "string"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/EvalOwner"
+          },
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/EvalSeriesValues"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvalVerdict"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "declared_charts",
+          "definition",
+          "owner",
+          "series",
+          "verdict"
+        ],
+        "type": "object"
+      },
+      "EvalListResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "compare": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvalRange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "delivery_freshness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryFreshnessView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/EvalFreshness"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EvalListItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "window": {
+            "$ref": "#/components/schemas/EvalRange"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset",
+          "window",
+          "compare",
+          "freshness",
+          "delivery_freshness"
+        ],
+        "type": "object"
+      },
+      "EvalOwner": {
+        "additionalProperties": false,
+        "properties": {
+          "person": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "written_by": {
+            "$ref": "#/components/schemas/Actor"
+          }
+        },
+        "required": [
+          "role",
+          "person",
+          "written_by"
+        ],
+        "type": "object"
+      },
+      "EvalRange": {
+        "additionalProperties": false,
+        "properties": {
+          "days": {
+            "type": "integer"
+          },
+          "from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "to": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "days"
+        ],
+        "type": "object"
+      },
+      "EvalReading": {
+        "additionalProperties": false,
+        "properties": {
+          "attributes": {
+            "additionalProperties": {},
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "ci_high": {
+            "type": [
+              "null",
+              "number"
+            ]
+          },
+          "ci_level": {
+            "type": [
+              "null",
+              "number"
+            ]
+          },
+          "ci_low": {
+            "type": [
+              "null",
+              "number"
+            ]
+          },
+          "col": {
+            "type": "string"
+          },
+          "eval_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/EvalLink"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "measured_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "n": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "n_unit": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "recorded_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "replaces": {
+            "type": "string"
+          },
+          "row_key": {
+            "type": "string"
+          },
+          "row_kind": {
+            "type": "string"
+          },
+          "series": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "superseded_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "unit": {
+            "type": "string"
+          },
+          "value": {
+            "type": [
+              "null",
+              "number"
+            ]
+          },
+          "value_absent_reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "eval_id",
+          "series",
+          "row_key",
+          "row_kind",
+          "col",
+          "value",
+          "value_absent_reason",
+          "unit",
+          "n",
+          "n_unit",
+          "ci_low",
+          "ci_high",
+          "ci_level",
+          "attributes",
+          "links",
+          "measured_at",
+          "recorded_at",
+          "recorded_by",
+          "source",
+          "note",
+          "replaces",
+          "superseded_at"
+        ],
+        "type": "object"
+      },
+      "EvalReadingInput": {
+        "properties": {
+          "attributes": {
+            "additionalProperties": {},
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "ci_high": {
+            "type": [
+              "null",
+              "number"
+            ]
+          },
+          "ci_level": {
+            "type": [
+              "null",
+              "number"
+            ]
+          },
+          "ci_low": {
+            "type": [
+              "null",
+              "number"
+            ]
+          },
+          "col": {
+            "type": "string"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/EvalLinkInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "measured_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "n": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "n_unit": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "replaces": {
+            "type": "string"
+          },
+          "row_key": {
+            "type": "string"
+          },
+          "row_kind": {
+            "type": "string"
+          },
+          "series": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "value": {
+            "type": [
+              "null",
+              "number"
+            ]
+          },
+          "value_absent_reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "series",
+          "row_kind",
+          "measured_at"
+        ],
+        "type": "object"
+      },
+      "EvalReadingsInput": {
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "readings": {
+            "items": {
+              "$ref": "#/components/schemas/EvalReadingInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "readings"
+        ],
+        "type": "object"
+      },
+      "EvalReadingsRefusal": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "field": {
+            "type": "string"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/EvalRowRefusal"
+            },
+            "type": "array"
+          },
+          "rows_omitted": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "error"
+        ],
+        "type": "object"
+      },
+      "EvalReadingsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "definition": {
+            "$ref": "#/components/schemas/EvalDefinition"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EvalReading"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "registered": {
+            "type": "boolean"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset",
+          "definition",
+          "registered"
+        ],
+        "type": "object"
+      },
+      "EvalRegisterInput": {
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "answer": {
+            "type": "string"
+          },
+          "charts": {
+            "description": "an eval's whole list of declared charts, each the declaration of one chart as the eval platform's validate_charts rules take it",
+            "items": {
+              "additionalProperties": {},
+              "type": "object"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "decision": {
+            "type": "string"
+          },
+          "direction": {
+            "type": "string"
+          },
+          "doc_block": {
+            "type": "string"
+          },
+          "doc_text": {
+            "type": "string"
+          },
+          "failure_modes": {
+            "items": {
+              "$ref": "#/components/schemas/EvalFailureMode"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "issue_key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/EvalLinkInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "number_rule": {
+            "type": "string"
+          },
+          "owner_role": {
+            "type": "string"
+          },
+          "person": {
+            "type": "string"
+          },
+          "question": {
+            "type": "string"
+          },
+          "replaced_by": {
+            "type": "string"
+          },
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/EvalSeriesInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "slug": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "target": {
+            "type": [
+              "null",
+              "number"
+            ]
+          },
+          "target_inclusive": {
+            "type": "boolean"
+          },
+          "target_judges": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "unit": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug"
+        ],
+        "type": "object"
+      },
+      "EvalRegisterResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EvalRegistered"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "type": "object"
+      },
+      "EvalRegistered": {
+        "additionalProperties": false,
+        "properties": {
+          "definition": {
+            "$ref": "#/components/schemas/EvalDefinition"
+          },
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/EvalSeries"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "series_total": {
+            "type": "integer"
+          },
+          "wrote": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "definition",
+          "series",
+          "series_total",
+          "wrote"
+        ],
+        "type": "object"
+      },
+      "EvalRowRefusal": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "field": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "index",
+          "code",
+          "error"
+        ],
+        "type": "object"
+      },
+      "EvalSeries": {
+        "additionalProperties": false,
+        "properties": {
+          "agg": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "eval_id": {
+            "type": "string"
+          },
+          "is_primary": {
+            "type": "boolean"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/EvalLink"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "listed": {
+            "type": "boolean"
+          },
+          "min_n": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "role": {
+            "type": "string"
+          },
+          "series": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "eval_id",
+          "series",
+          "version",
+          "unit",
+          "role",
+          "is_primary",
+          "listed",
+          "agg",
+          "links",
+          "min_n",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "EvalSeriesInput": {
+        "properties": {
+          "agg": {
+            "type": "string"
+          },
+          "is_primary": {
+            "type": "boolean"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/EvalLinkInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "listed": {
+            "type": "boolean"
+          },
+          "min_n": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "role": {
+            "type": "string"
+          },
+          "series": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "series"
+        ],
+        "type": "object"
+      },
+      "EvalSeriesValues": {
+        "additionalProperties": false,
+        "properties": {
+          "agg": {
+            "type": "string"
+          },
+          "change": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvalStatistics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "compare": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvalStatistics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "compare_days": {
+            "items": {
+              "$ref": "#/components/schemas/EvalDayPoint"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "data_since": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/EvalDayPoint"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "eval_id": {
+            "type": "string"
+          },
+          "is_primary": {
+            "type": "boolean"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/EvalLink"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "listed": {
+            "type": "boolean"
+          },
+          "min_n": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "narrowed": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "role": {
+            "type": "string"
+          },
+          "series": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "via_repository": {
+            "type": "integer"
+          },
+          "window": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvalStatistics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "eval_id",
+          "series",
+          "version",
+          "unit",
+          "role",
+          "is_primary",
+          "listed",
+          "agg",
+          "links",
+          "min_n",
+          "created_at",
+          "window",
+          "compare",
+          "change",
+          "data_since",
+          "via_repository",
+          "days",
+          "compare_days",
+          "narrowed"
+        ],
+        "type": "object"
+      },
+      "EvalStatistics": {
+        "additionalProperties": {
+          "type": [
+            "null",
+            "number"
+          ]
+        },
+        "type": "object"
+      },
+      "EvalVerdict": {
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "type": "string"
+          },
+          "inclusive": {
+            "type": "boolean"
+          },
+          "judges": {
+            "items": {
+              "$ref": "#/components/schemas/EvalJudge"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "met": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "target": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "target",
+          "direction",
+          "inclusive",
+          "met",
+          "judges"
+        ],
+        "type": "object"
+      },
+      "EvalVersionItem": {
+        "additionalProperties": false,
+        "properties": {
+          "charts": {},
+          "definition": {
+            "$ref": "#/components/schemas/EvalDefinition"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/EvalOwner"
+          },
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/EvalSeriesValues"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvalVerdict"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "definition",
+          "owner",
+          "series",
+          "verdict",
+          "charts"
         ],
         "type": "object"
       },
@@ -36377,6 +40116,33 @@
         },
         "required": [
           "kind"
+        ],
+        "type": "object"
+      },
+      "LegionReadResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "read_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "read_at",
+          "ok",
+          "error"
         ],
         "type": "object"
       },
@@ -40749,6 +44515,359 @@
         ],
         "type": "object"
       },
+      "ProductionEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "actor": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "commits": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deploy_id": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "detected_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "environment": {
+            "type": "string"
+          },
+          "finished_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "deploy",
+              "failure"
+            ],
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "project_key": {
+            "type": "string"
+          },
+          "pull_requests": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "repo": {
+            "type": "string"
+          },
+          "restored_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "restored_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "restored_by_deploy": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "signal": {
+            "enum": [
+              "check_fail",
+              "revert",
+              "incident_issue",
+              "api",
+              "person",
+              null
+            ],
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "source": {
+            "enum": [
+              "github",
+              "api",
+              "person",
+              "check_results",
+              "reverts",
+              "incident_label"
+            ],
+            "type": "string"
+          },
+          "source_ref": {
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "state": {
+            "enum": [
+              "counted",
+              "rejected"
+            ],
+            "type": "string"
+          },
+          "state_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "state_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state_reason": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_key",
+          "kind",
+          "environment",
+          "status",
+          "source",
+          "source_ref",
+          "started_at",
+          "finished_at",
+          "repo",
+          "commits",
+          "pull_requests",
+          "url",
+          "actor",
+          "created_at",
+          "deploy_id",
+          "signal",
+          "detected_at",
+          "state",
+          "state_reason",
+          "state_by",
+          "state_at",
+          "restored_at",
+          "restored_by",
+          "restored_by_deploy",
+          "note"
+        ],
+        "type": "object"
+      },
+      "ProductionEventInput": {
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cicd.pipeline.run.id": {
+            "type": "string"
+          },
+          "cicd.pipeline.run.url.full": {
+            "type": "string"
+          },
+          "commit_sha": {
+            "type": "string"
+          },
+          "commits": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "deploy_id": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "deployment.environment.name": {
+            "type": "string"
+          },
+          "deployment.status": {
+            "type": "string"
+          },
+          "detected_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "environment": {
+            "type": "string"
+          },
+          "finished_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "deploy",
+              "failure"
+            ],
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "pull_requests": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "repo": {
+            "type": "string"
+          },
+          "source_ref": {
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "ProductionEventList": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ProductionEvent"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "type": "object"
+      },
+      "ProductionEventStateInput": {
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "restored_by_deploy": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "state": {
+            "enum": [
+              "counted",
+              "rejected",
+              "restored"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
       "ProgressCount": {
         "additionalProperties": false,
         "properties": {
@@ -40826,6 +44945,986 @@
           "session",
           "written_at",
           "revision"
+        ],
+        "type": "object"
+      },
+      "ProjectDeliverySettings": {
+        "additionalProperties": false,
+        "properties": {
+          "default_repo": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "delivery": {
+            "type": "boolean"
+          },
+          "excluded_repos": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "failure_sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "failures_measured_since": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "population_authors": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "project": {
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectDeploySource"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "targets": {
+            "additionalProperties": false,
+            "description": "each eval's target, a number or \"off\" for none",
+            "properties": {
+              "change-fail-rate": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "enum": [
+                      "off"
+                    ],
+                    "type": "string"
+                  }
+                ]
+              },
+              "deploy-frequency": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "enum": [
+                      "off"
+                    ],
+                    "type": "string"
+                  }
+                ]
+              },
+              "deploy-run-success": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "enum": [
+                      "off"
+                    ],
+                    "type": "string"
+                  }
+                ]
+              },
+              "failed-deploy-recovery": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "enum": [
+                      "off"
+                    ],
+                    "type": "string"
+                  }
+                ]
+              },
+              "merge-to-production": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "enum": [
+                      "off"
+                    ],
+                    "type": "string"
+                  }
+                ]
+              },
+              "pr-open-to-merge": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "enum": [
+                      "off"
+                    ],
+                    "type": "string"
+                  }
+                ]
+              },
+              "unowned-p0": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "enum": [
+                      "off"
+                    ],
+                    "type": "string"
+                  }
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "$ref": "#/components/schemas/Actor"
+          }
+        },
+        "required": [
+          "project",
+          "delivery",
+          "default_repo",
+          "sources",
+          "population_authors",
+          "excluded_repos",
+          "failure_sources",
+          "failures_measured_since",
+          "targets",
+          "updated_by",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "ProjectDeliverySettingsInput": {
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "delivery": {
+            "type": "boolean"
+          },
+          "excluded_repos": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "failure_sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "failures_measured_since": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "population_authors": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectDeploySourceInput"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "targets": {
+            "additionalProperties": false,
+            "description": "each eval's target, a number or \"off\" for none",
+            "properties": {
+              "change-fail-rate": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "enum": [
+                      "off"
+                    ],
+                    "type": "string"
+                  }
+                ]
+              },
+              "deploy-frequency": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "enum": [
+                      "off"
+                    ],
+                    "type": "string"
+                  }
+                ]
+              },
+              "deploy-run-success": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "enum": [
+                      "off"
+                    ],
+                    "type": "string"
+                  }
+                ]
+              },
+              "failed-deploy-recovery": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "enum": [
+                      "off"
+                    ],
+                    "type": "string"
+                  }
+                ]
+              },
+              "merge-to-production": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "enum": [
+                      "off"
+                    ],
+                    "type": "string"
+                  }
+                ]
+              },
+              "pr-open-to-merge": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "enum": [
+                      "off"
+                    ],
+                    "type": "string"
+                  }
+                ]
+              },
+              "unowned-p0": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "enum": [
+                      "off"
+                    ],
+                    "type": "string"
+                  }
+                ]
+              }
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "ProjectDeployRunView": {
+        "additionalProperties": false,
+        "properties": {
+          "deploy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProductionEvent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failures": {
+            "items": {
+              "$ref": "#/components/schemas/ProductionEvent"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryRunJobDetail"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "url",
+          "jobs",
+          "deploy",
+          "failures"
+        ],
+        "type": "object"
+      },
+      "ProjectDeploySource": {
+        "additionalProperties": false,
+        "properties": {
+          "deploy_workflow_path": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "github_workflow",
+              "events"
+            ],
+            "type": "string"
+          },
+          "last_error": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "last_event_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "last_reconcile_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "pr_checks_rollup_job_name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "pr_checks_workflow_path": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "production_apply_step_name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "production_job_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "reconciled_through": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "repo": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "resolved_repo": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "staging_apply_job_name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "staging_e2e_job_name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "repo",
+          "deploy_workflow_path",
+          "production_job_names",
+          "production_apply_step_name",
+          "staging_e2e_job_name",
+          "staging_apply_job_name",
+          "pr_checks_workflow_path",
+          "pr_checks_rollup_job_name",
+          "last_event_at",
+          "last_reconcile_at",
+          "last_error",
+          "resolved_repo",
+          "reconciled_through"
+        ],
+        "type": "object"
+      },
+      "ProjectDeploySourceInput": {
+        "properties": {
+          "deploy_workflow_path": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "github_workflow",
+              "events"
+            ],
+            "type": "string"
+          },
+          "pr_checks_rollup_job_name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "pr_checks_workflow_path": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "production_apply_step_name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "production_job_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "repo": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "staging_apply_job_name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "staging_e2e_job_name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "ProjectTimelineMergeRow": {
+        "additionalProperties": false,
+        "properties": {
+          "additions": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "author": {
+            "type": "string"
+          },
+          "components": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "deletions": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "deploy_run": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "deployed_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "deployed_status": {
+            "type": "string"
+          },
+          "first_commit_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "issue": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "issue_title": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "merge"
+            ],
+            "type": "string"
+          },
+          "merged_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "number": {
+            "type": "integer"
+          },
+          "parent_agent": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "priority": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "priority_from": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "repo": {
+            "type": "string"
+          },
+          "resolved_priority": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "rework": {
+            "type": "boolean"
+          },
+          "sessions": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "unfetchable_reason": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "repo",
+          "number",
+          "title",
+          "url",
+          "author",
+          "created_at",
+          "merged_at",
+          "first_commit_at",
+          "additions",
+          "deletions",
+          "partial",
+          "rework",
+          "issue",
+          "issue_title",
+          "priority",
+          "priority_from",
+          "components",
+          "sessions",
+          "parent_agent",
+          "deploy_run",
+          "deployed_at",
+          "deployed_status",
+          "unfetchable_reason",
+          "resolved_priority"
+        ],
+        "type": "object"
+      },
+      "ProjectTimelineResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "color_counts": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "components": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DeliveryComponent"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "facet_counts": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/DeliveryFreshnessView"
+          },
+          "issue_titles": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectTimelineRow"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "session_groups": {
+            "items": {
+              "$ref": "#/components/schemas/DeliverySessionGroup"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "session_pr_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "session_titles": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "total": {
+            "type": "integer"
+          },
+          "waiting": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryWaitingPR"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "window": {
+            "$ref": "#/components/schemas/DeliveryWindowView"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset",
+          "window",
+          "waiting",
+          "facet_counts",
+          "color_counts",
+          "components",
+          "issue_titles",
+          "session_groups",
+          "session_titles",
+          "session_pr_counts",
+          "freshness"
+        ],
+        "type": "object"
+      },
+      "ProjectTimelineRow": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ProjectTimelineMergeRow"
+          },
+          {
+            "$ref": "#/components/schemas/ProjectTimelineRunRow"
+          }
+        ],
+        "type": "object"
+      },
+      "ProjectTimelineRunRow": {
+        "additionalProperties": false,
+        "properties": {
+          "completed_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "conclusion": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "failed_jobs": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryRunJob"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "head_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "head_sha": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "deploy",
+              "failed_run"
+            ],
+            "type": "string"
+          },
+          "production": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryRunProduction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "prs": {
+            "items": {
+              "$ref": "#/components/schemas/DeliveryShippedPRView"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "repo": {
+            "type": "string"
+          },
+          "root_failing_job": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeliveryRunJob"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "url",
+          "head_sha",
+          "head_at",
+          "started_at",
+          "completed_at",
+          "conclusion",
+          "production",
+          "failed_jobs",
+          "root_failing_job",
+          "prs",
+          "repo",
+          "created_at"
         ],
         "type": "object"
       },
@@ -44358,21 +49457,6 @@
         },
         "type": "object"
       },
-      "TimeToRestore": {
-        "additionalProperties": false,
-        "properties": {
-          "median_minutes": {
-            "type": [
-              "null",
-              "number"
-            ]
-          }
-        },
-        "required": [
-          "median_minutes"
-        ],
-        "type": "object"
-      },
       "TmuxPlace": {
         "additionalProperties": false,
         "properties": {
@@ -44819,9 +49903,13 @@
       "DECISION_BLOCK_IN_BODY": 400,
       "DECISION_CHANGED": 409,
       "DELETE_CONTENDED": 409,
+      "DELIVERY_NEEDS_REPOSITORY": 409,
       "DELIVERY_NOT_CONFIGURED": 404,
       "DELIVERY_NOT_FOUND": 404,
+      "DELIVERY_NO_DEFAULT_REPOSITORY": 409,
+      "DELIVERY_REPOSITORY_SHARED": 409,
       "DELIVERY_SETTINGS_ACCESS": 409,
+      "DELIVERY_SETTINGS_CHANGED": 409,
       "DELIVERY_SETTINGS_INPUT": 400,
       "DEPLOY_COMMIT_UNKNOWN": 400,
       "DEPLOY_INPUT": 400,
@@ -44842,6 +49930,7 @@
       "ENVOY_REFILLING": 503,
       "ENVOY_UNAVAILABLE": 503,
       "ENVOY_UNSUBSCRIBE_FAILED": 502,
+      "EVAL_NOT_FOUND": 404,
       "EXCLUDE_ISSUE_INPUT": 400,
       "EXTERNAL_LINK_TAKEN": 409,
       "EXTERNAL_PROJECT_MISMATCH": 400,
@@ -44867,6 +49956,7 @@
       "HANDOFF_INPUT": 400,
       "HANDOFF_NOT_FOUND": 404,
       "HOST_MISMATCH": 421,
+      "IDEMPOTENCY_KEY_REQUIRED": 400,
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
@@ -44990,6 +50080,12 @@
       "PRIORITY_EXISTS": 409,
       "PRIORITY_INPUT": 400,
       "PRIORITY_NOT_FOUND": 404,
+      "PRODUCTION_EVENT_DEPLOY_FORBIDDEN": 403,
+      "PRODUCTION_EVENT_INPUT": 400,
+      "PRODUCTION_EVENT_NOT_FOUND": 404,
+      "PRODUCTION_EVENT_NO_DEPLOY": 409,
+      "PRODUCTION_EVENT_STATE_FORBIDDEN": 403,
+      "PRODUCTION_EVENT_STATE_INPUT": 400,
       "PROJECT_ACCESS_UNAVAILABLE": 503,
       "PROJECT_EXISTS": 409,
       "PROJECT_NOT_FOUND": 404,
@@ -44999,6 +50095,7 @@
       "QUEUED_ON_BUS": 404,
       "RANK_INPUT": 400,
       "RATE_LIMITED": 503,
+      "READING_APPEND_ONLY": 405,
       "READ_ONLY_TOKEN": 403,
       "REASON_REQUIRED": 400,
       "RECORD_ID_INPUT": 400,

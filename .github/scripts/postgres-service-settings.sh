@@ -10,13 +10,15 @@
 # .github/workflows must carry. .github/scripts/check-workflow-files.sh (rule 7) runs this form and
 # refuses a Postgres service whose `command:` is any other line; it refuses the lines that differ
 # and writes none of them, so a change to a setting edits this file and each Postgres service's
-# `command:` with it (the check names each one it refuses). The second form reads each setting
-# back from the server in the container and fails unless each is what the command line asks for:
-# the line of the workflow revision that defined the service when the step names that revision
-# (WORKFLOW_REPOSITORY and WORKFLOW_SHA, which the step sets in its own `env:`), else this copy's.
-# Every job with a Postgres service runs it in its step "Read the service's settings back", and
-# check-workflow-files.sh refuses a job with no such step for each of its Postgres services, and
-# such a step whose `env:` does not set the two.
+# `command:` with it (the check names each one it refuses). One more service takes the line at run
+# time: go-checks of .github/workflows/ci-results.yaml, whose job postgres-command runs this form on
+# the checkout and passes its line through needs, since a branch's push runs main's copy of that
+# file. The second form reads each setting back from the server in the container and fails unless
+# each is what the command line asks for: the line of the workflow revision that defined the
+# service when the step names that revision (WORKFLOW_REPOSITORY and WORKFLOW_SHA, which the step
+# sets in its own `env:`), else this copy's. Every job with a Postgres service runs it in its step
+# "Read the service's settings back", and check-workflow-files.sh refuses a job with no such step
+# for each of its Postgres services, and such a step whose `env:` does not set the two.
 #
 # Why a command line: the runner gives the service's `command:` to `docker create` as the
 # arguments after the image (docs.github.com, "Communicating with Docker service containers",
@@ -72,8 +74,8 @@
 #     the copy and another at the drop, and with fsync on each checkpoint waits for the disk.
 #     daemon-go-race's command at 2b43effb in one 4-CPU pod with this image beside it
 #     (dispatch://INFRA-1075): internal/daemon 586.6 s with them on, 261.7 s and 281.3 s off.
-#   max_connections = 1015. The Dispatch lanes need testlimits.ServerConnections plus the
-#     superuser reserve of 3 (1012 + 3 = 1015 at this writing), which
+#   max_connections = 1031. The Dispatch lanes need testlimits.ServerConnections plus the
+#     superuser reserve of 3 (1028 + 3 = 1031 at this writing), which
 #     .github/scripts/pg-connection-ceiling.sh checks against the server in each such job. That
 #     sum bounds what eight Dispatch processes may open; they open far fewer: cmd/dispatch with
 #     eight at once peaked at 182 and 184 client backends in one pod (and 109 and 133 with four).
@@ -134,7 +136,7 @@ shopt -s inherit_errexit
 
 # The server's command line, setting by setting, as `show` reports each one. A step that names
 # another workflow revision has the server held to that revision's list in its place.
-settings=(fsync=off full_page_writes=off synchronous_commit=off max_connections=1015 max_prepared_transactions=10)
+settings=(fsync=off full_page_writes=off synchronous_commit=off max_connections=1031 max_prepared_transactions=10)
 # The service's --shm-size=1g, as docker inspect reports HostConfig.ShmSize.
 shm_size=1073741824
 

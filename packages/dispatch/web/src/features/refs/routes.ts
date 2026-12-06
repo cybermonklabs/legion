@@ -182,6 +182,8 @@ export function isProjectRoute(
     route.kind === "architecture" ||
     route.kind === "issues" ||
     route.kind === "documents" ||
+    route.kind === "evals" ||
+    route.kind === "settings" ||
     route.kind === "document"
   );
 }

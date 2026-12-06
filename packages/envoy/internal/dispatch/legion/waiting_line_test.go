@@ -8,8 +8,9 @@ import (
 
 // TestSameLineComparesTheFieldsTheLineReads: two blocks build the same line where neither is
 // recorded, or both are and their Waiting and each Blocked entry's Issue and BlockedBy agree, in
-// order, whatever their cap, P0 holders, active slots and live trees; a move of any field the
-// line reads, or a block recorded beside none, builds another. Each case is asked both ways round.
+// order, whatever their cap, P0 holders, active slots, live trees or cap and signal histories.
+// A move of any field the line reads, or a block recorded beside none, builds another.
+// Each case is asked both ways round.
 //
 // Every field of Admission is classified by reflection, as one the line reads or one it does not
 // read, and moved alone: SameLine must answer another line for a move of a field the line reads,
@@ -61,7 +62,10 @@ func TestSameLineComparesTheFieldsTheLineReads(t *testing.T) {
 
 	// The fields NewWaitingLine reads, which SameLine compares, and the fields it does not read.
 	reads := map[string]bool{"Waiting": true, "Blocked": true}
-	notRead := map[string]bool{"Cap": true, "P0Holders": true, "Active": true, "Trees": true}
+	notRead := map[string]bool{
+		"Cap": true, "P0Holders": true, "Active": true, "Trees": true,
+		"CapChanges": true, "SignalChanges": true,
+	}
 	fields := reflect.TypeFor[Admission]()
 	for index := range fields.NumField() {
 		name := fields.Field(index).Name
@@ -82,8 +86,8 @@ func TestSameLineComparesTheFieldsTheLineReads(t *testing.T) {
 	}
 }
 
-// moveField moves one field of an admission block to another value: a pointer to none where it
-// points to one, or to the zero value where it points to none, and a list one entry longer.
+// moveField changes one field. It flips whether a pointer is nil, appends to a slice, or
+// replaces an unserved history with a served history that contains one entry.
 func moveField(t *testing.T, name string, field reflect.Value) {
 	t.Helper()
 	switch field.Kind() {
@@ -95,6 +99,15 @@ func moveField(t *testing.T, name string, field reflect.Value) {
 		}
 	case reflect.Slice:
 		field.Set(reflect.Append(field, reflect.Zero(field.Type().Elem())))
+	case reflect.Struct:
+		switch field.Interface().(type) {
+		case served[CapChange]:
+			field.Set(reflect.ValueOf(served[CapChange]{Served: true, Entries: []CapChange{{ID: 1}}}))
+		case served[SignalChange]:
+			field.Set(reflect.ValueOf(served[SignalChange]{Served: true, Entries: []SignalChange{{ID: 1}}}))
+		default:
+			t.Fatalf("Admission.%s has type %s, which moveField cannot move", name, field.Type())
+		}
 	default:
 		t.Fatalf("Admission.%s is a %s, which moveField cannot move: give it a move of its own", name, field.Kind())
 	}

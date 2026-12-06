@@ -99,11 +99,16 @@ export function needsYou(
  *  Undefined until each read it adds up has answered - the inbox, the sign-in that says whose
  *  asks are the reader's, and the credential requests - and while a first read of any of them
  *  has failed, so the rail draws no number rather than a sum that counts an unread list as
- *  empty. A read that answered once keeps its answer through a later refresh that fails. */
+ *  empty. A read that answered once keeps its answer through a later refresh that fails. An
+ *  agent viewer has none of a person's work, and its bearer may hold no `person` scope, which
+ *  both reads need, so nothing is asked for one and the number is 0. */
 export function useNeedsYouCount(): number | undefined {
-  const inbox = useQuery(inboxQuery());
-  const viewer = useQuery(whoAmIQuery()).data?.login;
-  const credentials = useCredentialRequests();
+  const whoAmI = useQuery(whoAmIQuery()).data;
+  const person = whoAmI?.kind !== "agent";
+  const inbox = useQuery({ ...inboxQuery(), enabled: person });
+  const credentials = useCredentialRequests(person);
+  if (!person) return 0;
+  const viewer = whoAmI?.login;
   if (inbox.data === undefined || viewer === undefined || credentials.status !== "listed") {
     return undefined;
   }

@@ -14,7 +14,7 @@ import { DEPLOY_NAMES, DEPLOY_NOUN } from "../__tests__/deploy-table";
 import { openList, optionNames, rows as optionsOf, pickNamed } from "../__tests__/list-picks";
 import { endWindowScroll, watchScrolls } from "../__tests__/scroll-box";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
-import { useKeymapScope } from "../features/shell/keymap";
+import { appKeymap, useKeymapScope } from "../features/shell/keymap";
 import { selectedCardBg } from "../theme/classes";
 import type { ControlSize } from "./control-names";
 import {
@@ -25,7 +25,9 @@ import {
   type DataTableNames,
   type DataTableProps,
   HAND_OFF_CONTAINER_ATTRIBUTE,
+  type PlainLayout,
   type RowNoun,
+  SORT_MARK_WIDTH,
   useDataTable,
 } from "./DataTable";
 import type { PagerOptions } from "./Pager";
@@ -132,7 +134,8 @@ const DEPLOYS: Deploy[] = [
 
 const NO_COUNTS: ReadonlyMap<string, number> = new Map();
 
-/** A caller of the core: it holds the view itself, as the issue table holds it in the URL. */
+/** A caller of the core: it holds the view itself, as the issue table holds it in the URL. One
+ *  given `virtual: false` draws every row; one given a `plainLayout` draws its table plain. */
 function Deploys({
   columns = COLUMNS,
   counts,
@@ -145,16 +148,19 @@ function Deploys({
   highlighted,
   layoutColumns = LAYOUT_COLUMNS,
   layoutKey = "deploys",
+  marks,
   names = DEPLOY_NAMES,
   noun = DEPLOY_NOUN,
   pageSize = 25,
   pager = DEPLOY_PAGER,
+  plainLayout,
   renderFilter,
   rowHeight,
   rows = DEPLOYS,
   size,
   stackColumn,
   trailingWidth,
+  virtual,
 }: {
   columns?: ColumnDef<Deploy>[];
   /** By column id, how many deploys each of that column's values lists, which its filter counts
@@ -174,6 +180,8 @@ function Deploys({
   highlighted?: string;
   layoutColumns?: LayoutColumns;
   layoutKey?: string;
+  /** The `data-*` marks the table carries beside its name. */
+  marks?: Readonly<Record<`data-${string}`, string>>;
   /** The caller's own words, which name the keys and where they are answered from. */
   names?: DataTableNames;
   /** What this caller calls its rows, which its filters and its pager count in. */
@@ -181,6 +189,8 @@ function Deploys({
   pageSize?: number;
   /** The line under the table; `null` draws a table with no pager at all. */
   pager?: PagerOptions | null;
+  /** Draws the table plain, the browser laying its columns out. */
+  plainLayout?: PlainLayout;
   renderFilter?: ColumnFilterRenderer<Deploy>;
   /** The one height this caller draws every row at. */
   rowHeight?: number;
@@ -190,6 +200,8 @@ function Deploys({
   stackColumn?: string;
   /** The width of the action cell each row draws after its columns. */
   trailingWidth?: number;
+  /** Whether the box draws only the rows in its view (the default) or every row. */
+  virtual?: boolean;
 }): ReactNode {
   const [sorting, setSorting] = useState<SortingState>([]);
   const [grouping, setGrouping] = useState<GroupingState>(initialGrouping);
@@ -222,6 +234,7 @@ function Deploys({
     rows,
     state,
     viewKey: JSON.stringify(state),
+    virtual,
   });
   return (
     <section aria-label={layoutKey}>
@@ -236,11 +249,13 @@ function Deploys({
         filterCounted={filterCounted}
         filterCounts={counts?.[openFilter ?? ""] ?? NO_COUNTS}
         label={`Deploys ${layoutKey}`}
+        marks={marks}
         model={model}
         noun={noun}
         onOpenFilterChange={setOpenFilter}
         openFilter={openFilter}
         pager={pager ?? undefined}
+        plain={plainLayout}
         renderFilter={renderFilter}
         renderGroup={({ entry: { row }, index, measure }) => (
           <DataTableGroupRow
@@ -469,6 +484,106 @@ test("a pager step that reaches the last page or the first keeps the focus, refu
   expect(previous).toHaveFocus();
 });
 
+/** `count` deploys of one region, `d1` to `d<count>`. */
+function deploys(count: number): Deploy[] {
+  return Array.from({ length: count }, (_, index) => ({
+    id: `d${index + 1}`,
+    minutes: index,
+    region: "eu",
+    service: `service ${index + 1}`,
+    state: "live",
+  }));
+}
+
+/** Sixty deploys: more rows than a 600 px box draws at once. */
+const MANY = deploys(60);
+
+/** The deploys' words with no keys: a table whose rows no reader walks by key, a chart's. */
+const NO_KEYS: DataTableNames = { ...DEPLOY_NAMES, keymap: undefined };
+
+test("by default it draws the rows in its view, in a box the window's height, with the caller's row keys bound", async () => {
+  draw(<Deploys pageSize={100} rows={MANY} />);
+
+  const table = await screen.findByRole("table", { name: "Deploys deploys" });
+  expect(listed(table).length).toBeGreaterThan(0);
+  expect(listed(table).length).toBeLessThan(MANY.length);
+  expect(screen.getByTestId("deploys-scroll").style.height).not.toBe("");
+  expect(appKeymap.describe().map((binding) => binding.id)).toContain("deploys-next");
+});
+
+// A chart's table (dispatch://INFRA-2918, R7) holds every number its graph draws in the page, so
+// it draws every row, in a box as tall as they are, and its rows are no list a reader walks by key.
+test("a table drawn with no virtual rows draws every row in a box as tall as they are, and one given no keymap binds no row key", async () => {
+  draw(<Deploys names={NO_KEYS} pageSize={100} pager={null} rows={MANY} virtual={false} />);
+
+  const table = await screen.findByRole("table", { name: "Deploys deploys" });
+  expect(listed(table)).toEqual(MANY.map((row) => row.id));
+  expect(appKeymap.describe().map((binding) => binding.id)).not.toContain("deploys-next");
+  // As tall as its rows: the box takes no height of its own.
+  expect(screen.getByTestId("deploys-scroll").style.height).toBe("");
+});
+
+/** Deploys' columns with the service and the region under one group's title. */
+const GROUPED_COLUMNS: ColumnDef<Deploy>[] = [
+  { accessorFn: (row) => row.id, header: "Deploy", id: "deploy" },
+  {
+    columns: [
+      { accessorFn: (row) => row.service, header: "Service", id: "service" },
+      { accessorFn: (row) => row.region, header: "Region", id: "region" },
+    ],
+    header: "Where",
+    id: "where",
+  },
+];
+
+// An eval chart's own table - a grid's, a facet's, a text's - is drawn plain, as the eval
+// platform draws it (dispatch://INFRA-2918, R7): the browser lays its columns out, each header is
+// its column's name alone at the CSS width its caller names or none, a group's title spans its
+// columns over their own headers, the table carries its caller's marks, and the box around it
+// draws no border of its own. Every column here sorts, filters and resizes in any other table.
+test("a plain table names each column alone, at the width its caller names, under a group's title that spans its columns", async () => {
+  draw(
+    <Deploys
+      columns={GROUPED_COLUMNS}
+      layoutColumns={{ ids: ["deploy", "service", "region"], rowAttribute: "data-deploy-row" }}
+      layoutKey="plain"
+      marks={{ "data-kind": "deploys" }}
+      names={NO_KEYS}
+      pager={null}
+      plainLayout={{ fill: true, widths: { service: "40%" } }}
+      virtual={false}
+    />
+  );
+
+  const table = await screen.findByRole("table", { name: "Deploys plain" });
+  const [titles = [], names = []] = [...table.querySelectorAll("thead tr")].map((row) => [
+    ...row.querySelectorAll<HTMLTableCellElement>("th"),
+  ]);
+  expect(
+    titles.map((cell) => [
+      cell.textContent,
+      cell.getAttribute("colspan"),
+      cell.getAttribute("scope"),
+    ])
+  ).toEqual([
+    ["", null, null],
+    ["Where", "2", "colgroup"],
+  ]);
+  expect(names.map((cell) => [cell.textContent, cell.style.width])).toEqual([
+    ["Deploy", ""],
+    ["Service", "40%"],
+    ["Region", ""],
+  ]);
+  expect(within(table).queryAllByRole("button")).toEqual([]);
+  expect(table.querySelector(".cursor-col-resize")).toBeNull();
+  expect(listed(table)).toEqual(["d1", "d2", "d3"]);
+  expect(within(table).getByText("billing")).toBeInTheDocument();
+  expect(table).toHaveAttribute("data-kind", "deploys");
+  expect(table).toHaveClass("w-full");
+  expect(table.style.width).toBe("");
+  expect(screen.getByTestId("plain-scroll")).not.toHaveClass("border");
+});
+
 test("groups its rows with the headings in the caller's order", async () => {
   draw(<Deploys groupOrder={(_column, a, b) => b.localeCompare(a)} grouping={["region"]} />);
 
@@ -683,8 +798,9 @@ test("the row keys pass over a group's heading line between two rows, both ways"
 
 /** The same words for a table whose next and previous answer from its own rows alone (`moveFrom:
  *  "row"`), for keys the page answers itself everywhere else, such as the arrows, which scroll it -
- *  the Delivery page's pull requests are walked that way (`features/delivery/PRList.tsx`): the same
- *  keys under the same ids, answered only while the focus stands in one of this table's rows. */
+ *  the Evals tab's merge timeline list walks its pull requests that way
+ *  (`features/delivery/PRList.tsx`): the same keys under the same ids, answered only while the
+ *  focus stands in one of this table's rows. */
 const BESIDE_NAMES: DataTableNames = {
   ...DEPLOY_NAMES,
   keymap: { ...DEPLOY_NAMES.keymap, moveFrom: "row" },
@@ -1301,4 +1417,88 @@ test("a nearest-edge hand-off waits for an undrawn row and places its measured c
   expect(target.getBoundingClientRect().bottom).toBe(600);
   await endWindowScroll();
   expect(box.scrollTop).toBe(1603);
+});
+
+// dispatch://INFRA-2918/spec#b-r7: every header holds its label, its filter button and, while
+// its column is sorted, its sort mark, with nothing cut. A column is never narrower than the
+// larger of its declared minimum and what its header draws: the mark's slot counts while the
+// table is sorted by the column, so a sort widens it by the slot and takes no room from its label,
+// and an unsorted column keeps no room for a mark it does not draw. happy-dom lays nothing out:
+// each label and the filter button are given a width where the header cell reads them, a range
+// over what each holds.
+test("a column's minimum width is at least its header's label, filter and sort mark", async () => {
+  const user = userEvent.setup();
+  const labels: Readonly<Record<string, number>> = {
+    Deploy: 60,
+    Minutes: 120,
+    Region: 50,
+    Service: 70,
+    State: 30,
+  };
+  const filter = 32;
+  const range = spyOn(Range.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Range
+  ) {
+    const holder = this.startContainer;
+    const width =
+      holder instanceof Element && holder.querySelector("button") !== null
+        ? filter
+        : (labels[holder.textContent ?? ""] ?? 0);
+    return new DOMRect(0, 0, width, 16);
+  });
+  restores.push(() => range.mockRestore());
+  // Every starting width but State's is under its header, Region's declared minimum is over its
+  // header, and the reader dragged Minutes under its header.
+  localStorage.setItem(
+    "headers",
+    JSON.stringify({ order: [], sizing: { minutes: 30 }, visibility: {} })
+  );
+  const narrow: LayoutColumns = {
+    ids: LAYOUT_COLUMNS.ids,
+    minimums: { region: 90 },
+    rowAttribute: "data-deploy-row",
+    sizes: { deploy: 40, minutes: 50, region: 40, service: 50, state: 200 },
+  };
+  draw(<Deploys layoutColumns={narrow} layoutKey="headers" />);
+
+  const table = await screen.findByRole("table", { name: "Deploys headers" });
+  const widths = () =>
+    within(table)
+      .getAllByRole("columnheader")
+      .map((header) => header.style.width);
+  const minutes = () => within(table).getByRole("columnheader", { name: /^Minutes/ });
+  const mark = () => minutes().querySelector("button")?.lastElementChild;
+  // Deploy, Service, State, Minutes and Region, unsorted: each header's label and filter, or the
+  // starting width or minimum where that is wider.
+  const unsorted = ["60px", `${70 + filter}px`, "200px", "120px", "90px"];
+  expect(widths()).toEqual(unsorted);
+  expect(mark()?.textContent).toBe("");
+  expect(mark()?.getAttribute("style")).toBeNull();
+
+  // Sorted by Minutes, either way: Minutes draws its mark in the slot and is that much wider.
+  const byMinutes = ["60px", `${70 + filter}px`, "200px", `${120 + SORT_MARK_WIDTH}px`, "90px"];
+  await user.click(within(table).getByRole("button", { name: /^Minutes/ }));
+  expect(minutes()).toHaveAttribute("aria-sort", "ascending");
+  expect(mark()?.textContent).toBe("▲");
+  expect(mark()).toHaveStyle({ width: `${SORT_MARK_WIDTH}px` });
+  expect(widths()).toEqual(byMinutes);
+
+  await user.click(within(table).getByRole("button", { name: /^Minutes/ }));
+  expect(minutes()).toHaveAttribute("aria-sort", "descending");
+  expect(widths()).toEqual(byMinutes);
+
+  // Sorted by Service instead: Service takes the slot, and Minutes gives it back.
+  await user.click(within(table).getByRole("button", { name: /^Service/ }));
+  expect(within(table).getByRole("columnheader", { name: /^Service/ })).toHaveAttribute(
+    "aria-sort",
+    "ascending"
+  );
+  expect(mark()?.getAttribute("style")).toBeNull();
+  expect(widths()).toEqual([
+    "60px",
+    `${70 + SORT_MARK_WIDTH + filter}px`,
+    "200px",
+    "120px",
+    "90px",
+  ]);
 });

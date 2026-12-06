@@ -251,21 +251,22 @@ function walkBackInRegion(element: Element, around: RegionPlace): void {
  * least distance that shows it whole, as it lands and again once the commit is done: a layout
  * effect after this one in that commit can scroll the page back under it, as the Inbox list's
  * `ViewportAnchor` does. A control wholly in sight scrolls nothing. The browser's own scroll of a
- * focused control would pull the page back to one out of sight: the Delivery page's **clear brush
- * window**, with the Window control scrolled out above the window, scrolled the page 46 to 147 px
- * back to that control. Where no control in sight takes the focus, the focus goes with no scroll
- * to the own stop (`focusOwnStop`) that `stopOf` names for the container, where it names one in
- * the page and drawn (`present`) - the table's own, for a heading line that has left it
- * (`DataTable`) - else to the own stop of the region the container is in (`handOffRegionOf`): the
- * dialog or panel holding it, else the shell's main content. A container that has left the page
- * has no ancestors left to say its region, so for one it is the region noted as the element took
- * the focus (`Place`'s `around`): the search bar's dialog a slot of its control row stood in, not
- * the page's main content behind it. Where that region is not in the page and drawn, nothing
- * moves. Where neither the walk nor `fallback` names any control, and `stopOf` names no stop -
- * the container gone, as the project List's head goes with the table when a column filter's pick
- * sends the List to read its issues, or holding none the focus can reach, as the Agents page's
- * header with its select-all disabled - the hand-off walks back over the region the container was
- * in as the element took the focus, from the place the element left there (`walkBackInRegion`).
+ * focused control would pull the page back to one out of sight: the **clear brush window** of what
+ * is now the Evals tab's merge timeline, with the Window control it fell back to then scrolled out
+ * above the window, scrolled the page 46 to 147 px back to that control. Where no control in sight
+ * takes the focus, the focus goes with no scroll to the own stop (`focusOwnStop`) that `stopOf`
+ * names for the container, where it names one in the page and drawn (`present`) - the table's own,
+ * for a heading line that has left it (`DataTable`) - else to the own stop of the region the
+ * container is in (`handOffRegionOf`): the dialog or panel holding it, else the shell's main
+ * content. A container that has left the page has no ancestors left to say its region, so for one
+ * it is the region noted as the element took the focus (`Place`'s `around`): the search bar's
+ * dialog a slot of its control row stood in, not the page's main content behind it. Where that
+ * region is not in the page and drawn, nothing moves. Where neither the walk nor `fallback` names
+ * any control, and `stopOf` names no stop - the container gone, as the project List's head goes
+ * with the table when a column filter's pick sends the List to read its issues, or holding none
+ * the focus can reach, as the Agents page's header with its select-all disabled - the hand-off
+ * walks back over the region the container was in as the element took the focus, from the place
+ * the element left there (`walkBackInRegion`).
  *
  * The component puts the handler this returns on its root as `onFocus`, which every focus inside
  * it bubbles to, from a portal too, since React bubbles through its own tree. `containerOf` names
@@ -520,9 +521,9 @@ function handOffRegionOf({ around, container }: Place): HTMLElement | null {
 
 /** Whether `element` sits in a region of its own (`PRESS_REGION`) that `container` holds and is
  *  not: a dialog, a panel or a selection bar a page draws inside a component's container, as the
- *  Delivery page draws its Session groups dialog in its control row's slot. Such a focus is the
- *  region's, so a component's hand-off notes it nowhere (`useFocusPlace`). A region around
- *  `container`, as the search bar's dialog is around its control row, is none of these. */
+ *  Evals tab's merge timeline draws its Session groups dialog in its control row's slot. Such a
+ *  focus is the region's, so a component's hand-off notes it nowhere (`useFocusPlace`). A region
+ *  around `container`, as the search bar's dialog is around its control row, is none of these. */
 function inRegionWithin(container: Element, element: Element): boolean {
   const region = element.closest(PRESS_REGION);
   return region !== null && region !== container && container.contains(region);

@@ -130,6 +130,23 @@ export const THEME_COLORS = {
   "dot-success": pair(P.EMERALD_500, P.EMERALD_400),
   "chart-empty": pair(P.SLATE_300, P.SLATE_600),
   "chart-target": pair(P.SLATE_500, P.SLATE_300),
+  "chart-group-1": pair(P.SKY_700, P.SKY_400),
+  "chart-group-2": pair(P.AMBER_700, P.AMBER_400),
+  "chart-group-3": pair(P.GREEN_700, P.GREEN_400),
+  "chart-group-4": pair(P.VIOLET_700, P.VIOLET_400),
+  "chart-group-5": pair(P.TEAL_700, P.TEAL_400),
+  "chart-group-6": pair(P.ORANGE_800, P.ORANGE_400),
+  "chart-group-7": pair(P.PINK_700, P.PINK_400),
+  "chart-group-8": pair(P.SLATE_600, P.SLATE_300),
+  "chart-group-9": pair(P.CYAN_600, P.CYAN_300),
+  "chart-group-10": pair(P.FUCHSIA_700, P.FUCHSIA_400),
+  "chart-segment-ci-wait": pair(P.VIOLET_500, P.VIOLET_400),
+  "chart-segment-waiting-on-children": pair(P.TEAL_500, P.TEAL_400),
+  "chart-state-proved": pair(P.BLUE_600, P.BLUE_400),
+  "chart-state-proved-ink": pair(P.BLUE_700, P.BLUE_400),
+  "chart-state-partial-ink": pair(P.BLUE_600, P.BLUE_300),
+  "chart-state-attention": pair(P.ORANGE_700, P.ORANGE_400),
+  "chart-ink": pair(P.SLATE_600, P.SLATE_300),
   "on-accent": pair(P.WHITE),
   primary: pair(P.SKY_700),
   "primary-hover": pair(P.SKY_800),
@@ -158,6 +175,7 @@ export const THEME_COLORS = {
   "status-retro": pair(P.SKY_900),
   "status-done": pair(P.SKY_950),
   "status-ink": pair(P.SKY_950),
+  "chart-state-partial": pair(P.BLUE_300),
 } as const satisfies Readonly<Record<string, ColorPair>>;
 
 /** The tint tokens a class utility names directly (translucent scrims, no OKLCH swatch). */
@@ -1202,6 +1220,10 @@ export const detailsBackdrop25 = "bg-details-scrim";
 /** An invisible fill, same reasoning as `borderTransparent` (an editable field that only shows
  * its surface color once something else — a hover border, a focus ring — signals it's live). */
 export const bgTransparent = "bg-transparent";
+/** An SVG shape drawn with no paint that still takes the pointer (a hit area, a hidden point
+ *  kept in place), same reasoning as `borderTransparent`. */
+export const fillTransparent = "fill-transparent";
+export const strokeTransparent = "stroke-transparent";
 
 /** The active-tab underline/indicator border: identical values to `FOCUS_ACCENT`, reused under
  * its own name since a tab indicator is a different semantic role even though it happens to
@@ -1247,8 +1269,9 @@ export const switchThumbBg = "bg-on-accent";
 export const brushBand = "border-quote-accent/70 bg-quote-accent/15";
 
 /** The delivery charts' bar fills: neutral where no target exists, met/missed against one, the
- *  faint p90 behind a median, the stub drawn on a day with nothing to measure, and the dashed
- *  target line. One token per role so the panel and the Pipeline page share one scale. */
+ *  faint p90 behind a median, the stub drawn on a day with nothing to measure, the dashed
+ *  target line, and the compare range's muted bar behind a day's (the Evals tab's charts). One
+ *  token per role so every chart that draws them shares one scale. */
 export const chartBar = {
   neutral: "fill-accent",
   met: "fill-dot-success",
@@ -1258,6 +1281,186 @@ export const chartBar = {
   missedFaint: "fill-callout-danger-line",
   empty: "fill-chart-empty",
   targetLine: "stroke-chart-target",
+  compare: "fill-surface-muted-strong",
+} as const;
+
+/** The Evals tab's per-day line: the window's line and points, and the compare range's muted
+ *  line and points drawn under them. */
+export const chartLine = {
+  stroke: "stroke-accent",
+  point: "fill-accent",
+  compareStroke: "stroke-chart-empty",
+  comparePoint: "fill-chart-empty",
+} as const;
+
+/** The Evals tab's phase-time bars: the fill of each of the five segments a role's hours split
+ *  into, by the segment's name (legion-phase-time), one hue each so the legend reads them apart. */
+export const chartSegment = {
+  in_a_turn: "fill-accent",
+  ci_wait: "fill-chart-segment-ci-wait",
+  waiting_on_person: "fill-dot-warning",
+  waiting_on_children: "fill-chart-segment-waiting-on-children",
+  idle: "fill-dot-unknown",
+} as const;
+
+/** A declared chart's groups (dispatch://INFRA-2918/artifact/plan-md, D10): ten hues, one for each
+ *  group by its place among the chart's groups, each with the stroke of its line, the fill of its
+ *  marks, the faint fill of its band and the swatch of its key. A group past the tenth draws in
+ *  `chartGroupOther`, a grey that means no state. A band is its group's colour at 20% in both
+ *  schemes, since a token takes one opacity. Decorative marks: each value's number is in the
+ *  chart's table and its title, so no contrast check applies. */
+export const chartGroup = [
+  {
+    stroke: "stroke-chart-group-1",
+    fill: "fill-chart-group-1",
+    band: "fill-chart-group-1/20",
+    swatch: "bg-chart-group-1",
+  },
+  {
+    stroke: "stroke-chart-group-2",
+    fill: "fill-chart-group-2",
+    band: "fill-chart-group-2/20",
+    swatch: "bg-chart-group-2",
+  },
+  {
+    stroke: "stroke-chart-group-3",
+    fill: "fill-chart-group-3",
+    band: "fill-chart-group-3/20",
+    swatch: "bg-chart-group-3",
+  },
+  {
+    stroke: "stroke-chart-group-4",
+    fill: "fill-chart-group-4",
+    band: "fill-chart-group-4/20",
+    swatch: "bg-chart-group-4",
+  },
+  {
+    stroke: "stroke-chart-group-5",
+    fill: "fill-chart-group-5",
+    band: "fill-chart-group-5/20",
+    swatch: "bg-chart-group-5",
+  },
+  {
+    stroke: "stroke-chart-group-6",
+    fill: "fill-chart-group-6",
+    band: "fill-chart-group-6/20",
+    swatch: "bg-chart-group-6",
+  },
+  {
+    stroke: "stroke-chart-group-7",
+    fill: "fill-chart-group-7",
+    band: "fill-chart-group-7/20",
+    swatch: "bg-chart-group-7",
+  },
+  {
+    stroke: "stroke-chart-group-8",
+    fill: "fill-chart-group-8",
+    band: "fill-chart-group-8/20",
+    swatch: "bg-chart-group-8",
+  },
+  {
+    stroke: "stroke-chart-group-9",
+    fill: "fill-chart-group-9",
+    band: "fill-chart-group-9/20",
+    swatch: "bg-chart-group-9",
+  },
+  {
+    stroke: "stroke-chart-group-10",
+    fill: "fill-chart-group-10",
+    band: "fill-chart-group-10/20",
+    swatch: "bg-chart-group-10",
+  },
+] as const;
+
+/** A declared chart's group past the tenth, and every group but the one `highlight` names. */
+export const chartGroupOther = {
+  stroke: "stroke-dot-unknown",
+  fill: "fill-dot-unknown",
+  band: "fill-dot-unknown/20",
+  swatch: "bg-dot-unknown",
+} as const;
+
+/** The five states a declared chart colours a group, a rule or an annotation with, the same on
+ *  every chart: `partial` and `context` marks carry an outline, and a `not-started` mark is an
+ *  outline alone, blue, or grey where the chart asks (`chartNotStartedGrey`). `overall` is the
+ *  near black of the median over every run (`medians.overall`). Each band takes one opacity in
+ *  both schemes, as `chartGroup`'s do. Decorative, as `chartGroup` is. */
+export const chartState = {
+  proved: {
+    stroke: "stroke-chart-state-proved",
+    fill: "fill-chart-state-proved",
+    band: "fill-chart-state-proved/20",
+    swatch: "bg-chart-state-proved",
+  },
+  partial: {
+    stroke: "stroke-ink-muted",
+    fill: "fill-chart-state-partial",
+    band: "fill-chart-state-partial/30",
+    swatch: "bg-chart-state-partial",
+  },
+  attention: {
+    stroke: "stroke-chart-state-attention",
+    fill: "fill-chart-state-attention",
+    band: "fill-chart-state-attention/20",
+    swatch: "bg-chart-state-attention",
+  },
+  context: {
+    stroke: "stroke-ink-muted",
+    fill: "fill-dot-unknown",
+    band: "fill-dot-unknown/20",
+    swatch: "bg-dot-unknown",
+  },
+  "not-started": {
+    stroke: "stroke-chart-state-proved",
+    fill: "fill-surface",
+    band: "fill-transparent",
+    swatch: "bg-surface",
+  },
+  overall: {
+    stroke: "stroke-ink-primary",
+    fill: "fill-ink-primary",
+    band: "fill-ink-primary/10",
+    swatch: "bg-ink-primary",
+  },
+} as const;
+
+/** A `not-started` mark's outline where its chart sets `not_started_outline: "grey"`. */
+export const chartNotStartedGrey = "stroke-dot-unknown";
+
+/** A declared chart's state as the colour of the text that states it, as the eval platform
+ *  colours it: a grid's cell, a lane's end text and a number's tile (the marks draw in
+ *  `chartState`). Text that a chart draws on the surface, so each is registered against it;
+ *  `not-started` is the muted text of a number not yet begun. */
+export const CHART_STATE_PROVED_TEXT = THEME_COLORS["chart-state-proved-ink"];
+export const CHART_STATE_PARTIAL_TEXT = THEME_COLORS["chart-state-partial-ink"];
+export const CHART_STATE_ATTENTION_TEXT = THEME_COLORS["chart-state-attention"];
+export const CHART_STATE_CONTEXT_TEXT = THEME_COLORS["ink-muted-strong"];
+export const CHART_STATE_NOT_STARTED_TEXT = TEXT_MUTED;
+export const chartStateProvedText = "text-chart-state-proved-ink";
+export const chartStatePartialText = "text-chart-state-partial-ink";
+export const chartStateAttentionText = "text-chart-state-attention";
+export const chartStateContextText = "text-ink-muted-strong";
+export const chartStateNotStartedText = "text-ink-muted";
+registerText("proved chart state text on surface", CHART_STATE_PROVED_TEXT, SURFACE);
+registerText("partial chart state text on surface", CHART_STATE_PARTIAL_TEXT, SURFACE);
+registerText("attention chart state text on surface", CHART_STATE_ATTENTION_TEXT, SURFACE);
+registerText("context chart state text on surface", CHART_STATE_CONTEXT_TEXT, SURFACE);
+registerText("not-started chart state text on surface", CHART_STATE_NOT_STARTED_TEXT, SURFACE);
+
+/** A declared chart's plot: its axes' ticks and titles, its gridlines, its reference rules and
+ *  bands, an annotation's span, a mock-up's hatching and the brush that zooms it, which is the
+ *  delivery timeline's `brushBand` in an SVG's paints. */
+export const chartPlot = {
+  text: "fill-chart-ink",
+  grid: "stroke-line",
+  axis: "stroke-ink-disabled",
+  rule: "stroke-ink-muted",
+  band: "fill-surface-muted",
+  span: "fill-surface-muted-strong/60",
+  mockup: "stroke-chart-empty",
+  brush: "fill-quote-accent/15 stroke-quote-accent/70",
+  /** The inside of a hollow point: a ring's group, the compare range's point, a bound. */
+  hollow: "fill-surface",
 } as const;
 
 // ---------------------------------------------------------------------------------------------

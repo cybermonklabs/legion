@@ -872,6 +872,116 @@ func TestASessionGroupEditThatChangesNothingWritesNothing(t *testing.T) {
 	t.Logf("the edit answered with the change log's lock held elsewhere and logged none of the %d changes after seq %d", len(changes), seq)
 }
 
+// TestAProjectSettingsSaveTakesTheChangeLogLockInItsFirstLoggedWrite: a project's settings save
+// (PutProjectSettings), sent while the change log's lock is held elsewhere, waits for it in the
+// change trigger of its first statement that moves a logged column, holding the project's lock and
+// its repositories' (LockProject, LockRepositories), both taken before any of its writes, and the
+// rows that statement wrote, and no row a later statement of it writes. A save that moves its
+// settings row waits in that row's trigger (project_delivery_settings_changed) with the row locked
+// and the stored source it replaces not yet deleted; a save that moves its sources alone writes its
+// settings row's bookkeeping, which logs nothing, and waits in the trigger of its delete of the
+// source it replaces (project_deploy_sources_changed) with that source locked. A concurrent run
+// write also waits for the change log's lock. When the test releases the lock, both commit without
+// deadlocking and each changed row has one log entry. The test logs how long the save takes to
+// answer after release, an upper bound on its hold of the lock.
+func TestAProjectSettingsSaveTakesTheChangeLogLockInItsFirstLoggedWrite(t *testing.T) {
+	shared, ctx := settingsStore(t)
+	pool := wideTestPool(t, shared)
+	if _, err := save(t, ctx, pool, ProjectSettingsInput{Project: "ACME", Delivery: true, Sources: []SourceInput{workflowSource(nil, "deploy.yaml")}}); err != nil {
+		t.Fatalf("seed ACME's settings: %v", err)
+	}
+	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
+	saveUnderTheLock := func(what string, runID int64, workflow string, settingsMoved bool, wantLogged int) {
+		t.Helper()
+		stored, err := GetProjectSettings(ctx, pool, "ACME")
+		if err != nil || len(stored.Sources) != 1 {
+			t.Fatalf("ACME's settings before %s = %+v, %v; want one source", what, stored, err)
+		}
+		replaced := stored.Sources[0].ID
+		before := latestChange(t, ctx, pool)
+		gate := takeChangeLock(t, ctx, pool)
+		var saved ProjectSettings
+		done := goTimed(func() error {
+			return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+				var err error
+				saved, err = PutProjectSettings(ctx, tx, ProjectSettingsInput{Project: "ACME", Delivery: true,
+					PopulationAuthors: []string{"octocat"}, Sources: []SourceInput{workflowSource(nil, workflow)}}, settingsAuthor)
+				return err
+			})
+		})
+		// The save waits for the change log's lock.
+		storetest.WaitForLockWaiters(t, gate, 1)
+		probe, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the probe: %v", err)
+		}
+		var projectFree, repoFree bool
+		err = probe.QueryRow(ctx, `select pg_try_advisory_xact_lock(6902, hashtext($1)), pg_try_advisory_xact_lock(6901, hashtext($2))`,
+			"ACME", "acme/widgets").Scan(&projectFree, &repoFree)
+		_ = probe.Rollback(ctx)
+		if err != nil {
+			t.Fatalf("probe the project's and the repository's locks: %v", err)
+		}
+		if projectFree || repoFree {
+			t.Errorf("%s waits for the change log's lock with its project's lock free (%t) or its repository's free (%t): it takes the change log's lock before them", what, projectFree, repoFree)
+		}
+		if !rowLockedByAnother(t, ctx, pool, `select 1 from project_delivery_settings where project_key = 'ACME'`) {
+			t.Errorf("%s waits for the change log's lock holding no lock of its settings row: it takes the change log's lock before its settings write", what)
+		}
+		replacedLocked := rowLockedByAnother(t, ctx, pool, `select 1 from project_deploy_sources where id = $1::uuid`, replaced)
+		if settingsMoved && replacedLocked {
+			t.Errorf("%s waits for the change log's lock holding the source it replaces: it writes its sources before its settings row's trigger takes the lock", what)
+		}
+		if !settingsMoved && !replacedLocked {
+			t.Errorf("%s waits for the change log's lock before it deletes the source it replaces: its settings row's write of its bookkeeping alone takes the lock", what)
+		}
+		run := goTimed(func() error {
+			return UpsertRun(ctx, pool, changeTestRun(runID, DeliveryRunKindDeploy, started, started))
+		})
+		// The run write waits, behind the change log's lock or the save.
+		storetest.WaitForLockWaiters(t, gate, 2)
+		released := time.Now()
+		if err := gate.Commit(ctx); err != nil {
+			t.Fatalf("let the lock go: %v", err)
+		}
+		saveAnswer := testwait.Receive(t, what+" to finish", done)
+		runAnswer := testwait.Receive(t, "the run write to finish", run)
+		requireNotDeadlocked(t, what, saveAnswer.err)
+		requireNotDeadlocked(t, "the run write beside "+what, runAnswer.err)
+		if t.Failed() {
+			return
+		}
+		held := saveAnswer.at.Sub(released)
+		if len(saved.Sources) != 1 || saved.Sources[0].ID == replaced || saved.Sources[0].DeployWorkflowPath == nil || *saved.Sources[0].DeployWorkflowPath != workflow {
+			t.Errorf("%s stored the sources %+v; want one new source reading %s in place of %s", what, saved.Sources, workflow, replaced)
+		}
+		logged := 0
+		runLogged := 0
+		for _, change := range changesAfter(t, ctx, pool, before) {
+			if change.Kind == ChangeKindSettings && change.Repo == "ACME" {
+				logged++
+			}
+			if change.Kind == ChangeKindRun && change.Repo == "acme/widgets" && change.Ref == strconv.FormatInt(runID, 10) {
+				runLogged++
+			}
+		}
+		if logged != wantLogged {
+			t.Errorf("%s logged %d settings changes of ACME; want %d", what, logged, wantLogged)
+		}
+		if runLogged != 1 {
+			t.Errorf("the run write beside %s logged %d changes for run %d; want 1", what, runLogged, runID)
+		}
+		t.Logf("%s waited for the change log's lock holding its project's and its repository's locks and the rows of its first logged write; it held the lock at most %s, the run write behind it", what, held.Round(time.Microsecond))
+	}
+	// Its settings row, the source it deletes and the source it inserts.
+	saveUnderTheLock("a save that moves its settings row", 813, "release.yaml", true, 3)
+	if t.Failed() {
+		return
+	}
+	// The source it deletes and the source it inserts; its settings row moves its bookkeeping alone.
+	saveUnderTheLock("a save that moves its sources alone", 814, "ship.yaml", false, 2)
+}
+
 func TestAFactsAndAFilingsWriteTakeNoChangeLogLock(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -944,9 +1054,13 @@ func deliverySource(t *testing.T) map[string]*ast.File {
 func TestEveryChangeKindIsAdmittedByTheChangeLog(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	// No writer in this slice records these reserved kinds.
-	reserved := []string{"eval_readings", "eval_versions", "eval_days"}
-	all, pending := slices.Clone(reserved), slices.Clone(reserved)
+	// These triggers record pending changes. The drain moves them into the log.
+	pending := []string{
+		ChangeKindIssueFacts, ChangeKindIssueFilings,
+		ChangeKindEvalReadings, ChangeKindEvalVersions, ChangeKindEvalDays,
+		ChangeKindProductionEvents,
+	}
+	var all []string
 	for _, file := range deliverySource(t) {
 		for _, decl := range file.Decls {
 			decl, ok := decl.(*ast.GenDecl)
@@ -971,9 +1085,6 @@ func TestEveryChangeKindIsAdmittedByTheChangeLog(t *testing.T) {
 						t.Fatal(err)
 					}
 					all = append(all, kind)
-					if name.Name == "ChangeKindIssueFacts" || name.Name == "ChangeKindIssueFilings" {
-						pending = append(pending, kind)
-					}
 				}
 			}
 		}
@@ -1007,11 +1118,12 @@ func TestEveryTakerOfTheChangeLogLockIsListed(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	const (
-		direct = "TestADirectChangeWaitsForTheWriterBeforeItSoNoCursorSkipsIt"
-		drain  = "TestTheDrainMovesABurstABatchPerTransaction"
-		jobs   = "TestARunsJobsWriteTakesTheChangeLogLockLast"
-		pr     = "TestTheDeployedWriteTakesTheChangeLogLockLastAndNeverDeadlocksWithAPullRequestWrite"
-		groups = "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows"
+		direct   = "TestADirectChangeWaitsForTheWriterBeforeItSoNoCursorSkipsIt"
+		drain    = "TestTheDrainMovesABurstABatchPerTransaction"
+		jobs     = "TestARunsJobsWriteTakesTheChangeLogLockLast"
+		pr       = "TestTheDeployedWriteTakesTheChangeLogLockLastAndNeverDeadlocksWithAPullRequestWrite"
+		groups   = "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows"
+		projects = "TestAProjectSettingsSaveTakesTheChangeLogLockInItsFirstLoggedWrite"
 	)
 	remaining := map[string]string{
 		"function delivery_change_log":                                                  direct,
@@ -1021,12 +1133,15 @@ func TestEveryTakerOfTheChangeLogLockIsListed(t *testing.T) {
 		"function delivery_run_jobs_changed":                                            jobs,
 		"function delivery_settings_changed":                                            direct,
 		"function delivery_session_groups_changed":                                      groups,
+		"function project_delivery_settings_changed":                                    projects,
 		"trigger delivery_pull_requests.delivery_pull_requests_changed":                 pr,
 		"trigger delivery_runs.delivery_runs_changed":                                   jobs,
 		"trigger delivery_run_jobs.delivery_run_jobs_changed":                           jobs,
 		"trigger delivery_settings.delivery_settings_changed":                           direct,
 		"trigger delivery_session_groups.delivery_session_groups_changed":               groups,
 		"trigger delivery_session_group_members.delivery_session_group_members_changed": groups,
+		"trigger project_delivery_settings.project_delivery_settings_changed":           projects,
+		"trigger project_deploy_sources.project_deploy_sources_changed":                 projects,
 		"Go changes.go:queueLockChanges -> lockChangesStatement":                        groups,
 		"Go groups.go:writeSessionGroup -> queueLockChanges":                            groups,
 		"Go groups.go:DeleteSessionGroup -> queueLockChanges":                           groups,

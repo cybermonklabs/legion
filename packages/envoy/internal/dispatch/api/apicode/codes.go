@@ -449,6 +449,45 @@ var (
 	WaitInput       = both("WAIT_INPUT", http.StatusBadRequest)
 )
 
+// The codes of the INFRA-979 tree's eval, production-event and project delivery-settings rows
+// (dispatch://INFRA-2918), which keep /api/v1's answer at both of their paths: one name and one
+// status in both versions. The writes of a default repository answer the delivery settings' two
+// codes of a source the move would break too, PATCH /api/v2/projects/{key} among them.
+var (
+	// DeliveryNeedsRepository is a clear of the default repository a delivery-on project's
+	// github_workflow source reads, which would leave the source reading no repository.
+	DeliveryNeedsRepository = both("DELIVERY_NEEDS_REPOSITORY", http.StatusConflict)
+	// DeliveryNoDefaultRepository is a delivery settings save of a source that names no
+	// repository, for a project with no default repository.
+	DeliveryNoDefaultRepository = both("DELIVERY_NO_DEFAULT_REPOSITORY", http.StatusConflict)
+	// DeliveryRepositoryShared is a repository another delivery-on project's source reads, or
+	// another source of the same project names, named as a source's or as the default repository a
+	// source reads.
+	DeliveryRepositoryShared = both("DELIVERY_REPOSITORY_SHARED", http.StatusConflict)
+	// DeliverySettingsChanged is a delivery settings save under each of whose attempts another
+	// write moved the settings or a target it names.
+	DeliverySettingsChanged = both("DELIVERY_SETTINGS_CHANGED", http.StatusConflict)
+	// EvalNotFound is an eval's {slug} that names no eval of the project.
+	EvalNotFound = both("EVAL_NOT_FOUND", http.StatusNotFound)
+	// IdempotencyKeyRequired is a readings write sent with no Idempotency-Key, which it requires.
+	IdempotencyKeyRequired = both("IDEMPOTENCY_KEY_REQUIRED", http.StatusBadRequest)
+	// ProductionEventDeployForbidden is a deploy posted by a credential holding the person scope.
+	ProductionEventDeployForbidden = both("PRODUCTION_EVENT_DEPLOY_FORBIDDEN", http.StatusForbidden)
+	// ProductionEventInput is a posted deploy or failure holding a field no row can hold.
+	ProductionEventInput = both("PRODUCTION_EVENT_INPUT", http.StatusBadRequest)
+	// ProductionEventNoDeploy is a failure, or a restore, naming a deploy no deploy row matches.
+	ProductionEventNoDeploy = both("PRODUCTION_EVENT_NO_DEPLOY", http.StatusConflict)
+	// ProductionEventNotFound is a state write naming a row the project does not hold.
+	ProductionEventNotFound = both("PRODUCTION_EVENT_NOT_FOUND", http.StatusNotFound)
+	// ProductionEventStateForbidden is a state write by a caller that may not make it.
+	ProductionEventStateForbidden = both("PRODUCTION_EVENT_STATE_FORBIDDEN", http.StatusForbidden)
+	// ProductionEventStateInput is a state write of a deploy's row, or a reject or a re-count
+	// with no reason.
+	ProductionEventStateInput = both("PRODUCTION_EVENT_STATE_INPUT", http.StatusBadRequest)
+	// ReadingAppendOnly is a PUT or a DELETE of a stored eval reading, which is append-only.
+	ReadingAppendOnly = both("READING_APPEND_ONLY", http.StatusMethodNotAllowed)
+)
+
 // The refusals of an opened hit, POST /api/v1/search-records/{id}/opened-hits and its /api/v2
 // path, the hit a person opened from a search's answer in the command bar (the api package's
 // search_opened_hits.go). One row serves both versions, so both answer each code alike.
@@ -586,8 +625,8 @@ var (
 	SessionGroupNotFound = renamed("NOT_FOUND", http.StatusNotFound, "SESSION_GROUP_NOT_FOUND")
 
 	// DeployRunNotFound is a deploy run's {id} (GET /api/v2/deploy-runs/{id}) that names no run of
-	// the deployment's deploy repository Dispatch holds. /api/v1 answers it as it answers a row
-	// nothing holds (NOT_FOUND); /api/v2 names the run, the object its path names
+	// a delivery-on project's deploy source repository Dispatch holds. /api/v1 answers it as it
+	// answers a row nothing holds (NOT_FOUND); /api/v2 names the run, the object its path names
 	// (dispatch://INFRA-4071/spec R7).
 	DeployRunNotFound = renamed("NOT_FOUND", http.StatusNotFound, "DEPLOY_RUN_NOT_FOUND")
 

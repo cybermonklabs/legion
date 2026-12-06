@@ -233,6 +233,12 @@ const dateTime = new Intl.DateTimeFormat(undefined, {
   minute: "2-digit",
 });
 
+/** A table cell's time: its month, day and minute, and its whole time on hover. The list's Merged
+ *  cell, and the merge timeline's table (`features/evals/OpenTimeline.tsx`). */
+export function TimeCell({ ms }: { ms: number }): ReactNode {
+  return <span title={new Date(ms).toLocaleString()}>{dateTime.format(ms)}</span>;
+}
+
 /** Dispatch applies every facet and the search, so the rows handed here are already the ones
  *  the reader asked for: a column filter here says what is picked and writes the page's own
  *  parameter, and keeps every row the answer holds. */
@@ -327,11 +333,7 @@ function usePRColumns(inputs: PRCellInputs): ColumnDef<PRListRow>[] {
         sortingFn: byNumber,
         sortUndefined: "last",
         cell: ({ row }) =>
-          row.original.mergedMs === undefined ? null : (
-            <span title={new Date(row.original.mergedMs).toLocaleString()}>
-              {dateTime.format(row.original.mergedMs)}
-            </span>
-          ),
+          row.original.mergedMs === undefined ? null : <TimeCell ms={row.original.mergedMs} />,
       },
       pr: {
         accessorFn: (row) => row.prLabel,
@@ -439,7 +441,7 @@ function usePRColumns(inputs: PRCellInputs): ColumnDef<PRListRow>[] {
         size,
         enableSorting: sortable !== false,
         // The list has always offered both directions of a column from its first press, and
-        // never no sort at all: the page puts a removed sort back (`DeliveryPage`).
+        // never no sort at all: the page puts a removed sort back (`OpenTimeline`).
         sortDescFirst: false,
         enableColumnFilter: facet !== undefined,
         enableGrouping: false,
@@ -496,7 +498,7 @@ export function PRList({
   /** The picked values of the five facets that are columns, as TanStack holds them. */
   columnFilters: ColumnFiltersState;
   /** Whether `facetCounts` is the answer for the window, filters and search the address names
-   *  (`DeliveryPage`'s `counted`): while it is not, a header's filter draws no count beside a
+   *  (`OpenTimeline`'s `counted`): while it is not, a header's filter draws no count beside a
    *  value, since the counts on screen are the previous filter's. */
   counted: boolean;
   /** Every facet's counts as Dispatch answered them, by the server's own facet name. */

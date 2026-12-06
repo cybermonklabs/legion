@@ -17,6 +17,7 @@ const REASONS = {
   8: "8. The workspace derives the title and transfers keyboard focus after a pane closes or the view narrows. These branches focus an existing pane or area. They do not re-key that pane's composer or change the shell's route or margin.",
   9: "9. The divider sets only the share of the measured pane area. The next-agent control appears only in one pane with another open row. Neither branch draws, hides, or moves a draft field.",
   10: "10. The workspace checks whether an agent can open beside the current pane. The same rule gates the row control, its shortcut and pane navigation. It does not hide or re-key a composer. A rejected open keeps both the pane assignment and its drafts.",
+  11: "11. On an address of the Evals tab, the shell draws its later parts (the margin, the search bar, the Inbox drawer, the keyboard help, the reference hover card's host and the mounted live views) once the tab's first screen has painted, or BOOT_WORK_HOLD_MS after the page started at the latest (`useLaterShellParts`, `features/shell/later-work.ts`), and on every other address in its first commit. No composer of the margin is open before that paint, and a part once drawn stays drawn whatever holds later (`later-work.test.tsx`), so no composer moves and no draft is dropped.",
 } as const;
 
 export const coverage: readonly CoverageEntry[] = [
@@ -78,6 +79,7 @@ export const coverage: readonly CoverageEntry[] = [
   ),
   ...answers("AppShell | InboxDrawer | form | <div className>", { reason: REASONS[4] }),
   ...answers("AppShell | MarginColumn | form | <div className>", { reason: REASONS[4] }),
+  ...answers("AppShell | MarginColumn | conditional | (laterParts) ? …", { reason: REASONS[11] }),
   ...answers("AppShell | - | form | (isCompactViewport && !issueFrame && !inboxBarOnPhone) ? …", {
     reason: REASONS[4],
   }),

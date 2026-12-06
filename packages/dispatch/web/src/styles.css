@@ -132,9 +132,27 @@
   --color-dot-success: var(--color-emerald-500);
   --color-chart-empty: var(--color-slate-300);
   --color-chart-target: var(--color-slate-500);
+  --color-chart-group-1: var(--color-sky-700);
+  --color-chart-group-2: var(--color-amber-700);
+  --color-chart-group-3: var(--color-green-700);
+  --color-chart-group-4: var(--color-violet-700);
+  --color-chart-group-5: var(--color-teal-700);
+  --color-chart-group-6: var(--color-orange-800);
+  --color-chart-group-7: var(--color-pink-700);
+  --color-chart-group-8: var(--color-slate-600);
+  --color-chart-group-9: var(--color-cyan-600);
+  --color-chart-group-10: var(--color-fuchsia-700);
+  --color-chart-segment-ci-wait: var(--color-violet-500);
+  --color-chart-segment-waiting-on-children: var(--color-teal-500);
+  --color-chart-state-proved: var(--color-blue-600);
+  --color-chart-state-proved-ink: var(--color-blue-700);
+  --color-chart-state-partial-ink: var(--color-blue-600);
+  --color-chart-state-attention: var(--color-orange-700);
+  --color-chart-ink: var(--color-slate-600);
 
   /* The roles that are the same in both schemes: the text on an accent, the primary button, the
-     quote and reference rules, the backdrop, the navigation rail and the status scale. */
+     quote and reference rules, the backdrop, the navigation rail, the status scale and a declared
+     chart's partial state. */
   --color-on-accent: var(--color-white);
   --color-primary: var(--color-sky-700);
   --color-primary-hover: var(--color-sky-800);
@@ -163,6 +181,7 @@
   --color-status-retro: var(--color-sky-900);
   --color-status-done: var(--color-sky-950);
   --color-status-ink: var(--color-sky-950);
+  --color-chart-state-partial: var(--color-blue-300);
 
   /* The translucent shadows and the details scrim, the same in both schemes. */
   --color-header-shadow: rgb(28 25 23 / 0.06); /* page-ink at 6% alpha */
@@ -312,6 +331,23 @@
     --color-dot-success: var(--color-emerald-400);
     --color-chart-empty: var(--color-slate-600);
     --color-chart-target: var(--color-slate-300);
+    --color-chart-group-1: var(--color-sky-400);
+    --color-chart-group-2: var(--color-amber-400);
+    --color-chart-group-3: var(--color-green-400);
+    --color-chart-group-4: var(--color-violet-400);
+    --color-chart-group-5: var(--color-teal-400);
+    --color-chart-group-6: var(--color-orange-400);
+    --color-chart-group-7: var(--color-pink-400);
+    --color-chart-group-8: var(--color-slate-300);
+    --color-chart-group-9: var(--color-cyan-300);
+    --color-chart-group-10: var(--color-fuchsia-400);
+    --color-chart-segment-ci-wait: var(--color-violet-400);
+    --color-chart-segment-waiting-on-children: var(--color-teal-400);
+    --color-chart-state-proved: var(--color-blue-400);
+    --color-chart-state-proved-ink: var(--color-blue-400);
+    --color-chart-state-partial-ink: var(--color-blue-300);
+    --color-chart-state-attention: var(--color-orange-400);
+    --color-chart-ink: var(--color-slate-300);
 
     --color-chart-axis: #334155; /* slate-700-v3 */
     --color-chart-label: #94a3b8; /* slate-400-v3 */

@@ -37,8 +37,8 @@ export function rowControls(within: Locator | Page): Locator {
 export async function openFilterPanel(page: Page, within: Locator | Page = page): Promise<Locator> {
   const trigger = control(rowControls(within), CONTROL.panelTrigger);
   if ((await expandedState("the row's filter trigger", trigger)) === "shut") await trigger.click();
-  // `Filter` on the Inbox, the Agents page, the Delivery page and the search bar; `Filters` on
-  // the project List, the Board and a priority's own page.
+  // `Filter` on the Inbox, the Agents page, the Evals tab's merge timeline and the search bar;
+  // `Filters` on the project List, the Board and a priority's own page.
   const panel = page.getByRole("dialog", { name: /^Filters?$/ });
   await expect(panel).toHaveCount(1);
   return panel;

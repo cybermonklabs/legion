@@ -104,6 +104,23 @@ const THEME_TOKENS: readonly TokenRow[] = [
   ["dot-success", "emerald-500", "emerald-400"],
   ["chart-empty", "slate-300", "slate-600"],
   ["chart-target", "slate-500", "slate-300"],
+  ["chart-group-1", "sky-700", "sky-400"],
+  ["chart-group-2", "amber-700", "amber-400"],
+  ["chart-group-3", "green-700", "green-400"],
+  ["chart-group-4", "violet-700", "violet-400"],
+  ["chart-group-5", "teal-700", "teal-400"],
+  ["chart-group-6", "orange-800", "orange-400"],
+  ["chart-group-7", "pink-700", "pink-400"],
+  ["chart-group-8", "slate-600", "slate-300"],
+  ["chart-group-9", "cyan-600", "cyan-300"],
+  ["chart-group-10", "fuchsia-700", "fuchsia-400"],
+  ["chart-segment-ci-wait", "violet-500", "violet-400"],
+  ["chart-segment-waiting-on-children", "teal-500", "teal-400"],
+  ["chart-state-proved", "blue-600", "blue-400"],
+  ["chart-state-proved-ink", "blue-700", "blue-400"],
+  ["chart-state-partial-ink", "blue-600", "blue-300"],
+  ["chart-state-attention", "orange-700", "orange-400"],
+  ["chart-ink", "slate-600", "slate-300"],
   ["on-accent", "white"],
   ["primary", "sky-700"],
   ["primary-hover", "sky-800"],
@@ -132,6 +149,7 @@ const THEME_TOKENS: readonly TokenRow[] = [
   ["status-retro", "sky-900"],
   ["status-done", "sky-950"],
   ["status-ink", "sky-950"],
+  ["chart-state-partial", "blue-300"],
 ];
 
 /** The two class-role tokens no class string names, only a `ColorPair` constant a contrast check
@@ -141,9 +159,10 @@ const STATIC_THEME_TOKENS: ReadonlySet<string> = new Set([
   "status-connected",
 ]);
 
-/** Each exported `ColorPair` constant of `classes.ts` and the class-role token it renders: 75 read
- *  from `THEME_COLORS` and the 6 aliases `PROGRESS_TRACK`, `PROGRESS_FILL`, `BADGE_LOW_BG`,
- *  `BADGE_LOW_TEXT`, `STATUS_OFFLINE_BG` and `STATUS_OFFLINE_TEXT`. */
+/** Each exported `ColorPair` constant of `classes.ts` and the class-role token it renders: 79 read
+ *  from `THEME_COLORS` and the 7 aliases `PROGRESS_TRACK`, `PROGRESS_FILL`, `BADGE_LOW_BG`,
+ *  `BADGE_LOW_TEXT`, `STATUS_OFFLINE_BG`, `STATUS_OFFLINE_TEXT` and
+ *  `CHART_STATE_NOT_STARTED_TEXT`. */
 const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
   ASK_BLOCK_PILL_BLOCKING_BG: "badge-danger-raised",
   ASK_BLOCK_PILL_HIGH_BG: "badge-warning-raised",
@@ -177,6 +196,11 @@ const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
   CANVAS: "canvas",
   CARD_HOVER_ACCENT: "accent-soft",
   CHANGED_SINCE_READ_BG: "callout-info",
+  CHART_STATE_ATTENTION_TEXT: "chart-state-attention",
+  CHART_STATE_CONTEXT_TEXT: "ink-muted-strong",
+  CHART_STATE_NOT_STARTED_TEXT: "ink-muted",
+  CHART_STATE_PARTIAL_TEXT: "chart-state-partial-ink",
+  CHART_STATE_PROVED_TEXT: "chart-state-proved-ink",
   CONTROL_HOVER_ACCENT: "accent",
   DANGER_HOVER_BORDER: "danger-hover-line",
   DANGER_HOVER_TEXT: "danger-hover",
@@ -543,7 +567,7 @@ const BASE_SHELL_CLASSES_EXPORTS: readonly string[] = [
   "canvasText",
 ];
 
-/** Every export name `classes.ts` keeps exporting: 244, its two interfaces among them. */
+/** Every export name `classes.ts` keeps exporting: 263, its two interfaces among them. */
 const BASE_CLASSES_EXPORTS: readonly string[] = [
   "ColorPair",
   "ContrastCheck",
@@ -771,6 +795,8 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
   "backdrop80",
   "detailsBackdrop25",
   "bgTransparent",
+  "fillTransparent",
+  "strokeTransparent",
   "activeTabIndicatorBorder",
   "activeTabIndicatorText",
   "errorCodeBlockBg",
@@ -784,6 +810,23 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
   "switchThumbBg",
   "brushBand",
   "chartBar",
+  "chartLine",
+  "chartSegment",
+  "chartGroup",
+  "chartGroupOther",
+  "chartState",
+  "chartNotStartedGrey",
+  "CHART_STATE_PROVED_TEXT",
+  "CHART_STATE_PARTIAL_TEXT",
+  "CHART_STATE_ATTENTION_TEXT",
+  "CHART_STATE_CONTEXT_TEXT",
+  "CHART_STATE_NOT_STARTED_TEXT",
+  "chartStateProvedText",
+  "chartStatePartialText",
+  "chartStateAttentionText",
+  "chartStateContextText",
+  "chartStateNotStartedText",
+  "chartPlot",
   "scrollFadeTrailing",
   "STALE_BLOCK_BORDER",
   "staleBlockMark",
@@ -940,6 +983,8 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › badgePrimary.bg": ["bg=sky-100/sky-950"],
   "classes.ts › badgePrimary.text": ["text=sky-800/sky-300"],
   "classes.ts › bgTransparent": ["bg=transparent/transparent"],
+  "classes.ts › fillTransparent": ["fill=transparent/transparent"],
+  "classes.ts › strokeTransparent": ["stroke=transparent/transparent"],
   "classes.ts › borderStrongHover": ["hover:border=slate-300/slate-700"],
   "classes.ts › brushBand": ["bg=sky-400/sky-400@15", "border=sky-400/sky-400@70"],
   "classes.ts › calloutInfoBg": ["bg=sky-50/sky-950"],
@@ -960,6 +1005,99 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › chartBar.missedFaint": ["fill=rose-200/rose-900"],
   "classes.ts › chartBar.empty": ["fill=slate-300/slate-600"],
   "classes.ts › chartBar.targetLine": ["stroke=slate-500/slate-300"],
+  "classes.ts › chartBar.compare": ["fill=slate-200/slate-700"],
+  "classes.ts › chartGroup.0.stroke": ["stroke=sky-700/sky-400"],
+  "classes.ts › chartGroup.0.fill": ["fill=sky-700/sky-400"],
+  "classes.ts › chartGroup.0.band": ["fill=sky-700/sky-400@20"],
+  "classes.ts › chartGroup.0.swatch": ["bg=sky-700/sky-400"],
+  "classes.ts › chartGroup.1.stroke": ["stroke=amber-700/amber-400"],
+  "classes.ts › chartGroup.1.fill": ["fill=amber-700/amber-400"],
+  "classes.ts › chartGroup.1.band": ["fill=amber-700/amber-400@20"],
+  "classes.ts › chartGroup.1.swatch": ["bg=amber-700/amber-400"],
+  "classes.ts › chartGroup.2.stroke": ["stroke=green-700/green-400"],
+  "classes.ts › chartGroup.2.fill": ["fill=green-700/green-400"],
+  "classes.ts › chartGroup.2.band": ["fill=green-700/green-400@20"],
+  "classes.ts › chartGroup.2.swatch": ["bg=green-700/green-400"],
+  "classes.ts › chartGroup.3.stroke": ["stroke=violet-700/violet-400"],
+  "classes.ts › chartGroup.3.fill": ["fill=violet-700/violet-400"],
+  "classes.ts › chartGroup.3.band": ["fill=violet-700/violet-400@20"],
+  "classes.ts › chartGroup.3.swatch": ["bg=violet-700/violet-400"],
+  "classes.ts › chartGroup.4.stroke": ["stroke=teal-700/teal-400"],
+  "classes.ts › chartGroup.4.fill": ["fill=teal-700/teal-400"],
+  "classes.ts › chartGroup.4.band": ["fill=teal-700/teal-400@20"],
+  "classes.ts › chartGroup.4.swatch": ["bg=teal-700/teal-400"],
+  "classes.ts › chartGroup.5.stroke": ["stroke=orange-800/orange-400"],
+  "classes.ts › chartGroup.5.fill": ["fill=orange-800/orange-400"],
+  "classes.ts › chartGroup.5.band": ["fill=orange-800/orange-400@20"],
+  "classes.ts › chartGroup.5.swatch": ["bg=orange-800/orange-400"],
+  "classes.ts › chartGroup.6.stroke": ["stroke=pink-700/pink-400"],
+  "classes.ts › chartGroup.6.fill": ["fill=pink-700/pink-400"],
+  "classes.ts › chartGroup.6.band": ["fill=pink-700/pink-400@20"],
+  "classes.ts › chartGroup.6.swatch": ["bg=pink-700/pink-400"],
+  "classes.ts › chartGroup.7.stroke": ["stroke=slate-600/slate-300"],
+  "classes.ts › chartGroup.7.fill": ["fill=slate-600/slate-300"],
+  "classes.ts › chartGroup.7.band": ["fill=slate-600/slate-300@20"],
+  "classes.ts › chartGroup.7.swatch": ["bg=slate-600/slate-300"],
+  "classes.ts › chartGroup.8.stroke": ["stroke=cyan-600/cyan-300"],
+  "classes.ts › chartGroup.8.fill": ["fill=cyan-600/cyan-300"],
+  "classes.ts › chartGroup.8.band": ["fill=cyan-600/cyan-300@20"],
+  "classes.ts › chartGroup.8.swatch": ["bg=cyan-600/cyan-300"],
+  "classes.ts › chartGroup.9.stroke": ["stroke=fuchsia-700/fuchsia-400"],
+  "classes.ts › chartGroup.9.fill": ["fill=fuchsia-700/fuchsia-400"],
+  "classes.ts › chartGroup.9.band": ["fill=fuchsia-700/fuchsia-400@20"],
+  "classes.ts › chartGroup.9.swatch": ["bg=fuchsia-700/fuchsia-400"],
+  "classes.ts › chartGroupOther.stroke": ["stroke=slate-400/slate-500"],
+  "classes.ts › chartGroupOther.fill": ["fill=slate-400/slate-500"],
+  "classes.ts › chartGroupOther.band": ["fill=slate-400/slate-500@20"],
+  "classes.ts › chartGroupOther.swatch": ["bg=slate-400/slate-500"],
+  "classes.ts › chartLine.stroke": ["stroke=sky-500/sky-400"],
+  "classes.ts › chartLine.point": ["fill=sky-500/sky-400"],
+  "classes.ts › chartLine.compareStroke": ["stroke=slate-300/slate-600"],
+  "classes.ts › chartLine.comparePoint": ["fill=slate-300/slate-600"],
+  "classes.ts › chartNotStartedGrey": ["stroke=slate-400/slate-500"],
+  "classes.ts › chartPlot.text": ["fill=slate-600/slate-300"],
+  "classes.ts › chartPlot.grid": ["stroke=slate-200/slate-800"],
+  "classes.ts › chartPlot.axis": ["stroke=slate-400/slate-600"],
+  "classes.ts › chartPlot.rule": ["stroke=slate-500/slate-400"],
+  "classes.ts › chartPlot.band": ["fill=slate-100/slate-800"],
+  "classes.ts › chartPlot.span": ["fill=slate-200/slate-700@60"],
+  "classes.ts › chartPlot.mockup": ["stroke=slate-300/slate-600"],
+  "classes.ts › chartPlot.brush": ["fill=sky-400/sky-400@15", "stroke=sky-400/sky-400@70"],
+  "classes.ts › chartPlot.hollow": ["fill=white/slate-900"],
+  "classes.ts › chartSegment.in_a_turn": ["fill=sky-500/sky-400"],
+  "classes.ts › chartSegment.ci_wait": ["fill=violet-500/violet-400"],
+  "classes.ts › chartSegment.waiting_on_person": ["fill=amber-500/amber-400"],
+  "classes.ts › chartSegment.waiting_on_children": ["fill=teal-500/teal-400"],
+  "classes.ts › chartSegment.idle": ["fill=slate-400/slate-500"],
+  "classes.ts › chartState.proved.stroke": ["stroke=blue-600/blue-400"],
+  "classes.ts › chartState.proved.fill": ["fill=blue-600/blue-400"],
+  "classes.ts › chartState.proved.band": ["fill=blue-600/blue-400@20"],
+  "classes.ts › chartState.proved.swatch": ["bg=blue-600/blue-400"],
+  "classes.ts › chartState.partial.stroke": ["stroke=slate-500/slate-400"],
+  "classes.ts › chartState.partial.fill": ["fill=blue-300/blue-300"],
+  "classes.ts › chartState.partial.band": ["fill=blue-300/blue-300@30"],
+  "classes.ts › chartState.partial.swatch": ["bg=blue-300/blue-300"],
+  "classes.ts › chartState.attention.stroke": ["stroke=orange-700/orange-400"],
+  "classes.ts › chartState.attention.fill": ["fill=orange-700/orange-400"],
+  "classes.ts › chartState.attention.band": ["fill=orange-700/orange-400@20"],
+  "classes.ts › chartState.attention.swatch": ["bg=orange-700/orange-400"],
+  "classes.ts › chartState.context.stroke": ["stroke=slate-500/slate-400"],
+  "classes.ts › chartState.context.fill": ["fill=slate-400/slate-500"],
+  "classes.ts › chartState.context.band": ["fill=slate-400/slate-500@20"],
+  "classes.ts › chartState.context.swatch": ["bg=slate-400/slate-500"],
+  "classes.ts › chartState.not-started.stroke": ["stroke=blue-600/blue-400"],
+  "classes.ts › chartState.not-started.fill": ["fill=white/slate-900"],
+  "classes.ts › chartState.not-started.band": ["fill=transparent/transparent"],
+  "classes.ts › chartState.not-started.swatch": ["bg=white/slate-900"],
+  "classes.ts › chartState.overall.stroke": ["stroke=slate-900/slate-100"],
+  "classes.ts › chartState.overall.fill": ["fill=slate-900/slate-100"],
+  "classes.ts › chartState.overall.band": ["fill=slate-900/slate-100@10"],
+  "classes.ts › chartState.overall.swatch": ["bg=slate-900/slate-100"],
+  "classes.ts › chartStateAttentionText": ["text=orange-700/orange-400"],
+  "classes.ts › chartStateContextText": ["text=slate-600/slate-400"],
+  "classes.ts › chartStateNotStartedText": ["text=slate-500/slate-400"],
+  "classes.ts › chartStatePartialText": ["text=blue-600/blue-300"],
+  "classes.ts › chartStateProvedText": ["text=blue-700/blue-400"],
   "classes.ts › checkboxAccent": ["text=sky-600/sky-600"],
   "classes.ts › connectionDotConnected": ["bg=emerald-500/emerald-400"],
   "classes.ts › connectionDotConnecting": ["bg=amber-500/amber-400"],
@@ -1581,14 +1719,25 @@ const MODULES = [
 ] as const;
 
 /** Every class string of every export of the two modules of classes, by its path
- *  (`classStringsOf`). */
+ *  (`classStringsOf`), and each of `chartGroup`'s groups by its place (`chartGroup.0.fill`):
+ *  `classStringsOf` reads no array, and the declared charts' palette is the one array of classes,
+ *  read by its place among a chart's groups. */
 function exportClassStrings(): [path: string, classes: string][] {
-  return MODULES.flatMap(([file, module, branches]) =>
-    classStringsOf(module, branches).map(([path, value]): [string, string] => [
-      `${file} › ${path}`,
-      value,
-    ])
+  const groups = Object.fromEntries(
+    classes.chartGroup.map((group, place) => [`chartGroup.${place}`, group])
   );
+  return [
+    ...MODULES.flatMap(([file, module, branches]) =>
+      classStringsOf(module, branches).map(([path, value]): [string, string] => [
+        `${file} › ${path}`,
+        value,
+      ])
+    ),
+    ...classStringsOf(groups).map(([path, value]): [string, string] => [
+      `classes.ts › ${path}`,
+      value,
+    ]),
+  ];
 }
 
 /** A problem for each function export of the two modules of classes with no branches pinned to
@@ -1676,9 +1825,9 @@ describe("the colour tokens of the web app's classes", () => {
   });
 
   test("every THEME_COLORS token matches styles.css light and dark declarations", () => {
-    // 62 class-role tokens that switch with the scheme, 28 fixed in both.
-    expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(62);
-    expect(THEME_TOKENS).toHaveLength(90);
+    // 79 class-role tokens that switch with the scheme, 29 fixed in both.
+    expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(79);
+    expect(THEME_TOKENS).toHaveLength(108);
     const problems: string[] = [];
     for (const row of THEME_TOKENS) {
       const [token, light, dark = light] = row;
@@ -1735,7 +1884,7 @@ describe("the colour tokens of the web app's classes", () => {
         problems.push(`${name}: an exported colour pair no class-role token is pinned for`);
       }
     }
-    expect(Object.keys(COLOR_PAIR_TOKENS)).toHaveLength(81);
+    expect(Object.keys(COLOR_PAIR_TOKENS)).toHaveLength(86);
     expect(problems).toEqual([]);
   });
 

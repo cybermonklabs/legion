@@ -15,27 +15,18 @@ import { MemoryRouter } from "react-router-dom";
 
 import { disarm } from "../__tests__/armed-press";
 import { layOutBar, layOutLine } from "../__tests__/chips-line";
+import { deliverySettings } from "../__tests__/delivery-settings";
 import { DEPLOY_NAMES, DEPLOY_NOUN } from "../__tests__/deploy-table";
+import { openLiveSocket, WINDOW } from "../__tests__/evals-fixture";
 import { jump, realClock, settle } from "../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../__tests__/frames";
-import { panelOf } from "../__tests__/list-picks";
-import {
-  type FakeLiveSocket,
-  installFakeLiveSockets,
-  snapshotFrame,
-} from "../__tests__/live-socket-harness";
+import { type FakeLiveSocket, installFakeLiveSockets } from "../__tests__/live-socket-harness";
 import { installResizeObserver } from "../__tests__/scroll-box";
+import { timelineAnswer, timelineSnapshot } from "../__tests__/timeline-fixture";
 import { ApiError, api } from "../api/client";
-import type {
-  Agent,
-  DeliveryMeasuresResponse,
-  DeliveryTimelineWithMeasures,
-  Issue,
-  IssueDetails,
-  IssueSummary,
-} from "../api/types";
+import type { Agent, Issue, IssueDetails, IssueSummary, LegionSetting } from "../api/types";
 import { AgentsPage } from "../features/agents/AgentsPage";
-import { DeliveryPage } from "../features/delivery/DeliveryPage";
+import { EvalsTab } from "../features/evals/EvalsTab";
 import { idlePriorityWrite, mockHeaderReads } from "../features/issue/header-fixture";
 import { IssueHeader } from "../features/issue/IssueHeader";
 import { stateForIssue } from "../features/issue/pins";
@@ -615,136 +606,75 @@ test("AgentsPage: Clear selection hands its focus to the select-all checkbox, an
   expect(screen.getByRole("link", { name: "Inbox" })).not.toHaveFocus();
 });
 
-/** The Delivery page's list view over one day, which needs no chart, as `DeliveryPage.test.tsx`
- *  draws it, and the same with a brush window set in it, so the header draws clear brush window. */
-const DELIVERY_URL =
-  "/delivery?mode=list&from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
-const BRUSHED_URL = `${DELIVERY_URL}&ws=${encodeURIComponent("2024-06-01T06:00:00.000Z")}&we=${encodeURIComponent("2024-06-01T12:00:00.000Z")}`;
+/** The Evals tab over one day in its list view, which needs no chart, as `OpenTimeline.test.tsx`
+ *  draws it, and the same with a brush window set in it, so the merge timeline's section draws
+ *  clear brush window in its brush line. */
+const EVALS_URL =
+  "/projects/ACME/evals?mode=list&from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
+const BRUSHED_URL = `${EVALS_URL}&ws=${encodeURIComponent("2024-06-01T06:00:00.000Z")}&we=${encodeURIComponent("2024-06-01T12:00:00.000Z")}`;
 
-const EMPTY_FRESHNESS: DeliveryTimelineWithMeasures["freshness"] = {
-  last_error: null,
-  last_event_at: null,
-  last_reconcile_at: null,
-  unfetchable_count: 0,
+/** The project's Legion daemon, as the Evals tab's own test files read it
+ *  (`TimelineSection.test.tsx`'s). */
+const DAEMON: LegionSetting = {
+  created_by: { id: "alice", kind: "user" },
+  project: "ACME",
+  state_url: "http://127.0.0.1:9",
+  updated_at: "2026-10-01T00:00:00Z",
 };
 
-/** The measures of the page's window, with nothing in it (`DeliveryPage.test.tsx`'s). */
-const EMPTY_MEASURES: DeliveryMeasuresResponse = {
-  window: { from: "2024-06-01T00:00:00Z", to: "2024-06-02T00:00:00Z" },
-  computed_at: "2024-06-02T00:00:00Z",
-  measures: {
-    deploy_frequency: {
-      successful_deploys: 0,
-      deploys_with_prs: 0,
-      per_day: 0,
-      with_prs_per_day: 0,
-    },
-    lead_time: {
-      merge_to_production: { median_minutes: null, p90_minutes: null, max_minutes: null },
-      first_commit_to_production: { median_minutes: null, p90_minutes: null, max_minutes: null },
-      opened_to_production: { median_minutes: null, p90_minutes: null, max_minutes: null },
-      opened_to_merge: { median_minutes: null, p90_minutes: null, max_minutes: null },
-    },
-    change_failure_rate: {
-      per_pr: { confirmed: 0, pending: 0, rejected: 0, reverts: 0, total: 0, rate: 0 },
-      per_deploy: {
-        confirmed: 0,
-        pending: 0,
-        rejected: 0,
-        reverts: 0,
-        total: 0,
-        rate: 0,
-        confirmed_or_pending: 0,
-        upper_bound_rate: 0,
-      },
-    },
-    time_to_restore: { median_minutes: null },
-    rework_share: 0,
-    deploy_run_success: { concluded: 0, reached_production: 0, cancelled: 0, rate: null },
-    daily: [],
-  },
-  flags_source: "none",
-  unowned_p0: [],
-  targets: {
-    deploys_per_day: 20,
-    change_failure_rate: 0.05,
-    merge_to_production_minutes: 45,
-    opened_to_merge_median_minutes: 60,
-    deploy_run_success_rate: 0.9,
-    unowned_p0: 0,
-  },
-  status: {
-    deploys_per_day: false,
-    change_failure_rate: null,
-    change_failure_rate_upper_bound: null,
-    merge_to_production_median: null,
-    merge_to_production: null,
-    opened_to_merge: null,
-    deploy_run_success: null,
-    unowned_p0: true,
-  },
-  freshness: EMPTY_FRESHNESS,
-};
-
-/** The page's timeline with nothing in it (`DeliveryPage.test.tsx`'s). */
-const EMPTY_TIMELINE: DeliveryTimelineWithMeasures = {
-  color_counts: { repo: {}, author: {}, priority: {}, component: {}, parent_agent: {} },
-  components: {},
-  facet_counts: {
-    repo: {},
-    parent_agent: {},
-    session: {},
-    issue: {},
-    priority: {},
-    component: {},
-    author: {},
-    rework: {},
-    deployed: {},
-  },
-  freshness: EMPTY_FRESHNESS,
-  issue_titles: {},
-  measures: EMPTY_MEASURES,
-  prs: [],
-  runs: [],
-  session_groups: [],
-  session_pr_counts: {},
-  session_titles: {},
-  waiting: [],
-  window: { from: "2024-06-01T00:00:00Z", to: "2024-06-02T00:00:00Z" },
-};
-
-/** The Delivery page at `url`, its live socket open and its timeline answered with nothing in it.
- *  Answers what unmounts it: the page's search debounce and its freshness tick are real timers,
- *  so a case unmounts it inside its own body, before a turn of the event loop could fire them
- *  outside `act` (`DeliveryPage.test.tsx`'s rows do the same). */
-async function drawDelivery(url: string): Promise<() => void> {
+/** The Evals tab at `url`, its reads answered as `TimelineSection.test.tsx` answers them and its
+ *  live socket open, and the tab's merge timeline section (`TimelineSection`), whose heading holds
+ *  the timeline's toggle and, under a brush, the brush line with clear brush window. Answers what
+ *  unmounts the tab too: its timers are real ones, so a case unmounts it inside its own body,
+ *  before a turn of the event loop could fire them outside `act` (the tab's own test files' rows
+ *  do the same). */
+async function drawEvalsTab(
+  url: string
+): Promise<{ section: HTMLElement; socket: FakeLiveSocket; unmount: () => void }> {
   const sockets = installFakeLiveSockets();
   restores.push(() => sockets.restore());
-  const unmount = drawPage(<DeliveryPage />, url);
-  await waitFor(() => expect(sockets.sockets.length).toBeGreaterThan(0));
-  const socket: FakeLiveSocket = sockets.latest();
-  act(() => socket.open());
-  const timeline = await waitFor(() => socket.subscribed("timeline"));
-  act(() => socket.receive(snapshotFrame(timeline.sub, EMPTY_TIMELINE)));
-  return unmount;
+  answering(
+    spyOn(api, "getLegionDaemon").mockResolvedValue(DAEMON),
+    spyOn(api, "getProjectDeliverySettings").mockResolvedValue(deliverySettings("ACME")),
+    spyOn(api, "getEval").mockResolvedValue({
+      compare: null,
+      doc_text: null,
+      freshness: { refresher_age_seconds: null, rows_updated_at: null },
+      items: [],
+      limit: 1,
+      offset: 0,
+      total: 1,
+      window: WINDOW,
+    })
+  );
+  const unmount = drawPage(<EvalsTab project="ACME" />, url);
+  const socket = await openLiveSocket(sockets);
+  const section = await screen.findByRole("region", { name: "Merge timeline" });
+  return { section, socket, unmount };
 }
 
-test("DeliveryPage: the header's clear brush window arms the header's hand-off", async () => {
-  const unmount = await drawDelivery(BRUSHED_URL);
+test("TimelineSection: the brush line's clear brush window arms the section's hand-off", async () => {
+  const { section, unmount } = await drawEvalsTab(BRUSHED_URL);
   try {
-    expectArms(await screen.findByRole("button", { name: "clear brush window" }));
+    expectArms(within(section).getByRole("button", { name: "clear brush window" }));
   } finally {
     unmount();
   }
 });
 
-test("DeliveryPage: a pick in the header's Window list arms the header's hand-off", async () => {
+// The section's hand-off falls back from the brush line to the merge timeline's toggle on the line
+// above it; the tab draws its Window list in its own header (`EvalsHeader`), outside this
+// hand-off. The toggle is pressed once the timeline is open and has answered with nothing in it,
+// so the press closes it and loads nothing.
+test("TimelineSection: the merge timeline's toggle arms the section's hand-off", async () => {
   const user = userEvent.setup();
-  const unmount = await drawDelivery(DELIVERY_URL);
+  const { section, socket, unmount } = await drawEvalsTab(EVALS_URL);
   try {
-    const trigger = await screen.findByLabelText("Window");
-    await user.click(trigger);
-    expectArms(await within(panelOf(trigger)).findByRole("option", { name: "Last 84 days" }));
+    await user.click(within(section).getByRole("button", { name: "Show the merge timeline" }));
+    const opened = await waitFor(() => socket.subscribed("project-timeline"));
+    act(() => socket.receive(timelineSnapshot(opened.sub, timelineAnswer([], 0))));
+    await waitFor(() => expect(section).toHaveAttribute("data-state", "painted"));
+    expectArms(within(section).getByRole("button", { name: "Hide the merge timeline" }));
   } finally {
     unmount();
   }

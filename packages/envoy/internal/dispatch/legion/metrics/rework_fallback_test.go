@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/seriescut"
 )
 
 // The three tests here are dispatch://INFRA-1077's acceptance A2, which ran the shipped metrics
@@ -39,7 +40,7 @@ func TestReviewRoundsStillCountStatusEntriesWhenTheOnlyObservationFollowsTheClos
 		// The one mark Dispatch's first whole read leaves on an issue that closed hours ago.
 		observeString("phase", hour(12), "done")
 
-	w := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll)
+	w := windowOf(fixture(hour(-24), hour(24), issue), seriescut.ScopeAll)
 
 	row := w.fact(t, "INFRA-1")
 	if row.ReviewRounds != 3 {
@@ -77,7 +78,7 @@ func TestASendBackIsCountedFromTheStatusHistoryBeforeObservations(t *testing.T) 
 		statusAt(hour(3), "needs_review").
 		statusAt(hour(9), "done")
 
-	w := windowOf(fixture(hour(-24), hour(24), sentBack, straight), ScopeAll)
+	w := windowOf(fixture(hour(-24), hour(24), sentBack, straight), seriescut.ScopeAll)
 
 	for _, key := range w.finished {
 		want := key == "INFRA-1"
@@ -116,7 +117,7 @@ func TestARetroSendBackCountsAsOneAndMarksImplementing(t *testing.T) {
 		statusAt(hour(9), "done")
 
 	population := fixture(hour(-24), hour(24), fromRetro, straight)
-	w := windowOf(population, ScopeAll)
+	w := windowOf(population, seriescut.ScopeAll)
 
 	for _, key := range w.finished {
 		want := key == "INFRA-1"
@@ -158,7 +159,7 @@ func TestTheHoursAfterTheFirstReviewReadTheStatusHistoryBeforeObservations(t *te
 		statusAt(hour(9), "done").
 		observeString("phase", hour(12), "done")
 
-	row := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll).fact(t, "INFRA-1")
+	row := windowOf(fixture(hour(-24), hour(24), issue), seriescut.ScopeAll).fact(t, "INFRA-1")
 	if row.ImplementingHoursAfterFirstReview != 2 {
 		t.Errorf("implementing hours after the first review = %g, want 2: the issue was in in_progress from hour 4 to hour 6, after the review at hour 3",
 			row.ImplementingHoursAfterFirstReview)
@@ -191,7 +192,7 @@ func TestAFilingUnderAGrandchildOfTheFilersRootIsInTheTree(t *testing.T) {
 		{Key: "INFRA-3", At: hour(10), Filer: legion.SessionTitle{Role: "architect", Issue: "INFRA-1"}, Parent: "INFRA-2", Ancestors: nil},
 	}
 
-	filed := windowOf(population, ScopeAll).filed
+	filed := windowOf(population, seriescut.ScopeAll).filed
 
 	if len(filed) != 1 {
 		t.Fatalf("filed rows = %d, want 1", len(filed))

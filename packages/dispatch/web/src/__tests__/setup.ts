@@ -287,6 +287,13 @@ afterEach(() => setDispatchOrigins([]));
 // `<Timestamp>` would tick. `clearTimeout` clears a timer of either clock (measured on Bun 1.4.4),
 // so this reset needs no place relative to the clock restore below.
 afterEach(resetTimestampTick);
+// The window's scroll outlives the row that scrolled it: run after `components/`, `delivery/` and
+// `evals/` in one process, two `IssuesTable` rows started with `window.scrollY` at 32, and a List's
+// box, which counts the scroll into the room under it (`table-layout.ts`), fitted 32 px short.
+// Each row starts at the top.
+afterEach(() => {
+  window.scrollTo(0, 0);
+});
 // What a page records about itself outlives the test that drew the page, and is that test's
 // alone: where the page's own place-keeping last left the window (`readers-place.ts`), which a
 // row whose own scroll puts the window there would read as the page's. Each record that a part of

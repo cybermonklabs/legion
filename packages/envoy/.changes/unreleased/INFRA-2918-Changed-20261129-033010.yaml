@@ -1,0 +1,34 @@
+kind: Changed
+body: |-
+  The eval list states each series' first day, before which a range reads "no data", from a stored
+  first day (`eval_days_firsts`, the earliest day of each key's day rows of all repositories by
+  owner, eval, writer, deploy repository and series), which triggers on `eval_days` keep in the
+  statement that writes, deletes or moves the rows, where it probed the day rows once for each
+  series, key and deploy repository: about a third of the database time on a seed at a quarter of
+  INFRA's size. The read of the open P0 issues descends from the P0 issues through a probe of
+  `issues_parent_key` for each issue it reaches, where the planner hashed every issue whose priority
+  is null, a scan of `issues` on every read. The answers are the same to the last byte. The live
+  views' hub no longer reads every view again when its event feed stands, as it has since #2406,
+  only the views an event can move, and an architecture import marks only the views that read
+  components. An eval keyed by its deploy repository stores its figures in the project's union cut
+  alone (`deploy_repo` `*`), the one cut every read of it looks up, where each write also folded and
+  stored a copy under the deploy repository itself, which no read answered from: half the range rows
+  a page of production-job writes upserted. A stored row of that shape an earlier release left is
+  deleted when a write, the figures walk or a rebuild next covers its days. The stored range
+  figures read each quantile from a rank index of their series rather than a selection across every
+  day of the range, and fold each series from that series' own parts of the range's days, where each
+  series' fold passed over the parts of every other series and cut. The eval day-row refresher
+  keeps each pull request's resolved attribution candidates in `delivery_attribution` with a stamp
+  of every input it read (the pull request's sources, the external links that can credit it and
+  the version of each issue they name), and
+  walks the candidates again only where the stamp moved, the row is missing or the read fails, so a
+  page of production-job writes walks none; the pull request, issue and link rows stay the truth. A
+  delivery settings change that moves deploy cards alone, such as a staging job renamed under a
+  standing production rule, rewrites the moved cards' rows from the push runs and the projects their
+  stored members name, where it read every pull request with its attribution and built every eval's
+  rows of every day. A settings rewrite takes the changes of issues' facts and filings that land
+  while it runs at checkpoints after its reads and before its publication, and writes their Legion
+  days at once, where it applied them only after its publication.
+time: 2026-11-29T03:30:10.000000000Z
+custom:
+    Issue: INFRA-2918

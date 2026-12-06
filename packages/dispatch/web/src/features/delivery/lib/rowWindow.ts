@@ -1,12 +1,12 @@
 /**
  * Windowing for a list whose rows are not all the same height: the Agents page's rows, each of
  * which expands into a conversation (`features/agents/AgentsPage.tsx`), the one list that reads
- * this module; the Delivery list is windowed by the shared table's virtualizer (`DataTable`). A
- * row that grows a conversation inside it cannot be counted by arithmetic. Here a row is as tall
- * as the page last measured it, and a row nothing has measured yet is taken to be `estimate`
- * tall, so the list has a length - and a scrollbar - before a single row is drawn. Pure: no
- * React. The caller draws the rows this answers with, measures them, and hands the heights back
- * (`withMeasuredHeights`).
+ * this module; the merge timeline's pull-request list (`PRList`) is windowed by the shared table's
+ * virtualizer (`DataTable`). A row that grows a conversation inside it cannot be counted by
+ * arithmetic. Here a row is as tall as the page last measured it, and a row nothing has measured
+ * yet is taken to be `estimate` tall, so the list has a length - and a scrollbar - before a single
+ * row is drawn. Pure: no React. The caller draws the rows this answers with, measures them, and
+ * hands the heights back (`withMeasuredHeights`).
  *
  * Two rules are INFRA-812's D1. The list draws the rows the screen holds and `OVERSCAN_ROWS`
  * either side, and it draws every row the person has opened wherever that row has scrolled to:

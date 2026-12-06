@@ -52,6 +52,8 @@ requests at a broker the caller runs, as the secrets broker's docs rig
 publisher on for a driver that proves what a delivery writes. It is the rig's
 own variable because a shell's `NATS_URLS` is the Envoy listener's, and a server
 that took it would publish test notifications where real sessions receive them.
+It names one server, which one stack owns: a bus run of more than one worker
+names none, and each of its stacks starts a bus of its own (stacks, below).
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated
@@ -225,6 +227,33 @@ going through before the stall and waiting during it, and `<dir>`'s library in
 its memory map. A server short of any of them fails the row, naming what it
 lacks.
 
+`DISPATCH_E2E_PG_STATEMENT_LOG`, an absolute directory, makes the binaries
+provider start each stack's server with Postgres's statement log on, in
+jsonlog, at `stack-<i>/postgres.json` under it: every statement with its
+duration and the parameters it was bound with, as
+`packages/envoy/internal/dispatch/evals/evalbench/job.sh` logs the bench's
+Postgres. k28's row (`e2e/evals-admission.bus.e2e.ts`) reads it when
+`EVALS_K28_MEASURE_CMD` names `e2e/k28-measure.sh` and a `measure` binary
+(`go build ./internal/dispatch/evals/evalbench/measure` in `packages/envoy`):
+for each chart's items view, the script starts a server of its own on the
+stack's database and `evalbench measure items` replays that view's first read
+under `explain (analyze, buffers)`, against 150 ms at 84 days with a compare
+range and 60 ms at 28 days without one. Dispatch refuses to start a process
+beside a live one that signs with other keys, so the run also sets
+`DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY`, from which the stack's server and the
+script's derive one cookie key. The statement log is off by default, since
+every statement of the run then writes a line; the image provider refuses it.
+
+```bash
+cd packages/dispatch
+(cd ../envoy && go build -o "$TMPDIR/measure" ./internal/dispatch/evals/evalbench/measure)
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
+  DISPATCH_E2E_PG_STATEMENT_LOG="$TMPDIR/pglog" \
+  DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY="$(openssl rand -hex 32)" \
+  EVALS_K28_MEASURE_CMD="bash $PWD/e2e/k28-measure.sh --measure $TMPDIR/measure" \
+  bun run e2e:bus -- --grep '@evals k28'
+```
+
 A run of more than one worker is one stack per worker, each with a Postgres, a
 file-store bucket, ports and, in a bus run, a bus of its own, so six variables
 that name one of those are refused before anything starts:
@@ -233,8 +262,9 @@ that name one of those are refused before anything starts:
   harness hands its servers and its psql,
 - `DISPATCH_E2E_NATS_URLS`, because each stack of a bus run runs its own
   JetStream server, whose stream and buckets that stack's server and fake
-  listener read, so one bus would hand every stack's listener the other
-  stacks' frames,
+  listener read and whose durables that server binds: on one bus the first
+  server would hold the durables, the other stacks' intakes would deliver
+  nothing, and every stack's listener would read the other stacks' frames,
 - `PLAYWRIGHT_BASE_URL`, because a deployed run has one server every stack
   would share,
 - `DISPATCH_E2E_REUSE_SERVERS`, because the servers a person started are one
@@ -245,8 +275,10 @@ that name one of those are refused before anything starts:
 
 Run instead a Postgres provider with those six unset: `DISPATCH_E2E_PG_BIN`, a
 directory holding `initdb` and `pg_ctl`, or `DISPATCH_E2E_PG_IMAGE`, each of
-which is a Postgres per stack. The other way is one worker, which the config
-defaults to and the one case that takes a `DATABASE_URL`.
+which is a Postgres per stack; a bus run starts each stack's bus itself
+(`e2e/harness-bus.ts`), its store under the stack's `worker-<i>` directory.
+The other way is one worker, which the config defaults to and the one case
+that takes a `DATABASE_URL` or a `DISPATCH_E2E_NATS_URLS`.
 `e2e/global-setup.ts` refuses the run before it starts anything, naming the
 variable and the reason, so you meet a sentence rather than an `EADDRINUSE`.
 The refusal is the harness's own rule, not one caller's habit: a run of more
@@ -333,6 +365,7 @@ DISPATCH_E2E_WEB_DIST_B=<dir>/web bun run e2e:multiprocess -- two-builds.multipr
 Before any row, the spec reads the pair file by file (`e2e/two-builds-pair.ts`) and says what it is, in the log and in an annotation of each row.
 It is one build where B's web dist holds the same files with the same bytes as A's, and two builds otherwise, with each direction's witnesses: the lazily loaded files only the outgoing build of a roll holds.
 The walk and focus rows run either kind.
+A page of a build without the Evals tab, as a release before it is, reads its own Delivery and Pipeline pages at `/delivery` and `/pipeline` and opens none of the routes only a build with the tab has (`/projects/:key/evals`, `/evals`, `/projects/:key/settings`); the row's annotations name each route it left out.
 The roll rows stop every process of one build under a tab of that build, and the tab then loads each of its lazy files from the process left.
 A direction with no witness cannot show that the survivor answered the outgoing build's own files, so where the pair lacks one either way, the retention rows run the roll again with B serving the newest earlier release that holds witnesses both ways with A.
 `bun e2e/tools/retention-pair.ts --a <A's web dist> --b <B's web dist> --out <dir>` finds that release.
@@ -363,10 +396,11 @@ It exits 0 when both tests pass with their forced timeout fired, 1 when both fai
 
 ## Projects
 
-The suite has sixteen projects. `chromium` runs every spec except the two plain-HTTP specs,
-the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the one `chromium-bus`
-takes (below) and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the
-last two projects of the list run.
+The suite has seventeen projects. `chromium` runs every spec except the two plain-HTTP specs,
+the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the two `chromium-bus`
+takes (below), the one `chromium-k21` takes and the stubbed layer's own
+(packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the last two projects of the
+list run.
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the
 test's or its `test.describe`'s title). A phone width is one under 768 px. A test takes the tag
 only where the phone can change what it asserts: its layout, touch (`e2e/touch.ts`), a surface
@@ -421,7 +455,16 @@ upstream once a page has closed. `chromium-plain-http-sign-out` runs the sign-ou
 `e2e/keyed-writes.e2e.ts` on that same origin, where the browser has no `navigator.locks`, so a
 tab holds the person's writes for another tab's sign-out on a renewed lease rather than on that
 tab's lock.
-The last three projects run the rows whose claim is a wall-clock time, with the machine to
+`chromium-k21` runs every row of the specs that read the documents of check k21 from the
+directory `EVALS_K21_DIR` names, `e2e/evals-declared-k21.e2e.ts` today (`k21SpecNames` in
+`e2e/configurations.ts`, which `e2e/__tests__/k21-specs.test.ts` holds to the specs that read
+that variable), in Chromium. The documents are four evals' chart declarations and readings,
+which are private: this repository never holds them and no CI run has them, so these rows are a
+project of their own, which no CI leg names, and the rest of k21's rows, in
+`e2e/evals-declared.e2e.ts`, stay in `chromium`. A run of it names the directory a build-farm
+Job staged the documents in: `EVALS_K21_DIR=<directory> bun run e2e -- --project=chromium-k21`.
+It is in the default selection, where its rows fail naming the unset variable.
+The three `-alone` projects run the rows whose claim is a wall-clock time, with the machine to
 themselves: `chromium-alone` runs `e2e/heavy-bodies.e2e.ts` and `e2e/nested-directive.e2e.ts`
 (a card draws without holding the main thread for a second)
 and `e2e/agent-workspace-timing.e2e.ts` (a sleeping live view of an ordinary conversation comes
@@ -443,19 +486,25 @@ workspace budget check, use
 `bun run e2e -- --project=chromium-alone e2e/agent-workspace-budget.e2e.ts --workers=1`.
 Use `--project=<name>` because the option takes multiple values and would read the file after
 a space as a second project name.
-`chromium-bus` runs `e2e/answer-parties.bus.e2e.ts`, the rows whose claim is a delivery the
-server's outbox makes, which runs only for a server that has NATS: an answer reaching each agent
+`chromium-bus` runs the bus specs (`busSpecPattern` in `e2e/configurations.ts`), the rows whose
+claim rests on what the server does only where it has NATS. `e2e/answer-parties.bus.e2e.ts`
+holds the ones whose claim is a delivery the server's outbox makes: an answer reaching each agent
 its text names, an agent the answer named getting the next reply in the ask's thread, and the
 writing list's answer box (`BUS_BOXES`, `e2e/writing-boxes.ts`), whose answer is held to the copy
-its party gets and which `e2e/writing-surfaces.e2e.ts` therefore leaves out. A run of that
+its party gets and which `e2e/writing-surfaces.e2e.ts` therefore leaves out.
+`e2e/evals-admission.bus.e2e.ts` holds the ones that feed Dispatch's Legion intake a daemon's
+state lane over the bus (`requireNats` in `e2e/legion-state-feed.ts`, and
+`e2e/__tests__/nats-specs.test.ts` holds each spec that calls it to a bus file). A run of that
 project is a bus run: `globalSetup` gives each stack a natsd of its own before its harness
 (`e2e/harness-bus.ts`; `natsd` of `DISPATCH_E2E_BROKER_BIN_DIR` where that is set, otherwise one
 it builds into `packages/envoy/out/dispatch-e2e-bus`), whose address the stack carries as
-`DISPATCH_E2E_NATS_URLS` for its server and its fake Envoy, which reads the frames the outbox
-publishes (`GET /__fixture/bus-frames`, 409 on a listener started with no bus). A bus changes the
-server for every row of its stack, so the project sets `default: false`, `workers: 1` and
-`retries: 0`, and a run that names it beside another project is refused before anything starts.
-`bun run e2e:bus` runs it; CI runs it as a leg of the alone job.
+`DISPATCH_E2E_NATS_URLS` for its server, for its fake Envoy, which reads the frames the outbox
+publishes (`GET /__fixture/bus-frames`, 409 on a listener started with no bus), and for a row's
+state feed. A bus changes the server for every row of its stack, so the project sets
+`default: false`, `workers: 1` and `retries: 0`, and a run that names it beside another project
+is refused before anything starts, while a row of it in any other run fails by name: the read of
+the frames answers 409, and `requireNats` names the variable. `bun run e2e:bus` runs it; CI runs
+it as a leg of the alone job.
 `bun run e2e:install` installs all three browsers.
 
 ## The Playwright configuration
@@ -668,11 +717,13 @@ spec in this directory, so the ignore is what keeps this file to its own two pro
 Every project that runs as wide as the run's own workers.
 
 `chromium`:
-The desktop half of the pair: every row of the suite except the three kinds this project is
+The desktop half of the pair: every row of the suite except the four kinds this project is
 not the one for. A `@phone-only` row has no desktop case to make, the one row of
-`delivery-live.e2e.ts` that `webkit-iphone` owns has none either, and a row whose claim is a
-delivery the outbox makes over a bus is in a file of its own that this project's
-`testIgnore` holds (`busSpecPattern`, e2e/configurations.ts), which `chromium-bus` runs.
+`delivery-live.e2e.ts` that `webkit-iphone` owns has none either, a row whose claim rests on
+a bus - a delivery the outbox makes over it, or what the Legion intake makes of a state lane
+fed over it - is in a file of its own that this project's `testIgnore` holds
+(`busSpecPattern`, e2e/configurations.ts), which `chromium-bus` runs, and a row that reads
+the private documents of check k21 is in a file `chromium-k21` runs (`k21SpecPattern`).
 
 `webkit`:
 WebKit runs the rows a WebKit decision can change, and nothing else: it selects by the
@@ -740,8 +791,8 @@ Unpin holds the focus hands the focus into no other card, whose card the Pinned 
 away, its row that a date the reader gives the search bar's Updated since is their press,
 whose box the date takes away, its row that a Snooze pick in the reading column's head
 takes none of the reader's next keys as text, whose Snooze the snoozed row takes away, its
-row that clear brush window pressed with the Window control scrolled out of sight scrolls
-the Delivery page nothing, whose button the cleared brush takes away and whose landing each
+row that clear brush window pressed with the merge timeline toggle scrolled out of sight
+scrolls the Evals tab nothing, whose button the cleared brush takes away and whose landing each
 engine scrolls into view its own way, its row that a bulk Dismiss deep in the Inbox's list
 hands the focus to the row now at the marked row's place in sight, whose bar and rows the
 Dismiss takes away, its row that a bulk action that takes the marked rows out of the project
@@ -783,13 +834,13 @@ The following tester rows are in `table-controls` and `table-controls-interactio
 The rows the round-25 tester pinned, each measured in this engine: the
 rows that the issue header's Status list keeps the option its arrows mark active inside its
 box, that a second Enter on the held Snooze selected asks leaves the focus where the pick
-alone puts it, that the Delivery page's Filter panel and the Inbox's Type list draw no count
-before the read they count answers, that a Move with only closed issues marked keeps no
+alone puts it, that the Evals tab's merge timeline Filter panel and the Inbox's Type list draw
+no count before the read they count answers, that a Move with only closed issues marked keeps no
 press live, that each chip Tab reaches in the Inbox's Filter panel stands wholly inside it,
 and that taking off the Inbox's only narrowing at 390 leaves the focus on a control in sight.
 The rows the round-26 tester pinned, each measured in this engine: the
 rows that the shared list keeps the option it marks active inside its box when a typed word
-narrows it and when Enter ticks a value, that the Delivery page's session-groups editor, the
+narrows it and when Enter ticks a value, that the Evals tab's session-groups editor, the
 project List's Claimed by and header filters and an Inbox card's Reaches draw no count before
 the read they count answers, that a double click on a marked row's held control and the List
 bar's partly cut landing leave the focus where it belongs, and that a Board move whose dry run
@@ -830,9 +881,10 @@ pressed button; and Outline pressed while its menu is open, the press taking no 
 Safari's takes none, so the sheet's Escape reads where this engine leaves the focus.
 Without a `testMatch` the project would see every spec in this directory, so it names the
 same `testIgnore` as `chromium`: no tagged row may sit in a plain-HTTP, multiprocess,
-clock-read or bus spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone` alone. That ignore
-keeps the clock-read files in `aloneProjects` in `e2e/playwright.config.ts`. The other
-parallel projects that name the ignore also leave these files out.
+clock-read, bus or k21 spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone` alone. That
+ignore keeps the clock-read files in `aloneProjects` in `e2e/playwright.config.ts`, the bus
+specs in `chromium-bus` and the k21 specs in `chromium-k21`. The other parallel projects that
+name the ignore also leave these files out.
 
 `webkit-iphone`:
 The live view's phone layout (its keyboard cap, gutter and scroll locks), its model
@@ -925,13 +977,13 @@ The following tester rows are in `table-controls` and `table-controls-interactio
 The rows the round-25 tester pinned, each measured in this engine: the
 rows that the issue header's Status list keeps the option its arrows mark active inside its
 box, that a second Enter on the held Snooze selected asks leaves the focus where the pick
-alone puts it, that the Delivery page's Filter panel and the Inbox's Type list draw no count
-before the read they count answers, that a Move with only closed issues marked keeps no
+alone puts it, that the Evals tab's merge timeline Filter panel and the Inbox's Type list draw
+no count before the read they count answers, that a Move with only closed issues marked keeps no
 press live, that each chip Tab reaches in the Inbox's Filter panel stands wholly inside it,
 and that taking off the Inbox's only narrowing at 390 leaves the focus on a control in sight.
 The rows the round-26 tester pinned, each measured in this engine: the
 rows that the shared list keeps the option it marks active inside its box when a typed word
-narrows it and when Enter ticks a value, that the Delivery page's session-groups editor, the
+narrows it and when Enter ticks a value, that the Evals tab's session-groups editor, the
 project List's Claimed by and header filters and an Inbox card's Reaches draw no count before
 the read they count answers, and that a double click on a marked row's held control and the
 List bar's partly cut landing leave the focus where it belongs.
@@ -979,6 +1031,15 @@ The keyed write path's sign-out rows on that same plain-HTTP origin, which is no
 context, so the browser has no `navigator.locks`: there a tab holds the person's writes for
 another tab's sign-out on the lease that tab renews (`SIGN_OUT_RENEW_MS`,
 `SIGN_OUT_LEASE_MS`), which a secure context never reaches.
+
+`chromium-k21`:
+The rows that read the private documents of check k21 a build-farm Job stages in
+`EVALS_K21_DIR` (`k21SpecNames`, e2e/configurations.ts, which says why they are a project of
+their own): every row of those files, in Chromium, and in no other project, since the four in
+`parallelProjects` that name a `testIgnore` ignore them (`parallelIgnores` in
+`e2e/playwright.config.ts`). It stays in the default selection, where its rows fail by naming
+the unset variable; no CI leg names it, since no CI run holds the documents, and a Job that
+stages them runs it by name (`--project=chromium-k21`).
 
 `aloneProjects`:
 The projects a command names: the rows whose claim is a wall-clock time, with the machine to
@@ -1040,20 +1101,24 @@ should be red. `multiprocessProjects` (the paragraph of `multiprocessProjects`) 
 
 `busProjects`:
 The project whose stack runs a bus (`busProjectNames`, e2e/configurations.ts): the rows whose
-claim is a delivery Dispatch's outbox makes, which runs only where the server has NATS.
-`e2e/global-setup.ts` sees it among the run's projects and has the pool start a JetStream
-server for each stack before its harness (e2e/harness-bus.ts), and hands the stack its address
-as `DISPATCH_E2E_NATS_URLS`, which e2e/run-server.sh gives the server as its `NATS_URLS` and
-e2e/fake-envoy.ts reads its frames from. A bus changes the server for every row of the run, so
-that hook refuses a run that selects this project beside any other, and every project in `parallelProjects` (`e2e/playwright.config.ts`)
-that would otherwise see its files ignores them (`busSpecPattern`).
+claim rests on what the server does only where it has NATS - a delivery Dispatch's outbox
+makes, and what its Legion intake makes of a state lane a row feeds it
+(e2e/legion-state-feed.ts). `e2e/global-setup.ts` sees it among the run's projects and has the
+pool start a JetStream server for each stack before its harness (e2e/harness-bus.ts), and
+hands the stack its address as `DISPATCH_E2E_NATS_URLS`, which e2e/run-server.sh gives the
+server as its `NATS_URLS`, e2e/fake-envoy.ts reads its frames from and a row's state feed
+publishes to (`requireNats`). A bus changes the server for every row of the run, so that hook
+refuses a run that selects this project beside any other, and every project in
+`parallelProjects` (`e2e/playwright.config.ts`) that would otherwise see its files ignores them
+(`busSpecPattern`).
 `default: false`, so a run that names no project holds no row of it, and `bun run e2e:bus`
 names it; Desktop Chrome, the configuration `chromium` runs the rest of the suite in. `workers:
 1`, which is one stack and one bus: each row reads the frames of one fake listener, and two
 rows on one stack would empty each other's frames as they empty each other's database.
 `retries: 0`, against the one retry the run takes on CI: a delivery these rows read missing
 once and present on a second attempt is a copy the outbox lost or sent late, which is the
-defect they exist to find, and a retry would report it `flaky` and leave the run green.
+defect they exist to find, and a retry would report it `flaky` and leave the run green. It is
+the project's, so the rows that feed the Legion intake take no retry either.
 
 `VISUAL_CAPTURE`:
 `--disable-partial-raster`, on both visual projects: Chromium then draws every tile it redraws

@@ -588,13 +588,14 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   // the focus the row it presses, which it marks active. The host's pick that answers it can draw
   // the Clear foot over the bottom of the box - the first tick drew it over lab-07 in the project
   // List's Labels filter - or move the option, as a host that lists the picked values first does
-  // (the Delivery page's facets): a tick took acme/r06 to the top of a box scrolled 83 px, and the
-  // untick took it back below what the box showed. Clear keeps active the option it finds active.
-  // Where that option is picked, such a host moves it from the top back to its own place, which
-  // can stand below what the box shows. Neither answer need come in a commit of the list's own:
-  // the host applies the pick in its own time, the Delivery page's through the address. So the
-  // list waits for the commit in which the host's pick holds the value otherwise, or holds nothing
-  // after Clear, which draws the foot and the order that come with it, and shows the option then.
+  // (the facets of the Evals tab's merge timeline): a tick took acme/r06 to the top of a box
+  // scrolled 83 px, and the untick took it back below what the box showed. Clear keeps active the
+  // option it finds active. Where that option is picked, such a host moves it from the top back to
+  // its own place, which can stand below what the box shows. Neither answer need come in a commit
+  // of the list's own: the host applies the pick in its own time, the merge timeline's through the
+  // address. So the list waits for the commit in which the host's pick holds the value otherwise,
+  // or holds nothing after Clear, which draws the foot and the order that come with it, and shows
+  // the option then.
   //
   // A pointer's press of a row ticks or unticks it as well, and marks it active, but scrolls
   // nothing: the reader picks among the rows the box shows, and a scroll moves those rows under

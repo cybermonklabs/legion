@@ -1,24 +1,18 @@
 /** Live seeds and control measurements shared by the two real-stack table-controls specs. */
 import { expect, type Locator, type Page } from "@playwright/test";
 import { seedAgents } from "./agents";
-import { seedDeliveryFixture } from "./delivery-seed";
+import { seedDeliveryFixture, TIMELINE_FIXTURE_QUERY } from "./delivery-seed";
 import { sql } from "./psql";
 import { MORE_CHIPS } from "./table-controls";
 
-/** The window the delivery fixture's two pull requests were merged in, with the list drawn. */
-export const DELIVERY_WINDOW = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
-
-/** The seed the Agents and Delivery surfaces are read over.
+/** The seed the Agents and Evals merge timeline surfaces are read over.
  *
- *  The Delivery page's freshness rows are pinned to the verdict a reconcile pass reaches here,
- *  as `delivery.e2e.ts` and `review-seed.ts` pin them. The fake GitHub holds no App
- *  installation for acme/widgets, so every pass the server runs on its own five-minute tick
- *  fails with exactly the error written below, and the page's live socket carries that error to
- *  the PRs, Deploy runs and PR CI rows. Unpinned, a pass that landed between two reads moved
- *  the first row with no act of the row's own: at 1440x900 the Source freshness block grew from
- *  one line to two, 16 px to 36 px, between the narrowing's read and the panel's read, and the
- *  first row went from 681 px to 701 px. With the verdict written here, the page shows the same
- *  rows whether or not a pass has run. */
+ *  The Evals tab's freshness rows are pinned to the verdict a reconcile pass reaches here, as
+ *  `delivery.e2e.ts` and `review-seed.ts` pin them. The fake GitHub holds no App installation for
+ *  acme/widgets, so every pass the server runs on its own five-minute tick fails with exactly the
+ *  error written below, and the page's live socket carries that error to the PRs, Deploy runs and
+ *  PR CI rows. With the verdict written here, the page shows the same rows whether or not a pass
+ *  has run. */
 export async function seedRealStackSurfaces(): Promise<{
   deliveryQuery: string;
   issue: string;
@@ -27,11 +21,10 @@ export async function seedRealStackSurfaces(): Promise<{
   const issue = await seedAgents();
   await seedDeliveryFixture();
   await sql(
-    `UPDATE delivery_settings
-       SET last_error = 'the GitHub App is not installed on acme/widgets'
-     WHERE singleton`
+    `UPDATE project_deploy_sources
+       SET last_error = 'the GitHub App is not installed on acme/widgets'`
   );
-  return { deliveryQuery: DELIVERY_WINDOW, issue, project: "CORE" };
+  return { deliveryQuery: TIMELINE_FIXTURE_QUERY, issue, project: "CORE" };
 }
 
 /** The boxes of the control row `row`, the row's own among them, that a reader can scroll

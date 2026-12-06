@@ -28,10 +28,11 @@ import (
 // If-None-Match is read as RFC 9110 §13.1.2 reads it, and the version read answers a quoted tag
 // and a 304 for each form whose bytes it sends itself. The route tour's subtest conditional-reads
 // reads every route the tour walks through requireConditionalReads.
-// TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the two rows marked OfINFRA979 that carry an
-// ETag, and TestTheFourINFRA979ReadsOfR3CarryNoETag the four that carry none: the tour leaves
-// those rows out. No test of this file reads the test hooks' /api/v2/_test GET mounts, which the
-// layer serves as it serves every other /api/v2 GET.
+// The tour leaves out the sixteen GET rows marked OfINFRA979, so two tests read them:
+// TestTheTwelveINFRA979ReadsAnswerAnETagOrNoneAsTheirRowsSay the seven that carry an ETag and five
+// that name NoETag, and TestTheFourINFRA979ReadsOfR3CarryNoETag the four whose computed_at is the
+// clock. No test of this file reads the test hooks' /api/v2/_test GET mounts, which the layer
+// serves as it serves every other /api/v2 GET.
 
 // routeCacheControls are the /api/v2 GET routes whose JSON answer carries a Cache-Control its
 // handler sets, each with that value, which the layer keeps rather than its own
@@ -198,19 +199,44 @@ func whereTheAnswerMoved(first, again []byte) string {
 		first[from:min(at+60, len(first))], again[from:min(at+60, len(again))])
 }
 
-// TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the two /api/v2 GET rows marked OfINFRA979 that
-// name no NoETag as the route tour's conditional-reads reads every route it walks: the tour leaves
-// those rows out, and the other four GET rows marked OfINFRA979 name NoETag
-// (TestTheFourINFRA979ReadsOfR3CarryNoETag).
-func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
+// TestTheTwelveINFRA979ReadsAnswerAnETagOrNoneAsTheirRowsSay reads the /api/v2 GET rows marked
+// OfINFRA979 but the four TestTheFourINFRA979ReadsOfR3CarryNoETag reads, as the route tour's
+// conditional-reads reads every route it walks: the tour leaves those rows out. Seven name no
+// NoETag, so each answers a strong ETag of its bytes and a 304 to a read naming it. Five name
+// NoETag, since each answer holds a time that moves with the clock (each row's reason), so none
+// carries an ETag and a read naming If-None-Match: * answers 200. Each row is held to the kind its
+// line names first, so a row that gains or loses its reason fails here rather than being read the
+// other way.
+func TestTheTwelveINFRA979ReadsAnswerAnETagOrNoneAsTheirRowsSay(t *testing.T) {
 	t.Parallel()
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	seedLegionProjects(t, handler, "CONDREAD")
 	nameLegionDaemon(t, handler, "CONDREAD", "http://legion-condread.internal:13370")
+	// Delivery is on from one source, whose run 302 ships no pull request and so counts for the
+	// project whose source reads its repository: the timeline and the run's drill-down answer 200.
+	putDeploySources(t, database, "CONDREAD", true, deployRunSource("acme/condread"))
+	deployRunIn(t, database, "acme/condread", 302, time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC))
+	// One eval, so its own read and its items answer 200.
+	registerLastSeries(t, handler, "CONDREAD", "steps", []string{"queue"}, chartList())
+	// The layout's window is named, so a UTC midnight between its reads moves none of its days.
+	window := "?from=2020-01-01T00:00:00Z&to=2020-01-08T00:00:00Z"
 	routes := served.routes()
-	for _, read := range []struct{ pattern, target string }{
-		{"/api/v2/projects/{key}/legion/daemon", "/api/v2/projects/CONDREAD/legion/daemon"},
-		{"/api/v2/settings/delivery", "/api/v2/settings/delivery"},
+	for _, read := range []struct {
+		noETag          bool
+		pattern, target string
+	}{
+		{false, "/api/v2/projects/{key}/legion/daemon", "/api/v2/projects/CONDREAD/legion/daemon"},
+		{false, "/api/v2/settings/delivery", "/api/v2/settings/delivery"},
+		{false, "/api/v2/projects/{key}/evals-layout", "/api/v2/projects/CONDREAD/evals-layout" + window},
+		{false, "/api/v2/projects/{key}/production-events", "/api/v2/projects/CONDREAD/production-events"},
+		{false, "/api/v2/projects/{key}/deploy-runs/{id}", "/api/v2/projects/CONDREAD/deploy-runs/302?repo=acme/condread"},
+		{false, "/api/v2/projects/{key}/legion/read", "/api/v2/projects/CONDREAD/legion/read"},
+		{false, "/api/v2/projects/{key}/settings/delivery", "/api/v2/projects/CONDREAD/settings/delivery"},
+		{true, "/api/v2/evals", "/api/v2/evals"},
+		{true, "/api/v2/projects/{key}/evals", "/api/v2/projects/CONDREAD/evals"},
+		{true, "/api/v2/projects/{key}/evals/{slug}", "/api/v2/projects/CONDREAD/evals/steps"},
+		{true, "/api/v2/projects/{key}/evals/{slug}/items", "/api/v2/projects/CONDREAD/evals/steps/items"},
+		{true, "/api/v2/projects/{key}/timeline", "/api/v2/projects/CONDREAD/timeline"},
 	} {
 		t.Run(read.pattern, func(t *testing.T) {
 			index := slices.IndexFunc(routes, func(route apiRoute) bool {
@@ -223,6 +249,9 @@ func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 			if !route.OfINFRA979 {
 				t.Fatalf("GET %s is no row of the INFRA-979 tree, so the route tour reads it", read.pattern)
 			}
+			if named := route.Shape.NoETag != ""; named != read.noETag {
+				t.Fatalf("GET %s names NoETag %q, want a reason %t", read.pattern, route.Shape.NoETag, read.noETag)
+			}
 			held := requireConditionalReads(t, route, func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
 				return listRead(t, handler, read.target, listReadOptions{gzip: gzip, etag: ifNoneMatch})
 			})
@@ -233,14 +262,14 @@ func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 	}
 }
 
-// TestTheFourINFRA979ReadsOfR3CarryNoETag reads the four /api/v2 GET rows marked OfINFRA979 that
-// name NoETag, which the route tour leaves out with the rest of those rows: the delivery timeline,
-// measures and pipeline and the Legion board. Each answer holds computed_at (the timeline's
-// measures.computed_at), the moment its handler computed it, so it moves with the clock: no two
-// reads send the same bytes, and a tag of them would answer no 304 and cost the layer its hold and
-// its hash on every read. The test holds that each row names NoETag, that two reads of it a while
-// apart both answer 200 with no ETag, and that their computed_at differs, which is the reason the
-// row names.
+// TestTheFourINFRA979ReadsOfR3CarryNoETag reads four of the nine /api/v2 GET rows marked
+// OfINFRA979 that name NoETag, which the route tour leaves out with the rest of those rows: the
+// delivery timeline, measures and pipeline and the Legion board, the four whose answer holds
+// computed_at (the timeline's measures.computed_at), the moment its handler computed it, so it
+// moves with the clock: no two reads send the same bytes, and a tag of them would answer no 304
+// and cost the layer its hold and its hash on every read. The test holds that each row names
+// NoETag, that two reads of it a while apart both answer 200 with no ETag, and that their
+// computed_at differs, which is the reason the row names.
 func TestTheFourINFRA979ReadsOfR3CarryNoETag(t *testing.T) {
 	t.Parallel()
 	// readsApart is how long each route's second read waits after its first. The four handlers

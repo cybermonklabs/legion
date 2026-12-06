@@ -3,12 +3,15 @@ package delivery
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -360,9 +363,9 @@ const attributionCandidateBound = 25
 // request's URL, or those whose link is the GitHub issue one citation names — rank by key in byte
 // order (`collate "C"`), as do the statements that order the candidates again, so two databases
 // holding the same links rank them alike whatever order the links were stored in: the first held
-// candidate is the pull request's issue, and ResolvedCandidates returns the whole answer. The
-// union's arms are written in that ranked order, so the text reads as the list at the top of this
-// file reads.
+// candidate is the pull request's issue, and the evals' owner keys carry the whole answer in its
+// order (ResolvedCandidates, evals/delivery_days.go, attributionListOf). The union's arms are
+// written in that ranked order, so the text reads as the list at the top of this file reads.
 // The two link sources compare URLs lowercased on both sides: GitHub's owner and repository names
 // are case-insensitive, its answers spell them as their owners do (`Acme/Widgets`), and Dispatch
 // stores an issue's GitHub link lowercased (refs.ExternalRepo) or as a person typed it
@@ -511,12 +514,21 @@ order by c.n, c.key collate "C"`
 
 // attributionRowColumns are a stored row's own columns, aliased src, which the two statements over
 // stored rows read the candidates from (attributionBatchQuery, resolvedCandidatesQuery).
-var attributionRowColumns = attributionColumns{
-	URL: "src.url", TitleKeys: "src.attribution_title_keys", CitedIssues: "src.attribution_cited_issues",
-	BranchKeys: "src.attribution_branch_keys", CommitKeys: "src.attribution_commit_keys",
-	BodyTrailerKeys: "src.attribution_body_trailer_keys", CommitTrailerKeys: "src.attribution_commit_trailer_keys",
-	Repo: "src.repo", Number: "src.number", From: "batch src cross join lateral",
-	CitedKeys: "h.keys", CitedNs: "h.ns",
+var attributionRowColumns = func() attributionColumns {
+	c := storedAttributionColumns("src")
+	c.Repo, c.Number, c.From = "src.repo", "src.number", "batch src cross join lateral"
+	c.CitedKeys, c.CitedNs = "h.keys", "h.ns"
+	return c
+}()
+
+// storedAttributionColumns is the columns attributionCandidates reads of the delivery_pull_requests
+// row alias: its URL and its six stored inputs.
+func storedAttributionColumns(alias string) attributionColumns {
+	return attributionColumns{
+		URL: alias + ".url", TitleKeys: alias + ".attribution_title_keys", CitedIssues: alias + ".attribution_cited_issues",
+		BranchKeys: alias + ".attribution_branch_keys", CommitKeys: alias + ".attribution_commit_keys",
+		BodyTrailerKeys: alias + ".attribution_body_trailer_keys", CommitTrailerKeys: alias + ".attribution_commit_trailer_keys",
+	}
 }
 
 // attributionRowTerms is the terms the two statements over stored rows splice after their batch
@@ -614,9 +626,10 @@ func resolvedCandidatesQuery(renames refs.Renames) string {
 // repository (canonical), and reads the heads an issue's results are compared with, its linked
 // pull requests' included (linked_pull_requests.go), by the same pairs. NewAttributor builds its
 // statements once from those pairs. cmd/dispatch's main builds one Attributor and gives it to
-// the delivery reconcile (NewReconcile) and the intakes (StartIntakes). The API builds its own
-// from the same pairs (api.NewDeps). No package variable holds the pairs, so a test builds an
-// Attributor from pairs of its own. mergeWindow is the repositories the merge window runs for
+// the delivery reconcile (NewReconcile), the intakes (StartIntakes) and the evals store
+// (evals.New), whose day rows read the candidates it resolves (ResolvedCandidates); the API builds
+// its own of the same pairs (api.NewDeps). No package variable holds the pairs, so a test builds
+// an Attributor from pairs of its own. mergeWindow is the repositories the merge window runs for
 // (WithMergeWindow), none by default.
 type Attributor struct {
 	renames         refs.Renames
@@ -624,6 +637,7 @@ type Attributor struct {
 	candidatesQuery string
 	batchQuery      string
 	resolvedQuery   string
+	resolvedStamp   string
 	linkedQuery     string
 	headQuery       string
 	headsRead       headsStatement
@@ -632,16 +646,73 @@ type Attributor struct {
 
 // NewAttributor is the Attributor of renames.
 func NewAttributor(renames refs.Renames) *Attributor {
+	resolved := resolvedCandidatesQuery(renames)
 	return &Attributor{
 		renames:         renames,
 		candidatesQuery: attributionCandidatesQuery(renames),
 		batchQuery:      attributionBatchQuery(renames),
-		resolvedQuery:   resolvedCandidatesQuery(renames),
+		resolvedQuery:   resolved,
+		resolvedStamp:   fmt.Sprintf("%x", sha256.Sum256([]byte(resolved))),
 		linkedQuery:     linkedPullRequestsQuery(renames),
 		headQuery:       headAttributedQuery(renames),
 		headsRead:       headsAttributedRead(renames),
 		mergeInRead:     mergeInRead(renames),
 	}
+}
+
+// ResolvedStamp is the SHA-256 of the statement ResolvedCandidates reads by, its rename pairs and
+// its rules spliced in: two attributors whose stamps are one resolve every pull request's
+// candidates alike from the same rows, which a store of their answers keyed by it can tell
+// (evals' attribution cache).
+func (a *Attributor) ResolvedStamp() string {
+	return a.resolvedStamp
+}
+
+// LinkMatchSQL is, in SQL, the condition that the issue_external_links row link is one the
+// candidates of the pull request row pr can read: the two link sources of attributionCandidates, a
+// link whose URL is a spelling of pr's URL, or of one of the GitHub issue URLs pr cites
+// (attribution_cited_issues), under this attributor's rename pairs. A link added, moved or deleted
+// moves those candidates whatever pr's row and the issues its keys name hold, so a move of an
+// issue reaches the pull requests its links credit (evals' pullRequestsThrough), and a store of
+// the candidates stamps the links PullRequestLinksSQL reads, the same ones.
+func (a *Attributor) LinkMatchSQL(link, pr string) string {
+	return `(lower(` + link + `.url) = any(` + refs.URLSpellingsSQL(a.renames, pr+".url") + `) or exists (
+		select 1 from unnest(` + pr + `.attribution_cited_issues) cited(url) where lower(` + link + `.url) = any(` + refs.URLSpellingsSQL(a.renames, "cited.url") + `)))`
+}
+
+// PullRequestLinksSQL is, in SQL, a subquery of the issue_external_links rows LinkMatchSQL matches
+// with the pull request row pr, each once, by issue_key, url and row version (xmin as text,
+// version): the union of attributionCandidates' two link sources, which compare a link's
+// lowercased URL with the same spellings LinkMatchSQL does. Each branch is an index probe
+// (issue_external_links_url_lower), where the `or` over LinkMatchSQL's correlated `exists` lets the
+// planner use the index for neither and scan every link for each pull request. A link both branches
+// match is one row of the union: issue_key and url are the table's primary key. Evals' attribution
+// cache stamps a pull request's links by it.
+func (a *Attributor) PullRequestLinksSQL(pr string) string {
+	return `(select l.issue_key, l.url, l.xmin::text as version from issue_external_links l
+		where lower(l.url) = any(` + refs.URLSpellingsSQL(a.renames, pr+".url") + `)
+		union
+		select l.issue_key, l.url, l.xmin::text from unnest(` + pr + `.attribution_cited_issues) cited(url)
+		join issue_external_links l on lower(l.url) = any(` + refs.URLSpellingsSQL(a.renames, "cited.url") + `))`
+}
+
+// AttributionInputColumns is the columns attributionCandidates reads of the delivery_pull_requests
+// row alias (attributionRowColumns' names), in the order resolvedCandidatesQuery's batch reads
+// them: its URL and its six stored inputs, which a store of the candidates (evals' attribution
+// cache) stamps.
+func AttributionInputColumns(alias string) []string {
+	c := storedAttributionColumns(alias)
+	return []string{c.URL, c.TitleKeys, c.CitedIssues, c.BranchKeys, c.CommitKeys, c.BodyTrailerKeys, c.CommitTrailerKeys}
+}
+
+// AttributionKeyColumns is the columns of the delivery_pull_requests row alias that hold the issue
+// keys its key sources name: its stored inputs but attribution_cited_issues, which holds GitHub
+// issue URLs that only the links resolve (LinkMatchSQL). Evals' attribution cache stamps the
+// issues they name, and a move of an issue reaches the pull requests that name it in them (evals'
+// pullRequestsThrough).
+func AttributionKeyColumns(alias string) []string {
+	c := storedAttributionColumns(alias)
+	return []string{c.TitleKeys, c.BranchKeys, c.CommitKeys, c.BodyTrailerKeys, c.CommitTrailerKeys}
 }
 
 // WithMergeWindow gives a the repositories the merge window runs for: the boot's
@@ -725,7 +796,10 @@ func (a *Attributor) resolveStoredIssueKey(ctx context.Context, pool *store.Pool
 // row (AttributePullRequests). The two are one rule because they read one ranked list and one
 // holding: attributionCandidates ranks and keeps the first source that names an issue,
 // attributionHeld holds, attributionSubjects names the keys the walk resolves, and all three are
-// spliced into both statements.
+// spliced into both statements. The evals' day rows read the same ranked list and the same walk
+// (ResolvedCandidates) and make the pick at read time instead, against the default repositories
+// the evals refresher publishes rather than the live ones (evals/delivery_days.go,
+// attributionListOf).
 func firstHeldCandidate(candidates []attributionCandidate) int {
 	return slices.IndexFunc(candidates, func(candidate attributionCandidate) bool { return candidate.held })
 }
@@ -779,14 +853,22 @@ type ResolvedCandidate struct {
 // pulls whose attribution inputs are stored (resolvedCandidatesQuery), by pull request: every
 // candidate the first of its sources that names an issue names, best first, with what its holding
 // is made of (ResolvedCandidate). A pull request whose inputs name no issue has no candidate, and
-// one whose inputs are not stored, or that no row holds, is not in the answer.
-// AttributePullRequests picks an issue using the project's current default repository.
-// ResolvedCandidates returns the information a caller needs to make the pick against a different
-// set of project defaults, without rewriting stored attribution. A citation is held before the
-// first source is chosen, by the current defaults (attributionCitedHeld), so that pick is the
-// caller's for the candidates of every other source. One statement, whatever the
-// number of pull requests: one walk resolves every candidate's issue together, as the batch's
-// does.
+// one whose inputs are not stored, or that no row holds, is not in the answer. It is the read the
+// evals' day rows attribute a pull request by (evals/delivery_days.go): the attribution
+// AttributePullRequests writes holds each candidate to its project's default repository as it
+// stands now, where the day rows hold it, at read time, to the default the evals refresher
+// publishes, so a move of a default moves the pull requests it holds without a day row rewritten.
+// A citation is held before the first source is chosen, by the current defaults
+// (attributionCitedHeld), so that pick is the caller's for the candidates of every other source.
+// One statement, whatever the number of pull requests: one walk resolves every candidate's issue
+// together, as the batch's does.
+//
+// The statement is planned with its values each time it runs (pgx.QueryExecModeDescribeExec), as
+// refs' read of several blocks is: a connection's prepared statement takes a generic plan from its
+// sixth run where Postgres prices it no dearer, and that plan, which knows neither array's length,
+// takes the batch for 10 rows and loops each candidate over the repository walk's aggregate again.
+// The project timeline reads every pull request of its window here on each recompute, so a plan
+// that loops each candidate over the walk makes every recompute slow (dispatch://INFRA-2918, T33).
 func (a *Attributor) ResolvedCandidates(ctx context.Context, q Querier, pulls []PullRequestKey) (map[PullRequestKey][]ResolvedCandidate, error) {
 	resolved := map[PullRequestKey][]ResolvedCandidate{}
 	if len(pulls) == 0 {
@@ -800,7 +882,7 @@ func (a *Attributor) ResolvedCandidates(ctx context.Context, q Querier, pulls []
 			repos, numbers = append(repos, pull.Repo), append(numbers, int32(pull.Number))
 		}
 	}
-	rows, err := q.Query(ctx, a.resolvedQuery, repos, numbers)
+	rows, err := q.Query(ctx, a.resolvedQuery, pgx.QueryExecModeDescribeExec, repos, numbers)
 	if err != nil {
 		return nil, fmt.Errorf("read the candidates of %d stored pull requests: %w", len(repos), err)
 	}

@@ -165,9 +165,12 @@ func TestIntakeReadsNoOtherWorkflowRunAsACIResultsRun(t *testing.T) {
 			pool := ciResultsIntakePool(t)
 			github := newCIResultsGitHub(t)
 			intake := newIntake(tuningFor(t), nil, pool, nil, github.client, events.NewBroker(), nil, unrenamed())
-			handled, err := intake.route(t.Context(), nil, ciResultsEnvelope(t, row.repo, row.path, row.action, "1"))
-			if handled || err != nil {
-				t.Fatalf("route = %v, %v; want not handled and no error", handled, err)
+			// A workflow envelope is a kind route hands to a handler, so it answers it handled and
+			// names its repository, and deliver records the event's time only on a source that reads
+			// that repository, of which no rules (nil) hold any (route's doc).
+			handled, repo, err := intake.route(t.Context(), nil, ciResultsEnvelope(t, row.repo, row.path, row.action, "1"))
+			if !handled || repo != row.repo || err != nil {
+				t.Fatalf("route = %v, %q, %v; want handled, %q and no error", handled, repo, err, row.repo)
 			}
 			if asked := github.asked.Load(); asked != 0 {
 				t.Fatalf("route asked GitHub %d times, want none", asked)
@@ -189,8 +192,9 @@ func TestIntakeRefusesARunOfARepositoryTwoProjectsDefaultTo(t *testing.T) {
 	seedProjectRepository(t, t.Context(), pool, "CIRT", "CI results too", deliveryRepo)
 	github := newCIResultsGitHub(t)
 	intake := newIntake(tuningFor(t), nil, pool, nil, github.client, events.NewBroker(), nil, unrenamed())
-	if handled, err := intake.route(t.Context(), nil, ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPushPath, "completed", "1")); handled || err != nil {
-		t.Fatalf("route = %v, %v; want not handled and no error", handled, err)
+	handled, repo, err := intake.route(t.Context(), nil, ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPushPath, "completed", "1"))
+	if !handled || repo != deliveryRepo || err != nil {
+		t.Fatalf("route = %v, %q, %v; want handled, %q and no error", handled, repo, err, deliveryRepo)
 	}
 	stored, found := storedReadOf(t, pool, deliveryRepo)
 	if !found || stored.Outcome != specresults.ReadRefused || stored.Code != "REPOSITORY_NOT_THE_PROJECTS" || !strings.Contains(stored.Words, "the projects CIRS, CIRT") {

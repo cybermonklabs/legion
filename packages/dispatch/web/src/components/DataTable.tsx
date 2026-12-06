@@ -3,6 +3,8 @@ import {
   type Column,
   type ColumnDef,
   type ColumnFiltersState,
+  type ColumnSizingState,
+  defaultColumnSizing,
   type ExpandedState,
   type FilterFn,
   flexRender,
@@ -25,7 +27,7 @@ import {
   useReactTable,
 } from "@tanstack/react-table";
 import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
-import { Fragment, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, memo, type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { putTheBoxAt } from "../features/doc/readers-place";
 import { ViewportAnchor } from "../features/shell/ViewportAnchor";
 import { tableResizeActive, tableResizeHover, textMutedOnCanvas } from "../theme/classes";
@@ -43,7 +45,7 @@ import { ARM_ON_PRESS, focusableIn, inSightNow, landNearest, useFocusPlace } fro
 import { Pager, type PagerOptions } from "./Pager";
 import { TruncatedText } from "./TruncatedText";
 import { type FocusRow, type RowKeymap, useRowKeymap } from "./table-keys";
-import { reorder, type TableLayoutModel } from "./table-layout";
+import { cellEdges, reorder, type TableLayoutModel } from "./table-layout";
 
 /** TanStack's own renderer for a header or a cell, re-exported: the core is the one place the
  *  table library is imported as a value, and a page that draws its own rows needs this to turn
@@ -53,6 +55,12 @@ export { flexRender };
 const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_SELECTION: RowSelectionState = {};
 const NONE_UNLOADED: readonly string[] = [];
+
+/** The width of the slot a sorted column's header draws its sort mark in, ▲ or ▼, beside its
+ *  label. The column's minimum counts it while the table is sorted by the column
+ *  (`TableLayoutModel.measureHeader`), so a sort never takes room from the label; an unsorted
+ *  header draws no slot and its column keeps no room for a mark it does not draw. */
+export const SORT_MARK_WIDTH = 10;
 
 /** The attribute that marks an element as a container of its own for a component's focus
  *  hand-off (`useFocusPlace`) where the caller's row attribute names no row: a group's heading
@@ -101,7 +109,9 @@ export interface DataTableNames {
   readonly groupAttribute: string;
   /** The attribute on the link inside a row that opening the row follows. */
   readonly linkAttribute: string;
-  readonly keymap: RowKeymap;
+  /** The keys that walk the rows. A table whose rows no reader walks by key - a chart's, which
+   *  holds every number its graph draws - names none, and the core binds no key for it. */
+  readonly keymap?: RowKeymap;
 }
 
 export interface DataTableOptions<Row> {
@@ -142,6 +152,10 @@ export interface DataTableOptions<Row> {
   /** Where the group headings go. Read once, when the table is made, as TanStack reads its row
    *  models once; without it the headings keep TanStack's own order. */
   readonly groupOrder?: GroupOrder<Row>;
+  /** Whether the box draws only the rows in its view, as tall as the window leaves it (the
+   *  default, `true`), or every row at its own height, the box as tall as they are: a chart's
+   *  table, which holds every number its graph draws in the page. */
+  readonly virtual?: boolean;
 }
 
 /** One line the table draws: a row, or a group's heading. */
@@ -158,6 +172,8 @@ export interface DataTableModel<Row> {
   readonly layout: TableLayoutModel;
   readonly displayRows: readonly DisplayRow<Row>[];
   readonly virtualizer: Virtualizer<HTMLDivElement, Element>;
+  /** Whether `virtualizer` draws the rows (`DataTableOptions.virtual`), else every row is drawn. */
+  readonly virtual: boolean;
   /** Whether `ViewportAnchor` may hold the row in hand across this commit. */
   readonly anchorEnabled: () => boolean;
   /** Focuses a row or a control inside it, scrolling an undrawn row in first and focusing it once
@@ -222,6 +238,7 @@ export function useDataTable<Row>({
   selection,
   state,
   viewKey,
+  virtual = true,
 }: DataTableOptions<Row>): DataTableModel<Row> {
   const [expanded, setExpanded] = useState<ExpandedState>(true);
   const [sortedRowModel] = useState(() =>
@@ -235,7 +252,7 @@ export function useDataTable<Row>({
       columnVisibility: layout.visibility,
       expanded,
       rowSelection: selection?.state ?? NO_SELECTION,
-      columnSizing: layout.responsive.sizing,
+      // `columnSizing` is handed over below, once the headers' widths are folded into it.
       columnOrder: layout.order,
       columnPinning: { left: layout.responsive.pinned },
     },
@@ -269,35 +286,63 @@ export function useDataTable<Row>({
     getExpandedRowModel: getExpandedRowModel(),
     getPaginationRowModel: getPaginationRowModel(),
   });
+  // No column is drawn narrower than its header. The layout folds each header's width into the
+  // width it gives a column before it pins (`TableLayoutModel.measureHeader`), so the pins hold
+  // their share; a column it gives no width takes the larger of its definition's width and its
+  // header's here, and TanStack still keeps each at its definition's `minSize`. Folded in once
+  // TanStack has resolved each column's id and own width, then handed to it as the sizing every
+  // width, offset and total is read from.
+  const leafColumns = table.getAllLeafColumns();
+  const laidOut = layout.responsive.sizing;
+  const { headerWidths } = layout;
+  const columnSizing = useMemo(() => {
+    const sizing: ColumnSizingState = { ...laidOut };
+    for (const column of leafColumns) {
+      const header = headerWidths[column.id];
+      if (header !== undefined)
+        sizing[column.id] = Math.max(
+          laidOut[column.id] ?? column.columnDef.size ?? defaultColumnSizing.size,
+          header
+        );
+    }
+    return sizing;
+  }, [headerWidths, laidOut, leafColumns]);
+  table.setOptions((options) => ({ ...options, state: { ...options.state, columnSizing } }));
 
   const pageRows = table.getRowModel().rows;
-  const continued =
-    pageRows[0] !== undefined && !pageRows[0].getIsGrouped()
-      ? pageRows[0].getParentRow()
-      : undefined;
   // A page is a flat slice of leaves, so its last heading can be one whose rows all start on
   // the next page. A heading with nothing under it here is left for the page that holds its
   // rows; the ones that stay say how many of their rows this page shows. A collapsed group
-  // keeps its heading whatever the page holds — it is the only way back to its rows.
-  const onThisPage = new Map<string, number>();
-  const leafIds: string[] = [];
-  for (const row of pageRows)
-    if (!row.getIsGrouped()) {
-      leafIds.push(row.id);
-      const group = row.getParentRow()?.id;
-      if (group !== undefined) onThisPage.set(group, (onThisPage.get(group) ?? 0) + 1);
-    }
-  const displayRows: DisplayRow<Row>[] = [
-    ...(continued === undefined
-      ? []
-      : [{ row: continued, continued: true, shown: onThisPage.get(continued.id) }]),
-    ...pageRows.flatMap((row) => {
-      if (!row.getIsGrouped()) return [{ row }];
-      if (!row.getIsExpanded()) return [{ row }];
-      const here = onThisPage.get(row.id) ?? 0;
-      return here === 0 ? [] : [{ row, shown: here }];
-    }),
-  ];
+  // keeps its heading whatever the page holds — it is the only way back to its rows. TanStack
+  // keeps the page's rows one array while nothing that orders, filters, groups or opens them
+  // changes, so the lines are one array too, and a box that draws every row draws none of them
+  // again for a render of anything else (`EveryLine`).
+  const { displayRows, leafIds } = useMemo(() => {
+    const continued =
+      pageRows[0] !== undefined && !pageRows[0].getIsGrouped()
+        ? pageRows[0].getParentRow()
+        : undefined;
+    const onThisPage = new Map<string, number>();
+    const leaves: string[] = [];
+    for (const row of pageRows)
+      if (!row.getIsGrouped()) {
+        leaves.push(row.id);
+        const group = row.getParentRow()?.id;
+        if (group !== undefined) onThisPage.set(group, (onThisPage.get(group) ?? 0) + 1);
+      }
+    const lines: DisplayRow<Row>[] = [
+      ...(continued === undefined
+        ? []
+        : [{ row: continued, continued: true, shown: onThisPage.get(continued.id) }]),
+      ...pageRows.flatMap((row) => {
+        if (!row.getIsGrouped()) return [{ row }];
+        if (!row.getIsExpanded()) return [{ row }];
+        const here = onThisPage.get(row.id) ?? 0;
+        return here === 0 ? [] : [{ row, shown: here }];
+      }),
+    ];
+    return { displayRows: lines, leafIds: leaves };
+  }, [pageRows]);
   // The box measures itself: `useTableLayout` observes its size and the section around it, so
   // neither the rows this page holds nor a notice above the table is measured from here. What it
   // is told is which rows the page holds - its leaves, gathered in the walk above - whose cells
@@ -308,12 +353,16 @@ export function useDataTable<Row>({
   useLayoutEffect(() => {
     setPageRows(pageRowIds === "" ? [] : pageRowIds.split("\n"));
   }, [pageRowIds, setPageRows]);
+  // A box that draws every row builds no virtual one: its virtualizer watches no size or scroll.
   const virtualizer = useVirtualizer({
-    count: displayRows.length,
+    count: virtual ? displayRows.length : 0,
+    enabled: virtual,
     getScrollElement: () => layout.scrollRef.current,
     estimateSize: (index) => (displayRows[index]?.row.getIsGrouped() ? 48 : rowHeight),
-    getItemKey: (index) =>
-      `${displayRows[index]?.continued ? "continued-" : ""}${displayRows[index]?.row.id}`,
+    getItemKey: (index) => {
+      const entry = displayRows[index];
+      return entry === undefined ? index : lineKey(entry);
+    },
     initialRect: { width: 1000, height: 600 },
     overscan: 12,
   });
@@ -354,6 +403,7 @@ export function useDataTable<Row>({
     layout,
     names,
     table,
+    virtual,
     virtualizer,
   };
 }
@@ -362,6 +412,12 @@ export function useDataTable<Row>({
 export interface LineProps {
   readonly index: number;
   readonly measure: (element: Element | null) => void;
+}
+
+/** What a cell draws: its column's `cell` renderer, handed the cell's context, as TanStack draws
+ *  it. A caller's `renderRow` puts it in the cell it draws under the cell's header. */
+export function cellContent<Row>(cell: Cell<Row, unknown>): ReactNode {
+  return flexRender(cell.column.columnDef.cell, cell.getContext());
 }
 
 /** Whether a cell of `column` draws the divider at the pinned columns' right edge: it is the
@@ -411,10 +467,26 @@ export interface RowNoun extends Noun {
   readonly line: Noun;
 }
 
+/**
+ * A table drawn plain, as the eval platform draws a chart's own table (a `grid`'s, a facet's, a
+ * `text`'s): the browser lays its columns out by what they hold, at no width the layout gives and
+ * the reader drags; each header is its column's name alone, its words wrapping as the browser
+ * wraps them, with no sort, filter, resize edge or drag; and the box around draws no border of its
+ * own. A column group's header spans its columns over a row of their own headers.
+ */
+export interface PlainLayout {
+  /** Whether the table is as wide as its box at the least, or as wide as what it holds. */
+  readonly fill: boolean;
+  /** The width some columns' headers are drawn at, by column id, as a CSS width: a share of the
+   *  table, `"20%"`. A column it does not name takes the width the browser gives it. */
+  readonly widths?: Readonly<Partial<Record<string, string>>>;
+}
+
 export interface DataTableProps<Row> {
   readonly model: DataTableModel<Row>;
-  /** The table's accessible name. */
-  readonly label: string;
+  /** The table's accessible name: none only for a table that stands in a figure the figure's
+   *  title names, where the eval platform's own table draws none (a plain table's). */
+  readonly label: string | undefined;
   /** The `data-testid` of the box the rows scroll in. */
   readonly scrollTestId: string;
   /** What the box says when no row is listed. */
@@ -486,38 +558,54 @@ export interface DataTableProps<Row> {
    *  hold the row in hand where it stood. A row no press names, taken away by a live update, is
    *  made up for, so the rows in view stay where they were. A table given none names no row. */
   readonly leaving?: (id: string) => boolean;
+  /** Draws the table plain (`PlainLayout`) rather than at the layout's widths, under the headers
+   *  that sort, filter, resize and reorder its columns. Unset, the layout's. */
+  readonly plain?: PlainLayout;
+  /** The `data-*` marks the `<table>` carries beside its name, which its readers find it by: a
+   *  facet chart's `data-facet`. */
+  readonly marks?: Readonly<Record<`data-${string}`, string | boolean>>;
 }
 
 /** One header cell: its sort control, which doubles as the handle that drags the column
- *  elsewhere, its filter, and the edge that resizes it. */
+ *  elsewhere, its filter, and the edge that resizes it; a column group's spans its columns. It
+ *  measures the width it draws its header at with nothing cut once per layout and whenever a sort
+ *  of its column starts or ends, which its column is never drawn narrower than. A plain table's
+ *  (`PlainLayout`) is its column's name alone, which nothing measures. */
 function TableHeaderCell<TData>({
+  boxWidth,
   compact,
   divider,
   dragColumn,
-  fills,
   header,
+  measure,
   openFilter,
   order,
+  plain,
   renderFilter,
   setDragColumn,
   setOpenFilter,
   setOrder,
   sortOnly,
   stacked,
+  width,
 }: {
+  /** The box's width as the layout last measured it: a new one is a new layout, in which this
+   *  header is measured again. */
+  boxWidth: number;
   /** A phone's box (`useTableLayout`'s `compact`), where every header stands on one line at its
    *  column's left edge but the stacked one. */
   compact: boolean;
   /** Whether it draws the pinned columns' divider at its right (`drawsPinnedDivider`). */
   divider: boolean;
   dragColumn: string | undefined;
-  /** Whether this column takes what the table has over the other columns' widths: the caller's
-   *  `fillColumn`. Its header names no width, and a fixed table gives such a column the rest. */
-  fills: boolean;
   header: Header<TData, unknown>;
+  /** Takes the width this header draws at with nothing cut (`TableLayoutModel.measureHeader`). */
+  measure: (columnId: string, width: number) => void;
   openFilter: string | undefined;
   /** The columns in the order they are shown, which a drop rewrites. */
   order: readonly string[];
+  /** Whether the table is drawn plain (`DataTableProps.plain`). */
+  plain: boolean;
   /** Draws this column's filter, which the cell never chooses for itself. */
   renderFilter: ColumnFilterRenderer<TData>;
   setDragColumn: (id: string | undefined) => void;
@@ -528,6 +616,10 @@ function TableHeaderCell<TData>({
   /** Whether this header stacks its sort and its filter one above the other: the caller's
    *  `stackColumn`, in a phone's box. */
   stacked: boolean;
+  /** The width it is drawn at: its column's, in pixels; none for the column that takes what the
+   *  table has over the others' widths (the caller's `fillColumn`), which a fixed table gives the
+   *  rest; or a plain table's CSS width for it, if any (`PlainLayout.widths`). */
+  width: number | string | undefined;
 }): ReactNode {
   const column = header.column;
   const pinned = column.getIsPinned() === "left";
@@ -536,19 +628,61 @@ function TableHeaderCell<TData>({
   // (`wrap`), take a second line rather than be cut, and such a header draws no sort arrow's
   // place while it is not sorted: in a column that narrow its gap is width the longest word
   // needs. A phone's box draws each of them on one line at its column's left edge, as it draws
-  // every other header: the column scrolls inside the box, as wide as its header needs there.
-  const { numeric = false, wrap = numeric } = (compact ? undefined : column.columnDef.meta) ?? {};
+  // every other header: the column scrolls inside the box, as wide as its header needs there. A
+  // plain table's words wrap wherever the browser lays them out narrower than they are.
+  const { numeric = false, wrap = numeric || plain } =
+    (compact ? undefined : column.columnDef.meta) ?? {};
   const sorted = column.getIsSorted();
+  // A header draws its sort mark in a slot `SORT_MARK_WIDTH` wide while the table is sorted by its
+  // column, and an empty place no wider than nothing while it is not; a header that wraps (`wrap`)
+  // draws no place at all then. So an unsorted column is as wide as its label and filter need, and
+  // a sort widens it by the slot rather than move or cut the label (`headerWidth`).
+  const isSorted = sorted !== false;
   const mark =
-    wrap && sorted === false ? null : (
-      <span className={`shrink-0 ${textMutedOnCanvas}`}>
-        {{ asc: "▲", desc: "▼" }[sorted as string] ?? ""}
+    wrap && !isSorted ? null : (
+      <span
+        className={`shrink-0 ${textMutedOnCanvas}`}
+        style={isSorted ? { width: SORT_MARK_WIDTH } : undefined}
+      >
+        {sorted === false ? "" : { asc: "▲", desc: "▼" }[sorted]}
       </span>
     );
+  const sortable = !plain && column.getCanSort();
+  const filterable = !plain && column.getCanFilter() && !sortOnly;
+  const label = column.columnDef.header;
+  const cellRef = useRef<HTMLTableCellElement>(null);
+  const partsRef = useRef<HTMLSpanElement>(null);
+  const sortRef = useRef<HTMLButtonElement>(null);
+  const labelRef = useRef<HTMLSpanElement>(null);
+  const filterRef = useRef<HTMLSpanElement>(null);
+  // What the header draws whole changes with the layout (its breakpoint's padding, gaps and
+  // filter button), its label, whether it sorts, filters and wraps, and whether the table is
+  // sorted by its column now, which draws the mark's slot; not with its column's width, which the
+  // measure does not read. A header that wraps takes more lines rather than be cut, so its words
+  // on one line are no minimum of its column: the layout reads what it needs
+  // (`LayoutColumns.wrappedHeaders`).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `boxWidth`, `filterable`, `label` and `sortable` are the triggers, not reads
+  useLayoutEffect(() => {
+    const cell = cellRef.current;
+    const parts = partsRef.current;
+    const text = labelRef.current;
+    if (plain || cell === null || parts === null || text === null) return;
+    if (wrap) {
+      measure(column.id, 0);
+      return;
+    }
+    const filter = filterRef.current;
+    const sort = sortRef.current;
+    measure(
+      column.id,
+      headerWidth({ cell, filter, label: text, parts, sort, sorted: isSorted, stacked })
+    );
+  }, [boxWidth, column.id, filterable, isSorted, label, measure, plain, sortable, stacked, wrap]);
   return (
     <th
       aria-sort={sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : undefined}
       className={`sticky top-0 border-b px-1 py-2 pr-2 text-left align-middle text-xs font-semibold md:px-2 ${borderDefault} ${surfaceBg} ${textSecondaryOnCanvas} ${pinned ? "z-30" : "z-20"} ${divider ? "border-r" : ""}`}
+      colSpan={header.colSpan > 1 ? header.colSpan : undefined}
       data-column={column.id}
       onDragOver={(event) => {
         if (dragColumn !== undefined && !pinned) event.preventDefault();
@@ -558,48 +692,56 @@ function TableHeaderCell<TData>({
         setOrder(reorder(order, dragColumn, column.id));
         setDragColumn(undefined);
       }}
-      style={{
-        width: fills ? undefined : header.getSize(),
-        left: pinned ? column.getStart("left") : undefined,
-      }}
+      ref={cellRef}
+      scope={header.subHeaders.length > 0 ? "colgroup" : undefined}
+      style={{ width, left: pinned ? column.getStart("left") : undefined }}
     >
       <span
         className={`flex ${numeric ? "justify-end" : "justify-between"} ${stacked ? "flex-col items-center" : "items-center gap-0 md:gap-1"}`}
+        ref={partsRef}
       >
-        {column.getCanSort() ? (
+        {sortable ? (
           <button
             className={`flex min-w-0 items-center gap-1 ${numeric ? "text-right" : wrap ? "text-left" : "whitespace-nowrap"}`}
             draggable={!pinned}
             onClick={column.getToggleSortingHandler()}
             onDragEnd={() => setDragColumn(undefined)}
             onDragStart={() => setDragColumn(column.id)}
+            ref={sortRef}
             // The hint opens with "Sort", as main's does, and names the column, which the name's
             // ellipsis may have cut.
-            title={`Sort${typeof column.columnDef.header === "string" ? ` by ${column.columnDef.header}` : ""} (shift-click to add a second sort)${pinned ? "" : "; drag to move the column"}`}
+            title={`Sort${typeof label === "string" ? ` by ${label}` : ""} (shift-click to add a second sort)${pinned ? "" : "; drag to move the column"}`}
             type="button"
           >
             {numeric ? mark : null}
             {numeric || wrap ? (
-              flexRender(column.columnDef.header, header.getContext())
+              <span ref={labelRef}>{flexRender(label, header.getContext())}</span>
             ) : (
               <TruncatedText className="min-w-0">
-                {flexRender(column.columnDef.header, header.getContext())}
+                <span ref={labelRef}>{flexRender(label, header.getContext())}</span>
               </TruncatedText>
             )}
             {numeric ? null : mark}
           </button>
         ) : (
-          flexRender(column.columnDef.header, header.getContext())
+          // `contents`, so what the header draws - its words, or a control such as the select
+          // column's checkbox - is the row's own flex item, centred in it, while the measure still
+          // reads it through this span (`headerWidth`).
+          <span className={wrap ? "contents" : "contents whitespace-nowrap"} ref={labelRef}>
+            {flexRender(label, header.getContext())}
+          </span>
         )}
-        {column.getCanFilter() && !sortOnly
-          ? renderFilter({
+        {filterable ? (
+          <span className="flex shrink-0" ref={filterRef}>
+            {renderFilter({
               column,
               onOpenChange: (open) => setOpenFilter(open ? column.id : undefined),
               open: openFilter === column.id,
-            })
-          : null}
+            })}
+          </span>
+        ) : null}
       </span>
-      {column.getCanResize() ? (
+      {!plain && column.getCanResize() ? (
         <span
           aria-hidden
           className={`absolute top-0 right-0 h-full w-1.5 cursor-col-resize touch-none select-none ${column.getIsResizing() ? tableResizeActive : tableResizeHover}`}
@@ -648,9 +790,105 @@ function headingAtPlace(
 }
 
 /**
+ * The width a header cell draws its header at with nothing cut, whatever width its column has
+ * now: the cell's padding and border; its label; where the column sorts, the sort button's gap
+ * and, while the table is sorted by the column, the sort mark's slot beside the label
+ * (`SORT_MARK_WIDTH`); and its filter button, beside the label across the row's gap or, in a
+ * header that stacks them, under it. The label and the filter button are read by a range over
+ * what each holds, since the sort button clips its label once the column is narrower while the
+ * label's text keeps its width.
+ */
+function headerWidth({
+  cell,
+  filter,
+  label,
+  parts,
+  sort,
+  sorted,
+  stacked,
+}: {
+  cell: HTMLElement;
+  /** The filter button's box, where the column filters. */
+  filter: HTMLElement | null;
+  label: HTMLElement;
+  /** The row that holds the sort button, or the label, and the filter. */
+  parts: HTMLElement;
+  /** The sort button, where the column sorts: the label and the mark's place. */
+  sort: HTMLElement | null;
+  /** Whether the table is sorted by the column now, so its header draws the mark's slot. */
+  sorted: boolean;
+  stacked: boolean;
+}): number {
+  const px = (value: string) => Number.parseFloat(value) || 0;
+  const drawn = (node: Node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return range.getBoundingClientRect().width;
+  };
+  const named =
+    drawn(label) +
+    (sort === null ? 0 : px(getComputedStyle(sort).columnGap) + (sorted ? SORT_MARK_WIDTH : 0));
+  const content =
+    filter === null
+      ? named
+      : stacked
+        ? Math.max(named, drawn(filter))
+        : named + px(getComputedStyle(parts).columnGap) + drawn(filter);
+  return Math.ceil(cellEdges(getComputedStyle(cell)) + content);
+}
+
+/** A line drawn outside the virtualizer, whose height nothing measures. */
+const NO_MEASURE = (): void => undefined;
+
+/** What draws every line of a box that draws all its rows (`EveryLine`). */
+interface EveryLineProps<Row> {
+  readonly displayRows: readonly DisplayRow<Row>[];
+  /** The table's column definitions: a row object stays the same when the caller gives new
+   *  ones, while each cell draws through its column's own (a cell that reads the caller's state,
+   *  a run picked, does so through it). */
+  readonly columns: readonly ColumnDef<Row>[];
+  /** The columns shown, in order, by id: a row object stays the same when they change, its
+   *  cells do not. */
+  readonly shown: string;
+  readonly renderGroup: DataTableProps<Row>["renderGroup"];
+  readonly renderRow: DataTableProps<Row>["renderRow"];
+}
+
+/** The key of a line of the box: its row's id, a group's continued heading apart from its own. */
+function lineKey<Row>(entry: DisplayRow<Row>): string {
+  return `${entry.continued ? "continued-" : ""}${entry.row.id}`;
+}
+
+/** One line of the box: a group's heading or a row, as the caller draws each. */
+function drawLine<Row>(
+  entry: DisplayRow<Row>,
+  line: LineProps,
+  renderGroup: DataTableProps<Row>["renderGroup"],
+  renderRow: DataTableProps<Row>["renderRow"]
+): ReactNode {
+  return entry.row.getIsGrouped()
+    ? renderGroup({ ...line, entry })
+    : renderRow({ ...line, row: entry.row });
+}
+
+/** Every line of a box that draws all its rows, drawn again only when the lines, the columns'
+ *  definitions, the columns shown or how a line is drawn change: a render of the table for
+ *  anything else, its box or a header measured, draws none of its rows again. */
+function EveryLineOf<Row>({ displayRows, renderGroup, renderRow }: EveryLineProps<Row>): ReactNode {
+  return displayRows.map((entry, index) => (
+    <Fragment key={lineKey(entry)}>
+      {drawLine(entry, { index, measure: NO_MEASURE }, renderGroup, renderRow)}
+    </Fragment>
+  ));
+}
+
+const EveryLine = memo(EveryLineOf) as typeof EveryLineOf;
+
+/**
  * The table `useDataTable` describes: its scroll box, with the headers that sort, filter,
- * resize and reorder the columns, the virtual rows the caller draws, and, where the caller
- * asks for one, the pager under it.
+ * resize and reorder the columns, the rows the caller draws (the virtual ones, or every one), and,
+ * where the caller asks for one, the pager under it; or, drawn plain (`PlainLayout`), with the
+ * columns as wide as what they hold under headers that only name them.
  *
  * A focused control a commit takes out of a drawn row that stays - the List's Start next once
  * its issue starts next - hands the focus to the control now at its place in that row, else to
@@ -681,11 +919,13 @@ export function DataTable<Row>({
   fitRows = false,
   label,
   leaving,
+  marks,
   model,
   noun,
   onOpenFilterChange,
   openFilter,
   pager,
+  plain,
   renderFilter,
   renderGroup,
   renderRow,
@@ -767,57 +1007,90 @@ export function DataTable<Row>({
   return (
     <>
       <div
-        className={`min-w-0 overflow-auto rounded-xl border ${borderDefault}`}
+        className={
+          plain === undefined
+            ? `min-w-0 overflow-auto rounded-xl border ${borderDefault}`
+            : "min-w-0 overflow-auto"
+        }
         ref={layout.attachBox}
         data-control={CONTROL.dataTable}
         data-testid={scrollTestId}
         style={{
           overflowAnchor: "none",
-          height: fitRows ? undefined : layout.boxHeight,
-          maxHeight: fitRows ? layout.boxHeight : undefined,
+          // A box that draws every row is as tall as they are; one that draws the rows in its
+          // view is the height the window leaves it, or, fitting its rows, that height at most.
+          height: model.virtual && !fitRows ? layout.boxHeight : undefined,
+          maxHeight: model.virtual && fitRows ? layout.boxHeight : undefined,
           scrollPaddingTop: 64,
         }}
       >
         <ViewportAnchor
           item={names.rowAttribute}
-          className="w-max min-w-full"
+          className={plain === undefined ? "w-max min-w-full" : undefined}
           group={names.groupAttribute}
           leaving={leaving}
           scroller={layout.scrollRef}
           enabled={model.anchorEnabled}
         >
           <table
+            {...marks}
             aria-label={label}
             aria-rowcount={headerGroups.length + displayRows.length}
-            className="table-fixed border-separate border-spacing-0 text-sm"
+            className={
+              plain === undefined
+                ? "table-fixed border-separate border-spacing-0 text-sm"
+                : plain.fill
+                  ? "w-full border-collapse text-sm"
+                  : "border-collapse text-sm"
+            }
             // A table with a column to fill is at least as wide as the box, and the column takes
-            // what that is over the others' widths (`TableHeaderCell`'s `fills`).
-            style={{
-              minWidth: filled ? "100%" : undefined,
-              width: table.getTotalSize() + trailingWidth,
-            }}
+            // what that is over the others' widths (`TableHeaderCell`'s `width`). A plain table is
+            // as wide as the browser lays what it holds out.
+            style={
+              plain === undefined
+                ? {
+                    minWidth: filled ? "100%" : undefined,
+                    width: table.getTotalSize() + trailingWidth,
+                  }
+                : undefined
+            }
           >
             <thead>
               {headerGroups.map((group, index) => (
                 <tr aria-rowindex={index + 1} key={group.id}>
-                  {group.headers.map((header) => (
-                    <TableHeaderCell
-                      compact={layout.responsive.compact}
-                      divider={drawsPinnedDivider(header.column, trailingWidth > 0)}
-                      dragColumn={dragColumn}
-                      fills={filled && header.column.id === fillColumn}
-                      header={header}
-                      key={header.id}
-                      openFilter={openFilter}
-                      order={columnOrder}
-                      renderFilter={drawFilter}
-                      setDragColumn={setDragColumn}
-                      setOpenFilter={onOpenFilterChange}
-                      setOrder={layout.setOrder}
-                      sortOnly={layout.responsive.compact && header.column.id === sortOnlyOnPhone}
-                      stacked={layout.responsive.compact && header.column.id === stackColumn}
-                    />
-                  ))}
+                  {group.headers.map((header) =>
+                    // Over a column outside the group a header of this row spans: its own header
+                    // stands in the row under.
+                    header.isPlaceholder ? (
+                      <th className={`sticky top-0 z-20 ${surfaceBg}`} key={header.id} />
+                    ) : (
+                      <TableHeaderCell
+                        boxWidth={layout.boxWidth}
+                        compact={layout.responsive.compact}
+                        divider={drawsPinnedDivider(header.column, trailingWidth > 0)}
+                        dragColumn={dragColumn}
+                        header={header}
+                        key={header.id}
+                        measure={layout.measureHeader}
+                        openFilter={openFilter}
+                        order={columnOrder}
+                        plain={plain !== undefined}
+                        renderFilter={drawFilter}
+                        setDragColumn={setDragColumn}
+                        setOpenFilter={onOpenFilterChange}
+                        setOrder={layout.setOrder}
+                        sortOnly={layout.responsive.compact && header.column.id === sortOnlyOnPhone}
+                        stacked={layout.responsive.compact && header.column.id === stackColumn}
+                        width={
+                          plain !== undefined
+                            ? plain.widths?.[header.column.id]
+                            : filled && header.column.id === fillColumn
+                              ? undefined
+                              : header.getSize()
+                        }
+                      />
+                    )
+                  )}
                   {trailingWidth === 0 ? null : (
                     <th
                       className={`sticky top-0 z-20 border-b ${borderDefault} ${surfaceBg}`}
@@ -829,18 +1102,33 @@ export function DataTable<Row>({
             </thead>
             <tbody {...ARM_ON_PRESS} onFocus={noteFocus} ref={body}>
               {first ? <tr aria-hidden style={{ height: first.start }} /> : null}
-              {virtualRows.map((virtual) => {
-                const entry = displayRows[virtual.index];
-                if (entry === undefined) return null;
-                const line = { index: virtual.index, measure: virtualizer.measureElement };
-                return (
-                  <Fragment key={virtual.key}>
-                    {entry.row.getIsGrouped()
-                      ? renderGroup({ ...line, entry })
-                      : renderRow({ ...line, row: entry.row })}
-                  </Fragment>
-                );
-              })}
+              {model.virtual ? (
+                virtualRows.map(({ index, key }) => {
+                  const entry = displayRows[index];
+                  if (entry === undefined) return null;
+                  return (
+                    <Fragment key={key}>
+                      {drawLine(
+                        entry,
+                        { index, measure: virtualizer.measureElement },
+                        renderGroup,
+                        renderRow
+                      )}
+                    </Fragment>
+                  );
+                })
+              ) : (
+                <EveryLine
+                  columns={table.options.columns}
+                  displayRows={displayRows}
+                  renderGroup={renderGroup}
+                  renderRow={renderRow}
+                  shown={table
+                    .getVisibleLeafColumns()
+                    .map((column) => column.id)
+                    .join("\n")}
+                />
+              )}
               {last ? (
                 <tr aria-hidden style={{ height: virtualizer.getTotalSize() - last.end }} />
               ) : null}
