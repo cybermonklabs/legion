@@ -40,15 +40,15 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
 ], exact=[
     # check-ci-filters.sh reduces only a one-line go test, so each legs step's whole script is
     # pinned, as the envoy-go unit step's is: its packages come from .github/scripts/go_legs.py
-    # through xargs, and it carries a -skip besides, neither of which is a form that check
-    # reduces. Each Run names every package the legs of its kind run: the race Run the packages
-    # go-legs.yaml lists in them, and the plain Run those it lists in the plain legs and each
-    # package `go list ./...` prints that no place names, which the last plain leg, the job
+    # through xargs, and the plain step carries a -skip besides, neither of which is a form that
+    # check reduces. Each Run names every package the legs of its kind run: the race Run the
+    # packages go-legs.yaml lists in them, and the plain Run those it lists in the plain legs and
+    # each package `go list ./...` prints that no place names, which the last plain leg, the job
     # `unlisted` names, runs (DAEMON_PLAIN_PACKAGES, from leg_run_packages), so a change to only
     # such a package's test files starts this job. Each leg runs the step over its own share, so
     # the legs together compile and run those packages, each once. What a leg compiles is every
-    # test file of every package it runs, the
-    # skipped tests' included: -skip leaves a test out of the run, never out of the build, so the
+    # test file of every package it runs, the tests it leaves out included: neither the plain
+    # step's -skip nor the -run of a race leg's group leaves a test out of the build, so the
     # closure here is the step's whole closure and only those tests' own reads (the plugin-pack
     # gate, plugin-pack.py beside this file) leave this gate. The plain Run names the packages
     # the legs run rather than the superset ./...: the race Run claims the five packages the
@@ -66,7 +66,7 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
     ], workflow=DAEMON_FILE),
     pinned_step(DAEMON_RACE_LEGS_JOB, DAEMON_RACE_STEP, DAEMON, DAEMON_RACE_SCRIPT, [
         (DAEMON, [f"./{p}/" for p in DAEMON_RACE_LEG_PACKAGES],
-         f"go test -race over each race leg's packages of {GO_LEGS}, the plugin-pack tests skipped by name",
+         f"go test -race over each race leg's packages of {GO_LEGS}, the plugin-pack tests in no group's -run",
          {"race": True}),
     ], workflow=DAEMON_FILE),
     pinned_step(DAEMON_PLAIN_LEGS_JOB, DAEMON_RACE_IMPOSSIBLE_STEP, DAEMON, DAEMON_RACE_IMPOSSIBLE_SCRIPT, [

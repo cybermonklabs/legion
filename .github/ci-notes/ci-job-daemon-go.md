@@ -172,7 +172,7 @@ balanced, model 278 s each at the crash-safety-on times they were measured with,
 293.3, 259.6 and 218.3 s in run 45678673783, where the whole package had taken 641 s in one leg.
 
 The groups are `.github/go-legs/packages/daemon/internal/daemon.yaml`, each group number to the
-tests its leg runs, and the rules they keep are the legs' rules above, with two more:
+tests its leg runs, and the rules they keep are the legs' rules above, with three more:
 
 - **Each test runs once, in one group, and a stale list does not stop a leg.** Before a leg runs,
   `.github/scripts/go_legs.py` lists the package's tests as that leg builds them
@@ -197,6 +197,18 @@ tests its leg runs, and the rules they keep are the legs' rules above, with two 
   runs in its own leg only, and each test's subtests run with it. A leg that runs a group runs
   that package alone: a `-run` reaches every package of its `go test`, so a group beside another
   package would choose that package's tests too, and go_legs.py refuses it.
+- **A test another job runs is in no group.** The file's `elsewhere` names each such test with
+  that job: here the plugin-pack job's three tests, `.github/scripts/ci_job_reads.py`'s
+  PLUGIN_PACK_TESTS. go_legs.py leaves a test named there out of every group's `-run`. It is an
+  **error** when a group names such a test too, which would run it in both jobs, and a **warning**
+  when `elsewhere` names a test the listing does not print. go_legs.py reads the file only in a
+  race leg, which a pull request without the daemon lane's label does not run, so
+  `.github/scripts/ci_job_reads.py#hold_plugin_pack_elsewhere`, which the changes and ci-filters
+  jobs import, refuses an `elsewhere` that is not exactly that list, each test to plugin-pack, a
+  group that names one of them, and race legs that run internal/daemon whole, since such a leg
+  prints no `-run` and runs every test. `.github/scripts/go_legs_groups.py` keeps the file's
+  `elsewhere` when it writes the file again. The step leaves these tests out this way, and passes
+  no `-skip` ([below](#why-the-race-step-passes-go-test-no-skip-pattern)).
 
 Rebalance with `.github/scripts/go_legs_groups.py <module> <package> <groups> <parallel> <list>
 <source> <run>...`: it weighs each test by its measured time, or its time over the package's own
@@ -213,3 +225,24 @@ one `ok` line, not each test's time. A rebalance therefore needs a run made for 
 the legs run on, and the run it came from goes in the file's header, as the current one names
 scratch run 45609991742. Rebalance when a leg's log shows the groups have drifted apart, and when
 the warnings above name tests the placement rule put somewhere arbitrary.
+
+## Why the race step passes go test no skip pattern
+
+The race legs used to run `go test` with the group's `-run=^(<name>|…)$`, 689 to 865 names and
+39.8 to 48.8 KB, and `-skip '^(<the three plugin-pack tests>)$'` beside it. Go's testing package
+asks each test and subtest name of the `-run` pattern and then of the `-skip` pattern
+(`testing/match.go`, `fullName`), under its process-wide `matchMutex`, and
+`testing/internal/testdeps`' `MatchString` keeps one compiled pattern, which it compiles again
+whenever it is asked a different one. With both patterns, every name compiled the group's `-run`
+again, and a `t.Run` in one slot waited for another slot's compile. In
+[run 47610921237](https://github.com/cybermonklabs/legion/actions/runs/47610921237) (head
+9557a4e8), groups 1, 2 and 3 spent 32.6, 41.5 and 40.6 s between top-level tests while no test
+ran, and a median 83, 106 and 84 ms between one sequential subtest and the next. On a two-core
+machine, group 1's pattern with `-test.skip .`, under which only the matcher runs, took 69.1 s
+of the race binary, and `-test.list` of the same pattern, one compile, 4.2 s. That was 53 to 63 s
+of each group's wall (dispatch://INFRA-7828).
+
+So the step passes no `-skip`, and the three tests are in no group instead (the rule above): the
+matcher then compiles the `-run` once. The plain step keeps its `-skip`, the supervise table's
+two pins and the session client's left-setting test: it passes no `-run`, so that `-skip` is the
+one pattern the matcher asks, and it stays compiled.

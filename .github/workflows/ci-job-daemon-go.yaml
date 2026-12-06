@@ -60,9 +60,9 @@ name: CI job daemon-go
 # repository's skills, are internal/daemon's three that load a plugin on the real Oh My Pi — the
 # `bun pm pack` of the two plugins and the two prompt probes, one of which stages each plugin's
 # partition of skills/ with scripts/pi-plugin-prepack.sh — which are
-# .github/workflows/ci-job-plugin-pack.yaml's now, and the race step below skips all three by
-# name. What is left here that names bun runs no pack: handoff_records_live_test.go's is behind
-# `//go:build e2e`, which no step here compiles. So this job's filter names no lockfile, no
+# .github/workflows/ci-job-plugin-pack.yaml's now, and the race step below leaves all three out of
+# its legs' -run. What is left here that names bun runs no pack: handoff_records_live_test.go's is
+# behind `//go:build e2e`, which no step here compiles. So this job's filter names no lockfile, no
 # workspace manifest and no skill, and a change to bun.lock or to one skill runs the plugin-pack
 # tests and no test of this job (dispatch://INFRA-1413, A4).
 #
@@ -602,19 +602,19 @@ jobs:
       # 648 tests one after another, the slowest at 44 s. The 30 minutes leave it three times its
       # slowest run.
       #
-      # The -skip is the plugin-pack job's three tests, the ones of internal/daemon that
-      # ci_job_reads.py's PLUGIN_PACK_TESTS names, a fourth test of that package loading a plugin
-      # on the real Oh My Pi and staying in this step (TestThePromptReferenceProbeOnTheRealOhMyPi):
-      # they run in .github/workflows/ci-job-plugin-pack.yaml, so that their reads — bun.lock and
-      # skills/ among them — are that job's inputs and not this suite's, and a test run twice is a
-      # test whose second run tells nobody anything. The names are written in
-      # .github/scripts/ci_job_reads.py (PLUGIN_PACK_TESTS), which builds this step's text and the
-      # other job's from the one list and holds each step to it, so the skip and the run cannot
-      # come to name different tests.
+      # The plugin-pack job's three tests, the ones of internal/daemon that ci_job_reads.py's
+      # PLUGIN_PACK_TESTS names, run in .github/workflows/ci-job-plugin-pack.yaml, so that their
+      # reads — bun.lock and skills/ among them — are that job's inputs and not this suite's; a
+      # fourth test of that package loading a plugin on the real Oh My Pi stays in this step
+      # (TestThePromptReferenceProbeOnTheRealOhMyPi). The step passes no -skip: internal/daemon's
+      # groups file names the three under `elsewhere`, and go_legs.py leaves them out of each
+      # group's -run. .github/scripts/ci_job_reads.py builds this step's text and holds that
+      # `elsewhere` to the list it builds the other job's -run from.
+      # why: .github/ci-notes/ci-job-daemon-go.md#why-the-race-step-passes-go-test-no-skip-pattern
       - name: Test the concurrent packages under the race detector
         run: |
           set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go-race ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/daemon-race.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -race -timeout 30m -skip '^(TestTheAgentModelCheckOnTheRealOhMyPi|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheRealPluginsOnTheRealOhMyPi)$'
+          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go-race ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/daemon-race.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -race -timeout 30m
         working-directory: packages/daemon
 
       - name: Report the service's peak connections

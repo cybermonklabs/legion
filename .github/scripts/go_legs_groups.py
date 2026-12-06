@@ -5,7 +5,8 @@ tests' measured times.
     go_legs_groups.py <module> <package> <groups> <parallel> <list> <source> <run>...
 
 <list> is the output of `go test -list . <the leg's build flags> ./<package>/` in <module>, every
-top-level test the legs must run; each <run> is a `go test -json` run of the package, or the
+top-level test of the package, which the legs must run but those `elsewhere` names (below); each
+<run> is a `go test -json` run of the package, or the
 verbose lines of one where a wrapper printed them. A test's time is the greatest `Elapsed` of the
 top-level test and of its subtests, across all the runs given: Go stops a test's clock when its
 function returns, before the parallel subtests it started run, so a test whose work is in
@@ -19,9 +20,13 @@ Dispatch API's 8): a leg's time is modelled as its serial tests' sum plus its pa
 over that number, so each test weighs its time, or its time over <parallel> when it runs beside
 others. The tests are dealt longest weight
 first to the group whose modelled time is least so far (ties to the lower number). A test the
-list prints and no run timed (a new test, or one the leg skips by name) weighs the median time,
-as a parallel test. Each group's names are written sorted, each with its measured seconds, so a
-new test goes in by name and two pull requests that each add one meet in different places.
+list prints and no run timed (a new test) weighs the median time, as a parallel test. Each group's
+names are written sorted, each with its measured seconds, so a new test goes in by name and two
+pull requests that each add one meet in different places.
+
+A test the file being written over names under `elsewhere`, one another job runs (go_legs.py's
+read_groups), is dealt to no group, and the new file names it under `elsewhere` again, with the
+same job: no leg runs it, whatever the list prints.
 
 The groups' totals, and the spread between the longest and the shortest, go to standard error.
 """
@@ -104,7 +109,8 @@ def deal(names: list, seconds: dict, parallel: set, groups: int, slots: int) -> 
     return dealt, load
 
 
-def render(module: str, package: str, source: str, dealt: dict, load: dict, seconds: dict, slots: int) -> str:
+def render(module: str, package: str, source: str, dealt: dict, load: dict, seconds: dict, slots: int,
+           elsewhere: dict) -> str:
     lines = [
         f"# The groups of {module}/{package}'s top-level tests, one per leg of .github/go-legs.yaml that",
         "# runs a share of the package (`- <package>: <group>`). What the legs and the groups must hold to,",
@@ -117,6 +123,11 @@ def render(module: str, package: str, source: str, dealt: dict, load: dict, seco
         f"# Modelled leg time, serial tests' sum plus parallel tests' sum over {slots}: "
         + ", ".join(f"group {group} {load[group]:.0f} s" for group in dealt) + ".",
     ]
+    if elsewhere:
+        lines.append(f"# {go_legs.ELSEWHERE}: each test another job runs, to that job; no group holds it and no "
+                     "leg runs it.")
+        lines.append(f"{go_legs.ELSEWHERE}:")
+        lines += [f"  {name}: {job}" for name, job in sorted(elsewhere.items())]
     for group, names in dealt.items():
         lines.append(f"{group}:")
         for name in sorted(names):
@@ -133,15 +144,22 @@ def main(argv: list) -> int:
         return 2
     module, package, groups, slots = argv[0], argv[1], int(argv[2]), int(argv[3])
     listing, source, runs = argv[4], argv[5], argv[6:]
-    names = [line for line in Path(listing).read_text().splitlines() if go_legs.TEST_NAME.match(line)]
+    path = ROOT / go_legs.groups_path(module, package)
+    try:
+        elsewhere = go_legs.read_groups(module, package)[1] if path.exists() else {}
+    except LookupError as unread:
+        print(f"go_legs_groups.py: {unread}, so which of its tests another job runs is unknown", file=sys.stderr)
+        return 1
+    listed = [line for line in Path(listing).read_text().splitlines() if go_legs.TEST_NAME.match(line)]
+    names = [name for name in listed if name not in elsewhere]
     seconds, parallel = timings(runs)
     dealt, load = deal(names, seconds, parallel, groups, slots)
-    path = ROOT / go_legs.groups_path(module, package)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(render(module, package, source, dealt, load,
-                           {n: seconds[n] for n in names if n in seconds}, slots))
+                           {n: seconds[n] for n in names if n in seconds}, slots, elsewhere))
     untimed = [name for name in names if name not in seconds]
-    print(f"go_legs_groups.py: {len(names)} tests in {groups} groups, {len(untimed)} untimed; modelled "
+    print(f"go_legs_groups.py: {len(names)} tests in {groups} groups, {len(untimed)} untimed, "
+          f"{len(listed) - len(names)} left to another job ({go_legs.ELSEWHERE}); modelled "
           + ", ".join(f"{group}: {load[group]:.0f} s ({len(dealt[group])} tests)" for group in dealt)
           + f"; spread {max(load.values()) - min(load.values()):.1f} s", file=sys.stderr)
     return 0

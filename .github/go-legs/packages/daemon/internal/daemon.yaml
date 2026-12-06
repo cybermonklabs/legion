@@ -7,6 +7,11 @@
 # .github/scripts/go_legs_groups.py, from a run of the package on the runner the legs run on.
 # Times: merge-group run 46231033643 on ubuntu-24.04 at main 6b7b64cf (#5326's merge), the merge group's property count: daemon-go-race jobs 141246797145, 141246797071 and 141246797144, a group each, each test's longest run.
 # Modelled leg time, serial tests' sum plus parallel tests' sum over 4: group 1 360 s, group 2 360 s, group 3 360 s.
+# elsewhere: each test another job runs, to that job; no group holds it and no leg runs it.
+elsewhere:
+  TestTheAgentModelCheckOnTheRealOhMyPi: plugin-pack
+  TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName: plugin-pack
+  TestTheRealPluginsOnTheRealOhMyPi: plugin-pack
 1:
   - TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn  # 0.1 s
   - TestABasePushReadsItsOwedPullRequestsByNumberInChunks  # 0.2 s
@@ -507,7 +512,6 @@
   - TestSpawnSpecPluginsIsSetOnlyForAStaleKubernetesClaimWithASession  # 0.7 s
   - TestStateEventsGolden  # 1.0 s
   - TestSuspendingAClaimThatRunsNothingIsDone  # 0.1 s
-  - TestTheAgentModelCheckOnTheRealOhMyPi
   - TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands  # 1.0 s
   - TestTheArchitectThatOwnsANotice  # 1.3 s
   - TestTheBackfillLeavesARecordWhoseWorkspaceIsInAnotherRepository  # 0.5 s
@@ -544,7 +548,6 @@
   - TestTheGitIdentityOfATreeRecordedBeforeAConfiguredRenameIsMintedForTheOwnerGitHubServes  # 0.2 s
   - TestTheHeldTaskOfARootAHandOverCarriedInKeepsItsPhaseWhenADecisionLeaves  # 0.1 s
   - TestTheIdleRigRoleProcessRegistersThroughABusyListener  # 23.9 s
-  - TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName
   - TestTheImageProbesRefusalsNameThePluginRootAPodLoads  # 0.7 s
   - TestTheLaneWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst  # 0.2 s
   - TestTheLaterOfTwoOverlappingStopsHoldsThePodTheEarlierLeftIt  # 0.2 s
@@ -1187,7 +1190,6 @@
   - TestTheReadSetsAsideAReviewAppReviewFromAnotherSession  # 0.2 s
   - TestTheReadSetsAsideAnotherSessionsReviewInTheReviewersFirstRound  # 0.1 s
   - TestTheReadStampIsWhenGitHubAnsweredNotWhenTheHeadFollowEnded  # 0.4 s
-  - TestTheRealPluginsOnTheRealOhMyPi
   - TestTheReleaseChecksTheWorkspaceWhileTheRolesProcessIsStillRunning  # 0.2 s
   - TestTheReleaseOfAWaitingParentsPodArmsNoBackstop  # 0.4 s
   - TestTheReplacePodAnswerOverAnOpenRoundStatesTheRestatedTerms  # 0.2 s

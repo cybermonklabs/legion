@@ -527,6 +527,75 @@ check "naming the test and its groups" \
 check "and fails the other group's leg too" "$(contains "$(legs "$root" job 2 3)" '^exit=1$')"
 check "while the leg of whole packages still runs" "$(contains "$(legs "$root" job 3 3)" '^exit=0$')"
 
+echo "case: a test the groups file's elsewhere names runs in no leg"
+# Another job runs it by name (internal/daemon's plugin-pack tests), so every leg leaves it out of
+# its -run: the legs pass go test no -skip, whose pattern beside the -run would have every test and
+# subtest compile the group's -run again.
+root=$(split_tree elsewhere-test "$two_group_legs" 'elsewhere:
+  TestThree: another-job
+1:
+  - TestOne
+  - ExampleThing
+2:
+  - TestOneMore
+  - TestTwo')
+check "the first leg prints its group alone" "$(is "$(legs "$root" job 1 3)" "-run=^(TestOne|ExampleThing)\$
+./many/
+exit=0")"
+check "and says how many tests the file leaves to another job" \
+  "$(contains "$(err)" 'leg 1 of job runs group 1 of mod/many.s tests, 2 of its 5, less the 1 its elsewhere leaves to another job (.github/go-legs/mod/many.yaml)')"
+check "with no warning that a group should name it" "$(is "$(contains "$(err)" 'TestThree')" false)"
+check "the second leg prints its group alone too" "$(is "$(legs "$root" job 2 3)" "-run=^(TestOneMore|TestTwo)\$
+./many/
+exit=0")"
+check "the real go test of neither leg runs it" \
+  "$(is "$( { group_run "$root" 1 3; group_run "$root" 2 3; } | grep -c '^ran TestThree$')" "0")"
+
+echo "case: a test a group and elsewhere both name"
+root=$(split_tree elsewhere-and-group "$two_group_legs" 'elsewhere:
+  TestThree: another-job
+1:
+  - TestOne
+  - ExampleThing
+2:
+  - TestOneMore
+  - TestTwo
+  - TestThree')
+check "fails" "$(is "$(legs "$root" job 2 3)" "
+exit=1")"
+check "naming the test, its group and the job elsewhere" \
+  "$(contains "$(err)" '^::error file=.github/go-legs/mod/many.yaml::TestThree is in group 2 of .github/go-legs/mod/many.yaml and in its elsewhere (another-job), so it would run in each: keep it in one')"
+check "and fails the other group's leg too" "$(contains "$(legs "$root" job 1 3)" '^exit=1$')"
+
+echo "case: elsewhere naming a test the package no longer has is a warning, not an error"
+root=$(split_tree elsewhere-gone "$two_group_legs" 'elsewhere:
+  TestGone: another-job
+1:
+  - TestOne
+  - ExampleThing
+2:
+  - TestOneMore
+  - TestTwo
+  - TestThree')
+check "the leg passes" "$(is "$(legs "$root" job 2 3)" "-run=^(TestOneMore|TestTwo|TestThree)\$
+./many/
+exit=0")"
+check "saying it leaves nothing out" \
+  "$(contains "$(err)" "^::warning file=.github/go-legs/mod/many.yaml::.github/go-legs/mod/many.yaml's elsewhere names TestGone, which .go test -list .. does not print as a test of mod/many, so it leaves nothing out")"
+
+echo "case: an elsewhere of another shape"
+root=$(split_tree elsewhere-list "$two_group_legs" 'elsewhere:
+  - TestThree
+1:
+  - TestOne
+  - ExampleThing
+2:
+  - TestOneMore
+  - TestTwo')
+check "fails" "$(contains "$(legs "$root" job 1 3)" '^exit=1$')"
+check "naming the shape it must have" \
+  "$(contains "$(err)" "many.yaml's elsewhere is not a map of each test another job runs to that job")"
+
 echo "case: a group with no test"
 root=$(split_tree empty-group "$two_group_legs" '1:
   - TestOne
@@ -771,6 +840,30 @@ out=$(cd "$root" && python3 .github/scripts/go_legs_groups.py mod many 2 4 "$wor
 check "TestTwo weighs its longest subtest, 40 s, a group of its own" "$(contains "$out" '1: 40 s (1 tests)')"
 check "and the file records that time, not its own 0.0 s" \
   "$(contains "$(cat "$root/.github/go-legs/mod/many.yaml")" '^  - TestTwo  # 40.0 s$')"
+
+echo "case: the rebalancer deals no test of the file's elsewhere, and writes elsewhere again"
+root=$(split_tree rebalanced-elsewhere "$two_group_legs" 'elsewhere:
+  TestThree: another-job
+1:
+  - TestOne
+  - ExampleThing
+2:
+  - TestOneMore
+  - TestTwo')
+cp "$script_dir/go_legs_groups.py" "$root/.github/scripts/"
+out=$(cd "$root" && python3 .github/scripts/go_legs_groups.py mod many 2 4 "$work/listing.txt" "a fixture run" "$work/run.json" 2>&1)
+check "it deals the four other tests and says it left one to another job" \
+  "$(contains "$out" 'go_legs_groups.py: 4 tests in 2 groups, 0 untimed, 1 left to another job (elsewhere)')"
+written=$(cat "$root/.github/go-legs/mod/many.yaml")
+check "the file names it under elsewhere, with its job" "$(contains "$written" '^  TestThree: another-job$')"
+check "and in no group" "$(is "$(contains "$written" '^  - TestThree')" false)"
+check "the legs run what it wrote, with no warning" "$(is "$(legs "$root" job 1 3)" "-run=^(TestTwo)\$
+./many/
+exit=0")"
+check "the other leg runs the rest but that test" "$(is "$(legs "$root" job 2 3)" "-run=^(ExampleThing|TestOne|TestOneMore)\$
+./many/
+exit=0")"
+check "and warns of nothing" "$(is "$(contains "$(err)" '::warning')" false)"
 echo "case: a package twice names, in a leg of each of two jobs"
 # envoy's NATS auth service runs plain in a unit leg, which counts its hold rows' skips, and under
 # the detector in a race leg: two places, legs of two jobs, which `twice` must name.
@@ -858,4 +951,4 @@ root=$(tree twice-gone "$(printf '%s\n' "$twice_legs" | sed 's/^    a: the plain
 check "fails" "$(contains "$(legs "$root" job 1)" '^exit=1$')"
 check "naming it" "$(contains "$(err)" 'twice names mod/gone, which .go list ./.... does not print as a package')"
 
-summary "go_legs.py runs each package of its module in exactly one place, and each test of a package it splits in exactly one group"
+summary "go_legs.py runs each package of its module in exactly one place, and each test of a package it splits in exactly one group or in none, where another job runs it"
