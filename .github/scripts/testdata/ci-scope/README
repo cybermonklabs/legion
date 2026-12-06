@@ -185,8 +185,9 @@ shape the stand-in prints `pulls-page-two.json` and the other lists in.
 
 `fixture-jobs.yaml` is written by hand, not captured: jobs that `ci-scope.test.sh` and rule 29's
 cases in `check-ci-filters.test.sh` insert into a copy of `ci.yaml` before its `ci-ok` job, with
-`exempt-report` named in that copy's `CI_OK_EXEMPT` and an output `exempt_report` added to the
-`changes` job of the copy of `ci-job-ci-filters.yaml` beside it, the file its `changes` job calls,
+`exempt-report`'s key line marked `# ci-ok: outside its accounting` and an output `exempt_report`
+added to the `changes` job of the copy of `ci-job-ci-filters.yaml` beside it, the file its
+`changes` job calls,
 in the flag shape (`${{ steps.scope.outputs.exempt_report && 'true' || steps.filter.outputs.exempt_report }}`)
 and handed on as that file's `workflow_call` output of the same name.
 `ci-ok.test.sh` reads `exempt-report`'s `needs:` from it. `ci-router-outputs.test.sh` reads none of
@@ -195,8 +196,9 @@ conditions (its `exempt-report` starts by the dispatch term with its own id, and
 `after-no-dispatch` hold `!cancelled()` and a skip guard on their need). Each job of the file holds
 one rule of which jobs a request may name, read off each job's own `if:` and `needs:`:
 
-- `exempt-report`: a job `CI_OK_EXEMPT` names, which needs `dispatch-browser`, a job a request may
-  name, and starts on an output of its own with the dispatch term. A request of it is accepted and
+- `exempt-report`: a job its key line marks outside ci-ok's accounting, which needs
+  `dispatch-browser`, a job a request may name, and starts on an output of its own with the
+  dispatch term. A request of it is accepted and
   starts it and `dispatch-browser`; a request of any other job leaves its output off.
 - `pr-report`: needs `dispatch-browser-pr`, whose `if:` admits no `workflow_dispatch`, so a request
   of it is refused with `dispatch-browser-pr`'s reason.

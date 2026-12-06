@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # ci-ok is one of the checks main's ruleset requires of ci.yaml's router, and this script is
 # its verdict. `.github/workflows/ci.yaml#ci-ok` job runs it over `toJSON(needs)`, needing every job of the file
-# but itself and those CI_OK_EXEMPT names, and fails when this script does, so the job's own
+# but itself and those whose key line carries `# ci-ok: outside its accounting`, and fails when
+# this script does, so the job's own
 # check run carries the verdict — and a job's check run is in its run's own check suite, where a
 # check run POSTed with POST /repos/.../check-runs joins the first suite at that commit, which is
 # another workflow's as often as not (post-check-run.sh's header holds the measurement). It
@@ -16,7 +17,8 @@
 # `changes` succeeded and names no refusal, every job of that list that ci-ok needs succeeded, and
 # every other job ci-ok needs was skipped, lint and priority-conflicts among them, which run on
 # every change but a request that does not name them; ALWAYS_RUN and SELECTED_BY judge nothing
-# there. A job of the list that ci-ok does not need, one CI_OK_EXEMPT names, gets no row: its own
+# there. A job of the list that ci-ok does not need, one whose key line marks it outside ci-ok's
+# accounting, gets no row: its own
 # check run carries its result, and the pass line says so. Every other dispatch, of main and the
 # release comparison, publishes no `requested_jobs` and is judged as every other run is, once its
 # `changes` succeeded.
@@ -99,7 +101,8 @@
 #                      each runs on every change, so ci-ok passes only when it succeeded, and a
 #                      skip, a cancellation or an absence fails. ci-ok-classes.sh reads it off
 #                      ci.yaml's jobs too, and check-ci-filters.sh holds every job of that file but
-#                      those CI_OK_EXEMPT names to exactly one of the three classes.
+#                      those whose key line marks them outside ci-ok's accounting to exactly one
+#                      of the three classes.
 #   GH_TOKEN           the job's github.token, with `checks: write` (or `checks: read`): a job
 #                      that ends `failure` is asked about on the commit's check runs, where the
 #                      runner's shutdown annotation tells a platform kill from a fault of the
@@ -275,7 +278,7 @@ include "ci-ok";
         else empty end
     else
       ["info", "\($job): \($result) (in none of ci-ok's three classes)"],
-      ["error", "\($job) ended \($result), and ci-ok does not know what selects it; use one complete guarded scope/filter selection in its if:, omit selection reads when it runs on every change, or name it in CI_OK_EXEMPT when it is outside ci-ok's accounting"]
+      ["error", "\($job) ended \($result), and ci-ok does not know what selects it; use one complete guarded scope/filter selection in its if:, omit selection reads when it runs on every change, or mark its key line `\($job):  # ci-ok: outside its accounting` when it is outside ci-ok's accounting"]
     end;
   . as $needs
   | if $request then

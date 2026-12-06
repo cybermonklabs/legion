@@ -110,12 +110,14 @@
 #      how it reads each job's if:): multiple selectors, a negative test, or an unsupported
 #      aggregate formula is unclassified. ci-ok reconstructs selection from the derived key,
 #      hold and schedule facts, and fails an unclassified job; or an env that still binds CI_OK_SELECTED_BY,
-#      CI_OK_PULL_REQUEST_ONLY or CI_OK_ALWAYS_RUN, the lists the classes replaced; a job but
-#      changes and those CI_OK_EXEMPT names whose last step is not the ci-ok-report step, or that
+#      CI_OK_PULL_REQUEST_ONLY or CI_OK_ALWAYS_RUN, the lists the classes replaced, or CI_OK_EXEMPT,
+#      the list the key-line markers replaced; a job but changes and those whose key line carries
+#      `# ci-ok: outside its accounting` (read by ci-ok-classes.sh before the YAML's comments are
+#      dropped) whose last step is not the ci-ok-report step, or that
 #      calls a workflow with no such step reporting for it, since a merge-group run that job's
 #      own result decides then gets no failing ci-ok until the ci-ok job has waited for every
-#      other job of the run; a job CI_OK_EXEMPT names that does report to ci-ok, or
-#      that is no job of the file at all; a job named for a check main's ruleset requires (ci-ok,
+#      other job of the run; a job that marker holds outside the accounting that does report to
+#      ci-ok; a marker ci-ok-classes.jq cannot read; a job named for a check main's ruleset requires (ci-ok,
 #      pr-title and private-names), or named by an expression that can evaluate to one, that is not the job of
 #      that name; ci-ok carrying any `name:` but `${{ github.event_name == 'workflow_dispatch' &&
 #      needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}`, pr-title
@@ -150,9 +152,9 @@
 #      may post it there, and a scheduled run, which no merge group started, must carry no check
 #      of that name; a
 #      ci-ok job — the verdict, whose own
-#      check run is another check that ruleset requires — that is missing, that CI_OK_EXEMPT
-#      does not name, or whose
-#      needs: is not every job of the file but itself and the exempt ones, since a job outside
+#      check run is another check that ruleset requires — that is missing, whose key line carries
+#      no such marker, or whose
+#      needs: is not every job of the file but itself and the marked ones, since a job outside
 #      that list ends after a verdict that says nothing about it,
 #   8. a workflow ci_job_reads.py's PUSH_WORKFLOWS pairs with a filter whose on.push.paths do not
 #      name exactly that computed filter's patterns, naming each missing and extra one, or that
@@ -563,7 +565,7 @@
 #      .github/scripts/ci-job-graph.jq, the program the scope step's selector runs, over ci.yaml
 #      and every local workflow its jobs call: every job but those its dispatch_reason refuses (changes, ci-ok,
 #      cancel-started and pr-title by name, and each whose `if:` admits no workflow_dispatch) and
-#      those whose closure holds one. The `if:` of each of those, one CI_OK_EXEMPT names included,
+#      those whose closure holds one. The `if:` of each of those, a marked one included,
 #      is split as the program splits a condition, at its top-level `||`, then `&&`, and each
 #      conjunct, its enclosing parentheses off and its spaces collapsed, is one of a closed list:
 #      exactly one start gate: its own complete guarded D5 selection tested for 'true', bare or
@@ -590,11 +592,13 @@
 #      need changes; and a job whose one gate is that term, whose `if:` holds a status function
 #      and that needs a job but changes, which would start beside that need skipped on the release
 #      comparison. Read on a passing release comparison (two-builds-previous and no job) as GitHub
-#      decides - a flag test holds there only for dispatch_two_builds and dispatch_two_builds_go,
-#      which the scope step writes there, every other conjunct of the list holds, and only an
-#      `if:` with no status function needs each of its needs but changes to start there - a job
-#      that starts there but lint, priority-conflicts and dispatch-two-builds, the work jobs of run
-#      47314027746, is refused, naming it and the release comparison. A job that dispatch_reason
+#      decides - a flag test holds there only for the flags RELEASE_COMPARISON_FLAGS declares in
+#      the two-build job's gate, which the scope step writes there from that one declaration,
+#      every other conjunct of the list holds, and only an `if:` with no status function needs
+#      each of its needs but changes to start there - a job that starts there but one whose key
+#      line carries `# ci-release-comparison: <rank>`, the work jobs of run 47314027746, is
+#      refused, naming it, the release comparison and the marked jobs in rank order; a flag
+#      declaration or rank marker that cannot be read is refused itself. A job that dispatch_reason
 #      does not refuse and whose closure holds a job it refuses is not reached by the list, and
 #      must be one GitHub skips on every dispatch: one whose closure holds a job refused by name,
 #      or no job, is refused; it must reach a job refused by its `if:` through `needs:` alone,
@@ -758,7 +762,7 @@
 # patterns. It holds dispatch_references, a file of .github/ci-gates too, to no job's reads (rule
 # 24 holds it to the references lane's spec files alone): that filter gates ci.yaml's
 # dispatch-references job, a pull-request preview of the reference rows that ci-ok does not need
-# (CI_OK_EXEMPT), and it names less than the job reads on purpose, since the dispatch_browser
+# (its key-line marker), and it names less than the job reads on purpose, since the dispatch_browser
 # gate's job runs those rows on the merge queue's full lane and that filter is computed from every
 # read. EXCLUDED also skips the go-command claims of a job its filters alone gate, and those of
 # the jobs of a workflow that job calls, read as its own; dispatch-browser.yaml's jobs, which the

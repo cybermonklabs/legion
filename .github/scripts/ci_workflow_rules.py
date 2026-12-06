@@ -57,6 +57,7 @@ import yaml
 from ci_filter_coverage import (
     CACHE_WORKFLOW,
     CACHE_WORKFLOWS,
+    CLASSES_SCRIPT,
     EXPRESSION,
     REPO,
     WORKFLOW,
@@ -1584,10 +1585,10 @@ def check_wait_producers(documents: dict, problems: list) -> None:
 # Which jobs a request may name, each request's closure, the flags of the changes job and its step
 # gates are read by running .github/scripts/ci-job-graph.jq, the program the scope step's selector
 # runs, over ci.yaml and its called workflows, so the rule and the selector read one program. Each
-# such job, one CI_OK_EXEMPT names included, is held to a closed list of top-level conjuncts of its
-# `if:`, split as that program splits a condition (its conjuncts function: `${{ }}` off, at the
-# top-level `||`, then at the top-level `&&`, each part's enclosing parentheses off), and compared
-# with spaces collapsed.
+# such job, one whose key line marks it outside ci-ok's accounting included, is held to a closed
+# list of top-level conjuncts of its `if:`, split as that program splits a condition (its
+# conjuncts function: `${{ }}` off, at the top-level `||`, then at the top-level `&&`, each part's
+# enclosing parentheses off), and compared with spaces collapsed.
 JOB_GRAPH = ".github/scripts/ci-job-graph.jq"
 GRAPH_PROGRAM = """include "ci-job-graph";
 . as $graph
@@ -1629,11 +1630,29 @@ def flag_test(conjunct: str):
 # Every status function but a bare success(), each of which turns off GitHub's implicit success()
 # over a job's needs.
 STATUS_FUNCTION = re.compile(r"!?\s*\b(?:always|cancelled|failure)\s*\(\s*\)", re.I)
-# What the release comparison (two-builds-previous and no job) writes, as ci-scope.sh writes it,
-# and the work jobs it starts, those of run 47314027746 that this rule holds, which R2
-# (dispatch://INFRA-7843/spec) keeps.
-RELEASE_FLAGS = ("dispatch_two_builds", "dispatch_two_builds_go")
-RELEASE_JOBS = ("lint", "priority-conflicts", "dispatch-two-builds")
+# What the release comparison (two-builds-previous and no job) writes, and the work jobs it starts,
+# those of run 47314027746 that this rule holds, which R2 (dispatch://INFRA-7843/spec) keeps. Each
+# is declared by its owner and derived when the rule runs (release_comparison), never written here:
+# the flags are RELEASE_COMPARISON_FLAGS of the gate that declares them, the one declaration
+# ci-scope.sh writes them from; the jobs are those whose key line in ci.yaml carries
+# `# ci-release-comparison: <rank>`, in the order of their ranks, as ci-ok-classes.sh reads them
+# before the YAML's comments are dropped (its release_comparison). That marker admits a job and
+# exempts it from nothing.
+RELEASE_FLAGS_DECLARATION = "RELEASE_COMPARISON_FLAGS"
+
+
+def release_comparison() -> tuple:
+    """(the flags the release comparison writes, the jobs that may start on it) of the tree checked,
+    each in its declared order. A ValueError says why the flags cannot be read, and
+    ci_ok_classes.Unreadable why the jobs cannot."""
+    import ci_ok_classes
+    from ci_filter_sources import load_gate_files
+
+    flags = load_gate_files({}, symbols=(RELEASE_FLAGS_DECLARATION,), root=REPO)[RELEASE_FLAGS_DECLARATION]
+    if not (isinstance(flags, tuple) and flags and all(isinstance(flag, str) and flag for flag in flags)):
+        raise ValueError(f"{RELEASE_FLAGS_DECLARATION} is {flags!r}, not a nonempty tuple of flag names")
+    jobs = ci_ok_classes.classes(REPO / WORKFLOW, REPO / CLASSES_SCRIPT)["release_comparison"]
+    return tuple(flags), tuple(jobs)
 
 
 def id_term(job_id: str) -> str:
@@ -1676,9 +1695,11 @@ def check_request_conditions(documents: dict, problems: list) -> None:
     not need changes; and a job whose one gate is that term and whose `if:` holds a status function
     beside a need but changes, which would start on the release comparison beside that skipped
     need, since the list holds no skip guard yet.
-    Read on a passing release comparison, as GitHub decides (a flag test holds there only for
-    RELEASE_FLAGS, every other conjunct of the list holds, and only without a status function does
-    each need but changes have to start there), a job that starts there but RELEASE_JOBS is refused.
+    Read on a passing release comparison, as GitHub decides (a flag test holds there only for the
+    flags RELEASE_COMPARISON_FLAGS declares, every other conjunct of the list holds, and only
+    without a status function does each need but changes have to start there), a job that starts
+    there but one whose key line carries `# ci-release-comparison: <rank>` is refused
+    (release_comparison reads both); a declaration of either that cannot be read is refused itself.
 
     A job that dispatch_reason does not refuse and whose closure holds a job it refuses is not
     reached by the list, and must be skipped on every dispatch: it must reach a job that
@@ -1806,6 +1827,17 @@ def check_request_conditions(documents: dict, problems: list) -> None:
             clean.add(j)
 
     release: dict = {}
+    release_flags = release_jobs = None
+    try:
+        release_flags, release_jobs = release_comparison()
+    except ValueError as refusal:
+        from ci_filter_sources import GATES_DIR
+        problems.append(error(GATES_DIR, f"rule 29 reads the flags the release comparison writes from "
+                                         f"{RELEASE_FLAGS_DECLARATION}, and cannot: {' '.join(str(refusal).split())}"))
+    except ci_ok_classes.Unreadable as refusal:
+        problems.append(error(WORKFLOW, f"rule 29 reads the jobs that may start on the release comparison off the "
+                                        f"`# ci-release-comparison: <rank>` markers of {WORKFLOW}'s job keys with "
+                                        f"{CLASSES_SCRIPT}, and cannot: {' '.join(str(refusal).split())}"))
 
     def starts_on_release(j: str) -> bool:
         """Whether job j starts on a passing release comparison, read as GitHub decides; a job
@@ -1813,18 +1845,19 @@ def check_request_conditions(documents: dict, problems: list) -> None:
         if j not in release:
             release[j] = True
             kinds = kinds_of.get(j, [])
-            holds = all(kind not in ("own", "failopen", "shared") or name in RELEASE_FLAGS for kind, _, name in kinds)
+            holds = all(kind not in ("own", "failopen", "shared") or name in release_flags for kind, _, name in kinds)
             if j in clean and holds and not any(kind == "status" for kind, _, _ in kinds):
                 holds = all(n in held and starts_on_release(n) for n in needs_of(jobs[j]) if n != "changes")
             release[j] = j not in clean or holds
         return release[j]
 
-    for j in sorted(clean):
-        if j not in RELEASE_JOBS and starts_on_release(j):
+    # A declaration rule 29 cannot read is refused above, and decides no job here.
+    for j in sorted(clean) if release_flags is not None else ():
+        if j not in release_jobs and starts_on_release(j):
             problems.append(error(WORKFLOW, f"job {j} starts on the release comparison, a dispatch that names "
                                             f"two-builds-previous and no job, on which the scope step writes "
-                                            f"{' and '.join(RELEASE_FLAGS)} alone and requested_jobs is empty: the "
-                                            f"jobs that may start there are {', '.join(RELEASE_JOBS)}, the work jobs "
+                                            f"{' and '.join(release_flags)} alone and requested_jobs is empty: the "
+                                            f"jobs that may start there are {', '.join(release_jobs)}, the work jobs "
                                             f"of run 47314027746, which R2 (dispatch://INFRA-7843/spec) keeps, so "
                                             f"rule 29 refuses {j} there"))
 

@@ -9,16 +9,18 @@
 #     `true`, matched_filters=all and every_job=true. On main a request's inputs are not read, and a
 #     notice says so;
 #   - the release comparison (two-builds-previous, and no job, off main): the two-build job's flags,
-#     dispatch_two_builds and dispatch_two_builds_go, and two_builds_alone=true; two-builds-previous
-#     on main exits 1, since that comparison runs the two-build job alone;
+#     those its gate's RELEASE_COMPARISON_FLAGS declares (.github/ci-gates/dispatch-two-builds.py:
+#     dispatch_two_builds and dispatch_two_builds_go), in that order, and two_builds_alone=true;
+#     two-builds-previous on main exits 1, since that comparison runs the two-build job alone;
 #   - any other dispatch is a request of the one job its `job` input names. Accepted: the flags the
 #     `if:` of each job of the request's closure tests (ci-job-graph.jq says what the closure is),
 #     every step gate (a flag a job reads by name outside its `if:`, as lint passes go_notices to
 #     its called workflow), every flag no job's `if:` tests, matched_filters=all, requested_jobs (the
 #     closure as a JSON list) and a notice naming the job, the closure and the four values. Refused:
 #     requested_jobs=[], refusal=<reason> and a notice with the reason, and no flag; the step still
-#     succeeds. The flags and the jobs that test them are read off every job of ci.yaml, a job that
-#     CI_OK_EXEMPT names among them, never off ci-ok's classes, which leave each exempt job out.
+#     succeeds. The flags and the jobs that test them are read off every job of ci.yaml, a job whose
+#     key line marks it outside ci-ok's accounting among them, never off ci-ok's classes, which leave
+#     each such job out.
 #
 # A request is refused when: it names no job, or both job and two-builds-previous; the job is no job
 # of ci.yaml, or `.github/scripts/ci-job-graph.jq#dispatch_reason` rules it or a member of its
@@ -58,7 +60,8 @@
 # workflow_dispatch inputs), IS_MAIN (the ref step's is_main), GH_TOKEN and STEP_TIMEOUT_MINUTES
 # (for gh-read.sh's wait), and the runner's GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_SHA,
 # GITHUB_REPOSITORY, GITHUB_REPOSITORY_OWNER and GITHUB_OUTPUT. It reads .github/workflows/ci.yaml,
-# and every local workflow its jobs call under its working directory.
+# every local workflow its jobs call and, on the release comparison, the gate files of
+# .github/ci-gates under its working directory.
 #
 # Run from the checkout's root, as the step runs it: .github/scripts/ci-scope.sh
 # Its tests are in ci-scope.test.sh.
@@ -130,8 +133,17 @@ if [ "$GITHUB_EVENT_NAME" = schedule ] || [ "$IS_MAIN" = true ]; then
 fi
 
 if [ -n "$TWO_BUILDS_PREVIOUS" ] && [ -z "$JOB" ]; then
-  put dispatch_two_builds true
-  put dispatch_two_builds_go true
+  # The one declaration of these flags, which rule 29 of check-ci-filters.sh reads too
+  # (`.github/scripts/ci_workflow_rules.py#release_comparison`).
+  release_flags=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+from ci_filter_sources import load_gate_files
+flags = load_gate_files({}, symbols=("RELEASE_COMPARISON_FLAGS",))["RELEASE_COMPARISON_FLAGS"]
+if not (isinstance(flags, tuple) and flags and all(isinstance(flag, str) and flag for flag in flags)):
+    raise SystemExit(f"ci-scope.sh: RELEASE_COMPARISON_FLAGS is {flags!r}, not a nonempty tuple of flag names")
+print("\n".join(flags))')
+  for flag in $release_flags; do
+    put "$flag" true
+  done
   put two_builds_alone true
   echo "two-builds-previous names $(escaped "$TWO_BUILDS_PREVIOUS"), so this run selects the two-build job alone"
   exit 0
@@ -258,8 +270,8 @@ if [ -n "$PULL_REQUEST" ]; then
   [ "$sha" = "$GITHUB_SHA" ] || refuse "pull request #$PULL_REQUEST's head is $sha, not this run's commit $GITHUB_SHA"
 fi
 
-# The flags to write, read off every job of ci.yaml, those CI_OK_EXEMPT names among them: those the
-# `if:` of each job of the closure tests, every step gate
+# The flags to write, read off every job of ci.yaml, those marked outside ci-ok's accounting among
+# them: those the `if:` of each job of the closure tests, every step gate
 # (`.github/scripts/ci-job-graph.jq#step_gates`), and every flag no job's `if:` tests.
 writes=$(graph -r --argjson flags "$flags" --argjson members "$requested" '
   ([.workflow.jobs[] | .if | read_flags($flags)] | add // [] | unique) as $tested

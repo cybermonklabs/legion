@@ -388,7 +388,8 @@ check "names it and the three classes it could join" \
 
 # A request is judged over the real ci.yaml: the classes ci-ok-classes.sh reads off its jobs, which
 # the ci-ok job hands ci-ok.sh on every run, and the jobs its ci-ok job needs, each of which
-# toJSON(needs) gives a result. A job CI_OK_EXEMPT names is in neither.
+# toJSON(needs) gives a result. A job whose key line marks it outside ci-ok's accounting is in
+# neither.
 real_workflow=$script_dir/../workflows/ci.yaml
 real_classes=$("$script_dir/ci-ok-classes.sh" "$real_workflow")
 ci_ok_needs=$(yq -o=json '.jobs["ci-ok"].needs' "$real_workflow" | jq -c .)
@@ -576,9 +577,9 @@ check "passes" "$(is "$status" 0)"
 ci_ok=$script_dir/ci-ok.sh
 
 echo "case: a request of exempt-report, which is outside NEEDS, passes when changes and dispatch-browser succeeded"
-# exempt-report is a fixture job (testdata/ci-scope/fixture-jobs.yaml) that the copies of ci.yaml
-# ci-scope.test.sh and rule 29's cases build name in CI_OK_EXEMPT, so such a copy's ci-ok job does
-# not need it, and it needs dispatch-browser, which ci-ok needs.
+# exempt-report is a fixture job (testdata/ci-scope/fixture-jobs.yaml) whose key line marks it
+# outside ci-ok's accounting in the copies of ci.yaml ci-scope.test.sh and rule 29's cases build,
+# so such a copy's ci-ok job does not need it, and it needs dispatch-browser, which ci-ok needs.
 check "the fixture job needs dispatch-browser" \
   "$(is "$(yq -o=json '.["exempt-report"].needs' "$script_dir/testdata/ci-scope/fixture-jobs.yaml" | jq -c .)" '["changes","dispatch-browser"]')"
 check "and ci-ok needs dispatch-browser, and not exempt-report" \

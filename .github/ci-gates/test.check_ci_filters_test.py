@@ -12,6 +12,8 @@ GATE = harness("check_ci_filters_test", "Test the CI filter check", f"{SCRIPTS}/
     (f"{SCRIPTS}/ci_ok_classes.py", "the reader of ci-ok's classes the fixtures link in beside the engine"),
     (f"{SCRIPTS}/ci-ok-classes.jq", "the program the fixtures link in, which rule 7's cases run over each fixture's "
                                     "ci.yaml"),
+    (f"{SCRIPTS}/ci-ok-classes.sh", "the reader of the job-key markers the fixtures link in, which rule 7's and rule "
+                                    "29's cases run over each fixture's ci.yaml"),
     (f"{SCRIPTS}/ci-job-graph.jq", "the job graph the fixtures link in, which rule 29 runs over each fixture's "
                                    "ci.yaml, over ci.yaml itself and over its fixture copy"),
     (f"{SCRIPTS}/testdata/ci-scope/fixture-jobs.yaml", "rule 29's cases add its jobs to the fixture copy of ci.yaml "

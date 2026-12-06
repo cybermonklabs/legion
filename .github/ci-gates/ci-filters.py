@@ -45,6 +45,8 @@ GATE = gate("ci_filters", "ci-filters", runs=[
                                          "job graph through its run_jq"),
     (".github/scripts/ci-ok-classes.jq", "`.github/scripts/ci_filter_coverage.py#CLASSES_PROGRAM` names the program "
                                          "rule 7 holds to ci.yaml's if:s"),
+    (".github/scripts/ci-ok-classes.sh", "`.github/scripts/ci_filter_coverage.py#CLASSES_SCRIPT` names the reader rule 7 "
+                                         "and rule 29 read the job-key markers of ci.yaml through"),
     (".github/scripts/audited_scripts.py", "the readings of the scripts a step runs, which check-ci-filters.sh's engine reads a step through"),
     (".github/scripts/ci_job_reads.py", "check-ci-filters.sh's data"),
     (".github/scripts/ci_workflow_rules.py", "check-ci-filters.sh's rules about ci.yaml's conditions and the "

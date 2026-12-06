@@ -10,8 +10,8 @@
 # Each case runs the script in a fixture root of its own, as the step runs it: the workflow under
 # test at .github/workflows/ci.yaml and every local workflow its jobs call beside it,
 # .github/scripts as a link to this directory (or to a directory of links with one file a
-# changed copy), a .git whose detached HEAD file holds the
-# checked-out commit, and the stand-in gh of
+# changed copy), .github/ci-gates as a link to the gate files whose RELEASE_COMPARISON_FLAGS the
+# release comparison writes, a .git whose detached HEAD file holds the checked-out commit, and the stand-in gh of
 # testdata/ci-scope first on PATH (its README says what it answers), with the scope step's `env:`
 # names and the runner's variables set and nothing else of this shell's environment. The harness
 # reads both record forms of $GITHUB_OUTPUT itself, as the runner does.
@@ -57,6 +57,7 @@ other=0951aead1a29e342d0fdade721ceaf64cdd9a35c
 ci=$repo/.github/workflows/ci.yaml
 WORKFLOW=$ci
 SCRIPTS=$script_dir
+GATES=$repo/.github/ci-gates
 # The scope step's command, as its `run:` runs it, and whether a failing case keeps quiet.
 RUN=.github/scripts/ci-scope.sh
 QUIET=''
@@ -100,8 +101,8 @@ PY
 
 # scope [NAME=value]...: runs .github/scripts/ci-scope.sh once, as the scope step runs it, in a fresh
 # fixture root (WORKFLOW, every local workflow it calls beside it, and SCRIPTS name what goes
-# in it). Each NAME=value sets one variable of the step's environment over the defaults below,
-# a dispatch of a branch that no open pull request has
+# in it, with GATES linked at .github/ci-gates). Each NAME=value sets one variable of the step's
+# environment over the defaults below, a dispatch of a branch that no open pull request has
 # as its head; CHECKOUT=<sha> sets the checked-out commit (default GITHUB_SHA). Sets status, said
 # (stdout), err (stderr), outputs (records of $GITHUB_OUTPUT), calls (the stand-in gh's log) and
 # root.
@@ -132,6 +133,7 @@ scope() {
     cp "${WORKFLOW%/*}/${called##*/}" "$root/$called"
   done < <(yq -r '.jobs[].uses // "" | select(test("^\\./\\.github/workflows/")) | sub("^\\./"; "")' "$WORKFLOW" | sort -u)
   ln -s "$SCRIPTS" "$root/.github/scripts"
+  ln -s "$GATES" "$root/.github/ci-gates"
   ln -s "$fixtures/gh" "$root/_bin/gh"
   echo "${checkout:-${env[GITHUB_SHA]}}" > "$root/.git/HEAD"
   : > "$root/output"
@@ -437,7 +439,8 @@ closure_of() {
   printf '%s\n' "${!seen[@]}" | sort | tr '\n' ' '
 }
 # tests <workflow> <job>...: the outputs of changes the `if:` of those jobs names, sorted, a space
-# after each; read here off every job, one that CI_OK_EXEMPT names among them.
+# after each; read here off every job, one whose key line marks it outside ci-ok's accounting
+# among them.
 tests() {
   local workflow=$1
   shift
@@ -576,8 +579,9 @@ check "job=text-checks writes go_notices and dispatch_two_builds_go true" \
   "$(is "$(out go_notices)|$(out dispatch_two_builds_go)" "true|true")"
 check "and requested_jobs is [\"text-checks\"] alone" "$(is "$(out requested_jobs)" '["text-checks"]')"
 
-# fixture_copy <dir>: a copy of ci.yaml with the fixture's caller-local formulas and exempt-report
-# in CI_OK_EXEMPT. Its changes host keeps only the unchanged shared aggregate interface.
+# fixture_copy <dir>: a copy of ci.yaml with the fixture's caller-local formulas, exempt-report's
+# key line marked outside ci-ok's accounting (fixture-jobs.yaml marks it). Its changes host keeps
+# only the unchanged shared aggregate interface.
 fixture_copy() {
   mkdir -p "$1/.github/workflows"
   cp "${ci%/*}/"*.yaml "$1/.github/workflows/"
@@ -586,15 +590,11 @@ import sys
 
 ci, jobs, out = sys.argv[1:4]
 lines = open(ci).read().splitlines(keepends=True)
-at = lines.index("  ci-ok:\n")
+at = lines.index("  ci-ok:  # ci-ok: outside its accounting\n")
 while lines[at - 1].startswith("  #"):
     at -= 1
 lines[at:at] = open(jobs).read().splitlines(keepends=True) + ["\n"]
-body = "".join(lines)
-text, new = '      "dispatch-references",\n', '      "dispatch-references",\n      "exempt-report",\n'
-if body.count(text) != 1:
-    sys.exit(f"fixture_copy: ci.yaml holds {text!r} {body.count(text)} times, not once")
-open(out, "w").write(body.replace(text, new))
+open(out, "w").write("".join(lines))
 PY
   echo "$1/.github/workflows/ci.yaml"
 }
@@ -608,7 +608,8 @@ exempt_report_accepted() {
   WORKFLOW=$fixture request exempt-report
   accepted_shape "$fixture" exempt-report "dispatch-browser exempt-report "
 }
-check "a request of exempt-report, which CI_OK_EXEMPT names, is accepted with dispatch-browser" "$(exempt_report_accepted)"
+check "a request of exempt-report, whose key line marks it outside ci-ok's accounting, is accepted with dispatch-browser" \
+  "$(exempt_report_accepted)"
 # text_checks_in_fixture: a request of text-checks over the fixture copy turns on no fixture job's
 # flag (each job flag it writes names a job of requested_jobs).
 text_checks_in_fixture() {
@@ -626,7 +627,7 @@ import sys
 
 body = open(sys.argv[1]).read()
 for job in ("tool-fallback", "tool-fallback-arm"):
-    text = f"  {job}:\n    needs: [changes, ci-images]\n"
+    text = f"  {job}:\n    needs:\n      - changes\n\n      - ci-images\n"
     if body.count(text) != 1:
         sys.exit(f"no-needs copy: ci.yaml holds {text!r} {body.count(text)} times, not once")
     body = body.replace(text, f"  {job}:\n    needs: changes\n")

@@ -3,8 +3,10 @@ selected_by maps jobs to {key, hold, schedule}. selection_sources also retains e
 caller/forwarded expression for ci_router_outputs and lane-verdicts; these helpers never evaluate it.
 
 One program, run by jq for every reader, so the ci-ok job, ci-ok-report.sh and these never read a
-job's class two ways. It needs jq on PATH, as the shell readers do. run_jq is the one way the
-Python readers run a jq program: check-ci-filters.sh's rule 29 runs ci-job-graph.jq through it too.
+job's class two ways. classes runs ci-ok-classes.sh itself over the workflow file, so the job-key
+markers (exempt, release_comparison) have one reading, made before the YAML is converted to JSON.
+It needs yq and jq on PATH, as the shell readers do. run_jq is the one way the Python readers run a
+jq program: check-ci-filters.sh's rule 29 runs ci-job-graph.jq through it too.
 """
 
 import json
@@ -13,6 +15,7 @@ import subprocess
 from pathlib import Path
 
 PROGRAM = Path(__file__).resolve().parent / "ci-ok-classes.jq"
+SCRIPT = PROGRAM.with_name("ci-ok-classes.sh")
 GRAPH = PROGRAM.with_name("ci-job-graph.jq")
 
 
@@ -33,10 +36,16 @@ def run_jq(args: list, document) -> object:
     return json.loads(done.stdout)
 
 
-def classes(document: dict, program: Path = PROGRAM) -> dict:
-    """{selected_by, pull_request_only, always_run, unclassified} of a workflow loaded with
-    yaml.safe_load."""
-    return run_jq(["-f", str(program)], document)
+def classes(workflow, script: Path = SCRIPT) -> dict:
+    """{selected_by, pull_request_only, always_run, unclassified, exempt, release_comparison} of
+    the workflow file, as ci-ok-classes.sh (`script`, beside the program it runs) prints them."""
+    try:
+        done = subprocess.run([str(script), str(workflow)], capture_output=True, text=True, check=False)
+    except OSError as error:
+        raise Unreadable(f"{script.name} could not be started: {error}") from error
+    if done.returncode != 0:
+        raise Unreadable(done.stderr.strip() or f"{script.name} exited {done.returncode}")
+    return json.loads(done.stdout)
 
 
 @lru_cache(maxsize=4096)

@@ -555,8 +555,9 @@ def parse_github_output(text, where, allow_incomplete=False):
 class RunRoot:
     """Lazy per-invocation fixture root for `run:` steps of the changes job:
     `.github/scripts`, the workflow at `.github/workflows/ci.yaml`, every local workflow its jobs
-    call at its repository-relative path, a detached-HEAD `.git`, `_temp` for RUNNER_TEMP, and
-    `_bin/gh` stand-in on PATH. Built at most once per invocation."""
+    call at its repository-relative path, the gate files at `.github/ci-gates` (the release
+    comparison's flags), a detached-HEAD `.git`, `_temp` for RUNNER_TEMP, and `_bin/gh` stand-in
+    on PATH. Built at most once per invocation."""
 
     def __init__(self, workflow, document, checkout_sha, gh_env):
         self.workflow = Path(workflow).resolve()
@@ -581,6 +582,11 @@ class RunRoot:
         for path in self.called:
             shutil.copyfile(self.workflow.parent.parent.parent / path, root / path)
         os.symlink(SCRIPT_DIR, github_dir / "scripts")
+        # The workflow's own tree's gates, else this checkout's.
+        for gates in (self.workflow.parent.parent / "ci-gates", SCRIPT_DIR.parent / "ci-gates"):
+            if gates.is_dir():
+                os.symlink(gates.resolve(), github_dir / "ci-gates")
+                break
         git_dir = root / ".git"
         (git_dir / "objects").mkdir(parents=True)
         (git_dir / "refs").mkdir(parents=True)
@@ -1225,7 +1231,7 @@ def main():
     called = changes.path != Path(args.workflow)
     outputs = changes.outputs
     if args.held_back:
-        for name in held_back(document, classes(document)):
+        for name in held_back(document, classes(args.workflow)):
             print(name)
         return 0
     if args.job and not args.concurrency:

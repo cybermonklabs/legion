@@ -245,9 +245,9 @@ check "the mutated caller starts" "$(is "$(caller_starts "$broken" test --event 
 # generator wrote.
 statement='Say what decided each slow suite on this run'
 # The scripts a copied tree runs lane-verdicts.py with: it, every module of this directory it
-# imports, directly or through another (the engine's dependencies among them), and the jq
-# program ci_ok_classes.py runs.
-verdicts_modules=(lane-verdicts.py ci_ok_classes.py ci-ok-classes.jq ci-job-graph.jq ci_router_outputs.py ci_filter_coverage.py audited_scripts.py
+# imports, directly or through another (the engine's dependencies among them), and the reader
+# and jq program ci_ok_classes.py runs.
+verdicts_modules=(lane-verdicts.py ci_ok_classes.py ci-ok-classes.sh ci-ok-classes.jq ci-job-graph.jq ci_router_outputs.py ci_filter_coverage.py audited_scripts.py
   ci_filter_sources.py go_build_tags.py workflow_paths.py)
 # statement_of <workflow> <event> [--filters-file <file>] <argument>...: lane-verdicts.py run once over
 # the env that workflow's statement step is handed on that run. The step's FILTERS_FILE must be the
@@ -1021,8 +1021,8 @@ model_copy() {
   local dir=$1
   shift
   mkdir -p "$dir/.github/scripts/testdata"
-  cp "$script_dir/ci_router_outputs.py" "$script_dir/ci_ok_classes.py" "$script_dir/ci-ok-classes.jq" \
-    "$script_dir/ci-job-graph.jq" "$script_dir/workflow_paths.py" "$dir/.github/scripts/"
+  cp "$script_dir/ci_router_outputs.py" "$script_dir/ci_ok_classes.py" "$script_dir/ci-ok-classes.sh" \
+    "$script_dir/ci-ok-classes.jq" "$script_dir/ci-job-graph.jq" "$script_dir/workflow_paths.py" "$dir/.github/scripts/"
   cp -r "$script_dir/testdata/ci-scope" "$dir/.github/scripts/testdata/"
   replace_once model_copy "$dir/.github/scripts/ci_router_outputs.py" "$@"
   echo "$dir/.github/scripts/ci_router_outputs.py"
@@ -1959,8 +1959,8 @@ check "today's graph: job=tool-fallback starts changes, ci-images, ci-ok and too
 check "today's graph: job=tool-fallback-arm starts changes, ci-images, ci-ok and tool-fallback-arm" \
   "$(is "$(jobs_ci --event workflow_dispatch --ref refs/heads/feature --input job=tool-fallback-arm)" "changes ci-images ci-ok tool-fallback-arm ")"
 if no_needs=$(copy_with "$work/fb-no-needs" ci.yaml \
-  $'  tool-fallback:\n    needs: [changes, ci-images]\n' $'  tool-fallback:\n    needs: changes\n' \
-  $'  tool-fallback-arm:\n    needs: [changes, ci-images]\n' $'  tool-fallback-arm:\n    needs: changes\n'); then
+  $'  tool-fallback:\n    needs:\n      - changes\n\n      - ci-images\n' $'  tool-fallback:\n    needs: changes\n' \
+  $'  tool-fallback-arm:\n    needs:\n      - changes\n\n      - ci-images\n' $'  tool-fallback-arm:\n    needs: changes\n'); then
   check "with no needs edge and no native wait, no producer is invented" \
     "$(is "$(jobs_of "$no_needs" --event workflow_dispatch --ref refs/heads/feature --input job=tool-fallback)" "changes ci-ok tool-fallback ")"
   for job in tool-fallback tool-fallback-arm; do
@@ -2033,7 +2033,8 @@ else
 fi
 
 # Build the router fixture copy: adds exempt-report, own-report, flag-cancelled,
-# pr-report, references-report, pr-only, no-dispatch, after-no-dispatch to a copy of ci.yaml, and
+# pr-report, references-report, pr-only, no-dispatch, after-no-dispatch to a copy of ci.yaml, the
+# first, second, fourth and fifth with their key lines marked outside ci-ok's accounting, and
 # the outputs own_report and flag_cancelled to the changes job of the copy of ci-job-ci-filters.yaml
 # and to that file's workflow_call outputs, which ci.yaml reads.
 router_fixture_copy() {
@@ -2043,29 +2044,18 @@ router_fixture_copy() {
   python3 - "$ci" "$dir/.github/workflows/ci.yaml" <<'PY'
 import sys
 body = open(sys.argv[1]).read()
-exempt_needle = '      "dispatch-references",\n'
-exempt_add = (
-    '      "dispatch-references",\n'
-    '      "exempt-report",\n'
-    '      "own-report",\n'
-    '      "pr-report",\n'
-    '      "references-report",\n'
-)
-if body.count(exempt_needle) != 1:
-    sys.exit(f"router_fixture_copy: ci.yaml holds {exempt_needle!r} {body.count(exempt_needle)} times")
-body = body.replace(exempt_needle, exempt_add)
 lines = body.splitlines(keepends=True)
-at = lines.index("  ci-ok:\n")
+at = lines.index("  ci-ok:  # ci-ok: outside its accounting\n")
 while lines[at - 1].startswith("  #"):
     at -= 1
-fixture_jobs = """  exempt-report:
+fixture_jobs = """  exempt-report:  # ci-ok: outside its accounting
     needs: [changes, dispatch-browser]
     if: ${{ github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && (!needs.changes.outputs.requested_jobs || contains(needs.changes.outputs.requested_jobs, '"exempt-report"')) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:
       - run: echo exempt-report
-  own-report:
+  own-report:  # ci-ok: outside its accounting
     needs: changes
     if: (fromJSON(needs.changes.outputs.scope || '{}').own_report && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').own_report) == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     runs-on: ubuntu-24.04-arm
@@ -2079,14 +2069,14 @@ fixture_jobs = """  exempt-report:
     timeout-minutes: 5
     steps:
       - run: echo flag-cancelled
-  pr-report:
+  pr-report:  # ci-ok: outside its accounting
     needs: [changes, dispatch-browser-pr]
     if: ${{ !cancelled() && needs.dispatch-browser-pr.result != 'skipped' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:
       - run: echo pr-report
-  references-report:
+  references-report:  # ci-ok: outside its accounting
     needs: [changes, dispatch-references]
     if: ${{ !cancelled() && needs.dispatch-references.result != 'skipped' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     runs-on: ubuntu-24.04-arm
@@ -2146,12 +2136,14 @@ if rfix=$(router_fixture_copy "$work/router-fixture"); then
   # Selector / fixture negative controls
   bad_exempt=$(scripts_model_copy "$work/scope-uses-exempt" ci-scope.sh \
     "if ! jq -e --arg job \"\$JOB\" '.jobs | has(\$job)' <<<\"\$workflow\" > /dev/null; then" \
-    "if ! jq -e --arg job \"\$JOB\" '(.jobs | has(\$job)) and ((.env.CI_OK_EXEMPT // \"[]\" | fromjson | index(\$job)) == null)' <<<\"\$workflow\" > /dev/null; then")
-  check "negative: selector excluding CI_OK_EXEMPT refuses exempt-report" \
+    "if ! jq -e --arg job \"\$JOB\" --argjson exempt \"\$(.github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml | jq -c .exempt)\" '(.jobs | has(\$job)) and ((\$exempt | index(\$job)) == null)' <<<\"\$workflow\" > /dev/null; then")
+  check "negative: selector excluding the jobs marked outside ci-ok's accounting refuses exempt-report" \
     "$(is "$("$bad_exempt" "$rfix" --filters "$filters" --event workflow_dispatch --ref refs/heads/feature --jobs --input job=exempt-report | sort | tr '\n' ' ')" "changes ci-ok ")"
   bad_selected=$(scripts_model_copy "$work/scope-uses-selected-by" ci-scope.sh \
+    'writes=$(graph -r --argjson flags "$flags"' \
+    'writes=$(graph -r --argjson ex "$(.github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml | jq -c .exempt)" --argjson flags "$flags"' \
     '([.workflow.jobs[] | .if | read_flags($flags)] | add // [] | unique) as $tested' \
-    '((.workflow.env.CI_OK_EXEMPT // "[]" | fromjson) as $ex | [.workflow.jobs | to_entries[] | select((.key | IN($ex[])) | not) | .value.if | read_flags($flags)] | add // [] | unique) as $tested')
+    '([.workflow.jobs | to_entries[] | select((.key | IN($ex[])) | not) | .value.if | read_flags($flags)] | add // [] | unique) as $tested')
   check "negative: selector reading flags off non-exempt jobs alone starts own-report on job=text-checks" \
     "$(is "$("$bad_selected" "$rfix" --filters "$filters" --event workflow_dispatch --ref refs/heads/feature --jobs --input job=text-checks | sort | tr '\n' ' ')" "changes ci-ok own-report text-checks ")"
   no_term_fix="$work/exempt-no-term/.github/workflows/ci.yaml"
@@ -2178,7 +2170,7 @@ add_hazard_job() {
   python3 - "$ci" "$dir/.github/workflows/ci.yaml" "$block" <<'PY'
 import sys
 lines = open(sys.argv[1]).read().splitlines(keepends=True)
-at = lines.index("  ci-ok:\n")
+at = lines.index("  ci-ok:  # ci-ok: outside its accounting\n")
 while lines[at - 1].startswith("  #"):
     at -= 1
 lines[at:at] = sys.argv[3].splitlines(keepends=True) + ["\n"]

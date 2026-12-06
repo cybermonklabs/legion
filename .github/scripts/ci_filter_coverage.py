@@ -2008,14 +2008,12 @@ def reduce_line(line: str) -> tuple:
 # where a module's bytes come from, never which version: the module files this check already
 # reads decide that, and go.sum holds each module's hash whichever source serves it. The go
 # commands that compute closures run with GOPROXY=off over an empty module cache (Session.go), so
-# a workflow's value never reaches them either. CI_OK_EXEMPT is ci.yaml's one list of ci-ok's, the
-# jobs outside its accounting, which this check alone reads (ci-ok reads every other job's class off
-# its if:, ci-ok-classes.jq). LEGION_RUN_FUZZ_ITERS and
+# a workflow's value never reaches them either. LEGION_RUN_FUZZ_ITERS and
 # LEGION_KEPT_PROPERTY_RUNS are the counts the pull-request lane reduces: each is read at run
 # time by the test it governs, so go compiles the same files with them set as without.
 ENV_ALLOWED = frozenset({
     "AIRLOCK_MODEL",
-    "BROKER_TEST_DATABASE_URL", "CI_OK_EXEMPT",
+    "BROKER_TEST_DATABASE_URL",
     # The file of the filters this run's changes job computed, which the lint job hands
     # check-image-trigger-paths.sh and check-ts-filters.sh. around_job reads the env of every step
     # of the job that runs go-release-notices.sh, so without this name here every go command of
@@ -2659,8 +2657,10 @@ def check_table(documents: dict, changes: Router | None, data, files: set, probl
 # each add a job both edit. A branch made before keeps its copy when it
 # merges main, and a list nothing reads would stand beside the jobs unremarked.
 OLD_CLASS_LISTS = ("CI_OK_SELECTED_BY", "CI_OK_PULL_REQUEST_ONLY", "CI_OK_ALWAYS_RUN")
-# The program every reader of ci-ok's classes runs (ci_ok_classes.py), whose unclassified jobs this
-# check refuses. Read from the tree checked, as every other input of the check is.
+# The reader every reader of ci-ok's classes runs (ci_ok_classes.py), whose unclassified jobs this
+# check refuses: ci-ok-classes.sh reads the job-key markers and runs the program beside it. Both
+# are read from the tree checked, as every other input of the check is.
+CLASSES_SCRIPT = ".github/scripts/ci-ok-classes.sh"
 CLASSES_PROGRAM = ".github/scripts/ci-ok-classes.jq"
 # The step every job but `changes` and the exempt ones ends with (.github/actions/ci-ok-report):
 # it posts the failing ci-ok of a merge-group run its own job's result decides, so its inputs are
@@ -2759,25 +2759,30 @@ def quoted_names(named: str) -> set:
     return set(re.findall(r"'([^']*)'", named)) if "${{" in named else set()
 
 
-# ci.yaml's env entry naming the jobs outside ci-ok's accounting: the job that exists to stop a
-# doomed merge-group run, which runs only on merge_group, holds `actions: write`, runs no
-# dependency code, reports no result to ci-ok and is no job a verdict waits for, VERDICT_JOB,
-# which reports no verdict to itself and judges the jobs its needs: names, and every other
-# REQUIRED_CHECKS job (pr-title, and private-names), whose own check run is a required check of its
-# own: the queue reads it rather than the verdict, so it carries no report step and the verdict
-# waits for nothing of it.
-EXEMPT_LIST = "CI_OK_EXEMPT"
-# ENV_ALLOWED above reads the same key.
+# The key-line marker of a job outside ci-ok's accounting, `<job>:  # ci-ok: outside its
+# accounting`, which ci-ok-classes.sh reads before ci.yaml is converted to JSON and hands every
+# reader of the classes as `exempt`: the job that exists to stop a doomed merge-group run, which
+# runs only on merge_group, holds `actions: write`, runs no dependency code, reports no result to
+# ci-ok and is no job a verdict waits for, VERDICT_JOB, which reports no verdict to itself and
+# judges the jobs its needs: names, and every other REQUIRED_CHECKS job (pr-title, and
+# private-names), whose own check run is a required check of its own: the queue reads it rather
+# than the verdict, so it carries no report step and the verdict waits for nothing of it.
+EXEMPT_MARKER = "# ci-ok: outside its accounting"
+# The list of those jobs ci.yaml's env carried until each job's key line carried the marker: a
+# list beside the jobs is the line two pull requests that each exempt a job both edit. A branch
+# made before keeps its copy when it merges main, and a list nothing reads would stand beside the
+# markers unremarked.
+OLD_EXEMPT_LIST = "CI_OK_EXEMPT"
 
 
 def check_ci_ok(documents: dict, changes: Router | None, problems: list[Annotation]) -> None:
     """ci-ok.sh fails a job its classes say `changes` selected unless the job succeeded, and
     ci-ok-report.sh reads every selected job's result for the verdict it posts. Both take the
-    classes from ci-ok-classes.jq, which reads each job's class off its own if: and leaves
-    unclassified a job CI_OK_EXEMPT does not name whose if: tests two outputs of changes, or one
-    for not 'true', since ci-ok.sh judges a job by one output and fails a job in no class; this
-    check refuses each such job, and works no class out again. The env binds no list of those
-    classes (OLD_CLASS_LISTS).
+    classes from ci-ok-classes.sh, whose program reads each job's class off its own if: and leaves
+    unclassified a job its key line does not mark (EXEMPT_MARKER) whose if: tests two outputs of
+    changes, or one for not 'true', since ci-ok.sh judges a job by one output and fails a job in no
+    class; this check refuses each such job, and works no class out again. The env binds no list
+    of those classes (OLD_CLASS_LISTS), nor the list of the exempt jobs (OLD_EXEMPT_LIST).
     Every job but `changes` must end
     with the report step, or a merge-group run that job's failure decides posts no ci-ok until
     the verdict job has waited for every other job, and a job that calls
@@ -2788,8 +2793,10 @@ def check_ci_ok(documents: dict, changes: Router | None, problems: list[Annotati
     step (RECONCILE_STEP) carries RECONCILE_IF, and VERDICT_JOB must need every job of the file
     but itself and
     the exempt ones: a job outside its needs: ends after the verdict that says nothing about it.
-    A job EXEMPT_LIST names is outside all of that: it is in no class, it needs no report step,
-    and it must carry none, since ci-ok.sh fails a result for a job in no class.
+    A job whose key line carries EXEMPT_MARKER is outside all of that: it is in no class, it needs
+    no report step, and it must carry none, since ci-ok.sh fails a result for a job in no class.
+    The exempt jobs are the reader's `exempt`, the one reading of the markers, made off the file
+    before its comments are dropped; the document loaded here carries none.
 
     It judges ci.yaml's jobs alone, and no workflow ci.yaml calls: the classes are read off
     ci.yaml's jobs, and a job that gave its
@@ -2810,27 +2817,23 @@ def check_ci_ok(documents: dict, changes: Router | None, problems: list[Annotati
             problems.append(error(WORKFLOW, f"the env binds {name}, a list of ci-ok's classes, which ci-ok reads off "
                                             f"each job's if: ({CLASSES_PROGRAM}): delete it; .github/scripts/ci-router-carry "
                                             f"takes it out of a branch made before"))
+    if OLD_EXEMPT_LIST in env:
+        problems.append(error(WORKFLOW, f"the env binds {OLD_EXEMPT_LIST}, the list of the jobs outside ci-ok's "
+                                        f"accounting, which each such job's key line marks instead "
+                                        f"(`<job>:  {EXEMPT_MARKER}`, read by {CLASSES_SCRIPT}): delete it, and mark "
+                                        f"the key line of each job it names"))
     try:
-        exempt = json.loads(str(env.get(EXEMPT_LIST, "[]")) or "[]")
-    except json.JSONDecodeError as json_error:
-        problems.append(error(WORKFLOW, f"the env's {EXEMPT_LIST} is not JSON: {json_error}"))
-        return
-    if not (isinstance(exempt, list) and all(isinstance(j, str) for j in exempt)):
-        problems.append(error(WORKFLOW, f"the env's {EXEMPT_LIST} is not a JSON array of job names"))
-        return
-    for job_id in sorted(set(exempt) - set(jobs)):
-        problems.append(error(WORKFLOW, f"{EXEMPT_LIST} names {job_id}, which is no job of this file; "
-                                        f"drop it, or name the job it was meant for"))
-    try:
-        read = ci_ok_classes.classes(document, REPO / CLASSES_PROGRAM)
+        read = ci_ok_classes.classes(REPO / WORKFLOW, REPO / CLASSES_SCRIPT)
     except ci_ok_classes.Unreadable as refusal:
         problems.append(error(CLASSES_PROGRAM, f"ci-ok-classes.jq cannot read ci.yaml's jobs, so no reader of ci-ok's "
                                                f"classes can: {one_line(str(refusal))}"))
         return
+    exempt = read["exempt"]
     for job_id, outputs in sorted((read.get("unclassified") or {}).items()):
         problems.append(error(WORKFLOW, f"job {job_id}'s if: is unclassified ({', '.join(outputs)}): use one complete "
                                         f"guarded scope/filter selection tested for 'true', no selection for an "
-                                        f"always-run job, or {EXEMPT_LIST} for a job outside ci-ok's accounting"))
+                                        f"always-run job, or the key-line marker `{EXEMPT_MARKER}` for a job outside "
+                                        f"ci-ok's accounting"))
     for job_id, job in jobs.items():
         named = str((job or {}).get("name", job_id))
         if job_id in REQUIRED_CHECKS:
@@ -2932,16 +2935,17 @@ def check_ci_ok(documents: dict, changes: Router | None, problems: list[Annotati
         needed = [needed] if isinstance(needed, str) else [str(job_id) for job_id in needed]
         want = set(jobs) - {VERDICT_JOB} - set(exempt)
         if VERDICT_JOB not in exempt:
-            problems.append(error(WORKFLOW, f"{EXEMPT_LIST} does not name {VERDICT_JOB}, which reports no "
-                                            f"verdict to itself: every other job ends with the report step and is judged through "
-                                            f"this one's needs:, so add it there"))
+            problems.append(error(WORKFLOW, f"job {VERDICT_JOB}'s key line does not carry `{EXEMPT_MARKER}`, and "
+                                            f"{VERDICT_JOB} reports no verdict to itself: every other job ends with the report "
+                                            f"step and is judged through this one's needs:, so mark its key line"))
         for job_id in sorted(want - set(needed)):
             problems.append(error(WORKFLOW, f"job {VERDICT_JOB} does not need {job_id}, so it reaches the "
                                             f"verdict while that job is still running and says nothing about it; add {job_id} to "
                                             f"its needs:"))
         for job_id in sorted(set(needed) - want):
-            why = (f"{EXEMPT_LIST} holds it outside ci-ok's accounting, and ci-ok.sh fails a result for a job "
-                   f"in none of ci-ok's classes" if job_id in exempt else "it is no job of this file")
+            why = (f"{job_id}'s key line carries `{EXEMPT_MARKER}`, which holds it outside ci-ok's accounting, and "
+                   f"ci-ok.sh fails a result for a job in none of ci-ok's classes" if job_id in exempt
+                   else "it is no job of this file")
             problems.append(error(WORKFLOW, f"job {VERDICT_JOB} needs {job_id}, but {why}; drop it from "
                                             f"its needs:"))
     for job_id, job in jobs.items():
@@ -2953,10 +2957,10 @@ def check_ci_ok(documents: dict, changes: Router | None, problems: list[Annotati
             # and the job is in none.
             if (str((job.get("with") or {}).get("ci-ok-changes", "")) != ""
                     or any((step or {}).get("uses") == REPORT_ACTION for step in job.get("steps") or [])):
-                problems.append(error(WORKFLOW, f"job {job_id} is in {EXEMPT_LIST}, yet it reports to "
+                problems.append(error(WORKFLOW, f"job {job_id}'s key line carries `{EXEMPT_MARKER}`, yet it reports to "
                                                 f"ci-ok, which fails a result for a job in none of its classes; drop the "
-                                                f"{REPORT_ACTION} step (and any `ci-ok-changes`), or drop {job_id} from "
-                                                f"{EXEMPT_LIST}"))
+                                                f"{REPORT_ACTION} step (and any `ci-ok-changes`), or drop the marker from its "
+                                                f"key line"))
             continue
         if "uses" in job:
             if str((job.get("with") or {}).get("ci-ok-changes", "")) != REPORT_CHANGES:

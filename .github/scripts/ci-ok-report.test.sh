@@ -112,11 +112,10 @@ chmod +x "$work/bin/gh"
 
 # The jobs' `if:`s say each job's class, as ci.yaml's do (ci-ok-classes.jq): typecheck,
 # envoy-client and docs by an output of changes each, worker-image by its output on a pull
-# request only, changes and lint on every run, and ci-ok outside the accounting. lint and
-# typecheck carry ci.yaml's dispatch terms, lint's with its own id, which reads requested_jobs.
+# request only, changes and lint on every run, and ci-ok outside the accounting, by the marker on
+# its key line. lint and typecheck carry ci.yaml's dispatch terms, lint's with its own id, which
+# reads requested_jobs.
 cat > "$work/ci.yaml" <<'YAML'
-env:
-  CI_OK_EXEMPT: '["ci-ok"]'
 jobs:
   changes:
     if: ${{ !github.event.pull_request.draft }}
@@ -130,7 +129,7 @@ jobs:
     if: github.event_name == 'pull_request' && (fromJSON(needs.changes.outputs.scope || '{}').worker_image && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').worker_image) == 'true'
   docs:
     if: (fromJSON(needs.changes.outputs.scope || '{}').docs && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').docs) == 'true'
-  ci-ok:
+  ci-ok:  # ci-ok: outside its accounting
     if: ${{ always() }}
 YAML
 
@@ -510,12 +509,59 @@ check "leaves the exempt job out of every class" \
   "$(is "$(jq -c '[(.selected_by | keys[]), .always_run[], .pull_request_only[]] | index("ci-ok")' <<<"$classes")" null)"
 check "and names no job it cannot class" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
 
+echo "case: ci-ok-classes.sh reads the key-line markers before the YAML's comments are dropped"
+# `# ci-ok: outside its accounting` on a job's key line holds the job outside ci-ok's accounting,
+# and `# ci-release-comparison: <rank>` admits it to the release comparison, in the order of the
+# ranks, not of the file, and leaves it in its class. The env's CI_OK_EXEMPT, the list the
+# markers replaced, exempts nothing.
+cat > "$work/markers.yaml" <<'YAML'
+env:
+  CI_OK_EXEMPT: '["typecheck"]'
+jobs:
+  changes:
+    if: ${{ !github.event.pull_request.draft }}
+  late:  # ci-release-comparison: 2
+    if: ${{ !cancelled() }}
+  early:  # ci-release-comparison: 1
+    if: (fromJSON(needs.changes.outputs.scope || '{}').early && 'true' || fromJSON(needs.changes.outputs.filter_verdicts || '{}').early) == 'true'
+  typecheck:
+    if: ${{ always() }}
+  preview:  # ci-ok: outside its accounting
+    if: fromJSON(needs.changes.outputs.scope || '{}').full != 'true'
+YAML
+classes=$("$script_dir/ci-ok-classes.sh" "$work/markers.yaml")
+check "names the marked job exempt, and leaves it out of every class" \
+  "$(is "$(jq -c '[.exempt, .unclassified, (.always_run | index("preview"))]' <<<"$classes")" '[["preview"],{},null]')"
+check "lists the release comparison's jobs by rank" "$(is "$(jq -c .release_comparison <<<"$classes")" '["early","late"]')"
+check "and keeps each in its class" \
+  "$(is "$(jq -c '[.selected_by.early.key, (.always_run | index("late") != null)]' <<<"$classes")" '["early",true]')"
+check "and the env's old list exempts nothing" \
+  "$(is "$(jq -c '[(.always_run | index("typecheck") != null), (.exempt | index("typecheck"))]' <<<"$classes")" '[true,null]')"
+for bad in "ci-release-comparison: 0" "ci-release-comparison: first" "ci-ok: outside"; do
+  sed "s/# ci-release-comparison: 2/# $bad/" "$work/markers.yaml" > "$work/markers-bad.yaml"
+  set +e
+  said=$("$script_dir/ci-ok-classes.sh" "$work/markers-bad.yaml" 2>"$work/markers-bad.err")
+  status=$?
+  set -e
+  check "\`# $bad\`: exits non-zero, printing nothing" "$(is "$([ "$status" -ne 0 ] && echo failed)|$said" "failed|")"
+  check "\`# $bad\`: names the job and its comment" \
+    "$(contains "$(<"$work/markers-bad.err")" "job late's key line carries \`# $bad\`")"
+done
+sed "s/# ci-release-comparison: 2/# ci-release-comparison: 1/" "$work/markers.yaml" > "$work/markers-bad.yaml"
+set +e
+said=$("$script_dir/ci-ok-classes.sh" "$work/markers-bad.yaml" 2>"$work/markers-bad.err")
+status=$?
+set -e
+check "a rank two jobs carry: exits non-zero, printing nothing" "$(is "$([ "$status" -ne 0 ] && echo failed)|$said" "failed|")"
+check "  naming both jobs and the rank" \
+  "$(contains "$(<"$work/markers-bad.err")" "jobs late, early carry release-comparison rank 1")"
+
 echo "case: a test that an output is not 'true' counts, and the list of matched filters selects no job"
 # dispatch-references' shape: its own output selects it, and the browser suite's output, tested for
 # not 'true', skips it on a run that selects that output, where ci-ok would fail that skip; so the
-# job is in no class, as it is in CI_OK_EXEMPT in ci.yaml. A job whose if: tests one output for not
-# 'true' alone is skipped on exactly the runs that output selects, so it is in no class either. The
-# list gates steps, and no job is selected by it.
+# job is in no class, and ci.yaml's key line marks it outside ci-ok's accounting. A job whose if:
+# tests one output for not 'true' alone is skipped on exactly the runs that output selects, so it
+# is in no class either. The list gates steps, and no job is selected by it.
 cat > "$work/classes.yaml" <<'YAML'
 jobs:
   beside:
@@ -602,7 +648,7 @@ check "and selects both fallbacks by tool_fallback" \
   "$(is "$(jq -c '[.selected_by["tool-fallback"].key, .selected_by["tool-fallback-arm"].key]' <<<"$classes")" '["tool_fallback","tool_fallback"]')"
 check "puts every job but the exempt ones in one class, and none in two" \
   "$(is "$(jq -c '[(.selected_by | keys[]), .always_run[]] | sort' <<<"$classes")" \
-    "$(yq -o=json '.' "$real_workflow" | jq -c '(.env.CI_OK_EXEMPT | fromjson) as $exempt | [.jobs | keys[] | select(. as $j | $exempt | index($j) | not)] | sort')")"
+    "$(yq -o=json '[.jobs | to_entries[] | select(.key | line_comment != "ci-ok: outside its accounting") | .key] | sort' "$real_workflow" | jq -c .)")"
 
 echo "case: router-local-class-inventory"
 # This tests the real router's new representation, so it deliberately fails while the router
@@ -952,9 +998,7 @@ check "and the verdict takes each class from it" \
   "$(is "$(jq -r --argjson i "$verdict_at" '.steps[$i].env | "\(.SELECTED_BY) \(.PULL_REQUEST_ONLY) \(.ALWAYS_RUN)"' <<<"$ci_ok_job")" \
     "\${{ steps.classes.outputs.selected_by }} \${{ steps.classes.outputs.pull_request_only }} \${{ steps.classes.outputs.always_run }}")"
 check "and ci.yaml's env writes no list of them" \
-  "$(is "$(yq -o=json '.env | keys' "$script_dir/../workflows/ci.yaml" | jq -c 'map(select(. == "CI_OK_SELECTED_BY" or . == "CI_OK_PULL_REQUEST_ONLY" or . == "CI_OK_ALWAYS_RUN"))')" '[]')"
-check "and --outputs writes the three classes as step outputs, one line each" \
-  "$(is "$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml" --outputs | cut -d= -f1 | tr '\n' ' ')" 'selected_by pull_request_only always_run unclassified ')"
+  "$(is "$(yq -o=json '.env // {} | keys' "$script_dir/../workflows/ci.yaml" | jq -c 'map(select(. == "CI_OK_SELECTED_BY" or . == "CI_OK_PULL_REQUEST_ONLY" or . == "CI_OK_ALWAYS_RUN"))')" '[]')"
 age=$(jq -r .env.CI_OK_HOLD_AGE_SECONDS <<<"$hold")
 # The last pause (30 s), the last read's three 30-second attempts and their pauses (10 s and 20 s)
 # and a minute for the job to end, inside the queue's 180-minute check timeout.

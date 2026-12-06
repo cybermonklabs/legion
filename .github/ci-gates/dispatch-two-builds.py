@@ -1,3 +1,9 @@
+# The flags the release comparison (a dispatch that names two-builds-previous and no job) writes,
+# in this order, beside its mode signal two_builds_alone: the scope step's ci-scope.sh writes them
+# and rule 29 of check-ci-filters.sh reads which jobs start on them, each through
+# ci_filter_sources.load_gate_files, so this is their one declaration.
+RELEASE_COMPARISON_FLAGS = ("dispatch_two_builds", "dispatch_two_builds_go")
+
 # This job's exact memberships in shared Go-test exceptions, keyed by package/functions.
 GO_TEST_STEPS = {
     ('github.com/sjawhar/envoy/cmd/dispatch', None): frozenset({

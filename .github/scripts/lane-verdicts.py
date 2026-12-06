@@ -165,7 +165,7 @@ def main():
     # One reading of ci-ok's classes, for both the suites held back (a pull-request-only job's
     # output holds nothing back) and the job each line names. Without it neither is known.
     try:
-        read = classes(document)
+        read = classes(WORKFLOW)
     except Unreadable as refusal:
         print(f"::error::lane-verdicts.py cannot read ci-ok's classes off {WORKFLOW}, so it cannot say which "
               f"outputs hold a suite back or which job each selects: {refusal}")
