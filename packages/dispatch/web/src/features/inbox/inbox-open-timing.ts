@@ -69,11 +69,9 @@ export function useInboxOpenTiming(
   }, []);
   useLayoutEffect(
     () =>
-      // The page asks a failed read again (`queryRetry`, `api/query-client.ts`), and once it gives
-      // the read up its query rests in `error` with no fetch out. Until then a retry can still
-      // draw the open's result; after it the open has none to draw, so it gives no mark. A query
-      // that held data, such as a list without the thread's root, ends the same way: the page
-      // shows the error in the place of its data.
+      // A failed attempt can still be followed by a retry (`queryRetry`, `api/query-client.ts`).
+      // Once the page gives the query up (`error` with no fetch out), the open sends no mark,
+      // even if that query still holds cached data.
       client.getQueryCache().subscribe(({ query, type }) => {
         const open = slot.current?.timing;
         const { fetchStatus, status } = query.state;

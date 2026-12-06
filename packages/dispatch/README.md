@@ -424,12 +424,14 @@ The mark's request fields depend on how the run ends:
    that was already out before the press, or the refetch of a list the cache held without the
    thread's root. Only a read the result still needs can be pending: a refetch made after the
    result had its data is not that read, even while it is still out at the bound.
-4. An Inbox open drawn from the cache or from a read made before the press, or whose own read's
-   first attempt answered with no timing ID, names no request field. It never names another
-   read's timing ID.
-5. An Inbox open whose read finally fails, or whose page is hidden or left before its result
-   draws, sends no mark. The refetch of a list the cache held without the thread's root is such
-   a read.
+4. A measured Inbox open served by the cache or an untimed read names no request field. Untimed
+   reads include one already out before the press and a refetch of a cached list. A measured open
+   whose own read's first attempt answered with no timing ID also names no request field. It
+   never names another read's timing ID.
+5. An open that has not sent its mark stops without one when its query finally fails. This
+   applies to a cached-list refetch, whether the thread's root is missing or the result already
+   has its data. An open whose page is hidden or left before its result draws and before its
+   bound sends no mark.
 6. A named write (an answer, a comment or a live-view Send) whose attempt fails and whose keyed
    retry succeeds and draws is one press. Its mark names the answering attempt's request fields
    and `request_attempts`.
@@ -636,6 +638,7 @@ It refuses a figure whose kind disagrees with that count, with the runs over the
 the median reads `over 15 s` when its lower middle run is over the bound;
 when only its upper middle run is, it reads `over 15 s` or `at least <n> ms`,
 with n from 7500 to below 15000, since the count does not give the measured lower middle run's time;
+if neither middle run is over the bound, the median is a number;
 the p90 and the maximum read `over 15 s` exactly when the run at their rank is over the bound.
 It also refuses a count that is not a whole number at the end of the source,
 and a count on a row that cannot hold runs over the bound.
