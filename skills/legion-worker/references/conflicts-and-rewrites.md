@@ -11,7 +11,7 @@ Each merge is a new head that reruns CI and can void a review.
 Never merge with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, below).
 
 No reason to merge the default branch: the branch's age, refreshing CI, picking up the default branch, a retarget, or a plan, task, term or message that asks that the head merged the default branch within a time window, such as 2 hours.
-Such a request asks for reads: run them on the unpushed merge tree, merge nothing, and tell whoever asked (for a plan task, in a departure comment on its block, as your role prompt says).
+Such a request asks for reads: run them on the unpushed merge tree, merge nothing, and tell whoever asked (for a plan task, in a departure comment on its block).
 
 The daemon's merge-forward message (*The daemon's ask*, below) is a confirmed conflict; confirm an ask from your architect or the merger yourself.
 Past the review the merger merges the base forward when it merges (its role prompt), so the implementer merges then only when the daemon's message or the merger asks it.
@@ -25,7 +25,7 @@ GitHub merges no head behind such a base, a named check that cannot run on an un
 On any other base, `BEHIND` starts no merge.
 
 Run a check that needs the base's newer code (a test of code only the base has, a check its code breaks, a required check whose fix landed there) first on the unpushed merge tree; a result there needs no push.
-Merge for the check only where it cannot pass on the branch without the base's code, and write why: for example, a required check that GitHub runs only on a pushed head, or a fix that needs code only the base has.
+Merge for the check only where it cannot pass on the branch without the base's code, and write why, such as a required check that GitHub runs only on a pushed head, or a fix that needs code only the base has.
 
 1. Merge the bookmark, never `@`, with the base in one new commit.
    Follow `skill://legion-worker/references/conflicts-and-rewrites-steps.md#the-forward-merge`.
@@ -41,7 +41,7 @@ Merge for the check only where it cannot pass on the branch without the base's c
    A merge of another base writes `forward merge <old-tip-sha> → <new-tip-sha>; <the condition it meets>`.
 
 5. Push the merge as any code push.
-   Record each check you ran again at the merge head, and each other check there as carried from its earlier pass, without running it (`skill://legion-worker/references/results.md#what-a-result-is`).
+   Record each check you ran again at the merge head, and each other check there as carried from its earlier pass (`skill://legion-worker/references/results.md#what-a-result-is`).
    A `ci_check` check is read again from its CI run at the merge head.
    The merger records none itself: it asks the implementer, and the tester where the task has a tester step, to record theirs at the merge head (its role prompt).
 
