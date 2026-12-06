@@ -1492,21 +1492,28 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 // another listener claimed again under a later generation holds a claim of its own, which this
 // holder has no right to publish.
 //
-// requested is the revision of the verify request the claim's holder wrote for this claim
-// (verify.go), and zero where it wrote none, which is a listener with ENVOY_CI_VERIFY off: that
-// check is the one every listener before verify made, and now and debounce are not read. A
-// request also needs the claim live at now, with more than claimMargin of its life left
+// requested is the revision of the first verify request the claim's holder wrote under this claim
+// (verify.go, verifyWait.first), and zero where it wrote none, which is a listener with
+// ENVOY_CI_VERIFY off: that check is the one every listener before verify made, and now and
+// debounce are not read. An answer to any request written under the claim reaches requested, and
+// that is enough: Dispatch reads a request's revision before it reads GitHub, so an answer at or
+// past the claim's first request read GitHub after a request written after the claim was taken,
+// and anything that read brought that changed the record took the claim's snapshot away. The
+// holder writes its request again at each verifyTimeout it goes unanswered, and Dispatch answers
+// each request at the revision it listed, so an answer slower than verifyTimeout lands after the
+// rewrite: demanding the newest request would refuse every such answer, and no head would settle.
+// A request also needs the claim live at now, with more than claimMargin of its life left
 // (claimLive), so an answer for a claim that has run out authorizes nothing whether or not a
 // replica has reclaimed it yet.
 // It also needs the record's VerifiedRev at or past requested and its VerifiedStream the identity
 // of the stream the bucket is held in now (read fresh, streamIdentity), so Dispatch read the head
-// from GitHub after the request, in the stream the request is of; VerifiedRev below the record's
-// own revision, which holds of every answer of the record's stream, since the answer's write lands
-// after the request it answers; and the record still ready to settle (settlementReady) on what
-// that read merged into it. A webhook the listener fails to write after this read, and a run
-// GitHub creates after it, come after the settlement, as a run created after a settlement always
-// did: their observation re-arms the record when it lands, and the head settles again,
-// superseding this one.
+// from GitHub after the claim's first request, in the stream the request is of; VerifiedRev below
+// the record's own revision, which holds of every answer of the record's stream, since the
+// answer's write lands after the request it answers; and the record still ready to settle
+// (settlementReady) on what that read merged into it. A webhook the listener fails to write after
+// this read, and a run GitHub creates after it, come after the settlement, as a run created after
+// a settlement always did: their observation re-arms the record when it lands, and the head
+// settles again, superseding this one.
 func (s *Store) ClaimStillHeld(key string, generation uint64, hash string, requested uint64, now int64, debounce time.Duration) (State, bool, error) {
 	kv := s.kv()
 	entry, err := kv.GetFromLeader(context.Background(), key)

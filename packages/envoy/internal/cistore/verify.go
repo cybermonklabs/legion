@@ -21,14 +21,22 @@ import (
 // answers GitHub 503 for a webhook it could not write, it misses every delivery made while it was
 // down, and GitHub does not redeliver on its own. So with verify on, the summary loop does not
 // publish a settlement the moment it holds the claim. It writes a verify request for the head
-// (verifyKey) and keeps the revision that write got (verifyWait.requested). Dispatch's CI reconcile
-// lists the requests (Writer.VerifyRequests), and for each one, after reading the request's
-// revision, reads the head from GitHub whole, writes what it read into the record by the record's
-// own rules, and then writes that revision as the record's VerifiedRev (Writer.MarkVerified). The
-// loop publishes once the record shows a VerifiedRev at or past its request, the record is still
-// ready to settle on the merged runs, and its claim is still exactly the one it wrote the request
-// for (ClaimStillHeld, the authorization point). A run GitHub held before the request is then in
-// the record, whichever listener or webhook lost it.
+// (verifyKey) and keeps the revision that write got (verifyWait.requested), and the revision of the
+// first request it wrote under the claim (verifyWait.first). Dispatch's CI reconcile lists the
+// requests (Writer.VerifyRequests), and for each one, after reading the request's revision, reads
+// the head from GitHub whole, writes what it read into the record by the record's own rules, and
+// then writes that revision as the record's VerifiedRev (Writer.MarkVerified). The loop publishes
+// once the record shows a VerifiedRev at or past the first request it wrote under its claim, the
+// record is still ready to settle on the merged runs, and its claim is still exactly the one it
+// wrote the requests for (ClaimStillHeld, the authorization point). A run GitHub held before the
+// claim's first request is then in the record, whichever listener or webhook lost it: Dispatch
+// read the request's revision before it read GitHub, so an answer at or past the claim's first
+// request read GitHub after a request written after the claim was taken, and anything that read
+// brought that changed the record took the claim's snapshot away. An answer to any request of the
+// claim is enough, not only one to the newest: Dispatch answers each request at the revision it
+// listed, so an answer that took longer than verifyTimeout lands after the request was written
+// again, and demanding the newest request would then refuse every answer, and no head would
+// settle.
 //
 // Revisions order everything, never clocks: within one stream of the bucket a KV revision only
 // grows, an expired or deleted key never gets an old one back, and a revision read before the
@@ -58,11 +66,13 @@ const (
 	verifyRequestKeys = verifyKeyPrefix + ".*.*.*.*"
 
 	// verifyTimeout is how long the summary loop waits for an answer before it writes the
-	// request again, with a new revision that replaces the old one, and refreshes its claim. Two
-	// minutes is many times what an answer takes while Dispatch serves (the reconcile lists the
-	// requests every cireconcile.VerifyInterval, five seconds, and reads a head in a few
-	// requests), so a request written again is one Dispatch did not answer: each rewrite logs a
-	// WARN.
+	// request again, with a new revision, and refreshes its claim. Two minutes is many times what
+	// an answer takes while Dispatch serves (the reconcile lists the requests every
+	// cireconcile.VerifyInterval, five seconds, and reads a head in a few requests), so a request
+	// written again is one Dispatch has not answered yet: each rewrite logs a WARN. An answer to
+	// any request of the claim still counts, the first included (verifyWait.first): Dispatch
+	// answers each request at the revision it listed, so one slower than verifyTimeout lands after
+	// the request was written again.
 	verifyTimeout = 2 * time.Minute
 	// verifyMaxAsks is how many requests of one settlement episode the summary loop writes
 	// before it gives the episode up: five, one every verifyTimeout, is ten minutes with no
@@ -309,13 +319,17 @@ func (w *Writer) DoneVerifying(ctx context.Context, head contracts.CIHead, revis
 
 // verifyWait is a settlement the summary loop has claimed and asked Dispatch to verify: the claim's
 // generation and snapshot, which must still be the record's claim at the authorization point; the
-// revision of the request's last write, zero until a write lands; when that write was made or last
-// tried; when the wait's first request was written, which says how long it has gone unanswered;
-// how many requests of the episode it has written (verifyMaxAsks); and, after an authorization
-// read or a publication that failed, when it looks again (authorizationRetry), zero otherwise.
+// revision of the first request written under the claim, which an answer must reach, zero until a
+// write lands and kept through every write after it; the revision of the request's last write,
+// which the timeout and the rewrite go by, zero until a write lands and after a write that fails;
+// when that write was made or last tried; when the wait's first request was written, which says
+// how long it has gone unanswered; how many requests of the episode it has written
+// (verifyMaxAsks); and, after an authorization read or a publication that failed, when it looks
+// again (authorizationRetry), zero otherwise.
 type verifyWait struct {
 	generation uint64
 	hash       string
+	first      uint64
 	requested  uint64
 	askedAt    int64
 	since      int64
@@ -353,9 +367,10 @@ func claimHeldFor(r cachedRecord, wait verifyWait) bool {
 }
 
 // ask writes the verify request of the claim wait stands for, of head, and keeps the wait, with the
-// revision the write got as the one an answer must reach, and one more request counted. A write
-// that fails keeps the wait with no revision, and the next pass writes it again; the claim holds
-// the head meanwhile.
+// revision the write got as its last request's, and one more request counted; the first write
+// that lands under the claim also keeps its revision as the one an answer must reach
+// (verifyWait.first). A write that fails keeps the wait with no last revision and its first one as
+// it was, and the next pass writes it again; the claim holds the head meanwhile.
 func (z *summarizer) ask(logger *logging.Logger, key string, head contracts.CIHead, now int64, wait verifyWait) {
 	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
@@ -366,6 +381,9 @@ func (z *summarizer) ask(logger *logging.Logger, key string, head contracts.CIHe
 		revision = 0
 	} else {
 		wait.asks++
+		if wait.first == 0 {
+			wait.first = revision
+		}
 	}
 	wait.requested, wait.askedAt, wait.retryAt = revision, now, 0
 	z.keepWait(key, wait)
@@ -376,16 +394,19 @@ func (z *summarizer) ask(logger *logging.Logger, key string, head contracts.CIHe
 // afresh, whose next claim asks again. So is a wait whose claim has run out its life, or is within
 // claimMargin of it (claimLive), whether or not a replica has reclaimed it yet: an answer reaches
 // only a claim that is live, and the record's next claim asks again. A wait whose request is not
-// written yet writes it. A wait the cached row answers -- VerifiedRev at or past its request, the
-// record still ready on what the answer merged -- publishes (publish): the settlement is the record
-// the stream leader holds, read once, while it carries the claim waited on, its generation and
-// hash (ClaimStillHeld). One whose read of the record failed (ClaimStillHeld) looks again after
+// written yet writes it. A wait the cached row answers -- VerifiedRev at or past the first request
+// written under its claim, whichever of the claim's requests Dispatch answered, the record still
+// ready on what the answer merged -- publishes (publish): the settlement is the record the stream
+// leader holds, read once, while it carries the claim waited on, its generation and hash
+// (ClaimStillHeld). One whose read of the record failed (ClaimStillHeld) looks again after
 // authorizationRetry with its claim held; one whose publication failed lets its claim go, or marks
 // the record overflowed, and is dropped (publish); and one the fresh read refuses waits on as for
 // no answer. A wait unanswered for verifyTimeout refreshes its claim and writes its request again,
 // with a WARN, until it has written verifyMaxAsks of them; then the episode is given up (giveUp),
-// and the head is claimed again once the give-up's backoff runs out. A dropped wait deletes its own
-// request (dropWait).
+// and the head is claimed again once the give-up's backoff runs out. An answer to an earlier
+// request of the claim still publishes after a rewrite: Dispatch answers each request at the
+// revision it listed, so one slower than verifyTimeout lands after the request was written again.
+// A dropped wait deletes its own request (dropWait).
 func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key string, wait verifyWait, now int64) {
 	st, cached := z.store.cached(key)
 	if !cached || !claimHeldFor(st, wait) || !claimLive(st.Claim, now, z.debounce) {
@@ -406,10 +427,10 @@ func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key stri
 		return
 	}
 	wait.retryAt = 0
-	if st.VerifiedRev >= wait.requested {
+	if st.VerifiedRev >= wait.first {
 		// The row keeps none of the runs a settlement names, so the settlement is the record's as
 		// the stream leader holds it, and only while that record carries the claim waited on.
-		outcome := z.publish(pub, logger, key, st.SHA, wait.generation, wait.hash, wait.requested, now)
+		outcome := z.publish(pub, logger, key, st.SHA, wait.generation, wait.hash, wait.first, now)
 		switch outcome {
 		case publishEnded:
 			z.dropWait(key, wait)

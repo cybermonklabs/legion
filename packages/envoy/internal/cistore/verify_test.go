@@ -199,10 +199,11 @@ func TestAVerifyReadThatBeganBeforeTheRequestAuthorizesNothing(t *testing.T) {
 // The reconcile read the request at its old revision before the listener wrote a newer one; its
 // answer's compare-and-swap then lost to the listener's own write of the record (the claim's
 // refresh as it wrote the newer request), and the retry wrote after the newer request existed.
-// The retry keeps the revision the reconcile read first, so it authorizes nothing; an answer at the
-// newer request's revision publishes. The answer's retry backs off and reads its budget on a fake
-// the row moves to each backoff the write arms (onBackoffFake, drive), so it is within the budget
-// on that fake however long the listener's write in between takes.
+// The retry keeps the revision the reconcile read first, not the newer request's, which it never
+// read. That revision is the claim's first request's, so the answer publishes: it answers a
+// request of the claim the record still carries. The answer's retry backs off and reads its budget
+// on a fake the row moves to each backoff the write arms (onBackoffFake, drive), so it is within
+// the budget on that fake however long the listener's write in between takes.
 func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -248,53 +249,13 @@ func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
 		t.Fatalf("the retried answer wrote VerifiedRev %d, want the revision read first, %d", st.VerifiedRev, read)
 	}
 
-	// The passes below run at the moment of the request written again, where its claim was
+	// The pass below runs at the moment of the request written again, where its claim was
 	// refreshed.
 	later := fake.Now().UnixMilli()
 	waitHeadCached(t, func(st State) bool { return st.VerifiedRev == read && st.Claim != nil }, s)
 	z.pass(pub, logging.New("test"), later)
-	if pub.count() != 0 {
-		t.Fatalf("an answer read before the newer request published %d settlements", pub.count())
-	}
-
-	answer(t, writer, asked(t, z), s)
-	z.pass(pub, logging.New("test"), later)
 	if pub.count() != 1 {
-		t.Fatalf("an answer at the newer request's revision published %d settlements, want 1", pub.count())
-	}
-}
-
-// A request unanswered for the timeout is written again, and the new write's revision replaces the
-// old one: an answer to the old request does not reach the new one, and an answer to the new one
-// publishes.
-func TestARequestWrittenAgainIsNotReachedByAnAnswerToTheOldOne(t *testing.T) {
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-	fake := verifyFake()
-	s := openVerifyingStore(t, conn, fake)
-	writer := dispatchWriter(t, conn)
-	readyHead(t, s)
-	z, pub := testSummarizer(s, 0), &recPub{}
-	z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
-	old := asked(t, z)
-
-	fake.Advance(verifyTimeout)
-	z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
-	again := asked(t, z)
-	if again <= old {
-		t.Fatalf("the request written again is at %d, not past the first at %d", again, old)
-	}
-
-	answer(t, writer, old, s)
-	z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
-	if pub.count() != 0 {
-		t.Fatalf("an answer to the first request published %d settlements after it was written again", pub.count())
-	}
-
-	answer(t, writer, asked(t, z), s)
-	z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
-	if pub.count() != 1 {
-		t.Fatalf("an answer to the request written again published %d settlements, want 1", pub.count())
+		t.Fatalf("the retried answer, at the claim's first request %d, published %d settlements after the request was written again at %d, want 1", read, pub.count(), newer)
 	}
 }
 

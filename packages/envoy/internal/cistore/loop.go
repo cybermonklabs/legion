@@ -743,16 +743,18 @@ const (
 
 // publish publishes the settlement of key's record under the claim this loop holds, of generation
 // and the snapshot hash, and marks it, releasing the claim when the publication fails, and answers
-// how it ended. requested is the revision of the claim's verify request, zero where verify is off.
-// The settlement is built from the record the authorization point (ClaimStillHeld) read fresh from
-// the stream's leader and authorized, which refuses unless that record still holds the claim and,
-// for a request, its answer; sha names the head in the line a failed read logs. A publication that
-// succeeded logs `checks settlement published`, one INFO line naming the head, the generation and
-// snapshot it settled, whether it superseded an earlier settlement of the record, and the verify
-// request it was published on, so a settlement that never became a role message is shown to have
-// left the listener; a publication refused or failed logs no such line. A mark that did not apply
-// (MarkSettled, whose decline the stream leader's read confirmed) logs `checks settlement not
-// marked` at WARN: the claim it marks is gone, so another pass may publish the head again.
+// how it ended. requested is the revision of the first verify request the loop wrote under the
+// claim (verifyWait.first), which an answer to any request of the claim reaches, and zero where
+// verify is off. The settlement is built from the record the authorization point (ClaimStillHeld)
+// read fresh from the stream's leader and authorized, which refuses unless that record still holds
+// the claim and, for a request, an answer at or past it; sha names the head in the line a failed
+// read logs. A publication that succeeded logs `checks settlement published`, one INFO line naming
+// the head, the generation and snapshot it settled, whether it superseded an earlier settlement of
+// the record, and requested as `verify_request`, the revision of the claim's first verify request,
+// so a settlement that never became a role message is shown to have left the listener; a
+// publication refused or failed logs no such line. A mark that did not apply (MarkSettled, whose
+// decline the stream leader's read confirmed) logs `checks settlement not marked` at WARN: the
+// claim it marks is gone, so another pass may publish the head again.
 func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha string, generation uint64, snapshot string, requested uint64, now int64) publishOutcome {
 	store := z.store
 	state, held, err := store.ClaimStillHeld(key, generation, snapshot, requested, now, z.debounce)

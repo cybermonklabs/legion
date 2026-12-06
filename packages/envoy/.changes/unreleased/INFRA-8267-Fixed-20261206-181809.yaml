@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  With `ENVOY_CI_VERIFY=on`, the listener publishes a head's settlement on Dispatch's answer to any
+  verify request it wrote under the head's current claim, where before it took only an answer to
+  the newest one. It writes the request again every 2 minutes that Dispatch has not answered, and
+  Dispatch answers each request at the revision it listed, so once Dispatch took longer than 2
+  minutes every answer arrived after the request was written again, and the head did not settle.
+  On 2026-12-06 the listener published 4 settlements from 07:20Z to 18:00Z, where it had published
+  59 to 103 every 10 minutes from 05:30Z to 06:50Z; Dispatch had begun to post the merge window's
+  check runs on two repositories at 06:50Z. An answer still authorizes a settlement only while the
+  record holds the claim's snapshot and the claim is live.
+time: 2026-12-06T18:18:09Z
+custom:
+    Issue: INFRA-8267
