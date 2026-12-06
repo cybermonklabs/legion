@@ -2075,12 +2075,28 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
   Then it continues without the members that did not answer, and logs a WARN that names them.
   An agent's write asks up to three questions, so it can wait up to 1.5 seconds in all:
 
-  1. Before the write forks, every member that holds the room stores its updates, so the write sees what a person on another process typed.
+  1. Before the write forks, it asks every member that holds the room to store its updates (a flush).
+     The write can then read stored edits from people on other processes.
 
   2. Before the commit, the lost-edit check has every member share its room's unstored updates and its connected people.
      `409 EDIT_LOST_TO_CONCURRENT_CHANGE` names the people connected on this process and on every member that answered.
 
-  3. After the commit, every member that holds the room stores its updates again, and `lost_ops` is judged on the document at the stored head.
+  3. After the commit, the write asks every member that holds the room to store its updates again.
+     `lost_ops` is then judged on the document at the stored head.
+
+  A flush asks each member to store the updates its room applied before the question arrived.
+  The member answers on `dispatch_doc_answer` once none of those updates is still among its room's unstored updates.
+  An update leaves the room's unstored updates when its append stores it, or when the room fails.
+  The browsers of a failed room send its updates again.
+  If the member's own 500 ms wait runs out first, it sends `dispatch_doc_unstored` instead of an answer, unless its process is stopping or the room is shutting down.
+
+  The notice ends the asker's wait for that member only.
+  The asker still counts the member as unanswered.
+  It logs members that sent the notice separately from members whose answers did not arrive in time.
+  When a member leaves a flush unanswered, the asker reads the store as it stands.
+
+  Builds before this notice neither send nor read `dispatch_doc_unstored`.
+  When either process runs an older build, a flush that cannot finish retains the asker's existing wait.
 
   A rebuild asks whether any member holds the room.
   It answers `409 DOCUMENT_LIVE` when this process holds one, or when a member that answered holds one.
