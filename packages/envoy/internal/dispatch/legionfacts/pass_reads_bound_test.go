@@ -132,7 +132,8 @@ func (page tracedPage) namedIssues() []string {
 }
 
 // baseRun is a control: one base statement frozen at fa1a7917, with the arguments it runs with on
-// the page's data, and whether it runs with all three branch indexes dropped.
+// the page's data, and whether it runs with events_issue_created_by_session,
+// events_session_issue_created and issue_sessions_session dropped (explainControl).
 type baseRun struct {
 	statement string
 	args      []any
@@ -221,9 +222,8 @@ var (
 	pairsBySession  = regexp.MustCompile(`session_id=any\(`)
 )
 
-// boundedReads is the inventory of the reads of a pass whose rows read grow with a growing table
-// (dispatch://INFRA-7958, R1's four and readFiledIssues, R3), each with its row of the plan's
-// bound table ("The reads: the bound and the change").
+// boundedReads is the inventory of the reads of a pass whose rows read grow with a growing table:
+// the observations, plans and runs reads, sessionIssues and readFiledIssues, each with its bound.
 func boundedReads(pool *store.Pool) []boundedRead {
 	return []boundedRead{{
 		name:  "observations",
@@ -560,7 +560,8 @@ const (
 //
 // Each read but runs has a control, its statement at fa1a7917 on the same data
 // (explaintest.RequireControlFails): it must fail the check for plans, sessionIssues and
-// readFiledIssues, readFiledIssues' with all three branch indexes dropped. The observations
+// readFiledIssues, readFiledIssues' with events_issue_created_by_session,
+// events_session_issue_created and issue_sessions_session dropped. The observations
 // control runs at the admission page alone, and only where the base's plan there takes
 // legion_observations_project_observed_at, the plan production takes for that page's values;
 // otherwise the test logs which plan the base took and why the control cannot tell.
@@ -936,8 +937,8 @@ func checkRead(t *testing.T, explain *explainer, pool *store.Pool, connection ex
 }
 
 // explainControl is the control's plan under mode: on pool and connection, or, for an
-// unindexed control, inside a rolled-back transaction with all three branch indexes removed:
-// events_issue_created_by_session, events_session_issue_created and issue_sessions_session.
+// unindexed control, inside a rolled-back transaction with events_issue_created_by_session,
+// events_session_issue_created and issue_sessions_session removed.
 // Both custom and generic EXPLAIN run inside that transaction, so no other statement reads
 // events or issue_sessions while the drops hold the tables.
 func explainControl(t *testing.T, explain *explainer, pool *store.Pool, connection explaintest.Session, mode planMode, control baseRun) json.RawMessage {
@@ -953,7 +954,7 @@ func explainControl(t *testing.T, explain *explainer, pool *store.Pool, connecti
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, `
 		drop index if exists events_issue_created_by_session, events_session_issue_created, issue_sessions_session`); err != nil {
-		t.Fatalf("drop all three branch indexes for the control: %v", err)
+		t.Fatalf("drop events_issue_created_by_session, events_session_issue_created and issue_sessions_session for the control: %v", err)
 	}
 	return explain.explain(mode, tx, tx, control.statement, control.args)
 }

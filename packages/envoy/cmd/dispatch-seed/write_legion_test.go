@@ -19,11 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// The admission page production INFRA's Legion facts consumer read on 2026-12-05
-// (dispatch://INFRA-7958's plan, "What production shows"): its 806 open rows widened to their
-// trees, 2,207 issues holding 936,594 observations, 25,626 runs and 1,417 plan nodes. The seed's
-// admission page of its big project at --scale 1 must reach each figure, rounded to the figures
-// the architect's gate states (dispatch://INFRA-7958/comment/fe030675-c291-475e-85ca-c5840abef409).
+// The admission page production INFRA's Legion facts consumer read: its 806 open rows widened to
+// their trees, 2,207 issues holding 936,594 observations, 25,626 runs and 1,417 plan nodes. The
+// seed's admission page of its big project at --scale 1 must reach each figure, rounded to the
+// figures below.
 const (
 	productionPageIssues       = 2_207
 	productionPageObservations = 937_000

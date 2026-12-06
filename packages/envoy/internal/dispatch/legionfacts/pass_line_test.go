@@ -3,6 +3,7 @@ package legionfacts
 import (
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -172,6 +173,87 @@ func TestEachPassLogsItsStartAndItsEndWithItsEventsCursorAndTheAgeOfItsOldestEve
 	if after := storedCursor(); after != stood {
 		t.Errorf("the pass whose write is refused moved the events cursor from %d to %d", stood, after)
 	}
+}
+
+// TestAPassWhoseFeedReadFailsLogsTheEventsCursorItRead: a page whose read of a feed fails after it
+// read the cursors (readPages, passPage) ends its pass with an end line that says failed true and
+// reports the events cursor the page read, with no event and no age, and the loop's Warn line
+// after it, and the pass moves no cursor. The cursor stands above 0, where the pass before left
+// it, and the page's read of the events has already passed a newer event when its read of the
+// observations fails, the table renamed away under it: a line that reported 0, which a page that
+// read no cursor reports, or where the page's read of the events reached, fails the test.
+func TestAPassWhoseFeedReadFailsLogsTheEventsCursorItRead(t *testing.T) {
+	run := newConsumer(t, 2)
+	run.pass(t)
+	before := run.cursors(t)
+	stood := before[eventsCursor].position
+	if stood == 0 {
+		t.Fatal("the pass over the seeded log left the events cursor at 0, so the end line below cannot tell the cursor it read from none")
+	}
+	run.writeEvent(t, run.fixture.Open[0], "implementer", "issue.updated", `{"status":"in_progress"}`, run.at.Add(-time.Minute))
+	newest := run.head(t, `select max(id) from events`)
+	if newest <= stood {
+		t.Fatalf("the event written after the pass has id %d, not above the events cursor %d, so the page reads no event past it", newest, stood)
+	}
+	run.exec(t, "rename the Legion observations away from the pass's read of them",
+		`alter table legion_observations rename to legion_observations_away`)
+	if _, err := run.deps.Horizon.Await(t.Context()); err != nil {
+		t.Fatalf("await the event log's safe horizon: %v", err)
+	}
+
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
+	// readings is every reading of the lines' clock, a second after the one before: the pass's
+	// start, its return and the loop's own reading for the retry it asks for.
+	var readings []time.Time
+	lines := clocktest.WithNow(clocktest.New(run.at), func() time.Time {
+		at := run.at.Add(time.Duration(len(readings)) * time.Second)
+		readings = append(readings, at)
+		return at
+	})
+	due := runPass(t.Context(), run.deps, run.sched, &duty.Backoff{First: horizonRetry, Max: PassRetry}, lines)
+	if due.IsZero() {
+		t.Fatal("the pass whose read of the observations fails asks for no next pass, so it did not fail")
+	}
+	records := recorder.Records()
+	started, end := passLines(t, "the pass whose read of the observations fails", records, true)
+	for _, record := range records {
+		if record.Message != passFailedLine {
+			continue
+		}
+		if failure := lineAttrs(record)["error"].String(); !strings.Contains(failure, "read the Legion observations after") {
+			t.Fatalf("the pass failed with %q, not in its read of the observations, so its page did not fail after it read the cursors", failure)
+		}
+	}
+	for _, check := range []struct {
+		what      string
+		got, want any
+	}{
+		{"the start line's started", started, readings[0]},
+		{"started", end.started, readings[0]},
+		// The last reading is the loop's own, after the pass returned, for the retry it asks for.
+		{"took", end.took, readings[len(readings)-2].Sub(readings[0])},
+		{"failed", end.failed, true},
+		{"events", end.events, int64(0)},
+		{"max_event_age", end.maxAge, time.Duration(0)},
+		{"events_cursor", end.cursor, stood},
+	} {
+		if !sameValue(check.got, check.want) {
+			t.Errorf("the pass whose read of the observations fails logs %s %v, want %v", check.what, check.got, check.want)
+		}
+	}
+	after := run.cursors(t)
+	if len(after) != len(before) {
+		t.Errorf("the pass whose read of the observations fails left %d cursor rows, want the %d the pass before it wrote", len(after), len(before))
+	}
+	for name, was := range before {
+		if is := after[name]; is.position != was.position || !is.updatedAt.Equal(was.updatedAt) {
+			t.Errorf("the pass whose read of the observations fails moved the %s cursor from %d (%s) to %d (%s)",
+				name, was.position, was.updatedAt.UTC(), is.position, is.updatedAt.UTC())
+		}
+	}
+	t.Logf("the pass whose read of the observations failed, after its page read the events to %d, logged failed %t, events %d, max_event_age %s and events_cursor %d, and left its %d cursors where they stood",
+		newest, end.failed, end.events, end.maxAge, end.cursor, len(after))
 }
 
 // endLine is what a pass's end line carries (passLine.end).

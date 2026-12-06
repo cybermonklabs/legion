@@ -15,7 +15,8 @@ import (
 // untimed whole pass settles the seed's stand-in facts. Every run restores that settled
 // snapshot before appending its sole new input, a move of the admission waiting line.
 // The helper header lists the test-only files copied into the base checkout and its
-// explicit INFRA7958_BASELINE=1 mode; head never relaxes counts, bounds or the 24 s gate.
+// explicit LEGIONFACTS_FARM_BASELINE=1 mode (farmBaselineEnv); head never relaxes counts,
+// bounds or the 24 s gate.
 func TestAnAdmissionPagePassEndsWithin24Seconds(t *testing.T) {
 	// Not parallel: logtest.Swap captures pass lines, and timing/restoration share one disposable seed.
 	m := openFarmMeasurement(t)
@@ -94,7 +95,7 @@ func TestAnAdmissionPagePassEndsWithin24Seconds(t *testing.T) {
 	t.Logf("five complete admission passes: durations=%v median=%s longest=%s baseline=%t", durations, median, longest, m.baseline)
 	if longest > 24*time.Second {
 		if m.baseline {
-			t.Log("INFRA7958_BASELINE=1 records all five base timings without applying head's 24 s gate")
+			t.Logf("%s=1 records all five base timings without applying head's 24 s gate", farmBaselineEnv)
 		} else {
 			failures = append(failures, fmt.Sprintf("longest complete admission pass %s exceeds 24s", longest))
 		}

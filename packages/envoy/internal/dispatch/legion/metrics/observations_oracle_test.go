@@ -16,7 +16,7 @@ import (
 )
 
 // observationsBaseCommit is the commit of cybermonklabs/legion baseObservationsStatement was
-// copied from: main at fa1a7917, the base of dispatch://INFRA-7958.
+// copied from: main at fa1a7917.
 const observationsBaseCommit = "fa1a7917"
 
 // baseObservationsStatement is readObservations' statement at fa1a7917 of cybermonklabs/legion

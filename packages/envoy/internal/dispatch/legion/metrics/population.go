@@ -391,12 +391,11 @@ func (p *Population) readFiled(ctx context.Context, pool *store.Pool, project st
 // recomputes some issues recomputes with them. The events are read by their issue, so the read
 // is the issues' own and never the whole log's.
 //
-// Its bound (dispatch://INFRA-7958): it reads one events row per filed issue it answers, that
-// issue's `issue.created` by a session, through the partial index events_issue_created_by_session
-// (20261206093914), and no other event of the issue. The statement's `type = 'issue.created'` and
+// Its bound: it reads one events row per filed issue it answers, that issue's `issue.created` by
+// a session, through the partial index events_issue_created_by_session (20261206093914), and no
+// other event of the issue. The statement's `type = 'issue.created'` and
 // `actor->>'kind' = 'session'` are literals, which is what lets the planner prove the index's
-// predicate under the generic plan as under the plan for its values; with no index of these events
-// alone, it read every event of each filed issue and kept that one. A change to either condition
+// predicate under the generic plan as under the plan for its values. A change to either condition
 // owes a migration that builds the index again with it.
 func (p *Population) readFiledIssues(ctx context.Context, pool *store.Pool, project string, keys []string) error {
 	if len(keys) == 0 {
@@ -904,17 +903,16 @@ func (p *Population) readSampled(ctx context.Context, tx pgx.Tx, project string,
 // dispatch://INFRA-980) is read the day Dispatch records it and is absent, not wrong, until
 // then.
 //
-// Its bound (dispatch://INFRA-7958): it reads the rows of its answer, every observation of the
-// scope's issues, each once, through legion_observations_point, with at most one index search per
-// key, and no row of an issue outside the scope. It answers them in that index's order, issue,
-// field, then moment, so a plain index scan of a large scope gives them with no sort; an order by
-// moment alone made the planner read a large scope from the project's whole range in time order
+// Its bound: it reads the rows of its answer, every observation of the scope's issues, each once,
+// through legion_observations_point, with at most one index search per key, and no row of an
+// issue outside the scope. It answers them in that index's order, issue, field, then moment, so a
+// plain index scan of a large scope gives them with no sort; an order by moment alone made the
+// planner read a large scope from the project's whole range in time order
 // (legion_observations_project_observed_at), rows of issues outside the scope included. A bitmap
 // scan of a small scope sorts the rows it answered. Each field's marks still come in the order
 // they were observed, which is all the loop keeps of the order, since it appends each mark to its
 // own field's: legion_observations_point is unique on (project, issue_key, field, observed_at), so
-// no two marks of one field of one issue share a moment, and the id that broke a tie of moments in
-// the order before only ordered marks of different fields.
+// no two marks of one field of one issue share a moment.
 func (p *Population) readObservations(ctx context.Context, tx pgx.Tx, project string, keys []string) error {
 	rows, err := tx.Query(ctx, `
 		select issue_key, field, value::text, observed_at

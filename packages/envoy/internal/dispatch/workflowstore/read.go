@@ -428,13 +428,10 @@ type IssuePlans struct {
 // `version` tuples once for each of its `tasks` tuples, and a join of them through common table
 // expressions made the planner scan an expression again for each row.
 //
-// Its bound (dispatch://INFRA-7958), in rows read: of workflow_tuples, the `part_of` tuples of the
-// issues' plan nodes (one for each node answered), each answered node's `tasks` and `version`
-// tuples once, and for each key one probe of workflow_tuples_inbound with that issue's `part_of`
-// tuples and every tuple of its plan nodes once; of workflow_nodes, one row for each node
-// answered, by its key. On production at INFRA's admission page (2026-12-05, 1,417 plan nodes),
-// this statement read 46,609 buffers in 201 ms, where the one that joined the `version` tuples
-// for each `tasks` tuple and counted the tuples for each row answered read 317,724 in 1,207 ms.
+// Its bound, in rows read: of workflow_tuples, the `part_of` tuples of the issues' plan nodes
+// (one for each node answered), each answered node's `tasks` and `version` tuples once, and for
+// each key one probe of workflow_tuples_inbound with that issue's `part_of` tuples and every tuple
+// of its plan nodes once; of workflow_nodes, one row for each node answered, by its key.
 func IssuesPlans(ctx context.Context, q Queryer, keys []string) (map[string]IssuePlans, error) {
 	rows, err := q.Query(ctx, `
 		select t.seq, t.to_id, n.id, n.attributes, n.made_at,
@@ -537,14 +534,13 @@ type versionTuple struct {
 	at      time.Time
 }
 
-// pairedVersions appends to versions each version of node's plan, as one left join of the node's
-// `tasks` tuples and another of its `version` tuples of the same moment answered them: one for
-// each `tasks` tuple and `version` tuple of one moment, one for a `tasks` tuple with no `version`
-// tuple at its moment, none for a `version` tuple with no `tasks` tuple at its moment, and, for a
-// node with no `tasks` tuple, one from the node's row at its made_at. A version holds the node's
-// row with the tasks of its `tasks` tuple and the document version of its `version` tuple, and
-// none of either where it has no such tuple: the row's own are its newest write's, and would give
-// an older version the newest's. A plan with no document holds no document version (planFrom).
+// pairedVersions appends to versions each version of node's plan: one for each `tasks` tuple and
+// `version` tuple of one moment, one for a `tasks` tuple with no `version` tuple at its moment,
+// none for a `version` tuple with no `tasks` tuple at its moment, and, for a node with no `tasks`
+// tuple, one from the node's row at its made_at. A version holds the node's row with the tasks of
+// its `tasks` tuple and the document version of its `version` tuple, and none of either where it
+// has no such tuple: the row's own are its newest write's, and would give an older version the
+// newest's. A plan with no document holds no document version (planFrom).
 func (node *planNode) pairedVersions(versions []MadePlan) []MadePlan {
 	if len(node.tasks) == 0 {
 		return append(versions, MadePlan{Plan: node.plan, Made: node.made.UTC()})

@@ -96,12 +96,11 @@ type sizes struct {
 	Priorities int
 	Advances   int
 
-	// The Legion history of the big project (write_legion.go), at the shape production INFRA's
-	// held per issue Legion worked on 2026-12-05 (dispatch://INFRA-7958's plan, "What production
-	// shows"), every count of rows times Scale. These figures are production's own, not ten times
-	// it as the rest of this struct is: the Legion facts consumer's admission page of INFRA is the
-	// subject they are sized for, and its four counts are the bar a measurement on this data set
-	// must reach (admissionPage).
+	// The Legion history of the big project (write_legion.go), at the shape production INFRA
+	// held per issue Legion worked on, every count of rows times Scale. These figures are
+	// production's own, not ten times it as the rest of this struct is: the Legion facts
+	// consumer's admission page of INFRA is the subject they are sized for, and its four counts
+	// are the bar a measurement on this data set must reach (admissionPage).
 	//
 	// LegionIssues is the issues of the big project that carry Legion phase work, 3,423 as INFRA
 	// held stored rows: the last LegionIssues of the project's issues, so no issue of the rest has
@@ -110,9 +109,9 @@ type sizes struct {
 	LegionIssues int
 	// LegionPageIssues is how many of them stand in the trees that hold an open stored row: the
 	// admission page of the project, every open row with every issue of its tree. LegionLargeTree
-	// is the one large tree among those trees, as INFRA-979's tree is on production; the rest of
-	// the page is trees of legionPageTreeIssues, and the issues outside the page trees are trees
-	// of legionClosedTreeIssues, all of them closed.
+	// is the one large tree among those trees; the rest of the page is trees of
+	// legionPageTreeIssues, and the issues outside the page trees are trees of
+	// legionClosedTreeIssues, all of them closed.
 	LegionPageIssues int
 	LegionLargeTree  int
 	// LegionOpenRows is the stored rows with no close, 822 of the 3,423 (24%), as INFRA held 806 of

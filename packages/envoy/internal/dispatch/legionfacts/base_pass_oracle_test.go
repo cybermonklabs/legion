@@ -1,6 +1,6 @@
 package legionfacts
 
-// This file holds k2 of dispatch://INFRA-7958: every issue_facts and issue_filings row after
+// This file holds the base's pass under test: every issue_facts and issue_filings row after
 // the base's whole pass and four narrow passes on one fixed history, at one fixed clock.
 // testdata/fa1a7917-pass.json was recorded by main's own code at fa1a7917, not by this head.
 // Only this test file was copied into a copy of that commit; its existing test helpers supply

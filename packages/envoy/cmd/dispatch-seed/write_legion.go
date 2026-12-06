@@ -23,7 +23,7 @@ import (
 
 // write_legion.go writes the Legion history of the big project: what the Legion facts consumer
 // (legionfacts) reads on a pass, at the shape production INFRA held per issue Legion worked on
-// 2026-12-05 (sizes, "The Legion history"). It writes the project's daemon setting
+// (sizes, "The Legion history"). It writes the project's daemon setting
 // (legion_settings); the daemon's observations of each worked issue and of the project's
 // admission block (legion_observations, which keeps legion_current through its own trigger,
 // 20261117022936); each worked issue's runs and plan as the daemon's step and plan writes leave

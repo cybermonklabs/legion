@@ -482,7 +482,7 @@ func sessionFilings(ctx context.Context, q Querier, filed []sessionFiling) ([]fi
 //
 // It is one statement beside retitledSessions' probe of each session's title before the page,
 // and the titles of the page cost no read: each is read off the events the page already holds.
-// Its bound (dispatch://INFRA-7958), in rows read of each table it reads:
+// Its bound, in rows read of each table it reads:
 //
 //   - events: the `issue.created` events of the page's sessions, one per filing answered, through
 //     events_session_issue_created (migration 20261206093930), the partial index on

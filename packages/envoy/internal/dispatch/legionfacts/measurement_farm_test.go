@@ -4,9 +4,11 @@ package legionfacts
 
 // The base timing checkout copies admission_page_timing_farm_test.go,
 // measurement_farm_test.go, statement_tracer_test.go, pass_reads_bound_test.go and
-// session_issues_oracle_test.go, and changes no production file. INFRA7958_BASELINE=1
-// permits the base's missing pass lines and records, rather than enforces, its time
-// and read bounds. Counts and all measurement plumbing remain mandatory there.
+// session_issues_oracle_test.go, and changes no production file. LEGIONFACTS_FARM_BASELINE=1
+// (farmBaselineEnv) permits the base's missing pass lines and records, rather than
+// enforces, its time and read bounds. Counts and all measurement plumbing remain mandatory
+// there. A build that writes pass lines is no base, and fails under it (logPassLines), so
+// the head never runs with those relaxations.
 
 import (
 	"context"
@@ -31,6 +33,10 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
+
+// farmBaselineEnv is the variable that, set to 1, runs these files in the base's mode, the
+// header's relaxations of the base alone.
+const farmBaselineEnv = "LEGIONFACTS_FARM_BASELINE"
 
 // farmMeasurement owns the disposable seed's consumer and the connection whose temporary
 // tables keep snapshots. The consumer never uses that connection, so snapshot work is
@@ -64,7 +70,7 @@ func openFarmMeasurement(t *testing.T) *farmMeasurement {
 	m := &farmMeasurement{
 		run: startConsumer(history{database: database, fixture: legiontest.Fixture{Project: project}, now: now},
 			"legionfacts-farm-measurement", now),
-		plans: plans, snapshots: storetest.SingleConnection(t, database), baseline: os.Getenv("INFRA7958_BASELINE") == "1",
+		plans: plans, snapshots: storetest.SingleConnection(t, database), baseline: os.Getenv(farmBaselineEnv) == "1",
 		tracer: &timedTracer{},
 	}
 	m.run.deps.Pool = storetest.Traced(t, database.Pool, m.tracer, nil)
@@ -250,9 +256,13 @@ func (m *farmMeasurement) logPassLines(t *testing.T, name, written string, wantE
 		}
 	}
 	t.Logf("%s captured log:\n%s", name, written)
-	if m.baseline && len(starts) == 0 && len(ends) == 0 {
-		t.Logf("%s: INFRA7958_BASELINE=1 permits absent pass lines: fa1a7917 predates them", name)
-		return
+	if m.baseline {
+		if len(starts) == 0 && len(ends) == 0 {
+			t.Logf("%s: %s=1 permits absent pass lines: fa1a7917 predates them", name, farmBaselineEnv)
+			return
+		}
+		t.Errorf("%s: %s=1 is the base's mode, and this build wrote %d start and %d end lines, which fa1a7917 predates: a head runs without it, under every bound",
+			name, farmBaselineEnv, len(starts), len(ends))
 	}
 	if len(starts) != 1 || len(ends) != 1 {
 		t.Errorf("%s: got %d start lines and %d end lines, want one each", name, len(starts), len(ends))
@@ -353,8 +363,9 @@ func logFarmReads(t *testing.T, page tracedPage, elapsed time.Duration) {
 }
 
 // filedFarmPlans explains the admission pass's actual filed-key reads on the base's
-// index setup (all three branch indexes dropped in a rolled-back transaction) and
-// the running checkout's setup.
+// index setup (events_issue_created_by_session, events_session_issue_created and
+// issue_sessions_session dropped in a rolled-back transaction, explainControl) and the
+// running checkout's setup.
 func (m *farmMeasurement) filedFarmPlans(t *testing.T, page tracedPage) {
 	t.Helper()
 	read := readNamed(t, boundedReads(m.run.database.Pool), "readFiledIssues")
@@ -380,7 +391,7 @@ func (m *farmMeasurement) filedFarmPlans(t *testing.T, page tracedPage) {
 			var base []json.RawMessage
 			for _, control := range read.controls(t, page, sent) {
 				plan := explainControl(t, explain, m.run.database.Pool, m.plans.Conn(), mode, control)
-				logFarmPlan(t, "readFiledIssues frozen base "+mode.name+" (all three branch indexes dropped in rolled-back transaction)", plan, bound)
+				logFarmPlan(t, "readFiledIssues frozen base "+mode.name+" (events_issue_created_by_session, events_session_issue_created and issue_sessions_session dropped in a rolled-back transaction)", plan, bound)
 				base = append(base, plan)
 			}
 			if !farmOverreads(t, base, bound) {

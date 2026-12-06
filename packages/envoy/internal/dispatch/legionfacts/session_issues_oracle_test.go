@@ -14,8 +14,7 @@ import (
 )
 
 // baseCommit is the commit of cybermonklabs/legion whose statements this package's oracle tests
-// freeze: main at fa1a7917, the base of dispatch://INFRA-7958, which bounds the slow reads of a
-// Legion facts pass.
+// freeze: main at fa1a7917.
 const baseCommit = "fa1a7917"
 
 // baseSessionIssuesStatement is sessionIssues' statement at fa1a7917 of cybermonklabs/legion

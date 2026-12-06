@@ -54,11 +54,13 @@ func TestTheBoundedReadsOnTheSeededDatabase(t *testing.T) {
 	admission, _ := m.measuredPass(t, admissionPage, 0)
 
 	// The seed assigns its asks/deliveries the highest IDs, so its newest page can
-	// contain only people. Append one real retitle from an existing Legion session,
-	// on the same issue, before selecting the newest 1,000 events. Cleanup removes
-	// that input and restores its title; the measurement's snapshot restores facts,
-	// filings and cursors. The session's pre-existing issue_sessions pair is checked
-	// after the event-delete trigger recomputes it.
+	// contain only people. Append two events of an existing Legion session on the issue
+	// it works, under its own worker title and then under another worker role's title of
+	// that issue, before selecting the newest 1,000 events: the page then retitles the
+	// session and carries two valid titles naming one issue. Cleanup removes that input
+	// and restores its title; the measurement's snapshot restores facts, filings and
+	// cursors. The session's pre-existing issue_sessions pair is checked after the
+	// event-delete trigger recomputes it.
 	m.catchUp(t)
 	appendFarmRetitle(t, m)
 	var before int64
@@ -76,6 +78,9 @@ func TestTheBoundedReadsOnTheSeededDatabase(t *testing.T) {
 	if len(events.sessions) == 0 || len(events.retitled) == 0 {
 		t.Error("the newest 1000 events did not exercise a retitled session")
 	}
+	if titled, named := events.titledIssues(), events.namedIssues(); len(titled) <= len(named) {
+		t.Errorf("the newest 1000 events' titles name the issues %v, none of them twice, so sessionIssues' titled issues hold no title's multiplicity", titled)
+	}
 	reads := boundedReads(pool)
 	sessionStatements := sentRead(events, readNamed(t, reads, "sessionIssues"))
 	if len(sessionStatements) == 0 {
@@ -84,7 +89,7 @@ func TestTheBoundedReadsOnTheSeededDatabase(t *testing.T) {
 	for _, statement := range sessionStatements {
 		lists := argumentsOf[[]string](statement.Args)
 		if len(lists) != 3 || !slices.Equal(lists[0], events.sessions) ||
-			!slices.Equal(lists[1], events.namedIssues()) || !slices.Equal(lists[2], events.retitled) {
+			!slices.Equal(lists[1], events.titledIssues()) || !slices.Equal(lists[2], events.retitled) {
 			t.Errorf("sessionIssues arguments %v differ from readEventPage/retitledSessions' actual page scope", statement.Args)
 		}
 	}
@@ -158,8 +163,11 @@ func TestTheBoundedReadsOnTheSeededDatabase(t *testing.T) {
 	t.Logf("observations seed negative control demonstrated=%t; the observations control is required on production, not on the seed; a seed control miss does not relax any head bound", controls["observations"])
 }
 
-// appendFarmRetitle adds a valid worker title on the same issue a seeded session
-// already works. It does not manufacture a session or move its filings to another tree.
+// appendFarmRetitle adds two events of a seeded Legion worker's session on the issue it
+// already works: the first under its own worker title, the second under the title of
+// another worker role on the same issue. The newest page then carries two valid titles
+// that name one issue, and retitles the session. It does not manufacture a session or
+// move its filings to another tree.
 func appendFarmRetitle(t *testing.T, m *farmMeasurement) {
 	t.Helper()
 	var session, title, issue string
@@ -183,20 +191,15 @@ func appendFarmRetitle(t *testing.T, m *farmMeasurement) {
 		role = "reviewer"
 	}
 	retitled := "Legion " + role + " · " + issue
-	m.run.at = m.run.at.Add(time.Second)
-	var id int64
-	if err := m.run.database.Pool.QueryRow(t.Context(), `
-		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-		values ($1, (select coalesce(max(seq), 0) + 1 from events where issue_key = $1),
-			'comment.created', $2::jsonb, '{}'::jsonb, false, $3) returning id`,
-		issue, sessionActorJSON(session, retitled), m.run.at).Scan(&id); err != nil {
-		t.Fatalf("append the measurement's retitle event: %v", err)
+	if other, ok := legion.WorkerTitle(retitled); !ok || other.Issue != issue || other.Role == worker.Role {
+		t.Fatalf("the retitle %q is no worker title of another role on %s", retitled, issue)
 	}
+	var ids []int64
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if _, err := m.run.database.Pool.Exec(ctx, `delete from events where id = $1`, id); err != nil {
-			t.Errorf("remove the measurement's retitle event: %v", err)
+		if _, err := m.run.database.Pool.Exec(ctx, `delete from events where id = any($1)`, ids); err != nil {
+			t.Errorf("remove the measurement's retitle events: %v", err)
 		}
 		if _, err := m.run.database.Pool.Exec(ctx, `
 			update session_titles set title = $2, titled_at = $3 where session_id = $1`, session, title, titledAt); err != nil {
@@ -208,7 +211,33 @@ func appendFarmRetitle(t *testing.T, m *farmMeasurement) {
 			t.Errorf("the event-delete trigger changed the original issue_sessions pair: first_at=%s want=%s error=%v", restored, firstAt, err)
 		}
 	})
-	t.Logf("appended retitle input: event=%d session=%s issue=%s title=%q -> %q; newest seeded IDs otherwise hold no session actors; cleanup removes this event and restores the original title/pair", id, session, issue, title, retitled)
+	for _, carried := range []string{title, retitled} {
+		m.run.at = m.run.at.Add(time.Second)
+		var id int64
+		if err := m.run.database.Pool.QueryRow(t.Context(), `
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			values ($1, (select coalesce(max(seq), 0) + 1 from events where issue_key = $1),
+				'comment.created', $2::jsonb, '{}'::jsonb, false, $3) returning id`,
+			issue, sessionActorJSON(session, carried), m.run.at).Scan(&id); err != nil {
+			t.Fatalf("append the measurement's event under %q: %v", carried, err)
+		}
+		ids = append(ids, id)
+	}
+	t.Logf("appended retitle input: events=%v session=%s issue=%s titles %q then %q; newest seeded IDs otherwise hold no session actors; cleanup removes these events and restores the original title/pair", ids, session, issue, title, retitled)
+}
+
+// titledIssues is the issue each of the page's worker titles names, once for each title and in
+// the titles' order: the list sessionIssues binds as $2, which holds an issue twice where two
+// titles of the page, of two worker roles, name it. namedIssues holds each issue once, as the
+// bounds of the reads count them.
+func (page tracedPage) titledIssues() []string {
+	titled := []string{}
+	for _, title := range page.titles {
+		if worked, worker := legion.WorkerTitle(title); worker {
+			titled = append(titled, worked.Issue)
+		}
+	}
+	return titled
 }
 
 // farmEventScope takes titles from exactly the page readEventPage consumes and calls

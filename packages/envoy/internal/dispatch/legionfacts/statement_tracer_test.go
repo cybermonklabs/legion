@@ -27,11 +27,10 @@ func (s timedStatement) Took() time.Duration {
 }
 
 // timedTracer keeps every statement run on the pool it traces (storetest.Traced) with its
-// arguments and the moments it started and ended. storetest.StatementRecorder keeps the SQL alone,
-// and narrow_read_test.go's statementTracer the SQL and the arguments; a check of a read's plan
-// explains the statement with the arguments the read bound, and a timing of a pass reads each
-// read's time beside them. It is a pgx.QueryTracer, so it sees each statement sent on its own, a
-// read's Query among them, and no statement queued in a batch.
+// arguments and the moments it started and ended, where storetest.StatementRecorder keeps the SQL
+// alone: a check of a read's plan explains the statement with the arguments the read bound, and a
+// timing of a pass reads each read's time beside them. It is a pgx.QueryTracer, so it sees each
+// statement sent on its own, a read's Query among them, and no statement queued in a batch.
 type timedTracer struct {
 	mu         sync.Mutex
 	statements []timedStatement

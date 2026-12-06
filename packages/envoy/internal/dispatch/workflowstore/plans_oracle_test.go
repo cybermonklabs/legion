@@ -16,7 +16,7 @@ import (
 )
 
 // plansBaseCommit is the commit of cybermonklabs/legion baseIssuesPlansStatement and
-// baseIssuesPlans were copied from: main at fa1a7917, the base of dispatch://INFRA-7958.
+// baseIssuesPlans were copied from: main at fa1a7917.
 const plansBaseCommit = "fa1a7917"
 
 // baseIssuesPlansStatement is IssuesPlans' statement at fa1a7917 of cybermonklabs/legion

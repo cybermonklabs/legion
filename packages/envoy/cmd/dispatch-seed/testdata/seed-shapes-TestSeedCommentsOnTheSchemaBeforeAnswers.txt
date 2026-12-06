@@ -7,7 +7,7 @@
 # (run := seedAtOnce(t, database)[0]) and to log formatShapes(seedShapes(t, database, run)) after its
 # seed at 0.01, keeping the lines whose count is above zero, by:
 #   DISPATCH_TEST_DATABASE_URL=… go test -count=1 -v -run '^TestSeedCommentsOnTheSchemaBeforeAnswers$' ./cmd/dispatch-seed/
-# The eleven lines of the tables the Legion history fills (write_legion.go, dispatch://INFRA-7958),
+# The eleven lines of the tables the Legion history fills (write_legion.go),
 # directly or through the triggers of the events and the stored rows it writes (delivery_changes,
 # issue_facts, issue_facts_computed, issue_filings, issue_sessions, legion_current,
 # legion_observations, legion_settings, session_titles, workflow_nodes and workflow_tuples), were
