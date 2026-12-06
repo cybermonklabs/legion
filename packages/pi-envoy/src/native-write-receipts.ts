@@ -17,7 +17,8 @@ import {
   writtenUserTurnAttempts,
 } from "@legion/pi-shared/dispatch-user-turn";
 import { z } from "zod";
-import type { CommandAddress, CommandReceipt } from "./dispatch-command-receipts";
+import { customEntries } from "./custom-entries";
+import type { CommandAddress } from "./dispatch-command-receipts";
 
 export const NATIVE_WRITE_RECEIPT_ENTRY = "envoy-dispatch-native-write-receipt";
 const CONFIRMATION_CONCURRENCY = 4;
@@ -37,8 +38,6 @@ interface Receipt {
   // Old transcripts have no exact native-write record. Recovery must authorize the attempt
   // before its message tag can be used; a handled card is never positive receipt evidence.
   recoverNative: boolean;
-  outcome?: CommandReceipt;
-  outcomeSaved: boolean;
 }
 const scopedKey = (address: CommandAddress): string =>
   `${address.session_id}\0${handledAttemptKey(address.message_id, address.attempt)}`;
@@ -46,7 +45,6 @@ const scopedKey = (address: CommandAddress): string =>
 /** Owns receipt persistence, exact attempt bindings and the bounded confirmation queue. */
 export class NativeWriteReceipts {
   private readonly receipts = new Map<string, Receipt>();
-  private readonly ownedCommands = new Set<string>();
   private readonly pending = new Set<Receipt>();
   private active = 0;
 
@@ -55,7 +53,8 @@ export class NativeWriteReceipts {
       readonly env: NodeJS.ProcessEnv;
       readonly dispatch: (session: string) => Promise<DispatchClient | undefined>;
       readonly append: (session: string, type: string, data: unknown) => void;
-      readonly saveCommand: (command: CommandReceipt) => void;
+      // Dispatch hears of an attempt's native write only once its command outcome is saved.
+      readonly outcomeSaved: (address: CommandAddress) => boolean;
       readonly warn: (error: unknown) => void;
     }
   ) {}
@@ -85,7 +84,6 @@ export class NativeWriteReceipts {
         dirty: false,
         sending: false,
         recoverNative: false,
-        outcomeSaved: true,
       };
       this.receipts.set(key, receipt);
     }
@@ -117,21 +115,8 @@ export class NativeWriteReceipts {
   restore(session: string, entries: readonly unknown[], live: readonly unknown[]): void {
     const reservations = requestedWriteReceipts(entries);
     const records = new Map<string, NativeRecord>();
-    for (const entry of entries) {
-      if (
-        typeof entry !== "object" ||
-        entry === null ||
-        !("type" in entry) ||
-        entry.type !== "custom"
-      )
-        continue;
-      if (
-        !("customType" in entry) ||
-        entry.customType !== NATIVE_WRITE_RECEIPT_ENTRY ||
-        !("data" in entry)
-      )
-        continue;
-      const parsed = recordSchema.safeParse(entry.data);
+    for (const data of customEntries(entries, NATIVE_WRITE_RECEIPT_ENTRY)) {
+      const parsed = recordSchema.safeParse(data);
       if (!parsed.success || parsed.data.session_id !== session) continue;
       records.set(handledAttemptKey(parsed.data.message_id, parsed.data.attempt), parsed.data);
     }
@@ -297,50 +282,10 @@ export class NativeWriteReceipts {
   seenMessage(session: string, message: string): void {
     const match = this.nativeAttempt(session, message);
     if (match !== undefined) this.seen(match.address);
-    this.flush();
-  }
-
-  own(address: CommandAddress): void {
-    this.ownedCommands.add(scopedKey(address));
-  }
-
-  release(address: CommandAddress): void {
-    this.ownedCommands.delete(scopedKey(address));
-  }
-
-  owns(address: CommandAddress): boolean {
-    return this.ownedCommands.has(scopedKey(address));
-  }
-
-  outcome(address: CommandAddress): CommandReceipt | undefined {
-    return this.receipts.get(scopedKey(address))?.outcome;
-  }
-
-  complete(command: CommandReceipt): void {
-    const receipt = this.entry(command);
-    // A late host answer must not overwrite an already restored terminal outcome.
-    if (receipt.outcome?.state === "succeeded" || receipt.outcome?.state === "answered") return;
-    receipt.outcome = command;
-    receipt.outcomeSaved = false;
-    switch (command.state) {
-      case "succeeded":
-        this.seen(command);
-        break;
-    }
-    try {
-      this.options.saveCommand(command);
-      receipt.outcomeSaved = true;
-    } catch (error) {
-      this.options.warn(error);
-    }
-    this.flush();
   }
 
   private async send(receipt: Receipt): Promise<void> {
-    if (!receipt.outcomeSaved && receipt.outcome !== undefined) {
-      this.options.saveCommand(receipt.outcome);
-      receipt.outcomeSaved = true;
-    }
+    if (!this.options.outcomeSaved(receipt.address)) return;
     if (receipt.dirty) this.persist(receipt);
     if (receipt.recoverNative) {
       const key = handledAttemptKey(receipt.address.message_id, receipt.address.attempt);
@@ -387,10 +332,7 @@ export class NativeWriteReceipts {
     for (const receipt of this.receipts.values()) {
       if (
         !receipt.sending &&
-        (receipt.dirty ||
-          !receipt.outcomeSaved ||
-          receipt.recoverNative ||
-          receipt.state === "written")
+        (receipt.dirty || receipt.recoverNative || receipt.state === "written")
       ) {
         this.pending.add(receipt);
       }

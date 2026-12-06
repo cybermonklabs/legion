@@ -201,7 +201,6 @@ import {
   handledAttemptKey,
   handledAttempts,
   handledMessages,
-  INTERRUPTED_COMMAND_REPLY,
   MOVED_ACCEPTED_SEND_REPLY,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
@@ -256,10 +255,14 @@ import { CardWake, cardWakeRecord, type EnvoyCardMarker } from "../src/card-wake
 import {
   COMMAND_RECEIPT_ENTRY,
   type CommandAddress,
+  CommandOutcomes,
   type CommandReceipt,
+  commandFinished,
+  commandOutcomeKnown,
   commandReceipts,
   readLateCommandReceipt,
   recordLateCommandReceipt,
+  recoveredCommandReply,
 } from "../src/dispatch-command-receipts";
 import { withDispatchFirst } from "../src/dispatch-first";
 import { sessionDispatchClient } from "../src/dispatch-session";
@@ -1165,6 +1168,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // another branch of the tree, or both keep a delivered attempt from being accepted again.
   let handledDispatchAttempts = new Set<string>();
   let dispatchCommands = new Map<string, CommandReceipt>();
+  const warnDeliveryWrite = (error: unknown): void =>
+    logger.warn("envoy: could not confirm a Dispatch delivery write", {
+      error: messageFor(error),
+    });
+  const commandOutcomes = new CommandOutcomes({
+    save: (command) =>
+      rememberCommand(handledAttemptKey(command.message_id, command.attempt), command),
+    warn: warnDeliveryWrite,
+  });
   const nativeWrites = new NativeWriteReceipts({
     env: process.env,
     dispatch: (session) => timedDispatchClient(USER_TURN_ACCEPT_TIMEOUT_MS, () => session),
@@ -1172,13 +1184,21 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (transcriptSessionID() !== session) return;
       pi.appendEntry(type, data);
     },
-    saveCommand: (command) =>
-      rememberCommand(handledAttemptKey(command.message_id, command.attempt), command),
-    warn: (error) =>
-      logger.warn("envoy: could not confirm a Dispatch delivery write", {
-        error: messageFor(error),
-      }),
+    outcomeSaved: (address) => commandOutcomes.saved(address),
+    warn: warnDeliveryWrite,
   });
+  // Each event and heartbeat that calls this retries what failed before it: the command outcomes
+  // whose save failed first, then the native write receipts that wait on them.
+  const flushReceipts = (): void => {
+    commandOutcomes.retry();
+    nativeWrites.flush();
+  };
+  const completeCommand = (command: CommandReceipt): void => {
+    if (!commandOutcomes.complete(command)) return;
+    // A command that ran and posted nothing is the evidence that its attempt was delivered.
+    if (command.state === "succeeded") nativeWrites.seen(command);
+    flushReceipts();
+  };
   type UserTurnHandoff = AcceptedUserTurnDelivery | "deferred" | undefined;
   // A same-id return can receive the frame again before its former relay's accept answers.
   // Wait for that answer to be classified before deciding whether this copy can become a card.
@@ -1294,20 +1314,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     dispatchCommands = commandReceipts(entries, sessionID);
     // A completion can outlive its original transcript or a failed persistence call.
     for (const [key, command] of dispatchCommands) {
-      const memory = nativeWrites.outcome(command);
+      const memory = commandOutcomes.get(command);
       if (memory !== undefined) {
         dispatchCommands.set(key, memory);
         continue;
       }
-      if (command.state === "answered" || command.state === "succeeded") continue;
+      if (commandFinished(command)) continue;
       try {
         const late = readLateCommandReceipt(process.env, command);
         if (
           late !== undefined &&
-          (command.state !== "reply-pending" ||
-            late.state === "answered" ||
-            late.state === "succeeded" ||
-            late.state === "reply-pending")
+          (command.state !== "reply-pending" || commandOutcomeKnown(late))
         ) {
           dispatchCommands.set(key, late);
         }
@@ -1321,7 +1338,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (command.state === "succeeded") nativeWrites.seen(command);
     }
     recoverInterruptedCommands();
-    nativeWrites.flush();
+    flushReceipts();
     // The turns of the conversation the session's terminal shows, for a viewer who opens the
     // session: a process that takes a session up records none of them itself
     // (`restoreAgentStream`). That is its live context: Oh My Pi draws a resumed session from the
@@ -1992,6 +2009,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   // A returned frame can join its attempt's reply even when it arrives on a different relay.
   const answeringCommands = new Map<string, Promise<true>>();
+  // The commands this process runs or answers now: recovery posts no reply of its own for one,
+  // and a returned frame of one that is spent is taken.
+  const ownedCommands = new Set<string>();
   const commandAnswerKey = (address: CommandAddress): string =>
     `${address.session_id}\0${handledAttemptKey(address.message_id, address.attempt)}`;
   const answerCommand = (address: CommandAddress, post: () => Promise<void>): Promise<true> => {
@@ -2000,19 +2020,21 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (existing !== undefined) return existing;
     const { promise, resolve, reject } = Promise.withResolvers<true>();
     answeringCommands.set(key, promise);
-    void underWay(address.session_id, async () => {
+    // `address` can be a whole receipt; the answered one names the attempt alone.
+    const { session_id, message_id, attempt } = address;
+    void underWay(session_id, async () => {
       // Without a follow-up, Dispatch returns the stored first reply if it already has one.
       await post();
-      nativeWrites.complete({ ...address, state: "answered" });
+      completeCommand({ session_id, message_id, attempt, state: "answered" });
     }).then(
       () => {
         answeringCommands.delete(key);
-        nativeWrites.release(address);
+        ownedCommands.delete(key);
         resolve(true);
       },
       (error: unknown) => {
         answeringCommands.delete(key);
-        nativeWrites.release(address);
+        ownedCommands.delete(key);
         reject(error);
       }
     );
@@ -2341,17 +2363,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           // the reply that names it reaches the page.
           refreshAgentStreamSettings(hostSessionID());
           if (commandRan && reply === undefined && command !== undefined && needsReceipt) {
-            nativeWrites.complete({ ...address, state: "succeeded" });
+            completeCommand({ ...address, state: "succeeded" });
             return;
           }
           if (reply !== undefined) {
             if (command !== undefined)
-              nativeWrites.complete({ ...address, state: "reply-pending", body: reply });
+              completeCommand({ ...address, state: "reply-pending", body: reply });
             await postTypedInputReply(delivery, replySessionID, reply);
           }
           // Prompt and skill completion proves no native write. A failed reply keeps its
           // actual result for recovery, rather than replacing it with an interruption.
-          if (command !== undefined) nativeWrites.complete({ ...address, state: "answered" });
+          if (command !== undefined) completeCommand({ ...address, state: "answered" });
           if (!submitted) nativeWrites.cancel(address);
         })
         .catch((error: unknown) => {
@@ -2361,7 +2383,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             messageID: delivery.id,
           });
         })
-        .finally(() => nativeWrites.release(address))
+        .finally(() => ownedCommands.delete(commandAnswerKey(address)))
     );
   };
 
@@ -2470,26 +2492,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const rememberCommand = (key: string, mark: CommandReceipt): void => {
     const transcriptOpen = transcriptSessionID() === mark.session_id;
-    if (mark.state === "succeeded" || mark.state === "reply-pending" || mark.state === "answered") {
+    if (commandOutcomeKnown(mark)) {
       if (transcriptOpen) dispatchCommands.set(key, mark);
       let privateError: unknown;
       try {
-        switch (mark.state) {
-          case "answered": {
-            const { session_id, message_id, attempt } = mark;
-            recordLateCommandReceipt(process.env, {
-              session_id,
-              message_id,
-              attempt,
-              state: "answered",
-            });
-            break;
-          }
-          case "succeeded":
-          case "reply-pending":
-            recordLateCommandReceipt(process.env, mark);
-            break;
-        }
+        recordLateCommandReceipt(process.env, mark);
       } catch (error) {
         privateError = error;
       }
@@ -2544,24 +2551,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const recoverInterruptedCommands = (): void => {
     for (const recorded of dispatchCommands.values()) {
-      const command = nativeWrites.outcome(recorded) ?? recorded;
-      if (
-        nativeWrites.owns(command) ||
-        command.state === "answered" ||
-        command.state === "succeeded"
-      )
+      const command = commandOutcomes.get(recorded) ?? recorded;
+      const key = commandAnswerKey(command);
+      // Only its returned frame answers a shell command's receipt.
+      if (ownedCommands.has(key) || commandFinished(command) || command.state.startsWith("shell-"))
         continue;
-      const body =
-        command.state === "reply-pending"
-          ? command.body
-          : command.state === "spent"
-            ? INTERRUPTED_COMMAND_REPLY
-            : command.state === "refuse" ||
-                (command.state === "pending" && command.body.startsWith("/"))
-              ? MOVED_COMMAND_REFUSAL
-              : undefined;
+      const body = recoveredCommandReply(command);
       if (body === undefined) continue;
-      nativeWrites.own(command);
+      ownedCommands.add(key);
       void (async () => {
         const client = await timedDispatchClient(
           USER_TURN_ACCEPT_TIMEOUT_MS,
@@ -2574,7 +2571,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           attempt: command.attempt,
           body,
         });
-        nativeWrites.complete({
+        completeCommand({
           session_id: command.session_id,
           message_id: command.message_id,
           attempt: command.attempt,
@@ -2586,7 +2583,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             error: messageFor(error),
           })
         )
-        .finally(() => nativeWrites.release(command));
+        .finally(() => ownedCommands.delete(key));
     }
   };
 
@@ -2691,7 +2688,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     nativeWrites.accepted(address, accepted);
     if (accepted.receipt === "written" || accepted.receipt === "settled") return accepted;
     const kind = commandKind(turn.body);
-    if (kind !== undefined) nativeWrites.own(address);
+    if (kind !== undefined) ownedCommands.add(commandAnswerKey(address));
     if (kind === undefined) {
       if (accepted.receipt === "legacy") {
         if (relayOpen(owner))
@@ -2813,15 +2810,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         if (inFlight !== undefined) await inFlight;
         if (relayOpen(owner)) {
           resumedCommand =
-            nativeWrites.outcome(address) ??
+            commandOutcomes.get(address) ??
             dispatchCommands.get(key) ??
             returnedShells.get(scoped)?.receipt;
-          if (
-            resumedCommand?.state !== "answered" &&
-            resumedCommand?.state !== "succeeded" &&
-            resumedCommand?.state !== "reply-pending" &&
-            resumedCommand?.state !== "spent"
-          ) {
+          if (!commandOutcomeKnown(resumedCommand) && resumedCommand?.state !== "spent") {
             // A refusal or answer recorded after a switch may not be in the transcript.
             const late = readLateCommandReceipt(process.env, address);
             if (late !== undefined) {
@@ -3096,36 +3088,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           return;
         }
         if (
-          command.state === "answered" ||
-          command.state === "succeeded" ||
-          (command.state === "spent" && nativeWrites.owns(command))
+          commandFinished(command) ||
+          (command.state === "spent" && ownedCommands.has(commandAnswerKey(command)))
         ) {
           owner.waitingHandoffs.delete(held);
           await taken();
           return;
         }
         const pendingKind = command.state === "pending" ? commandKind(command.body) : undefined;
-        let reply: string | undefined;
-        if (command.state === "reply-pending") {
-          reply = command.body;
-        } else if (command.state === "shell-started") {
-          reply =
-            "Pi launched the shell for this command. The original delivery ended before Dispatch confirmed its result. The result is unknown. Pi did not run the command again.";
-        } else if (command.state === "shell-launching") {
-          reply =
-            "Pi could not confirm whether the shell command started. The result is unknown. Pi did not run the command again.";
-        } else if (command.state === "shell-too-late") {
-          reply = SHELL_COMMAND_LATE_REPLY;
-        } else if (command.state === "shell-refused") {
-          reply = "The shell command was not run.";
-        } else if (command.state === "refuse") {
-          reply = MOVED_COMMAND_REFUSAL;
-        } else if (command.state === "spent") {
-          reply = INTERRUPTED_COMMAND_REPLY;
-        }
+        // A pending command runs, or is refused, below.
+        const reply = command.state === "pending" ? undefined : recoveredCommandReply(command);
         if (reply !== undefined) {
-          const body = reply;
-          finishCommand(answerCommand(command, () => postDispatchReply(direct, { body }, session)));
+          finishCommand(
+            answerCommand(command, () => postDispatchReply(direct, { body: reply }, session))
+          );
           return;
         }
         if (command.state === "pending" && pendingKind === "shell") {
@@ -3302,7 +3278,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             attempt: accepted.delivery.attempt,
           };
           if (accepted.receipt === "unwritten" && nativeWrites.written(address)) {
-            nativeWrites.flush();
+            flushReceipts();
             await taken();
             return;
           }
@@ -4589,7 +4565,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       () => context.sessionManager.getBranch?.() ?? []
     );
     const nativeMessage = matchInjectedUserTurn(host, message);
-    if (nativeMessage !== undefined) nativeWrites.seenMessage(host, nativeMessage);
+    if (nativeMessage !== undefined) {
+      nativeWrites.seenMessage(host, nativeMessage);
+      flushReceipts();
+    }
     await unwritten.written(message);
   });
   // The host asks whether any extension handles `session_before_compact`, which turns its
@@ -5171,7 +5150,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // A held inert card or notice, or a card the host withdrew unwritten, is handed first,
       // while the host is settled (`hostSettled`).
       unwritten.handBackWithdrawn();
-      nativeWrites.flush();
+      flushReceipts();
       recoverInterruptedCommands();
       if (healing) {
         // A pass that has not settled holds the queue, and with it the registration refresh that

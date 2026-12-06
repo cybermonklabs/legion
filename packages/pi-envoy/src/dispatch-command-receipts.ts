@@ -3,8 +3,14 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory";
 import { hasErrnoCode } from "@legion/envoy-client/errors";
-import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn";
+import {
+  handledAttemptKey,
+  INTERRUPTED_COMMAND_REPLY,
+  MOVED_COMMAND_REFUSAL,
+} from "@legion/pi-shared/dispatch-user-turn";
 import { z } from "zod";
+import { customEntries } from "./custom-entries";
+import { SHELL_COMMAND_LATE_REPLY } from "./typed-shell";
 
 export const COMMAND_RECEIPT_ENTRY = "envoy-dispatch-command-receipt";
 
@@ -45,15 +51,14 @@ const receipt = z.union([
 ]);
 export type CommandAddress = z.infer<typeof address>;
 export type CommandReceipt = z.infer<typeof receipt>;
+type FinishedCommand =
+  | (CommandAddress & { readonly state: "answered" })
+  | z.infer<typeof succeededReceipt>;
 
 export function commandReceipts(entries: readonly unknown[], session: string) {
   const receipts = new Map<string, CommandReceipt>();
-  for (const entry of entries) {
-    if (typeof entry !== "object" || entry === null) continue;
-    if (!("type" in entry) || entry.type !== "custom") continue;
-    if (!("customType" in entry) || entry.customType !== COMMAND_RECEIPT_ENTRY) continue;
-    if (!("data" in entry)) continue;
-    const read = receipt.safeParse(entry.data);
+  for (const data of customEntries(entries, COMMAND_RECEIPT_ENTRY)) {
+    const read = receipt.safeParse(data);
     // Forks copy custom entries, not authority to act for their parent.
     if (!read.success || read.data.session_id !== session) continue;
     const mark = read.data;
@@ -61,6 +66,101 @@ export function commandReceipts(entries: readonly unknown[], session: string) {
     receipts.set(key, mark);
   }
   return receipts;
+}
+
+/** Nothing of the command is left to do: Dispatch has its reply, or it ran and had none. */
+export function commandFinished(command: CommandReceipt | undefined): command is FinishedCommand {
+  return command?.state === "answered" || command?.state === "succeeded";
+}
+
+/** The command finished, or its reply is known and waits to be posted. */
+export function commandOutcomeKnown(
+  command: CommandReceipt | undefined
+): command is FinishedCommand | z.infer<typeof replyPendingReceipt> {
+  return commandFinished(command) || command?.state === "reply-pending";
+}
+
+/** The reply for an attempt whose handling ended before Dispatch stored one: the reply the command
+ *  already has, or what its receipt says became of it. A finished command has none to post, and
+ *  so has a pending shell command, which its returned frame still runs or refuses. */
+export function recoveredCommandReply(command: CommandReceipt): string | undefined {
+  switch (command.state) {
+    case "reply-pending":
+      return command.body;
+    case "pending":
+      return command.body.startsWith("/") ? MOVED_COMMAND_REFUSAL : undefined;
+    case "refuse":
+      return MOVED_COMMAND_REFUSAL;
+    case "spent":
+      return INTERRUPTED_COMMAND_REPLY;
+    case "shell-launching":
+      return "Pi could not confirm whether the shell command started. The result is unknown. Pi did not run the command again.";
+    case "shell-started":
+      return "Pi launched the shell for this command. The original delivery ended before Dispatch confirmed its result. The result is unknown. Pi did not run the command again.";
+    case "shell-refused":
+      return "The shell command was not run.";
+    case "shell-too-late":
+      return SHELL_COMMAND_LATE_REPLY;
+    case "answered":
+    case "succeeded":
+      return undefined;
+  }
+}
+
+const scopedKey = (address: CommandAddress): string =>
+  `${address.session_id}\0${handledAttemptKey(address.message_id, address.attempt)}`;
+
+interface HeldOutcome {
+  readonly command: CommandReceipt;
+  saved: boolean;
+}
+
+/** Each attempt's latest command outcome in this process, held until a save of it lands. */
+export class CommandOutcomes {
+  private readonly outcomes = new Map<string, HeldOutcome>();
+
+  constructor(
+    private readonly options: {
+      readonly save: (command: CommandReceipt) => void;
+      readonly warn: (error: unknown) => void;
+    }
+  ) {}
+
+  get(address: CommandAddress): CommandReceipt | undefined {
+    return this.outcomes.get(scopedKey(address))?.command;
+  }
+
+  /** Records and saves `command`; false, recording nothing, once its attempt has finished. */
+  complete(command: CommandReceipt): boolean {
+    const key = scopedKey(command);
+    // A late host answer must not overwrite an already restored terminal outcome.
+    if (commandFinished(this.outcomes.get(key)?.command)) return false;
+    const outcome: HeldOutcome = { command, saved: false };
+    this.outcomes.set(key, outcome);
+    this.save(outcome);
+    return true;
+  }
+
+  /** Whether the attempt has no outcome left to save. */
+  saved(address: CommandAddress): boolean {
+    return this.outcomes.get(scopedKey(address))?.saved ?? true;
+  }
+
+  /** Saves again each outcome whose save failed. */
+  retry(): void {
+    for (const outcome of this.outcomes.values()) {
+      if (!outcome.saved) this.save(outcome);
+    }
+  }
+
+  private save(outcome: HeldOutcome): void {
+    try {
+      this.options.save(outcome.command);
+      outcome.saved = true;
+    } catch (error) {
+      this.options.warn(error);
+    }
+  }
 }
 
 const lateReceipt = z.union([
