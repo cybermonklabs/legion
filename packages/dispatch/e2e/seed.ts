@@ -226,9 +226,13 @@ const storeDeletes = [
 // holding it waits for the reset rather than meeting it in a cycle.
 const rewrites = [{ table: "suggestion_outcome_cursor", set: "event_id = NULL" }];
 
+// The tables the reset touches beside the closure: the store's two and the write-backs. The reset
+// locks them (`resetDatabaseOnce`), and the schema check counts them as covered
+// (`tablesTheResetMisses`).
+const scopedTables = [...storeDeletes, ...rewrites].map((entry) => entry.table);
+
 // The tables the reset keeps, each with the reason it stays, which is why none of them is on the
-// lists above. A reason that holds for several tables is written once, in the const each of
-// those tables names.
+// lists above.
 const keptBuildAssets =
   "every server process publishes its build's assets here once, at boot (migration 0136), and in two-process mode each answers the other build's chunks from here: a reset must not delete what the processes published when they started";
 const keptFillRecord =
@@ -625,15 +629,14 @@ async function resetDatabaseOnce(): Promise<void> {
         IF cardinality(ended) > 0 THEN
           RAISE WARNING 'reset: ended the backends % an earlier row left running', ended;
         END IF;
-        -- The closure a TRUNCATE ... CASCADE of the named tables would empty, which is the closure
-        -- the deletes below reach (truncated, written once above this function).
+        -- The closure the deletes below reach (truncated, above this function).
         ${truncated}
         SELECT array_agg(rel ORDER BY rel::text) INTO targets FROM truncated;
         -- Every table this block empties, which is the closure plus the store's own two, and every
         -- row it writes back: the locks cover what the scoped deletes and the write-backs below
         -- touch as well, so nothing writes a node or a tuple between the projection's delete and
         -- theirs, and no pass reads a cursor between the log's delete and its write-back.
-        locked := targets || ARRAY[${[...storeDeletes, ...rewrites].map((entry) => sqlLiteral(entry.table)).join(", ")}]::regclass[];
+        locked := targets || ARRAY[${scopedTables.map(sqlLiteral).join(", ")}]::regclass[];
         LOOP
           tries := tries + 1;
           -- A failed try rolls back this block, releasing every lock it took.
@@ -837,10 +840,7 @@ export async function resetDatabase(): Promise<void> {
  * holds fails the read, naming it. e2e/reset.e2e.ts holds the reset to an empty answer.
  */
 export async function tablesTheResetMisses(): Promise<string[]> {
-  const named = [
-    ...[...storeDeletes, ...rewrites].map((entry) => entry.table),
-    ...Object.keys(kept),
-  ];
+  const named = [...scopedTables, ...Object.keys(kept)];
   const missed = await sql(
     `${truncated}
         SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
