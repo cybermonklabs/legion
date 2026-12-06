@@ -75,7 +75,7 @@ const wideBar: WideBarRead = {
   actions: 1,
   bar: { height: 36, width: 944, x: 24, y: 112 },
   controlRows: 1,
-  fill: "rgb(37, 99, 235)",
+  fill: "rgb(20, 71, 230)",
   firstRow: { height: 64, width: 944, x: 24, y: 156 },
   parts: [
     { count: 1, part: "search", x: 24 },
@@ -211,7 +211,7 @@ const designLines = [
   "PASS: 1440 px: the page signs in: GET /auth/whoami answered 200 naming the login the development sign-in signed in",
   "PASS: 1440 px: Threads' root width equals the column's within 1 px: column 968 px, Threads 968 px",
   "PASS: 1440 px: the list takes the whole column: the list 968 px of Threads' 968 px, and no record column",
-  `PASS: 1440 px: the row of controls above the list is main's ControlRow holding the search box, the switch "Thread list", Filter, View and New thread as its main action, in that order: from the left at x 24, 336, 590, 662, 860; New thread the bar's one action, filled (rgb(37, 99, 235))`,
+  `PASS: 1440 px: the row of controls above the list is main's ControlRow holding the search box, the switch "Thread list", Filter, View and New thread as its main action, in that order: from the left at x 24, 336, 590, 662, 860; New thread the bar's one action, filled (rgb(20, 71, 230))`,
   `PASS: 1440 px: the first row carries its kind word, its first line and its last activity: row t-41: kind "Question", a first line of 24 characters, last activity "2 days ago" (2026-12-04T09:30:00Z)`,
   `PASS: 1440 px: a press on the first row opens its record across the whole column with "Back to the list": the record 968 px of Threads' 968 px, no list beside it, "Back to the list" drawn`,
   `PASS: 1440 px: "Back to the list" brings the list back with that row aria-current="page": row t-41's link reads aria-current="page"`,
