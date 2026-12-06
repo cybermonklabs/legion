@@ -162,12 +162,11 @@ export interface CheckStanding {
 /**
  * How a check stands on its own: the page's one reading of a check's state (R10, R17), and the
  * only one - `checkState` is its own fallback and nothing else reads it. The tree's check node
- * holds it (`tree-drafts.ts`'s `addChecks`), so the outline's row, the fold's frontier
- * (`tree-fold.ts`) and the Verification filter's failing count (`presets.ts`'s `filterSignals`)
- * read it, and so does the Verification filter's body (`statement-state.ts`'s `checkReading`):
- * one check never reads Passed on its row and Failed in the filter. A statement's state reads each
- * of its checks at the one commit the page names instead (`stateAtCommit`, R6), which starts from
- * this reading.
+ * holds it (`tree-drafts.ts`'s `addChecks`), so the outline's row and the Verification filter's
+ * failing count (`presets.ts`'s `filterSignals`) read it, and so does the Verification filter's
+ * body (`statement-state.ts`'s `checkReading`): one check never reads Passed on its row and
+ * Failed in the filter. A statement's state reads each of its checks at the one commit the page
+ * names instead (`stateAtCommit`, R6), which starts from this reading.
  *
  * Each result is read against the commit the server names for its own check - the basis the
  * check compares with, which the result's `commit_stands` answers (`at_basis`, `other_commit`,

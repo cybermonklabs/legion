@@ -7,43 +7,49 @@ import { issuePage } from "./issue-page";
 /**
  * What the Plan view's rows read of the view, and the one plan they seed themselves: the chart,
  * the one control that switches it to the ordered steps (`web/src/features/issue-page/
- * plan-filter/PlanFilterBody.tsx`), and the box both stand in. The steps are the outline's own
- * rows, which `e2e/issue-page-g.ts` reads.
+ * plan-filter/PlanFilterBody.tsx`, `PlanChart.tsx`), and the box both stand in. The steps are the
+ * outline's own rows, which `e2e/issue-page-g.ts` reads.
  *
- * - **The box** `[data-plan-body]`, which holds the control and the chart or the steps.
+ * - **The box** `[data-plan-body]`, which holds the header `[data-view-header]` with the count
+ *   `[data-plan-count]` and the control, and the chart or the steps.
  * - **The control** `[data-plan-switch]`, a `group` named "Plan": the two buttons
  *   `[data-plan-view="chart"]` and `[data-plan-view="steps"]`, the one that is on carrying
  *   `aria-pressed="true"`.
- * - **The chart** `[data-plan-chart]`: from 761 px up its head row `[data-plan-head]`, whose
- *   middle cell (`[data-plan-head] > div`) holds the axis `[data-plan-axis]`, one `i` per unit;
- *   then the tree. A step's row is `[data-plan-bar-row]`, a `treeitem` with `data-node-id` and
- *   `data-plan-start` (the unit its bar starts at), whose three children are its words (the
- *   task's first line `[data-node-words]` and its facts `[data-plan-facts]`: the mark that it
- *   holds no size `[data-plan-no-size]` and each task it needs `[data-plan-need]`, by that
- *   task's node id), the track that holds its bar `[data-plan-bar]`, and the statements it
- *   serves `[data-plan-serves]`, one chip each: `[data-plan-serve]` is the chip's bordered box,
- *   and a chip that links to its statement holds its link inside that box
- *   (`[data-plan-serve] a`), stretched over the whole box. At 760 px and below the row is one
- *   card, and its first and third children and its facts lay nothing out of their own
- *   (`display: contents`), so a reader measures what they hold. A cycle's row is
- *   `[data-plan-cycle-row]`, a `treeitem` whose `data-node-id` is the task it stands for and
- *   whose attribute holds every task of it, around its one line `[data-plan-cycle]`. The curves
- *   between two bars are `svg[data-plan-links] path[data-plan-link="<needed id> <id>"]`.
+ * - **The chart** `[data-plan-chart]` (dispatch://INFRA-6968's design part 5.5), at every width
+ *   one line a step: a step's row is `[data-plan-bar-row]`, a `treeitem` with `data-node-id`, its
+ *   place in the order `data-plan-place`, and `data-plan-chain-start` where a chain of steps that
+ *   needs nothing of the rows above begins. Its label `[data-plan-label]` holds the place and the
+ *   step's first line `[data-plan-words]`, and the 120 px cell at its right `[data-plan-track]`
+ *   says why it draws no bar ("No estimate", "after 12"). A press opens the row in place
+ *   (`aria-expanded`), which draws `[data-plan-opened]`: the step's words whole
+ *   `[data-plan-text]`, and its facts `[data-plan-facts]` - its size `[data-plan-size]`, each
+ *   task it needs `[data-plan-need]` by that task's node id, and each statement it serves
+ *   `[data-plan-serve]`, a link to it. A cycle's row is `[data-plan-cycle-row]`, a `treeitem`
+ *   whose `data-node-id` is the task it stands for and whose attribute holds every task of it,
+ *   around its one line `[data-plan-cycle]`. The lines of what the focused row needs are
+ *   `svg[data-plan-links] path[data-plan-link="<needed id> <id>"]`, for that row alone.
  * - **The seed** `seedPlanMarks`: a plan whose first task's words are bold and numbered, as a
  *   written plan's often are, written through `e2e/api.ts` alone.
  */
 
-/** One row of the Plan view's chart: a step with where its bar starts, what it says of its
- *  size, the steps it needs and the statements it serves; or a cycle's one line. */
+/** One row of the Plan view's chart, as the page draws it: a step, or a cycle's one line. */
 export interface ChartRow {
+  /** The row's height, in CSS pixels. */
+  readonly height: number;
+  /** The step's node id, or for a cycle the task it stands for. */
   readonly id: string;
   readonly kind: "bar" | "cycle";
+  /** The tasks it needs, by node id, which the row draws once it is opened. */
   readonly needs: readonly string[];
+  /** Whether the row is opened in place. */
+  readonly opened: boolean;
+  /** Its place in the plan's order. */
+  readonly place: number;
+  /** The words of each statement it serves, which the row draws once it is opened. */
   readonly serves: readonly string[];
-  readonly size: string;
-  /** The bar's left edge and its width, in px, or null for a cycle's line. */
-  readonly bar: { readonly left: number; readonly width: number } | null;
-  readonly start: number;
+  /** What its cell at the row's right says, and the cell's width and its gap to the row's right
+   *  edge. */
+  readonly track: { readonly gap: number; readonly width: number; readonly words: string };
 }
 
 /** Every row of the Plan view's chart, in the order it is drawn. */
@@ -56,17 +62,24 @@ export function planChartRows(page: Page): Promise<ChartRow[]> {
         "[data-plan-chart] :is([data-plan-bar-row], [data-plan-cycle-row])"
       ),
     ].map((row) => {
-      const bar = row.querySelector("[data-plan-bar]")?.getBoundingClientRect();
+      const box = row.getBoundingClientRect();
+      const track = row.querySelector("[data-plan-track]");
+      const cell = track?.getBoundingClientRect();
       return {
-        bar: bar === undefined ? null : { left: bar.left, width: bar.width },
+        height: box.height,
         id: row.getAttribute("data-node-id") ?? "",
         kind: row.hasAttribute("data-plan-cycle-row") ? ("cycle" as const) : ("bar" as const),
         needs: [...row.querySelectorAll("[data-plan-need]")].map(
           (need) => need.getAttribute("data-plan-need") ?? ""
         ),
+        opened: row.getAttribute("aria-expanded") === "true",
+        place: Number(row.getAttribute("data-plan-place") ?? "-1"),
         serves: [...row.querySelectorAll("[data-plan-serve]")].map(text),
-        size: text(row.querySelector("[data-plan-no-size]")),
-        start: Number(row.getAttribute("data-plan-start") ?? "-1"),
+        track: {
+          gap: cell === undefined ? Number.NaN : box.right - cell.right,
+          width: cell?.width ?? 0,
+          words: text(track),
+        },
       };
     });
   });
@@ -85,142 +98,6 @@ export function planBody(page: Page): Locator {
 /** The chart, the drawing the view opens on. */
 export function planChart(page: Page): Locator {
   return issuePage(page).locator("[data-plan-chart]");
-}
-
-/** A box on the page, in CSS pixels. */
-export interface Box {
-  readonly bottom: number;
-  readonly height: number;
-  readonly left: number;
-  readonly right: number;
-  readonly top: number;
-  readonly width: number;
-}
-
-/** Where one step's row stands and how it is drawn, at any width. */
-export interface StepLayout {
-  readonly id: string;
-  /** Its bar: where it stands, and its border and its fill. */
-  readonly bar: Box & {
-    readonly backgroundImage: string;
-    readonly borderColor: string;
-    readonly borderStyle: string;
-  };
-  /** The bordered box of each statement chip it serves (`[data-plan-serve]`). */
-  readonly chips: readonly Box[];
-  /** The row's own box, and how it is drawn: its left edge, its mark and its fill. */
-  readonly row: Box & {
-    readonly backgroundColor: string;
-    readonly borderLeftColor: string;
-    readonly borderLeftWidth: string;
-    readonly boxShadow: string;
-  };
-  /** The widths of the row's first column and its third, where the row is the chart's three
-   *  columns; at 760 px and below the boxes of those columns lay nothing out and are 0. */
-  readonly columns: { readonly first: number; readonly third: number };
-  /** The tops of the parts of the card's line: "No size", each task it needs, each statement. */
-  readonly line: {
-    readonly needs: readonly number[];
-    readonly noSize: number | null;
-    readonly serves: readonly number[];
-  };
-  /** The track that holds the bar. */
-  readonly track: Box;
-}
-
-/** Every step's row of the chart, in the order it is drawn, with its layout. */
-export function stepLayouts(page: Page): Promise<StepLayout[]> {
-  return page.evaluate(() => {
-    const box = (element: Element) => {
-      const rect = element.getBoundingClientRect();
-      return {
-        bottom: rect.bottom,
-        height: rect.height,
-        left: rect.left,
-        right: rect.right,
-        top: rect.top,
-        width: rect.width,
-      };
-    };
-    return [...document.querySelectorAll("[data-plan-chart] [data-plan-bar-row]")].map((row) => {
-      const bar = row.querySelector("[data-plan-bar]");
-      const barStyle = bar === null ? null : getComputedStyle(bar);
-      const rowStyle = getComputedStyle(row);
-      const first = row.firstElementChild;
-      const third = row.querySelector(":scope > [data-plan-serves]");
-      const noSize = row.querySelector("[data-plan-no-size]");
-      const nothing = { bottom: 0, height: 0, left: 0, right: 0, top: 0, width: 0 };
-      // One query for the statement chips, so the line's tops are those of the chips' boxes.
-      const chips = [...row.querySelectorAll("[data-plan-serve]")].map(box);
-      return {
-        bar: {
-          ...(bar === null ? nothing : box(bar)),
-          backgroundImage: barStyle?.backgroundImage ?? "",
-          borderColor: barStyle?.borderTopColor ?? "",
-          borderStyle: barStyle?.borderTopStyle ?? "",
-        },
-        chips,
-        columns: {
-          first: first === null ? 0 : first.getBoundingClientRect().width,
-          third: third === null ? 0 : third.getBoundingClientRect().width,
-        },
-        id: row.getAttribute("data-node-id") ?? "",
-        line: {
-          needs: [...row.querySelectorAll("[data-plan-need]")].map(
-            (need) => need.getBoundingClientRect().top
-          ),
-          noSize: noSize === null ? null : noSize.getBoundingClientRect().top,
-          serves: chips.map((chip) => chip.top),
-        },
-        row: {
-          ...box(row),
-          backgroundColor: rowStyle.backgroundColor,
-          borderLeftColor: rowStyle.borderLeftColor,
-          borderLeftWidth: rowStyle.borderLeftWidth,
-          boxShadow: rowStyle.boxShadow,
-        },
-        track: bar?.parentElement == null ? nothing : box(bar.parentElement),
-      };
-    });
-  });
-}
-
-/** What the rows read of the chart's head row: where "Serves" starts against the first
- *  statements' column, and the boxes of its middle cell and of each line of the axis. Null where
- *  no chart is drawn. At 760 px and below the chart draws its head row hidden (`display: none`),
- *  so the row is there and every box and edge read of it is 0. */
-export interface HeadLayout {
-  readonly axis: readonly Box[];
-  readonly middle: Box;
-  readonly serves: number;
-  readonly servesColumn: number | null;
-}
-
-export function headLayout(page: Page): Promise<HeadLayout | null> {
-  return page.evaluate(() => {
-    const box = (element: Element) => {
-      const rect = element.getBoundingClientRect();
-      return {
-        bottom: rect.bottom,
-        height: rect.height,
-        left: rect.left,
-        right: rect.right,
-        top: rect.top,
-        width: rect.width,
-      };
-    };
-    const head = document.querySelector("[data-plan-chart] [data-plan-head]");
-    const middle = head?.querySelector(":scope > div") ?? null;
-    const serves = head?.lastElementChild ?? null;
-    if (head === null || middle === null || serves === null) return null;
-    const column = document.querySelector("[data-plan-chart] [data-plan-serves]");
-    return {
-      axis: [...head.querySelectorAll("[data-plan-axis] i")].map(box),
-      middle: box(middle),
-      serves: serves.getBoundingClientRect().left,
-      servesColumn: column === null ? null : column.getBoundingClientRect().left,
-    };
-  });
 }
 
 /** The text of each element the box marks as the page's own words (`[data-page-chrome]`), less

@@ -6,8 +6,10 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import {
+  createContext,
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -76,18 +78,70 @@ function waitingRows(
     : (replies.rows ?? []).filter((row) => !isDaemon(row.root_author, project));
 }
 
+/** What `useWaitingRead` answers: the number of the rows of Waiting on me (`count`), undefined
+ *  while the read behind it has not answered, and whether that read has answered or failed
+ *  (`settled`). */
+export interface WaitingRead {
+  readonly count: number | undefined;
+  readonly settled: boolean;
+}
+
+/** What the page's watcher of the number of the rows of Waiting on me (`WaitingReadProvider`)
+ *  last answered. */
+const WaitingReadContext = createContext<WaitingRead | undefined>(undefined);
+
+/**
+ * The page's one watcher of the number of the rows of Waiting on me, over the read that
+ * Dashboard's threads and the header's count send (`dashboardRepliesQuery`, with no `limit`),
+ * which hands what it answers to everything below it (`useWaitingRead`). The page's providers
+ * draw it (`slots/providers.tsx`) over both the view row and the stage, so Threads' header line,
+ * which reads that number too, opens no watcher of its own as a press of Threads draws it.
+ *
+ * One watcher of that read answers both the count and whether the read has answered or failed
+ * (`settled`), which the view row waits on before it draws any count under Dashboard or Threads:
+ * a read that failed leaves the count undefined for good, and the control draws its name alone.
+ * The watcher selects the count alone, so a change of rows with the same count does not re-render
+ * what reads it, and its options and their `select` are the same objects from one render to the
+ * next while the issue and its project are, so a render does not run the selection again. It is a
+ * component of its own, so an answer draws again only what reads it.
+ */
+export function WaitingReadProvider({
+  children,
+  issueKey,
+  project,
+}: {
+  readonly children: ReactNode;
+  readonly issueKey: string;
+  readonly project: string;
+}): ReactNode {
+  const select = useCallback(
+    (replies: MyRepliesResponse) => waitingRows(replies, project)?.length,
+    [project]
+  );
+  const options = useMemo(
+    () => ({ ...dashboardRepliesQuery(issueKey), ...EVENT_FRESH, select }),
+    [issueKey, select]
+  );
+  const read = useQuery(options);
+  const count = read.data;
+  const settled = !read.isPending;
+  const value = useMemo(() => ({ count, settled }), [count, settled]);
+  return <WaitingReadContext.Provider value={value}>{children}</WaitingReadContext.Provider>;
+}
+
 /**
  * The number of the rows of Waiting on me over the read that Dashboard's threads and the header's
- * count send (`dashboardRepliesQuery`, with no `limit`), so the page sends it once for all three
- * (R1, R6, R15). The view row reads it for the Threads control (`slots/view-row.tsx`), and selects
- * the count alone so a change of rows with the same count does not re-render the row.
+ * count send, so the page sends it once for all three (R1, R6, R15), and whether that read has
+ * answered or failed. The view row reads it for the Threads control (`slots/view-row.tsx`) and
+ * Threads' header line (`ThreadsView.tsx`) for its words, both from the page's one watcher of
+ * that number (`WaitingReadProvider`), so the two cannot differ.
  */
-export function useWaitingCount(issueKey: string, project: string): number | undefined {
-  return useQuery({
-    ...dashboardRepliesQuery(issueKey),
-    ...EVENT_FRESH,
-    select: (replies) => waitingRows(replies, project)?.length,
-  }).data;
+export function useWaitingRead(): WaitingRead {
+  const read = useContext(WaitingReadContext);
+  if (read === undefined) {
+    throw new Error("the waiting read is read below the page's providers (`ProvidersSlot`)");
+  }
+  return read;
 }
 
 /** One read that failed, which the list says with the page's failed-read line and its Retry

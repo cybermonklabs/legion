@@ -138,8 +138,17 @@ export interface PressWatch<C extends Element = Element> {
   /** Hears `event`, which is a click or a keydown: a press of the control where it was made on
    *  the control or inside it while the control holds the focus, and no press otherwise. */
   hear(event: Event): void;
+  /** Takes an act of the reader's that handed the control the focus as a press of it: one made on
+   *  a control the act took away, whose loss a site handed on to this control, or one made in a
+   *  layer the focus left this control for, whose close gave the focus back to it. It stands from
+   *  now as a click on the control would. */
+  adopt(): void;
   /** Whether a press of the reader's on the control stands, so that its loss now is theirs. */
   stands(): boolean;
+  /** How many presses of the reader's the watch has taken on the control - heard, adopted, a key
+   *  once a handler took it - whether answered since or not: a holder that binds a later answer
+   *  to an act of the reader's reads whether one came since it last bound one. */
+  presses(): number;
   /** Moves the watch, and a press that stands, to `control`: the same control drawn anew. */
   follow(control: C): void;
   /** Ends the watch and forgets the press. */
@@ -158,7 +167,9 @@ export interface PressWatch<C extends Element = Element> {
  * handlers have run. React runs them at the app's root, so the watch reads that only once the
  * key's dispatch is over. A key that acts on nothing - ArrowDown, PageDown and every other key the
  * reader reads by, which scroll Details - is no press. Nor is a pointer going down by itself: a
- * click follows one that acts.
+ * click follows one that acts. The holder of the watch may hand the control one more: the act of
+ * the reader's that handed the control the focus from elsewhere (`adopt`), which stands as a click
+ * on it does.
  *
  * A press stands until it is answered while the control still stands, on the page and not hidden.
  * Where the control was busy as it was pressed, or turned busy since - `aria-busy` while a read it
@@ -170,12 +181,15 @@ export interface PressWatch<C extends Element = Element> {
  * Retry whose read failed again stands answered, and a read that answers on its own later and
  * takes it away leaves the focus on the page's body. A press belongs to the control it was made
  * on, and the holder of the watch stops it, forgetting the press, once the focus moves to another
- * control.
+ * control, save where it hands the press to that control (`adopt`).
  */
 export function watchPresses<C extends Element>(control: C): PressWatch<C> {
   let watched = control;
   // A click heard, or a key a handler took, that no answer has met yet.
   let acted = false;
+  // How many presses the watch has taken, answered or not (`PressWatch.presses`); a key counts
+  // once it is settled as one.
+  let taken = 0;
   // The last key heard, an act only where a handler took it. It is read once its dispatch is
   // over: by the next press, or by `framesDrawn`, and until then by `stands`.
   let key: Event | null = null;
@@ -194,13 +208,17 @@ export function watchPresses<C extends Element>(control: C): PressWatch<C> {
   }
 
   function settleKey(): void {
-    if (key?.defaultPrevented === true) acted = true;
+    if (key?.defaultPrevented === true) {
+      acted = true;
+      taken += 1;
+    }
     key = null;
   }
 
   function answer(): void {
+    // A key a handler took is counted before the answer forgets it.
+    settleKey();
     acted = false;
-    key = null;
     tookBusy = false;
     if (frame !== null) window.cancelAnimationFrame(frame);
     frame = null;
@@ -221,6 +239,25 @@ export function watchPresses<C extends Element>(control: C): PressWatch<C> {
     if (acted) answerIfIdle();
   }
 
+  // Takes a press of the control: `pressed`, a click or a key it heard, or none for an act the
+  // control adopts (`adopt`), which stands as a click does. It is answered by the rule above,
+  // counted from now.
+  function press(pressed: Event | null): void {
+    settleKey();
+    if (!acted) tookBusy = false;
+    if (pressed === null || pressed.type === "click") {
+      acted = true;
+      taken += 1;
+    } else {
+      key = pressed;
+    }
+    if (busy(watched)) tookBusy = true;
+    if (frame !== null) window.cancelAnimationFrame(frame);
+    frame = window.requestAnimationFrame(() => {
+      frame = window.requestAnimationFrame(framesDrawn);
+    });
+  }
+
   return {
     get control() {
       return watched;
@@ -231,7 +268,7 @@ export function watchPresses<C extends Element>(control: C): PressWatch<C> {
       observer.observe(watched, BUSY);
     },
     hear(event) {
-      const { target, type } = event;
+      const { target } = event;
       if (
         document.activeElement !== watched ||
         !(target instanceof Node) ||
@@ -239,17 +276,13 @@ export function watchPresses<C extends Element>(control: C): PressWatch<C> {
       ) {
         return;
       }
-      settleKey();
-      if (!acted) tookBusy = false;
-      if (type === "click") acted = true;
-      else key = event;
-      if (busy(watched)) tookBusy = true;
-      if (frame !== null) window.cancelAnimationFrame(frame);
-      frame = window.requestAnimationFrame(() => {
-        frame = window.requestAnimationFrame(framesDrawn);
-      });
+      press(event);
+    },
+    adopt() {
+      press(null);
     },
     stands,
+    presses: () => taken + (key?.defaultPrevented === true ? 1 : 0),
     stop() {
       answer();
       observer.disconnect();

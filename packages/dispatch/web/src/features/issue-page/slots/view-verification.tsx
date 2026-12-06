@@ -18,6 +18,8 @@ import {
   type VerificationRead,
   type VerificationReads,
 } from "../verification-filter/VerificationFilterBody";
+import { recordedRowOf } from "./body";
+import { useFirstFrame } from "./first-frame";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
@@ -30,7 +32,7 @@ export function ViewVerificationSlot({
 }: ViewSlotProps): ReactNode {
   // The Verification view: the issue's one tree as the Verification view leaves it, each statement
   // with the checks that serve it and each check beside its newest result.
-  const { hash, search } = useLocation();
+  const { hash, search, state } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   // The tree, the line of each read it is built from that stands refused, and whether every one
   // of those reads has settled (`useOutlineReads`), each under the key and with the freshness the
@@ -50,17 +52,25 @@ export function ViewVerificationSlot({
   // `SpecFilterBody` gives, and makes that row its tab stop.
   // It is the last node of the hook's `reveal`, read from `named`: the slot takes only `named`.
   const revealed = [...named].at(0);
+  // The row the entry of the reader's history records they had there (`recordedRowOf`), which
+  // the body lands on, where it draws it, before the row or the group the address names: Back
+  // from a press of a line of the view's index or of a Contents entry.
+  const readerRow = recordedRowOf(state);
+  // The body is drawn at the page's first frame (`useFirstFrame`), and the views of the tree it
+  // draws from are made then and not before: the stage is told by the body (`addressed`) and no
+  // part of the view is read sooner.
+  const firstFrame = useFirstFrame();
   const view = useMemo(
-    () => presetView(root, "verification", address.filter, named),
-    [address.filter, named, root]
+    () => (firstFrame ? presetView(root, "verification", address.filter, named) : undefined),
+    [address.filter, firstFrame, named, root]
   );
   // The view with no words query, where a query is typed (`queryTyped`, the body's one rule): what
   // the issue holds whatever the query left of it. A query of spaces alone draws as no query does;
   // with none typed the body reads the view itself, and nothing is built a second time.
   const typed = queryTyped(address.filter);
   const whole = useMemo(
-    () => (typed ? presetView(root, "verification", "", named).root : undefined),
-    [named, root, typed]
+    () => (firstFrame && typed ? presetView(root, "verification", "", named).root : undefined),
+    [firstFrame, named, root, typed]
   );
   // Whether the view draws a row of the node the address names, which the stage is told by the
   // rule for refused reads (`useTellsAddressDrawn`). The view draws a line of its own for the
@@ -81,23 +91,30 @@ export function ViewVerificationSlot({
   const addressed = useMemo(() => ({ named, tell: onAddressDrawn }), [named, onAddressDrawn]);
   return (
     <NoTooltips>
-      {/* The stage's column, which the body draws its own measure in. */}
+      {/* The stage's column, which the body draws its own measure in. The body is drawn at the
+          page's first frame (`useFirstFrame`), the frame the view row draws its controls in. */}
       <div className="flex w-full min-w-0 flex-col">
-        <VerificationFilterBody
-          // The reader's acts since the address was followed, which the stage watches and the
-          // body's landing reads: a reader who acted keeps the page as they left it.
-          {...(acts === undefined ? {} : { addressActs: acts })}
-          {...(tells ? { addressed } : {})}
-          checks={checks}
-          context={view.context}
-          namesLine={names}
-          published={published}
-          reads={reads}
-          readsSettled={readsSettled}
-          {...(revealed === undefined ? {} : { reveal: revealed })}
-          view={view.root}
-          whole={whole}
-        />
+        {view === undefined ? null : (
+          <VerificationFilterBody
+            // The reader's acts since the address was followed, which the stage watches and the
+            // body's landing reads: a reader who acted keeps the page as they left it.
+            {...(acts === undefined ? {} : { addressActs: acts })}
+            {...(tells ? { addressed } : {})}
+            checks={checks}
+            context={view.context}
+            // The group the address names by its fixed fragment, `#no-statement`, which the body
+            // lands on once every read the tree is built from has settled.
+            {...(address.group === undefined ? {} : { group: address.group })}
+            namesLine={names}
+            published={published}
+            {...(readerRow === undefined ? {} : { readerRow })}
+            reads={reads}
+            readsSettled={readsSettled}
+            {...(revealed === undefined ? {} : { reveal: revealed })}
+            view={view.root}
+            whole={whole}
+          />
+        )}
       </div>
     </NoTooltips>
   );

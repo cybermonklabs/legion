@@ -1,5 +1,5 @@
 import type { TreeNode } from "./issue-tree";
-import type { DrawnRow, OpenedBranches } from "./tree-fold";
+import type { DrawnRow } from "./tree-fold";
 
 /**
  * What the tree's keyboard asks of the model. Pure, over the tree `issue-tree.ts` builds and the
@@ -13,8 +13,7 @@ import type { DrawnRow, OpenedBranches } from "./tree-fold";
  *  the tree's one tab stop belong to the row rather than to the node they are on, and two rows
  *  sharing a key would move together. */
 export function rowKeyOf(row: DrawnRow): string {
-  const path = [...row.trail, row.kind === "deeper" ? row.of.id : row.node.id].join(">");
-  return row.kind === "deeper" ? `deeper:${path}` : path;
+  return [...row.trail, row.node.id].join(">");
 }
 
 /** Every node of `root` in reading order, the root first: the order the rows are drawn in, and
@@ -83,13 +82,4 @@ export function decisionBehind(root: TreeNode, id: string): TreeNode | undefined
     if (behind !== undefined) return behind;
   }
   return undefined;
-}
-
-/** Every branch of `root` opened, which is the whole tree drawn: the last state of the key that
- *  cycles how much of it is on screen. Nothing is folded shut in it, since this state is the
- *  whole tree; the reader's own folds are held apart from it and come back when the cycle
- *  does. */
-export function everythingOpened(root: TreeNode): OpenedBranches {
-  const ids = nodesInOrder(root).map((node) => node.id);
-  return { branches: new Set(ids), closed: new Set(), deeper: new Set(ids) };
 }

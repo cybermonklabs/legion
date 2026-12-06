@@ -3,6 +3,7 @@ import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { useFootInset } from "../../../hooks/useFootInset";
+import { pageColumn } from "../../../theme/classes";
 import { type BoxPlace, IssueComposer, useComposerShown } from "../IssueComposer";
 import { IssueReadMark } from "../IssueReadMark";
 import { issueAddress } from "../issue-address";
@@ -16,13 +17,13 @@ import type { SlotProps } from "../slot-props";
  * the screen's height (`IssueOutlinePage.tsx`), so the box's wrapper stands at the screen's foot
  * however short the outline is, and stays there while a long one scrolls under it.
  *
- * The wrapper is the outline's measure, at most 1,000 px in the middle of the column, and 10 px
- * from each side of the screen at 760 px and below, where the column's own inset is 14 px. It
- * draws no padding: the 8 px under the box and the fade above it are the box's own section
- * (`pageComposer.foot`), so nothing of the box shows while it is hidden. Its layer is over the
- * outline's rows and under the view row and Details. It is an element of the foot's page layer
- * (`useFootInset`), so the shell's floats - the update banner, the status corner - keep clear
- * of it while it has a box on the screen, riding above it.
+ * The wrapper is the outline's measure, the width every view draws its content at
+ * (`pageColumn`), and 10 px from each side of the screen at 760 px and below, where the page's
+ * own inset is 14 px. It draws no padding: the 8 px under the box and the fade above it are the
+ * box's own section (`pageComposer.foot`), so nothing of the box shows while it is hidden. Its
+ * layer is over the outline's rows and under the view row and Details. It is an element of the
+ * foot's page layer (`useFootInset`), so the shell's floats - the update banner, the status
+ * corner - keep clear of it while it has a box on the screen, riding above it.
  *
  * The mark and the wrapper are the column's last items, at `order: 1`, so the spacer that
  * `styles.css` draws at `order: 0` in a column holding end room lands above both. While a float
@@ -74,7 +75,7 @@ export function FootSlot({ issue, route }: SlotProps): ReactNode {
       )}
       {threads ? null : (
         <div
-          className="sticky bottom-0 z-[15] order-1 mx-auto mt-auto w-full max-w-[1000px] min-w-0 max-[761px]:-mx-1 max-[761px]:w-auto"
+          className={`sticky bottom-0 z-[15] order-1 mt-auto min-w-0 ${pageColumn} max-[761px]:-mx-1 max-[761px]:w-auto`}
           ref={wrapper}
         >
           <IssueComposer

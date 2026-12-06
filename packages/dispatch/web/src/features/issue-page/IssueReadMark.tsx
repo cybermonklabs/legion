@@ -7,6 +7,7 @@ import type { UserState } from "../../api/types";
 import { stateForIssue } from "../issue/pins";
 import { useDwell } from "../shell/useDwell";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
+import { useFirstFrame } from "./slots/first-frame";
 import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 /**
@@ -45,11 +46,20 @@ export function IssueReadMark({ issueKey }: { issueKey: string }): ReactNode {
   // drew. The outline makes these reads and keeps them fresh, so the mark's mount asks for none
   // of them again (`refetchOnMount: false`), and one the outline is already making is that same
   // request, under the same key, not a second one.
+  //
+  // The outline draws no row before the page's first frame either (`slots/first-frame.ts`): with
+  // the three reads held and one read of the tree still out, or the typeface not arrived, the end
+  // stands on screen under an outline of no rows. The reader has seen none of the conversation
+  // then, so the dwell waits for the frame in which the rows are drawn.
   const asks = useQuery({ ...issueAsksQuery(issueKey), refetchOnMount: false });
   const comments = useQuery({ ...issueCommentsQuery(issueKey), refetchOnMount: false });
   const messages = useQuery({ ...issueMessagesQuery(issueKey), refetchOnMount: false });
+  const firstFrame = useFirstFrame();
   const outlineHeld =
-    asks.data !== undefined && comments.data !== undefined && messages.data !== undefined;
+    firstFrame &&
+    asks.data !== undefined &&
+    comments.data !== undefined &&
+    messages.data !== undefined;
   const [readThrough, setReadThrough] = useState<{
     readonly issueKey: string;
     readonly seq: number;

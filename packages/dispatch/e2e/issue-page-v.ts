@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page, type Route } from "@playwright/test";
 
-import { CONTROL_LABELS, type StatementState } from "../web/src/features/issue-page/page-words";
+import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import {
   createIssue,
@@ -22,32 +22,31 @@ import { openPreset } from "./issue-page-i";
  * the readers that `e2e/issue-page.ts`, `e2e/issue-page-g.ts` and `e2e/issue-page-i.ts` do not
  * hold. They are a file of their own, so the rows of the page's other views never change it.
  *
- * What the view draws (`verification-filter/VerificationFilterBody.tsx`), its body
- * `[data-verification-body]`:
+ * What the view draws (`verification-filter/VerificationFilterBody.tsx`, dispatch://INFRA-6968's
+ * design part 5.3), its body `[data-verification-body]`:
  *
- * - **A card** `[data-verification-card]` for each statement, with `data-node-id`,
- *   `data-statement-state` (met, not_met, unknown) and `data-node-context`. Inside it each check
+ * - **The header** `[data-view-header]`, in the issue's own row `[data-verification-issue]`, the
+ *   tree's first row: the issue's own checks `[data-verification-own]`, the statements covered
+ *   `[data-verification-covered]`, the one commit `[data-verification-commit]`, and each state's
+ *   count `[data-verification-state-count]`, a check's seven and a statement's three, by the
+ *   state's token.
+ * - **A group** `[data-verification-card]` for each statement, with `data-node-id`,
+ *   `data-statement-state` (met, not_met, unknown, which the group does not draw: it is Spec's)
+ *   and `data-node-context`, under its heading line. Inside it each check
  *   `[data-verification-check]` with `data-node-id` and `data-node-state`, its words the control
  *   `[data-verification-check-words]` that opens its facts, its latest result
  *   `[data-verification-result]` (`data-result-stands` on the one its state stands on), and the
- *   control `[data-verification-earlier]` that opens its earlier ones.
- * - **Over the cards** the issue's own row `[data-verification-issue]`, the tree's first row,
- *   holding the summary `[data-verification-summary]` with `[data-verification-covered]`,
- *   `[data-verification-bar]`, `[data-verification-legend]`, `[data-verification-check-legend]`
- *   (one `[data-check-legend-state]` for each of the seven states) and
- *   `[data-verification-commit]`, and the chips `[data-verification-chip]` with `aria-pressed`;
- *   then the table `[data-verification-table]` and its headings `[data-verification-head]`.
- * - **Under a statement's checks** the line `[data-verification-elsewhere]` that counts the
- *   checks of the issues under this one that serve it.
+ *   control `[data-verification-earlier]` that opens its earlier ones; a check drawn whole under
+ *   another statement stands here as one line `[data-verification-drawn-under]`; and the group's
+ *   last line `[data-verification-children]` counts the checks of child issues it draws none of.
  * - **Over the tree**, for each read that failed before it first answered, one line
  *   `[data-verification-unreadable]` whose value names that read (`coverage`, `results` or
  *   `blocks`): the page's words for it and a "Retry" button that asks that read alone again.
  *
- * Each row of the tree (`[data-node-row]`), the issue's row, each card, each check and each
- * other row, carries its own id as `data-verification-row`; a check drawn under a statement
- * carries the statement's id and its own, joined by a space.
+ * Each row of the tree (`[data-node-row]`), the issue's row, each group, each check and each
+ * other row, carries its own id as `data-verification-row`.
  *
- * Each measure over the cards fails when the view draws none, so a view that draws nothing
+ * Each measure over the groups fails when the view draws none, so a view that draws nothing
  * never passes a reading of what it draws. `openSettledView` opens `seedWholeIssue`'s issue and
  * reads its view once every read has answered, `refuseBlocksRead` refuses its Verification
  * document's blocks read for the rows that read the view while that read fails, and row 3's
@@ -128,11 +127,6 @@ export function verificationCheck(page: Page, id: string): Locator {
   return issuePage(page).locator(`[data-verification-check][data-node-id="${id}"]`);
 }
 
-/** The chip All, or the chip of one state a statement can be in. */
-export function verificationChip(page: Page, chip: "all" | StatementState): Locator {
-  return issuePage(page).locator(`[data-verification-chip="${chip}"]`);
-}
-
 /** One check the view draws under a statement. */
 export interface DrawnCheck {
   /** How many results the check's fold holds beside its latest, as its control says it. */
@@ -155,8 +149,6 @@ export interface DrawnStatement {
   readonly id: string;
   /** `data-statement-state`: met, not_met or unknown. */
   readonly state: string | null;
-  /** The word the page draws for that state. */
-  readonly stateWord: string | null;
 }
 
 /** Every statement the view draws, in document order, with its checks and their latest
@@ -186,7 +178,6 @@ export async function verificationCards(page: Page): Promise<DrawnStatement[]> {
         ),
         id: drawn.getAttribute("data-node-id") ?? "",
         state: drawn.getAttribute("data-statement-state"),
-        stateWord: text(drawn.querySelector("span[data-statement-state]")) || null,
       })),
     };
   });
@@ -308,7 +299,7 @@ export async function overlappingTexts(page: Page): Promise<Overlap[]> {
   return read.found;
 }
 
-/** How the view's body and its table stand at one width, in CSS pixels. */
+/** How the view's body stands at one width, in CSS pixels. */
 export interface VerificationFrame {
   /** `[data-verification-body]`: its width, its computed top and bottom margins, and the width
    *  of the element around it, which is the stage's column. */
@@ -317,16 +308,6 @@ export interface VerificationFrame {
     readonly parent: number;
     readonly top: number;
     readonly width: number;
-  };
-  /** The width of each column heading, in order, and of `[data-verification-table]`. A heading
-   *  the width does not draw is 0 wide. */
-  readonly columns: { readonly heads: readonly number[]; readonly table: number };
-  /** The first card's computed left edge and top left corner, and the space between it and the
-   *  second card, null where the view draws one card. */
-  readonly firstCard: {
-    readonly borderLeft: string;
-    readonly gap: number | null;
-    readonly radius: string;
   };
   /** The document's whole width, and the viewport's. */
   readonly page: { readonly scroll: number; readonly viewport: number };
@@ -339,35 +320,14 @@ export async function verificationFrame(page: Page): Promise<VerificationFrame> 
       element == null ? 0 : element.getBoundingClientRect().width;
     const body = document.querySelector(`${issue} [data-verification-body]`);
     const margins = body === null ? null : getComputedStyle(body);
-    const cards = [...document.querySelectorAll(`${issue} ${card}`)];
-    const [first, second] = cards;
-    const edge = first === undefined ? null : getComputedStyle(first);
-    // The headings are the cells of the head that hold no cell of their own: Statement, then
-    // Checks and Latest result inside the rest of the row.
-    const heads = [
-      ...(document.querySelector(`${issue} [data-verification-head]`)?.querySelectorAll("span") ??
-        []),
-    ].filter((cell) => cell.children.length === 0);
     return {
-      cards: cards.length,
+      cards: document.querySelectorAll(`${issue} ${card}`).length,
       frame: {
         body: {
           bottom: Number.parseFloat(margins?.marginBottom ?? ""),
           parent: width(body?.parentElement),
           top: Number.parseFloat(margins?.marginTop ?? ""),
           width: width(body),
-        },
-        columns: {
-          heads: heads.map((cell) => width(cell)),
-          table: width(document.querySelector(`${issue} [data-verification-table]`)),
-        },
-        firstCard: {
-          borderLeft: edge?.borderLeftWidth ?? "",
-          gap:
-            first === undefined || second === undefined
-              ? null
-              : second.getBoundingClientRect().top - first.getBoundingClientRect().bottom,
-          radius: edge?.borderTopLeftRadius ?? "",
         },
         page: { scroll: document.documentElement.scrollWidth, viewport: window.innerWidth },
       },
@@ -376,22 +336,21 @@ export async function verificationFrame(page: Page): Promise<VerificationFrame> 
   return read.frame;
 }
 
-/** How many checks the summary's legend counts in each of the seven states, by the state's
- *  token (`data-check-legend-state`); a state whose count it does not draw reads NaN. Fails
- *  where the view draws no card. */
-export async function checkLegendCounts(page: Page): Promise<Record<string, number>> {
+/** How many checks or statements the header counts in each state, by the state's token
+ *  (`data-verification-state-count`): a check's seven and a statement's three; a state whose
+ *  count it does not draw reads NaN. Fails where the view draws no group. */
+export async function headerStateCounts(page: Page): Promise<Record<string, number>> {
   const read = await readCards(page, ({ card, issuePage: issue }) => ({
     cards: document.querySelectorAll(`${issue} ${card}`).length,
-    counts: [...document.querySelectorAll(`${issue} [data-check-legend-state]`)].map(
-      (item): [string, number] => {
-        // The count is the state's first span, after its shape and before its word.
-        const count = item.querySelector(":scope > span")?.textContent;
-        return [
-          item.getAttribute("data-check-legend-state") ?? "",
-          count == null ? Number.NaN : Number(count.replace(/\D/g, "")),
-        ];
-      }
-    ),
+    counts: [
+      ...document.querySelectorAll(`${issue} [data-view-header] [data-verification-state-count]`),
+    ].map((item): [string, number] => {
+      const count = item.querySelector("[data-author-text]")?.textContent;
+      return [
+        item.getAttribute("data-verification-state-count") ?? "",
+        count == null ? Number.NaN : Number(count.replace(/\D/g, "")),
+      ];
+    }),
   }));
   return Object.fromEntries(read.counts);
 }
@@ -424,8 +383,8 @@ export async function glyphsWithNoBox(
 export interface MarkPaint {
   /** Whether the page reads `forced-colors: active`. */
   readonly forced: boolean;
-  /** How many marks were read: each word of a check's state (`span[data-node-state]`) and of a
-   *  statement's (`span[data-statement-state]`), and each shape (`svg[data-glyph]`). */
+  /** How many marks were read: each word of a check's state (`span[data-node-state]`) and each
+   *  shape (`svg[data-glyph]`). */
   readonly read: number;
   /** Each mark a reader does not see, and why. */
   readonly unseen: readonly string[];
@@ -445,9 +404,7 @@ export async function paintedMarks(page: Page): Promise<MarkPaint> {
   const read = await readCards(page, ({ card, issuePage: issue }) => {
     const cards = [...document.querySelectorAll(`${issue} ${card}`)];
     const marks = cards.flatMap((drawn) => [
-      ...drawn.querySelectorAll(
-        "span[data-node-state], span[data-statement-state], svg[data-glyph]"
-      ),
+      ...drawn.querySelectorAll("span[data-node-state], svg[data-glyph]"),
     ]);
     const unseen: string[] = [];
     for (const mark of marks) {
@@ -538,12 +495,12 @@ export function tabWalk(
 // ---------------------------------------------------------------------------------------------
 
 /** What the view draws of each statement `ids` names - the checks drawn under it, and how many
- *  lines it draws that say no check serves it or that checks serve it elsewhere - or null where
- *  it draws no card for it; and every check it draws as one that serves no statement. */
+ *  lines it draws that say no check serves it or that checks of child issues serve it - or null
+ *  where it draws no group for it; and every check it draws as one that serves no statement. */
 export interface ServedReading {
   readonly loose: readonly string[];
   readonly statements: Readonly<
-    Record<string, { checks: string[]; elsewhere: number; gaps: number } | null>
+    Record<string, { checks: string[]; children: number; gaps: number } | null>
   >;
 }
 
@@ -553,7 +510,7 @@ export function readServed(page: Page, ids: readonly string[]): Promise<ServedRe
       const issue = selectors.issuePage;
       const statements: Record<
         string,
-        { checks: string[]; elsewhere: number; gaps: number } | null
+        { checks: string[]; children: number; gaps: number } | null
       > = {};
       for (const id of statementIds) {
         const card = document.querySelector(`${issue} ${selectors.card}[data-node-id="${id}"]`);
@@ -564,7 +521,7 @@ export function readServed(page: Page, ids: readonly string[]): Promise<ServedRe
                 checks: [...card.querySelectorAll("[data-verification-check]")].map(
                   (check) => check.getAttribute("data-node-id") ?? ""
                 ),
-                elsewhere: card.querySelectorAll("[data-verification-elsewhere]").length,
+                children: card.querySelectorAll("[data-verification-children]").length,
                 gaps: card.querySelectorAll("[data-gap-kind]").length,
               };
       }
@@ -579,8 +536,8 @@ export function readServed(page: Page, ids: readonly string[]): Promise<ServedRe
 
 /** Each thing `held` draws that `truth`, the view once every read has answered, does not: a
  *  check drawn as one that serves no statement, and a statement drawn with other checks, or with
- *  a line saying none serves it or that its checks stand elsewhere. A statement not drawn at all
- *  says nothing, so it contradicts nothing. */
+ *  a line saying none serves it or that checks of child issues serve it. A statement not drawn at
+ *  all says nothing, so it contradicts nothing. */
 export function contradictions(truth: ServedReading, held: ServedReading): string[] {
   const found = held.loose
     .filter((id) => !truth.loose.includes(id))
@@ -694,7 +651,7 @@ export async function refuseBlocksRead(page: Page, artifactId: string): Promise<
 /** The block ids of statements A, B and C of row 3's spec, and of the issue's one check. */
 const LINKED_BLOCKS = { a: "r-a", b: "r-b", c: "r-c", check: "c-linked" } as const;
 
-/** Statement A: 200 words, which the view cuts at six lines. */
+/** Statement A: 200 words, which Spec draws whole and Verification names by its first line. */
 const STATEMENT_A_WORDS = longWords("stated", 200);
 
 /** Statement B: more than 32 characters, so the line that names it by its first words cuts

@@ -5,9 +5,9 @@
  * reading, which is the Inbox's reading column where a column carries the document and the page
  * itself where nothing else does (`whatScrolls`, `whereTheReaderIs`, `scrollportTop`,
  * `scrollportHeight`). It is also the one place the page's own scrolls go through
- * (`moveTheScroll`, `moveTheBox`, `putTheBoxAt`, `placeInView`), each of which records where it
- * left the box (`thePageLeftItThere`), so a watch over the reader can tell the page's own move
- * from the reader's.
+ * (`moveTheScroll`, `moveTheBox`, `putTheBoxAt`, `putThePageAtItsStart`, `placeInView`), each of
+ * which records where it left the box (`thePageLeftItThere`), so a watch over the reader can tell
+ * the page's own move from the reader's.
  *
  * What the page draws after the reader is in place still grows above them: a panel whose height
  * is whatever its read answers, a decision card drawn into its block's shell, a Mermaid diagram
@@ -166,16 +166,20 @@ knowThePagesOwnScroll((scroll) =>
 );
 
 /** Records that the page's own place-keeping has just left `scroller` - the page itself where
- *  null - standing where it stands now. The one place either record is written: every call
- *  below writes its scroll and then says so here, after the write, so what a box clamped the
- *  write to is what is recorded; and so does the landing correction, after the editor's own
- *  focus scroll has moved the box (`refocusWhenSettled`). */
-export function thePageLeftIt(scroller: HTMLElement | null): void {
+ *  null - standing where it stands now, or at `at` where the caller knows that without a
+ *  reading: the page's start, which nothing clamps (`putThePageAtItsStart`). The one place
+ *  either record is written: every call below writes its scroll and then says so here, after
+ *  the write, so what a box clamped the write to is what is recorded; and so does the landing
+ *  correction, after the editor's own focus scroll has moved the box (`refocusWhenSettled`). */
+export function thePageLeftIt(
+  scroller: HTMLElement | null,
+  at: number = whereTheReaderIs(scroller)
+): void {
   if (scroller === null) {
-    thePageLeftTheWindowAt = whereTheReaderIs(null);
+    thePageLeftTheWindowAt = at;
     return;
   }
-  thePageLeftBoxesAt.set(scroller, whereTheReaderIs(scroller));
+  thePageLeftBoxesAt.set(scroller, at);
 }
 
 /** Scrolls `scroller` itself - the page where null - by `moved` pixels, recording where that
@@ -230,6 +234,23 @@ export function putTheBoxAt(scroller: HTMLElement | null, top: number): void {
     scroller.scrollTo({ top });
   }
   thePageLeftIt(scroller);
+}
+
+/** Puts the page itself at its start, where a load opens it - 0 px down and 0 px across -
+ *  recorded as the page's own doing (above), and reads no place to do so, before or after. It is
+ *  `putTheBoxAt(null, 0)` for a caller that puts the page there in the commit that draws
+ *  something new at its top - a view of the new issue page turned on (`slots/stage.tsx`'s
+ *  `useOpensAtTop`) - where `putTheBoxAt`'s reading of `window.scrollY` lays out, in Blink, the
+ *  render that commit has just drawn (`LocalDOMWindow::scrollY`). A scroll to (0, 0) needs no
+ *  layout, since nothing can clamp it: Blink and Gecko lay nothing out for it, and WebKit
+ *  nothing where the page already stands there (`LocalDOMWindow::scrollTo`,
+ *  `nsGlobalWindowInner::ScrollTo`). Blink does lay the page out for a scroll that names `top`
+ *  alone, so the write names `left` as well, which puts a page scrolled sideways back at its left
+ *  edge too, as a load does. A page already at its start does not move. Either way it stands at
+ *  0 after the write, which is what is recorded. */
+export function putThePageAtItsStart(): void {
+  window.scrollTo({ left: 0, top: 0 });
+  thePageLeftIt(null, 0);
 }
 
 /** The band of the page's own coordinates `scroller` - the page where null - places an element
