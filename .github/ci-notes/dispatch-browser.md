@@ -751,7 +751,7 @@ This wakes a SeaweedFS 3.97 metadata reader that missed the first notification.
 Every request to the store has a bound, and every wait ends by its seconds. Each request goes
 through the script's s3, under curl's --max-time, and one the store took and did not answer
 within it fails the step at once, by name, rather than holding it to the step's 3 minutes or
-the job's 56: a
+the job's 75: a
 store that is still starting refuses the connection at once instead, which the waits try again
 a second later. The store's answers come well inside 10 s. By the server's log of each of CI
 run 44425048628's four shard legs, the S3 port's first answer and prepare's first request to
@@ -777,7 +777,7 @@ port opened. 66.2 s plus 15 per cent is 76.1 s, rounded up to the next whole min
 minutes, which is also the rule's floor. The readiness object's wait keeps its 60 s: it starts
 once prepare has seen the volume server registered. With prepare's own bounds
 (one-collection.sh's head says how) the script could run 11 minutes on a store that answers
-some requests and not others; the step's 3 minutes end it first, well before the job's 56. The
+some requests and not others; the step's 3 minutes end it first, well before the job's 75. The
 script is POSIX sh, as this job's own steps are, and packages/envoy's
 TestTheStoreStepsRunTheRuleWholeUnderTheirBounds (internal/tests3/storesteps_test.go) holds the
 two store steps to their `timeout-minutes`, the script to `set -eu` and to running
