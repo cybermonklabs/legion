@@ -799,7 +799,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	for _, approval := range world.approvals {
 		approveVersion(t, current, readBackReviewer, approval.document.id, approval.number)
 		if hash := approvalHash(t, builds, approval.document.id, approval.number, readBackReviewer); hash != approval.hash {
-			t.Errorf("%s version %d: the %s's approval holds the content hash %q, where the previous build's holds %q (plan S6 R13)",
+			t.Errorf("%s version %d: the %s's approval (POST /api/v1/artifacts/{id}/versions/{n}/reviews) holds the content hash %q, where the previous build's holds %q",
 				approval.document.name, approval.number, builds.currentName(), hash, approval.hash)
 		}
 	}

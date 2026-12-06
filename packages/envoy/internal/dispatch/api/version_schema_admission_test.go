@@ -142,37 +142,41 @@ func declaredIssue(t *testing.T, handler http.Handler, project, spec string) mod
 // TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse walks each route row of the branches
 // that parse a stored version with each variant of what the version holds and declares
 // (declaredVariants). A version that declares the schema version after this build's and holds
-// known elements alone gets the outcome of unknown content: 409 DOC_NEWER_CONTENT from the reads
-// at a cut and the changes route (B1 to B5), a write that carries an approval (B8), the reopen's
-// follow (B10, B11), the text routes over a history that does not load (B12) and the rebuilds
-// (B17, B18); and the answer for unknown content from the branches that read past it: a pinned
-// tree drawn without footnote labels (B6), a keep not carried across a renderer change (B7), an
-// approval not restored (B9), a new version written from the live tree (B14, B15), and the
-// spec-form reads' unreadable finding and unread records (B21 to B23). Each of those
-// differs from what the same known elements get declaring nothing or this build's version, which
-// each row asserts too, so a row fails where the admission is taken out. An unknown element gets
-// the same outcomes by its parse, declared or not. The raw download, the version JSON without
+// known elements alone gets the outcome of unknown content: 409 DOC_NEWER_CONTENT from the changes
+// route, a version's blocks and the reads at a cut (readCutVersion, serveArtifactVersion,
+// artifactBlocksAtTheCut, VersionAskedText, checkBlocksAtTheCut), a write that carries an approval
+// (approvedVersion), the reopen's follow (changesAskAttributesAlone, followVersion), the text
+// routes over a history that does not load (storedAskedText) and the rebuilds (RebuildDocument);
+// and the answer for unknown content from the branches that read past it: a pinned tree drawn
+// without footnote labels (footnoteParseOf), a keep not carried across a renderer change
+// (decisionCuts), an approval not restored (restoresApprovedText), a new version written from the
+// live tree (SnapshotVersion, settlement.commitVersion), and the spec-form reads' unreadable
+// finding and unread records (specFormJudge.read, approvedSpecTexts, definitionJoins). Each of
+// those differs from what the same known elements get declaring nothing or this build's version,
+// which each row asserts too, so a row fails where the admission is taken out. An unknown element
+// gets the same outcomes by its parse, declared or not. The raw download, the version JSON without
 // blocks and the text at a cut of a version holding no ask block parse nothing, and give every
-// variant its stored bytes. The background passes (B8's settlement, B11's repair, B13, B19, B20)
-// are docs' TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent, and the sizing
-// census's replay is TestTheSizingCensusCountsADeclaredNewerVersionUnreadable.
+// variant its stored bytes. The background passes (the settlement's carry, the ask repair's
+// follow, the block index's window pass, the edit notices and the stored-order check) are docs'
+// TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent, and the sizing census's
+// replay is TestTheSizingCensusCountsADeclaredNewerVersionUnreadable.
 func TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
 		walk func(t *testing.T)
 	}{
-		{"B1 to B5, the reads of a stored version", declaredStoredReads},
-		{"B6, the tree of a pinned reference", declaredPinnedFootnotes},
-		{"B7, the decisions read", declaredDecisionKeeps},
-		{"B8, a version write that carries an approval", declaredApprovedCarry},
-		{"B9, a named version restoring an approved text", declaredRestoredApproval},
-		{"B10 and B11, the reopen's follow", declaredReopenFollow},
-		{"B12, the text routes over a history that does not load", declaredStoredText},
-		{"B14, the snapshot a comment anchor pins", declaredSnapshot},
-		{"B15, a settlement", declaredSettlement},
-		{"B16 to B18, the rebuild routes", declaredRebuild},
-		{"B21 to B23, the spec-form reads", declaredSpecForm},
+		{"the reads of a stored version (readCutVersion, serveArtifactVersion, artifactBlocksAtTheCut, VersionAskedText, checkBlocksAtTheCut)", declaredStoredReads},
+		{"the tree of a pinned reference (footnoteParseOf)", declaredPinnedFootnotes},
+		{"the decisions read (decisionCuts)", declaredDecisionKeeps},
+		{"a version write that carries an approval (approvedVersion)", declaredApprovedCarry},
+		{"a named version restoring an approved text (restoresApprovedText)", declaredRestoredApproval},
+		{"the reopen's follow (changesAskAttributesAlone, followVersion)", declaredReopenFollow},
+		{"the text routes over a history that does not load (storedAskedText)", declaredStoredText},
+		{"the snapshot a comment anchor pins (SnapshotVersion)", declaredSnapshot},
+		{"a settlement (settlement.commitVersion)", declaredSettlement},
+		{"the rebuild routes (RebuildDocument)", declaredRebuild},
+		{"the spec-form reads (specFormJudge.read, approvedSpecTexts, definitionJoins)", declaredSpecForm},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -181,9 +185,10 @@ func TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse(t *testing.T) {
 	}
 }
 
-// declaredStoredReads walks B1 to B5 on one server: for each variant a document of two versions
-// whose version 2 holds the variant, under the issue and under the project, a document whose one
-// version holds an ask block, and an issue whose Verification document holds the variant.
+// declaredStoredReads walks the reads of a stored version on one server: for each variant a
+// document of two versions whose version 2 holds the variant, under the issue and under the
+// project, a document whose one version holds an ask block, and an issue whose Verification
+// document holds the variant.
 func declaredStoredReads(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
 	addSchemaVersionColumn(t, database)
@@ -223,18 +228,18 @@ func declaredStoredReads(t *testing.T) {
 	for index, v := range variants {
 		d := held[index]
 		plain := "/api/v1/artifacts/" + d.plain.ID
-		// B1: the change set parses both versions.
+		// The change set parses both versions (readCutVersion).
 		for _, target := range []string{plain + "/changes?from=1&to=2", "/api/v2/artifacts/" + d.plain.ID + "/changes?version_from=1&version_to=2"} {
-			requireDeclaredOutcome(t, "B1 GET "+target, v, read(target), http.StatusOK)
+			requireDeclaredOutcome(t, "GET "+target+" (readCutVersion)", v, read(target), http.StatusOK)
 		}
-		// B2: a version's blocks parse it.
+		// A version's blocks parse it (serveArtifactVersion).
 		for _, target := range []string{
 			plain + "/versions/2?blocks=true",
 			owner + "/artifacts/" + d.plain.Slug + "/versions/2?blocks=true",
 			project + "/artifacts/" + d.inProject.Slug + "/versions/2?blocks=true",
 			"/api/v2/artifacts/" + d.plain.ID + "/versions/2?include=blocks",
 		} {
-			requireDeclaredOutcome(t, "B2 GET "+target, v, read(target), http.StatusOK)
+			requireDeclaredOutcome(t, "GET "+target+" (serveArtifactVersion)", v, read(target), http.StatusOK)
 		}
 		// The raw download and the version JSON without blocks parse nothing: each answers the
 		// stored bytes, whatever they hold and declare.
@@ -246,27 +251,28 @@ func declaredStoredReads(t *testing.T) {
 		if response := read(plain + "/versions/2"); response.Code != http.StatusOK || decodeBody[artifactVersionText](t, response).Markdown != d.plainText {
 			t.Errorf("GET %s/versions/2 over %s answers %d %s, want 200 and the stored markdown %q", plain, v.name, response.Code, abbreviateAnswer(response.Body.Bytes()), d.plainText)
 		}
-		// B3: the blocks at a cut parse the version then.
+		// The blocks at a cut parse the version then (artifactBlocksAtTheCut).
 		for _, target := range []string{owner + "/artifacts/" + d.plain.Slug + "/blocks", project + "/artifacts/" + d.inProject.Slug + "/blocks"} {
-			requireDeclaredOutcome(t, "B3 GET "+target+" at a cut", v, read(withAsOf(t, target, cut)), http.StatusOK)
+			requireDeclaredOutcome(t, "GET "+target+" at a cut (artifactBlocksAtTheCut)", v, read(withAsOf(t, target, cut)), http.StatusOK)
 		}
-		// B4: the text at a cut parses the version with its blocks, or where it holds an ask
-		// block's opener; else it serves the stored bytes as they are.
-		requireDeclaredOutcome(t, "B4 GET text with blocks at a cut", v, textRead(t, handler, withAsOf(t, plain+"/text?blocks=true", cut), false), http.StatusOK)
-		requireDeclaredOutcome(t, "B4 GET the text of a document holding an ask block at a cut", v, textRead(t, handler, withAsOf(t, "/api/v1/artifacts/"+d.asked.ID+"/text", cut), false), http.StatusOK)
+		// The text at a cut parses the version with its blocks, or where it holds an ask
+		// block's opener (VersionAskedText); else it serves the stored bytes as they are.
+		requireDeclaredOutcome(t, "GET text with blocks at a cut (VersionAskedText)", v, textRead(t, handler, withAsOf(t, plain+"/text?blocks=true", cut), false), http.StatusOK)
+		requireDeclaredOutcome(t, "GET the text of a document holding an ask block at a cut (VersionAskedText)", v, textRead(t, handler, withAsOf(t, "/api/v1/artifacts/"+d.asked.ID+"/text", cut), false), http.StatusOK)
 		bare := textRead(t, handler, withAsOf(t, plain+"/text", cut), false)
 		var text artifactText
 		if err := json.Unmarshal(bare.Body.Bytes(), &text); bare.Code != http.StatusOK || err != nil || text.Markdown != d.plainText {
 			t.Errorf("GET %s/text at a cut over %s answers %d %s, want 200 and the stored markdown %q, which it serves unparsed", plain, v.name, bare.Code, abbreviateAnswer(bare.Body.Bytes()), d.plainText)
 		}
-		// B5: the results at a cut parse the Verification document's version then.
-		requireDeclaredOutcome(t, "B5 GET the results at a cut", v, read(withAsOf(t, "/api/v1/issues/"+d.checks.Key+"/results", cut)), http.StatusOK)
+		// The results at a cut parse the Verification document's version then (checkBlocksAtTheCut).
+		requireDeclaredOutcome(t, "GET the results at a cut (checkBlocksAtTheCut)", v, read(withAsOf(t, "/api/v1/issues/"+d.checks.Key+"/results", cut)), http.StatusOK)
 	}
 }
 
-// declaredPinnedFootnotes walks B6: the reference graph's read of a requirement pinned at version 1
-// draws its tree with the footnote labels its document defines outside it, read from that
-// version's parse; a version whose parse is refused draws it without them, the call read as text.
+// declaredPinnedFootnotes walks the tree of a pinned reference (footnoteParseOf): the reference
+// graph's read of a requirement pinned at version 1 draws its tree with the footnote labels its
+// document defines outside it, read from that version's parse; a version whose parse is refused
+// draws it without them, the call read as text.
 func declaredPinnedFootnotes(t *testing.T) {
 	handler, database := blockIndexHandler(t)
 	addSchemaVersionColumn(t, database)
@@ -284,16 +290,16 @@ func declaredPinnedFootnotes(t *testing.T) {
 		for _, target := range []string{"/api/v1/references?" + pinned, "/api/v2/references?" + pinned} {
 			tree := treeAt(t, handler, target, "node.pin.text_tree")
 			if labelled := strings.Contains(string(tree), "footnote_reference"); labelled == v.newer {
-				t.Errorf("B6 GET %s over %s draws the pin's tree with footnote labels %t, want %t:\n\t%s", target, v.name, labelled, !v.newer, tree)
+				t.Errorf("GET %s (footnoteParseOf) over %s draws the pin's tree with footnote labels %t, want %t:\n\t%s", target, v.name, labelled, !v.newer, tree)
 			}
 		}
 	}
 }
 
-// declaredDecisionKeeps walks B7: a decision kept at a version another renderer version stored
-// stays kept across the renderer change, its link up to date, where that version reads as the
-// decision's text (keptAcrossARendererChange); a version whose cut is refused leaves the decision
-// waiting for review and its link as it was.
+// declaredDecisionKeeps walks the decisions read (decisionCuts): a decision kept at a version
+// another renderer version stored stays kept across the renderer change, its link up to date,
+// where that version reads as the decision's text (keptAcrossARendererChange); a version whose cut
+// is refused leaves the decision waiting for review and its link as it was.
 func declaredDecisionKeeps(t *testing.T) {
 	for _, v := range declaredVariants() {
 		t.Run(v.name, func(t *testing.T) {
@@ -303,31 +309,31 @@ func declaredDecisionKeeps(t *testing.T) {
 			storeDeclaredVersion(t, fixture.database, fixture.decisions.ID, kept.Kept.ChangedVersion, v)
 			decision := decisionNamed(t, readIssueDecisions(t, fixture.handler, fixture.issue.Key), listDecision)
 			if decision.WaitingReview != v.newer {
-				t.Errorf("B7 GET /api/v1/issues/%s/decisions over %s reads the kept decision waiting for review %t, want %t", fixture.issue.Key, v.name, decision.WaitingReview, v.newer)
+				t.Errorf("GET /api/v1/issues/%s/decisions (decisionCuts) over %s reads the kept decision waiting for review %t, want %t", fixture.issue.Key, v.name, decision.WaitingReview, v.newer)
 			}
 			if stale := staleTargets(decision); len(stale) != 0 {
-				t.Errorf("B7 GET /api/v1/issues/%s/decisions over %s marks %v out of date, want its link as it was", fixture.issue.Key, v.name, stale)
+				t.Errorf("GET /api/v1/issues/%s/decisions (decisionCuts) over %s marks %v out of date, want its link as it was", fixture.issue.Key, v.name, stale)
 			}
 			response := dispatchRequest(t, fixture.handler, http.MethodGet, "/api/v2/issues/"+fixture.issue.Key+"/decisions", nil, "alice")
 			if response.Code != http.StatusOK {
-				t.Fatalf("B7 GET /api/v2/issues/%s/decisions: status=%d body=%s", fixture.issue.Key, response.Code, response.Body.String())
+				t.Fatalf("GET /api/v2/issues/%s/decisions: status=%d body=%s", fixture.issue.Key, response.Code, response.Body.String())
 			}
 			page := decodeBody[struct {
 				Items []model.Decision `json:"items"`
 			}](t, response)
 			at := slices.IndexFunc(page.Items, func(decision model.Decision) bool { return decision.Heading == listDecision })
 			if at < 0 || page.Items[at].WaitingReview != v.newer {
-				t.Errorf("B7 GET /api/v2/issues/%s/decisions over %s reads %+v, want %q waiting for review %t", fixture.issue.Key, v.name, page.Items, listDecision, v.newer)
+				t.Errorf("GET /api/v2/issues/%s/decisions (decisionCuts) over %s reads %+v, want %q waiting for review %t", fixture.issue.Key, v.name, page.Items, listDecision, v.newer)
 			}
 		})
 	}
 }
 
-// declaredApprovedCarry walks B8: alice approved version 1 of a spec holding a decision block,
-// and the agent changed its paragraph at version 2 (approveThenChange). Each later write that
-// changes the paragraph again reads version 1 for the carry cases (docs' approvedVersion): the
-// edit route and the upload write their versions where it reads, and refuse 409 where it holds
-// what this build cannot read.
+// declaredApprovedCarry walks a version write that carries an approval: alice approved version 1
+// of a spec holding a decision block, and the agent changed its paragraph at version 2
+// (approveThenChange). Each later write that changes the paragraph again reads version 1 for the
+// carry cases (docs' approvedVersion): the edit route and the upload write their versions where it
+// reads, and refuse 409 where it holds what this build cannot read.
 func declaredApprovedCarry(t *testing.T) {
 	for _, v := range declaredVariants() {
 		t.Run(v.name, func(t *testing.T) {
@@ -339,21 +345,22 @@ func declaredApprovedCarry(t *testing.T) {
 				"actor": sessionActor(),
 				"ops":   []map[string]string{replaceOp("behind a flag and a canary.", "behind a flag, a canary and a dial.")},
 			})
-			requireDeclaredOutcome(t, "B8 POST /api/v1/artifacts/{id}/edits", v, edited, http.StatusOK)
+			requireDeclaredOutcome(t, "POST /api/v1/artifacts/{id}/edits (approvedVersion)", v, edited, http.StatusOK)
 			live := documentMarkdown(t, handler, document.artifactID)
 			uploaded := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+document.issueKey+"/artifacts", map[string]any{
 				"actor": sessionActor(), "name": "spec.md", "content": strings.Replace(live, "The service ships", "The service now ships", 1),
 				"precondition": uploadBase(t, handler, document.artifactID),
 			})
-			requireDeclaredOutcome(t, "B8 POST /api/v1/issues/{key}/artifacts", v, uploaded, http.StatusCreated)
+			requireDeclaredOutcome(t, "POST /api/v1/issues/{key}/artifacts (approvedVersion)", v, uploaded, http.StatusCreated)
 		})
 	}
 }
 
-// declaredRestoredApproval walks B9: a named version over an approved version another renderer
-// version stored in its spelling of the same tree holds the approved text, and carries the
-// approval (docs' restoresApprovedText reads it as this build renders it); a version whose read is
-// refused holds no such text, and the approval is not carried.
+// declaredRestoredApproval walks a named version restoring an approved text: a named version over
+// an approved version another renderer version stored in its spelling of the same tree holds the
+// approved text, and carries the approval (docs' restoresApprovedText reads it as this build
+// renders it); a version whose read is refused holds no such text, and the approval is not
+// carried.
 func declaredRestoredApproval(t *testing.T) {
 	for _, v := range declaredVariants() {
 		t.Run(v.name, func(t *testing.T) {
@@ -371,7 +378,7 @@ func declaredRestoredApproval(t *testing.T) {
 			named := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/versions",
 				map[string]string{"summary": "nothing changed"}, "alice")
 			if named.Code != http.StatusCreated {
-				t.Fatalf("B9 name a version over %s: status=%d body=%s", v.name, named.Code, named.Body.String())
+				t.Fatalf("name a version over %s: status=%d body=%s", v.name, named.Code, named.Body.String())
 			}
 			waitForArtifactVersion(t, handler, artifactID, 2)
 			if v.newer {
@@ -383,20 +390,21 @@ func declaredRestoredApproval(t *testing.T) {
 	}
 }
 
-// declaredReopenFollow walks B10 and B11: a closed issue's spec gains version 2 while the issue is
-// closed, which the reopen follows (docs' FollowClosedIssueVersions). Over an approval request
-// waiting on the person at version 1 the keep-turn rule parses version 2 (B10); over alice's
-// approval of version 1 the carry parses it (B11). The reopen refuses 409 where version 2 holds
-// what this build cannot read, and is taken otherwise.
+// declaredReopenFollow walks the reopen's follow: a closed issue's spec gains version 2 while the
+// issue is closed, which the reopen follows (docs' FollowClosedIssueVersions). Over an approval
+// request waiting on the person at version 1 the keep-turn rule parses version 2
+// (changesAskAttributesAlone); over alice's approval of version 1 the carry parses it
+// (followVersion). The reopen refuses 409 where version 2 holds what this build cannot read, and
+// is taken otherwise.
 func declaredReopenFollow(t *testing.T) {
 	for _, branch := range []struct {
 		name   string
 		before func(t *testing.T, handler http.Handler, artifactID string)
 	}{
-		{"B10 over an approval request waiting on the person", func(t *testing.T, handler http.Handler, artifactID string) {
+		{"the keep-turn rule (changesAskAttributesAlone) over an approval request waiting on the person", func(t *testing.T, handler http.Handler, artifactID string) {
 			requestApproval(t, handler, artifactID)
 		}},
-		{"B11 over an approval", func(t *testing.T, handler http.Handler, artifactID string) {
+		{"the carry (followVersion) over an approval", func(t *testing.T, handler http.Handler, artifactID string) {
 			if review := reviewDocument(t, handler, artifactID, "alice", "approved", ""); review.Version != 1 {
 				t.Fatalf("review = %#v, want an approval of version 1", review)
 			}
@@ -439,14 +447,14 @@ func halfDonePrune(t *testing.T, database *store.Store, artifactID string) {
 	}
 }
 
-// declaredStoredText walks B12: the text routes serve a document holding an ask block from its
-// latest version where a room of this process holds the state that version was written from
-// (storedText), and where the stored history then does not load they read that version back and
-// serve it (storedAskedText). A browser's editor keeps the room resident and its settlement writes
-// that version from the room's state; the room is then left behind the stored head by a half-done
-// prune (halfDonePrune), so the read loads the stored history, which does not decode
-// (invalidLoadOnceStore). A version holding known elements is served from its stored text; one
-// this build cannot read is 409 DOC_NEWER_CONTENT.
+// declaredStoredText walks the text routes over a history that does not load: the text routes
+// serve a document holding an ask block from its latest version where a room of this process holds
+// the state that version was written from (storedText), and where the stored history then does not
+// load they read that version back and serve it (storedAskedText). A browser's editor keeps the
+// room resident and its settlement writes that version from the room's state; the room is then
+// left behind the stored head by a half-done prune (halfDonePrune), so the read loads the stored
+// history, which does not decode (invalidLoadOnceStore). A version holding known elements is
+// served from its stored text; one this build cannot read is 409 DOC_NEWER_CONTENT.
 func declaredStoredText(t *testing.T) {
 	for _, v := range declaredVariants() {
 		t.Run(v.name, func(t *testing.T) {
@@ -463,30 +471,30 @@ func declaredStoredText(t *testing.T) {
 			document := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "asked.md", "Intro.\n").Artifact
 			writeBrowserDocument(t, service, document.ID, declaredAskText)
 			if err := service.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
-				t.Fatalf("B12 settle the browser's edit: %v", err)
+				t.Fatalf("settle the browser's edit: %v", err)
 			}
 			latest := len(documentVersions(t, handler, document.ID))
 			if stored := versionText(t, database, document.ID, latest); !strings.Contains(stored, "Which count goes first?") {
-				t.Fatalf("B12 the settlement left version %d holding %q, want the browser's ask", latest, stored)
+				t.Fatalf("the settlement left version %d holding %q, want the browser's ask", latest, stored)
 			}
 			storeDeclaredVersion(t, database, document.ID, latest, v)
 			halfDonePrune(t, database, document.ID)
 			for _, target := range []string{"/api/v1/artifacts/" + document.ID + "/text", "/api/v1/issues/" + issue.Key + "/artifacts/" + document.Slug + "/text"} {
 				broken.failNextLoad(document.ID)
 				response := textRead(t, handler, target, true)
-				requireDeclaredOutcome(t, "B12 GET "+target+" over a history that does not load", v, response, http.StatusOK)
+				requireDeclaredOutcome(t, "GET "+target+" over a history that does not load (storedAskedText)", v, response, http.StatusOK)
 				if !v.newer && !strings.Contains(response.Body.String(), "Which count goes first?") {
-					t.Errorf("B12 GET %s over %s answers %s, want the stored version's ask", target, v.name, abbreviateAnswer(response.Body.Bytes()))
+					t.Errorf("GET %s (storedAskedText) over %s answers %s, want the stored version's ask", target, v.name, abbreviateAnswer(response.Body.Bytes()))
 				}
 			}
 		})
 	}
 }
 
-// declaredSnapshot walks B14: a comment anchored in a spec whose latest version another renderer
-// version stored in its spelling of the same tree pins that version (SnapshotVersion: the version
-// holds the rendering); one whose read is refused holds no rendering, and the anchor writes a new
-// version from the live tree.
+// declaredSnapshot walks the snapshot a comment anchor pins: a comment anchored in a spec whose
+// latest version another renderer version stored in its spelling of the same tree pins that
+// version (SnapshotVersion: the version holds the rendering); one whose read is refused holds no
+// rendering, and the anchor writes a new version from the live tree.
 func declaredSnapshot(t *testing.T) {
 	handler, database := blockIndexHandler(t)
 	addSchemaVersionColumn(t, database)
@@ -501,18 +509,18 @@ func declaredSnapshot(t *testing.T) {
 			"body":   "Which flag?",
 		}, "alice")
 		if comment.Code != http.StatusCreated {
-			t.Fatalf("B14 anchor a comment over %s: status=%d body=%s", v.name, comment.Code, comment.Body.String())
+			t.Fatalf("anchor a comment over %s: status=%d body=%s", v.name, comment.Code, comment.Body.String())
 		}
 		if versions := documentVersions(t, handler, issue.PrimaryArtifactID); (len(versions) > 1) != v.newer {
-			t.Errorf("B14 the anchored comment over %s leaves the spec at %d versions, want a new version %t", v.name, len(versions), v.newer)
+			t.Errorf("the anchored comment (SnapshotVersion) over %s leaves the spec at %d versions, want a new version %t", v.name, len(versions), v.newer)
 		}
 	}
 }
 
-// declaredSettlement walks B15: a browser's edit and its undo change the content of a spec whose
-// latest version another renderer version stored in its spelling of the same tree, and the
-// settlement writes no version (the version holds the rendering); over a version whose read is
-// refused it writes a new version from the live tree.
+// declaredSettlement walks a settlement (settlement.commitVersion): a browser's edit and its undo
+// change the content of a spec whose latest version another renderer version stored in its
+// spelling of the same tree, and the settlement writes no version (the version holds the
+// rendering); over a version whose read is refused it writes a new version from the live tree.
 func declaredSettlement(t *testing.T) {
 	for _, v := range declaredVariants() {
 		t.Run(v.name, func(t *testing.T) {
@@ -526,24 +534,24 @@ func declaredSettlement(t *testing.T) {
 			writeBrowserDocument(t, service, artifactID, strings.Replace(respellSpec, "- third\n", "- fourth\n", 1))
 			writeBrowserDocument(t, service, artifactID, respellSpec)
 			if err := service.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
-				t.Fatalf("B15 settle the spec over %s: %v", v.name, err)
+				t.Fatalf("settle the spec over %s: %v", v.name, err)
 			}
 			if versions := documentVersions(t, handler, artifactID); (len(versions) > 1) != v.newer {
-				t.Errorf("B15 the settlement over %s leaves the spec at %d versions, want a new version %t", v.name, len(versions), v.newer)
+				t.Errorf("the settlement (settlement.commitVersion) over %s leaves the spec at %d versions, want a new version %t", v.name, len(versions), v.newer)
 			}
 		})
 	}
 }
 
-// declaredRebuild walks B17 and B18, the rebuild of a document whose stored history does not load:
-// from its latest version, which the rebuild parses (B17), and from supplied markdown, which reads
-// that version back as the tree before the write (B18). Both refuse 409 where the version holds
-// what this build cannot read.
+// declaredRebuild walks the rebuild of a document whose stored history does not load
+// (RebuildDocument): from its latest version, which the rebuild parses, and from supplied
+// markdown, which reads that version back as the tree before the write. Both refuse 409 where the
+// version holds what this build cannot read.
 //
-// B16, the supplied-markdown rebuild's test of whether the latest version holds its rendering
-// (latestVersionRow.holds), meets no version a newer build wrote: B17 refuses such a version before
-// a rebuild from it gets there, and B18 before a rebuild from supplied markdown does, so its row
-// is these two.
+// The supplied-markdown rebuild's test of whether the latest version holds its rendering
+// (latestVersionRow.holds) meets no version a newer build wrote: the rebuild from the latest
+// version refuses such a version before it gets there, and the rebuild from supplied markdown
+// does too, so its rows are those two.
 func declaredRebuild(t *testing.T) {
 	handler, database, broken := newBrokenTestServer(t)
 	addSchemaVersionColumn(t, database)
@@ -553,10 +561,10 @@ func declaredRebuild(t *testing.T) {
 			name, route string
 			body        map[string]any
 		}{
-			{"B17 POST /api/v1/artifacts/{id}/rebuild", "/api/v1/artifacts/%s/rebuild", map[string]any{}},
-			{"B17 POST /api/v2/artifacts/{id}/rebuilds", "/api/v2/artifacts/%s/rebuilds", map[string]any{}},
-			{"B18 POST /api/v1/artifacts/{id}/rebuild with markdown", "/api/v1/artifacts/%s/rebuild", map[string]any{"markdown": "Rebuilt.\n"}},
-			{"B18 POST /api/v2/artifacts/{id}/rebuilds with markdown", "/api/v2/artifacts/%s/rebuilds", map[string]any{"markdown": "Rebuilt.\n"}},
+			{"POST /api/v1/artifacts/{id}/rebuild", "/api/v1/artifacts/%s/rebuild", map[string]any{}},
+			{"POST /api/v2/artifacts/{id}/rebuilds", "/api/v2/artifacts/%s/rebuilds", map[string]any{}},
+			{"POST /api/v1/artifacts/{id}/rebuild with markdown", "/api/v1/artifacts/%s/rebuild", map[string]any{"markdown": "Rebuilt.\n"}},
+			{"POST /api/v2/artifacts/{id}/rebuilds with markdown", "/api/v2/artifacts/%s/rebuilds", map[string]any{"markdown": "Rebuilt.\n"}},
 		} {
 			created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
 				"name": fmt.Sprintf("rebuild-%d-%d.md", index, at), "content": "Before.\n",
@@ -573,13 +581,13 @@ func declaredRebuild(t *testing.T) {
 	}
 }
 
-// declaredSpecForm walks B21 to B23 on a tree of The Spec (newSpecFormTree): the read of Y's
-// version 1, the version it names (B21); X's approved version 1 under the root, behind its
-// version 2, which the list reads (B22); and A's older approved version 1, which orders the list
-// of lease against B's definition, which moved under the root before A's second approval (B23,
-// as TestAnUnreadableOlderApprovedVersionOnlyOrdersTheList builds it). A version whose read is
-// refused is the unreadable finding of the read that names it, an unread version of the list, and
-// an older version that orders nothing.
+// declaredSpecForm walks the spec-form reads on a tree of The Spec (newSpecFormTree): the read of
+// Y's version 1, the version it names (specFormJudge.read); X's approved version 1 under the root,
+// behind its version 2, which the list reads (approvedSpecTexts); and A's older approved version
+// 1, which orders the list of lease against B's definition, which moved under the root before A's
+// second approval (definitionJoins, as TestAnUnreadableOlderApprovedVersionOnlyOrdersTheList
+// builds it). A version whose read is refused is the unreadable finding of the read that names it,
+// an unread version of the list, and an older version that orders nothing.
 func declaredSpecForm(t *testing.T) {
 	const second = "The hold of one session on one work unit."
 	for _, v := range declaredVariants() {
@@ -607,24 +615,24 @@ func declaredSpecForm(t *testing.T) {
 				return finding.Rule == "unreadable" && finding.Version == 1
 			})
 			if unreadable != v.newer {
-				t.Errorf("B21 the read of Y's version 1 over %s holds the unreadable finding %t, want %t: %#v", v.name, unreadable, v.newer, read.Findings)
+				t.Errorf("the read of Y's version 1 (specFormJudge.read) over %s holds the unreadable finding %t, want %t: %#v", v.name, unreadable, v.newer, read.Findings)
 			}
 			unread := specFormReadOf(t, tree.handler, x.PrimaryArtifactID).Unread
 			named := func(line string) bool {
 				return slices.ContainsFunc(unread, func(record specFormUnread) bool { return record.Line == line })
 			}
 			if line := specform.UnreadLine("spec.md", 1, x.Key); named(line) != v.newer {
-				t.Errorf("B22 the read of X's version 2 over %s names its approved version 1 in unread %t, want %t: %#v", v.name, named(line), v.newer, unread)
+				t.Errorf("the read of X's version 2 (approvedSpecTexts) over %s names its approved version 1 in unread %t, want %t: %#v", v.name, named(line), v.newer, unread)
 			}
 			if line := olderUnreadLine("spec.md", 1, a.Key); named(line) != v.newer {
-				t.Errorf("B23 the read of X's version 2 over %s names A's older approved version 1 in unread %t, want %t: %#v", v.name, named(line), v.newer, unread)
+				t.Errorf("the read of X's version 2 (definitionJoins) over %s names A's older approved version 1 in unread %t, want %t: %#v", v.name, named(line), v.newer, unread)
 			}
 			want := specFormTerm{Term: "lease", Definition: second, Document: "spec.md", Version: 2, Issue: a.Key}
 			if v.newer {
 				want = specFormTerm{Term: "lease", Definition: otherLease, Document: "spec.md", Version: 1, Issue: b.Key}
 			}
 			if listed, count := listedOf(t, tree.handler, a.PrimaryArtifactID, "lease"); count != 1 || listed != want {
-				t.Errorf("B23 the list over %s holds lease %d times, as %#v; want once, as %#v", v.name, count, listed, want)
+				t.Errorf("the list (definitionJoins) over %s holds lease %d times, as %#v; want once, as %#v", v.name, count, listed, want)
 			}
 		})
 	}

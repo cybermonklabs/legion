@@ -54,7 +54,7 @@ func addVersionFormColumns(t *testing.T, database *store.Store) {
 		  add column if not exists text_sha256 bytea,
 		  add column if not exists text_length integer,
 		  add column if not exists schema_version integer`); err != nil {
-		t.Fatalf("add the columns of migration M1 the database lacks: %v", err)
+		t.Fatalf("add the columns of migration 20261203203220_artifact_versions_text_form the database lacks: %v", err)
 	}
 }
 
@@ -1005,7 +1005,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		t.Run(route.route, func(t *testing.T) {
 			indexes := byRoute[route.route]
 			if len(indexes) == 0 {
-				t.Fatalf("no read of the walk reaches %s, which returns version text (versionTextRoutes, plan S6 %s)", route.route, route.s6Row)
+				t.Fatalf("no read of the walk reaches %s, which versionTextRoutes classes as returning version text", route.route)
 			}
 			for _, index := range indexes {
 				read := reads[index]
@@ -1033,7 +1033,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		}
 	}
 
-	t.Run("the going items' text (plan S6 R14) reads each newest version as before the change", func(t *testing.T) {
+	t.Run("the going items' text (goingItemText) reads each newest version as before the change", func(t *testing.T) {
 		if goingWholeErr != nil {
 			t.Fatalf("goingItemText while every row was whole: %v", goingWholeErr)
 		}

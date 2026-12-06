@@ -105,12 +105,13 @@ func newestVersionNumber(t *testing.T, database *store.Store, artifactID string)
 // TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent walks each pass that parses a
 // stored version with each variant of what the version holds and declares (backgroundVariants). A
 // version that declares the schema version after this build's and holds known elements alone gets
-// the outcome of unknown content: the block index's window pass (B13) leaves the document owed and
-// logs; a settlement whose carry reads it (B8) writes no version and leaves the document owed;
-// the reopen's follow, which the ask repair runs after a reopen (B11), refuses it as newer
-// content, writing nothing; the edit notices (B19) send the notice of two versions that differ in
-// server-owned attributes alone, with its raw diff, since such a version is not judged; and the
-// stored-order check (B20) keeps the version's mismatch in its report. Each differs from what the
+// the outcome of unknown content: the block index's window pass (closedVersionBlocks) leaves the
+// document owed and logs; a settlement whose carry reads it (approvedVersion) writes no version and
+// leaves the document owed; the reopen's follow, which the ask repair runs after a reopen
+// (followVersion), refuses it as newer content, writing nothing; the edit notices
+// (serverStateOnly) send the notice of two versions that differ in server-owned attributes alone,
+// with its raw diff, since such a version is not judged; and the stored-order check
+// (judgeRespelledVersions) keeps the version's mismatch in its report. Each differs from what the
 // same known elements get declaring nothing or this build's version, which each row asserts too,
 // so a row fails where the admission is taken out; an unknown element gets the same outcome by its
 // parse. The routes' branches are api's TestADeclaredNewerSchemaVersionIsRefusedBeforeEveryParse.
@@ -120,11 +121,11 @@ func TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent(t *testi
 		name string
 		walk func(t *testing.T, v backgroundVariant)
 	}{
-		{"B13 the block index's window pass", declaredWindowPass},
-		{"B8 a settlement whose carry reads the approved version", declaredSettlementCarry},
-		{"B11 the reopen's follow", declaredClosedIssueFollow},
-		{"B19 the edit notices", declaredEditNotice},
-		{"B20 the stored-order check", declaredStoredOrder},
+		{"the block index's window pass (closedVersionBlocks)", declaredWindowPass},
+		{"a settlement whose carry reads the approved version (approvedVersion)", declaredSettlementCarry},
+		{"the reopen's follow (followVersion)", declaredClosedIssueFollow},
+		{"the edit notices (serverStateOnly)", declaredEditNotice},
+		{"the stored-order check (judgeRespelledVersions)", declaredStoredOrder},
 	} {
 		for _, v := range backgroundVariants() {
 			t.Run(pass.name+", "+v.name, func(t *testing.T) {
@@ -135,10 +136,11 @@ func TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent(t *testi
 	}
 }
 
-// declaredWindowPass is B13, as TestWindowArmWindowsTheStoredVersionOfADocumentWhoseLiveTextIsAhead
-// builds it: a document whose live text is ahead of its latest version, owed its windows, which the
-// window pass writes from that version's own rendering (heldVersionBlocks). Over a version this
-// build cannot read the pass writes nothing, leaves the document owed its windows and logs it.
+// declaredWindowPass is the block index's window pass (closedVersionBlocks), as
+// TestWindowArmWindowsTheStoredVersionOfADocumentWhoseLiveTextIsAhead builds it: a document whose
+// live text is ahead of its latest version, owed its windows, which the window pass writes from
+// that version's own rendering (heldVersionBlocks). Over a version this build cannot read the pass
+// writes nothing, leaves the document owed its windows and logs it.
 func declaredWindowPass(t *testing.T, v backgroundVariant) {
 	// blockIndexService seeds the database the block index's tests share; the pass runs on a
 	// service of the test's own, writing its lines to the test's own log (Deps.Logger).
@@ -192,8 +194,8 @@ func declaredWindowPass(t *testing.T, v backgroundVariant) {
 	}
 }
 
-// declaredSettlementCarry is B8's settlement: alice approved the version a settlement wrote of a
-// document holding a decision block, and a browser's edit then changes its paragraph. The
+// declaredSettlementCarry is a settlement's carry: alice approved the version a settlement wrote
+// of a document holding a decision block, and a browser's edit then changes its paragraph. The
 // settlement of that edit runs the carry, which reads the approved version for its cases
 // (approvedVersion): over a version this build cannot read the settlement writes no version and
 // leaves the document owed, for a build that reads it.
@@ -233,12 +235,13 @@ func declaredSettlementCarry(t *testing.T, v backgroundVariant) {
 	}
 }
 
-// declaredClosedIssueFollow is B11 as the reopen and the ask repair after a reopen run it: a
-// closed issue's document gains version 2 while alice's approval of version 1 stands, and the
-// follow of the issue's versions (ClosedIssueVersions, FollowClosedIssueVersions), in a
-// transaction holding the issue's owner lock, reads version 2 for the carry. Over a version this
-// build cannot read it refuses with ErrDocNewerContent, which the reopen answers 409 and the
-// repair logs, keeping the issue for its next pass.
+// declaredClosedIssueFollow is the follow of a closed issue's version (followVersion) as the
+// reopen and the ask repair after a reopen run it: a closed issue's document gains version 2 while
+// alice's approval of version 1 stands, and the follow of the issue's versions
+// (ClosedIssueVersions, FollowClosedIssueVersions), in a transaction holding the issue's owner
+// lock, reads version 2 for the carry. Over a version this build cannot read it refuses with
+// ErrDocNewerContent, which the reopen answers 409 and the repair logs, keeping the issue for its
+// next pass.
 func declaredClosedIssueFollow(t *testing.T, v backgroundVariant) {
 	database := storetest.Open(t)
 	artifactID := createIssueDocument(t, database, 1, "Context.\n")
@@ -285,10 +288,11 @@ func declaredClosedIssueFollow(t *testing.T, v backgroundVariant) {
 	}
 }
 
-// declaredEditNotice is B19: a person's version 2 differs from version 1 in the server-owned
-// attributes of a decision block alone, and its notice is due. The sweep drops such a notice as
-// server state; over a version this build cannot read it does not judge the change and sends the
-// notice, artifact.human_edited with the two versions' raw diff.
+// declaredEditNotice is the edit notices' judgement of server state (serverStateOnly): a person's
+// version 2 differs from version 1 in the server-owned attributes of a decision block alone, and
+// its notice is due. The sweep drops such a notice as server state; over a version this build
+// cannot read it does not judge the change and sends the notice, artifact.human_edited with the
+// two versions' raw diff.
 func declaredEditNotice(t *testing.T, v backgroundVariant) {
 	service, _ := newTestService(t)
 	const block = ":::ask{#wave urgency=\"med\" multiple=\"false\"%s}\nHow many regions take the first wave?\n\n- Two: The two with the fewest tenants.\n- Five: Half of them.\n:::\n"
@@ -312,10 +316,11 @@ func declaredEditNotice(t *testing.T, v backgroundVariant) {
 	}
 }
 
-// declaredStoredOrder is B20, as TestStoredOrderReadsAVersionOfAnotherRendererVersionAsTheTreeItSpells
-// builds it: a version another renderer version stored in its spelling of the fold's tree, which the
-// check reads as the fold's render and reports clean; over a version this build cannot read the
-// check renders nothing, and the version's mismatch stays in its report.
+// declaredStoredOrder is the stored-order check (judgeRespelledVersions), as
+// TestStoredOrderReadsAVersionOfAnotherRendererVersionAsTheTreeItSpells builds it: a version
+// another renderer version stored in its spelling of the fold's tree, which the check reads as the
+// fold's render and reports clean; over a version this build cannot read the check renders
+// nothing, and the version's mismatch stays in its report.
 func declaredStoredOrder(t *testing.T, v backgroundVariant) {
 	another := pmdoc.RendererVersion - 1
 	history := newCraftedHistory(t, looseList)

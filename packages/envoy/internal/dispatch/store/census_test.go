@@ -1005,7 +1005,7 @@ func TestCensusAdmitsTheVersionTextMigrationsAboveTheLimit(t *testing.T) {
 		t.Fatalf("20261203203220 not pending; report:\n%s", reportText(report))
 	}
 	if m1.TableSizeExemption != "alter table" {
-		t.Errorf("M1 TableSizeExemption = %q, want %q", m1.TableSizeExemption, "alter table")
+		t.Errorf("20261203203220_artifact_versions_text_form TableSizeExemption = %q, want %q", m1.TableSizeExemption, "alter table")
 	}
 	foundVersions := false
 	for _, table := range m1.Tables {
@@ -1014,18 +1014,18 @@ func TestCensusAdmitsTheVersionTextMigrationsAboveTheLimit(t *testing.T) {
 		}
 		foundVersions = true
 		if !table.Exists || table.Bytes <= 1 {
-			t.Errorf("M1 artifact_versions = %+v, want it in the database and above the 1 byte limit", table)
+			t.Errorf("20261203203220_artifact_versions_text_form artifact_versions = %+v, want it in the database and above the 1 byte limit", table)
 		}
 	}
 	if !foundVersions {
-		t.Errorf("M1 tables = %+v, want artifact_versions among them", m1.Tables)
+		t.Errorf("20261203203220_artifact_versions_text_form tables = %+v, want artifact_versions among them", m1.Tables)
 	}
 	m2 := pending[20261203203221]
 	if m2 == nil {
 		t.Fatalf("20261203203221 not pending; report:\n%s", reportText(report))
 	}
 	if m2.TableSizeExemption != "create function" {
-		t.Errorf("M2 TableSizeExemption = %q, want %q", m2.TableSizeExemption, "create function")
+		t.Errorf("20261203203221_artifact_version_text_functions TableSizeExemption = %q, want %q", m2.TableSizeExemption, "create function")
 	}
 }
 
