@@ -14,8 +14,7 @@ body: |-
   read answers false, logged at WARN with the session or the role token, so the lookup answers
   as it would without the field. An edge listener, which hands nothing off, sets neither, and a
   client reads a field that a listener of an earlier release leaves out as false. Dispatch's
-  delivery to a stopped agent or a role with no live holder reads the two fields. No Legion
-  daemon writes an answering record yet, so until one does neither field is set.
+  delivery to a stopped agent or a role with no live holder reads the two fields.
 time: 2026-12-06T07:31:53.000000000Z
 custom:
     Issue: pr6218

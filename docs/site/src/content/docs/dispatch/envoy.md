@@ -378,8 +378,7 @@ the listener sends nothing and answers the `503` with `Retry-After: 1` that says
 not sent and may be sent again later, and the refused hand-off costs the sender nothing. Nothing
 is stored, so nothing is handed off later by itself: the same message sent again is handed off
 once the stream captures the subject again and the listener has read that, at its next read of
-the stream's subjects, which it makes every minute. No Legion daemon writes an answering
-record yet, so until one does the listener hands nothing off. A role is handed off to its newest
+the stream's subjects, which it makes every minute. A role is handed off to its newest
 session whether its issue has left the workflow or not. A message handed off raises no wake
 report, and costs its sender
 what its publish stored, as a send's own publish does. For a role the registry holds no entry

@@ -31,8 +31,7 @@ body: |-
   whether its daemon runs now or not, and the stream keeps them; a project that stated
   `answering: false`, or stated nothing, keeps today's 404 or failed delivery. The record is
   written through the new `PUT /v1/legion/projects/{legion_project}` `{answering, updated_at}`,
-  stored as `project.<legion_project>` in the `legion_agents` bucket. No Legion daemon writes
-  the record yet, so until one does the listener hands nothing off.
+  stored as `project.<legion_project>` in the `legion_agents` bucket.
 
   A role is handed off to the registry's newest entry for its token whether that entry's issue
   has left the workflow or not. A role the registry holds no entry for keeps the 202 it had
