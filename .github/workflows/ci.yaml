@@ -293,11 +293,6 @@ jobs:
           name: shard-plan
           path: ${{ runner.temp }}/shard-plan
       # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
-      - name: Allow unprivileged user namespaces (machine watch and launcher tests)
-        run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          unshare --user --map-root-user --mount --pid --fork --mount-proc true
-      # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
       - name: Run this entry's configuration groups
         env:
           ENTRY: ${{ matrix.entry.entry }}

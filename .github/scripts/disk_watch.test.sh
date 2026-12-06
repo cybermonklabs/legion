@@ -18,7 +18,7 @@
 # Everything is written under $TMPDIR (mktemp -d honours it), never /tmp by name.
 #
 # Run from anywhere: .github/scripts/disk_watch.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it in ci.yaml's shard job as //.github/scripts:disk_watch_test.
 set -euo pipefail
 shopt -s inherit_errexit
 
