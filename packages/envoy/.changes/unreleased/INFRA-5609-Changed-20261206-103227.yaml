@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  A page of one priority's issues, `GET /api/v1/issues?advances=<id>` with no key but `open`,
+  `limit`, `offset` and `after`, reads its own rows alone: `priority_members` stores each member
+  issue's `rank` and `created_at` beside its status and close (migrations `20261206095642` to
+  `20261206095645`), the index `priority_members_order` holds each priority's members in the
+  listing's order, and the page reads that index from its offset or its cursor and stops at its
+  end, and counts its `total` from the same index alone, where the listing's text read and sorted
+  every member issue of the priority. It answers the same issues, in the same order and bytes, and
+  the same `total` as the listing's text, which every other request still sends, `/api/v2`
+  included. Such a page also answers `next_after`, the cursor of its last row, when more rows
+  follow it, and `after=<next_after>` reads the page after that row; `after` beside an offset other
+  than 0, on any other listing, or that is no cursor such a page answered is `400 INVALID_QUERY`,
+  and `cursor` is refused as before. The trigger `issues_priority_members_rank` keeps the stored
+  rank, taking the members' lock shared, and the boot fill `api.RunPriorityMembersOrderFill`
+  writes the two into the rows stored before; the page sends its own statement once that fill and
+  the fills of the membership and the fields are done. The census of `priority_members` compares
+  the two values too.
+time: 2026-12-06T10:32:27Z
+custom:
+    Issue: INFRA-5609

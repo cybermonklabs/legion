@@ -38,6 +38,15 @@ func TestThePriorityMembersFieldsFillLogsItsStartItsProgressAndItsFinish(t *test
 	priorityMembersPassLogs(t, &PriorityMembersFieldsFill)
 }
 
+// TestThePriorityMembersOrderFillLogsItsStartItsProgressAndItsFinish verifies the same lines of
+// FillPriorityMembersOrder, the fill of the rank and the creation time priority_members stores,
+// with its own record (priority_members_order_fill) read done before and after.
+func TestThePriorityMembersOrderFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault) and the batch size and the
+	// progress interval every fill of this package reads.
+	priorityMembersPassLogs(t, &PriorityMembersOrderFill)
+}
+
 // priorityMembersPassLogs runs pass over a fresh store of 12 issues in batches of 4, and holds the
 // lines it logs and its record's done before and after, then runs it again and holds it to its
 // nothing-to-do line.

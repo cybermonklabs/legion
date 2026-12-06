@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The Dispatch API document and its generated types describe the cursor of a page of one
+  priority's issues: `GET /api/v1/issues` takes `after`, and `IssueSummaryPage` carries
+  `next_after`, which a page of one priority's issues and nothing else answers when more rows
+  follow it. `IssueListPaging` (`dispatch-api-issues.ts`) is the four paging fields a caller reads
+  a page by. The field is an addition, so a client that reads none of it reads the page as before.
+time: 2026-12-06T10:32:27Z
+custom:
+    Issue: INFRA-5609
