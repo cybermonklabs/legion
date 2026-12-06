@@ -12,6 +12,7 @@ import {
   getArtifactText,
   publishAgentStreamFrame,
 } from "./api";
+import { codeSamples as samples } from "./code-samples";
 import { documentEditor, openSpec, placeCaret } from "./editor";
 import { modKey } from "./keyboard-palette";
 import { frontLiveView } from "./live-views";
@@ -36,24 +37,6 @@ declare global {
   }
 }
 
-const samples = [
-  ["lean", "def answer : Nat := 42\n#check answer"],
-  ["c", "int main(void) { return 42; } // answer"],
-  ["cpp", 'constexpr auto answer = "hello"; // value'],
-  ["rust", 'fn main() { let answer = "hello"; }'],
-  ["go", 'package main\nfunc main() { println("hello") }'],
-  ["python", 'def answer():\n    return "hello" # value'],
-  ["typescript", 'const answer: string = "hello";'],
-  ["javascript", 'const answer = "hello"; // value'],
-  ["json", '{"answer": 42, "ready": true}'],
-  ["yaml", "answer: 42\nready: true # value"],
-  ["toml", '[answer]\nvalue = "hello" # value'],
-  ["bash", 'echo "hello" # value'],
-  ["diff", "-old value\n+new value\n unchanged"],
-  ["sql", "SELECT 'hello' FROM answers WHERE id = 42;"],
-  ["markdown", "# Heading\n**strong** and `code`"],
-  ["coq", "Definition answer : nat := 42. (* value *)"],
-] as const;
 const plain = 'literal <tag> & "quoted"\n  indented 😀 é';
 const markdown = [
   "First `inline-one` paragraph.",
