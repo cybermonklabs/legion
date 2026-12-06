@@ -1,7 +1,13 @@
+/** These rows test Chromium's original-response capture, not Dispatch's server. Playwright's
+ *  own fixtures avoid resetting or signing into a database that none of these requests reaches.
+ *
+ *  @stack real a local HTTP server answers one list request with a body above Chromium's default
+ *  20 MB DevTools buffer, then answers the same address differently; it streams and aborts an
+ *  answer, and answers over a deliberately small buffer. No Dispatch server is needed. */
 import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { expect, test as base } from "@playwright/test";
+import { test as base, expect } from "@playwright/test";
 
 import { LIST_LIMIT } from "./tab-work/bounds";
 import { captureListResponses } from "./tab-work/list-responses";
@@ -19,8 +25,6 @@ interface ListServer {
   abort(): void;
 }
 
-// These rows test Chromium's original-response capture, not Dispatch's server. Playwright's
-// own fixtures avoid resetting or signing into a database that none of these requests reaches.
 const test = base.extend<{ lists: ListServer }>({
   // biome-ignore lint/correctness/noEmptyPattern: the local HTTP server needs no other fixture.
   lists: async ({}, use) => {
@@ -102,9 +106,9 @@ test("an original 201-item body still exceeds 200 after the same URL answers 1, 
         return body.items.length;
       });
       expect(original).toBe(201);
-      await expect.poll(() => capture.reads()).toEqual([
-        { itemsAnswered: 201, key: LARGE_KEY, page: "agents" },
-      ]);
+      await expect
+        .poll(() => capture.reads())
+        .toEqual([{ itemsAnswered: 201, key: LARGE_KEY, page: "agents" }]);
       expect(lists.largeBytes).toBeGreaterThan(20 * MIB);
       expect(lists.gets).toEqual(["/large-list"]);
       expect(original).toBeGreaterThan(LIST_LIMIT);
@@ -115,10 +119,12 @@ test("an original 201-item body still exceeds 200 after the same URL answers 1, 
         return body.items.length;
       });
       expect(later).toBe(1);
-      await expect.poll(() => capture.reads()).toEqual([
-        { itemsAnswered: 201, key: LARGE_KEY, page: "agents" },
-        { itemsAnswered: 1, key: LARGE_KEY, page: "agents" },
-      ]);
+      await expect
+        .poll(() => capture.reads())
+        .toEqual([
+          { itemsAnswered: 201, key: LARGE_KEY, page: "agents" },
+          { itemsAnswered: 1, key: LARGE_KEY, page: "agents" },
+        ]);
       await capture.settle();
       expect(lists.gets).toEqual(["/large-list", "/large-list"]);
       expect(Math.max(...capture.reads().map((read) => read.itemsAnswered ?? 0))).toBeGreaterThan(
@@ -164,9 +170,9 @@ test("an aborted original response stays uncounted without a crash or a counting
         failed,
       ]);
       expect(outcome).toBe("failed");
-      await expect.poll(() => capture.reads()).toEqual([
-        { itemsAnswered: null, key: ABORTED_KEY, page: "agents" },
-      ]);
+      await expect
+        .poll(() => capture.reads())
+        .toEqual([{ itemsAnswered: null, key: ABORTED_KEY, page: "agents" }]);
       await capture.settle();
       expect(crashes).toBe(0);
       expect(lists.gets).toEqual(["/aborted-list"]);
@@ -198,9 +204,9 @@ test("a 2 MiB original response over a 1 MiB resource buffer stays uncounted wit
           return body.items.length;
         })
       ).toBe(1);
-      await expect.poll(() => capture.reads()).toEqual([
-        { itemsAnswered: null, key: OVERFLOW_KEY, page: "agents" },
-      ]);
+      await expect
+        .poll(() => capture.reads())
+        .toEqual([{ itemsAnswered: null, key: OVERFLOW_KEY, page: "agents" }]);
       await capture.settle();
       expect(lists.overflowBytes).toBeGreaterThan(2 * MIB);
       expect(lists.gets).toEqual(["/overflow-list"]);

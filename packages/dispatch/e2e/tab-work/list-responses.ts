@@ -98,7 +98,6 @@ export async function captureListResponses(
   const stop = (loss?: LostTab) => {
     if (stopped) return;
     stopped = true;
-    cdp.removeAllListeners();
     for (const read of reads) {
       if (read.answer === undefined) read.answer = unreadAnswer(loss);
     }
