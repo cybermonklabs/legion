@@ -1926,6 +1926,7 @@ export function useWrites(): Writes {
  * What `select` picks out of every write the store holds, re-rendering only when that changes:
  * the pick is made again only when a write changes or `key` - what the pick is of, by name - does,
  * and handed back as the same value while it holds the same items (an array) or is the same value.
+ * A render to a string (a first paint) reads the store the same way.
  */
 export function useWriteSelection<R>(key: string, select: (rows: readonly Write[]) => R): R {
   const store = useWrites();
@@ -1936,7 +1937,7 @@ export function useWriteSelection<R>(key: string, select: (rows: readonly Write[
   }>(undefined);
   const pick = useRef(select);
   pick.current = select;
-  return useSyncExternalStore(store.subscribe, () => {
+  const read = (): R => {
     const rows = store.rows();
     const before = last.current;
     if (before?.rows === rows && before.key === key) return before.picked;
@@ -1951,5 +1952,6 @@ export function useWriteSelection<R>(key: string, select: (rows: readonly Write[
     const kept = same ? before.picked : picked;
     last.current = { key, picked: kept, rows };
     return kept;
-  });
+  };
+  return useSyncExternalStore(store.subscribe, read, read);
 }

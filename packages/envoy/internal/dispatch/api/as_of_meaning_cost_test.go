@@ -233,8 +233,9 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // asOfSyntheticCorpus.busyIssue. The corpus is written as production's log, into corpus.events,
 // and the present tables are derived from it and the keyword table filled as
 // TestAsOfCostOnACorpusCopy derives and fills its copy (deriveAsOfCorpus, fillTextVersionsPast).
-// Each window of embeddings is one row, embedded after its item last changed, with
-// embeddings_cosine dropped while the rows load and built again after.
+// Each window of embeddings is one row, embedded after its item last changed, with every HNSW
+// index of embeddings (asOfSyntheticVectorIndexes) dropped while the rows load and built again
+// after.
 //
 // To run it: make an empty database on a server with pgvector (createdb, or create database
 // through psql) and name it in DISPATCH_ASOF_SYNTHETIC_URL. DISPATCH_ASOF_SYNTHETIC_SCALE (a
@@ -242,7 +243,7 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // writes 1.65 million vectors of 6 KB each, which needs a machine with room for them and their
 // index. DISPATCH_ASOF_SYNTHETIC_MAINTENANCE_WORK_MEM (default 1GB) and
 // DISPATCH_ASOF_SYNTHETIC_WORKERS (default 2) are the maintenance_work_mem and the
-// max_parallel_maintenance_workers of the index's build. DISPATCH_ASOF_SYNTHETIC_QUERY, when set,
+// max_parallel_maintenance_workers of the indexes' builds. DISPATCH_ASOF_SYNTHETIC_QUERY, when set,
 // is the one query the test times in place of asOfSyntheticQueries, embedded and checked as they
 // are. DISPATCH_ASOF_SYNTHETIC_CUT, when set, is the one cut the test times: present times the
 // present search alone, newest the search at the corpus's newest event alone, and an RFC 3339 time
@@ -301,7 +302,8 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `
 		select exists (select from public.embeddings),
 		       exists (select from public.events) or to_regclass('corpus.events') is not null,
-		       to_regclass('public.embeddings_cosine') is not null`).Scan(&embedded, &logged, &indexed); err != nil {
+		       (select bool_and(to_regclass('public.' || n) is not null) from unnest($1::text[]) n)`,
+		asOfSyntheticVectorIndexes).Scan(&embedded, &logged, &indexed); err != nil {
 		t.Fatalf("read whether the database holds the synthetic corpus: %v", err)
 	}
 	switch {
@@ -314,7 +316,7 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 			"and the reads are timed on it as it stands", windows)
 		steps = append(steps, "the corpus's build skipped: an earlier run built it")
 		if !indexed {
-			t.Logf("embeddings_cosine is missing (a build that stopped while it built the index): building it")
+			t.Logf("a vector index is missing (a build that stopped while it built the indexes): building each missing one")
 			steps = append(steps, asOfSyntheticFinish(t, database, memory, workers)...)
 		}
 	case logged:
@@ -548,40 +550,67 @@ func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSy
 	steps = append(steps, fmt.Sprintf("fill %v", time.Since(started).Round(time.Millisecond)))
 
 	started = time.Now()
-	if _, err := database.Pool.Exec(ctx, `drop index if exists public.embeddings_cosine`); err != nil {
-		t.Fatalf("drop embeddings_cosine before the load: %v", err)
-	}
+	dropAsOfSyntheticVectorIndexes(t, database)
 	windows := corpus.loadEmbeddings(t, database)
 	steps = append(steps, fmt.Sprintf("load %v (%d windows)", time.Since(started).Round(time.Millisecond), windows))
 	return append(steps, asOfSyntheticFinish(t, database, memory, workers)...)
 }
 
-// asOfSyntheticFinish builds embeddings_cosine as its newest migration writes it
-// (asOfMigrationIndex), under maintenance_work_mem memory and max_parallel_maintenance_workers
-// workers, and vacuums embeddings. It answers the time of each.
+// asOfSyntheticVectorIndexes is every HNSW index of embeddings: embeddings_cosine, which holds
+// every kind's vectors, and the index of each kind's vectors alone that search's issue, ask and
+// message arms read (searchMeaningArmIndexes). The load drops each, so no row is inserted into a
+// graph one at a time, and asOfSyntheticFinish builds each again.
+var asOfSyntheticVectorIndexes = []string{
+	"embeddings_cosine", "embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block",
+}
+
+// dropAsOfSyntheticVectorIndexes drops each of asOfSyntheticVectorIndexes before a bulk load of
+// embeddings, which asOfSyntheticFinish then builds again.
+func dropAsOfSyntheticVectorIndexes(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, index := range asOfSyntheticVectorIndexes {
+		if _, err := database.Pool.Exec(t.Context(), `drop index if exists public.`+index); err != nil {
+			t.Fatalf("drop %s before the load: %v", index, err)
+		}
+	}
+}
+
+// asOfSyntheticFinish builds each of asOfSyntheticVectorIndexes that is missing, as its newest
+// migration writes it (asOfMigrationIndex), under maintenance_work_mem memory and
+// max_parallel_maintenance_workers workers, and vacuums embeddings. It answers the time of each.
 func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, workers int) []string {
 	t.Helper()
 	ctx := t.Context()
-	statement := asOfMigrationIndex(t, "embeddings_cosine")
-	started := time.Now()
 	conn, err := database.Pool.Acquire(ctx)
 	if err != nil {
-		t.Fatalf("take a connection for the build of embeddings_cosine: %v", err)
+		t.Fatalf("take a connection for the builds of the vector indexes: %v", err)
 	}
 	defer conn.Release()
 	if _, err := conn.Exec(ctx, `select set_config('maintenance_work_mem', $1, false), set_config('max_parallel_maintenance_workers', $2, false)`,
 		memory, strconv.Itoa(workers)); err != nil {
-		t.Fatalf("set the memory and the workers of the build of embeddings_cosine: %v", err)
+		t.Fatalf("set the memory and the workers of the builds of the vector indexes: %v", err)
 	}
-	if _, err := conn.Exec(ctx, statement); err != nil {
-		t.Fatalf("build embeddings_cosine: %v", err)
+	var steps []string
+	for _, index := range asOfSyntheticVectorIndexes {
+		var present bool
+		if err := conn.QueryRow(ctx, `select to_regclass('public.' || $1) is not null`, index).Scan(&present); err != nil {
+			t.Fatalf("read whether %s exists: %v", index, err)
+		}
+		if present {
+			continue
+		}
+		statement := asOfMigrationIndex(t, index)
+		started := time.Now()
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			t.Fatalf("build %s: %v", index, err)
+		}
+		steps = append(steps, fmt.Sprintf("%s build %v (maintenance_work_mem %s, %d parallel maintenance workers)",
+			index, time.Since(started).Round(time.Millisecond), memory, workers))
 	}
 	if _, err := conn.Exec(ctx, `reset maintenance_work_mem; reset max_parallel_maintenance_workers`); err != nil {
-		t.Fatalf("reset the settings of the build of embeddings_cosine: %v", err)
+		t.Fatalf("reset the settings of the builds of the vector indexes: %v", err)
 	}
-	steps := []string{fmt.Sprintf("index build %v (maintenance_work_mem %s, %d parallel maintenance workers)",
-		time.Since(started).Round(time.Millisecond), memory, workers)}
-	started = time.Now()
+	started := time.Now()
 	if _, err := database.Pool.Exec(ctx, `vacuum analyze public.embeddings`); err != nil {
 		t.Fatalf("vacuum embeddings: %v", err)
 	}

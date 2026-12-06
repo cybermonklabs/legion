@@ -451,7 +451,7 @@ func TestAKeptVolumeOutlivesItsPodsAndItsRelease(t *testing.T) {
 			}
 			g.setHold(true)
 			var timedOut atomic.Bool
-			apply := k8stesting.ObjectReaction(g.dyn.Tracker())
+			apply := applySandboxPatches(g.dyn.Tracker())
 			g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 				patch := a.(k8stesting.PatchAction)
 				if patch.GetName() != name || !modePatched(t, string(patch.GetPatch()), modeRunning) || !timedOut.CompareAndSwap(false, true) {
@@ -625,7 +625,7 @@ func TestARelaunchTakesNoPodThatTheAPIServerDeletedAndThePodStoreStillHolds(t *t
 	spec := childSpec(t)
 	loc := g.spawn(spec)
 
-	apply := k8stesting.ObjectReaction(generationTracker{g.dyn.Tracker()})
+	apply := applySandboxPatches(generationTracker{g.dyn.Tracker()})
 	bound := testwait.Remaining(t)
 	g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 		patch := a.(k8stesting.PatchAction)
