@@ -2,12 +2,8 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
-import {
-  PIPELINE_AT,
-  seedDeliveryFixture,
-  seededRunSha,
-  seedPipelineFixture,
-} from "./delivery-seed";
+import { PIPELINE_AT, seededRunSha } from "./delivery-fixture";
+import { seedDeliveryFixture, seedPipelineFixture } from "./delivery-seed";
 import { seedDeliveryReconcileGithub } from "./fake-github-helpers";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";

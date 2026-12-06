@@ -60,14 +60,13 @@ import {
   replyToMessageDelivery,
 } from "./api";
 import { recordClipboard } from "./clipboard";
+import { PIPELINE_AT, TIMELINE_FIXTURE_QUERY } from "./delivery-fixture";
 import {
   FIXTURE_WINDOW,
-  PIPELINE_AT,
   seedDeliveryFixture,
   seedMeasuresFixture,
   seedPipelineFixture,
   seedSessionGroupsFixture,
-  TIMELINE_FIXTURE_QUERY,
 } from "./delivery-seed";
 import { seedDismissedThreads } from "./dismissed-seed";
 import { documentEditor, placeCaret } from "./editor";

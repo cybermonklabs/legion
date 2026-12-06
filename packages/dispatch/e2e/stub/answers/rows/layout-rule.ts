@@ -172,6 +172,36 @@ const SHELL_PAGES: readonly (readonly [string, readonly string[]])[] = [
       "layout-rule-outline-targets",
     ],
   ],
+  // The Peek drawer lists the Inbox: each row reads the subscribers of what it names, and the two
+  // reply threads read their issue, its comments and its replies, and the Planner's exchanges.
+  [
+    "agents",
+    [
+      "layout-stress-replies-inbox",
+      "layout-stress-unknown-summary",
+      "layout-stress-issue-subscribers",
+      "layout-rule-runbook-subscribers",
+      "layout-rule-subscribers-core-5",
+      "layout-rule-subscribers-core-6222",
+      "layout-rule-subscribers-core-6223",
+      "layout-rule-subscribers-core-6224",
+      "layout-rule-subscribers-core-6225",
+      "layout-rule-subscribers-core-6226",
+      "layout-rule-subscribers-core-6227",
+      "layout-rule-subscribers-core-6229",
+      "layout-rule-subscribers-ops-1",
+      "layout-rule-thread-issue-core-3",
+      "layout-rule-thread-issue-core-6221",
+      "layout-rule-thread-comments-core-3",
+      "layout-rule-thread-comments-core-6221",
+      "layout-rule-thread-replies-core-3",
+      "layout-rule-thread-replies-core-6221",
+      "layout-rule-planner-messages",
+    ],
+  ],
+  // The Delivery and Pipeline pages draw from their live snapshots alone.
+  ["delivery", ["layout-rule-delivery-timeline"]],
+  ["pipeline", ["layout-rule-pipeline"]],
 ];
 
 const ISSUE_READS = [...LAYOUT_STRESS_ISSUE_PAGE, ...LAYOUT_STRESS_ISSUE_TABS];

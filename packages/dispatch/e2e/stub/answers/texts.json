@@ -1420,5 +1420,30 @@
     "name": "layout-rule-plan-task-t1-body",
     "markdown": "Draw each page and read the locator that says it is drawn.",
     "reading": "DisplayLatest"
+  },
+  {
+    "name": "layout-rule-review-comment",
+    "markdown": "Reviewing the diff.",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "layout-rule-thanks-comment",
+    "markdown": "Thanks - the order the sender ticked is the whole point.",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "layout-rule-tester-reply",
+    "markdown": "Re-ran: 2 passed.",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "layout-rule-mention-reply",
+    "markdown": "Re-ran at 360 pixels: the header's rail still scrolls sideways - measured on production at every width from 360 to 1920 pixels, where a row of elements either scrolls sideways or wraps wherever the width happens to fall - measured on production at every width from 360 to 1920 pixels, where a row of",
+    "reading": "DisplayBody"
+  },
+  {
+    "name": "layout-rule-direct-message-reply",
+    "markdown": "Half-way; the seed is next.",
+    "reading": "DisplayBody"
   }
 ]

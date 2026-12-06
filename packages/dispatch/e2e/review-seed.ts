@@ -26,12 +26,8 @@ import {
   putAgentState,
   putDocumentRead,
 } from "./api";
-import {
-  PIPELINE_AT,
-  seedDeliveryFixture,
-  seedPipelineRows,
-  TIMELINE_FIXTURE_QUERY,
-} from "./delivery-seed";
+import { PIPELINE_AT, TIMELINE_FIXTURE_QUERY } from "./delivery-fixture";
+import { seedDeliveryFixture, seedPipelineRows } from "./delivery-seed";
 import { blockId } from "./editor";
 import { awaitFact } from "./local-instance-support";
 import { sql } from "./psql";

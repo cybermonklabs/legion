@@ -1,8 +1,9 @@
 /** The layout sweep's pages that read the shell and a few short lists: Answers, a person's page,
  *  Settings and the machine sign-in page. Each answer is what the state writes: the review
  *  corpus's and the stress layer's asks and comments (`e2e/workspace-texts.ts`,
- *  `e2e/layout-seed-texts.ts`), the delivery fixture's settings (`e2e/delivery-seed.ts`), and the
+ *  `e2e/layout-seed-texts.ts`), the delivery fixture's settings (`e2e/delivery-fixture.ts`), and the
  *  server's own empty lists where the state writes nothing. A time is the fixed run's, `minted`. */
+import { DELIVERY_SETTINGS, PIPELINE_JOB_NAMES, SEED_ACTOR } from "../../../delivery-fixture";
 import { ANSWERS_TITLE, mentionBody, STRESS_TITLE } from "../../../layout-seed-texts";
 import { WORKSPACE_COMMENTS, WORKSPACE_TITLES } from "../../../workspace-texts";
 import { myAnswers } from "../builders/asks";
@@ -24,6 +25,7 @@ import { defineGetEntry } from "../get-entry";
 import { layoutStressState } from "../states/layout-stress";
 import { textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
+import { DELIVERY_FRESHNESS } from "./layout-rule-delivery";
 import { at, each, FIXED, places, projectsAnswer, stress, trees } from "./layout-stress";
 import { architectureAnswer } from "./layout-stress-issue";
 
@@ -257,20 +259,14 @@ const sources = defineGetEntry(layoutStressState, {
  *  and not compared. */
 const deliveryAnswer = () =>
   deliverySettings({
-    deploy_repo: "acme/widgets",
-    deploy_workflow_path: ".github/workflows/deploy.yml",
-    production_job_names: ["widgets-release / widgets-release"],
-    production_apply_step_name: null,
-    pr_checks_workflow_path: ".github/workflows/pr-checks.yml",
-    population_authors: ["octocat"],
+    ...DELIVERY_SETTINGS,
+    production_job_names: [...DELIVERY_SETTINGS.production_job_names],
+    population_authors: [...DELIVERY_SETTINGS.population_authors],
     excluded_repos: [],
-    staging_e2e_job_name: "staging-e2e / run",
-    staging_apply_job_name: "staging-release / apply",
-    pr_checks_rollup_job_name: "checks-complete",
-    last_event_at: null,
-    last_reconcile_at: null,
-    last_error: "the GitHub App is not installed on acme/widgets",
-    updated_by: { kind: "system", id: "e2e-seed" },
+    production_apply_step_name: null,
+    ...PIPELINE_JOB_NAMES,
+    ...DELIVERY_FRESHNESS,
+    updated_by: SEED_ACTOR,
     updated_at: at("17:56:29.631987"),
   });
 

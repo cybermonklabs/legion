@@ -290,7 +290,7 @@ const mentionRow = (ids: IdMap): ReplyRow => ({
 
 /** The reader's replies: the stress session's reply to the reader's mention of it, the Planner's
  *  replies to the broadcast and to the direct message, and the Tester's reply to its mention. */
-const repliesRows = (ids: IdMap): ReplyRow[] => {
+export const repliesRows = (ids: IdMap): ReplyRow[] => {
   const planner = workspaceSession(sessionIds.planner);
   const agentRow = (
     thread: string,
