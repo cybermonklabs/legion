@@ -103,7 +103,7 @@ func readGrantLog(t *testing.T, st *store.Store, q store.GrantLogQuery) []store.
 	if q.Limit == 0 {
 		q.Limit = grantLogPage
 	}
-	events, err := store.ReadGrantLog(context.Background(), st.Pool, q)
+	events, err := store.ReadGrantLog(context.Background(), st, q)
 	if err != nil {
 		t.Fatalf("ReadGrantLog: %v", err)
 	}
@@ -283,7 +283,7 @@ func TestGrantLogRefusesAPageOfNoSize(t *testing.T) {
 	seedGrantLog(t, st)
 
 	for _, limit := range []int{0, -1} {
-		events, err := store.ReadGrantLog(context.Background(), st.Pool, store.GrantLogQuery{
+		events, err := store.ReadGrantLog(context.Background(), st, store.GrantLogQuery{
 			Since: grantLogSince, Until: grantLogUntil, Limit: limit,
 		})
 		if !errors.Is(err, store.ErrGrantLogLimit) || events != nil {
