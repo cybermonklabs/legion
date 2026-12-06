@@ -123,6 +123,27 @@ func TestRanTakesAPlaywrightRetryAsAFailure(t *testing.T) {
 	runRan(t, "--compare", list, testdata("uploads", "browser-retry", "results")).require(t, 0, "the targets that ran are the list's 1")
 }
 
+// A job's downloaded bazel-results-* artifact stands for each invocation directory in it, beside
+// the job's request record, which is no invocation: the served invocation's targets read served
+// and the browser retry's failed, as each invocation's own directory reads.
+func TestRanReadsAJobsResultsArtifact(t *testing.T) {
+	j := newJob(t, "shard-x64-0", 1)
+	served := j.add(t, "artifacts", "served", 1)
+	browser := j.add(t, "uploads", "browser-retry", 1)
+	job := runRan(t, j.results)
+	job.require(t, 0)
+	alone := runRan(t, served.results, browser.results)
+	alone.require(t, 0)
+	if job.out != alone.out {
+		t.Errorf("the job's artifact reads\n%s\nand its invocations' directories\n%s", job.out, alone.out)
+	}
+	for _, want := range []string{"//:pass_test served", "//:reports_test served", "@@ext+//:ext_test served", "//:browser_retry_test failed"} {
+		if !lines(job.out)[want] {
+			t.Errorf("the job's output holds no %q", want)
+		}
+	}
+}
+
 // An invocation whose compact log is cut short, or whose two files are of two invocations, is
 // refused, named: the build-only targets after a cut would read as served.
 func TestRanRefusesACutLogAndTwoInvocations(t *testing.T) {

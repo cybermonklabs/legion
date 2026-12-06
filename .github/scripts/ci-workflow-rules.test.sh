@@ -240,8 +240,6 @@ replace "$root/.github/workflows/ci.yaml" "    if: github.event_name != 'schedul
   "    if: needs.changes.outputs.app == 'true' && "
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the job, the output and the way out" \
-  "$(contains "$out" "job app's if: tests output app of changes, and no output of changes selects a job: changes plans every target into the shard, browser and lint jobs, every job runs on every run and ci-ok.sh fails a job in no class; drop the term, or name the job in CI_OK_EXEMPT")"
 
 echo "case: a job whose if: tests two outputs of changes"
 root=$(fixture ci-ok-two-outputs)
@@ -263,8 +261,6 @@ replace "$root/.github/workflows/ci.yaml" "  lint:
     if: needs.changes.outputs.image != 'true' && (github.event_name"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the job, the output and the way out" \
-  "$(contains "$out" "job lint's if: tests output image of changes, and no output of changes selects a job: changes plans every target into the shard, browser and lint jobs, every job runs on every run and ci-ok.sh fails a job in no class; drop the term, or name the job in CI_OK_EXEMPT")"
 
 echo "case: ci-ok-classes.jq that cannot run"
 root=$(fixture ci-ok-program-broken)

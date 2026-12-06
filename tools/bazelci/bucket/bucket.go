@@ -217,5 +217,5 @@ func (n Namespace) IndexDigest(inputKey, name string) (string, bool) {
 
 // Marker is the name of the marker the upload of a run's attempt writes last.
 func (n Namespace) Marker(run int64, attempt int) string {
-	return fmt.Sprintf("%suploads/%d-%d", n, run, attempt)
+	return fmt.Sprintf("%suploads/%d-%d", string(n), run, attempt)
 }

@@ -7,12 +7,17 @@ go_library(
         "git.go",
         "main.go",
         "plan.go",
+        "policy.go",
         "query.go",
         "run.go",
         "tagged.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/bazel-shards",
     visibility = ["//visibility:private"],
+    deps = [
+        "//tools/bazelci/bep",
+        "//tools/bazelci/configurations",
+    ],
 )
 
 go_binary(
@@ -26,8 +31,14 @@ go_test(
     srcs = [
         "dispatch_test.go",
         "plan_test.go",
+        "policy_test.go",
         "run_test.go",
         "tagged_test.go",
     ],
+    data = ["//tools/bazelci:shard_run_fixtures"],
     embed = [":bazel-shards_lib"],
+    deps = [
+        "//tools/bazelci/bep",
+        "//tools/bazelci/configurations",
+    ],
 )

@@ -9,7 +9,7 @@
 #                 to success (ci-ok.sh);
 #   unclassified  each job, but the exempt ones, whose `if:` tests an output of `changes`, with the
 #                 outputs it tests: no output of `changes` selects a job, since `changes` plans
-#                 every required target into the shard, browser and lint jobs and the remote cache
+#                 the run's requested targets into the shard, browser and lint jobs and the remote cache
 #                 decides what runs, so ci-ok.sh fails such a job's result and
 #                 check-workflow-files.sh refuses the file (rule 16).
 # No reader works the class out a second way: check-workflow-files.sh refuses each job this program

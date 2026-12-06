@@ -11,10 +11,9 @@ import (
 	"strings"
 )
 
-// cqueryFlags are the output flags of every cquery: JSON of each configured target with its
-// configuration, the configured edges to its inputs (--transitions=lite writes
-// configuredRuleInput), and of its attributes only srcs.
-var cqueryFlags = []string{"--output=jsonproto", "--transitions=lite", "--proto:output_rule_attrs=srcs", "--noproto:locations"}
+// cqueryFlags request each configured target, its configured input edges, and its sources and
+// tags. The tags distinguish manual targets that the required configuration does not request.
+var cqueryFlags = []string{"--output=jsonproto", "--transitions=lite", "--proto:output_rule_attrs=srcs,tags", "--noproto:locations"}
 
 // cqueryOutput is the part of `bazel cquery --output=jsonproto` this program reads.
 type cqueryOutput struct {
@@ -58,9 +57,9 @@ func decodeCquery(r io.Reader) (*cqueryOutput, error) {
 	return &out, nil
 }
 
-// runCquery runs `<bazel> cquery <flags> <output flags> --query_file=<expr>` in root, its JSON
-// written to a file of the scratch directory rather than held in a pipe.
-func runCquery(bazel, root, scratch string, flags []string, expr string) (*cqueryOutput, error) {
+// runCquery runs `<bazel> <startup flags> cquery <flags> <output flags> --query_file=<expr>`
+// in root. It writes JSON to a scratch file rather than holding it in a pipe.
+func runCquery(bazel, root, scratch string, startupFlags, flags []string, expr string) (*cqueryOutput, error) {
 	queryFile, err := os.CreateTemp(scratch, "query-*.txt")
 	if err != nil {
 		return nil, err
@@ -79,7 +78,8 @@ func runCquery(bazel, root, scratch string, flags []string, expr string) (*cquer
 	}
 	defer os.Remove(outFile.Name())
 	defer outFile.Close()
-	args := append(append([]string{"cquery"}, flags...), cqueryFlags...)
+	args := append(append(append([]string(nil), startupFlags...), "cquery"), flags...)
+	args = append(args, cqueryFlags...)
 	args = append(args, "--query_file="+queryFile.Name())
 	cmd := exec.Command(bazel, args...)
 	cmd.Dir = root
@@ -173,11 +173,10 @@ func (c buildConfig) goPlatform(goos, goarch string) (string, string, bool, erro
 	return "", "", false, fmt.Errorf("the platform %s is no host platform and no rules_go platform, so this program cannot say which GOOS and GOARCH it builds", c.Platform)
 }
 
-// compiledByBazel is each Go source file of the repository that a step compiles: a src of a
-// go_library, go_test, go_binary or go_source the step's top targets reach through configured
-// edges, but not through a go_srcs (bazel/go/srcs.bzl), which holds sources and compiles none,
-// whose constraint the configuration of that target meets. It calls found for each.
-func compiledByBazel(run unitRun, top, closure *cqueryOutput, match func(file string, ctx goContext) (bool, error), found func(file, target string, ctx goContext)) error {
+// compiledByBazel finds Go sources compiled by the required configuration's top targets.
+// It follows configured edges, including transitions, but stops at go_srcs, which compiles nothing.
+// It calls found only when the source's build constraint holds in its configured target.
+func compiledByBazel(run configurationRun, top, closure *cqueryOutput, match func(file string, ctx goContext) (bool, error), found func(file, target string, ctx goContext)) error {
 	type key struct{ label, checksum string }
 	index := map[key]int{}
 	for i, r := range closure.Results {
@@ -194,7 +193,7 @@ func compiledByBazel(run unitRun, top, closure *cqueryOutput, match func(file st
 		}
 		k := key{r.Target.Rule.Name, r.Configuration.Checksum}
 		if _, ok := index[k]; !ok {
-			return fmt.Errorf("%s: the closure query holds no %s in configuration %s, a top target of the step", run.Unit, k.label, k.checksum)
+			return fmt.Errorf("%s: the closure query holds no %s in configuration %s, a top target", run.Name, k.label, k.checksum)
 		}
 		if !seen[k] {
 			seen[k] = true
@@ -208,11 +207,11 @@ func compiledByBazel(run unitRun, top, closure *cqueryOutput, match func(file st
 		if compilesSrcs[rule.RuleClass] {
 			config, ok := configs[k.checksum]
 			if !ok {
-				return fmt.Errorf("%s: the output holds no configuration %s of %s", run.Unit, k.checksum, k.label)
+				return fmt.Errorf("%s: the output holds no configuration %s of %s", run.Name, k.checksum, k.label)
 			}
 			goos, goarch, cgo, err := config.goPlatform(run.GOOS, run.GOARCH)
 			if err != nil {
-				return fmt.Errorf("%s: %s: %v", run.Unit, k.label, err)
+				return fmt.Errorf("%s: %s: %v", run.Name, k.label, err)
 			}
 			ctx := goContext{GOOS: goos, GOARCH: goarch, Cgo: cgo, Tags: config.Tags, Race: config.Race}
 			for _, attr := range rule.Attribute {
@@ -226,7 +225,7 @@ func compiledByBazel(run unitRun, top, closure *cqueryOutput, match func(file st
 					}
 					ok, err := match(file, ctx)
 					if err != nil {
-						return fmt.Errorf("%s: %s: %v", run.Unit, k.label, err)
+						return fmt.Errorf("%s: %s: %v", run.Name, k.label, err)
 					}
 					if ok {
 						found(file, k.label, ctx)

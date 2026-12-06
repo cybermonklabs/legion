@@ -1,7 +1,7 @@
 # Notes for the CI router
 
 The derivations and the history of the CI router, `.github/workflows/ci.yaml`, and of how its
-`changes` job plans every required target into the shard, browser and lint jobs. Each `# why:` line of ci.yaml names the notes
+`changes` job plans the required targets for each run into shard, browser and lint jobs. Each `# why:` line of ci.yaml names the notes
 section (in this file, or in .github/ci-notes/ci-caches.md) that holds the derivation or the
 record its step, its job or its key rests on. In ci.yaml a
 comment block of at most two lines stays where it is, beside the step or key it is about, until
@@ -21,11 +21,14 @@ Then it runs `bazel run //tools/bazelci/cmd/bazel-shards -- plan` over `.github/
 
 The configuration file holds one configuration for each distinct set of flags: its runner architecture, its job (shard, browser or lint), its command (`test`, or `build` for targets that only compile), its startup flags and flags, and the target patterns of the units it was made from.
 The package doc of `tools/bazelci/cmd/bazel-shards` says what each field is.
-`plan` runs one `bazel query` for each configuration, sorts each architecture's labels and splits them over that architecture's shard entries in contiguous runs; each browser configuration goes whole to its browser job, and the lint configuration to the lint job.
-No step reads what the change touched: every required target is in the plan of every run, and the remote cache decides which of them run again (R6 of dispatch://INFRA-7803/spec).
-The plan reads no event either: the base script runs first, and its answer reaches the plan as `--base`.
+`tools/bazelci/configurations` is the one reader and schema for both `bazel-shards` and `bazel-tags`.
+`plan` queries each nonempty configuration, sorts each architecture's labels and splits them over that architecture's shard entries in contiguous runs; each browser configuration goes whole to its browser job, and the lint configurations to the lint job.
+No step reads what the change touched.
+Merge groups, full dispatches and schedules request every required target, while ordinary pull requests omit the sixteen held-back slow suites unless a lane enables one (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+`--event-name` and `--event-path` carry only that membership policy; each requested target keeps its configuration's flags, tagged filter and environment in every event, so its cache key does not change with the policy.
+The base script runs first, and its answer reaches the plan as `--base` (#the-commit-a-change-is-measured-against).
 The changes job also classifies the move-registry check as `merged-range` only for a dispatch of main, and `head` for every other run, merge groups included, and passes that normalized value as `--registry-mode`.
-Only the registry check's dedicated configuration forwards REGISTRY_MODE, so this classification changes no other target's key.
+Only the registry check's dedicated configuration forwards REGISTRY_MODE and REGISTRY_HEAD_SHA, so this classification changes no other target's key.
 A dispatch's `two-builds-previous` reaches the plan as the flag of the same name (#a-dispatch-that-names-a-previous-build).
 
 The `envoy-go-build/services` pattern set of `x86-64-build` builds cmd/dispatch and cmd/listener,
@@ -39,8 +42,63 @@ The capture workspaces under tools/bazelci/testdata stay fixtures, excluded from
 traversal by `.bazelignore` and from Gazelle by the root BUILD file.
 
 `changes` uploads the plan and its label files as the artifact `shard-plan`, kept 30 days, which every job of the plan downloads, and writes each matrix's entries (`entry`, `architecture`, `runs_on`) as its outputs `shard`, `browser` and `lint`.
-The plan prints the time each query took and their sum. The earlier 49-configuration plan took 156 s on two shared CPUs, 2 to 5 s per query; the current file holds 52 configurations, with the registry's varying inputs confined to its own query. The step keeps its 15-minute bound.
+The plan prints the time each query took and their sum.
+The earlier 49-configuration plan took 156 s on two shared CPUs, 2 to 5 s per query; the current file holds 52 configurations, with the registry's varying inputs confined to its own query.
+The step keeps its 15-minute bound.
 The job's 35 minutes hold the copy's 25, which the job that made the copy before held for it, and the plan.
+
+## A lane label turns on one slow suite on a pull request
+
+An ordinary `pull_request` run requests all configured targets except the held-back suites below.
+`.github/ci/configurations.json` maps each source job (the part before `/` in a pattern set's `from`) to its existing lane suffix.
+The plan leaves that job's pattern sets out before querying unless the event carries its `lane:<suffix>` label.
+Shared labels still requested by a fast pattern set remain in the plan, once per configuration.
+So `browser-embedder` keeps `e2e_embedder` and the `dispatch-browser-pr` step target from the fast `dispatch-browser-pr/embedder` set on every pull request, and adds the full lane's step target where `lane:dispatch_browser` or a full run requests it.
+
+| Source job | Lane label |
+| --- | --- |
+| `daemon-go` | `lane:daemon_go_tests` |
+| `dispatch-browser` | `lane:dispatch_browser` |
+| `dispatch-memory` | `lane:dispatch_memory` |
+| `dispatch-multiprocess` | `lane:dispatch_multiprocess` |
+| `dispatch-two-builds` | `lane:dispatch_two_builds` |
+| `envoy-go` | `lane:envoy_go` |
+| `envoy-go-checks` | `lane:envoy_go_checks` |
+| `envoy-go-claim-model` | `lane:envoy_go_claim_model` |
+| `envoy-go-race` | `lane:envoy_go_race` |
+| `envoy-go-race-api` | `lane:envoy_go_race_api` |
+| `envoy-go-race-docs` | `lane:envoy_go_race_docs` |
+| `envoy-infra-go` | `lane:envoy_infra_go` |
+| `envoy-smoke` | `lane:envoy_smoke` |
+| `pi-legion` | `lane:pi_legion` |
+| `step-models-chain` | `lane:step_models_chain` |
+| `test` | `lane:test` |
+
+A lane adds exactly its suite's held-back labels, not the other suites.
+Labels are read without regard to case from the run's event, at the next push, reopen or ready-for-review; adding a label alone starts no run.
+An unknown label, `full-ci` included, enables nothing.
+The target planner uses neither changed paths nor prior workflow verdicts.
+Merge groups, `workflow_dispatch` runs (including the full scratch cache drills) and main's scheduled audit request all configured targets.
+No matrix has more entries than before: six x86-64 shards, four arm64 shards, four browser entries and one lint entry.
+`dispatch-browser-pr` is no held-back suite, so an ordinary pull request's browser matrix holds the `embedder` entry.
+
+The issue-check request integration belongs at `bazel-shards`' `runPolicy.lanes`, before `plan` filters pattern sets by `held_back_suites`.
+This checkout has no head-pinned request consumer or request inputs in `ci.yaml`; it does not invent an unpinned suite input.
+The separate request-route change must retain its existing validation of the requested pull request and head, translate only the accepted suite to this map, and keep base/previous-build flags and group commands unchanged.
+Removing lane labels or restricting a manual branch run to one requested job is outside this router's current contract.
+
+## A large pull request runs its slow suites once, at the approved head
+
+`large-pr-label.yaml` labels a same-repository pull request with at least 100 changed files or 10,000 changed lines, and removes the label when it shrinks.
+The label is size metadata, not a lane: an ordinary push carrying `large-pr` still holds back the sixteen suites.
+`large-pr-lanes.yaml` runs only for an approval of a non-draft `large-pr` by an OWNER, MEMBER, COLLABORATOR or installed review App (`user.type == 'Bot'`).
+Its `lead` job follows the earliest open or passing approval run at that head, or calls `ci.yaml` when none exists.
+The called workflow keeps the `pull_request_review` event, which `bazel-shards` validates against the same trust gate before requesting all configured targets.
+The approval caller passes only LEGION_CACHE_BUCKET, LEGION_CACHE_REGION and LEGION_CACHE_READER_ROLE explicitly, with `id-token: write`; it inherits no secrets and passes no writer role.
+No ordinary review, untrusted approval or manual approval flag enables that policy.
+The independent job named `ci-ok` holds the queue from run creation and concludes as `approval / ci-ok`, or as the earlier run it follows; `.github/scripts/large-pr-lanes.sh` retains the head-specific lead/hold protocol.
+The two extra runner jobs, `lead` and the hold, keep an approval run within the 24-job bound.
+
 
 ## The shard, browser and lint jobs run the plan's entries
 
@@ -49,12 +107,17 @@ An entry's runner is the plan's `runs_on`: ubuntu-24.04 for x86-64, ubuntu-24.04
 Each job checks out, runs `.github/actions/setup-bazel`, downloads the plan and runs `bazel run //tools/bazelci/cmd/bazel-shards -- run` for its entry.
 `run` runs each configuration group of the entry, one after another, as `bazel <startup flags> <test|build> --config=ci <flags> --target_pattern_file=<label file>`, with CI_BASE_SHA in each command's environment, after it writes a dispatched previous build into `packages/envoy/scripts/dispatch-previous-build-commit.txt`; its package doc says the rest.
 A group whose command fails leaves the others to run, so one entry reports every target it holds, and the job fails at the end naming each failed group.
-Each invocation writes its build events and its compact execution log into a directory of its own, with the testlogs directory of each test result it names, and the job uploads them as `bazel-kept-<job>-<entry>-<attempt>`, kept 30 days.
+Each invocation is collected with `bep.Bundle` before the next group runs, after a failure too.
+The job uploads two artifacts, `bazel-results-<job>-<attempt>` and `bazel-cache-<job>-<attempt>`, with hidden files and 30-day retention.
+Each contains one invocation-token subdirectory per invocation, with the existing single-invocation layout and UUID pairing.
+The results root holds the job's cumulative request record once, as `s3-requests.jsonl`.
+A collection error fails the job but leaves later configuration groups to run.
 In an audit-mode run (the `schedule` event, or a dispatch whose `audit` input is true) every command adds `--config=audit` (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
 The lint job runs more steps: the `--runner-worker` case of `.github/scripts/gh-read.test.sh`, which reads the job's start off the real Runner.Worker, and a Bazel test has none among its parents, and on a pull request the quality report's steps (#the-quality-report-in-the-lint-job).
 Each job ends with the ci-ok-report step (#ci-oks-classes-are-read-off-each-jobs-if).
 
-The limits: a shard's 90 minutes hold a cold entry, which runs its share of every configuration of its architecture one group after another; a browser job's 75 hold the `alone` entry's four exclusive targets at the 18 minutes each held on a runner of its own; lint's 30 hold the 10.3 minutes its Bazel steps took at most on green pull-request runs and the quality report, which ends 3 minutes before the job's limit.
+Shard and browser jobs end within 60 minutes, the reader role's one-hour session.
+Lint keeps its 30-minute limit, including the quality report, which ends three minutes before that limit.
 The issue's replay measures what each entry takes cold and warm (dispatch://INFRA-7803/spec, R10).
 
 ## What the lint job runs
@@ -100,7 +163,8 @@ Until INFRA-8065's `bazel/go/services-kept.txt` lands, a shard starts these serv
 ## The browser-report job
 
 `browser-report` needs `shard` and `browser`, and merges the blob reports of the browser targets that ran.
-A target writes its blob report under its test outputs, which the job's kept test logs carry, so `browser-report` downloads the kept test logs of the entries that run browser targets, `bazel-kept-shard-x86-64-*` and `bazel-kept-browser-*`, and runs `bazel run //packages/dispatch:e2e_report_merge` over them.
+A target writes its blob report under its test outputs, which its bundle preserves with its target association.
+`browser-report` downloads `bazel-results-shard-x86-64-*` and `bazel-results-browser-*`, and runs `bazel run //packages/dispatch:e2e_report_merge` over them.
 That target takes the newest attempt of each target's blob report, merges them, reads two readings, the flake rate and the row durations, and fails on a failed row (.github/ci-notes/dispatch-browser.md#the-report-of-a-runs-browser-targets); the job uploads the merged report as `browser-report-<attempt>` and installs no tool, since the target holds the pinned Bun and `@bun_deps`' install.
 A target the cache served brings its kept outputs only where its served result does, so a run whose every browser target was served with none has nothing to merge, and the job says so and succeeds.
 A failed row failed its target too, so the job gates nothing the targets do not; ci-ok judges the shard and browser jobs themselves.
@@ -109,13 +173,13 @@ Its 10 minutes hold Bazel's setup, the two downloads and the merge, which the re
 
 ## The router: every check a pull request or the merge queue runs
 
-A pull request's run and a merge group's run start these jobs, and no job is selected by what the change touched:
+The router starts these jobs subject to the plan's membership policy, and no target is selected by what the change touched:
 
 | Job | Jobs started | Runner | What it does |
 | --- | --- | --- | --- |
 | `changes` | 1 | arm64 | the image copy and the shard plan (#what-the-changes-job-does-the-image-copy-and-the-shard-plan) |
 | `shard` | at most 10 | the entry's | the plan's shard entries (#the-shard-browser-and-lint-jobs-run-the-plans-entries) |
-| `browser` | 4 | x86-64 | the plan's browser entries |
+| `browser` | 1 to 4 | x86-64 | the plan's browser entries |
 | `lint` | 1 | arm64 | the plan's lint entry and the Runner.Worker case |
 | `browser-report` | 1 | arm64 | the merged browser report (#the-browser-report-job) |
 | `priority-conflicts` | 1 | arm64 | #why-a-change-that-conflicts-with-a-priority-pull-request-fails |
@@ -183,7 +247,7 @@ The browser jobs run on x86-64, since the browser targets run Playwright's brows
 
 ## Why the router runs on these events and no others
 
-No `paths:`: every change starts this workflow, and every run plans every required target. No `branches:`
+No `paths:`: every change starts this workflow, and run policy alone holds back the sixteen slow suites on ordinary pull requests. No `branches:`
 on pull_request: a pull request on any base is tested. No `edited`: a title or body edit starts
 no run (pr-title.yaml checks those). `ready_for_review` starts the run a draft skipped. No
 `closed`: tests-closed.yaml cancels a closed pull request's run
@@ -205,8 +269,8 @@ naming the release before that one as the two-build tests' previous build
 `schedule` starts one run a day at main's tip in the daily audit mode
 (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), and a
 dispatch whose `audit` input is true runs in that mode too.
-No workflow calls this file. Its three inputs, `migration-base`, `two-builds-previous` and
-`audit`, are a dispatch's.
+`large-pr-lanes.yaml` calls this file at a trusted approval of a large pull request, preserving its `pull_request_review` event and requesting all configured targets.
+Its three inputs, `migration-base`, `two-builds-previous` and `audit`, remain dispatch inputs.
 
 ## The daily run: every job a merge group can run, at main's tip
 
@@ -214,14 +278,16 @@ The `schedule` trigger starts this workflow once a day. GitHub starts a schedule
 latest commit of the default branch, main, with main's copy of this file: a schedule starts from
 the default branch alone (GitHub's "Events that trigger workflows", `schedule`), so a change to
 the trigger, or to what a scheduled run selects, takes effect once it is on main, and no pull
-request's run shows it. The trigger is this file's, and no workflow of its own calls this one: the
-deployment reads the scheduled runs by workflow file and event.
+request's run shows it. The trigger is this file's: the deployment reads the scheduled runs by workflow file and event.
 
 What it runs, and why. The scheduled run runs every job with `--config=ci --config=audit`:
 In the audit configuration, which `.bazelrc` defines, `build:audit --noremote_accept_cached` and `test:audit --nocache_test_results` make
 every action run again and read no result from a cache, so a test whose cached pass rests on an
 input its key does not hold runs again within a day of the change that broke it. A dispatch whose
 `audit` input is true runs the same mode on its ref.
+After their invocations, every shard, browser and lint entry runs `bazel-cache daily` against its results root, including after a failed group or collection.
+This comparison does not depend on whether setup-bazel enabled the remote reader.
+An unavailable cache must fail the audit: the daily command's existing required-identifier, credential and bucket-read failures remain failures, not skipped comparisons.
 What it does not run: cancel-started, which cancels the runs of the groups the queue replaced,
 while a scheduled run replaces none.
 
@@ -272,7 +338,7 @@ check-workflow-files.sh rule 16 holds its name and its `if:`
 `.github/scripts/workflow_paths.py#MERGE_GROUP_CHECK_JOB_IF`).
 
 A scheduled run uploads each job's build events, execution logs and test logs as
-`bazel-kept-<job>-<entry>-<attempt>` (#the-shard-browser-and-lint-jobs-run-the-plans-entries),
+`bazel-results-<job>-<attempt>` and `bazel-cache-<job>-<attempt>` (#the-shard-browser-and-lint-jobs-run-the-plans-entries),
 and its shard plan as `shard-plan`, which say what each job ran.
 
 ## A dispatch that names a previous build
@@ -390,8 +456,8 @@ cancel-started (`actions: write`, the cancel), and private-names and changelog-f
 
 ci-ok holds every job CI_OK_EXEMPT does not name to success, and no list beside the jobs names
 them: ci-ok-classes.jq reads each job's own `if:`, and a job whose `if:` tests no output of
-`changes` is in its always-run list. No output of `changes` selects a job: `changes` plans every
-required target into the shard, browser and lint jobs, and the remote cache, not a selection,
+`changes` is in its always-run list. No output of `changes` selects a job: `changes` plans the
+run's requested targets into the shard, browser and lint jobs, and the remote cache, not a selection,
 decides which targets run again. So a job whose `if:` tests an output of `changes`, for 'true' or
 for not, is in no class, and ci-ok.sh fails its result.
 The ci-ok job's "Read ci-ok's classes off each job's condition" step reads the list out of this
@@ -911,14 +977,14 @@ After the Bun halves it proves the other arm64 rows the same way: crane-aarch64,
 
 ## The browser suite's targets in this router
 
-Every browser row of the Dispatch suite runs in a Bazel target of `packages/dispatch/BUILD.bazel`, which this router requests in every run as it requests every other target, and the remote cache decides which run.
+Every browser row of the Dispatch suite runs in a Bazel target of `packages/dispatch/BUILD.bazel`; full runs request them all, while ordinary pull requests hold back the full suite unless `lane:dispatch_browser` enables it, and keep `e2e_embedder` through the fast `dispatch-browser-pr/embedder` set.
 The x86-64 shard entries hold the full lane's six shard legs (configuration `x86-64-browser-full`), and the `browser` job's four entries hold the alone, multiprocess, embedder and visual legs (configurations `browser-alone`, `browser-multiprocess`, `browser-embedder` and `browser-visual`).
 No step of those jobs builds, places or starts anything for a leg: each target holds the Go binaries and the dashboard it serves, places them in the checkout, starts its stacks' Postgres and a shard leg's file store from pinned images, and writes its reports under its test outputs, which the job's kept test logs carry (.github/ci-notes/dispatch-browser.md#what-a-browser-target-runs).
 The `browser-report` job merges what the targets that ran wrote (#the-browser-report-job).
 
 There is one lane in a run: the full lane, which holds every row the pull-request lane and the reference rows held.
 Those two lanes have no targets (the plan of dispatch://INFRA-7803, departure 6).
-A pull request and a merge group request the same browser targets, and the cache serves a target whose inputs have not changed.
+A requested browser target keeps the same configuration and cache key on a pull request and a merge group.
 `.github/workflows/dispatch-browser.yaml` is no longer called from here: `dispatch-browser-nightly.yaml` calls it to run the same targets with the same configurations' flags at night, with no cache (.github/ci-notes/dispatch-browser.md#the-nightly-full-lane).
 
 ## The gorilla/websocket hold
@@ -2031,11 +2097,13 @@ The job only reads it: the upload job after the run copies the job's new entries
 
 Which job reads it:
 
-- A job reads it when it builds or tests (neither `restore-cache` nor `restore-disk-cache` is `'false'`), its run is no fork's (the pull request's head repository is this repository, or the run has no pull request), and its environment holds `LEGION_CACHE_BUCKET`.
+- A job reads it when it builds or tests, its run is not from a fork, and all three reader identifiers are set.
 
-- The caller's workflow sets `LEGION_CACHE_BUCKET` once, in its top-level `env:`, from the repository's secret of that name: it is the one value of the cache a job reads, so a move of it from a secret to a variable is one edit there.
+- The workflow reads `LEGION_CACHE_BUCKET`, `LEGION_CACHE_REGION` and `LEGION_CACHE_READER_ROLE` from the repository's identifier secrets into its environment.
+  A trusted workflow caller passes only those three secrets explicitly.
 
-- A fork's run gets no secret, and a job whose environment leaves the value empty, a fork's among them, prints one line, `setup-bazel: no remote cache: <why>`, starts nothing, writes no remote line and fails no step: every target it asks for runs.
+- A fork or a missing identifier prints `setup-bazel: no remote cache: <why>`, starts no reader and writes no remote configuration.
+  Outside audit mode, the job runs every requested target and fails no step for that absence.
 
 - `.github/actions/setup-bazel/remote-cache.sh decide` makes that choice, and `remote-cache.test.sh` beside it holds each case.
 
@@ -2045,14 +2113,32 @@ How it reads it:
 
 - `--storage_mode=uncompressed` keeps each entry as Bazel sent it, and `--num_uploaders=0` makes the job's bazel-remote write nothing to the bucket.
 
-- The sign-in to the bucket and bazel-remote's flags for the bucket's provider go in the place `remote-cache.sh start` marks, and the issue's spec gives the provider's setup.
-  Until they land, bazel-remote serves the job from its own directory alone, empty at the job's start, so every target runs.
+- The pinned `aws-actions/configure-aws-credentials` action assumes the reader role with the job's OIDC token.
+  It takes the region from its identifier secret and requests a 3600-second session.
+  Each reader job grants `id-token: write` and ends within 60 minutes.
 
-- A credentials file that sign-in writes stays out of the workspace: the root package's `glob(["**"])` would hold it under a new name in each run, and every target that holds `//:tree` would miss.
+- setup-bazel builds `bazel-cache` and `bazel-s3proxy` together as Bazel targets once per job, before starting the reader.
+  It discovers their executable paths with `bazel info execution_root` and `bazel cquery --output=files`, before the build.
+  It exposes both executables through `$RUNNER_TEMP/bazel-ci-bin` and uses the built bundle command to collect that build's native invocation as `helpers-0000`.
+  The setup action's `job` input includes the matrix identity so this invocation belongs to the same artifact pair as the job's other invocations.
+  It starts `bazel-s3proxy` before bazel-remote, which sends HTTP through that local proxy with `--s3.disable_ssl`.
+  The proxy forwards each request to S3 over HTTPS and records it through `s3record`, without bucket, role or credential values.
 
-- The step waits up to 30 s for the gRPC port to answer and fails, naming the cause, when it does not: something already answers on the port, bazel-remote exited (its log is printed), or the port did not answer in time.
+- bazel-remote uses `--s3.auth_method=access_key`, the region and bucket identifiers, and `--s3.endpoint=s3.us-east-1.amazonaws.com`.
+  The three temporary AWS credentials reach it only as `BAZEL_REMOTE_S3_ACCESS_KEY_ID`, `BAZEL_REMOTE_S3_SECRET_ACCESS_KEY` and `BAZEL_REMOTE_S3_SESSION_TOKEN`.
+  A dispatch whose `GITHUB_REF_NAME` starts with `scratch/` uses `--s3.prefix=scratch`.
+  Every other run uses the shared prefix, matching the uploader's namespace rule.
 
-- It then prints `setup-bazel: remote cache bazel-remote <version> at grpc://127.0.0.1:9092 …`, the line a job's log shows the cache by; bazel-remote's own log is `$RUNNER_TEMP/bazel-remote.log`, and its process id is in `$RUNNER_TEMP/bazel-remote.pid`.
+- Startup waits up to 30 seconds for each owned process.
+  A failed start adds no remote configuration and stops both owned processes.
+  Provider logs are not printed or uploaded because bazel-remote includes the bucket in its startup log.
+
+- The action's `request-records` output names `$RUNNER_TEMP/bazel-s3-requests`.
+  The proxy's file there is `s3-requests.jsonl`. The daily comparison writes into that same directory.
+  An `always()` step stops bazel-remote, then drains the proxy, before collecting those records once at the results root.
+  Cleanup checks each PID's process start time and signals no unrelated process.
+  A forced shutdown fails cleanup, but cleanup still attempts both owned processes.
+  `finish` preserves and collects the partial request record before returning that failure.
 
 The lines it adds to `~/.bazelrc`, each `common` so every command that takes it reads it:
 
@@ -2061,7 +2147,7 @@ The lines it adds to `~/.bazelrc`, each `common` so every command that takes it 
 | `--remote_cache=grpc://127.0.0.1:9092` | the job's own bazel-remote |
 | `--remote_upload_local_results=false` | the job writes nothing to the cache; the upload job does |
 | `--remote_download_minimal` | a served action's outputs stay in the cache unless a later action reads them |
-| `--remote_download_regex=.*testlogs/.*` | a served test's reports still land under bazel-testlogs for the job's steps. These include the log named `test.log`. They also include the JUnit report named `test.xml` and the test's undeclared outputs. |
+| `--remote_download_regex=.*testlogs/.*` | a served test's log (`test.log`), JUnit report (`test.xml`) and undeclared outputs still reach bazel-testlogs, where the job reads them |
 | `--remote_timeout=10s` | a read the bucket does not answer ends within it; Bazel 8.9.0's default is 60 s |
 | `--remote_retries=1` | one retry of a read; the default is 5 |
 | `--remote_retry_max_delay=1s` | the wait before that retry |

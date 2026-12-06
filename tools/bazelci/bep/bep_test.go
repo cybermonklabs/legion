@@ -240,3 +240,37 @@ func TestReportReferencesWithSameNameStayDistinct(t *testing.T) {
 		t.Errorf("test.log copies: %v, want one per attempt", paths)
 	}
 }
+
+func TestInvocationSetupRejectsNegativeAndOverflowingMilliseconds(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{"-1", "-9223372036854775808", "9223372036855", "9223372036854775807", "9223372036854775808"} {
+		for _, encoded := range []string{value, `"` + value + `"`} {
+			stream := `{"id":{"buildMetrics":{}},"buildMetrics":{"timingMetrics":{"actionsExecutionStartInMs":` + encoded + `}}}`
+			if s, err := bep.Read(strings.NewReader(stream)); err == nil || s != nil {
+				t.Fatalf("invalid setup %s produced usable measurements: stream %v, error %v", encoded, s, err)
+			}
+		}
+	}
+}
+
+func TestInvocationSetupAcceptsZeroAndLargestRepresentableMilliseconds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{"0", 0},
+		{"9223372036854", 9223372036854 * time.Millisecond},
+	} {
+		for _, encoded := range []string{tc.value, `"` + tc.value + `"`} {
+			stream := `{"id":{"buildMetrics":{}},"buildMetrics":{"timingMetrics":{"actionsExecutionStartInMs":` + encoded + `}}}`
+			s, err := bep.Read(strings.NewReader(stream))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.ActionsStart == nil || *s.ActionsStart != tc.want {
+				t.Fatalf("valid setup %s: got %v, want %v", encoded, s.ActionsStart, tc.want)
+			}
+		}
+	}
+}

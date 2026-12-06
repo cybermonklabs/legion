@@ -487,6 +487,34 @@ harness_test(
     ],
 )
 
+# Merge real browser blobs from packed invocation manifests, including served reports and retries.
+go_srcs(
+    name = "browser_report_go_srcs",
+    deps = ["//tools/bazelci/bep"],
+)
+
+harness_test(
+    name = "dispatch_browser_report_test",
+    src = "dispatch-browser-report.test.sh",
+    checkout = True,
+    data = [
+        "dispatch-browser-reading-flake-rate.sh",
+        "dispatch-browser-reading-row-durations.sh",
+        "dispatch-browser-report.sh",
+        "testdata/browser-report/report_test.go",
+        ":browser_report_go_srcs",
+        "//:go_work",
+        "//tools/bazelci:browser_report_fixtures",
+    ],
+    tags = ["no-sandbox"],
+    tools = [
+        "bazel_cache",
+        "bun",
+        "bun_checkout",
+        "go",
+    ],
+)
+
 # Job test: the daemon API contract number check.
 harness_test(
     name = "check_daemon_api_contract_test",
@@ -567,6 +595,19 @@ harness_test(
         "runner-shutdown.sh",
         "test-lib.sh",
         "//:.github/workflows/ci.yaml",
+    ],
+)
+
+# The trusted large-PR label, approval deduplication and head-specific verdict hold.
+harness_test(
+    name = "large_pr_lanes_test",
+    src = "large-pr-lanes.test.sh",
+    data = [
+        "gh-read.sh",
+        "large-pr-lanes.sh",
+        "test-lib.sh",
+        "//:.github/workflows/large-pr-label.yaml",
+        "//:.github/workflows/large-pr-lanes.yaml",
     ],
 )
 

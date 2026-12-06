@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/tools/bazelci/configurations"
 )
 
 // fakeQuery answers each expression from a table and counts the calls; an expression the table
@@ -95,23 +97,23 @@ func sampleConfigurations(t *testing.T, root string) (string, map[string][]targe
 	if err := os.WriteFile(filepath.Join(root, "ci", "jobs", "BUILD.bazel"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	file := configurationsFile{Configurations: []configuration{
+	file := configurations.File{Configurations: []configurations.Configuration{
 		{Name: "x86-64", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{},
-			PatternSets: []patternSet{{From: "a/a", Patterns: []string{"//pkg/a/...", "-//pkg/a/skip:all"}}, {From: "b/b", Patterns: []string{"//pkg/shared:shared_test"}}}},
+			PatternSets: []configurations.PatternSet{{From: "a/a", Patterns: []string{"//pkg/a/...", "-//pkg/a/skip:all"}}, {From: "b/b", Patterns: []string{"//pkg/shared:shared_test"}}}},
 		{Name: "x86-64-timeout-900", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=900"},
-			PatternSets: []patternSet{{From: "c/c", Patterns: []string{"//pkg/c/...", "//pkg/shared:shared_test"}}}},
+			PatternSets: []configurations.PatternSet{{From: "c/c", Patterns: []string{"//pkg/c/...", "//pkg/shared:shared_test"}}}},
 		{Name: "x86-64-build", Architecture: "x86-64", Job: "shard", Command: "build", Flags: []string{},
-			PatternSets: []patternSet{{From: "d/compile-only", Patterns: []string{"//pkg/d:d_benchdb_build", "//pkg/d"}}, {From: "d/wild", Patterns: []string{"//pkg/d2/..."}}}},
+			PatternSets: []configurations.PatternSet{{From: "d/compile-only", Patterns: []string{"//pkg/d:d_benchdb_build", "//pkg/d"}}, {From: "d/wild", Patterns: []string{"//pkg/d2/..."}}}},
 		{Name: "arm64-memory", Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{"--config=memory"}, Tag: "memory", StartupFlags: []string{"--host_jvm_args=-Xmx1g"},
-			PatternSets: []patternSet{{From: "e/e", Patterns: []string{"//pkg/tagged:tagged_test", "//ci/jobs:e_steps"}}}},
+			PatternSets: []configurations.PatternSet{{From: "e/e", Patterns: []string{"//pkg/tagged:tagged_test", "//ci/jobs:e_steps"}}}},
 		{Name: "arm64", Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{}, RunUnder: ".github/scripts/race_memory.py",
-			PatternSets: []patternSet{{From: "f/f", Patterns: []string{"//pkg/f/..."}}}},
+			PatternSets: []configurations.PatternSet{{From: "f/f", Patterns: []string{"//pkg/f/..."}}}},
 		{Name: "browser-alone", Architecture: "x86-64", Job: "browser", BrowserJob: "alone", Command: "test", Flags: []string{"--test_env=LANG=C.UTF-8"},
-			PatternSets: []patternSet{{From: "dispatch-browser/alone", Patterns: []string{"//web:alone_a", "//web:alone_b"}}}},
+			PatternSets: []configurations.PatternSet{{From: "dispatch-browser/alone", Patterns: []string{"//web:alone_a", "//web:alone_b"}}}},
 		{Name: "browser-embedder", Architecture: "x86-64", Job: "browser", BrowserJob: "embedder", Command: "test", Flags: []string{},
-			PatternSets: []patternSet{{From: "dispatch-browser/embedder", Patterns: []string{"//web:embedder"}}, {From: "dispatch-browser-pr/embedder", Patterns: []string{"//web:embedder"}}}},
+			PatternSets: []configurations.PatternSet{{From: "dispatch-browser/embedder", Patterns: []string{"//web:embedder"}}, {From: "dispatch-browser-pr/embedder", Patterns: []string{"//web:embedder"}}}},
 		{Name: "lint", Architecture: "arm64", Job: "lint", Command: "test", Flags: []string{},
-			PatternSets: []patternSet{{From: "lint/go-notices", Patterns: []string{"//ci/jobs:lint_steps"}}, {From: "lint steps", Patterns: []string{"//ci/checks:all", "//ci/checks:named_check"}}}},
+			PatternSets: []configurations.PatternSet{{From: "lint/go-notices", Patterns: []string{"//ci/jobs:lint_steps"}}, {From: "lint steps", Patterns: []string{"//ci/checks:all", "//ci/checks:named_check"}}}},
 	}}
 	path := filepath.Join(root, "configurations.json")
 	writeJSON(t, path, file)
@@ -137,7 +139,7 @@ func sampleConfigurations(t *testing.T, root string) (string, map[string][]targe
 		case "lint":
 			got = []target{{Label: "//ci/jobs:lint_steps"}, {Label: "//ci/checks:named_check", Manual: true}, {Label: "//ci/checks:other_check", Manual: true}}
 		}
-		answers[c.expression()] = got
+		answers[c.Expression()] = got
 	}
 	return path, answers
 }
@@ -186,7 +188,7 @@ func TestPlanListsEveryLabelOnce(t *testing.T) {
 
 	// What the plan must hold: each configuration's labels, less the manual targets that only a
 	// wildcard matches.
-	file, err := readConfigurations(configs)
+	file, err := configurations.Read(configs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +199,7 @@ func TestPlanListsEveryLabelOnce(t *testing.T) {
 	}
 	want := map[[2]string]bool{}
 	for _, c := range file.Configurations {
-		for _, tg := range answers[c.expression()] {
+		for _, tg := range answers[c.Expression()] {
 			if key := [2]string{c.Name, tg.Label}; !wildcardManual[key] {
 				want[key] = true
 			}
@@ -228,7 +230,7 @@ func TestPlanListsEveryLabelOnce(t *testing.T) {
 		}
 	}
 
-	byName := map[string]configuration{}
+	byName := map[string]configurations.Configuration{}
 	for _, c := range file.Configurations {
 		byName[c.Name] = c
 	}
@@ -316,11 +318,9 @@ func lessPair(a, b [2]string) bool {
 	return a[1] < b[1]
 }
 
-// TestPlanReadsNoEventInput: the plan is the same whatever event, ref, commit or dispatch input the
-// environment of a GitHub run names. Its base and registry mode reach it only as flags, normalized
-// before Bazel runs: a pull-request run, a merge-group run and a dispatch of the same commit plan
-// the same keys where those inputs agree.
-func TestPlanReadsNoEventInput(t *testing.T) {
+// TestPlanBaseAndPreviousUseExplicitInputs: event policy cannot override the checked-out commit
+// or the base and registry mode given as flags. Ambient GitHub inputs do not affect those keys.
+func TestPlanBaseAndPreviousUseExplicitInputs(t *testing.T) {
 	root, commits := gitRepo(t, "older", "base", "head")
 	configs, answers := sampleConfigurations(t, root)
 	event := filepath.Join(t.TempDir(), "event.json")
@@ -461,26 +461,26 @@ func TestShardPlanRoundTrip(t *testing.T) {
 // before any query, with the reason.
 func TestPlanRefusesABadConfiguration(t *testing.T) {
 	root, _ := gitRepo(t, "base", "head")
-	good := configuration{Name: "arm64", Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{}, PatternSets: []patternSet{{From: "a/a", Patterns: []string{"//a:all"}}}}
+	good := configurations.Configuration{Name: "arm64", Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{}, PatternSets: []configurations.PatternSet{{From: "a/a", Patterns: []string{"//a:all"}}}}
 	for _, c := range []struct {
 		why    string
-		change func(*configuration)
+		change func(*configurations.Configuration)
 	}{
-		{"names no architecture of a runner", func(c *configuration) { c.Architecture = "riscv" }},
-		{"runs bazel", func(c *configuration) { c.Command = "run" }},
-		{"is no job", func(c *configuration) { c.Job = "nightly" }},
-		{"is no browser job", func(c *configuration) { c.Job, c.BrowserJob = "browser", "mobile" }},
-		{"names no target", func(c *configuration) { c.PatternSets = nil }},
-		{"takes its value from the workflow", func(c *configuration) { c.Flags = []string{"--test_env=X=${{ github.sha }}"} }},
-		{"names a filter and a tag", func(c *configuration) { c.Tag, c.Flags = "memory", []string{"--test_filter=^(TestA)$"} }},
-		{"is no tag a configuration may run alone", func(c *configuration) { c.Tag = "demo" }},
-		{"starts with a subtraction", func(c *configuration) { c.PatternSets[0].Patterns = []string{"-//a:b"} }},
+		{"names no architecture of a runner", func(c *configurations.Configuration) { c.Architecture = "riscv" }},
+		{"runs bazel", func(c *configurations.Configuration) { c.Command = "run" }},
+		{"is no job", func(c *configurations.Configuration) { c.Job = "nightly" }},
+		{"is no browser job", func(c *configurations.Configuration) { c.Job, c.BrowserJob = "browser", "mobile" }},
+		{"names no target", func(c *configurations.Configuration) { c.PatternSets = nil }},
+		{"takes its value from the workflow", func(c *configurations.Configuration) { c.Flags = []string{"--test_env=X=${{ github.sha }}"} }},
+		{"names a filter and a tag", func(c *configurations.Configuration) { c.Tag, c.Flags = "memory", []string{"--test_filter=^(TestA)$"} }},
+		{"is no tag a configuration may run alone", func(c *configurations.Configuration) { c.Tag = "demo" }},
+		{"starts with a subtraction", func(c *configurations.Configuration) { c.PatternSets[0].Patterns = []string{"-//a:b"} }},
 	} {
 		bad := good
-		bad.PatternSets = []patternSet{{From: "a/a", Patterns: []string{"//a:all"}}}
+		bad.PatternSets = []configurations.PatternSet{{From: "a/a", Patterns: []string{"//a:all"}}}
 		c.change(&bad)
 		path := filepath.Join(t.TempDir(), "configurations.json")
-		writeJSON(t, path, configurationsFile{Configurations: []configuration{bad}})
+		writeJSON(t, path, configurations.File{Configurations: []configurations.Configuration{bad}})
 		q := &fakeQuery{}
 		var stdout, stderr bytes.Buffer
 		status := runWith([]string{"plan", "--root", root, "--configurations", path, "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: q.query})
@@ -489,15 +489,15 @@ func TestPlanRefusesABadConfiguration(t *testing.T) {
 		}
 	}
 	path := filepath.Join(t.TempDir(), "configurations.json")
-	writeJSON(t, path, configurationsFile{Configurations: []configuration{good, good}})
+	writeJSON(t, path, configurations.File{Configurations: []configurations.Configuration{good, good}})
 	var stdout, stderr bytes.Buffer
 	if status := runWith([]string{"plan", "--root", root, "--configurations", path, "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: (&fakeQuery{}).query}); status != 2 {
 		t.Errorf("two configurations of one name: exit %d, want 2", status)
 	}
 	// A configuration whose query gives no target fails the run: a pattern that names nothing is a
 	// mistake, never an empty job.
-	writeJSON(t, path, configurationsFile{Configurations: []configuration{good}})
-	q := &fakeQuery{answers: map[string][]target{good.expression(): nil}}
+	writeJSON(t, path, configurations.File{Configurations: []configurations.Configuration{good}})
+	q := &fakeQuery{answers: map[string][]target{good.Expression(): nil}}
 	if status := runWith([]string{"plan", "--root", root, "--configurations", path, "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: q.query}); status != 1 {
 		t.Errorf("a configuration of no target: exit %d, want 1", status)
 	}

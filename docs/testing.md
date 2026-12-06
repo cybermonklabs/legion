@@ -26,10 +26,22 @@ The macros add the `package_fields` of the root and of each workspace the target
 So a `scripts` change in one workspace's manifest leaves the action key of each Bun target of another workspace the same, and a run that reads the cache serves that target from it; a change to a read field runs each target that installs from it.
 CI's change selection (bazel-diff) still reaches each target that holds that workspace's `package_fields`, since the field rule's input is the whole manifest.
 A target that reads more of another manifest holds it whole and says why in `WHOLE_MANIFEST_READS` of `.github/scripts/ci-bazel-jobs.test.sh`, whose `lock-inputs` case holds these rules; a target whose command runs `bun pm pack` holds `//:bun_workspace_fields`, since the pack loads every workspace the root manifest lists and refuses a missing one, and so does a target that reads the install fields of every manifest (the root's `catalog` among them); and a target that stands for an install outside Bazel (a CI job's step, an image build) holds `//:bun_frozen_install_inputs`, every manifest whole.
-Each Go file of the modules the root `go.work` uses compiles in a target that a unit of CI builds or tests, its tagged and its other platforms' files too: `go run ./tools/bazelci/cmd/bazel-tags` from the root prints each file that none compiles.
-It reads the units (`bazel/bazel-select.sh units`), `bazel cquery` of their targets in each configuration their steps use, and `tools/bazelci/cmd/bazel-tags/hostgo.json`, the targets whose own command compiles Go with the host go (the `go vet` targets, the forced-order runs, a test's cross builds); a new such target gets an entry there.
+Each Go file of the modules the root `go.work` uses must compile in a required CI target, including tagged and other-platform files.
+From the root, `go run ./tools/bazelci/cmd/bazel-tags` prints each file that no required target compiles.
+It reads `.github/ci/configurations.json`, or the file given by `-configurations`, and inventories every full merge-group configuration.
+This includes suites held back from pull requests.
+It uses each configuration's target sets, build or test command, flags and runner architecture.
+Configured `bazel cquery` edges supply build tags, platforms and transitions.
+A wildcard-only manual target proves no coverage unless a requested target depends on it.
+A configuration that names the manual target requests it, as `bazel-shards plan` does.
+The command also reads `tools/bazelci/cmd/bazel-tags/hostgo.json` for targets that compile Go with the host go.
+These include the `go vet` targets, forced-order runs and a test's cross builds.
+A new such target needs an entry there, and a required configuration must request its target.
 An entry is a copy of its target's command, kept equal to it by hand: a change to that command changes the entry too.
-A file that only a tag no unit's configuration sets compiles gets a compile-only target: a `go_test_part` of its package's tests built under a transition (`race = "on"`, `gotags`), tagged `manual`, which `envoy-go-build`'s `compile-only` unit builds and no unit runs, so a unit whose patterns hold its package subtracts it.
+A file that only another build tag compiles gets a compile-only `go_test_part` target under a transition (`race = "on"`, `gotags`).
+Tag it `manual` and name it in a required build configuration, such as `x86-64-build`.
+`-list <file>` writes each Go file, its constraint, configuration name, compiling target and compile context, or `NONE`.
+`-without <target>` omits that target's host-Go entries to expose files that only those entries compile.
 A file that only another platform builds gets a cross `go vet` target, as `//packages/envoy:go_vet_windows` is.
 `go run ./tools/bazelci/cmd/bazel-goversions` prints each module that a shipped binary's recipe links at another version than the one Bazel builds and tests with.
 A target that fetches at its own run time (one that runs the host `go`, starts a container image or downloads anything as it runs) is listed in `bazel/fetch/targets.json`, which gives it a marker of `@cache_fetch_drill` through its macro, so the upstream outage drill can force it to run (`bazel/fetch/repositories.bzl`); `//tools/bazelci/fetch:fetch_test` holds the list's exceptions to the eight R13 names, and `.github/ci-notes/ci-caches.md#the-bazel-input-fills` says which cache serves what it fetches.

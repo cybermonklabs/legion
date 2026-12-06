@@ -241,7 +241,7 @@ func TestIndexRowRoundTrip(t *testing.T) {
 	}
 	want := row{
 		Schema: rowSchema, InputKey: key, Digest: s.Digest.Hash, DigestSize: s.Digest.SizeBytes, Status: statusFailure,
-		Target: "//:flaky_test", Shard: 1, BazelRun: 1, Run: 501, Attempt: 1, Job: "shard-x64-0", Invocation: "flip-fail-0000",
+		Target: "//:flaky_test", Shard: 1, BazelRun: 1, Run: 501, Attempt: 1, Job: "shard-flip-fail", Invocation: "flip-fail-0000",
 		InvocationID: a.Manifest.Origin.BazelUUID, HeadSHA: h.gh.runs[501]["head_sha"].(string),
 	}
 	if got != want {

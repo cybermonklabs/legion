@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/tools/bazelci/configurations"
 )
 
 // shardPlan is the file plan writes: the package doc says what each field is.
@@ -64,6 +66,8 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 	base := flags.String("base", "", "the base of the base-reading checks: the commit .github/scripts/edited-migrations-base.sh printed in the changes job")
 	registryMode := flags.String("registry-mode", "", "head, or merged-range only for a dispatch of main: the normalized mode of tools/moves/registry's TestRegistryMoves")
 	previous := flags.String("two-builds-previous", "", "a dispatch's two-builds-previous: the commit or tag the two-build tests take as the previous build")
+	eventName := flags.String("event-name", "", "the GitHub event: pull_request holds back slow suites, trusted large-PR approvals and full runs include them")
+	eventPath := flags.String("event-path", "", "the GitHub event payload, required for pull_request and pull_request_review")
 	root := flags.String("root", defaultRoot(), "the root of the checkout")
 	bazel := flags.String("bazel", "bazel", "the Bazel command the queries run")
 	if err := flags.Parse(args); err != nil {
@@ -81,7 +85,12 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 		fmt.Fprintf(stderr, "bazel-shards plan: takes --registry-mode head or --registry-mode merged-range, not %q\n%s", *registryMode, usage)
 		return 2
 	}
-	file, err := readConfigurations(fromWorkingDirectory(*configs))
+	file, err := configurations.Read(fromWorkingDirectory(*configs))
+	if err != nil {
+		fmt.Fprintf(stderr, "bazel-shards plan: %v\n", err)
+		return 2
+	}
+	policy, err := readRunPolicy(*eventName, *eventPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "bazel-shards plan: %v\n", err)
 		return 2
@@ -101,6 +110,7 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 		base:         *base,
 		registryMode: *registryMode,
 		previous:     *previous,
+		policy:       policy,
 	}, d, stderr)
 	if err == nil {
 		err = writePlan(fromWorkingDirectory(*out), p)
@@ -129,10 +139,11 @@ type planOptions struct {
 	base         string         // the commit --base names
 	registryMode string
 	previous     string
+	policy       runPolicy
 }
 
 // plan reads git, queries each configuration and splits the labels into the jobs' entries.
-func plan(file *configurationsFile, opts planOptions, d deps, log io.Writer) (*shardPlan, error) {
+func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*shardPlan, error) {
 	head, err := gitOutput(opts.root, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		return nil, err
@@ -152,8 +163,26 @@ func plan(file *configurationsFile, opts planOptions, d deps, log io.Writer) (*s
 	flagsOf := map[string][]string{}
 	var total time.Duration
 	for i, c := range file.Configurations {
+		selected := c
+		filtered := false
+		for n, set := range c.PatternSets {
+			job, _, _ := strings.Cut(set.From, "/")
+			lane := file.HeldBackSuites[job]
+			if opts.policy.pullRequest && lane != "" && !opts.policy.lanes[lane] {
+				if !filtered {
+					selected.PatternSets = slices.Clone(c.PatternSets[:n])
+					filtered = true
+				}
+				fmt.Fprintf(log, "bazel-shards: %s (%s) held back; lane:%s enables it on a pull request\n", set.From, c.Name, lane)
+			} else if filtered {
+				selected.PatternSets = append(selected.PatternSets, set)
+			}
+		}
+		if len(selected.PatternSets) == 0 {
+			continue
+		}
 		start := time.Now()
-		targets, err := d.query(c.expression())
+		targets, err := d.query(selected.Expression())
 		took := time.Since(start)
 		total += took
 		if err != nil {
@@ -161,7 +190,7 @@ func plan(file *configurationsFile, opts planOptions, d deps, log io.Writer) (*s
 		}
 		var kept []string
 		manual := 0
-		named := c.namedLabels()
+		named := selected.NamedLabels()
 		for _, t := range targets {
 			if t.Manual && !named[t.Label] {
 				manual++
@@ -172,12 +201,12 @@ func plan(file *configurationsFile, opts planOptions, d deps, log io.Writer) (*s
 		slices.Sort(kept)
 		kept = slices.Compact(kept)
 		if len(kept) == 0 {
-			return nil, fmt.Errorf("configuration %s: its query gives no target to %s: %s", c.Name, c.Command, c.expression())
+			return nil, fmt.Errorf("configuration %s: its query gives no target to %s: %s", c.Name, c.Command, selected.Expression())
 		}
 		labelsOf[c.Name] = kept
 		flagsOf[c.Name] = slices.Clone(nonNil(c.Flags))
 		if c.Tag != "" {
-			filter, err := taggedFilter(opts.root, c.Tag, c.patterns())
+			filter, err := taggedFilter(opts.root, c.Tag, c.Patterns())
 			if err != nil {
 				return nil, fmt.Errorf("configuration %s: %v", c.Name, err)
 			}
@@ -188,7 +217,7 @@ func plan(file *configurationsFile, opts planOptions, d deps, log io.Writer) (*s
 	p.QuerySeconds = total.Seconds()
 	fmt.Fprintf(log, "bazel-shards: the queries took %.1fs\n", total.Seconds())
 
-	byName := map[string]configuration{}
+	byName := map[string]configurations.Configuration{}
 	for _, c := range file.Configurations {
 		byName[c.Name] = c
 	}
@@ -238,7 +267,7 @@ func plan(file *configurationsFile, opts planOptions, d deps, log io.Writer) (*s
 		var e *entry
 		var names []string
 		for _, c := range file.Configurations {
-			if c.Job != "shard" && c.jobEntry() == job {
+			if c.Job != "shard" && jobEntry(c) == job && len(labelsOf[c.Name]) != 0 {
 				if e == nil {
 					e = &entry{Entry: job, Architecture: c.Architecture, RunsOn: runners[c.Architecture]}
 				}

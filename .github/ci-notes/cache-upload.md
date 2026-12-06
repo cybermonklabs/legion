@@ -23,10 +23,28 @@ No ruleset requires the upload, so no merge waits on it.
 ## What the upload writes, in which order
 
 The program reads the run, the attempt and the artifacts from GitHub's API, takes only runs of `.github/workflows/ci.yaml`, writes nothing for a fork's run, and refuses, failing and writing nothing, a dispatched upload of a missing run or attempt, of an attempt that has not ended, of another workflow's run or of a fork's run; the sweep never dispatches one, since both programs hold a source to one rule (`github.Client.Source`).
-It pairs each `bazel-results-*` artifact with its `bazel-cache-*` partner of the same attempt, by name and by the time GitHub made it.
-What it cannot trust it refuses, writes nothing of, names in one `::warning::` line for each refused source, and goes on with the other pairs: an orphan cache payload, a partner whose `invocation-id.txt` is not the results' Bazel UUID, an artifact outside its attempt's window, a results artifact that does not validate or passes its bound, and a run's cache artifacts over theirs.
-A refused cache artifact gives no blob and no pass, and its results' failure records and index rows are still written, since a failure is always safe to record.
+Each job of an attempt publishes two artifacts, `bazel-results-<job>-<attempt>` and `bazel-cache-<job>-<attempt>`, each with one directory for each invocation of the job, named by the invocation's token; the results root also holds the job's request record, `s3-requests.jsonl`, which the program does not read.
+It pairs each `bazel-results-*` artifact with its `bazel-cache-*` partner of the same attempt, by their complete name suffix and by the time GitHub made them, and then each invocation directory of the results with the cache directory of the same name.
+It downloads and extracts each artifact once, whatever the number of invocations it holds.
+Each invocation directory of the results must validate through the build-event reader, and its manifest must name the run, the attempt and the repository that GitHub gives, the job that the artifact's name gives, and the invocation that the directory's name gives; its cache directory must hold that invocation's Bazel UUID in `invocation-id.txt`.
+What it cannot trust it refuses, writes nothing of, names in one `::warning::` line for each refused source, and goes on with the others: an artifact with a results or cache prefix but a malformed job-attempt suffix, an orphan cache payload, an artifact outside its attempt's window, a results artifact that does not extract or passes its bound, a file at a results root other than the request record, an invocation that does not validate or names another origin, a cache directory with no results partner, a cache directory whose `invocation-id.txt` is not its partner's Bazel UUID, and a run's cache artifacts over their bounds.
+An artifact from an unrelated family is ignored.
+An artifact with a malformed suffix is refused before download.
+A refused invocation gives nothing, and the other invocations of its artifact are still read.
+A refused cache artifact or cache directory gives no blob and no pass, and its results' failure records and index rows are still written, since a failure is always safe to record.
+An invocation with no cache directory, or of a job with no cache artifact, gives no pass either: after an attempt that failed, was cancelled or timed out, the upload names it in its summary line (`failure records complete; source cache payload missing ...`), and after a successful attempt, in a warning.
 No new try changes such a refusal, so none fails the upload.
+Before `archive/zip` builds its index, the program checks the end record's declared member count, the central-directory headers actually present, and their actual bytes, using a fixed-size buffer; a forged count or size cannot hide extra members or metadata.
+The central directory may hold 256 bytes for each member the archive's bound allows: a header is 46 bytes before its name, extra field and comment, and a cache object's path is 82 bytes after its invocation token, so the budget leaves room for ordinary extra fields while it bounds the metadata `archive/zip` keeps in memory, which a member count alone does not.
+Each bound below is charged once for each archive, whatever the number of invocations in it.
+A results archive, which is one job's, may hold at most 50,000 members, and its extraction may create at most 50,000 distinct files and directories, including its root, with at most 2 GiB of file contents.
+The program checks these bounds before creating any extracted path.
+The run's cache payloads share a bound of 1,000,000 files and directories, including each archive's root and its invocation directories, and 20 GiB of entries and blobs, which counts each cache archive's listed size once; each cache archive also has a 1,000,000-member bound before indexing.
+An object over the 2 GiB blob bound is skipped and named, and does not spend the run's byte budget.
+Only `<invocation>/invocation-id.txt` (at most 64 bytes for each invocation) and `<invocation>/bazel-new/{ac,cas}/<2 lowercase hex>/<64 lowercase hex>` objects are extracted from a cache archive; an object's directory must match the first two digits of its hash.
+Other regular members are ignored.
+Directory members create nothing: only a kept file's parent directories are created, after every extraction bound holds.
+
 The upload fails when:
 
 - A required GitHub read fails.
@@ -41,6 +59,7 @@ A failed upload therefore indicates a retryable failure, except for a person's i
 It writes the failure records first: each digest whose test failed on any try of any attempt, a Playwright row that failed on its retry included, over any entry.
 Then, on a first attempt alone, the blobs and the pass entries of the spawns the compact log shows executed, each blob checked against its SHA-256 name first, and each pass a conditional create (`If-None-Match: *`, which S3 answers with 412 where the key exists), so it never replaces a failure.
 Then one index row per executed test spawn, and last its marker.
+The marker's literal key is `uploads/<run>-<attempt>` in the shared namespace and `scratch/uploads/<run>-<attempt>` in the scratch namespace.
 A merge group's run and a run on main take every entry; a pull-request run and any other run of a branch's own code take the entries of test actions alone, and the log names each entry left out by that scope apart from each one refused; a drill's dispatched run of a `scratch/` branch writes under the bucket's `scratch/` prefix.
 GitHub names a run of a tag by the tag's name, so a run named for main takes every entry only once GitHub's compare of its head commit with `refs/heads/main` answers `identical` or `behind`.
 A run named for main at any other commit, such as a run of a tag named `main`, takes what a run of a branch's own code takes: its failure records, index rows and marker on every attempt, and on a first attempt the entries of test actions alone and their blobs; the upload says so in one warning.
@@ -86,3 +105,36 @@ The name holds the upload run's own attempt beside the uploaded run's, so a re-r
 The step runs after a failed upload too, since the requests of a failed upload were sent, and cost, all the same.
 An upload that stops before it opens the bucket leaves no record and keeps no artifact: one that stops at the run, its attempt, its compare with main or its artifact list (a fork's run, a run or attempt it refuses, a compare GitHub did not answer, an attempt with no invocation artifacts), and one that finds no AWS credentials.
 An upload that opens the bucket keeps its record, an empty one where it sent no request, as when it refused every invocation artifact of the attempt.
+
+## The drill reader compares statuses and input keys
+
+`bazel-cache ran DIR...` reads invocation directories through `bep.ReadInvocation`.
+Each DIR is one invocation's directory, a results directory or the native `bep.json` and `execution-log.binpb.zst` pair, or a job's downloaded `bazel-results-*` artifact.
+A job's artifact stands for each invocation directory in it, with or without `--diff`; the reader does not read the job's request record, `s3-requests.jsonl`, at its root.
+The reader refuses truncated logs and files from different invocations.
+Without `--diff`, it retains the target statuses and `--compare LIST` behavior described by `tools/bazelci/cmd/bazel-cache/ran.go#newRan`.
+
+For a same-head comparison, repeat `--diff BASE_DIR` for every job artifact or invocation directory of the baseline run.
+Give the current run's job artifacts or invocation directories as positional arguments:
+
+```sh
+bazel-cache ran --diff baseline/job-a --diff baseline/job-b current/job-a current/job-b
+```
+
+The comparison checks every compact-log spawn, including build actions, served actions, retries and configurations.
+It uses `tools/bazelci/execlog/execlog.go#InputKey`, not action-cache digests or target statuses.
+Arguments remain ordered.
+Environment variables, platform properties and typed inputs use the canonical key's sorted encoding.
+Environment values appear only as SHA-256 digests, never as their raw values.
+Each changed argument, property or typed input names its target, mnemonic and output paths, with JSON-encoded `old` and `new` values.
+A typed input retains its kind, path and value.
+`null` means that the argument or record is absent.
+
+The reader groups spawns by target, mnemonic and output paths, which distinguish configurations.
+It cancels equal keys with their occurrence counts before comparing a unique remaining pair.
+Several unmatched actions have no unique pairing.
+The reader prints them as missing or extra, with their counts and encoded key parts, rather than pairing them by log order.
+Invocation order does not change the result.
+Equal keys and counts exit 0.
+A difference exits 1, so the command can gate the same-head comparison.
+`--diff` and `--compare` are separate modes and cannot be combined.

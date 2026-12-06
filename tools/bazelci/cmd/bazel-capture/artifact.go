@@ -22,7 +22,7 @@ func newArtifact(opts *options, stdout, stderr io.Writer) *cobra.Command {
 	var headSHA string
 	cmd := &cobra.Command{
 		Use:   "artifact",
-		Short: "Capture paired results and cache artifacts of real invocations through bep.Bundle, and the served-download proof",
+		Short: "Capture real invocations' paired results and cache directories through bep.Bundle, each what a job places at <invocation>/ in its two artifacts, and the served-download proof",
 		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := opts.resolve(); err != nil {

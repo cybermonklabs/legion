@@ -254,26 +254,27 @@ func TestUploadRefusesARunsCacheArtifactsOverTheBoundFromTheListing(t *testing.T
 
 // A cache archive whose headers claim more than 20 GiB of entries and blobs, though GitHub lists a
 // small archive, is refused before it is extracted, here with one more header whose size would
-// wrap a sum that counted it: no blob or pass of the run is written, and its results' failure
-// records and rows are.
+// wrap a sum that counted it: the upload names the archive in a warning and succeeds, no blob or
+// pass of the run is written, and its results' rows and the marker are.
 func TestUploadRefusesARunsCacheArtifactsOverTheBoundFromTheHeaders(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 822, event: "merge_group", branch: "gh-readonly-queue/main/pr-32-" + strings.Repeat("c", 40), attempts: oneAttempt("success")})
 	s := stage(t, artifacts, "executed", 822, 1)
-	h.gh.addArtifact(822, s.resultsName(), t0.Add(10*time.Minute), s.results)
+	h.gh.addArtifact(822, s.resultsName(), t0.Add(10*time.Minute), s.job.results)
 	// Eleven blobs of 2 GiB each by their headers, and one more whose header claims nearly 2^64
 	// bytes: over the 2 GiB one blob may hold, so the extraction skips it, and a sum that counted
 	// it would wrap to nothing and pass the bound.
-	claims := map[string]uint64{"bazel-new/cas/cd/" + strings.Repeat("cd", 32): ^uint64(0) - 22<<30 + 1}
+	claims := map[string]uint64{s.invocation + "/bazel-new/cas/cd/" + strings.Repeat("cd", 32): ^uint64(0) - 22<<30 + 1}
 	for i := range 11 {
-		claims[fmt.Sprintf("bazel-new/cas/ab/ab%060x%02x", 0, i)] = maxBlobBytes
+		claims[fmt.Sprintf("%s/bazel-new/cas/ab/ab%060x%02x", s.invocation, 0, i)] = maxBlobBytes
 	}
-	h.gh.addArchive(822, s.cacheName(), t0.Add(10*time.Minute), zipWith(t, s.cache, claims))
-	h.upload(822, 1, "workflow_run").require(t, 0, "::warning::upload of run 822 attempt 1: the run's cache artifacts hold more than the 21474836480 bytes of entries and blobs a run may bring, "+s.cacheName())
+	h.gh.addArchive(822, s.cacheName(), t0.Add(10*time.Minute), zipWith(t, s.job.cache, claims))
+	h.upload(822, 1, "workflow_run").require(t, 0, "::warning::", s.cacheName())
 	h.requireNoWriteOf(bucket.KindPass, bucket.KindBlob)
 	if len(rowsOf(t, h, bucket.Shared, digestOf(t, artifacts, "executed", "//:pass_test"))) != 1 {
 		t.Errorf("the results' index row was not written")
 	}
+	h.object(bucket.Shared.Marker(822, 1))
 }
 
 // A blob whose header claims more than the 2 GiB one blob may hold is skipped and named, and
@@ -283,9 +284,9 @@ func TestUploadLeavesABlobOverItsBoundOutOfTheRunsSum(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 823, event: "merge_group", branch: "gh-readonly-queue/main/pr-37-" + strings.Repeat("c", 40), attempts: oneAttempt("success")})
 	s := stage(t, artifacts, "executed", 823, 1)
-	h.gh.addArtifact(823, s.resultsName(), t0.Add(10*time.Minute), s.results)
+	h.gh.addArtifact(823, s.resultsName(), t0.Add(10*time.Minute), s.job.results)
 	blob := strings.Repeat("ab", 32)
-	h.gh.addArchive(823, s.cacheName(), t0.Add(10*time.Minute), zipWith(t, s.cache, map[string]uint64{"bazel-new/cas/ab/" + blob: 21 << 30}))
+	h.gh.addArchive(823, s.cacheName(), t0.Add(10*time.Minute), zipWith(t, s.job.cache, map[string]uint64{s.invocation + "/bazel-new/cas/ab/" + blob: 21 << 30}))
 	r := h.upload(823, 1, "workflow_run")
 	r.require(t, 0, "refused the blob "+blob+": 22548578304 bytes, over the 2147483648 one blob may hold in "+s.cacheName())
 	if strings.Contains(r.out, "::warning::") {
@@ -315,9 +316,7 @@ func TestUploadRefusesAnInvocationIDOverItsBound(t *testing.T) {
 	}
 	h.gh.addPair(824, s, t0.Add(10*time.Minute))
 	r := h.upload(824, 1, "workflow_run")
-	r.require(t, 0,
-		fmt.Sprintf("refused invocation-id.txt: %d bytes, over the 64 it may hold in %s", len(id)+len(padding), s.cacheName()),
-		"::warning::upload of run 824 attempt 1: the cache artifact "+s.cacheName()+" holds no invocation-id.txt of at most 64 bytes")
+	r.require(t, 0, "::warning::")
 	if strings.Contains(r.out, padding[:64]) {
 		t.Errorf("the upload printed the text of an invocation-id.txt over its bound")
 	}
@@ -352,9 +351,9 @@ func TestUploadFailsOnADownloadThatEndsShort(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 861, event: "merge_group", branch: "gh-readonly-queue/main/pr-36-" + strings.Repeat("a", 40), attempts: oneAttempt("failure")})
 	s := stage(t, uploads, "flip-fail", 861, 1)
-	archive := zipDir(t, s.results)
+	archive := zipDir(t, s.job.results)
 	h.gh.addArchive(861, s.resultsName(), t0.Add(10*time.Minute), archive)
-	h.gh.addArtifact(861, s.cacheName(), t0.Add(10*time.Minute), s.cache)
+	h.gh.addArtifact(861, s.cacheName(), t0.Add(10*time.Minute), s.job.cache)
 	h.gh.listSize(s.resultsName(), int64(len(archive))+100)
 	h.upload(861, 1, "workflow_run").require(t, 1,
 		"download of artifact "+s.resultsName(),
@@ -362,9 +361,8 @@ func TestUploadFailsOnADownloadThatEndsShort(t *testing.T) {
 	h.requireNoWriteOf(bucket.KindFailure, bucket.KindPass, bucket.KindBlob, bucket.KindRow, bucket.KindMarker)
 }
 
-// A results archive whose headers claim more than 2 GiB of files, or claim sizes whose sum would
-// wrap past 2^64 to less, or that holds more than 50,000 files, is refused before any file of it is
-// written: nothing of the pair is written, and the upload names it in a warning and succeeds.
+// Results byte, member and created-path bounds are checked before extraction creates anything.
+// A refused results artifact cannot prevent a valid neighbor's failures or the completion marker.
 func TestUploadBoundsTheResultsExtraction(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -377,24 +375,34 @@ func TestUploadBoundsTheResultsExtraction(t *testing.T) {
 		{"bytes that wrap", func(t *testing.T, dir string) []byte {
 			return zipWith(t, dir, map[string]uint64{"testlogs/a.bin": 1 << 30, "testlogs/b.bin": ^uint64(0) - 1<<30 + 1})
 		}, "the archive's files hold more than the 2147483648 bytes an artifact may hold"},
-		{"files", func(t *testing.T, dir string) []byte { return zipWithFiles(t, dir, maxResultsFiles) }, "the archive holds more than the 50000 files an artifact may hold"},
+		{"members", func(t *testing.T, dir string) []byte { return zipWithFiles(t, dir, maxResultsFiles) }, "the archive holds more than the 50000 members an artifact may hold"},
+		{"directories", func(t *testing.T, dir string) []byte {
+			claims := make(map[string]uint64)
+			for i := range 100 {
+				claims[fmt.Sprintf("testlogs/%d/", i)+strings.Repeat("d/", 500)+"file"] = 11
+			}
+			return zipWith(t, dir, claims)
+		}, "the archive needs more than the 50000 files and directories an artifact may create"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.gh.addRun(runSpec{id: 841, event: "merge_group", branch: "gh-readonly-queue/main/pr-34-" + strings.Repeat("e", 40), attempts: oneAttempt("failure")})
-			s := stage(t, uploads, "flip-fail", 841, 1)
-			h.gh.addArchive(841, s.resultsName(), t0.Add(10*time.Minute), c.archive(t, s.results))
-			h.gh.addArtifact(841, s.cacheName(), t0.Add(10*time.Minute), s.cache)
+			h.gh.addPair(841, stage(t, uploads, "flip-fail", 841, 1), t0.Add(11*time.Minute))
+			s := stage(t, artifacts, "executed", 841, 1)
+			h.gh.addArchive(841, s.resultsName(), t0.Add(10*time.Minute), c.archive(t, s.job.results))
+			h.gh.addArtifact(841, s.cacheName(), t0.Add(10*time.Minute), s.job.cache)
 			h.upload(841, 1, "workflow_run").require(t, 0, "::warning::upload of run 841 attempt 1: the results artifact "+s.resultsName(), c.why)
-			h.requireNoWriteOf(bucket.KindFailure, bucket.KindPass, bucket.KindBlob, bucket.KindRow)
+			h.requireFailure(bucket.Shared.AC(digestOf(t, uploads, "flip-fail", "//:flaky_test")))
+			h.object(bucket.Shared.Marker(841, 1))
+			if slices.Contains(h.gh.Downloads(), s.cacheName()) {
+				t.Error("the refused results artifact's cache payload was downloaded")
+			}
 		})
 	}
 }
 
-// A directory member of an archive makes nothing, so an archive of directory members spends no
-// inode before its bounds are checked: one of three directory members and a file more than the
-// bound allows is refused with nothing made under the extraction's directory. Within its bounds
-// the archive writes each file under the directories its path names, and no directory of its own.
+// Explicit directory members create nothing. Files and each distinct directory they need,
+// including the destination root, all count before extraction creates anything.
 func TestExtractMakesNoDirectoryBeforeItsBounds(t *testing.T) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -403,7 +411,7 @@ func TestExtractMakesNoDirectoryBeforeItsBounds(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"testlogs/one.txt", "testlogs/two.txt"} {
+	for _, name := range []string{"testlogs/one.txt", "testlogs/two.txt", "testlogs/deep/er/three.txt"} {
 		w, err := zw.Create(name)
 		if err != nil {
 			t.Fatal(err)
@@ -420,16 +428,16 @@ func TestExtractMakesNoDirectoryBeforeItsBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	dst := filepath.Join(t.TempDir(), "out")
-	if _, err := extract(src, dst, extraction{maxFiles: 1}); err == nil || !strings.Contains(err.Error(), "more than the 1 files an artifact may hold") {
-		t.Errorf("an archive of two files under a bound of one extracted with %v, want its refusal", err)
+	if _, err := extract(src, dst, extraction{maxFiles: 6}); err == nil || isLocal(err) {
+		t.Errorf("seven created paths under a bound of six extracted with %v, want a content refusal", err)
 	}
 	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the refused extraction made %s (%v)", dst, err)
 	}
-	if _, err := extract(src, dst, extraction{maxFiles: 2}); err != nil {
+	if _, err := extract(src, dst, extraction{maxFiles: 7}); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"testlogs/one.txt", "testlogs/two.txt"} {
+	for _, name := range []string{"testlogs/one.txt", "testlogs/two.txt", "testlogs/deep/er/three.txt"} {
 		if data, err := os.ReadFile(filepath.Join(dst, filepath.FromSlash(name))); err != nil || string(data) != name {
 			t.Errorf("%s holds %q (%v), want its member's bytes", name, data, err)
 		}

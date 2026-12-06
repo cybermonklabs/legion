@@ -8,16 +8,18 @@
 //
 //	bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file>
 //	                  --base <commit> --registry-mode <head|merged-range>
+//	                  [--event-name <event>] [--event-path <payload>]
 //	                  [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]
-//	bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> [--audit]
+//	bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir>
+//	                  --results <dir> --cache <dir> [--disk-cache <dir>] [--audit]
 //	                  [--root <checkout>] [--bazel <command>]
 //	bazel-shards tagged-tests --tag <memory|multiprocess|serverchange|natslive|twobuild>
 //	                  [--root <checkout>] <target or directory>...
 //
 // # plan
 //
-// plan reads the configuration file (.github/ci/configurations.json), runs one `bazel query` for
-// each configuration and prints the time each took and their sum, and writes the shard plan.
+// plan reads the configuration file (.github/ci/configurations.json), applies its held-back suite
+// policy, queries each nonempty configuration and writes the shard plan and each query's timing.
 // Each configuration's query is tests() of its targets for a test configuration, and its targets
 // themselves for a build configuration. A target tagged manual is left out unless a pattern of its
 // configuration names it, as bazel test and bazel build leave out a manual target a wildcard
@@ -25,6 +27,12 @@
 // `bazel test //...` leave out, compile in the build configuration that names them, and a manual
 // check runs in the configuration that names it and in none whose wildcard alone matches it. A
 // configuration whose query gives no target fails the run.
+// With --event-name=pull_request, the payload's lane:<suffix> labels enable only their suites;
+// the other held-back pattern sets are omitted before querying. A pull_request_review must be a
+// trusted approval of a non-draft large-pr (the existing large-pr-lanes.yaml gate); it requests
+// all targets. Merge groups, schedules, dispatches and local plans with no event name request all
+// targets. The event and payload are explicit flags: no changed path selects a target. Run policy
+// changes membership alone, never the flags or tagged filter of a target that remains requested.
 //
 // The shard configurations' labels of one architecture, as (label, configuration) pairs sorted by
 // label, are split over that architecture's shard entries (--shards-x64 x86-64 ones, --shards-arm64
@@ -48,15 +56,15 @@
 // legion-envoy-v30.11.0, the oldest either two-build test can run as the earlier side
 // (packages/envoy/scripts/build-dispatch-build.sh's header says why), so the checkout must hold
 // main's history and the release tags; then it downloads GitHub's archive of the commit once and
-// writes the commit and the archive's SHA-256. The plan reads no event of a GitHub run (no
-// $GITHUB_EVENT_PATH, $GITHUB_EVENT_NAME, $GITHUB_REF, $GITHUB_SHA or input): a pull-request run,
-// a merge-group run and a dispatch of one commit plan the same keys for the same base, and a run's
-// values come only as these flags.
+// writes the commit and the archive's SHA-256. The event policy reads no base, registry mode or
+// previous-build input: those reach the plan only as their flags, never from the payload or
+// GitHub environment. A pull-request run, merge-group run and dispatch of one commit plan the
+// same keys for the same base and normalized registry mode.
 //
 // # The configuration file
 //
-// One JSON object, {"about": "<text>", "configurations": [<configuration>, ...]}, each
-// configuration:
+// One JSON object, {"about": "<text>", "held_back_suites": {"<source job>": "<lane suffix>"},
+// "configurations": [<configuration>, ...]}, each configuration:
 //
 //	{
 //	  "name": "arm64-race-1800",   lower-case letters, digits and dashes, unique
@@ -130,9 +138,12 @@
 // --run_under replaces .bazelrc's, and for a test command --nozip_undeclared_test_outputs. Each
 // invocation writes its build events and its compact execution log into a directory of its own,
 // <keep>/<configuration>-0000/ (bep.json and execution-log.binpb.zst: the invocation token, the
-// group's configuration and its one command's ordinal), so no invocation replaces another's, and
-// run copies into that directory's testlogs/ the testlogs directory of each test result the build
-// events name, after a failure too. Each command's environment holds CI_BASE_SHA=<ci_base_sha>,
+// group's configuration and its one command's ordinal), so no invocation replaces another's.
+// After each command, including a failure, bep.Bundle collects its native files, report
+// associations and local disk cache into <results>/<token> and <cache>/<token>.
+// A job uploads those two parent directories once each. Its S3 request record belongs only at
+// the results root, not in any invocation. A collection error fails the job but leaves later
+// groups to run. Each command's environment holds CI_BASE_SHA=<ci_base_sha>,
 // which a configuration whose tests read the base passes with --test_env=CI_BASE_SHA. It also
 // holds REGISTRY_MODE=<registry_mode> and REGISTRY_HEAD_SHA=<head>, forwarded only by the registry
 // check's configuration: intermediate commit history is an input even when final trees match. Where
@@ -185,8 +196,8 @@ type deps struct {
 	retryWait time.Duration
 }
 
-const usage = "usage: bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file> --base <commit> --registry-mode <head|merged-range> [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
-	"       bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> [--audit] [--root <checkout>] [--bazel <command>]\n" +
+const usage = "usage: bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file> --base <commit> --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
+	"       bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> --results <dir> --cache <dir> [--disk-cache <dir>] [--audit] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards tagged-tests --tag <tag> [--root <checkout>] <target or directory>...\n"
 
 func runWith(args []string, stdout, stderr io.Writer, d deps) int {

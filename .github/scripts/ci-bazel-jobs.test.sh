@@ -19,7 +19,7 @@
 #                              it and a change to it reaches no target's key, whatever test
 #                              reads it.
 #   every-test-target-in-a-configuration each test target of the graph is held by a pattern set of
-#                              a configuration, so a job of every run requests it.
+#                              a configuration, so a job of every full run requests it.
 #   every-test-file-in-a-target bazel/test-inventory.sh passes.
 #   tree-aggregates-complete   each tree aggregate (bazel/tree-aggregates.sh) lists the all_files
 #                              of every package under its directory, and each go_tree aggregate

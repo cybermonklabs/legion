@@ -8,12 +8,13 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/tools/bazelci/bep"
 )
 
-// fakeBazel records each command's arguments, working directory and declared registry inputs under
-// $FAKE_BAZEL_STATE (args.<n>, pwd.<n>, base.<n>, registry.<n>, head.<n>, from 0), writes build events
-// that name one test result whose test.log is a symbolic link into a testlogs directory, and exits
-// with the status in exit.<n>, 0 where there is none.
+// fakeBazel records each command's arguments, working directory and declared base/registry inputs,
+// then publishes a captured native invocation as Bazel would. A configured exit still leaves the
+// invocation files, so the producer must collect a failure.
 const fakeBazel = `#!/usr/bin/env bash
 set -eu
 state=$FAKE_BAZEL_STATE
@@ -24,29 +25,92 @@ pwd > "$state/pwd.$n"
 echo "$CI_BASE_SHA" > "$state/base.$n"
 echo "$REGISTRY_MODE" > "$state/registry.$n"
 echo "$REGISTRY_HEAD_SHA" > "$state/head.$n"
-bep=
-for arg; do case $arg in --build_event_json_file=*) bep=${arg#*=} ;; esac; done
-logs="$state/output-base/testlogs/a/a_test"
-mkdir -p "$logs/test.outputs"
-echo "the log of command $n" > "$state/real.log.$n"
-ln -sf "$state/real.log.$n" "$logs/test.log"
-echo xml > "$logs/test.xml"
-echo output > "$logs/test.outputs/o.txt"
-printf '{"id":{"started":{}},"started":{"uuid":"u"}}\n' > "$bep"
-printf '{"id":{"testResult":{"label":"//a:a_test"}},"testResult":{"testActionOutput":[{"name":"test.log","uri":"file://%s/test.log"},{"name":"test.xml","uri":"file://%s/test.xml"}]}}\n' "$logs" "$logs" >> "$bep"
+bep= log=
+for arg; do
+  case $arg in
+    --build_event_json_file=*) bep=${arg#*=} ;;
+    --execution_log_compact_file=*) log=${arg#*=} ;;
+  esac
+done
+cp "$state/native/bep.json" "$bep"
+cp "$state/native/execution-log.binpb.zst" "$log"
 exit "$(cat "$state/exit.$n" 2>/dev/null || echo 0)"
 `
 
 // runFixture is a checkout, a plan of one x86-64 shard entry with a test group (startup flags,
 // flags and a run_under) and a build group, and the fake Bazel.
 type runFixture struct {
-	root, plan, keep, bazel, state string
-	p                              *shardPlan
+	root, plan, keep, results, cache, disk, bazel, state string
+	p                                                    *shardPlan
 }
 
-func newRunFixture(t *testing.T, previous *previousBuild) runFixture {
+// copyRunFixture materializes Bazel's runfiles symlinks as private writable files,
+// including the native logs, reports and disk-cache objects.
+func copyRunFixture(t *testing.T, src, dst string) {
+	t.Helper()
+	err := filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o644)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newRunFixture(t *testing.T, previous *previousBuild, shapeNames ...string) runFixture {
 	t.Helper()
 	f := runFixture{root: t.TempDir(), keep: filepath.Join(t.TempDir(), "kept"), state: t.TempDir()}
+	f.results, f.cache = f.keep+"-results", f.keep+"-cache"
+	shapeName := "cold"
+	if len(shapeNames) > 0 {
+		shapeName = shapeNames[0]
+	}
+	shape := filepath.Join("..", "..", "testdata", "bazel", shapeName)
+	native := filepath.Join(f.state, "native")
+	copyRunFixture(t, shape, native)
+	if _, err := os.Stat(filepath.Join(native, "testlogs")); os.IsNotExist(err) {
+		copyRunFixture(t, filepath.Join("..", "..", "testdata", "bazel", "cold", "testlogs"), filepath.Join(native, "testlogs"))
+	}
+	stream, err := bep.ReadFile(filepath.Join(native, "bep.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(native, "bep.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range stream.TestResults {
+		for _, out := range r.Outputs {
+			if before, _, ok := strings.Cut(out.URI, "/testlogs/"); ok {
+				data = bytes.ReplaceAll(data, []byte(before+"/testlogs/"), []byte("file://"+native+"/testlogs/"))
+			}
+		}
+	}
+	if err := os.WriteFile(filepath.Join(native, "bep.json"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.disk = filepath.Join(native, "disk-cache")
+	if _, err := os.Stat(f.disk); os.IsNotExist(err) {
+		f.disk = ""
+	}
+	t.Setenv("GITHUB_REPOSITORY", "example/legion")
+	t.Setenv("GITHUB_EVENT_NAME", "pull_request")
+	t.Setenv("GITHUB_RUN_ID", "7")
+	t.Setenv("GITHUB_RUN_ATTEMPT", "2")
 	if err := os.MkdirAll(filepath.Join(f.root, "packages/envoy/scripts"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -79,6 +143,7 @@ func newRunFixture(t *testing.T, previous *previousBuild) runFixture {
 func (f runFixture) run(extra ...string) (int, string, string) {
 	var stdout, stderr bytes.Buffer
 	args := append([]string{"run", "--plan", f.plan, "--job", "shard", "--entry", "x86-64-1", "--keep", f.keep,
+		"--results", f.results, "--cache", f.cache, "--disk-cache", f.disk,
 		"--root", f.root, "--bazel", f.bazel}, extra...)
 	status := runWith(args, &stdout, &stderr, deps{})
 	return status, stdout.String(), stderr.String()
@@ -112,6 +177,7 @@ func TestRunRunsEachGroupOfItsEntry(t *testing.T) {
 		"--run_under=//bazel/tools:with_tools " + filepath.Join(f.root, ".github/scripts/race_memory.py"),
 		"--nozip_undeclared_test_outputs",
 		"--build_event_json_file=" + filepath.Join(test, "bep.json"),
+		"--nobuild_event_json_file_path_conversion",
 		"--execution_log_compact_file=" + filepath.Join(test, "execution-log.binpb.zst"),
 		"--target_pattern_file=" + filepath.Join(labelsDir, "x86-64-race-900.txt"),
 	}
@@ -122,6 +188,7 @@ func TestRunRunsEachGroupOfItsEntry(t *testing.T) {
 	want = []string{
 		"build", "--config=ci",
 		"--build_event_json_file=" + filepath.Join(build, "bep.json"),
+		"--nobuild_event_json_file_path_conversion",
 		"--execution_log_compact_file=" + filepath.Join(build, "execution-log.binpb.zst"),
 		"--target_pattern_file=" + filepath.Join(labelsDir, "x86-64-build.txt"),
 	}
@@ -149,21 +216,25 @@ func TestRunRunsEachGroupOfItsEntry(t *testing.T) {
 	if raw, err := os.ReadFile(filepath.Join(labelsDir, "x86-64-race-900.txt")); err != nil || string(raw) != "//a:a_test\n//b:b_test\n" {
 		t.Errorf("the test group's label file holds %q (%v)", raw, err)
 	}
-	// Each invocation kept the testlogs directory its build events name, its symbolic link read
-	// through, at its path below testlogs.
-	for n, dir := range []string{test, build} {
-		kept := filepath.Join(dir, "testlogs", "a", "a_test")
-		got, err := os.ReadFile(filepath.Join(kept, "test.log"))
-		if err != nil || string(got) != "the log of command "+strconv.Itoa(n)+"\n" {
-			t.Errorf("invocation %d kept test.log %q (%v)", n, got, err)
+	// Every invocation is a validated single-invocation bundle inside the job's pair.
+	for _, token := range []string{"x86-64-race-900-0000", "x86-64-build-0000"} {
+		a, err := bep.ReadArtifact(filepath.Join(f.results, token))
+		if err != nil {
+			t.Fatal(err)
 		}
-		if info, err := os.Lstat(filepath.Join(kept, "test.log")); err != nil || !info.Mode().IsRegular() {
-			t.Errorf("invocation %d kept test.log as no regular file (%v)", n, err)
+		o := a.Manifest.Origin
+		if o.Job != "shard-x86-64-1" || o.Invocation != token || o.Attempt != 2 || o.RunID != 7 || o.HeadSHA != f.p.Head {
+			t.Errorf("wrong bundle origin: %+v", o)
 		}
-		for _, name := range []string{"test.xml", "test.outputs/o.txt"} {
-			if _, err := os.Stat(filepath.Join(kept, name)); err != nil {
-				t.Errorf("invocation %d did not keep %s: %v", n, name, err)
-			}
+		uuid, err := os.ReadFile(filepath.Join(f.cache, token, "invocation-id.txt"))
+		if err != nil || string(uuid) != o.BazelUUID+"\n" {
+			t.Errorf("cache/results UUID mismatch: %q (%v)", uuid, err)
+		}
+		if len(a.Manifest.Results) == 0 || len(a.Manifest.Directories) == 0 {
+			t.Fatal("captured invocation lost its report associations")
+		}
+		if entries, err := os.ReadDir(filepath.Join(f.cache, token, "bazel-new", "ac")); err != nil || len(entries) == 0 {
+			t.Fatalf("cache payload missing: %v", err)
 		}
 	}
 	if !strings.Contains(stdout, "shard x86-64-1: each of its 2 configuration groups passed") {
@@ -189,8 +260,8 @@ func TestRunGoesOnPastAFailedGroup(t *testing.T) {
 	if !strings.Contains(stderr, "the Bazel command of 1 of its 2 configuration groups failed: x86-64-race-900 (exit 3)") {
 		t.Errorf("stderr does not name the failed group:\n%s", stderr)
 	}
-	if _, err := os.Stat(filepath.Join(f.keep, "x86-64-race-900-0000", "testlogs", "a", "a_test", "test.log")); err != nil {
-		t.Errorf("the failed group's test logs were not kept: %v", err)
+	if _, err := bep.ReadArtifact(filepath.Join(f.results, "x86-64-race-900-0000")); err != nil {
+		t.Errorf("the failed invocation's results do not validate: %v", err)
 	}
 }
 
@@ -226,6 +297,7 @@ func TestRunRefusesAnEntryThePlanLacks(t *testing.T) {
 	f := newRunFixture(t, nil)
 	var stdout, stderr bytes.Buffer
 	status := runWith([]string{"run", "--plan", f.plan, "--job", "browser", "--entry", "x86-64-1", "--keep", f.keep,
+		"--results", f.results, "--cache", f.cache,
 		"--root", f.root, "--bazel", f.bazel}, &stdout, &stderr, deps{})
 	if status != 1 || !strings.Contains(stderr.String(), "the plan holds no browser entry x86-64-1") {
 		t.Errorf("exit %d, stderr %q: want 1 naming the browser entry the plan lacks", status, stderr.String())
@@ -242,5 +314,36 @@ func TestRunRefusesAnEntryThePlanLacks(t *testing.T) {
 		if status := runWith(args, &stdout, &stderr, deps{}); status != 2 {
 			t.Errorf("%q: exit %d, want 2 for a usage error", args, status)
 		}
+	}
+}
+
+func TestRunPreservesServedReports(t *testing.T) {
+	f := newRunFixture(t, nil, "remote-hit")
+	if status, stdout, stderr := f.run(); status != 0 {
+		t.Fatalf("exit %d: %s%s", status, stdout, stderr)
+	}
+	a, err := bep.ReadArtifact(filepath.Join(f.results, "x86-64-race-900-0000"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Manifest.Results) == 0 || len(a.Manifest.Directories) == 0 {
+		t.Fatal("served invocation lost its reports")
+	}
+}
+
+func TestRunCollectionFailureStillRunsLaterGroups(t *testing.T) {
+	f := newRunFixture(t, nil)
+	if err := os.WriteFile(filepath.Join(f.state, "native", "execution-log.binpb.zst"), []byte("torn"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	status, _, stderr := f.run()
+	if status != 1 || !strings.Contains(stderr, "collection failed") {
+		t.Fatalf("exit %d: %s", status, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(f.state, "args.1")); err != nil {
+		t.Fatal("collection failure skipped the later group")
+	}
+	if _, err := os.Stat(filepath.Join(f.results, "x86-64-race-900-0000", "manifest.json")); !os.IsNotExist(err) {
+		t.Fatal("incomplete invocation received a valid-looking manifest")
 	}
 }

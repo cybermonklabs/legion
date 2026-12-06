@@ -7,7 +7,8 @@ Each `# why:` line of `.github/workflows/dispatch-browser.yaml` names the sectio
 
 Every browser row of the Dispatch suite runs in a Bazel test target of `packages/dispatch/BUILD.bazel`, and no job step runs a row, starts a store or installs a tool for it.
 The full lane's targets are the six shard legs `e2e_full_shard_1` to `_6`, the four alone legs `e2e_chromium_alone`, `e2e_chromium_bus`, `e2e_firefox_alone` and `e2e_webkit_alone`, and `e2e_multiprocess`, `e2e_embedder` and `e2e_visual`.
-`ci.yaml` requests every one of them in every run, and the remote cache decides which run (`.github/ci-notes/ci.md#the-browser-report-job`): its x86-64 shard entries hold the six shard legs, its `browser` job's four entries hold the rest, and its `browser-report` job merges what the targets that ran wrote.
+`ci.yaml` requests these full-lane targets on merge groups, full dispatches, schedules, trusted large-PR approvals and pull requests carrying `lane:dispatch_browser`; an ordinary pull request holds them back but for `e2e_embedder`, which the fast `dispatch-browser-pr/embedder` set requests on every run (`.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request`).
+The remote cache decides which requested targets run: the x86-64 shard entries hold the six shard legs, the `browser` job's four entries hold the rest, and `browser-report` merges what the targets that ran wrote (`.github/ci-notes/ci.md#the-browser-report-job`).
 `.github/workflows/dispatch-browser.yaml`, which `dispatch-browser-nightly.yaml` calls, runs the same targets with the same flags every night (#the-nightly-full-lane).
 The pull-request lane and the references lane have no targets, since the full lane holds every one of their rows (the plan of dispatch://INFRA-7803, departure 6).
 Their arms stay in `.github/scripts/dispatch-browser-shard-suite.sh`, and no target runs them: `packages/dispatch/web/src/__tests__/reference-lane.ts` reads them for the tests that hold the pull-request lane's `@pr` budget and the references lane's spec files.
@@ -59,7 +60,10 @@ The values the jobs set before are gone from the configurations: `GITHUB_WORKSPA
 
 ## What a leg keeps after its run
 
-Each leg writes under `$TEST_UNDECLARED_OUTPUTS_DIR`, which a run with `--nozip_undeclared_test_outputs` keeps as the target's `test.outputs/`, and which the shard and browser jobs' kept test logs (`bazel-kept-<job>-<entry>-<attempt>`) and the nightly's leg jobs (`<job>-kept-<leg>-<attempt>`) upload:
+Each leg writes under `$TEST_UNDECLARED_OUTPUTS_DIR`, which a run with `--nozip_undeclared_test_outputs` keeps as the target's `test.outputs/`.
+The shard and browser jobs bundle those outputs before the next invocation runs, with their target associations, into `bazel-results-<job>-<entry>-<attempt>`; each job's results artifact holds one subdirectory per invocation.
+The nightly's leg jobs upload their kept test logs as `<job>-kept-<leg>-<attempt>`.
+Both preserve:
 
 - `playwright-report.json`, Playwright's JSON report of the leg, which the cache's upload reads: a browser target's configuration retries a failed row once on CI, so a leg whose row failed and passed exits 0 and Bazel records a pass, and the report is where the retry shows, as a failure of the target's digest (dispatch://INFRA-7803, R5).
   The shard, alone, embedder, visual and cross-build legs name the `json` reporter beside the ones they run; the multiprocess leg's three runs write blob reports, and `playwright merge-reports --reporter=json` joins them into the one file, since a JSON reporter of each run would write that file over the run before.
@@ -151,11 +155,13 @@ They read the run's jobs through the API to name the legs that owed a blob and t
 
 ## Why every leg's blob report is downloaded without merge-multiple, and the two layouts it lands in
 
-The report reads the results artifacts whole: `browser-report` downloads `bazel-kept-shard-x86-64-*` and `bazel-kept-browser-*`, the entries that run browser targets, and the nightly's merge job `<job>-kept-*`.
+The report reads the results artifacts whole: `browser-report` downloads `bazel-results-shard-x86-64-*` and `bazel-results-browser-*`, the entries that run browser targets, and the nightly's merge job downloads `<job>-kept-*`.
+For packed results, the report validates each invocation through `bazel-cache ran` and reads the target association from its manifest.
+The nightly's kept-log directories still identify their targets by path.
 No `merge-multiple`, so when more than one artifact matches, each is extracted into a directory named for it, and the report reads each attempt from that name: a run's artifact list holds every attempt's artifacts, and two attempts of one entry hold the same inner paths.
 
 When exactly one artifact matches, the action extracts it into `path` itself, with no directory named for it: v8.0.1's src/download-artifact.ts, at the pinned 3e5f45b2, writes into `path` when `merge-multiple` is set or when `artifacts.length === 1`.
-The report then reads the run of digits that ends the directory under `path` it finds the target in, which one artifact's own directories give alike, and one artifact is one entry at one attempt, so there is nothing to choose.
+With one artifact, one job entry at one attempt, there are no attempts to choose between; for packed results, the invocation's manifest still identifies each target.
 
 ## Why only the newest attempt of each leg is merged
 

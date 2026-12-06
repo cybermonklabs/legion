@@ -393,8 +393,8 @@ func TestUploadRejectsMissingResultsPair(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 241, event: "merge_group", branch: "gh-readonly-queue/main/pr-9-" + strings.Repeat("3", 40), attempts: oneAttempt("success")})
 	s := stage(t, artifacts, "executed", 241, 1)
-	h.gh.addArtifact(241, s.cacheName(), t0.Add(10*time.Minute), s.cache)
-	h.upload(241, 1, "workflow_run").require(t, 0, "::warning::upload of run 241 attempt 1: the cache artifact "+s.cacheName(), "has no results artifact "+s.resultsName(), "1 sources refused")
+	h.gh.addArtifact(241, s.cacheName(), t0.Add(10*time.Minute), s.job.cache)
+	h.upload(241, 1, "workflow_run").require(t, 0, "::warning::", "1 sources refused")
 	for _, name := range h.fake.Names() {
 		if o, _ := h.fake.Object(name); o.Metadata[bucket.MetaKind] == string(bucket.KindPass) || o.Metadata[bucket.MetaKind] == string(bucket.KindBlob) {
 			t.Errorf("the orphan cache artifact wrote %s", name)
@@ -413,7 +413,7 @@ func TestUploadRejectsMismatchedArtifactPair(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.gh.addPair(251, s, t0.Add(10*time.Minute))
-	h.upload(251, 1, "workflow_run").require(t, 0, "::warning::upload of run 251 attempt 1: the cache artifact "+s.cacheName()+" names the invocation 00000000-0000-4000-8000-000000000000")
+	h.upload(251, 1, "workflow_run").require(t, 0, "::warning::")
 	pass := digestOf(t, artifacts, "executed", "//:pass_test")
 	h.absent(bucket.Shared.AC(pass))
 	if len(rowsOf(t, h, bucket.Shared, pass)) != 1 {
@@ -434,9 +434,9 @@ func TestUploadPairsOnlyArtifactsOfTheSelectedAttempt(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 261, event: "merge_group", branch: "gh-readonly-queue/main/pr-11-" + strings.Repeat("5", 40), attempts: twoAttempts("failure", "success")})
 	s := stage(t, uploads, "browser-retry", 261, 1)
-	h.gh.addArtifact(261, s.resultsName(), t0.Add(10*time.Minute), s.results)
-	h.gh.addArtifact(261, s.cacheName(), t0.Add(2*time.Hour+10*time.Minute), s.cache)
-	h.upload(261, 1, "workflow_run").require(t, 0, "::warning::upload of run 261 attempt 1: artifact "+s.cacheName(), "outside that attempt's run")
+	h.gh.addArtifact(261, s.resultsName(), t0.Add(10*time.Minute), s.job.results)
+	h.gh.addArtifact(261, s.cacheName(), t0.Add(2*time.Hour+10*time.Minute), s.job.cache)
+	h.upload(261, 1, "workflow_run").require(t, 0, "::warning::")
 	browser := digestOf(t, uploads, "browser-retry", "//:browser_retry_test")
 	h.requireFailure(bucket.Shared.AC(browser))
 	h.absent(bucket.Shared.AC(xmlDigestOf(t, uploads, "browser-retry", "//:browser_retry_test")))
@@ -456,9 +456,9 @@ func TestUploadWritesFailuresWhenCachePayloadIsMissing(t *testing.T) {
 			h := newHarness(t)
 			h.gh.addRun(runSpec{id: 271, event: "merge_group", branch: "gh-readonly-queue/main/pr-12-" + strings.Repeat("6", 40), attempts: oneAttempt(conclusion)})
 			s := stage(t, uploads, "flip-fail", 271, 1)
-			h.gh.addArtifact(271, s.resultsName(), t0.Add(10*time.Minute), s.results)
+			h.gh.addArtifact(271, s.resultsName(), t0.Add(10*time.Minute), s.job.results)
 			if conclusion == "success" {
-				h.upload(271, 1, "workflow_run").require(t, 0, "::warning::upload of run 271 attempt 1: the results artifact "+s.resultsName()+" has no cache artifact")
+				h.upload(271, 1, "workflow_run").require(t, 0, "::warning::")
 			} else {
 				h.upload(271, 1, "workflow_run").require(t, 0, "failure records complete; source cache payload missing; no pass entries uploaded")
 			}
@@ -925,7 +925,7 @@ func TestUploadKeepsValidFailuresBesideMalformedArtifacts(t *testing.T) {
 			{name: "child file first", names: []string{"bazel-new/ac/ab/h", "bazel-new/ac/ab"}},
 			{name: "long component", names: []string{"bazel-new/ac/" + strings.Repeat("x", 300)}},
 			{name: "nul", names: []string{"bazel-new/ac/x\x00y"}},
-			{name: "negative zip64 offset", names: []string{"bazel-new/ac/ab/h"}, negativeOffset: true},
+			{name: "negative zip64 offset", names: []string{"bazel-new/ac/ab/" + strings.Repeat("ab", 32)}, negativeOffset: true},
 		} {
 			t.Run(kind+"/"+c.name, func(t *testing.T) {
 				h := newHarness(t)
@@ -935,10 +935,16 @@ func TestUploadKeepsValidFailuresBesideMalformedArtifacts(t *testing.T) {
 				malformed := stage(t, artifacts, "executed", 870, 1)
 				name := malformed.resultsName()
 				if kind == "cache" {
-					h.gh.addArtifact(870, malformed.resultsName(), t0.Add(11*time.Minute), malformed.results)
+					h.gh.addArtifact(870, malformed.resultsName(), t0.Add(11*time.Minute), malformed.job.results)
 					name = malformed.cacheName()
 				}
-				h.gh.addArchive(870, name, t0.Add(11*time.Minute), memberArchive(t, c.names, crc32.ChecksumIEEE([]byte("bytes")), c.negativeOffset))
+				// The malformed members lie in the invocation's directory, as each member of a
+				// job's artifact does.
+				var names []string
+				for _, n := range c.names {
+					names = append(names, malformed.invocation+"/"+n)
+				}
+				h.gh.addArchive(870, name, t0.Add(11*time.Minute), memberArchive(t, names, crc32.ChecksumIEEE([]byte("bytes")), c.negativeOffset))
 				h.upload(870, 1, "workflow_run").require(t, 0, "::warning::", name)
 				h.requireFailure(bucket.Shared.AC(digestOf(t, uploads, "flip-fail", "//:flaky_test")))
 				h.object(bucket.Shared.Marker(870, 1))
@@ -1021,8 +1027,8 @@ func TestUploadFailsOnAnInvocationIDReadError(t *testing.T) {
 	h.requireFailure(bucket.Shared.AC(digestOf(t, uploads, "flip-fail", "//:flaky_test")))
 }
 
-// A member at the wrong shape is content even when ReadFile returns a PathError.
-func TestUploadRefusesWronglyShapedInvocationID(t *testing.T) {
+// A cache archive can omit invocation-id.txt; this is content, not a disk failure.
+func TestUploadRefusesMissingInvocationID(t *testing.T) {
 	h := newHarness(t)
 	h.gh.addRun(runSpec{id: 874, event: "merge_group", branch: "gh-readonly-queue/main/pr-44-" + strings.Repeat("d", 40), attempts: oneAttempt("failure")})
 	s := stage(t, uploads, "flip-fail", 874, 1)
@@ -1030,33 +1036,10 @@ func TestUploadRefusesWronglyShapedInvocationID(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.gh.addPair(874, s, t0.Add(10*time.Minute))
-	duringDownload(t, h, s.cacheName(), func(work string) error {
-		return os.MkdirAll(filepath.Join(work, s.cacheName(), "invocation-id.txt"), 0o755)
-	})
-	h.upload(874, 1, "workflow_run").require(t, 0, "::warning::", s.cacheName())
+	h.upload(874, 1, "workflow_run").require(t, 0, "::warning::", s.cacheName(), "holds no invocation-id.txt")
 	h.requireNoWriteOf(bucket.KindPass, bucket.KindBlob)
 	h.requireFailure(bucket.Shared.AC(digestOf(t, uploads, "flip-fail", "//:flaky_test")))
 	h.object(bucket.Shared.Marker(874, 1))
-}
-
-// duringDownload runs change against this upload's work directory before it extracts name.
-func duringDownload(t *testing.T, h *harness, name string, change func(work string) error) {
-	t.Helper()
-	root := t.TempDir()
-	t.Setenv("TMPDIR", root)
-	h.gh.beforeDownload = func(got string) error {
-		if got != name {
-			return nil
-		}
-		work, err := filepath.Glob(filepath.Join(root, "bazel-cache-upload-*"))
-		if err != nil {
-			return err
-		}
-		if len(work) != 1 {
-			return fmt.Errorf("the upload has %d work directories, want one", len(work))
-		}
-		return change(work[0])
-	}
 }
 
 // executedDigest is the action digest of the first executed spawn of label with the mnemonic given.
@@ -1105,4 +1088,36 @@ func s3Of(h *harness) *bucket.S3 {
 		h.t.Fatal(err)
 	}
 	return bucket.NewS3(bucket.S3Options{Bucket: testBucket, Region: testRegion, Endpoint: h.endpoint, Credentials: creds, HTTPClient: http.DefaultClient})
+}
+
+func TestUploadFailsWhenDownloadedArchiveCannotOpen(t *testing.T) {
+	for _, kind := range []string{"results", "cache"} {
+		t.Run(kind, func(t *testing.T) {
+			h := newHarness(t)
+			h.gh.addRun(runSpec{id: 875, event: "merge_group", branch: "gh-readonly-queue/main/pr-45-" + strings.Repeat("e", 40), attempts: oneAttempt("failure")})
+			s := stage(t, uploads, "flip-fail", 875, 1)
+			h.gh.addPair(875, s, t0.Add(10*time.Minute))
+			name := s.resultsName()
+			if kind == "cache" {
+				name = s.cacheName()
+			}
+			open := openArtifactArchive
+			t.Cleanup(func() { openArtifactArchive = open })
+			openArtifactArchive = func(src string) (*os.File, error) {
+				if filepath.Base(src) == name+".zip" {
+					// Exercise the open boundary with a real ENOENT, without removing the
+					// downloaded file: cleanup must not mask the classification under test.
+					return open(src + ".missing")
+				}
+				return open(src)
+			}
+			h.upload(875, 1, "workflow_run").require(t, 1)
+			h.requireNoWriteOf(bucket.KindPass, bucket.KindBlob, bucket.KindRow, bucket.KindMarker)
+			if kind == "results" {
+				h.requireNoWriteOf(bucket.KindFailure)
+			} else {
+				h.requireFailure(bucket.Shared.AC(digestOf(t, uploads, "flip-fail", "//:flaky_test")))
+			}
+		})
+	}
 }

@@ -36,9 +36,12 @@ go_binary(
 go_test(
     name = "bazel-replay_test",
     srcs = [
+        "build_test.go",
+        "cli_test.go",
         "cost_test.go",
         "costs_test.go",
         "graph_test.go",
+        "plan_test.go",
         "replay_test.go",
         "runs_test.go",
     ],

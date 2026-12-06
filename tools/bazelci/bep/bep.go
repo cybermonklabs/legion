@@ -35,6 +35,10 @@ type Stream struct {
 	TestResults   []TestResult
 	TestSummaries []TestSummary
 	Finished      *Finished
+	// ActionsStart is BuildMetrics.timingMetrics.actionsExecutionStartInMs: elapsed time
+	// from invocation start to first action, including any overlapping analysis.
+	// Nil means the stream does not measure it.
+	ActionsStart *time.Duration
 	// LastMessage says the stream holds the event Bazel marks as its last.
 	LastMessage bool
 }
@@ -279,6 +283,7 @@ type eventJSON struct {
 			Configuration *configurationJSON `json:"configuration"`
 		} `json:"testSummary"`
 		BuildFinished *struct{} `json:"buildFinished"`
+		BuildMetrics  *struct{} `json:"buildMetrics"`
 	} `json:"id"`
 	Started *struct {
 		UUID             string `json:"uuid"`
@@ -330,6 +335,11 @@ type eventJSON struct {
 			Code int32  `json:"code"`
 		} `json:"exitCode"`
 	} `json:"finished"`
+	BuildMetrics *struct {
+		TimingMetrics *struct {
+			ActionsStart *int64Text `json:"actionsExecutionStartInMs"`
+		} `json:"timingMetrics"`
+	} `json:"buildMetrics"`
 	LastMessage bool `json:"lastMessage"`
 }
 
@@ -437,6 +447,16 @@ func (s *Stream) event(line []byte) error {
 			}
 		}
 		s.Finished = f
+	case id.BuildMetrics != nil:
+		if p := e.BuildMetrics; p != nil && p.TimingMetrics != nil && p.TimingMetrics.ActionsStart != nil {
+			millis := int64(*p.TimingMetrics.ActionsStart)
+			const maxMillis = int64(1<<63-1) / int64(time.Millisecond)
+			if millis < 0 || millis > maxMillis {
+				return fmt.Errorf("BuildMetrics actionsExecutionStartInMs %d is outside 0..%d milliseconds", millis, maxMillis)
+			}
+			d := time.Duration(millis) * time.Millisecond
+			s.ActionsStart = &d
+		}
 	}
 	return nil
 }

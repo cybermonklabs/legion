@@ -411,13 +411,14 @@ func (g *githubFake) sweep(extra ...string) result {
 	return result{status: status, out: out.String()}
 }
 
-// source adds the results and cache artifacts of a ci.yaml run's attempt that a failed upload
-// names, unexpired unless said, and makes the run one of the repository's own with that attempt.
+// source adds the results and cache artifacts of one job of a ci.yaml run's attempt that a failed
+// upload names, unexpired unless said, and makes the run one of the repository's own with that
+// attempt.
 func (g *githubFake) source(run int64, attempt int, results, cache string) {
 	g.t.Helper()
 	g.sourceRun(run, sourceRun{attempts: attempt})
 	created := time.Now().Add(-2 * time.Hour)
-	suffix := fmt.Sprintf("shard-x64-0-ci-0000-%d", attempt)
+	suffix := fmt.Sprintf("shard-x64-0-%d", attempt)
 	for _, m := range []struct{ prefix, state string }{{github.ResultsPrefix, results}, {github.CachePrefix, cache}} {
 		if m.state != "" {
 			g.addMember(run, m.prefix+suffix, created, m.state == "expired")
@@ -631,7 +632,7 @@ func TestSweepNeverDispatchesAnInputTheUploadRefuses(t *testing.T) {
 		attempt int
 	}{{691, 1}, {692, 3}, {693, 1}, {694, 1}, {695, 1}, {696, 1}} {
 		if s.run != 696 {
-			g.addMember(s.run, fmt.Sprintf("%sshard-x64-0-ci-0000-%d", github.ResultsPrefix, s.attempt), ago, false)
+			g.addMember(s.run, fmt.Sprintf("%sshard-x64-0-%d", github.ResultsPrefix, s.attempt), ago, false)
 		}
 		g.addUpload(uploadSpec{source: s.run, attempt: s.attempt, status: "completed", conclusion: "failure", created: ago})
 		g.addUpload(uploadSpec{source: s.run, attempt: s.attempt, status: "completed", conclusion: "failure", created: ago.Add(time.Minute)})

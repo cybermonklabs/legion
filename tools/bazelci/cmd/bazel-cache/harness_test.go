@@ -25,15 +25,17 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/bucket/bucketfake"
 	"github.com/sjawhar/legion/tools/bazelci/execlog"
 	"github.com/sjawhar/legion/tools/bazelci/github"
+	"github.com/sjawhar/legion/tools/bazelci/s3record"
 )
 
 // The upload harness: the program, run as its command line runs it, against bucketfake (at
 // --endpoint, so the real S3 client sends every request, signed with the credentials the harness
 // puts in the environment as aws-actions/configure-aws-credentials does) and a fake of GitHub's
-// REST API whose answers are GitHub's own (testdata/github) with the fields a case sets. The
-// artifacts are real paired invocation artifacts that bep.Bundle wrote after real Bazel runs
-// (testdata/artifacts and testdata/uploads), with their manifest's run and attempt set to the
-// case's run.
+// REST API whose answers are GitHub's own (testdata/github) with the fields a case sets. Each job's
+// two artifacts hold real invocation directories that bep.Bundle wrote after real Bazel runs
+// (testdata/artifacts and testdata/uploads), each at <invocation>/ under the job's results and
+// cache roots as the job's bundle step places it, with its manifest's run, attempt and job set to
+// the case's, and the job's request record at the results root.
 
 const (
 	testBucket  = "legion-cache-test"
@@ -132,9 +134,7 @@ type githubFake struct {
 	compareStatus map[string]int
 	requests      []string
 	downloads     []string
-	// beforeDownload changes the case's disk before the program extracts this artifact.
-	beforeDownload func(name string) error
-	nextID         int64
+	nextID        int64
 }
 
 func newGitHub(t *testing.T) *githubFake {
@@ -301,13 +301,6 @@ func (g *githubFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			for _, a := range list {
 				if int64(a["id"].(float64)) == id {
 					g.downloads = append(g.downloads, a["name"].(string))
-					if g.beforeDownload != nil {
-						if err := g.beforeDownload(a["name"].(string)); err != nil {
-							g.t.Error(err)
-							http.Error(w, err.Error(), http.StatusInternalServerError)
-							return
-						}
-					}
 				}
 			}
 		}
@@ -441,26 +434,56 @@ func copyDir(t *testing.T, src, dst string) {
 	}
 }
 
-// staged is one fixture pair copied for a case: its two directories and its artifact names.
-type staged struct {
+// jobArtifacts is one job attempt's two artifact roots, as the job's upload steps publish them:
+// results/, which holds the job's request record, and cache/, each with one directory for each
+// invocation of the job.
+type jobArtifacts struct {
 	results, cache string
-	suffix         string
+	token          string
+	attempt        int
 }
 
-func (s staged) resultsName() string { return github.ResultsPrefix + s.suffix }
-func (s staged) cacheName() string   { return github.CachePrefix + s.suffix }
+func (j jobArtifacts) suffix() string      { return fmt.Sprintf("%s-%d", j.token, j.attempt) }
+func (j jobArtifacts) resultsName() string { return github.ResultsPrefix + j.suffix() }
+func (j jobArtifacts) cacheName() string   { return github.CachePrefix + j.suffix() }
 
-// stage copies the fixture pair set/name (artifacts/executed, uploads/flip-pass, ...) for run and
-// attempt: its manifest's origin names that run and attempt, as the job of that attempt writes it,
-// and its artifacts are named for job shard-x64-0, the case's invocation and the attempt.
-func stage(t *testing.T, set, name string, run int64, attempt int) staged {
+// newJob makes the two artifact roots of the job token's attempt, with no invocation yet, and the
+// job's record of one bucket request at the results root, s3-requests.jsonl.
+func newJob(t *testing.T, token string, attempt int) jobArtifacts {
 	t.Helper()
 	dir := t.TempDir()
-	s := staged{results: filepath.Join(dir, "results"), cache: filepath.Join(dir, "cache"), suffix: fmt.Sprintf("shard-x64-0-%s-0000-%d", name, attempt)}
-	copyDir(t, testdata(set, name, "results"), s.results)
-	copyDir(t, testdata(set, name, "cache"), s.cache)
-	manifest := filepath.Join(s.results, "manifest.json")
-	data, err := os.ReadFile(manifest)
+	j := jobArtifacts{results: filepath.Join(dir, "results"), cache: filepath.Join(dir, "cache"), token: token, attempt: attempt}
+	if err := os.MkdirAll(j.cache, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := s3record.Open(j.results, "s3-requests")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Add(s3record.Record{Time: t0, Method: http.MethodGet, Key: "ac/ab/" + strings.Repeat("ab", 32), Status: http.StatusNotFound})
+	if err := rec.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return j
+}
+
+// staged is one captured invocation in a job: its two directories, its token and its job.
+type staged struct {
+	results, cache string
+	invocation     string
+	job            jobArtifacts
+}
+
+func (s staged) resultsName() string { return s.job.resultsName() }
+func (s staged) cacheName() string   { return s.job.cacheName() }
+
+// add copies the captured invocation set/name (artifacts/executed, uploads/flip-pass, ...) into
+// the job for run, at <invocation>/ under both roots, where <invocation> is the token its capture
+// gave it (its manifest's origin.invocation): its manifest's origin names that run, the job's
+// attempt and the job's token, as the job of that attempt writes it.
+func (j jobArtifacts) add(t *testing.T, set, name string, run int64) staged {
+	t.Helper()
+	data, err := os.ReadFile(testdata(set, name, "results", "manifest.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,23 +492,40 @@ func stage(t *testing.T, set, name string, run int64, attempt int) staged {
 		t.Fatal(err)
 	}
 	origin := m["origin"].(map[string]any)
+	invocation := origin["invocation"].(string)
+	s := staged{results: filepath.Join(j.results, invocation), cache: filepath.Join(j.cache, invocation), invocation: invocation, job: j}
+	copyDir(t, testdata(set, name, "results"), s.results)
+	copyDir(t, testdata(set, name, "cache"), s.cache)
 	origin["run_id"] = float64(run)
-	origin["attempt"] = float64(attempt)
-	origin["job"] = "shard-x64-0"
+	origin["attempt"] = float64(j.attempt)
+	origin["job"] = j.token
 	if data, err = json.MarshalIndent(m, "", "  "); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(manifest, data, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(s.results, "manifest.json"), data, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return s
 }
 
-// addPair adds both artifacts of a staged pair to the run, made at created.
+// stage copies the captured invocation set/name for run and attempt as the one invocation of a job
+// of its own, shard-<name>, so that each case's jobs have names of their own.
+func stage(t *testing.T, set, name string, run int64, attempt int) staged {
+	t.Helper()
+	return newJob(t, "shard-"+name, attempt).add(t, set, name, run)
+}
+
+// addJob adds both artifacts of a job to the run, made at created.
+func (g *githubFake) addJob(run int64, j jobArtifacts, created time.Time) {
+	g.t.Helper()
+	g.addArtifact(run, j.resultsName(), created, j.results)
+	g.addArtifact(run, j.cacheName(), created, j.cache)
+}
+
+// addPair adds both artifacts of a staged invocation's job to the run, made at created.
 func (g *githubFake) addPair(run int64, s staged, created time.Time) {
 	g.t.Helper()
-	g.addArtifact(run, s.resultsName(), created, s.results)
-	g.addArtifact(run, s.cacheName(), created, s.cache)
+	g.addJob(run, s.job, created)
 }
 
 // harness is one case's bucket and GitHub, and the directory the program's request records go in.

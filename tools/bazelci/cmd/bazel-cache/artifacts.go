@@ -18,26 +18,26 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/github"
 )
 
-// The upload's bounds on what a run's artifacts bring, each refused and named at its bound: a
-// blob over maxBlobBytes; a cache artifact's invocation-id.txt over maxInvocationIDBytes; every
-// blob and pass of a run whose cache archives (as GitHub lists them) or whose entries and blobs of
-// up to maxBlobBytes each (as the archives' headers give them) pass maxRunBlobBytes; and a results
-// artifact whose archive, or whose files, pass maxResultsBytes, or that holds more than
-// maxResultsFiles files. The upload reads resultsAtOnce results artifacts at once and removes each
-// once judged, so the results take at most resultsAtOnce times twice maxResultsBytes of the
-// runner's disk, and the cache payloads at most maxRunBlobBytes, and maxInvocationIDBytes for each
-// invocation, beside one archive.
+// An artifact is refused at each bound, before extraction creates anything. Each artifact is one
+// job attempt's archive, read once whatever number of invocations it holds, and each bound is
+// charged once for the archive. Results have byte and file/directory bounds for each archive;
+// cache payloads share byte and file/directory bounds across the run. The same count bounds also
+// cap archive members, and 256 central-directory bytes per member allowed cap their metadata,
+// before archive/zip builds its directory index (openArchive). Results are read resultsAtOnce at
+// a time and removed once judged; payloads stay until upload ends, beside at most one cache
+// archive. Each invocation's invocation-id.txt has its own small byte bound, and each blob its own.
 const (
-	maxBlobBytes    = 2 << 30
-	maxRunBlobBytes = 20 << 30
-	maxResultsBytes = 2 << 30
-	maxResultsFiles = 50_000
-	resultsAtOnce   = 4
+	maxBlobBytes       = 2 << 30
+	maxRunBlobBytes    = 20 << 30
+	maxRunPayloadFiles = 1_000_000
+	maxResultsBytes    = 2 << 30
+	maxResultsFiles    = 50_000
+	resultsAtOnce      = 4
 	// maxInvocationIDBytes bounds invocation-id.txt, a Bazel UUID and its newline: 37 bytes.
 	maxInvocationIDBytes = 64
 )
 
-// pair is one invocation's two artifacts of the selected attempt (github.ResultsPrefix and
+// pair is one job attempt's two artifacts of the selected attempt (github.ResultsPrefix and
 // github.CachePrefix): its results, and its cache payload where the attempt has one.
 type pair struct {
 	results github.Member
@@ -49,25 +49,30 @@ type selection struct {
 	pairs []pair
 	// any says the run has an artifact of either family, of any attempt.
 	any bool
-	// problems are the members the upload refuses: one of another attempt, an orphan cache
-	// payload, an expired one.
+	// problems are the artifacts the upload refuses: a malformed name, one of another attempt,
+	// an orphan cache payload, an expired one.
 	problems []string
 }
 
 // selectAttempt pairs the members of attempt, whose run went from start to end. A member belongs
 // to the attempt only where its name says the attempt and GitHub made it within that window: one
 // that has either and not the other is refused, so a later attempt can supply neither member.
+// An artifact with a known family prefix but no valid job-attempt suffix is refused, not ignored.
 func selectAttempt(artifacts []github.Artifact, run int64, attempt int, start, end time.Time) selection {
 	var sel selection
 	results := map[string]github.Member{}
 	caches := map[string]github.Member{}
 	for _, a := range artifacts {
 		for _, family := range []string{github.ResultsPrefix, github.CachePrefix} {
-			m, ok := github.ParseMember(a, family)
-			if !ok {
+			if !strings.HasPrefix(a.Name, family) {
 				continue
 			}
 			sel.any = true
+			m, ok := github.ParseMember(a, family)
+			if !ok {
+				sel.problems = append(sel.problems, fmt.Sprintf("artifact %s (%d) has an invalid job-attempt suffix. Expected %s<job>-<attempt>, with a positive decimal attempt. Nothing of it is uploaded", a.Name, a.ID, family))
+				continue
+			}
 			inWindow := !a.CreatedAt.Before(start) && !a.CreatedAt.After(end)
 			switch {
 			case m.Attempt != attempt && !inWindow:
@@ -109,16 +114,20 @@ type extraction struct {
 	// skip says whether a member is left out, with a non-empty refusal only where it must be
 	// logged; nil writes every member.
 	skip func(name string, size uint64) (skip bool, refusal string)
-	// maxBytes and maxFiles bound the bytes and the count of the files the archive writes, by its
-	// headers, before it writes any; 0 bounds nothing.
+	// maxBytes bounds file bytes; maxFiles bounds distinct files and directories, including dst.
+	// maxFiles also bounds archive members before their directory index is read. 0 bounds nothing.
 	maxBytes uint64
 	maxFiles int
 }
 
-// isLocal recognizes environment failures, including those joined with a content refusal.
-// Archive-controlled paths and offsets can also produce PathErrors, so the cause decides whether
-// the upload must fail for retry rather than refuse that artifact and continue.
+// isLocal recognizes failures opening the uploader's own archive and environment I/O causes,
+// including those joined with a content refusal. Archive-controlled member paths and offsets can
+// also produce PathErrors; their errno, not their wrapper, decides whether the upload must retry.
 func isLocal(err error) bool {
+	var openErr *archiveOpenError
+	if errors.As(err, &openErr) {
+		return true
+	}
 	return errors.Is(err, syscall.ENOSPC) ||
 		errors.Is(err, syscall.EDQUOT) ||
 		errors.Is(err, syscall.EIO) ||
@@ -137,12 +146,13 @@ func isLocal(err error) bool {
 // makes nothing, since each file's directories are made as it is written, so the archive makes no
 // file or directory before its bounds hold. Callers use isLocal to distinguish environment
 // failures from content refusals.
-func extract(src, dst string, x extraction) (refusals []string, err error) {
-	r, err := zip.OpenReader(src)
+func extract(src, dst string, x extraction) ([]string, error) {
+	r, in, err := openArchive(src, x.maxFiles)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { err = errors.Join(err, r.Close()) }()
+	defer in.Close()
+	var refusals []string
 	// member is one regular file to write, and its path under dst.
 	type member struct {
 		f   *zip.File
@@ -150,6 +160,7 @@ func extract(src, dst string, x extraction) (refusals []string, err error) {
 	}
 	var write []member
 	var total uint64
+	created := make(archivePaths)
 	for _, f := range r.File {
 		name := f.Name
 		clean := path.Clean(name)
@@ -175,8 +186,8 @@ func extract(src, dst string, x extraction) (refusals []string, err error) {
 		}
 		write = append(write, member{f, rel})
 		switch {
-		case x.maxFiles > 0 && len(write) > x.maxFiles:
-			return nil, fmt.Errorf("the archive holds more than the %d files an artifact may hold", x.maxFiles)
+		case x.maxFiles > 0 && created.add(clean) > x.maxFiles:
+			return nil, fmt.Errorf("the archive needs more than the %d files and directories an artifact may create", x.maxFiles)
 		// total stays within maxBytes, so maxBytes-total does not wrap, and neither does the sum.
 		case x.maxBytes > 0 && size > x.maxBytes-total:
 			return nil, fmt.Errorf("the archive's files hold more than the %d bytes an artifact may hold", x.maxBytes)
@@ -197,12 +208,30 @@ func extract(src, dst string, x extraction) (refusals []string, err error) {
 	return refusals, nil
 }
 
+// archivePaths counts distinct files and their parent directories, including the extraction root.
+// Once a path is known, its parents are known too. No filesystem operation is needed for the count.
+type archivePaths map[string]struct{}
+
+func (p archivePaths) add(name string) int {
+	for {
+		if _, exists := p[name]; exists {
+			break
+		}
+		p[name] = struct{}{}
+		if name == "." {
+			break
+		}
+		name = path.Dir(name)
+	}
+	return len(p)
+}
+
 // createArtifactFile is the output I/O boundary used to exercise write and close failures.
 var createArtifactFile = func(dst string) (io.WriteCloser, error) {
 	return os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 }
 
-func extractFile(f *zip.File, dst string) (err error) {
+func extractFile(f *zip.File, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
@@ -210,7 +239,7 @@ func extractFile(f *zip.File, dst string) (err error) {
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, in.Close()) }()
+	defer in.Close()
 	out, err := createArtifactFile(dst)
 	if err != nil {
 		return err
@@ -226,21 +255,50 @@ func extractFile(f *zip.File, dst string) (err error) {
 	return nil
 }
 
-// payloadMember says the member name, cleaned, is one of a cache artifact's action-cache entries
-// or blobs (bazel-new/ac/ and bazel-new/cas/), the members the upload takes from it.
+// requestRecord is the job's record of its bucket requests at the results artifact's root, which
+// the reading of the cache's cost reads; the upload reads none of it.
+const requestRecord = "s3-requests.jsonl"
+
+// invocationMember splits a cleaned member name of a job's artifact into its invocation's
+// directory and the path inside it; a member at the archive's root has neither.
+func invocationMember(name string) (invocation, rest string, ok bool) {
+	invocation, rest, ok = strings.Cut(name, "/")
+	return invocation, rest, ok && invocation != "" && invocation != "." && invocation != ".." && rest != ""
+}
+
+// payloadMember recognizes exactly the object paths payload.path reads: lower-case SHA-256 names
+// under their first two hex digits, in one of Bazel's two cache directories of an invocation.
 func payloadMember(name string) bool {
-	return strings.HasPrefix(name, "bazel-new/ac/") || strings.HasPrefix(name, "bazel-new/cas/")
+	_, rest, ok := invocationMember(name)
+	if !ok {
+		return false
+	}
+	if rest, ok = strings.CutPrefix(rest, "bazel-new/"); !ok {
+		return false
+	}
+	kind, rest, ok := strings.Cut(rest, "/")
+	if !ok || (kind != "ac" && kind != "cas") || len(rest) != 2+1+64 {
+		return false
+	}
+	hash := rest[3:]
+	return rest[2] == '/' && rest[:2] == hash[:2] && execlog.IsSHA256Hex(hash)
+}
+
+// invocationIDMember recognizes an invocation's invocation-id.txt.
+func invocationIDMember(name string) bool {
+	_, rest, ok := invocationMember(name)
+	return ok && rest == "invocation-id.txt"
 }
 
 // payloadSkip says whether the upload leaves out the cache member with this cleaned name and
 // header size, with a refusal to log only for one over its bound. It writes entries and blobs
-// (payloadMember) of up to maxBlobBytes each, and invocation-id.txt of up to maxInvocationIDBytes,
-// which it reads whole. Other members are skipped without a refusal.
+// (payloadMember) of up to maxBlobBytes each, and each invocation's invocation-id.txt of up to
+// maxInvocationIDBytes, which it reads whole. Other members are skipped without a refusal.
 func payloadSkip(name string, size uint64) (skip bool, refusal string) {
 	switch {
-	case name == "invocation-id.txt":
+	case invocationIDMember(name):
 		if size > maxInvocationIDBytes {
-			return true, fmt.Sprintf("refused invocation-id.txt: %d bytes, over the %d it may hold", size, maxInvocationIDBytes)
+			return true, fmt.Sprintf("refused %s: %d bytes, over the %d it may hold", name, size, maxInvocationIDBytes)
 		}
 	case !payloadMember(name):
 		return true, ""
@@ -250,37 +308,50 @@ func payloadSkip(name string, size uint64) (skip bool, refusal string) {
 	return false, ""
 }
 
-// payloadBytes is the sum of the sizes the zip archive's headers give the action-cache entries and
-// the blobs a cache artifact holds that the upload writes (payloadMember and payloadSkip). over
-// says the sum passed room: it stops at the member that passed it, so no header's size wraps the
-// sum.
-func payloadBytes(src string, room uint64) (sum uint64, over bool, err error) {
-	r, err := zip.OpenReader(src)
+type payloadUsage struct {
+	bytes uint64
+	files int
+}
+
+// payloadSize bounds what extraction of one job's cache archive would write against the run's
+// remaining room. The byte total covers entries and blobs; the path count also covers each
+// invocation-id.txt and directories. It stops at the first exceeded bound, so neither sum can
+// wrap.
+func payloadSize(src string, room payloadUsage) (payloadUsage, bool, error) {
+	r, in, err := openArchive(src, maxRunPayloadFiles)
 	if err != nil {
-		return 0, false, err
+		return payloadUsage{}, false, err
 	}
-	defer func() { err = errors.Join(err, r.Close()) }()
+	defer in.Close()
+	var used payloadUsage
+	created := make(archivePaths)
 	for _, f := range r.File {
 		name, size := path.Clean(f.Name), f.UncompressedSize64
-		if !f.Mode().IsRegular() || !payloadMember(name) {
+		if !f.Mode().IsRegular() || strings.HasSuffix(f.Name, "/") {
 			continue
 		}
 		if skip, _ := payloadSkip(name, size); skip {
 			continue
 		}
-		// sum stays within room, so room-sum does not wrap.
-		if size > room-sum {
-			return sum, true, nil
+		used.files = created.add(name)
+		if used.files > room.files {
+			return used, true, nil
 		}
-		sum += size
+		if payloadMember(name) {
+			// used.bytes stays within room.bytes, so the subtraction cannot wrap.
+			if size > room.bytes-used.bytes {
+				return used, true, nil
+			}
+			used.bytes += size
+		}
 	}
-	return sum, false, nil
+	return used, false, nil
 }
 
 var errNoEntry = errors.New("no such entry in the cache payload")
 
-// payload is one extracted cache artifact: bazel-new/ac/<xx>/<hash> and bazel-new/cas/<xx>/<hash>,
-// as Bazel's disk cache lays them out.
+// payload is one invocation's directory of an extracted cache artifact:
+// bazel-new/ac/<xx>/<hash> and bazel-new/cas/<xx>/<hash>, as Bazel's disk cache lays them out.
 type payload struct {
 	dir string
 }

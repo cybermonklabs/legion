@@ -5,8 +5,8 @@
 # check run carries the verdict — and a job's check run is in its run's own check suite, where a
 # check run POSTed with POST /repos/.../check-runs joins the first suite at that commit, which is
 # another workflow's as often as not (post-check-run.sh's header holds the measurement). It
-# passes only when every job ALWAYS_RUN names succeeded: `changes`, which plans every required
-# target into the shard, browser and lint jobs, and each of those jobs, since every job runs on
+# passes only when every job ALWAYS_RUN names succeeded: `changes`, which plans the run's
+# requested targets into the shard, browser and lint jobs, and each of those jobs, since every job runs on
 # every run and the remote cache, not a selection, decides which targets run again.
 #
 # A job that did not succeed fails ci-ok, and the error says which of skipped, cancelled, failure

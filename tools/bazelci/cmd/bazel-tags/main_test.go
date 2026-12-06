@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"go/build"
 	"io/fs"
 	"os"
@@ -23,23 +22,23 @@ const drill = "packages/envoy/internal/runnerlog/drill_neverbuilt.go"
 
 const vetDarwin = "//packages/envoy:go_vet_darwin"
 
-// The units of the fixtures: envoy-go-build's runnerlog test and its Darwin vet, in the shape
-// bazel/bazel-select.sh units prints, each with the flags of its bazel-test step.
-const fixtureUnits = `{
-  "envoy-go-build": {
-    "envoy-go-build": {"legs": 1, "patterns": ["//packages/envoy/internal/runnerlog:runnerlog_test"],
-      "runs": [{"runs_on": "ubuntu-24.04", "steps": [{"command": "test", "flags": ["--test_timeout=600"]}]}]},
-    "vet-darwin": {"legs": 1, "patterns": ["//packages/envoy:go_vet_darwin"],
-      "runs": [{"runs_on": "ubuntu-24.04", "steps": [{"command": "test", "flags": ["--test_timeout=1800"]}]}]}
-  }
+// The complete required configurations of the runnerlog and Darwin vet fixtures.
+const fixtureConfigurations = `{
+  "configurations": [
+    {"name": "x86-64-runnerlog", "architecture": "x86-64", "job": "shard", "command": "test", "flags": [],
+     "pattern_sets": [{"from": "runnerlog", "patterns": ["//packages/envoy/internal/runnerlog:runnerlog_test"]}]},
+    {"name": "x86-64-vet", "architecture": "x86-64", "job": "shard", "command": "test", "flags": [],
+     "pattern_sets": [{"from": "vet-darwin", "patterns": ["//packages/envoy:go_vet_darwin"]}]}
+  ]
 }`
 
-// The race unit of the race and e2e fixtures.
-const raceUnits = `{
-  "daemon-go": {
-    "race": {"legs": 1, "patterns": ["//packages/envoy/internal/runnerlog:runnerlog_test"],
-      "runs": [{"runs_on": "ubuntu-24.04-arm", "steps": [{"command": "test", "flags": ["--config=race", "--config=e2e", "--test_timeout=900"]}]}]}
-  }
+// The arm64 configuration of the race and e2e fixtures.
+const raceConfigurations = `{
+  "configurations": [
+    {"name": "arm64-race-e2e", "architecture": "arm64", "job": "shard", "command": "test",
+     "flags": ["--config=race", "--config=e2e"],
+     "pattern_sets": [{"from": "race-e2e", "patterns": ["//packages/envoy/internal/runnerlog:runnerlog_test"]}]}
+  ]
 }`
 
 // The Darwin vet of the module, as hostgo.json writes it.
@@ -83,17 +82,22 @@ func fixtureRepo(t *testing.T, extra map[string]string) string {
 // fixtureSources answers each query from the files under testdata/cquery, captured from real
 // Bazel (testdata/cquery/README.md has each command), and fails the test on a query or flag set
 // the fixtures do not hold.
-func fixtureSources(t *testing.T, root, units string, cqueries map[string]string, wantFlags []string) sources {
+func fixtureSources(t *testing.T, root, configs string, cqueries map[string]string, wantFlags []string) sources {
 	t.Helper()
+	configPath := filepath.Join(root, ".github", "ci", "configurations.json")
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, []byte(configs), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	return sources{
 		hostGo:  []hostGoEntry{},
 		modules: func() ([]string, error) { return []string{"packages/envoy"}, nil },
-		units: func() (unitsFile, error) {
-			var u unitsFile
-			err := json.Unmarshal([]byte(units), &u)
-			return u, err
-		},
-		cquery: func(flags []string, expr string) (*cqueryOutput, error) {
+		cquery: func(startupFlags, flags []string, expr string) (*cqueryOutput, error) {
+			if len(startupFlags) != 0 {
+				t.Errorf("unexpected cquery startup flags %q", startupFlags)
+			}
 			if !slices.Equal(flags, wantFlags) {
 				t.Errorf("cquery flags %q, want %q", flags, wantFlags)
 			}
@@ -142,7 +146,7 @@ func runTags(t *testing.T, src sources, args ...string) (stdout string, code int
 
 func TestTagsPrintsAFileNoTargetCompiles(t *testing.T) {
 	root := fixtureRepo(t, map[string]string{drill: neverBuilt})
-	src := fixtureSources(t, root, fixtureUnits, runnerlogQueries, []string{"--config=ci"})
+	src := fixtureSources(t, root, fixtureConfigurations, runnerlogQueries, []string{"--config=ci"})
 	src.hostGo = []hostGoEntry{darwinVet}
 	out, code := runTags(t, src, "-root", root)
 	want := drill + "\tcachedrillneverbuilt && !cachedrillneverbuilt\n"
@@ -155,7 +159,7 @@ func TestTagsPrintsAFileNoTargetCompiles(t *testing.T) {
 // fails on the drill file alone.
 func TestTagsPrintsNothingWhenEveryFileCompiles(t *testing.T) {
 	root := fixtureRepo(t, nil)
-	src := fixtureSources(t, root, fixtureUnits, runnerlogQueries, []string{"--config=ci"})
+	src := fixtureSources(t, root, fixtureConfigurations, runnerlogQueries, []string{"--config=ci"})
 	src.hostGo = []hostGoEntry{darwinVet}
 	if out, code := runTags(t, src, "-root", root); out != "" || code != 0 {
 		t.Fatalf("bazel-tags printed %q and exited %d, want nothing and 0", out, code)
@@ -166,7 +170,7 @@ func TestTagsPrintsNothingWhenEveryFileCompiles(t *testing.T) {
 // left out (-without) the file is printed.
 func TestTagsCountsTheDarwinVetAndLeavesOutANamedEntry(t *testing.T) {
 	root := fixtureRepo(t, map[string]string{drill: plainTag})
-	src := fixtureSources(t, root, fixtureUnits, runnerlogQueries, []string{"--config=ci"})
+	src := fixtureSources(t, root, fixtureConfigurations, runnerlogQueries, []string{"--config=ci"})
 	src.hostGo = []hostGoEntry{darwinVet}
 	if out, code := runTags(t, src, "-root", root); out != "" || code != 0 {
 		t.Fatalf("with the Darwin vet, bazel-tags printed %q and exited %d, want nothing and 0", out, code)
@@ -185,7 +189,7 @@ func TestTagsReadsTheTagsAndRaceOfAConfiguration(t *testing.T) {
 		"packages/envoy/internal/runnerlog/runnerlog.go":      "//go:build e2e && race\n\npackage runnerlog\n",
 		"packages/envoy/internal/runnerlog/runnerlog_test.go": "//go:build !race\n\npackage runnerlog\n",
 	})
-	src := fixtureSources(t, root, raceUnits, raceQueries, []string{"--config=ci", "--config=race", "--config=e2e"})
+	src := fixtureSources(t, root, raceConfigurations, raceQueries, []string{"--config=ci", "--config=race", "--config=e2e"})
 	listed := filepath.Join(t.TempDir(), "inventory.tsv")
 	out, code := runTags(t, src, "-root", root, "-list", listed)
 	if want := "packages/envoy/internal/runnerlog/runnerlog_test.go\t!race\n"; out != want || code != 1 {
@@ -195,16 +199,16 @@ func TestTagsReadsTheTagsAndRaceOfAConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	line := "packages/envoy/internal/runnerlog/runnerlog.go\te2e && race\tdaemon-go/race\t//packages/envoy/internal/runnerlog:runnerlog\tlinux/arm64 tags=e2e race (--config=ci --config=race --config=e2e)\n"
+	line := "packages/envoy/internal/runnerlog/runnerlog.go\te2e && race\tarm64-race-e2e\t//packages/envoy/internal/runnerlog:runnerlog\tlinux/arm64 tags=e2e race (--config=ci --config=race --config=e2e)\n"
 	if !strings.Contains(string(inventory), line) {
 		t.Fatalf("the inventory holds no line %q:\n%s", line, inventory)
 	}
 }
 
-// A hostgo.json entry whose target no unit runs is no required target, and the run refuses it.
-func TestTagsRefusesAHostGoEntryNoUnitRuns(t *testing.T) {
+// A hostgo.json entry whose target no required configuration requests is refused.
+func TestTagsRefusesAHostGoEntryNoConfigurationRequests(t *testing.T) {
 	root := fixtureRepo(t, nil)
-	src := fixtureSources(t, root, fixtureUnits, runnerlogQueries, []string{"--config=ci"})
+	src := fixtureSources(t, root, fixtureConfigurations, runnerlogQueries, []string{"--config=ci"})
 	stray := darwinVet
 	stray.Target = "//packages/envoy:go_vet_nowhere"
 	src.hostGo = []hostGoEntry{darwinVet, stray}
@@ -213,24 +217,20 @@ func TestTagsRefusesAHostGoEntryNoUnitRuns(t *testing.T) {
 	}
 }
 
-// The units of the platform-order fixture: the Darwin vet's target in two units, the first by name
-// on an arm runner and the second on an amd64 one.
-const twoPlatformUnits = `{
-  "envoy-go-build": {
-    "a-arm": {"legs": 1, "patterns": ["//packages/envoy:go_vet_darwin"],
-      "runs": [{"runs_on": "ubuntu-24.04-arm", "steps": [{"command": "test", "flags": []}]}]},
-    "b-amd64": {"legs": 1, "patterns": ["//packages/envoy:go_vet_darwin"],
-      "runs": [{"runs_on": "ubuntu-24.04", "steps": [{"command": "test", "flags": []}]}]}
-  }
+// The host-Go target is requested on both runner architectures.
+const twoPlatformConfigurations = `{
+  "configurations": [
+    {"name": "a-arm", "architecture": "arm64", "job": "shard", "command": "test", "flags": [],
+     "pattern_sets": [{"from": "a-arm", "patterns": ["//packages/envoy:go_vet_darwin"]}]},
+    {"name": "b-amd64", "architecture": "x86-64", "job": "shard", "command": "test", "flags": [],
+     "pattern_sets": [{"from": "b-amd64", "patterns": ["//packages/envoy:go_vet_darwin"]}]}
+  ]
 }`
 
-// An entry that runs on each platform its target's units run on takes those platforms in sorted
-// order, whatever the order of the units: its progress lines, and the unit -list credits a file
-// both platforms list, are the same on every run. A map's order changes from run to run, so the
-// run repeats.
+// Platforms and the configuration credited by -list stay in sorted order.
 func TestTagsTakesAnEntrysPlatformsInSortedOrder(t *testing.T) {
 	root := fixtureRepo(t, map[string]string{drill: plainTag})
-	src := fixtureSources(t, root, twoPlatformUnits, runnerlogQueries, []string{"--config=ci"})
+	src := fixtureSources(t, root, twoPlatformConfigurations, runnerlogQueries, []string{"--config=ci"})
 	src.hostGo = []hostGoEntry{{
 		Target:   vetDarwin,
 		Module:   "packages/envoy",
@@ -241,7 +241,7 @@ func TestTagsTakesAnEntrysPlatformsInSortedOrder(t *testing.T) {
 	listed := filepath.Join(t.TempDir(), "inventory.tsv")
 	wantProgress := "bazel-tags: " + vetDarwin + ", host go linux/amd64 -tags=cachedrillneverbuilt\n" +
 		"bazel-tags: " + vetDarwin + ", host go linux/arm64 -tags=cachedrillneverbuilt\n"
-	wantLine := drill + "\tcachedrillneverbuilt\tenvoy-go-build/b-amd64\t" + vetDarwin + "\thost go ./... linux/amd64 -tags=cachedrillneverbuilt\n"
+	wantLine := drill + "\tcachedrillneverbuilt\tb-amd64\t" + vetDarwin + "\thost go ./... linux/amd64 -tags=cachedrillneverbuilt\n"
 	for range 20 {
 		var out, errs bytes.Buffer
 		if code := runWith([]string{"-root", root, "-list", listed}, &out, &errs, src); code != 0 {

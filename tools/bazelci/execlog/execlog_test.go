@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -1060,5 +1061,49 @@ func TestInputKeyRefusesWhatItDoesNotKnow(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestExecutedDurationUsesCapturedMetricsNotCacheLookup(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		shape string
+		want  time.Duration
+		timed bool
+	}{
+		{"cold", 218 * time.Millisecond, true},
+		{bazel9 + "cold", 58 * time.Millisecond, true},
+		{"disk-hit", 0, false},
+		{"remote-hit", 0, false},
+	} {
+		log := readFixture(t, tc.shape)
+		found := false
+		for i := range log.Spawns {
+			s := &log.Spawns[i]
+			if s.TargetLabel != "//:gen" {
+				continue
+			}
+			found = true
+			if got, timed := s.ExecutedDuration(); got != tc.want || timed != tc.timed {
+				t.Errorf("%s: executed duration %v, measured %v; want %v and %v", tc.shape, got, timed, tc.want, tc.timed)
+			}
+		}
+		if !found {
+			t.Fatalf("%s has no genrule", tc.shape)
+		}
+	}
+	// No metrics is not an executed zero; presence of an empty Duration is.
+	for _, measured := range []bool{false, true} {
+		spawn := pb{}.str(7, "//:t").str(8, "Synthetic")
+		if measured {
+			spawn = spawn.msg(18, pb{}.msg(1, pb{}))
+		}
+		log, err := execlog.Read(bytes.NewReader(encodeLog(t, pb{}.msg(7, spawn))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d, ok := log.Spawns[0].ExecutedDuration(); d != 0 || ok != measured {
+			t.Fatalf("measured zero=%v: duration %v, measured %v", measured, d, ok)
+		}
 	}
 }

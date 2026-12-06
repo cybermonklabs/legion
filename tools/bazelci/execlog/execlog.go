@@ -80,6 +80,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -175,9 +176,25 @@ type Spawn struct {
 	// remote or disk cache was on for the spawn.
 	Digest        *Digest
 	TimeoutMillis int64
+	// Metrics are not inputs. Keep presence separately: an executed zero is a measurement,
+	// while a cache hit's total time measures its lookup, not the original execution.
+	totalTime, executionWallTime       time.Duration
+	hasTotalTime, hasExecutionWallTime bool
 	// inputSet and toolSet are the spawn's input set and tool set, 0 for none; Log.Inputs
 	// expands them.
 	inputSet, toolSet uint32
+}
+
+// ExecutedDuration returns the spawn's measured occupancy (SpawnMetrics.total_time, or
+// execution_wall_time where total_time is absent). A cache hit records lookup time only.
+func (s *Spawn) ExecutedDuration() (time.Duration, bool) {
+	if s.CacheHit {
+		return 0, false
+	}
+	if s.hasTotalTime {
+		return s.totalTime, true
+	}
+	return s.executionWallTime, s.hasExecutionWallTime
 }
 
 // Cut says where a log cut short ends.
@@ -387,7 +404,7 @@ type reader struct {
 }
 
 // wire is the wire type a field must have: 'v' a varint, 'b' length-delimited, 'p' a repeated
-// scalar packed or not, 'a' any (SpawnMetrics, whose values the reader does not read).
+// scalar packed or not, 'a' any (SpawnMetrics fields the reader does not use).
 type wire byte
 
 // The fields of each message of spawn.proto at 8.9.0 and 9.3.3 (reserved numbers left out).
@@ -409,6 +426,7 @@ var (
 	platformFields       = map[protowire.Number]wire{1: 'b'}
 	spawnMetricsFields   = map[protowire.Number]wire{}
 	spawnFields          = map[protowire.Number]wire{1: 'b', 2: 'b', 3: 'b', 4: 'v', 5: 'v', 6: 'b', 7: 'b', 8: 'b', 9: 'v', 10: 'b', 11: 'b', 12: 'v', 13: 'v', 14: 'v', 15: 'v', 16: 'b', 17: 'v', 18: 'b'}
+	durationFields       = map[protowire.Number]wire{1: 'v', 2: 'v'}
 	errWrongWireType     = errors.New("a field of another wire type than spawn.proto's")
 	lastSpawnMetricField = protowire.Number(21) // SpawnMetrics.measured_memory_peak_bytes, 9.3.3's
 )
@@ -417,6 +435,7 @@ func init() {
 	for n := protowire.Number(1); n <= lastSpawnMetricField; n++ {
 		spawnMetricsFields[n] = 'a'
 	}
+	spawnMetricsFields[1], spawnMetricsFields[8] = 'b', 'b'
 }
 
 // field is one field's value: v for a varint, b for a length-delimited field.
@@ -815,7 +834,21 @@ func (rd *reader) spawn(b []byte) (Spawn, error) {
 		case 17:
 			s.TimeoutMillis = int64(f.v)
 		case 18:
-			return rd.fields("SpawnMetrics", spawnMetricsFields, f.b, func(protowire.Number, field) error { return nil })
+			return rd.fields("SpawnMetrics", spawnMetricsFields, f.b, func(num protowire.Number, f field) error {
+				if num != 1 && num != 8 {
+					return nil
+				}
+				d, err := rd.duration(f.b)
+				if err != nil {
+					return err
+				}
+				if num == 1 {
+					s.totalTime, s.hasTotalTime = d, true
+				} else {
+					s.executionWallTime, s.hasExecutionWallTime = d, true
+				}
+				return nil
+			})
 		}
 		return nil
 	})
@@ -836,6 +869,27 @@ func (rd *reader) spawn(b []byte) (Spawn, error) {
 	slices.SortFunc(outputFiles, compareInputs)
 	s.OutputFiles = slices.CompactFunc(outputFiles, func(a, b Input) bool { return compareInputs(a, b) == 0 })
 	return s, nil
+}
+
+func (rd *reader) duration(b []byte) (time.Duration, error) {
+	var seconds int64
+	var nanos int32
+	err := rd.fields("Duration", durationFields, b, func(num protowire.Number, f field) error {
+		if num == 1 {
+			seconds = int64(f.v)
+		} else {
+			nanos = int32(f.v)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	const maxDuration = int64(1<<63 - 1)
+	if seconds < 0 || nanos < 0 || nanos >= 1e9 || seconds > (maxDuration-int64(nanos))/1e9 {
+		return 0, errors.New("SpawnMetrics duration is negative, invalid, or exceeds time.Duration")
+	}
+	return time.Duration(seconds)*time.Second + time.Duration(nanos), nil
 }
 
 // Inputs are the spawn's typed inputs, sorted by path, then kind, then value: its input set
