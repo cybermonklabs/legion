@@ -63,7 +63,7 @@ jobs:
           gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/listener-server-change.jsonl" --format standard-verbose --raw-command -- go test -json -tags serverchange -count=1 -timeout 15m -v -run "$pattern" ./cmd/listener
         working-directory: packages/envoy
       # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing.md#which-tests-a-ci-job-ran
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always()
         uses: ./.github/actions/go-test-events-upload
