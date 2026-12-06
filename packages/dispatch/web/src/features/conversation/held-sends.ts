@@ -15,7 +15,6 @@ import { api, isRefusal, type WriteRequest } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
 import type { Actor } from "../../api/types";
 import { pastDeadlineKey } from "../../hooks/useSending";
-import { dropNamedWriteKey } from "../../lib/browser-timings";
 import { newSendKey } from "../../lib/send-key";
 import { partyMention } from "../refs/party-mention";
 import {
@@ -855,12 +854,10 @@ export class HeldSends {
 
   /** Drops the refused or still waiting send under `mutationKey`, its draft and refusal with it,
    *  and says whether there was one. A send discarded before its first attempt never goes out, so
-   *  its press gives no mark (`dropNamedWriteKey`). */
+   *  its press gives no mark: the store ends its run as the send ends (`endNamedWrite`). */
   discard(mutationKey: MutationKey): boolean {
     const held = this.get(mutationKey);
-    if (held === undefined || !this.#writes.discard(held.id)) return false;
-    dropNamedWriteKey(held.request.sendKey);
-    return true;
+    return held !== undefined && this.#writes.discard(held.id);
   }
 
   /** Keeps what the reader wrote over a refusal. Its composer keeps its draft as it unmounts, as

@@ -1,4 +1,5 @@
 import { expect, jest, type Mock, spyOn, test } from "bun:test";
+import { IDEMPOTENCY_REPLAYED_HEADER } from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
@@ -60,15 +61,21 @@ function inboxOpens(client: QueryClient, pane: HTMLElement) {
   };
 }
 
+// A failed attempt ends no write: the write store tries it again under its key, and each attempt
+// is timed for the press. A write that ends with no answer, as a refusal ends it, ends its press's
+// run (`endNamedWrite`), and that press gives no mark.
 test.each([
   ["answered", "shown"],
   ["still out", "shown"],
   ["not yet sent", "shown"],
   ["failed", "shown"],
+  ["retry still out", "shown"],
+  ["retry answered", "shown"],
+  ["refused", "shown"],
   ["answered", "left"],
   ["answered", "hidden at 10 s, shown at 12 s"],
 ] as const)(
-  "a comment whose result has not drawn at its bound sends one over-bound mark only while its view stayed shown (request %s, view %s)",
+  "a comment whose result has not drawn at its bound sends one over-bound mark unless its write was refused or its view was not shown throughout (request %s, view %s)",
   async (request, view) => {
     // Each case needs its own page-lifetime state.
     const timings: typeof BrowserTimings = await import(
@@ -101,13 +108,23 @@ test.each([
           issueKey
         )
       );
-      const timing =
+      const first =
         request === "not yet sent" ? undefined : timings.timeNamedWrite("comment", route);
-      if (timing !== undefined) {
-        expect(timing.attempt()).toEqual([DISPATCH_TIMING_HEADER, "1"]);
+      let out = first;
+      if (first !== undefined) {
+        expect(first.attempt()).toEqual([DISPATCH_TIMING_HEADER, "1"]);
         to(600);
-        if (request === "answered") answer(timing);
-        if (request === "failed") timing.failed();
+        if (request === "answered") answer(first);
+        if (request !== "answered" && request !== "still out") first.failed();
+        if (request === "refused") timings.endNamedWrite("comment");
+        if (request === "retry still out" || request === "retry answered") {
+          to(1_600);
+          out = timings.timeNamedWrite("comment", route);
+          if (out === undefined) throw new Error("The comment's retry was not timed");
+          expect(out.attempt()).toEqual([DISPATCH_TIMING_HEADER, "1"]);
+          to(1_900);
+          if (request === "retry answered") answer(out);
+        }
       }
       if (view === "left") {
         history.replaceState(null, "", "/");
@@ -129,13 +146,15 @@ test.each([
         over_bound_ms: 15_000,
         press_to_mark_ms: 15_000,
       } as const;
-      if (view !== "shown" || request === "failed") {
+      if (view !== "shown" || request === "refused") {
         expect(mark).not.toHaveBeenCalled();
-      } else if (request === "answered") {
+      } else if (request === "answered" || request === "retry answered") {
+        // An over-bound mark names the request that answered, and counts no attempts.
+        const ms = request === "answered" ? 500 : 300;
         expect(mark.mock.calls).toEqual([
           [
             "dispatch.issue.comment",
-            { ...press, request_id: timingId, request_ms: 500, request_route: route },
+            { ...press, request_id: timingId, request_ms: ms, request_route: route },
           ],
         ]);
       } else {
@@ -145,9 +164,93 @@ test.each([
       }
 
       // An answer after the bound gives the run no second mark.
-      if (request === "still out" && timing !== undefined) answer(timing);
+      if ((request === "still out" || request === "retry still out") && out !== undefined) {
+        answer(out);
+      }
       to(20_000);
-      expect(mark).toHaveBeenCalledTimes(view === "shown" && request !== "failed" ? 1 : 0);
+      expect(mark).toHaveBeenCalledTimes(view === "shown" && request !== "refused" ? 1 : 0);
+    } finally {
+      timings.identifyBrowserUser(undefined);
+      screen.restore();
+    }
+  }
+);
+
+// The retry that answers a comment's write names the request its result waited for: by its
+// timing ID, or, for Dispatch's replay of the answer it kept for the write's key, by its route and
+// the replay. Either way the mark counts the attempts, and its request's time is the retry's own.
+test.each(["with its timing ID", "as Dispatch's replay"] as const)(
+  "a comment whose first attempt fails and whose retry is answered %s sends one measured mark naming the retry",
+  async (answered) => {
+    // Each case needs its own page-lifetime state.
+    const timings: typeof BrowserTimings = await import(`./browser-timings.ts?retried-${answered}`);
+    const main = document.createElement("main");
+    main.id = "main-content";
+    const screen = mockFirstScreen(main);
+    const { mark, now } = screen;
+    const to = heldClock(now);
+    const issueKey = "EXAMPLE-1";
+    const path = `/issues/${issueKey}`;
+    const route = "/api/v1/issues/{key}/comments";
+    const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
+    const saved = "00000000-0000-4000-8000-000000000021";
+    try {
+      Object.defineProperty(document, "hidden", { configurable: true, value: false });
+      history.replaceState(null, "", path);
+      timings.startBrowserVisit(path, "/issues/:key/*", "issue", issueKey);
+      to(100);
+      timings.registerNamedWrite(
+        "comment",
+        timings.beginNamedPress(
+          "dispatch.issue.comment",
+          { isTrusted: true, target: main, timeStamp: 100, type: "click" },
+          issueKey
+        )
+      );
+      const first = timings.timeNamedWrite("comment", route);
+      if (first === undefined) throw new Error("The comment's first attempt was not timed");
+      expect(first.attempt()).toEqual([DISPATCH_TIMING_HEADER, "1"]);
+      to(600);
+      first.failed();
+      to(1_600);
+      const retry = timings.timeNamedWrite("comment", route);
+      if (retry === undefined) throw new Error("The comment's retry was not timed");
+      expect(retry.attempt()).toEqual([DISPATCH_TIMING_HEADER, "1"]);
+      to(1_900);
+      const response = new Response(null, {
+        headers:
+          answered === "with its timing ID"
+            ? { [DISPATCH_TIMING_ID_HEADER]: timingId }
+            : { [IDEMPOTENCY_REPLAYED_HEADER]: "?1" },
+      });
+      retry.received(response);
+      retry.answered(response, { id: saved });
+      const row = document.createElement("div");
+      row.dataset.issueCommentResult = saved;
+      row.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
+      main.append(row);
+      screen.runFrame(2_000);
+      screen.runFrame(2_016);
+      expect(mark.mock.calls).toEqual([
+        [
+          "dispatch.issue.comment",
+          {
+            duration_ms: 1_916,
+            issue_key: issueKey,
+            press_to_mark_ms: 1_916,
+            render_bound_ms: 16,
+            render_source: "frame_bound",
+            request_attempts: 2,
+            request_ms: 300,
+            request_route: route,
+            ...(answered === "with its timing ID"
+              ? { request_id: timingId }
+              : { request_replayed: true }),
+          },
+        ],
+      ]);
+      to(20_000);
+      expect(mark).toHaveBeenCalledTimes(1);
     } finally {
       timings.identifyBrowserUser(undefined);
       screen.restore();
@@ -195,7 +298,8 @@ test.each([
             timing.received(response);
             timing.answered(response, { ask: { id: "row-1" } });
           }
-          // A failed attempt leaves the open to the read's retry, which goes out untimed.
+          // A failed attempt leaves the open to the read's retry, timed too, which this row never
+          // makes: with no attempt out and no query waiting, the open names no read at its bound.
           if (outcome === "read failed") timing.failed();
         }
         if (outcome === "selection moved on") opens.hook.rerender({ selected: "row-2" });
@@ -259,10 +363,10 @@ function AskPane(): ReactNode {
 
 /** Runs `body` on an Inbox visit whose open of the ask `row-1`, pressed at 100 ms, reads the ask
  *  as the page does: through the Inbox's own hooks, the page's query client with its two retries
- *  500 ms apart (`appQueryClient`), and the API client's transport, which times the read's first
- *  attempt. Each attempt takes the next of `answers`. `to` moves the held clock inside `act` and
- *  lets the read and the pane go on as far as they can. `reselect(at)` selects the row `row-2` at
- *  `at`, which takes the ask's pane away, and presses `row-1` again at once. */
+ *  500 ms apart (`appQueryClient`), and the API client's transport, which times each attempt the
+ *  open passes its press to. Each attempt takes the next of `answers`. `to` moves the held clock
+ *  inside `act` and lets the read and the pane go on as far as they can. `reselect(at)` selects
+ *  the row `row-2` at `at`, which takes the ask's pane away, and presses `row-1` again at once. */
 async function withAskOpen(
   answers: readonly AskAnswer[],
   body: (page: {
@@ -342,8 +446,10 @@ async function withAskOpen(
   }
 }
 
-// A read the page asks again after a failed attempt still draws the open's result: the retry
-// goes out untimed, so the open's mark names no read.
+// A read the page asks again after a failed attempt still draws the open's result, and the retry
+// goes out timed for the open's press: the open's mark names the retry's read, with the attempts
+// the read took, and at the bound says the retry is still out. The harness's retry answers with
+// no timing ID, so its route alone names it.
 test("an Inbox open whose read fails once and whose retry draws its result before the bound sends one measured mark", async () => {
   await withAskOpen(["refused", "the ask"], async ({ attempts, mark, pane, runFrame, to }) => {
     await to(600);
@@ -359,6 +465,8 @@ test("an Inbox open whose read fails once and whose retry draws its result befor
           press_to_mark_ms: 616,
           render_bound_ms: 16,
           render_source: "frame_bound",
+          request_attempts: 2,
+          request_route: "/api/v1/asks/{id}",
         },
       ],
     ]);
@@ -376,7 +484,15 @@ test("an Inbox open whose read fails once and whose retry draws its result past 
     expect(mark).not.toHaveBeenCalled();
     await to(15_100);
     expect(mark.mock.calls).toEqual([
-      ["dispatch.inbox.open", { over_bound_ms: 15_000, press_to_mark_ms: 15_000 }],
+      [
+        "dispatch.inbox.open",
+        {
+          over_bound_ms: 15_000,
+          press_to_mark_ms: 15_000,
+          request_pending: true,
+          request_route: "/api/v1/asks/{id}",
+        },
+      ],
     ]);
 
     // The retry answers and the card draws after the bound: the run has sent its one mark.
@@ -427,6 +543,88 @@ test("an Inbox open whose retry is still out at its bound says so in its over-bo
     await to(20_000);
   });
 });
+
+// The retry's answer with its timing ID joins the mark to the retry's own log line, and the
+// request's time counts from the retry's start, not from the first attempt's.
+test("an Inbox open whose retry answers with its timing ID sends one measured mark that joins the retry", async () => {
+  const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
+  const retry = Promise.withResolvers<Response>();
+  await withAskOpen(["refused", retry.promise], async ({ attempts, mark, runFrame, to }) => {
+    await to(600);
+    expect(attempts()).toBe(2);
+    retry.resolve(Response.json(ASK, { headers: { [DISPATCH_TIMING_ID_HEADER]: timingId } }));
+    await to(900);
+    runFrame(1_000);
+    runFrame(1_016);
+    expect(mark.mock.calls).toEqual([
+      [
+        "dispatch.inbox.open",
+        {
+          duration_ms: 916,
+          press_to_mark_ms: 916,
+          render_bound_ms: 16,
+          render_source: "frame_bound",
+          request_attempts: 2,
+          request_id: timingId,
+          request_ms: 300,
+          request_route: "/api/v1/asks/{id}",
+        },
+      ],
+    ]);
+    await to(20_000);
+    expect(mark).toHaveBeenCalledTimes(1);
+  });
+});
+
+// An open pressed while its row's read is still out waits on that read without timing it. While
+// that read is out, the open's bound says so, with its route; drawn, the open's mark names no
+// request, not even by the timing ID the read answered with for the press that timed it.
+test.each(["still out at its bound", "answered before its bound"] as const)(
+  "an Inbox open pressed while its row's read is out, a read %s, names that read only while it is out",
+  async (read) => {
+    const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
+    const first = Promise.withResolvers<Response>();
+    await withAskOpen([first.promise], async ({ attempts, mark, reselect, runFrame, to }) => {
+      await reselect(300);
+      expect(attempts()).toBe(1);
+      if (read === "answered before its bound") {
+        first.resolve(Response.json(ASK, { headers: { [DISPATCH_TIMING_ID_HEADER]: timingId } }));
+        await to(400);
+        runFrame(500);
+        runFrame(516);
+        expect(mark.mock.calls).toEqual([
+          [
+            "dispatch.inbox.open",
+            {
+              duration_ms: 216,
+              press_to_mark_ms: 216,
+              render_bound_ms: 16,
+              render_source: "frame_bound",
+            },
+          ],
+        ]);
+      } else {
+        await to(15_299);
+        expect(mark).not.toHaveBeenCalled();
+        await to(15_300);
+        expect(mark.mock.calls).toEqual([
+          [
+            "dispatch.inbox.open",
+            {
+              over_bound_ms: 15_000,
+              press_to_mark_ms: 15_000,
+              request_pending: true,
+              request_route: "/api/v1/asks/{id}",
+            },
+          ],
+        ]);
+        first.resolve(Response.json(ASK));
+      }
+      await to(20_000);
+      expect(mark).toHaveBeenCalledTimes(1);
+    });
+  }
+);
 
 test("an Inbox open whose read is refused on its first attempt and on both retries sends no mark, even at its bound with the error shown", async () => {
   await withAskOpen(["refused", "refused", "refused"], async ({ attempts, mark, pane, to }) => {
@@ -534,7 +732,13 @@ test.each(["an Inbox open", "a comment"] as const)(
           const press = timings.beginNamedPress("dispatch.inbox.open", event);
           if (press?.name !== "dispatch.inbox.open") throw new Error("The open was not timed");
           // The first open's bound is the one armed: the other 32 only watch for their results.
-          if (open === 0) timings.armInboxOpenBound(press, () => true);
+          if (open === 0) {
+            timings.armInboxOpenBound(
+              press,
+              () => true,
+              () => undefined
+            );
+          }
           timings.drawInboxOpenResult(press, `[data-open="${open}"]`, () => true, false);
         }
       } else {
@@ -553,24 +757,31 @@ test.each(["an Inbox open", "a comment"] as const)(
           expect(timing.attempt()).toEqual([DISPATCH_TIMING_HEADER, "1"]);
           return timing;
         };
+        const answer = (timing: BrowserTimings.BrowserRequestTiming) => {
+          const response = new Response(null, {
+            headers: { [DISPATCH_TIMING_ID_HEADER]: "6b8adbc8-9422-4055-9250-4d858c646d17" },
+          });
+          timing.received(response);
+          timing.answered(response, { id: "00000000-0000-4000-8000-000000000021" });
+        };
         // "first" arms its bound before "evicted" and starts its watcher after it, so the 33rd
         // press's bound ends the bound of "first", and its watcher stops the watcher of "evicted".
+        // The write of "first" is answered before the others are pressed, so it leaves the 32
+        // writes whose attempts are timed, and no press takes another's place there. Each other
+        // write is refused once every watcher has started, which ends its run.
         press("first");
         press("evicted");
         const evicted = attempt("evicted");
-        attempt("first");
-        const others: BrowserTimings.BrowserRequestTiming[] = [];
+        const first = attempt("first");
+        to(200);
+        answer(first);
         for (let other = 1; other <= 31; other++) {
           press(`other-${other}`);
-          others.push(attempt(`other-${other}`));
+          attempt(`other-${other}`);
         }
-        for (const other of others) other.failed();
+        for (let other = 1; other <= 31; other++) timings.endNamedWrite(`other-${other}`);
         to(600);
-        const response = new Response(null, {
-          headers: { [DISPATCH_TIMING_ID_HEADER]: "6b8adbc8-9422-4055-9250-4d858c646d17" },
-        });
-        evicted.received(response);
-        evicted.answered(response, { id: "00000000-0000-4000-8000-000000000021" });
+        answer(evicted);
       }
       to(15_100);
       expect(mark).not.toHaveBeenCalled();
@@ -581,10 +792,11 @@ test.each(["an Inbox open", "a comment"] as const)(
   }
 );
 
-// A held Send the person discards before its first attempt never goes out (`HeldSends.discard`).
-// One whose attempt is out has taken its press, and that attempt is still timed.
+// A held Send the person discards before its first attempt never goes out (`HeldSends.discard`),
+// and a write the page lets go with an attempt out takes no answer of it: either way the write
+// store ends the Send's run as the write ends (`endNamedWrite`), and its press gives no mark.
 test.each(["before its attempt", "with its attempt out"] as const)(
-  "dropping a live Send's held write %s ends its run only if no attempt took its press",
+  "a live Send whose write ends %s sends no mark, even at its bound",
   async (when) => {
     // Each case needs its own page-lifetime state.
     const timings: typeof BrowserTimings = await import(`./browser-timings.ts?dropped-${when}`);
@@ -613,28 +825,23 @@ test.each(["before its attempt", "with its attempt out"] as const)(
           type: "click",
         })
       );
+      const timing =
+        when === "with its attempt out" ? timings.timeNamedWrite("send", route) : undefined;
       if (when === "with its attempt out") {
-        const timing = timings.timeNamedWrite("send", route);
         if (timing === undefined) throw new Error("The Send's request was not timed");
         expect(timing.attempt()).toEqual([DISPATCH_TIMING_HEADER, "1"]);
       }
-      timings.dropNamedWriteKey("send");
-      to(15_100);
-      if (when === "before its attempt") {
-        expect(mark).not.toHaveBeenCalled();
-      } else {
-        expect(mark.mock.calls).toEqual([
-          [
-            "dispatch.agent-live.send",
-            {
-              over_bound_ms: 15_000,
-              press_to_mark_ms: 15_000,
-              request_pending: true,
-              request_route: route,
-            },
-          ],
-        ]);
+      timings.endNamedWrite("send");
+      to(600);
+      if (timing !== undefined) {
+        const response = new Response(null, {
+          headers: { [DISPATCH_TIMING_ID_HEADER]: "6b8adbc8-9422-4055-9250-4d858c646d17" },
+        });
+        timing.received(response);
+        timing.answered(response, { id: "00000000-0000-4000-8000-000000000031" });
       }
+      to(15_100);
+      expect(mark).not.toHaveBeenCalled();
     } finally {
       timings.identifyBrowserUser(undefined);
       screen.restore();

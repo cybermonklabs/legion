@@ -16,6 +16,7 @@
  */
 
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
@@ -346,7 +347,12 @@ function CommentThreadBody({
   // The reads the issue's Conversation and the document's margin already hold, under their own
   // keys: the same request, shared rather than made a second time.
   const commentsKey = commentListKey(owner);
-  const timing = useInboxOpenRead(commentsKey);
+  const timing = useInboxOpenRead(
+    commentsKey,
+    owner.kind === "issue"
+      ? DISPATCH_TIMING_GET_ROUTES.issueComments
+      : DISPATCH_TIMING_GET_ROUTES.artifactComments
+  );
   const comments = useQuery({
     queryKey: commentsKey,
     queryFn: () =>
@@ -476,7 +482,7 @@ function MessageThreadBody({
   const markNewest = useThreadRead(thread, { issue: issueKey });
   const issue = useQuery(issueQuery(issueKey));
   const messagesKey = ["issue-messages", issueKey];
-  const timing = useInboxOpenRead(messagesKey);
+  const timing = useInboxOpenRead(messagesKey, DISPATCH_TIMING_GET_ROUTES.issueMessages);
   const messages = useQuery({
     queryKey: messagesKey,
     queryFn: () => timing.read((press) => api.listIssueMessages(issueKey, press)),
@@ -645,7 +651,7 @@ function AgentThreadBody({
 }): ReactNode {
   const sessionId = thread.session.id;
   const options = agentMessagesQuery(sessionId);
-  const timing = useInboxOpenRead(options.queryKey);
+  const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.live);
   const messages = useQuery({
     ...options,
     queryFn: () => timing.read((press) => api.listAgentMessages(sessionId, press)),

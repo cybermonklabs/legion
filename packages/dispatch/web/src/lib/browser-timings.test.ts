@@ -218,7 +218,7 @@ test("an off-page answer keeps the Send press route, but retries and docked Send
   }
 });
 
-test("named Send keeps a visible saved turn across navigation and needs a fresh server timing ID", async () => {
+test("named Send keeps a visible saved turn across navigation and needs a fresh server timing ID or a replay that says so", async () => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
   const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
   const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
@@ -298,8 +298,27 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
       request_route: "/api/v1/agents/{session_id}/messages",
     });
 
+    // Dispatch's replay of the answer it kept for the key answers the run: its mark says so and
+    // counts the attempts, and names the replay's own timing ID.
+    const replayed = "00000000-0000-4000-8000-000000000015";
+    await send(
+      "replay",
+      Promise.resolve(saved(replayed, { ...timingHeaders, "Idempotency-Replayed": "?1" }))
+    );
+    draw(`dispatch:${replayed}`);
+    for (let frame = 0; frame < 4; frame++) await nextFrame();
+    expect(mark).toHaveBeenCalledTimes(2);
+    expect(mark).toHaveBeenLastCalledWith(
+      "dispatch.agent-live.send",
+      expect.objectContaining({
+        request_attempts: 1,
+        request_id: timingId,
+        request_replayed: true,
+        request_route: "/api/v1/agents/{session_id}/messages",
+      })
+    );
+
     const notFresh: [key: string, headers: HeadersInit][] = [
-      ["replay", { ...timingHeaders, "Idempotency-Replayed": "?1" }],
       ["old-server", {}],
       ["invalid-id", { [DISPATCH_TIMING_ID_HEADER]: "not a UUID" }],
       ["upper-case-id", { [DISPATCH_TIMING_ID_HEADER]: timingId.toUpperCase() }],
@@ -334,13 +353,13 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
     await nextFrame();
     draw(`dispatch:${beforeLeaving}`);
     for (let frame = 0; frame < 4; frame++) await nextFrame();
-    expect(mark).toHaveBeenCalledTimes(1);
+    expect(mark).toHaveBeenCalledTimes(2);
     history.replaceState(null, "", "/");
     startBrowserVisit("/", "/", undefined, undefined);
     front.replaceChildren();
     drawn.resolve(saved(beforeLeaving, { [DISPATCH_TIMING_ID_HEADER]: confirmedTimingId }));
     await confirming;
-    expect(mark).toHaveBeenCalledTimes(2);
+    expect(mark).toHaveBeenCalledTimes(3);
     expect(mark).toHaveBeenLastCalledWith(
       "dispatch.agent-live.send",
       expect.objectContaining({
@@ -366,7 +385,7 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
     draw(`dispatch:${afterLeaving}`);
     await nextFrame();
     await nextFrame();
-    expect(mark).toHaveBeenCalledTimes(2);
+    expect(mark).toHaveBeenCalledTimes(3);
 
     history.replaceState(null, "", path);
     startBrowserVisit(path, "/agents/:sessionId/live", "live", undefined);
@@ -379,7 +398,7 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
     await send("wrong-front-session", Promise.resolve(saved(wrongSession)));
     draw(`dispatch:${wrongSession}`);
     for (let frame = 0; frame < 4; frame++) await nextFrame();
-    expect(mark).toHaveBeenCalledTimes(2);
+    expect(mark).toHaveBeenCalledTimes(3);
 
     otherFront.remove();
     front.dataset.front = "true";
@@ -396,7 +415,7 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
     for (let frame = 0; frame < 4; frame++) await nextFrame();
     remount.resolve(saved(old));
     await pendingRemount;
-    expect(mark).toHaveBeenCalledTimes(2);
+    expect(mark).toHaveBeenCalledTimes(3);
   } finally {
     identifyBrowserUser(undefined);
     main.remove();
@@ -499,7 +518,7 @@ test("a live Send's own row, which keeps its id after storage, is saved once it 
   }
 });
 
-test("an Inbox read opts in only on its first attempt and joins the response timing ID", async () => {
+test("an Inbox read opts in on every attempt for its press and joins the answering attempt's timing ID", async () => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
   const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
   const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
@@ -539,20 +558,30 @@ test("an Inbox read opts in only on its first attempt and joins the response tim
     expect((await client.getAsk("fixture")).ask.id).toBe(answer.ask.id);
     const fresh = press();
     expect((await client.getAsk("fixture", fresh)).ask.id).toBe(answer.ask.id);
-    expect(fresh?.request).toMatchObject({
-      id: timingId,
-      ms: expect.any(Number),
-      route: "/api/v1/asks/{id}",
+    expect(fresh?.request).toEqual({
+      attempts: 1,
+      fields: {
+        request_id: timingId,
+        request_ms: expect.any(Number),
+        request_route: "/api/v1/asks/{id}",
+      },
     });
+    // The transport asks again after a no-route answer, and that attempt is timed too.
     const retried = press();
     expect((await client.getAsk("fixture", retried)).ask.id).toBe(answer.ask.id);
-    expect(retried?.attempted).toBe(true);
-    expect(retried?.request).toBeUndefined();
+    expect(retried?.request).toEqual({
+      attempts: 2,
+      fields: {
+        request_id: timingId,
+        request_ms: expect.any(Number),
+        request_route: "/api/v1/asks/{id}",
+      },
+    });
     expect(requests.map((headers) => headers.get(DISPATCH_TIMING_HEADER))).toEqual([
       null,
       "1",
       "1",
-      null,
+      "1",
     ]);
     expect(requests.some((headers) => headers.has(DISPATCH_TIMING_ID_HEADER))).toBe(false);
   } finally {

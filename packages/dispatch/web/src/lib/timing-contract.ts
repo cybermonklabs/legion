@@ -70,21 +70,54 @@ type PressTiming = Partial<PressEventTiming> & {
   press_to_mark_ms: number;
   press_view?: string;
 };
-/** The press's request, answered with its timing ID. */
-type PressRequest = {
+/** The press's request, answered with its timing ID, which names the answering attempt's log
+ *  line: `request_ms` is that attempt's own time, from its start to its answer. */
+type JoinedRequest = {
   request_id: string;
   request_ms: number;
   request_route: string;
   request_pending?: never;
+  request_replayed?: true;
 };
-/** The press's request had not answered at the bound: it was still out, or not yet sent. */
+/** The press's write, answered with Dispatch's replay of the answer it keeps for the write's key
+ *  (`Idempotency-Replayed`) and no timing ID: no log line holds a run of its own to join, and
+ *  `request_ms` is the answering attempt's own time. A replay with a timing ID is a
+ *  `JoinedRequest` with `request_replayed`. */
+type ReplayedRequest = {
+  request_ms: number;
+  request_replayed: true;
+  request_route: string;
+  request_id?: never;
+  request_pending?: never;
+};
+/** The press's request, answered on a retry with no timing ID and no replay: its route names the
+ *  request the result waited for, though no log line can be joined to it. A first attempt
+ *  answered so names none. */
+type UnjoinedRequest = {
+  request_route: string;
+  request_id?: never;
+  request_ms?: never;
+  request_pending?: never;
+  request_replayed?: never;
+};
+/** The request that answered a named press, as its mark names it. */
+export type AnsweredRequest = JoinedRequest | ReplayedRequest | UnjoinedRequest;
+/** The press's request had not answered at the bound: an attempt of it was still out, or none
+ *  was yet sent. */
 type PendingRequest = {
   request_pending: true;
   request_route: string;
   request_id?: never;
   request_ms?: never;
+  request_replayed?: never;
 };
-type NoPressRequest = { [Field in keyof PressRequest]?: never };
+/** A measured mark's request, with `request_attempts`: how many attempts of it went out, the
+ *  answering one included, given from 2 and on every replay. A mark without it was answered on
+ *  its first attempt. */
+export type MeasuredRequest = AnsweredRequest & { request_attempts?: number };
+/** An over-bound mark's request, which counts no attempts. */
+type OverBoundRequest = (AnsweredRequest | PendingRequest) & { request_attempts?: never };
+type NoPressRequest = { [Field in Fields<MeasuredRequest | PendingRequest>]?: never };
 /** `Measured` names the request fields a measured press mark may carry, `OverBound` those an
  *  over-bound one may carry. */
 type NamedPressTiming<Measured, OverBound> = PressTiming &
@@ -120,12 +153,13 @@ type DisplaySample = {
 
 export type TimingMarkContexts = Record<
   WritePressName,
-  NamedPressTiming<PressRequest, PressRequest | PendingRequest>
+  NamedPressTiming<MeasuredRequest, OverBoundRequest>
 > & {
-  // An open with no timed read of its own carries no request field.
+  // An open with no timed read of its own, or whose read's first attempt answered with no timing
+  // ID, carries no request field.
   [TIMING_MARK.inboxOpen]: NamedPressTiming<
-    PressRequest | NoPressRequest,
-    PressRequest | PendingRequest | NoPressRequest
+    MeasuredRequest | NoPressRequest,
+    OverBoundRequest | NoPressRequest
   >;
   [TIMING_MARK.firstScreen]: FirstScreenTiming;
   [TIMING_MARK.send]: SendTiming;

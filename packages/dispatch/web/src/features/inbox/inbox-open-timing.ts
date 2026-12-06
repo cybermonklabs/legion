@@ -1,3 +1,4 @@
+import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, type RefObject, use, useLayoutEffect, useRef } from "react";
 
@@ -8,6 +9,7 @@ import {
   beginNamedPress,
   drawInboxOpenResult,
   dropNamedPress,
+  type InboxPressRoute,
   type NamedInboxPress,
 } from "../../lib/browser-timings";
 import { TIMING_MARK } from "../../lib/timing-contract";
@@ -16,9 +18,12 @@ export interface InboxOpenTiming {
   readonly press: NamedInboxPress;
   readonly isCurrent: () => boolean;
   readonly canTimeRead: (queryHash: string) => boolean;
-  /** The hash of the query whose read the open waits on for its result, timed or not
-   *  (`useInboxOpenRead`). */
-  read?: string;
+  /** The query whose read the open waits on for its result, timed or not, and that read's
+   *  route (`useInboxOpenRead`). */
+  read?: { readonly hash: string; readonly route: InboxPressRoute };
+  /** The hash of the query whose read the open times: its first attempt, and each retry the
+   *  page makes of it (`useInboxOpenRead`). */
+  timed?: string;
   result?: object;
 }
 
@@ -69,7 +74,7 @@ export function useInboxOpenTiming(
         const { fetchStatus, status } = query.state;
         if (
           type === "updated" &&
-          open?.read === query.queryHash &&
+          open?.read?.hash === query.queryHash &&
           status === "error" &&
           fetchStatus === "idle"
         ) {
@@ -102,14 +107,29 @@ export function useInboxOpenTiming(
       isCurrent: () => slot.current?.timing === timing,
       press,
     };
-    select(slot, { endBound: armInboxOpenBound(press, timing.isCurrent), id, priorReads, timing });
+    // The open's read is out while its query fetches: an attempt of it is out, or the page waits
+    // to ask again after a failed one, whether the open times that read or found it out already.
+    const readOut = () => {
+      const { read } = timing;
+      if (read === undefined) return;
+      const query = client.getQueryCache().get(read.hash);
+      return query?.state.fetchStatus === "fetching" ? read.route : undefined;
+    };
+    select(slot, {
+      endBound: armInboxOpenBound(press, timing.isCurrent, readOut),
+      id,
+      priorReads,
+      timing,
+    });
   };
   return { slot, start };
 }
 
 export const InboxOpenContext = createContext<InboxOpenTiming | undefined>(undefined);
 
-export function useInboxOpenRead(queryKey: QueryKey) {
+/** The open's hold on the read of `queryKey`, a read of `route`: the open waits on that read for
+ *  its result, and `read` times its attempts for the open's press when the open makes it. */
+export function useInboxOpenRead(queryKey: QueryKey, route: InboxPressRoute) {
   const open = use(InboxOpenContext);
   const client = useQueryClient();
   const before = open === undefined ? undefined : client.getQueryState(queryKey);
@@ -119,33 +139,33 @@ export function useInboxOpenRead(queryKey: QueryKey) {
   useLayoutEffect(() => {
     // The open waits on this read while its query has no data, whether the open times the read
     // or finds it already out, untimed: once the page gives that read up, the open ends
-    // (`useInboxOpenTiming`).
+    // (`useInboxOpenTiming`), and while it is out at the open's bound, the open's over-bound mark
+    // names its route (`armInboxOpenBound`).
     if (open === undefined || queryHash === undefined || !open.isCurrent() || open.press.marked) {
       return;
     }
-    if (client.getQueryCache().get(queryHash)?.state.data === undefined) open.read = queryHash;
-  }, [client, open, queryHash]);
+    if (client.getQueryCache().get(queryHash)?.state.data === undefined) {
+      open.read = { hash: queryHash, route };
+    }
+  }, [client, open, queryHash, route]);
   return {
     open,
     read: <T extends object>(request: (press?: NamedInboxPress) => Promise<T>): Promise<T> => {
-      if (
-        !cold ||
-        open === undefined ||
-        !open.isCurrent() ||
-        open.press.attempted ||
-        open.press.marked
-      ) {
-        return request();
-      }
+      if (open === undefined || !open.isCurrent() || open.press.marked) return request();
       const query = client.getQueryCache().find({ exact: true, queryKey });
+      if (query === undefined || query.state.data !== undefined) return request();
+      // The open times the first attempt of a cold read it makes, and each retry of that read
+      // while it has no answer: every attempt the read's result waits for is timed for the press.
+      // A read that was out or answered before the press is not the open's to time.
       if (
-        query === undefined ||
-        query.state.data !== undefined ||
-        !open.canTimeRead(query.queryHash)
+        open.press.attempted
+          ? open.timed !== query.queryHash
+          : !cold || !open.canTimeRead(query.queryHash)
       ) {
         return request();
       }
-      open.read = query.queryHash;
+      open.read = { hash: query.queryHash, route };
+      open.timed = query.queryHash;
       return request(open.press).then((data) => {
         if (open.press.request !== undefined) {
           open.result = data;
@@ -159,7 +179,7 @@ export function useInboxOpenRead(queryKey: QueryKey) {
 /** Both the pane's kind check and its card share the same ask query. */
 export function useInboxAskRead(threadId: string) {
   const options = askThreadQuery(threadId);
-  const { open, read } = useInboxOpenRead(options.queryKey);
+  const { open, read } = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.ask);
   const thread = useQuery({
     ...options,
     queryFn: () => read((press) => api.getAsk(threadId, press)),

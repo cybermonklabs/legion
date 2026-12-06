@@ -25,7 +25,9 @@ import {
 import { DISPATCH_TURN_PREFIX, dispatchId } from "./dispatch-turn-id";
 import { rumMark, rumTracking, setRumUser, startRumView } from "./rum";
 import {
+  type AnsweredRequest,
   isSavedWriteId,
+  type MeasuredRequest,
   type NamedPressName,
   PRESS_LIMIT_MS,
   type PressEventTiming,
@@ -270,21 +272,31 @@ interface PressState {
   readonly target: EventTarget | null;
   readonly visit: RouteVisit;
   attempted: boolean;
+  /** How many attempts of the press's read or write went out timed for it (`timeRequest`): its
+   *  first and each retry, while the press is recent. */
+  attempts: number;
+  /** The press's run has ended: it sent its mark, measured or over its bound, or gives none
+   *  (`dropNamedPress`). No attempt is timed for it after that. */
+  marked?: true;
   result?: NamedWriteResult;
+  /** The start of the press's first timed attempt: no result of its write draws before it. */
   requestStartedAt?: number;
-  /** The route of the press's timed request while that request is out. */
+  /** The route of the press's timed attempt while that attempt is out. */
   requestOut?: PressRoute;
-  request?: { id: string; route: PressRoute; at: number; ms: number };
+  /** The request that answered the press (`finishNamedRequest`). */
+  request?: PressAnswer;
   /** Cancels the press's bound (`armBound`). */
   cancelBound?: () => void;
 }
 
-export type NamedInboxPress = PressState & {
-  readonly name: typeof TIMING_MARK.inboxOpen;
-  /** The open's run has ended: it sent its mark, measured or over its bound, or gives none
-   *  (`dropNamedPress`). */
-  marked?: true;
-};
+/** The request that answered a press, as its mark names it, and how many timed attempts of it
+ *  went out, the answering one included. */
+interface PressAnswer {
+  readonly attempts: number;
+  readonly fields: AnsweredRequest;
+}
+
+export type NamedInboxPress = PressState & { readonly name: typeof TIMING_MARK.inboxOpen };
 
 type NamedWritePress = PressState &
   (
@@ -316,6 +328,7 @@ export function beginNamedPress(
   }
   const press: PressState = {
     attempted: false,
+    attempts: 0,
     eventType: event.type,
     started: event.timeStamp,
     target: event.target,
@@ -371,67 +384,91 @@ function armBound(press: NamedPress, reached: () => void): () => void {
 
 /** Arms an Inbox open's bound where the open begins. At the bound, an open whose run has not
  *  ended (`marked`), that is still the current selection (`isCurrent`) and whose visit is shown
- *  sends its over-bound mark, with its answered read, or the route of its read still out, or no
- *  request field when it has neither: it made no read, or its timed first attempt failed and its
- *  retry goes out untimed. The cancel it returns ends the bound once the open is no longer the
- *  selection. */
-export function armInboxOpenBound(press: NamedInboxPress, isCurrent: () => boolean): () => void {
+ *  sends its over-bound mark: with its answered read; or, while that read is out, its route and
+ *  `request_pending`, whether an attempt of it timed for the open is out or the read it waits on
+ *  is out otherwise (`readOut`): already out at its press, or waiting for the page's retry after
+ *  a failed attempt; or no request field when it made no read. The cancel it returns ends the
+ *  bound once the open is no longer the selection. */
+export function armInboxOpenBound(
+  press: NamedInboxPress,
+  isCurrent: () => boolean,
+  readOut: () => InboxPressRoute | undefined
+): () => void {
   return armBound(press, () => {
     if (press.marked || !isCurrent() || !stillHere(press.visit)) return;
     press.marked = true;
-    const { request, requestOut } = press;
+    const { request } = press;
+    const out = request === undefined ? (press.requestOut ?? readOut()) : undefined;
     rumMark(press.name, {
       over_bound_ms: PRESS_LIMIT_MS,
       ...namedPressContext(press),
       ...(request !== undefined
-        ? requestFields(request)
-        : requestOut === undefined
+        ? request.fields
+        : out === undefined
           ? {}
-          : { request_pending: true as const, request_route: requestOut }),
+          : { request_pending: true as const, request_route: out }),
     });
   });
 }
 
 /** At a write press's bound, which ends its result watch, a press that sent no mark and whose visit
- *  is shown sends its over-bound mark, with its answered request, or its route when that request
- *  is still out or not yet sent. */
+ *  is shown sends its over-bound mark, with its answered request, or its route when no attempt of
+ *  that request has answered yet: one is out, or none is, before the first or between two. */
 function markWriteOverBound(press: NamedWritePress): void {
-  const request = press.request;
-  delete press.request;
+  endRun(press);
   press.result?.cancel();
   if (!stillHere(press.visit)) return;
+  const { request } = press;
   rumMark(press.name, {
     over_bound_ms: PRESS_LIMIT_MS,
     ...namedPressContext(press),
     ...(request === undefined
       ? { request_pending: true as const, request_route: TIMED_WRITE_ROUTES[press.name] }
-      : requestFields(request)),
+      : request.fields),
   });
 }
 
-/** A press that gives no mark, no measured one and no over-bound one: a write whose request
- *  failed or whose answer cannot be timed, a press whose result cannot be told apart or is no
- *  longer watched, and an Inbox open whose read the page gave up on after its last retry
- *  (`useInboxOpenTiming`). A failed attempt of an open's read drops nothing (`timeRequest`). */
+/** A press that gives no mark, no measured one and no over-bound one: a write that ended with no
+ *  answer a timed attempt of it took (`endNamedWrite`) or whose answer cannot be timed, a press
+ *  whose result cannot be told apart or is no longer watched, and an Inbox open whose read the
+ *  page gave up on after its last retry (`useInboxOpenTiming`). A failed attempt drops nothing:
+ *  the page may try the read or the write again, and each attempt is timed (`timeRequest`). */
 export function dropNamedPress(press: NamedPress): void {
-  if (press.name === TIMING_MARK.inboxOpen) press.marked = true;
+  endRun(press);
   press.result?.cancel();
   press.cancelBound?.();
 }
 
-const namedWrites = new Map<string, NamedWritePress>();
-
-/** A held write the person discards before its first attempt never goes out, so its press gives
- *  no mark: it leaves `namedWrites` and its bound ends. A write whose attempt is out has taken its
- *  press already (`takeNamedWrite`), and that attempt is still timed. */
-export function dropNamedWriteKey(key: string): void {
-  const press = namedWrites.get(key);
-  if (press === undefined) return;
-  namedWrites.delete(key);
-  press.cancelBound?.();
+/** Ends `press`'s run: it sends no mark after this, and no attempt is timed for it. */
+function endRun(press: NamedPress): void {
+  press.marked = true;
+  if (press.name !== TIMING_MARK.inboxOpen) forgetNamedWrite(press);
 }
 
-/** Only the write the UI started with this key can consume the press. Retries never rearm it. */
+/** The press each keyed write's attempts are timed for, under the write's key
+ *  (`registerNamedWrite`), until that write is answered or the press's run ends. */
+const namedWrites = new Map<string, NamedWritePress>();
+
+function forgetNamedWrite(press: NamedWritePress): void {
+  for (const [key, held] of namedWrites) {
+    if (held === press) namedWrites.delete(key);
+  }
+}
+
+/** The keyed write under `key` ended with no answer a timed attempt of it took: Dispatch refused
+ *  it, the page stopped trying it, the person discarded it, or the page let it go; or it landed
+ *  with no answer, or with one that no timed attempt took. Its press gives no mark. A write whose
+ *  timed attempt took its answer has left `namedWrites` already, and its press goes on watching
+ *  for its result. The write store calls this as each write ends, with the key it was pressed
+ *  under (`Writes`). */
+export function endNamedWrite(key: string): void {
+  const press = namedWrites.get(key);
+  if (press !== undefined) dropNamedPress(press);
+}
+
+/** Times each attempt of the keyed write under `key` for `press`, the press the UI started that
+ *  write with (`timeNamedWrite`), its first and every retry, until one of them is answered or the
+ *  press's run ends. A press an attempt has taken is never registered again. */
 export function registerNamedWrite(key: string, press: NamedPress | undefined): void {
   if (
     press === undefined ||
@@ -442,42 +479,63 @@ export function registerNamedWrite(key: string, press: NamedPress | undefined): 
     return;
   }
   if (namedWrites.size === PRESS_LIMIT) {
-    const oldest = namedWrites.entries().next().value;
-    if (oldest !== undefined) {
-      namedWrites.delete(oldest[0]);
-      // No write can take that press any more, so it has nothing to report at its bound.
-      oldest[1].cancelBound?.();
-    }
+    const oldest = namedWrites.values().next().value;
+    // No later attempt of that write can be timed for its press, so its run gives no mark.
+    if (oldest !== undefined) dropNamedPress(oldest);
   }
   namedWrites.set(key, press);
   armBound(press, () => markWriteOverBound(press));
 }
 
-function takeNamedWrite(key: string, route: WritePressRoute): NamedWritePress | undefined {
+/** The press an attempt of the keyed write under `key` to `route` is timed for, while that press
+ *  is recent. A press past its bound or off its shown visit gives no mark: no attempt of its
+ *  write is timed for it from then on. */
+function namedWriteFor(key: string, route: WritePressRoute): NamedWritePress | undefined {
   const press = namedWrites.get(key);
   if (press === undefined || TIMED_WRITE_ROUTES[press.name] !== route) return;
-  namedWrites.delete(key);
-  if (press.attempted) return;
   if (recent(press)) return press;
-  // Its write goes out untimed, so the press has no request to report at its bound.
-  press.cancelBound?.();
+  dropNamedPress(press);
 }
 
-function finishNamedRequest(press: NamedPress, route: PressRoute, id: string | null): void {
-  const startedAt = press.requestStartedAt;
+/** Takes the answer to the press's timed attempt that started at `startedAt` as the request that
+ *  answered the press, as its mark names it: with its timing ID `id`; as Dispatch's replay of the
+ *  answer it keeps for a write's key, with no timing ID; or, on a retry answered with neither, by
+ *  its route alone, since the result waited for that request. A first attempt answered with
+ *  neither, and an answer past the press's bound or off its view, names no request: a write's
+ *  press then gives no mark, and an Inbox open's mark names no request. */
+function finishNamedRequest(
+  press: NamedPress,
+  route: PressRoute,
+  startedAt: number,
+  id: string | null,
+  replayed: boolean
+): void {
   const at = performance.now();
-  if (
-    startedAt !== undefined &&
-    id !== null &&
-    TIMING_UUID.test(id) &&
-    pressInTime(press, at) &&
-    (press.result !== undefined ? rumTracking() : stillHere(press.visit)) &&
-    at > startedAt
-  ) {
-    press.request = { at, id, ms: at - startedAt, route };
-  } else if (press.name !== TIMING_MARK.inboxOpen) {
-    dropNamedPress(press);
+  const fields =
+    pressInTime(press, at) && (press.result !== undefined ? rumTracking() : stillHere(press.visit))
+      ? answeredFields(press, route, at - startedAt, id, replayed)
+      : undefined;
+  if (fields !== undefined) press.request = { attempts: press.attempts, fields };
+  else if (press.name !== TIMING_MARK.inboxOpen) dropNamedPress(press);
+}
+
+function answeredFields(
+  press: NamedPress,
+  route: PressRoute,
+  ms: number,
+  id: string | null,
+  replayed: boolean
+): AnsweredRequest | undefined {
+  if (ms > 0 && id !== null && TIMING_UUID.test(id)) {
+    return {
+      request_id: id,
+      request_ms: ms,
+      request_route: route,
+      ...(replayed ? { request_replayed: true as const } : {}),
+    };
   }
+  if (ms > 0 && replayed) return { request_ms: ms, request_replayed: true, request_route: route };
+  if (press.attempts > 1 && !replayed) return { request_route: route };
 }
 
 /** This watches a committed result. A reused node's paint for the previous row is too old. */
@@ -505,7 +563,7 @@ export function drawInboxOpenResult(
         const context = namedResultContext(press, draw);
         rumMark(
           press.name,
-          request === undefined ? context : { ...context, ...requestFields(request) }
+          request === undefined ? context : { ...context, ...measuredFields(request) }
         );
       }
     },
@@ -521,18 +579,22 @@ export function drawInboxOpenResult(
   return cancel;
 }
 
-function requestFields(request: NonNullable<PressState["request"]>) {
-  return { request_id: request.id, request_ms: request.ms, request_route: request.route };
+/** A measured mark's request fields: the answering request's, and the attempts it took from the
+ *  second on and on every replay. */
+function measuredFields({ attempts, fields }: PressAnswer): MeasuredRequest {
+  return attempts > 1 || fields.request_replayed === true
+    ? { ...fields, request_attempts: attempts }
+    : fields;
 }
 
 function emitNamedResult(press: NamedWritePress, draw: Draw, viewTiming?: PressEventTiming): void {
   const request = press.request;
-  if (request === undefined) return;
-  delete press.request;
+  if (request === undefined || press.marked) return;
+  endRun(press);
   press.cancelBound?.();
   rumMark(press.name, {
     ...namedResultContext(press, draw, viewTiming),
-    ...requestFields(request),
+    ...measuredFields(request),
   });
 }
 
@@ -910,6 +972,9 @@ export interface BrowserRequestTiming {
 
 const TIMING_HEADER: [string, string] = [DISPATCH_TIMING_HEADER, "1"];
 
+/** Times each attempt of one exchange for `press` while its run is on and it is recent: its first
+ *  attempt, and every later one, whether this exchange repeats it (`retryNoRoute`) or the read or
+ *  the write is made again (`useInboxOpenRead`, `timeNamedWrite`). */
 function timeRequest(
   route: PressRoute,
   press: NamedPress | undefined,
@@ -917,17 +982,25 @@ function timeRequest(
 ): BrowserRequestTiming | undefined {
   if (press === undefined && send === undefined) return;
   let named = false;
+  // This exchange's latest timed attempt: its start, and its count among the press's attempts.
+  let startedAt = 0;
+  let timedAttempt = 0;
   return {
     attempt() {
       named = false;
-      if (press !== undefined && !press.attempted) {
-        press.attempted = true;
+      if (press !== undefined && !press.marked) {
         if (recent(press)) {
-          if (press.name !== TIMING_MARK.inboxOpen) startWatchingNamedWrite(press);
-          press.requestStartedAt = performance.now();
+          if (!press.attempted && press.name !== TIMING_MARK.inboxOpen) {
+            startWatchingNamedWrite(press);
+          }
+          startedAt = performance.now();
+          press.requestStartedAt ??= startedAt;
+          timedAttempt = ++press.attempts;
+          delete press.request;
           press.requestOut = route;
           named = true;
         }
+        press.attempted = true;
       }
       if (send !== undefined) liveTimings.startSendAttempt(send);
       return named ? TIMING_HEADER : undefined;
@@ -938,31 +1011,37 @@ function timeRequest(
     answered(response, value) {
       const replayed = response.headers.has(IDEMPOTENCY_REPLAYED_HEADER);
       if (send !== undefined) liveTimings.recordSendAnswer(send, value, replayed);
-      if (press === undefined) return;
+      // An attempt that a later attempt for the same press has replaced answers nothing of it.
+      if (press === undefined || press.marked || press.attempts !== timedAttempt) return;
       delete press.requestOut;
-      if (named && !replayed) {
-        finishNamedRequest(press, route, response.headers.get(DISPATCH_TIMING_ID_HEADER));
+      if (named) {
+        // A write's answer ends its trying: no attempt of it follows to time.
+        if (press.name !== TIMING_MARK.inboxOpen) forgetNamedWrite(press);
+        const id = response.headers.get(DISPATCH_TIMING_ID_HEADER);
+        finishNamedRequest(press, route, startedAt, id, replayed);
         if (press.name !== TIMING_MARK.inboxOpen) recordNamedWriteAnswer(press, value);
       } else if (press.name !== TIMING_MARK.inboxOpen) {
         dropNamedPress(press);
       }
     },
     failed() {
-      if (press === undefined) return;
+      if (press === undefined || press.attempts !== timedAttempt) return;
       delete press.requestOut;
-      // A failed write gives no mark. A failed attempt of an Inbox open's read ends nothing: the
-      // page may ask again, untimed, and a retry that draws the result still times the open, which
-      // gives no mark only once the page has given its read up (`useInboxOpenTiming`).
-      if (press.name !== TIMING_MARK.inboxOpen) dropNamedPress(press);
+      // A failed attempt ends no run: the page may make the read or the write again, and each
+      // attempt is timed for the press. An Inbox open ends once the page gives its read up
+      // (`useInboxOpenTiming`), and a write's press once the write ends with no answer
+      // (`endNamedWrite`).
     },
   };
 }
 
+/** Times an attempt of the read an Inbox open waits on for `press`, its first or a retry of it
+ *  (`useInboxOpenRead`), while the open's run is on and the press is recent. */
 export function timeInboxRead(
   route: InboxPressRoute,
   press: NamedPress | undefined
 ): BrowserRequestTiming | undefined {
-  if (press?.name === TIMING_MARK.inboxOpen && !press.attempted && recent(press)) {
+  if (press?.name === TIMING_MARK.inboxOpen && !press.marked && recent(press)) {
     return timeRequest(route, press);
   }
 }
@@ -974,7 +1053,7 @@ export function timeNamedWrite(
   if (!rumTracking()) return;
   return timeRequest(
     route,
-    takeNamedWrite(key, route),
+    namedWriteFor(key, route),
     route === TIMED_WRITE_ROUTES[TIMING_MARK.liveSend] ? liveTimings.sendTimingFor(key) : undefined
   );
 }
