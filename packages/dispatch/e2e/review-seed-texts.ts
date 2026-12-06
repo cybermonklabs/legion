@@ -5,8 +5,8 @@
  *  which loads those entries without Playwright (plan D1), reads the words the seed wrote. */
 import type { IssueStatus } from "@legion/contracts/dispatch-tools";
 
-/** The decision `decisions.md` records, which the Decisions tab lists under the reader's review
- *  and the Spec tab draws beside the block it shaped. */
+/** The decision a `decision` block of the issue records, which the Decisions tab lists under the
+ *  reader's review and the Spec tab draws beside the block it shaped. */
 export const DECISION = "Seed one corpus for both review layers";
 export const REASON = "Chosen so a scan and a shot read the same page.";
 

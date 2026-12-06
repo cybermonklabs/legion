@@ -47,7 +47,7 @@ test("a block of another document citing a block shows as that document's row, l
   // One row: the citing paragraph, shown as the document holding it and linked to that block.
   await expect(references.getByRole("link", { name: `Artifact · ${scene.issue}` })).toHaveAttribute(
     "href",
-    `/issues/${scene.issue}/artifacts/decisions-md#b-${scene.citing}`
+    `/issues/${scene.issue}/artifacts/notes-md#b-${scene.citing}`
   );
   // The excerpt is the citing paragraph, drawn by the renderer: its own words around the one
   // reference it holds, which is a reference to the cited block rather than its address.
