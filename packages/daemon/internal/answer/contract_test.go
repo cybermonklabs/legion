@@ -337,7 +337,7 @@ func TestARefusedCallMovesTheAnswerToTheNextModelOfItsChain(t *testing.T) {
 	r.stand.then(refusal())
 	r.second.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
 	req := r.request()
-	req.FallbackChains = parsedFallbackChains(t, fallbackChain)
+	req.FallbackChains = parsedFallbackChains(t, fallbackChain, nil)
 	reply := r.answer(req)
 	if reply.Fault != "" || reply.Kind != Answered || !strings.HasPrefix(reply.Text, "FIRST:") || reply.Calls != 2 || reply.Model != "openai/gpt-5.2" {
 		t.Fatalf("reply = %+v; want the first reply after two model calls, on the session's model openai/gpt-5.2", reply)
@@ -392,7 +392,7 @@ func TestFallbackChainKeyOrderDecidesTiedModelSelection(t *testing.T) {
 			r.stand.then(refusal())
 			r.second.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
 			req := r.request()
-			req.FallbackChains = parsedFallbackChains(t, tc.chains)
+			req.FallbackChains = parsedFallbackChains(t, tc.chains, nil)
 			reply := r.answer(req)
 			if reply.Fault != "" || reply.Kind != Answered || !strings.HasPrefix(reply.Text, "FIRST:") || reply.Calls != 2 {
 				t.Fatalf("reply = %+v; want the fallback model's reply after two model calls", reply)
@@ -418,6 +418,79 @@ func TestFallbackChainKeyOrderDecidesTiedModelSelection(t *testing.T) {
 	}
 }
 
+// TestARoleKeyedChainReachesTheAnswerThroughTheRequestsRoleAssignment gives the answer, through its
+// request alone, a chain keyed by the model role vision, to a second provider's model at a price of
+// its own, and the asking agent's assignment of vision, the session's model openai/gpt-5.2, with a
+// model_calls bound of 2. The agent's working copy, which Oh My Pi resumes the session into and
+// reads as its project, holds nothing, so no project's modelRoles assign vision: Oh My Pi matches
+// the session's model to vision's chain only through the assignment the engine writes from the
+// request into the answer's own settings. The first stand-in refuses the answer's first model
+// call, and Oh My Pi moves the answer to the second provider's model, whose stand-in replies in
+// form, after two model calls. Without the assignment the refused call ends the answer
+// (ProviderError) after one.
+func TestARoleKeyedChainReachesTheAnswerThroughTheRequestsRoleAssignment(t *testing.T) {
+	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, &secondPrice), withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 2 }))
+	work := filepath.Join(r.dir, "agent-work") // The working directory agentSession gave the session.
+	if entries, err := os.ReadDir(work); err != nil || len(entries) != 0 {
+		t.Fatalf("the agent's working copy %s holds %v (%v); want it empty, with no project settings to assign vision", work, entries, err)
+	}
+	before := len(r.stand.requests())
+	r.stand.then(refusal())
+	r.second.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
+	session := openaiResponses.provider + "/" + openaiResponses.model
+	req := r.request()
+	req.FallbackChains = parsedFallbackChains(t, fmt.Sprintf(`{"vision":[%q]}`, anthropicMessages.provider+"/"+anthropicMessages.model),
+		map[string]string{"vision": session})
+	reply := r.answer(req)
+	if reply.Fault != "" || reply.Kind != Answered || !strings.HasPrefix(reply.Text, "FIRST:") || reply.Calls != 2 || reply.Model != session {
+		t.Fatalf("reply = %+v; want the second model's first reply after two model calls, on the session's model %s", reply, session)
+	}
+	if got := len(r.stand.requests()) - before; got != 1 {
+		t.Errorf("the first stand-in got %d model requests for the answer; want the refused one alone", got)
+	}
+	if got := len(r.second.requests()); got != 1 {
+		t.Errorf("the second stand-in got %d model requests; want the one the answer moved to it", got)
+	}
+}
+
+// TestAnAnswerAssignedTheDefaultRoleStartsOnTheSessionsModel gives the answer, through its request,
+// a chain under default and the asking agent's assignment of default: the second provider's
+// anthropic/claude-sonnet-5-5, which the engine's routes and answers.prices hold. The engine writes
+// that assignment into the answer's own settings, and Oh My Pi still resumes the session on the
+// model the session recorded, taking modelRoles.default only where it restores none
+// (createAgentSession in sdk.ts at the pin): the answer's one model call reaches the first
+// stand-in, for the session's own openai/gpt-5.2, which replies in form, and the second stand-in
+// gets none.
+func TestAnAnswerAssignedTheDefaultRoleStartsOnTheSessionsModel(t *testing.T) {
+	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, &secondPrice))
+	before := len(r.stand.requests())
+	r.stand.then(step{body: openaiResponses.calls(standInUsage, firstReply)})
+	session := openaiResponses.provider + "/" + openaiResponses.model
+	req := r.request()
+	req.FallbackChains = parsedFallbackChains(t, fmt.Sprintf(`{"default":[%q]}`, session),
+		map[string]string{"default": anthropicMessages.provider + "/" + anthropicMessages.model})
+	reply := r.answer(req)
+	if reply.Fault != "" || reply.Kind != Answered || !strings.HasPrefix(reply.Text, "FIRST:") || reply.Calls != 1 || reply.Model != session {
+		t.Fatalf("reply = %+v; want the first reply after one model call, on the session's model %s", reply, session)
+	}
+	requests := r.stand.requests()[before:]
+	if len(requests) != 1 {
+		t.Fatalf("the first stand-in got %d model requests for the answer; want the one model call", len(requests))
+	}
+	var request struct {
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal(requests[0].body, &request); err != nil {
+		t.Fatal(err)
+	}
+	if request.Model != openaiResponses.model {
+		t.Errorf("the answer's model call named model %q; want the session's %q", request.Model, openaiResponses.model)
+	}
+	if got := len(r.second.requests()); got != 0 {
+		t.Errorf("the second stand-in got %d model requests; want none", got)
+	}
+}
+
 // TestAMoveToAModelAnswersPricesDoesNotPriceIsNoPrice gives the answer, through its request alone,
 // the chain from the session's model to a second provider's model that answers.prices does not
 // price. The first stand-in refuses the answer's first model call, and Oh My Pi starts the second
@@ -429,7 +502,7 @@ func TestAMoveToAModelAnswersPricesDoesNotPriceIsNoPrice(t *testing.T) {
 	r.stand.then(refusal())
 	r.second.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
 	req := r.request()
-	req.FallbackChains = parsedFallbackChains(t, fallbackChain)
+	req.FallbackChains = parsedFallbackChains(t, fallbackChain, nil)
 	reply := r.answer(req)
 	if reply.Fault != NoPrice || reply.Kind != NotAnswered || reply.Text != "" || reply.Calls != 2 ||
 		!strings.Contains(reply.Detail, "model call 2 on anthropic/claude-sonnet-5-5, which answers.prices does not price") {

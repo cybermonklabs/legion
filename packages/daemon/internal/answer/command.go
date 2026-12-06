@@ -300,28 +300,39 @@ const settingsHeader = "# The Legion daemon's answer engine writes this file bef
 // settings are the settings an answer's Oh My Pi reads, at two layers of its settings (Settings in
 // config/settings.ts at the pin). With no request's chains (writeConfiguration) they are its global
 // layer, its agent directory's config.yml, the same for every answer. With the request's fallback
-// chains, none where it carries none (writeAnswerSettings), they are the answer's own settings file
-// (settingsFile), which process hands Oh My Pi as the --config overlay that outranks a project's
-// settings. Oh My Pi resumes a session into its recorded working directory whenever it can enter
-// it, and reads that directory as its project (switchToResumedProject, main.ts at the pin): on a
-// host the daemon shares with its agents, the agent's own working copy, whose .omp/config.yml the
-// overlay outranks. They set:
+// chains and the role assignments they carry, none where it carries none (writeAnswerSettings), they
+// are the answer's own settings file (settingsFile), which process hands Oh My Pi as the --config
+// overlay that outranks a project's settings. Oh My Pi resumes a session into its recorded working
+// directory whenever it can enter it, and reads that directory as its project
+// (switchToResumedProject, main.ts at the pin): on a host the daemon shares with its agents, the
+// agent's own working copy, whose .omp/config.yml the overlay outranks. They set:
 //
 //   - mcp.enableProjectConfig false, so Oh My Pi loads no MCP server a project's .mcp.json or
 //     mcp.json names (mcp/settings.ts and loadAllMCPConfigs in mcp/config.ts at the pin). Other
 //     sources add tools too, so run.checkTools's reading of get_state stays what refuses any tool
 //     the engine did not offer;
-//   - the judge role, the model of the call a session whose thinking level is `auto` makes before
-//     its prompt to pick the prompt's level (classifyDifficulty in auto-thinking/classifier.ts and
-//     ModelControls.applyAutoThinkingLevel at the pin), which reads the prompt: the models
-//     answers.prices prices, cheapest first (judgeModels), of which Oh My Pi takes the first it
-//     holds a route and a key for, and no other model of the role's chain (retry.fallbackChains.judge
-//     empty, whatever chain the request's chains hold for judge; resolveRoleChain in
-//     config/model-resolver.ts at the pin). Where that one is not the session's own model, the
-//     judge adds the session's model as the last candidate, tried after the first fails, since
-//     neither is TypeSafe's native judge (withSessionFallback in judgment/index.ts at the pin);
-//     run.checkModel refuses a session whose model answers.prices does not price before the
-//     prompt, so that candidate is priced too, and run.countJudge prices its calls as any other.
+//   - under modelRoles, the asking agent's assignment of each model role a request's chain key
+//     names (FallbackChains), in the chains' key order, and no other role's: Oh My Pi resolves a
+//     chain key with no "/" as a model role, through modelRoles, and matches a model to that role's
+//     chain only through the role's assignment (getRetryFallbackPrimarySelector and
+//     resolveRetryFallbackChainKey in session/retry-fallback-chains.ts at the pin), so a role-keyed
+//     chain applies to the answer as it applies to the agent's own run, and not only where the
+//     resumed project's settings assign that role. The answer still starts on the session's own
+//     model, whatever the request assigns default: Oh My Pi resumes a session on the model the
+//     session recorded, and takes modelRoles.default only where it restores none
+//     (createAgentSession in sdk.ts at the pin);
+//   - after them, the judge role, over any assignment the asking agent's modelRoles hold for judge
+//     (ParseFallbackChains keeps none): the model of the call a session whose thinking level is
+//     `auto` makes before its prompt to pick the prompt's level (classifyDifficulty in
+//     auto-thinking/classifier.ts and ModelControls.applyAutoThinkingLevel at the pin), which reads
+//     the prompt: the models answers.prices prices, cheapest first (judgeModels), of which Oh My Pi
+//     takes the first it holds a route and a key for, and no other model of the role's chain
+//     (retry.fallbackChains.judge empty, whatever chain the request's chains hold for judge;
+//     resolveRoleChain in config/model-resolver.ts at the pin). Where that one is not the session's
+//     own model, the judge adds the session's model as the last candidate, tried after the first
+//     fails, since neither is TypeSafe's native judge (withSessionFallback in judgment/index.ts at
+//     the pin); run.checkModel refuses a session whose model answers.prices does not price before
+//     the prompt, so that candidate is priced too, and run.countJudge prices its calls as any other.
 //     The role's own defaults would send the prompt to typesafe/jev-1.14.0, a small model such as
 //     claude-haiku-5-5, or the session's model, whichever Oh My Pi first holds a key for
 //     (role-defaults "judge" and "smol" in the catalog's compat/rules/runtime/behavior.kdl at the
@@ -346,34 +357,40 @@ const settingsHeader = "# The Legion daemon's answer engine writes this file bef
 //     applicable chain, a call the provider refuses ends the answer (ProviderError).
 //
 // Oh My Pi merges its layers in order, the global layer, a project's, then the overlay, each over
-// the one below it key by key, a record's keys such as retry.fallbackChains' too, and takes a list
-// whole (#deepMerge in config/settings.ts at the pin). Each merged record puts the higher layer's
-// keys first, then base-only keys, so the overlay keeps the request's key order even where a
-// project's settings hold the same keys. Its chain for a key replaces the chain the layers below
-// hold for it, and judge's empty chain outranks any other; but no layer takes out a key a layer
-// below it holds. That is why the global layer, which every answer's Oh My Pi reads, holds no
-// request's chains: one answer's chains there would reach every answer started meanwhile, and no
-// overlay could take them out. For the same reason a chain a project's settings hold for a key the
-// request's chains do not name stays, as it stays in the agent's own run in that working copy;
-// each call on it is still counted and priced.
+// the one below it key by key, a record's keys such as retry.fallbackChains' and modelRoles' too,
+// and takes a list whole (#deepMerge in config/settings.ts at the pin). Each merged record puts the
+// higher layer's keys first, then base-only keys, so the overlay keeps the request's key order even
+// where a project's settings hold the same keys. Its chain for a key replaces the chain the layers
+// below hold for it, and judge's empty chain outranks any other; its assignment of a role replaces
+// theirs, judge's among them; but no layer takes out a key a layer below it holds. That is why the
+// global layer, which every answer's Oh My Pi reads, holds no request's chains and no request's
+// role assignments: one answer's there would reach every answer started meanwhile, and no overlay
+// could take them out. For the same reason a chain a project's settings hold for a key the
+// request's chains do not name stays, and so does a project's assignment of a role they do not
+// name, as both stay in the agent's own run in that working copy; each call on such a chain is
+// still counted and priced.
 func settings(prices map[string]config.AnswerPrice, chains FallbackChains) ([]byte, error) {
+	str := func(value string) *yaml.Node { return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value} }
 	var document settingsDocument
-	document.ModelRoles.Judge = strings.Join(judgeModels(prices), ", ")
+	roles := yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: make([]*yaml.Node, 0, 2*(len(chains.entries)+1))}
 	ordered := yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: make([]*yaml.Node, 0, 2*(len(chains.entries)+1))}
 	for _, entry := range chains.entries {
 		if entry.key == "judge" {
 			continue
 		}
+		if entry.assignment != "" {
+			roles.Content = append(roles.Content, str(entry.key), str(entry.assignment))
+		}
 		selectors := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Content: make([]*yaml.Node, 0, len(entry.selectors))}
 		for _, selector := range entry.selectors {
-			selectors.Content = append(selectors.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: selector})
+			selectors.Content = append(selectors.Content, str(selector))
 		}
-		ordered.Content = append(ordered.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: entry.key}, selectors)
+		ordered.Content = append(ordered.Content, str(entry.key), selectors)
 		document.Retry.ModelFallback = true
 	}
-	ordered.Content = append(ordered.Content,
-		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "judge"},
-		&yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"})
+	roles.Content = append(roles.Content, str("judge"), str(strings.Join(judgeModels(prices), ", ")))
+	document.ModelRoles = roles
+	ordered.Content = append(ordered.Content, str("judge"), &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"})
 	document.Retry.FallbackChains = ordered
 	body, err := yaml.Marshal(document)
 	if err != nil {
@@ -383,15 +400,14 @@ func settings(prices map[string]config.AnswerPrice, chains FallbackChains) ([]by
 }
 
 // settingsDocument is the settings as settings writes them, its groups in this order;
-// modelFallback is left out where it is false.
+// modelFallback is left out where it is false. ModelRoles is a mapping in settings' order: the
+// request's role assignments, then judge.
 type settingsDocument struct {
 	MCP struct {
 		EnableProjectConfig bool `yaml:"enableProjectConfig"`
 	} `yaml:"mcp"`
-	ModelRoles struct {
-		Judge string `yaml:"judge"`
-	} `yaml:"modelRoles"`
-	Retry struct {
+	ModelRoles yaml.Node `yaml:"modelRoles"`
+	Retry      struct {
 		ModelFallback  bool      `yaml:"modelFallback,omitempty"`
 		FallbackChains yaml.Node `yaml:"fallbackChains"`
 	} `yaml:"retry"`
@@ -411,9 +427,10 @@ func judgeModels(prices map[string]config.AnswerPrice) []string {
 }
 
 // writeConfiguration writes the engine's configuration into Oh My Pi's agent directory, one answer
-// at a time: the settings every answer shares, with no request's chains, into config.yml, then the
-// routes into models.yml (writeAgentFile). A routes file that cannot be read at an answer leaves
-// the last routes written in place (Answer logs it); New refuses one.
+// at a time: the settings every answer shares, with no request's chains and no request's role
+// assignments, into config.yml, then the routes into models.yml (writeAgentFile). A routes file
+// that cannot be read at an answer leaves the last routes written in place (Answer logs it); New
+// refuses one.
 func (e *Engine) writeConfiguration() error {
 	e.configMu.Lock()
 	defer e.configMu.Unlock()
@@ -432,10 +449,11 @@ func (e *Engine) writeConfiguration() error {
 }
 
 // writeAnswerSettings writes the settings of req's answer, whose working directory is work, with
-// req's fallback chains (settings), into the answer's own settings file (settingsFile), 0600,
-// before its process starts. Each answer has its own: answers run at once, each on its own session
-// (internal/answerloop runs a worker for each conversation, several at a time), and two of them can
-// carry different chains, so no request's chains go into a file another answer's Oh My Pi reads.
+// req's fallback chains and the role assignments they carry (settings), into the answer's own
+// settings file (settingsFile), 0600, before its process starts. Each answer has its own: answers
+// run at once, each on its own session (internal/answerloop runs a worker for each conversation,
+// several at a time), and two of them can carry different chains and assignments, so no request's
+// chains or assignments go into a file another answer's Oh My Pi reads.
 func (e *Engine) writeAnswerSettings(req Request, work string) error {
 	content, err := settings(e.answers.Prices, req.FallbackChains)
 	if err != nil {

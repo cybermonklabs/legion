@@ -177,12 +177,17 @@ func TestAnswerCommandForEachStore(t *testing.T) {
 
 // TestAnAnswersSettingsCarryItsRequestsChains writes the answer's own settings, the --config overlay
 // beside its working directory, for requests with chains, no chains, an empty parsed object, an
-// empty chain, and only a judge chain. With non-judge chains they set retry.modelFallback true and
-// hold the request's chains under retry.fallbackChains, the judge's chain empty over the one the
-// request gives it; with none they hold the judge's empty chain alone and no retry.modelFallback.
-// Reusing the parsed JSON's bytes changes none of its chains. Each file keeps the settings every
-// answer shares (mcp.enableProjectConfig and contextPromotion.enabled false, the judge role's
-// models), is 0600, and leaves the shared config.yml holding no request's chains.
+// empty chain, only a judge chain, and empty assignments of a model key, of judge and of a role no
+// chain key names, none of which ParseFallbackChains keeps or refuses. With non-judge chains they
+// set retry.modelFallback true and hold the request's chains under retry.fallbackChains, the
+// judge's chain empty over the one the request gives it; with none they hold the judge's empty
+// chain alone and no retry.modelFallback. Their modelRoles hold the asking agent's assignment of
+// each role a chain key names, in the chains' key order, then the judge's models: no role a chain
+// key does not name, no assignment for a role key the agent's modelRoles do not assign or for a
+// model key, and the judge's models over the agent's judge. Reusing the parsed JSON's bytes and
+// the modelRoles map changes none of them. Each file keeps the settings every answer shares
+// (mcp.enableProjectConfig and contextPromotion.enabled false), is 0600, and leaves the shared
+// config.yml holding no request's chains and no request's role assignments.
 func TestAnAnswersSettingsCarryItsRequestsChains(t *testing.T) {
 	e, engineDir := commandEngine(t, unrunCredential)
 	shared := filepath.Join(engineDir, "home", ".omp", "agent", "config.yml")
@@ -194,7 +199,7 @@ func TestAnAnswersSettingsCarryItsRequestsChains(t *testing.T) {
 		MCP struct {
 			EnableProjectConfig *bool `yaml:"enableProjectConfig"`
 		} `yaml:"mcp"`
-		ModelRoles map[string]string `yaml:"modelRoles"`
+		ModelRoles yaml.Node `yaml:"modelRoles"`
 		Retry      struct {
 			ModelFallback  *bool               `yaml:"modelFallback"`
 			FallbackChains map[string][]string `yaml:"fallbackChains"`
@@ -206,30 +211,51 @@ func TestAnAnswersSettingsCarryItsRequestsChains(t *testing.T) {
 	rawChains := []byte(`{
 		"anthropic/claude-opus-5-5": ["anthropic/claude-sonnet-5-5", "openai/gpt-5.2"],
 		"gateway/*": ["anthropic/*"],
+		"vision": ["openai/gpt-5.2"],
 		"default": ["anthropic/claude-haiku-5-5"],
+		"plan": ["anthropic/claude-opus-5-5"],
 		"judge": ["openai/gpt-5.2"]
 	}`)
-	chains, err := ParseFallbackChains(rawChains)
+	modelRoles := map[string]string{
+		"default":                   "anthropic/claude-opus-5-5:high",
+		"vision":                    "openai/gpt-5.2, anthropic/claude-sonnet-5-5",
+		"smol":                      "anthropic/claude-haiku-5-5",
+		"judge":                     "openai/gpt-5.2",
+		"anthropic/claude-opus-5-5": "openai/gpt-5.2",
+	}
+	chains, err := ParseFallbackChains(rawChains, modelRoles)
 	if err != nil {
 		t.Fatal(err)
 	}
-	clear(rawChains) // The caller may discard or reuse the JSON bytes after parsing.
+	clear(rawChains) // The caller may discard or reuse the JSON bytes and the map after parsing.
+	clear(modelRoles)
+	const judge = "anthropic/claude-haiku-5-5, anthropic/claude-sonnet-5-5, anthropic/claude-opus-5-5"
 	for _, tc := range []struct {
 		name     string
 		chains   FallbackChains
 		fallback bool
 		want     map[string][]string
+		// roles are the request's role assignments modelRoles holds, `<role>=<assignment>` in the
+		// file's order, before the judge's.
+		roles []string
 	}{
 		{name: "a request with chains", chains: chains, fallback: true, want: map[string][]string{
 			"anthropic/claude-opus-5-5": {"anthropic/claude-sonnet-5-5", "openai/gpt-5.2"},
 			"gateway/*":                 {"anthropic/*"},
+			"vision":                    {"openai/gpt-5.2"},
 			"default":                   {"anthropic/claude-haiku-5-5"},
+			"plan":                      {"anthropic/claude-opus-5-5"},
 			"judge":                     {},
-		}},
+		}, roles: []string{"vision=openai/gpt-5.2, anthropic/claude-sonnet-5-5", "default=anthropic/claude-opus-5-5:high"}},
 		{name: "a request with none", want: map[string][]string{"judge": {}}},
-		{name: "an empty object", chains: parsedFallbackChains(t, "{} \n"), want: map[string][]string{"judge": {}}},
-		{name: "an empty chain", chains: parsedFallbackChains(t, `{"default":[]}`), fallback: true, want: map[string][]string{"default": {}, "judge": {}}},
-		{name: "only a judge chain", chains: parsedFallbackChains(t, `{"judge":["openai/gpt-5.2"]}`), want: map[string][]string{"judge": {}}},
+		{name: "an empty object", chains: parsedFallbackChains(t, "{} \n", map[string]string{"default": "openai/gpt-5.2"}), want: map[string][]string{"judge": {}}},
+		{name: "an empty chain", chains: parsedFallbackChains(t, `{"default":[]}`, map[string]string{"default": "openai/gpt-5.2"}), fallback: true,
+			want: map[string][]string{"default": {}, "judge": {}}, roles: []string{"default=openai/gpt-5.2"}},
+		{name: "only a judge chain", chains: parsedFallbackChains(t, `{"judge":["openai/gpt-5.2"]}`, map[string]string{"judge": "openai/gpt-5.2"}),
+			want: map[string][]string{"judge": {}}},
+		{name: "empty assignments it keeps none of", chains: parsedFallbackChains(t, `{"openai/gpt-5.2":[],"judge":[]}`,
+			map[string]string{"openai/gpt-5.2": "", "judge": " ", "smol": ""}), fallback: true,
+			want: map[string][]string{"openai/gpt-5.2": {}, "judge": {}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work, err := e.workDir()
@@ -265,8 +291,12 @@ func TestAnAnswersSettingsCarryItsRequestsChains(t *testing.T) {
 			if promotion := got.ContextPromotion.Enabled; promotion == nil || *promotion {
 				t.Errorf("the settings do not set contextPromotion.enabled false")
 			}
-			if want := "anthropic/claude-haiku-5-5, anthropic/claude-sonnet-5-5, anthropic/claude-opus-5-5"; len(got.ModelRoles) != 1 || got.ModelRoles["judge"] != want {
-				t.Errorf("modelRoles = %q; want the judge's %q alone", got.ModelRoles, want)
+			var roles []string
+			for i := 0; i+1 < len(got.ModelRoles.Content); i += 2 {
+				roles = append(roles, got.ModelRoles.Content[i].Value+"="+got.ModelRoles.Content[i+1].Value)
+			}
+			if want := append(slices.Clone(tc.roles), "judge="+judge); got.ModelRoles.Kind != yaml.MappingNode || !slices.Equal(roles, want) {
+				t.Errorf("modelRoles = %q; want %q", roles, want)
 			}
 			switch fallback := got.Retry.ModelFallback; {
 			case tc.fallback && (fallback == nil || !*fallback):
