@@ -115,7 +115,7 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 					if err := engine.startTaskCopy(ctx, tx, &s); err != nil {
 						return err
 					}
-					if err := engine.moveTask(ctx, tx, &s, phase.Implementing, record.TaskRunning); err != nil {
+					if err := engine.moveTask(ctx, tx, &s, phase.Implementing, stepPlace(1), record.TaskRunning); err != nil {
 						return err
 					}
 					if err := engine.start(ctx, tx, s, claim.RoleImplementer, record.WaitedStart{StepWaitFrom: phase.Admitted}, readPull(nil)); err != nil {

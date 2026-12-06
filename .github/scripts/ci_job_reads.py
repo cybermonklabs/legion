@@ -348,11 +348,12 @@ def setup_bun(job, workflow=""):
     )
 
 
-def bun_job(job, workflow=""):
+def bun_job(job, workflow="", *, install_step="bun install --frozen-lockfile"):
     """setup_bun and a frozen `bun install`. No .npmrc anywhere, and one Bun configuration file,
     packages/dispatch/bunfig.toml, which holds `[test]` alone and so changes no install: an
-    install runs at the repository root, and Bun reads bunfig.toml from the working directory."""
-    install = at(job, "bun install --frozen-lockfile", workflow)
+    install runs at the repository root, and Bun reads bunfig.toml from the working directory.
+    Pass the step's name if its run text is not the bare install command."""
+    install = at(job, install_step, workflow)
     return setup_bun(job, workflow) + reads(
         ("package.json", f"{install} reads the root manifest, `package.json#workspaces` and `package.json#patchedDependencies`"),
         ("bun.lock", f"{install} reads the lockfile to install the versions it records"),
@@ -2990,6 +2991,7 @@ def browser_gate(filter, job):
         (f"{ENVOY}/scripts/lib/pg-url.sh", "`packages/dispatch/e2e/run-broker.sh#$e2e_dir/../../envoy/scripts/lib/pg-url.sh` sources it, and `packages/dispatch/e2e/harness-listeners.ts#realBrokerListeners` "
                                            f"starts that script in a one-process run on the fake broker: {at_browser(BROWSER_SHARD_SPECS)} and "
                                            f"{at_browser(BROWSER_ALONE_SPECS, BROWSER_ALONE)}"),
+        (".github/scripts/install-frozen-bun.sh", at_browser("Run bun install --frozen-lockfile", BROWSER_DASHBOARD)),
         (".github/scripts/dispatch-browser-samples.sh",
          f"{at_browser(BROWSER_SHARD_SPECS)} and {at_browser(BROWSER_ALONE_SPECS, BROWSER_ALONE)} "
          "start it and read its two summaries"),

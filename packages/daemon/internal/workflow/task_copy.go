@@ -85,10 +85,7 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 		return intake.Result{}, nil
 	}
 	merging, _ := stored.MergingTask()
-	before, err := scopeOfRow(*issue, stored, joined, merging)
-	if err != nil {
-		return intake.Result{}, err
-	}
+	before := scopeOfRow(*issue, stored, joined, merging)
 	if record.StartHeldByChildren(*issue, stored, fact.Task, before.walk.placePhase()) {
 		e.logOnCommit(ctx, "workflow: the end of a join whose start waits on open children changes nothing", "issue", issue.Key, "task", fact.Task,
 			"place", placeWords(before.walk.Place), "attempt", fact.Attempt)

@@ -353,11 +353,13 @@ func reviewerTaskOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issu
 // is false where no task is, and where the plan holds no task the start names.
 func startTaskScope(issue record.Issue, stored *record.StoredPlan, start *record.SuperviseRequest) (TaskScope, bool, error) {
 	if start.PlanTask != "" {
-		return scopeOn(issue, stored, start.PlanTask)
+		s, ok := scopeOn(issue, stored, start.PlanTask)
+		return s, ok, nil
 	}
 	step, ok := issue.StepOfAgent(factAgent(start.Role, start.Claim))
 	if ok && step.Role == start.Role && (start.Phase == "" || step.Phase == start.Phase) {
-		return scopeOn(issue, stored, step.Task)
+		s, ok := scopeOn(issue, stored, step.Task)
+		return s, ok, nil
 	}
 	want := factClaim(issue, start.Role, start.Claim)
 	if want == "" {
@@ -367,7 +369,8 @@ func startTaskScope(issue record.Issue, stored *record.StoredPlan, start *record
 	if err != nil || at < 0 {
 		return TaskScope{}, false, err
 	}
-	return scopeOn(issue, stored, stored.Tasks[at].Task)
+	s, ok := scopeOn(issue, stored, stored.Tasks[at].Task)
+	return s, ok, nil
 }
 
 // status queues the Dispatch write for a status the workflow has just given issue. reason is the
@@ -1109,10 +1112,7 @@ func (e *Engine) roundPhaseOf(ctx context.Context, tx pgx.Tx, s TaskScope) (phas
 	if !record.ClaimsByTask(s.plan) {
 		return standing.Phase, nil
 	}
-	own, ok, err := scopeOn(*standing, s.plan, s.Task())
-	if err != nil {
-		return "", err
-	}
+	own, ok := scopeOn(*standing, s.plan, s.Task())
 	if !ok {
 		return standing.Phase, nil
 	}
@@ -1193,7 +1193,7 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 // Admission must look up this claim before it starts the worker, but re-admission cleared the
 // phase row's step.
 func PromotedWorkerClaim(s TaskScope, role claim.Role) (claim.Token, error) {
-	place, _ := s.walk.PlaceOf(record.StandsAt(s.issue))
+	place, _ := s.walk.placeIn(record.StandsAt(s.issue))
 	return stepToken(s.issue, s.walk, place, role)
 }
 
@@ -1679,7 +1679,7 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	w := s.walk
 	agent := claim.Agent(role)
 	var id plan.AgentID
-	if place, placed := w.PlaceOf(record.StandsAt(issue)); placed {
+	if place, placed := w.placeIn(record.StandsAt(issue)); placed {
 		agent, id = agentOf(w, place), agentIDOf(w, place)
 	}
 	if err := e.baselineTold(ctx, tx, issue, w, agent, id, token); err != nil {

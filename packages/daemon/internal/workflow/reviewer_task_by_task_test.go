@@ -72,11 +72,7 @@ func roundIssue(t *testing.T, aAt, bAt int) (record.Issue, *record.StoredPlan) {
 		},
 		Steps: map[string][]record.PlanStep{"a": roundSteps("a", 1), "b": roundSteps("b", 2), "c": roundSteps("c", 3)},
 	}
-	walks, err := walksOf(roundKey, stored)
-	if err != nil {
-		t.Fatal(err)
-	}
-	at, hold := issuePhaseOfTasks(walks)
+	at, hold := issuePhaseOfTasks(walksOf(roundKey, stored))
 	issue := record.Issue{Key: roundKey, Project: "legion", Phase: at, Hold: hold, Generation: 1, ClaimsByTask: true}
 	var running []pods.RunningRow
 	for _, task := range stored.Tasks[:2] {

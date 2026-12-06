@@ -357,7 +357,7 @@ func TestTheDaemonsOwnEndOfAPodIsObservedAsItsOwn(t *testing.T) {
 		g := runningIssuePod(t)
 		name := SandboxName(workerToken)
 
-		if err := g.r.suspend(g.ctx, g.sandbox(name)); err != nil {
+		if _, err := g.r.suspend(g.ctx, g.sandbox(name)); err != nil {
 			t.Fatalf("suspend the sandbox: %v", err)
 		}
 		// The Agent Sandbox controller answers the patch by deleting the pod, which is how every
@@ -489,7 +489,10 @@ func TestTheDaemonsOwnEndOfAPodIsObservedAsItsOwn(t *testing.T) {
 		end       func(g *rig, s *sandbox) error
 	}{
 		{name: "a suspending patch of the sandbox, its pod not yet in the store", act: daemonSuspendedAct,
-			end: func(g *rig, s *sandbox) error { return g.r.suspend(g.ctx, s) }},
+			end: func(g *rig, s *sandbox) error {
+				_, err := g.r.suspend(g.ctx, s)
+				return err
+			}},
 		{name: "a delete of the sandbox, its pod not yet in the store", act: daemonDeletedAct,
 			end: func(g *rig, s *sandbox) error {
 				return g.r.deleteFenced(g.ctx, s, "sandbox runtime: deleted an orphaned sandbox")
@@ -536,7 +539,7 @@ func TestAnActThatCannotReadItsUnseenPodRecordsNothingAndWarns(t *testing.T) {
 	})
 	name := SandboxName(workerToken)
 
-	if err := g.r.suspend(g.ctx, g.sandbox(name)); err != nil {
+	if _, err := g.r.suspend(g.ctx, g.sandbox(name)); err != nil {
 		t.Fatalf("suspend the sandbox: %v", err)
 	}
 	if s := g.sandbox(name); s == nil || s.mode() != modeSuspended {
@@ -596,7 +599,7 @@ func TestAFailedLaunchsSuspensionSendsItsPatchHoweverSlowAPodReadWouldBe(t *test
 			return ctx.Err()
 		}))
 	g.spawn(workerSpec(t))
-	if err := g.r.suspend(g.ctx, g.sandbox(name)); err != nil {
+	if _, err := g.r.suspend(g.ctx, g.sandbox(name)); err != nil {
 		t.Fatal(err)
 	}
 	g.eventually("the pod of the Suspended Sandbox to go", func() bool { return g.pod(name) == nil && g.r.storedPod(name) == nil })

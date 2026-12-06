@@ -184,10 +184,7 @@ func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 				}
 				plans[row.Issue] = stored
 			}
-			s, ok, err := scopeOrNoPlan(*issue, stored, row.StepTask)
-			if err != nil {
-				return err
-			}
+			s, ok := scopeOrNoPlan(*issue, stored, row.StepTask)
 			if !ok {
 				if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 					return err

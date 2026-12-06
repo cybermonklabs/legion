@@ -65,10 +65,7 @@ func joinsEnd(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 		if row.State != record.TaskRunning || row.StepWait != record.StepWaitJoin {
 			continue
 		}
-		s, ok, err := scopeOn(issue, stored, row.Task)
-		if err != nil {
-			t.Fatalf("scope of task %s of %s: %v", row.Task, key, err)
-		}
+		s, ok := scopeOn(issue, stored, row.Task)
 		if ok && record.StartHeldByChildren(issue, stored, row.Task, s.walk.placePhase()) {
 			continue
 		}

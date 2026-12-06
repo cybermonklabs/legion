@@ -30,11 +30,7 @@ func twoRoleKeyIssue(t *testing.T) (record.Issue, *record.StoredPlan) {
 		},
 		Steps: map[string][]record.PlanStep{"a": a, "b": b, "c": roundSteps("c", 3)},
 	}
-	walks, err := walksOf(roundKey, stored)
-	if err != nil {
-		t.Fatal(err)
-	}
-	at, hold := issuePhaseOfTasks(walks)
+	at, hold := issuePhaseOfTasks(walksOf(roundKey, stored))
 	issue := record.Issue{Key: roundKey, Project: "legion", Phase: at, Hold: hold, Generation: 1, ClaimsByTask: true}
 	issue.Running = record.RunningOf(issue, true, []pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 3, Role: "reviewer",
 		Agent: "reviewer", At: 3, ByTask: true}})

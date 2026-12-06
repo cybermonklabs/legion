@@ -105,10 +105,7 @@ func TestEveryReaderOfAStepsClaimAnswersOneToken(t *testing.T) {
 		Tasks: []record.PlanTask{{Task: "a"}, {Task: "b"}, {Task: "c", Needs: []string{"a", "b"}}},
 		Steps: steps,
 	}
-	walks, err := walksOf(issue.Key, stored)
-	if err != nil {
-		t.Fatal(err)
-	}
+	walks := walksOf(issue.Key, stored)
 	retro := record.TaskPlace{Kind: record.PlaceRetro}
 	for _, tc := range []struct {
 		name  string
@@ -138,10 +135,7 @@ func TestEveryReaderOfAStepsClaimAnswersOneToken(t *testing.T) {
 
 	t.Run("a plan of one task", func(t *testing.T) {
 		one := &record.StoredPlan{Tasks: []record.PlanTask{{Task: "c"}}, Steps: map[string][]record.PlanStep{"c": steps["c"]}}
-		walks, err := walksOf(issue.Key, one)
-		if err != nil {
-			t.Fatal(err)
-		}
+		walks := walksOf(issue.Key, one)
 		if walks[0].ClaimsByTask {
 			t.Fatal("the walk of a plan of one task goes by task")
 		}

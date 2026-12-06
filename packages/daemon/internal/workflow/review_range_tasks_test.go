@@ -139,19 +139,15 @@ func newRangeRig(t *testing.T, aSteps []record.PlanStep) *rangeRig {
 // stands puts the issue where its tasks put it (issuePhaseOfTasks).
 func (r *rangeRig) stands() {
 	r.t.Helper()
-	walks, err := walksOf(roundKey, r.records.plan)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	r.records.issue.Phase, r.records.issue.Hold = issuePhaseOfTasks(walks)
+	r.records.issue.Phase, r.records.issue.Hold = issuePhaseOfTasks(walksOf(roundKey, r.records.plan))
 }
 
 // scope is the scope of task where it stands (scopeOn).
 func (r *rangeRig) scope(task string) TaskScope {
 	r.t.Helper()
-	s, ok, err := scopeOn(r.records.issue, r.records.plan, task)
-	if err != nil || !ok {
-		r.t.Fatalf("the scope of task %s of %s: %v, held %t", task, roundKey, err, ok)
+	s, ok := scopeOn(r.records.issue, r.records.plan, task)
+	if !ok {
+		r.t.Fatalf("the scope of task %s of %s: held %t", task, roundKey, ok)
 	}
 	return s
 }
