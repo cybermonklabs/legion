@@ -22,16 +22,19 @@ import (
 //
 // The stop itself: the end of the step the copy stands in is named as end says (nameEnd), which
 // the fact's settle writes, since the stopped task stands in no step (standingStep reads its plan's
-// hold), the task keeps its place and becomes stopped with why (record.Store.StopTask), and the
-// task's copy is held from the phase that place derives for the stopped task
-// (record.HoldTaskStopped), as a failed claim's hold is written (claimFailed); the issue is written
-// where its tasks then put it (putScope): held for the stop only while no other task runs, so the
-// stop of one task of several holds the tasks that need it, which wait for it (startReady), and
-// each other task goes on. A stop that puts the issue in held records the moment its hold began
-// where the issue was not held already (holdBegan). The hold keeps the task's place (moveTask) and
-// the slot of the phase it is from (record.KeepsSlot reads record.StandsAt), and it writes no
-// Dispatch status, since held has none (PhaseStatus). The process of the step's role is stopped
-// with its session kept (the op
+// hold), the task becomes stopped with why (record.Store.StopTask), and the task's copy is held
+// for the stopped task (record.HoldTaskStopped) from the phase the copy stands at
+// (record.StandsAt), as a failed claim's hold is written (claimFailed); the issue is written where
+// its tasks then put it (putScope): held for the stop only while no other task runs, so the stop of
+// one task of several holds the tasks that need it, which wait for it (startReady), and each other
+// task goes on. A stop that puts the issue in held records the moment its hold began where the
+// issue was not held already (holdBegan). The task keeps its place where that phase is its place's
+// (record.PlacedAt). Where it is not, as for a parent held from merging for its children, the task
+// moves first to the place of that phase (moveTask), its retro's, where a parent so held stands on
+// a run whose run_retros row holds retro_beside_merge false, so the hold and the place agree
+// (putScope derives the hold from the place). The hold keeps the slot of the phase it is from
+// (record.KeepsSlot reads record.StandsAt), and it writes no Dispatch status, since held has none
+// (PhaseStatus). The process of the step's role is stopped with its session kept (the op
 // step_stop, whose source is the daemon's, said as its reason), except for accepting, whose
 // architect is the owner itself and runs no process of Legion's for the step, and a phase no role
 // works. The task's state is the caller's to have read: a task done or left is no task to stop
@@ -53,6 +56,19 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	from := record.StandsAt(s.issue)
 	if step, ok := standingStep(s.walk, s.issue); ok {
 		if err := e.nameEnd(ctx, s.issue, step, end); err != nil {
+			return nil, err
+		}
+	}
+	// The task held for its children moves running to that phase's place, its retro's (Walk.PlaceOf,
+	// which reads the retro's place on the line of the retro beside the merge too), since a move of
+	// a held task ends its hold (record.Store.MoveTask, which writes no hold: holdTask does), and the
+	// stop below stops it there.
+	if record.PlacedAt(s.issue) != from {
+		place, ok := s.walk.PlaceOf(from)
+		if !ok {
+			return nil, fmt.Errorf("stop task %s of %s: its line %v holds no place of %s", s.walk.Task, s.issue.Key, s.walk.Line, from)
+		}
+		if err := e.moveTask(ctx, tx, &s, from, place, record.TaskRunning); err != nil {
 			return nil, err
 		}
 	}
@@ -118,17 +134,17 @@ func StoppedStepRole(ctx context.Context, s record.Store, tx pgx.Tx, issue recor
 	return stopped.Role, nil
 }
 
-// heldStepRole is the role of the step that works issue at the phase it works
-// (record.Issue.WorkingPhase: the phase its hold is from while it is held): of a copy of the issue
-// read for one task (record.Issue.ViewTask), that task's running step there, else the first of the
-// roles that work issue there (record.WorkingRoles: its running step there, or the step its
-// stopped task's stop ended), and where no step stands there, the role of that phase (RoleFor).
-// Every step of a plan of one task is its one task's, so its copy reads the first of them, as the
-// issue itself does. It is the role a held issue's notice names (HeldNotice) and a retry starts
-// again (retryPhase), which of a plan of several tasks is the role of the held task's own step,
-// whatever other task works a step of the same phase.
+// heldStepRole is the role of the step that works issue at the phase it stands at
+// (record.StandsAt: the phase its hold is from while it is held, and its retro for a parent held
+// for its children): of a copy of the issue read for one task (record.Issue.ViewTask), that task's
+// running step there, else the first of the roles that work issue there (record.WorkingRoles: its
+// running step there, or the step its stopped task's stop ended), and where no step stands there,
+// the role of that phase (RoleFor). Every step of a plan of one task is its one task's, so its copy
+// reads the first of them, as the issue itself does. It is the role a held issue's notice names
+// (HeldNotice) and a retry starts again (retryPhase), which of a plan of several tasks is the role
+// of the held task's own step, whatever other task works a step of the same phase.
 func heldStepRole(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue) (claim.Role, error) {
-	at := issue.WorkingPhase()
+	at := record.StandsAt(issue)
 	if issue.ViewTask != "" {
 		for _, step := range issue.RunningAt(at) {
 			if step.Task == issue.ViewTask {
@@ -153,9 +169,10 @@ func heldStepRole(ctx context.Context, s record.Store, tx pgx.Tx, issue record.I
 // owner's stop_task there is refused before it comes this far, with the open children named
 // (waitingRefusal), so this refusal, which reads no children, answers a stop the daemon makes
 // itself: at its boot, a parent may wait there with no child of it open, until the next admission
-// pass takes it back (ReturnFromChildren). Every other place an issue of the workflow stands is
-// one a hold is from, held itself among them, since a held issue's place is the phase its hold is
-// from (record.StandsAt).
+// pass takes it back (ReturnFromChildren). The stop's hold is from the phase the issue stands at
+// (record.StandsAt, as stopTask writes it), and every other phase an issue of the workflow stands
+// at is one a hold can be from, a held issue's among them: the phase its hold is from, or its
+// retro for a parent held for its children.
 func stopRefusal(issue record.Issue, task string) *intake.Refusal {
 	at := record.StandsAt(issue)
 	if at == phase.AwaitingPerson {
@@ -193,11 +210,11 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end
 // stands, in the fact's own transaction, as stopTask stops it, its running step ending stopped,
 // with the reason that its owner stopped it, and each other task of its plan goes on, the tasks
 // that need it waiting for it. The architect the issue's notices reach is told in a task-stopped
-// notice that names the architect that made the call (Notice.StoppedBy): the daemon's notice
-// executor publishes it only where that is another claim, since the caller is answered by its own
-// call. Where tasks of the plan need the stopped task and are neither done nor left
-// (tasksWaitingOn), the notice names them and says that each other task goes on; a plan of one
-// task has no such task, so its notice says nothing of them.
+// notice of the phase the stop holds the issue from (stopTask) that names the architect that made
+// the call (Notice.StoppedBy): the daemon's notice executor publishes it only where that is another
+// claim, since the caller is answered by its own call. Where tasks of the plan need the stopped
+// task and are neither done nor left (tasksWaitingOn), the notice names them and says that each
+// other task goes on; a plan of one task has no such task, so its notice says nothing of them.
 //
 // Apply judged the stop already on the record as the fact reads it (requestRefusal): an
 // architect that owns the issue no longer, or a stop of a run the issue has left since its route
@@ -397,6 +414,11 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 		return err
 	}
 	from, first := record.StandsAt(issue), steps[0]
+	if from == phase.Merging {
+		if err := e.endRetroAtReturn(ctx, tx, issue); err != nil {
+			return err
+		}
+	}
 	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
 		return err
