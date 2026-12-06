@@ -1,4 +1,4 @@
-import type { LegionRole } from "@legion/contracts"
+import type { LegionStepRole } from "@legion/contracts"
 import type { LegionPhase } from "@legion/contracts/legion-api"
 import type { LegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import type { HandoffReport } from "@legion/pi-shared/handoff-record"
@@ -26,8 +26,8 @@ const BUILD = pluginBuildOf(pkg, import.meta.dir)
 export const LEGION_TOOL_NAME = "legion"
 
 /** The tool as `tools/list` declares it: one object schema, `op` choosing one of the phase ops
- * (`@legion/pi-shared/legion-phase-ops`), the operations a phase worker gets, `declare_wait`
- * among them. The description states the sentences every host states
+ * (`@legion/pi-shared/legion-phase-ops`), the operations a phase worker gets, `declare_wait` and
+ * `report_defect` among them. The description states the sentences every host states
  * (`SHARED_PHASE_OP_SENTENCES`), as the Oh My Pi host's does (`createLegionTool` in
  * `packages/pi-legion/src/tools.ts`). */
 export function legionToolDefinition() {
@@ -52,7 +52,7 @@ export interface LegionToolRuntime {
    * handoff record, Dispatch does not answer, or, while the issue stands in implementing, the
    * implementer's record names no head, the commit its workspace stands on is not pushed, or its
    * record's head is not that pushed commit. */
-  readonly handoffReport: (phase: LegionPhase, role: LegionRole) => Promise<HandoffReport>
+  readonly handoffReport: (phase: LegionPhase, role: LegionStepRole) => Promise<HandoffReport>
   /** The head of `legion/<issue>@origin` a `ready_for_update` signal reports
    * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. */
   readonly branchHead: () => Promise<string>

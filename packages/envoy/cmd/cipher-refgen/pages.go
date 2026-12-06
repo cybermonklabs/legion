@@ -15,6 +15,8 @@ import (
 const (
 	helperDir = envoyDir + "/internal/cipher/helper"
 	cliDir    = envoyDir + "/cmd/cipher"
+	// storesDir holds the secret stores' packages, each of which checkExitCodes holds to no os.Exit.
+	storesDir = envoyDir + "/internal/cipher/secretstore"
 )
 
 func frontMatter(title, description, from string) string {
@@ -163,7 +165,7 @@ func apiPage(a *api) (string, error) {
 				}
 				doc := ref.doc()
 				if doc == "" {
-					return "", fmt.Errorf("%s: %s is one of several answers of %s %s, so it needs a doc comment saying when", g.src.at(ref.spec), typeName, r.Method, r.Pattern)
+					return "", fmt.Errorf("%s: %s is one of several answers of %s %s, so it needs a doc comment saying when", ref.src.at(ref.spec), typeName, r.Method, r.Pattern)
 				}
 				fmt.Fprintf(&b, "\n%s:\n\n", strings.TrimSuffix(lead(typeName, doc), "."))
 				if err := g.writeFields(&b, ref, ""); err != nil {

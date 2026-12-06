@@ -91,7 +91,8 @@ export type PhaseStallInput =
    * something: `message` is the provider's own words for the refusal (Oh My Pi's `errorMessage`
    * beside an `error` stop, Claude Code's `StopFailure` error text). The worker never read the
    * last reminder, so this earns no reminder of its own: the runner waits out its delay and
-   * reminds once (`src/phase-reminder.ts`). */
+   * reminds once, unless a declared wait, the design gate's hold or the update wait stands, when
+   * it arms nothing (`src/phase-reminder.ts`). */
   | { readonly kind: "refused"; readonly message: string }
   /** The host has just delivered a reminder to the worker. */
   | { readonly kind: "reminded" };
@@ -170,19 +171,20 @@ const DECLARE_WAIT =
  * `HANDOFF_ALREADY_RECORDED` answers a completion or a report under a key the daemon has already
  * processed (`if result.Duplicate`, `packages/daemon/internal/api/handoff.go`). For a phase's
  * completion, the daemon keeps one the workflow refused marked as processed (`ApplyFact`,
- * `packages/daemon/internal/intake/facts.go`), all but one refused for the plan's rating
- * (`Result.Unspent`), so a retry under the same key gets this answer while no completion is
- * recorded and the phase stays owed. The reminder comes only while the daemon's record holds the
- * work owed, so in a reminded turn this answer to a phase's completion always means that case,
- * and doing nothing more would leave the phase owed for ever. `ApplyFact` forgets a refused report
- * on a production check (its `(report && result.Refusal != nil) || result.Unspent` line), so for
- * a check's report this answer means that the report on that look was taken. A taken report ends
- * the look (`checkReported`, `packages/daemon/internal/workflow/check.go`), and the owed answer
- * then says that the claim owes nothing (`owedBy`, `packages/daemon/internal/api/owed.go`), so
- * "while this reminder still comes" does not occur for a check. Nor does it for the report of the
- * retro after a close: a refusal of it keeps nothing under its key (`retroReport`, and the
- * workflow's `retroReported` leaves its event unspent), and a taken one ends the retro, after which
- * the owed answer says that the claim owes nothing.
+ * `packages/daemon/internal/intake/facts.go`), except a refusal of a kind `Result.Unspent` names,
+ * which leaves the key unmarked so that a retry is judged again. So a retry of any other refusal
+ * under the same key gets this answer while no completion is recorded and the phase stays owed.
+ * The reminder comes only while the daemon's record holds the work owed, so in a reminded turn
+ * this answer to a phase's completion always means that case, and doing nothing more would leave
+ * the phase owed for ever. `ApplyFact` forgets a refused report on a production check (its
+ * `(report && result.Refusal != nil) || result.Unspent` line), so for a check's report this answer
+ * means that the report on that look was taken. A taken report ends the look (`checkReported`,
+ * `packages/daemon/internal/workflow/check.go`), and the owed answer then says that the claim owes
+ * nothing (`owedBy`, `packages/daemon/internal/api/owed.go`), so "while this reminder still comes"
+ * does not occur for a check. Nor does it for the report of the retro after a close: a refusal of
+ * it keeps nothing under its key (`retroReport`, and the workflow's `retroReported` leaves its
+ * event unspent), and a taken one ends the retro, after which the owed answer says that the claim
+ * owes nothing.
  *
  * A completion's key holds the handoff record it names (`reported`, `eventID` in
  * `answerCompletion`), and each `dispatch handoff-write` makes a record with a new id, so a new
@@ -196,9 +198,8 @@ const DECLARE_WAIT =
  * and the merger it follows a kept refusal of their completion, and for a check's report and the
  * retro after a close the case does not occur (dispatch://INFRA-2746 R4).
  *
- * The opening names the work, and the last sentence is the needle the live proofs match
- * (`scripts/e2e/stage3-4b13b-acceptance.sh`, `scripts/e2e/stage4b-sandbox-tree.sh`,
- * `scripts/e2e/lib/claude-transcript.sh`): keep both word for word. The sentences about a wait
+ * The opening names the work, and the last sentence is the needle the live proof matches
+ * (`scripts/e2e/lib/claude-transcript.sh`): keep both word for word. The sentences about a wait
  * are dispatch://INFRA-2040's (`DECLARE_WAIT`). This is the one copy, read by both hosts: the
  * Claude Code bridge kept its own (`packages/daemon/internal/claudebridge/stall.go`, deleted with
  * INFRA-220) until the bridge became pure transport. */

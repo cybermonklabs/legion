@@ -1,0 +1,52 @@
+-- 20261206230100_wait_due_kind.up.sql — the outbox kind wait_due, which brings a phase worker's
+-- wait to its time (record.WaitDue, dispatch://INFRA-2040 R3, D5 of its plan).
+--
+-- A worker's declaration of a wait queues one row due at the wait's time, in the transaction that
+-- records the wait (workflow's waitDeclared), as a production check's next look is a check_wake
+-- row. The lifecycle lane runs it when it comes due, under every runtime, and its handler ends the
+-- wait and writes the wait's own task, or ends nothing for a wait that is already over (workflow's
+-- waitDue).
+--
+-- It inserts the kind's one row into outbox_kinds, the table 20261203030347_outbox_kinds holds the
+-- outbox's kinds in, and rewrites no list. An earlier release leaves a wait_due row unrun: none of
+-- its outbox lanes lists the kind (record.LaneKinds), so a lane that starts for another row of the
+-- issue claims none of it, and its sweep starts no lane for a kind in no lane
+-- (record.Store.UnfinishedLanes). A wait whose time row is gone would stand with no time to end it
+-- and keep its worker unreminded, so the way back ends every wait that stands with its rows.
+--
+-- Earlier builds of this branch named this migration 20261129050100_outbox_kinds_with_the_wait_due,
+-- which wrote outbox_kind_check again whole with wait_due in it, until the forward merge of
+-- 2026-12-06 brought in main's 20261203030347_outbox_kinds, which replaced the check with that
+-- table. No deployment ran the older version. A database a build of this branch migrated before
+-- this merge records the older version, and it is a test's own, to make again.
+--
+-- There is no down file. This directory keeps none, so the way back is the transaction that ends
+-- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
+-- database stopped and before the earlier image is pinned, in a rollback to a release that does
+-- not hold this migration. Which ways back run depends on the release the rollback goes to:
+-- git ls-tree --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
+-- release's tag, lists the migrations it holds, to compare with the versions the store recorded
+-- (select version from schema_version order by version desc). A rollback runs the way back of
+-- each migration that the store recorded and that release does not hold, newest first, with the
+-- blocks of 20261201223437_done_by_checks where that migration's header runs them. Run this one
+-- after the way back of 20261206230200_pending_delivery_gate_message, before the way back of
+-- 20261206230001_claim_waits, which every rollback past this change runs, and before the way back
+-- of 20261205174728_release_cyber_policy_holds and every migration below it that the rollback
+-- runs, and so before the way back of 20261203030347_outbox_kinds, which drops outbox_kinds, since
+-- the ways back of a rollback run newest first. It ends every wait that stands, with the cause
+-- `way back`, ended by `store/migrations:20261206230100`; no reader of claim_waits.end_cause holds
+-- it to a list. It deletes the queued wait_due rows next, since the foreign key from outbox.kind
+-- refuses the delete of a kind a row still carries, then the kind's row of outbox_kinds, and this
+-- migration's schema_version row, so the roll forward inserts the kind again. What it costs is
+-- each wait that stood at the rollback: after the roll forward its worker is judged as one that
+-- declared none, and declares a new wait if it still waits. The outbox and claim_waits hold the
+-- rows of every project that shares the database, so every daemon of one database moves back, and
+-- forward, together. Each statement runs again with no error.
+--
+-- begin;
+-- update claim_waits set ended_at = now(), end_cause = 'way back', ended_by = 'store/migrations:20261206230100' where ended_at is null;
+-- delete from outbox where kind = 'wait_due';
+-- delete from outbox_kinds where kind = 'wait_due';
+-- delete from schema_version where version = 20261206230100;
+-- commit;
+insert into outbox_kinds (kind) values ('wait_due') on conflict do nothing;

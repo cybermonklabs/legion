@@ -25,12 +25,10 @@
       "addValues": {
         "architect.hold.step": [
           "criteria",
-          "decisions",
           "spec"
         ],
         "workers.*.claim.hold.step": [
           "criteria",
-          "decisions",
           "spec"
         ]
       }
@@ -51,7 +49,6 @@
       "addValues": {
         "hold.step": [
           "criteria",
-          "decisions",
           "spec"
         ]
       }
@@ -81,12 +78,10 @@
       "addValues": {
         "issues.*.architect.hold.step": [
           "criteria",
-          "decisions",
           "spec"
         ],
         "issues.*.workers.*.claim.hold.step": [
           "criteria",
-          "decisions",
           "spec"
         ]
       }
@@ -159,7 +154,6 @@
       "keyPath": "issues.*.architect.hold.step",
       "values": [
         "criteria",
-        "decisions",
         "spec"
       ]
     },
@@ -168,7 +162,6 @@
       "keyPath": "issues.*.workers.*.claim.hold.step",
       "values": [
         "criteria",
-        "decisions",
         "spec"
       ]
     },
@@ -177,7 +170,6 @@
       "keyPath": "hold.step",
       "values": [
         "criteria",
-        "decisions",
         "spec"
       ]
     },
@@ -186,7 +178,6 @@
       "keyPath": "architect.hold.step",
       "values": [
         "criteria",
-        "decisions",
         "spec"
       ]
     },
@@ -195,7 +186,6 @@
       "keyPath": "workers.*.claim.hold.step",
       "values": [
         "criteria",
-        "decisions",
         "spec"
       ]
     }

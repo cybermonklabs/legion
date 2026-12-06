@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -139,5 +141,64 @@ func TestHasCommitProvesAbsenceFromGitHubsNoCommitMessageAlone(t *testing.T) {
 	var none *Client
 	if held, err := none.HasCommit(context.Background(), "ghs_installation", "legion", "arch", mainCommit); held || !errors.Is(err, ErrNoAppKey) {
 		t.Fatalf("HasCommit without a client = %v, %v; want false and ErrNoAppKey", held, err)
+	}
+}
+
+// TestCommitOnBranchReadsAComparisonWhoseFirstPagePassesTheLimit: GitHub sends a comparison's
+// changed files on its first page alone, so the read asks for the second page, which holds the
+// status and no files. Against a read of the first page alone, each case fails with the client's
+// 1 MiB limit.
+func TestCommitOnBranchReadsAComparisonWhoseFirstPagePassesTheLimit(t *testing.T) {
+	const baseCommit = "1111111111111111111111111111111111111111"
+	// Three hundred files whose patches are 4 KiB each put page 1 over the client's 1 MiB limit.
+	file := `{"patch":"` + strings.Repeat("x", 4096) + `"},`
+	files := strings.TrimSuffix(strings.Repeat(file, 300), ",")
+	if len(files) <= responseLimit {
+		t.Fatalf("the first page's files are %d bytes, want more than the client's limit of %d", len(files), responseLimit)
+	}
+
+	for _, base := range []struct {
+		name string
+		ref  string
+	}{
+		{"CommitBase", baseCommit},
+		{"BranchBaseMain", "main"},
+	} {
+		for _, tc := range []struct {
+			name   string
+			status string
+			held   bool
+		}{
+			{"AheadIsNotHeld", "ahead", false},
+			{"IdenticalIsHeld", "identical", true},
+			{"BehindIsHeld", "behind", true},
+		} {
+			t.Run(base.name+"/"+tc.name, func(t *testing.T) {
+				var mu sync.Mutex
+				var asked []string
+				client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					asked = append(asked, r.Method+" "+r.URL.RequestURI())
+					mu.Unlock()
+
+					if r.URL.Query().Get("page") == "2" {
+						fmt.Fprintf(w, `{"status":%q}`, tc.status)
+					} else {
+						fmt.Fprintf(w, `{"status":%q,"files":[%s]}`, tc.status, files)
+					}
+				})
+
+				held, err := client.CommitOnBranch(t.Context(), "ghs_installation", "legion", "arch", base.ref, mainCommit)
+				if err != nil || held != tc.held {
+					t.Errorf("CommitOnBranch = %v, %v; want %v, nil", held, err, tc.held)
+				}
+				want := []string{"GET /repos/legion/arch/compare/" + base.ref + "..." + mainCommit + "?per_page=1&page=2"}
+				mu.Lock()
+				defer mu.Unlock()
+				if !slices.Equal(asked, want) {
+					t.Errorf("GitHub saw %q; want %q", asked, want)
+				}
+			})
+		}
 	}
 }

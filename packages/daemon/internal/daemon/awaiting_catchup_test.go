@@ -40,7 +40,7 @@ type awaitingDispatch struct {
 	afters   []int64
 }
 
-func (d *awaitingDispatch) GetIssue(context.Context, string) (dispatch.Issue, error) {
+func (d *awaitingDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	return d.issue, nil
 }
 func (d *awaitingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
@@ -295,7 +295,7 @@ type catchUpRefuser struct {
 	reads  int
 }
 
-func (d *catchUpRefuser) GetIssue(ctx context.Context, key string) (dispatch.Issue, error) {
+func (d *catchUpRefuser) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	if key == "CAPTURE-1" {
 		d.reads++
 		return dispatch.Issue{}, &dispatch.Error{Status: d.status, Message: http.StatusText(d.status)}
@@ -605,7 +605,7 @@ type slowFirstRoot struct {
 	asked   []string
 }
 
-func (d *slowFirstRoot) GetIssue(ctx context.Context, key string) (dispatch.Issue, error) {
+func (d *slowFirstRoot) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	d.asked = append(d.asked, key)
 	if key == "CAPTURE-1" && !d.stalled {
 		d.stalled = true
@@ -1169,7 +1169,7 @@ func TestADelayedRegistrationDoesNotStrandARootAcrossASeedAndABoot(t *testing.T)
 		return records.PutGate(ctx, tx, record.DesignGate{Issue: "CAPTURE-100", ArtifactID: "artifact-root", LatestVersion: 3})
 	})
 	ctx := context.Background()
-	runner := &outbox{pool: pool, records: w.records, dispatch: client, handlers: w.handlers}
+	runner := &outbox{pool: pool, records: w.records, dispatch: client, handlers: w.handlers, now: time.Now}
 	// A version-3 seed queued earlier reads the version-4 review before the registration's own,
 	// older read applies.
 	if err := runner.seedGate(ctx, record.OutboxRow{Issue: "CAPTURE-100"}, record.GateSeed{ArtifactID: "artifact-root", Version: 3, Generation: 1}); err != nil {
@@ -1209,7 +1209,7 @@ func TestAGateSeedAnswersAGateWaitOnlyWhenTheRequestIsWithTheAgent(t *testing.T)
 		}
 		return records.PutGate(ctx, tx, record.DesignGate{Issue: "CAPTURE-100", ArtifactID: "artifact-root", LatestVersion: 4})
 	})
-	runner := &outbox{pool: pool, records: w.records, dispatch: client, handlers: w.handlers}
+	runner := &outbox{pool: pool, records: w.records, dispatch: client, handlers: w.handlers, now: time.Now}
 	seed := func() {
 		t.Helper()
 		if err := runner.seedGate(context.Background(), record.OutboxRow{Issue: "CAPTURE-100"}, record.GateSeed{ArtifactID: "artifact-root", Version: 4, Generation: 1}); err != nil {

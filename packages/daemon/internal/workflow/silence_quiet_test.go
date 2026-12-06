@@ -31,13 +31,13 @@ var (
 
 // claimed records the claim of issue's role, live in session ses-<role> with its phases row on
 // entry 2, and declares no wait; the rig's waiting declares one on it. It answers the claim's token.
-func (r *waitRig) claimed(issue string, role claim.Role) claim.Token {
+func (r *declaredWaitRig) claimed(issue string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token := waitToken(r.t, issue, role)
 	if _, err := r.pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session,
 		session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ($1, 'legion', $2, $3, $4, 1, $5, '', 'working', 0, 0, 0, 0)`,
-		string(token), waitRoot, issue, string(role), "ses-"+string(role)); err != nil {
+		string(token), declaredWaitRoot, issue, string(role), "ses-"+string(role)); err != nil {
 		r.t.Fatalf("seed the claim of %s's %s: %v", issue, role, err)
 	}
 	seedPhase(r.t, r.pool, record.PhaseRow{Issue: issue, Role: role, Claim: token, Entry: 2})
@@ -46,7 +46,7 @@ func (r *waitRig) claimed(issue string, role claim.Role) claim.Token {
 
 // goesQuiet puts token's claim up between turns in ready, holding no task, its agent's last step
 // at quietStep: every term of a silence but the one each case is about.
-func (r *waitRig) goesQuiet(token claim.Token) {
+func (r *declaredWaitRig) goesQuiet(token claim.Token) {
 	r.t.Helper()
 	if _, err := r.pool.Exec(context.Background(), `update claims set state = 'ready', step_at = $2 where token = $1`,
 		string(token), quietStep); err != nil {
@@ -56,7 +56,7 @@ func (r *waitRig) goesQuiet(token claim.Token) {
 
 // reportsBackground records token's session reporting, at quietReport, background work of its
 // own running, or none when running is false.
-func (r *waitRig) reportsBackground(token claim.Token, running bool) {
+func (r *declaredWaitRig) reportsBackground(token claim.Token, running bool) {
 	r.t.Helper()
 	if _, err := r.pool.Exec(context.Background(), `update claims set activity_at = $2, activity_background = $3,
 		activity_kinds = 'async-job' where token = $1`, string(token), quietReport, running); err != nil {
@@ -81,7 +81,7 @@ func backgroundOf(issue string, role claim.Role) (intake.WorkerBackgroundStalled
 }
 
 // starts is how many supervise rows of issue the outbox holds.
-func (r *waitRig) starts(issue string) int {
+func (r *declaredWaitRig) starts(issue string) int {
 	r.t.Helper()
 	var n int
 	if err := r.pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'supervise' and issue = $1`,
@@ -92,7 +92,7 @@ func (r *waitRig) starts(issue string) int {
 }
 
 // applied is whether the supervise source's event id is marked applied.
-func (r *waitRig) applied(id string) bool {
+func (r *declaredWaitRig) applied(id string) bool {
 	r.t.Helper()
 	applied, err := intake.Applied(context.Background(), r.pool, "supervise", []string{id})
 	if err != nil {
@@ -104,7 +104,7 @@ func (r *waitRig) applied(id string) bool {
 // assertLeftAlone asserts the silence fact id of issue's role, applied as result, wrote nothing —
 // no supervise row beyond the before the case counted and no notice of kind — and was left
 // unspent, so the same id applies again once the reason for the quiet is over.
-func (r *waitRig) assertLeftAlone(issue string, kind record.NoticeKind, before int, id string, result intake.Result) {
+func (r *declaredWaitRig) assertLeftAlone(issue string, kind record.NoticeKind, before int, id string, result intake.Result) {
 	r.t.Helper()
 	if got := r.starts(issue); got != before {
 		r.t.Fatalf("the supervise rows of %s = %d after %s, want the %d before it: the daemon sends this worker nothing", issue, got, id, before)
@@ -119,7 +119,7 @@ func (r *waitRig) assertLeftAlone(issue string, kind record.NoticeKind, before i
 
 // assertRepaired asserts the silence fact id of issue's role sent the worker its phase's task
 // again and told its architect: one supervise row more than before, and one worker-silent notice.
-func (r *waitRig) assertRepaired(issue string, before int, id string) {
+func (r *declaredWaitRig) assertRepaired(issue string, before int, id string) {
 	r.t.Helper()
 	if got := r.starts(issue); got != before+1 {
 		r.t.Fatalf("the supervise rows of %s = %d after %s, want one more than the %d before it: the start that sends the worker its task again", issue, got, id, before)
@@ -142,72 +142,72 @@ func (r *waitRig) assertRepaired(issue string, before int, id string) {
 // merger its phase's task again and tells its architect.
 func TestASilenceOfAMergerTheDesignGateHoldsWritesNothingUntilTheGateOpens(t *testing.T) {
 	t.Parallel()
-	r := newWaitRig(t, config.DesignGateRootIssues.Steps())
+	r := newDeclaredWaitRig(t, config.DesignGateRootIssues.Steps())
 	r.tree(phase.Planning)
-	r.issue(waitChild, phase.Merging)
-	merger := r.claimed(waitChild, claim.RoleMerger)
-	r.apply("dispatch", "spec-4", intake.DispatchArtifact{Key: waitRoot, ArtifactID: "artifact-208",
+	r.issue(declaredWaitChild, phase.Merging)
+	merger := r.claimed(declaredWaitChild, claim.RoleMerger)
+	r.apply("dispatch", "spec-4", intake.DispatchArtifact{Key: declaredWaitRoot, ArtifactID: "artifact-208",
 		Kind: intake.DispatchArtifactVersion, Version: 4})
-	if gate := gateState(t, r.pool, waitRoot); gate.LatestVersion != 4 || *gate.ApprovedVersion != 3 {
+	if gate := gateState(t, r.pool, declaredWaitRoot); gate.LatestVersion != 4 || *gate.ApprovedVersion != 3 {
 		t.Fatalf("the spec's gate = %+v after its version 4, want it closed at 4 with 3 approved", gate)
 	}
 	r.goesQuiet(merger)
-	before := r.starts(waitChild)
+	before := r.starts(declaredWaitChild)
 
-	silence, silenceID := silenceOf(waitChild, claim.RoleMerger)
-	r.assertLeftAlone(waitChild, workerSilentNotice, before, silenceID, r.apply("supervise", silenceID, silence))
+	silence, silenceID := silenceOf(declaredWaitChild, claim.RoleMerger)
+	r.assertLeftAlone(declaredWaitChild, workerSilentNotice, before, silenceID, r.apply("supervise", silenceID, silence))
 
 	r.reportsBackground(merger, true)
-	background, backgroundID := backgroundOf(waitChild, claim.RoleMerger)
-	r.assertLeftAlone(waitChild, workerBackgroundNotice, before, backgroundID, r.apply("supervise", backgroundID, background))
+	background, backgroundID := backgroundOf(declaredWaitChild, claim.RoleMerger)
+	r.assertLeftAlone(declaredWaitChild, record.WorkerBackgroundStalledNotice, before, backgroundID, r.apply("supervise", backgroundID, background))
 
-	r.apply("dispatch", "approved-4", intake.DispatchArtifact{Key: waitRoot, ArtifactID: "artifact-208",
+	r.apply("dispatch", "approved-4", intake.DispatchArtifact{Key: declaredWaitRoot, ArtifactID: "artifact-208",
 		Kind: intake.DispatchArtifactApproved, Version: 4})
-	if gate := gateState(t, r.pool, waitRoot); *gate.ApprovedVersion != 4 {
+	if gate := gateState(t, r.pool, declaredWaitRoot); *gate.ApprovedVersion != 4 {
 		t.Fatalf("the spec's gate = %+v after the approval of version 4, want it open", gate)
 	}
 
 	r.apply("supervise", backgroundID, background)
-	if notices := noticesOfKind(t, r.pool, waitChild, workerBackgroundNotice); len(notices) != 1 {
-		t.Fatalf("the %s notices of %s = %d once the gate opened, want the one its architect is owed", workerBackgroundNotice, waitChild, len(notices))
+	if notices := noticesOfKind(t, r.pool, declaredWaitChild, record.WorkerBackgroundStalledNotice); len(notices) != 1 {
+		t.Fatalf("the %s notices of %s = %d once the gate opened, want the one its architect is owed", record.WorkerBackgroundStalledNotice, declaredWaitChild, len(notices))
 	}
 	r.reportsBackground(merger, false)
 	r.apply("supervise", silenceID, silence)
-	r.assertRepaired(waitChild, before, silenceID)
+	r.assertRepaired(declaredWaitChild, before, silenceID)
 }
 
 // A gated step that has no gate row holds no merger (R1, D6): the outbox's fence skips such a
 // step, although the tree's gate (record.TreeGate.Open) reads it closed. The deployment gates the
-// spec and the decisions; the spec's row is approved and the decisions have no row, so the tree's
+// spec and the criteria; the spec's row is approved and the criteria have no row, so the tree's
 // gate is closed and its only unapproved step has no row. Its merger in merging, quiet past the
 // bound, is a worker the sweep repairs as on any open phase.
 func TestAGatedStepWithNoRowHoldsNoMergerAndItsSilenceIsRepaired(t *testing.T) {
 	t.Parallel()
-	r := newWaitRig(t, []record.DesignStep{record.DesignStepSpec, record.DesignStepDecisions})
+	r := newDeclaredWaitRig(t, []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria})
 	r.tree(phase.Planning)
-	r.issue(waitChild, phase.Merging)
-	merger := r.claimed(waitChild, claim.RoleMerger)
+	r.issue(declaredWaitChild, phase.Merging)
+	merger := r.claimed(declaredWaitChild, claim.RoleMerger)
 	r.goesQuiet(merger)
 	seedRecord(t, r.pool, func(tx pgx.Tx) error {
-		gates, err := record.NewStore().GatesOf(context.Background(), tx, waitRoot)
+		gates, err := record.NewStore().GatesOf(context.Background(), tx, declaredWaitRoot)
 		if err != nil {
 			return err
 		}
 		gate := record.TreeGate{Steps: r.engine.cfg.Steps, Rows: gates}
 		if gate.Open() {
-			t.Fatalf("the tree's gate %+v reads open, want it closed on the decisions, which have no row", gate)
+			t.Fatalf("the tree's gate %+v reads open, want it closed on the criteria, which have no row", gate)
 		}
-		if _, held := HeldByDesignGate(record.Issue{Key: waitChild, Phase: phase.Merging}, claim.RoleMerger, gate); held {
+		if _, held := HeldByDesignGate(record.Issue{Key: declaredWaitChild, Phase: phase.Merging}, claim.RoleMerger, gate); held {
 			t.Fatalf("the tree's gate %+v holds the merger, want a step with no row to hold none", gate)
 		}
 		return nil
 	})
-	before := r.starts(waitChild)
+	before := r.starts(declaredWaitChild)
 
-	silence, id := silenceOf(waitChild, claim.RoleMerger)
+	silence, id := silenceOf(declaredWaitChild, claim.RoleMerger)
 	r.apply("supervise", id, silence)
 
-	r.assertRepaired(waitChild, before, id)
+	r.assertRepaired(declaredWaitChild, before, id)
 }
 
 // A worker whose wait stands is told nothing and sent nothing by the silence sweep's handlers (R3),
@@ -217,33 +217,33 @@ func TestAGatedStepWithNoRowHoldsNoMergerAndItsSilenceIsRepaired(t *testing.T) {
 // declared: the background report is told, and, the report cleared, the silence is repaired.
 func TestASilenceOfAWorkerWhoseWaitStandsWritesNothingUntilTheWaitEnds(t *testing.T) {
 	t.Parallel()
-	r := newWaitRig(t, config.DesignGateRootIssues.Steps())
+	r := newDeclaredWaitRig(t, config.DesignGateRootIssues.Steps())
 	r.tree(phase.Testing)
-	wait := r.waiting(waitRoot, claim.RoleTester)
+	wait := r.waiting(declaredWaitRoot, claim.RoleTester)
 	r.goesQuiet(wait.Token)
 	r.assertStanding(r.engine, wait)
-	before := r.starts(waitRoot)
+	before := r.starts(declaredWaitRoot)
 
-	silence, silenceID := silenceOf(waitRoot, claim.RoleTester)
-	r.assertLeftAlone(waitRoot, workerSilentNotice, before, silenceID, r.apply("supervise", silenceID, silence))
+	silence, silenceID := silenceOf(declaredWaitRoot, claim.RoleTester)
+	r.assertLeftAlone(declaredWaitRoot, workerSilentNotice, before, silenceID, r.apply("supervise", silenceID, silence))
 
 	r.reportsBackground(wait.Token, true)
-	background, backgroundID := backgroundOf(waitRoot, claim.RoleTester)
-	r.assertLeftAlone(waitRoot, workerBackgroundNotice, before, backgroundID, r.apply("supervise", backgroundID, background))
+	background, backgroundID := backgroundOf(declaredWaitRoot, claim.RoleTester)
+	r.assertLeftAlone(declaredWaitRoot, record.WorkerBackgroundStalledNotice, before, backgroundID, r.apply("supervise", backgroundID, background))
 	r.assertStanding(r.engine, wait)
 
-	if result := r.apply("api", "wait-news:"+wait.ID, intake.WaitNews{Token: wait.Token, Issue: waitRoot,
+	if result := r.apply("api", "wait-news:"+wait.ID, intake.WaitNews{Token: wait.Token, Issue: declaredWaitRoot,
 		Role: claim.RoleTester, WaitID: wait.ID}); !result.WaitEnded {
 		t.Fatalf("the news report = %+v, want it to end wait %s", result, wait.ID)
 	}
 
 	r.apply("supervise", backgroundID, background)
-	if notices := noticesOfKind(t, r.pool, waitRoot, workerBackgroundNotice); len(notices) != 1 {
-		t.Fatalf("the %s notices of %s = %d once the wait ended, want the one its architect is owed", workerBackgroundNotice, waitRoot, len(notices))
+	if notices := noticesOfKind(t, r.pool, declaredWaitRoot, record.WorkerBackgroundStalledNotice); len(notices) != 1 {
+		t.Fatalf("the %s notices of %s = %d once the wait ended, want the one its architect is owed", record.WorkerBackgroundStalledNotice, declaredWaitRoot, len(notices))
 	}
 	r.reportsBackground(wait.Token, false)
 	r.apply("supervise", silenceID, silence)
-	r.assertRepaired(waitRoot, before, silenceID)
+	r.assertRepaired(declaredWaitRoot, before, silenceID)
 }
 
 // The sweep's own filter (Engine.QuietByDesign) answers, of the claims it is given, the mergers the
@@ -252,33 +252,33 @@ func TestASilenceOfAWorkerWhoseWaitStandsWritesNothingUntilTheWaitEnds(t *testin
 // tester's wait was declared in a session its claim no longer runs (a wait that does not stand,
 // though no fact has ended it yet), an implementer declared nothing, and a key names no record.
 // Once a person approves the spec the gate opens and the merger is no longer answered. Under a
-// deployment that also gates the decisions, for which the root holds no row, the tree's gate
+// deployment that also gates the criteria, for which the root holds no row, the tree's gate
 // reads closed and still holds no merger; the spec's version 5 then closes the spec's own row, and
 // the merger is held again.
 func TestTheSilenceSweepsFilterHoldsBackHeldMergersAndStandingWaitsAlone(t *testing.T) {
 	t.Parallel()
-	r := newWaitRig(t, config.DesignGateRootIssues.Steps())
+	r := newDeclaredWaitRig(t, config.DesignGateRootIssues.Steps())
 	r.tree(phase.Planning)
-	r.issue(waitChild, phase.Merging)
+	r.issue(declaredWaitChild, phase.Merging)
 	r.issue(waitSibling, phase.Testing)
 	r.issue("LEGION-211", phase.Testing)
 	r.issue("LEGION-212", phase.Implementing)
-	merger := r.claimed(waitChild, claim.RoleMerger)
+	merger := r.claimed(declaredWaitChild, claim.RoleMerger)
 	waiting := r.waiting(waitSibling, claim.RoleTester)
 	replaced := r.waiting("LEGION-211", claim.RoleTester)
 	implementer := r.claimed("LEGION-212", claim.RoleImplementer)
-	r.apply("dispatch", "spec-4", intake.DispatchArtifact{Key: waitRoot, ArtifactID: "artifact-208",
+	r.apply("dispatch", "spec-4", intake.DispatchArtifact{Key: declaredWaitRoot, ArtifactID: "artifact-208",
 		Kind: intake.DispatchArtifactVersion, Version: 4})
 	if _, err := r.pool.Exec(context.Background(), `update claims set session = 'ses-fresh' where token = $1`,
 		string(replaced.Token)); err != nil {
 		t.Fatalf("give the second tester a fresh session: %v", err)
 	}
 	keys := []record.RoleRunKey{
-		{Token: merger, Issue: waitChild, Role: claim.RoleMerger, Generation: 1},
-		{Token: waiting.Token, Issue: waitSibling, Role: claim.RoleTester, Generation: 1},
-		{Token: replaced.Token, Issue: "LEGION-211", Role: claim.RoleTester, Generation: 1},
-		{Token: implementer, Issue: "LEGION-212", Role: claim.RoleImplementer, Generation: 1},
-		{Token: waitToken(t, "LEGION-299", claim.RoleMerger), Issue: "LEGION-299", Role: claim.RoleMerger, Generation: 1},
+		record.RunKey(merger, record.Issue{Key: declaredWaitChild, Generation: 1}, claim.RoleMerger),
+		record.RunKey(waiting.Token, record.Issue{Key: waitSibling, Generation: 1}, claim.RoleTester),
+		record.RunKey(replaced.Token, record.Issue{Key: "LEGION-211", Generation: 1}, claim.RoleTester),
+		record.RunKey(implementer, record.Issue{Key: "LEGION-212", Generation: 1}, claim.RoleImplementer),
+		record.RunKey(waitToken(t, "LEGION-299", claim.RoleMerger), record.Issue{Key: "LEGION-299", Generation: 1}, claim.RoleMerger),
 	}
 	quietUnder := func(engine *Engine) map[claim.Token]struct{} {
 		t.Helper()
@@ -305,15 +305,15 @@ func TestTheSilenceSweepsFilterHoldsBackHeldMergersAndStandingWaitsAlone(t *test
 
 	wantQuiet(r.engine, "the merger the closed spec holds and the tester whose wait stands", merger, waiting.Token)
 
-	r.apply("dispatch", "approved-4", intake.DispatchArtifact{Key: waitRoot, ArtifactID: "artifact-208",
+	r.apply("dispatch", "approved-4", intake.DispatchArtifact{Key: declaredWaitRoot, ArtifactID: "artifact-208",
 		Kind: intake.DispatchArtifactApproved, Version: 4})
 	wantQuiet(r.engine, "the gate opened, so the tester whose wait stands alone", waiting.Token)
 
-	decisions := r.engineGating([]record.DesignStep{record.DesignStepSpec, record.DesignStepDecisions})
-	wantQuiet(decisions, "the decisions have no row, which holds no merger, and the spec is approved", waiting.Token)
-	r.apply("dispatch", "spec-5", intake.DispatchArtifact{Key: waitRoot, ArtifactID: "artifact-208",
+	criteria := r.engineGating([]record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria})
+	wantQuiet(criteria, "the criteria have no row, which holds no merger, and the spec is approved", waiting.Token)
+	r.apply("dispatch", "spec-5", intake.DispatchArtifact{Key: declaredWaitRoot, ArtifactID: "artifact-208",
 		Kind: intake.DispatchArtifactVersion, Version: 5})
-	wantQuiet(decisions, "the spec's version 5 is unapproved and has its row", merger, waiting.Token)
+	wantQuiet(criteria, "the spec's version 5 is unapproved and has its row", merger, waiting.Token)
 }
 
 // The silence sweep's filter (Engine.QuietByDesign) and the wake tick's (Engine.HeldMergers) hold
@@ -324,7 +324,7 @@ func TestTheSilenceSweepsFilterHoldsBackHeldMergersAndStandingWaitsAlone(t *test
 // another project, with the spec's version 4 of that tree unapproved. Both filters hold it.
 func TestTheHoldOfAMergerWhoseRootIsUnrecordedIsOneAnswerForBothFilters(t *testing.T) {
 	t.Parallel()
-	r := newWaitRig(t, config.DesignGateRootIssues.Steps())
+	r := newDeclaredWaitRig(t, config.DesignGateRootIssues.Steps())
 	const root, child = "LEGION-220", "LEGION-221"
 	issue := func(key string, project string, at phase.Phase) record.Issue {
 		return record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root,
@@ -343,7 +343,7 @@ func TestTheHoldOfAMergerWhoseRootIsUnrecordedIsOneAnswerForBothFilters(t *testi
 	seedRecord(t, r.pool, func(tx pgx.Tx) error {
 		var err error
 		quiet, err = r.engine.QuietByDesign(context.Background(), tx,
-			[]record.RoleRunKey{{Token: merger, Issue: child, Role: claim.RoleMerger, Generation: 1}})
+			[]record.RoleRunKey{record.RunKey(merger, record.Issue{Key: child, Generation: 1}, claim.RoleMerger)})
 		if err != nil {
 			return err
 		}

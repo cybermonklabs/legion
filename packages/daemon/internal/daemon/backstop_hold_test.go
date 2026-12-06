@@ -107,7 +107,7 @@ func heldBackstopArmed(t *testing.T, r *waitDeliveryRig, closes bool) armedBacks
 		r.closesTheGate()
 	}
 	r.releasesAt(time.Now().UTC().Add(time.Minute))
-	armed := openBackstops(t, r.pool, r.issue.Key)
+	armed := openWaitBackstops(t, r.pool, r.issue.Key)
 	if len(armed) != 1 || armed[0].role != claim.RoleMerger {
 		t.Fatalf("the backstops after the release = %+v, want the merger's one", armed)
 	}
@@ -138,7 +138,7 @@ func TestAHeldMergersBackstopWaitsForTheGateAndACIWakeAfterItReachesTheMerger(t 
 	if applied := counted.applied; applied != 0 {
 		t.Errorf("the wake ticks applied %d backstop facts, want none: a held backstop costs no fact", applied)
 	}
-	if armed := openBackstops(t, r.pool, r.issue.Key); len(armed) != 1 || !armed[0].dueAt.Equal(backstop.dueAt) {
+	if armed := openWaitBackstops(t, r.pool, r.issue.Key); len(armed) != 1 || !armed[0].dueAt.Equal(backstop.dueAt) {
 		t.Errorf("the backstops after the held ticks = %+v, want the merger's one still armed and unfired", armed)
 	}
 	if got := r.machine.Claim(); !got.Released() {
@@ -153,7 +153,7 @@ func TestAHeldMergersBackstopWaitsForTheGateAndACIWakeAfterItReachesTheMerger(t 
 		t.Fatalf("the pod resumes after the settlement = %v, want its one wake of the merger: no resume of the backstop stands open for pod_resumes_one_open_per_role to refuse it by",
 			resumes)
 	}
-	if armed := openBackstops(t, r.pool, r.issue.Key); len(armed) != 0 {
+	if armed := openWaitBackstops(t, r.pool, r.issue.Key); len(armed) != 0 {
 		t.Fatalf("the backstops after the CI wake = %+v, want none: the wake cancels the merger's backstop", armed)
 	}
 	starts := entryStartRows(t, r.pool, r.issue.Key)
@@ -191,7 +191,7 @@ func TestAHeldMergersBackstopThatRacesTheGatesClosingIsLeftUnfired(t *testing.T)
 	if racing.facts != 1 {
 		t.Fatalf("the tick applied %d backstop facts, want the one its read of the open gate let through", racing.facts)
 	}
-	if armed := openBackstops(t, r.pool, r.issue.Key); len(armed) != 1 {
+	if armed := openWaitBackstops(t, r.pool, r.issue.Key); len(armed) != 1 {
 		t.Fatalf("the backstops after the race = %+v, want the merger's one armed and unfired", armed)
 	}
 	event := backstopEvent(r, backstop)
@@ -253,7 +253,7 @@ func TestAHeldMergersBackstopIsTakenAtTheFirstTickAfterABootThatEmptiesTheGatedS
 	if resumes := r.backstopsFired(backstop.dueAt.Add(time.Minute)); len(resumes) != 1 || resumes[0] != "merger:"+pods.WakeBackstop {
 		t.Fatalf("the pod resumes after the boot's first tick = %v, want the merger's backstop taken", resumes)
 	}
-	if armed := openBackstops(t, r.pool, r.issue.Key); len(armed) != 0 {
+	if armed := openWaitBackstops(t, r.pool, r.issue.Key); len(armed) != 0 {
 		t.Fatalf("the backstops after the boot's first tick = %+v, want none left unfired", armed)
 	}
 	r.drainAt(backstop.dueAt.Add(2*time.Minute), record.OutboxKindSupervise)

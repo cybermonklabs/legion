@@ -268,7 +268,6 @@ def paragraph_matches(p):
 
 
 def text_matches(text):
-    """The references in body order, and the sets of commits and quotations, of `text`."""
     refs, shas, quotes = [], set(), set()
     for p in PARAGRAPH.split(text):
         r, s, q = paragraph_matches(p)
@@ -282,11 +281,6 @@ def text_matches(text):
 
 
 def new_against(cur, prev, counts):
-    """Count into `counts` each pattern `cur` holds that `prev` does not.
-
-    Returns the new references in body order, whether anything was new, and the number of
-    distinct new references, commits and quotations.
-    """
     seen = set(prev[0])
     refs = [r for r in cur[0] if r not in seen]
     shas = cur[1] - prev[1]
@@ -304,7 +298,6 @@ def new_against(cur, prev, counts):
 
 
 def ask_text(payload):
-    """An ask's own words: its question, then each option's label and description."""
     out = [payload.get("question") or ""]
     for opt in payload.get("options") or []:
         out.append(opt.get("label") or "")
@@ -332,20 +325,20 @@ def main():
 
     # ---- one pass over the whole feed, ascending by id
     # each author map holds (kind, id), over rows written before `to`
-    rec_author = {}     # record uuid -> its author
-    art_author = {}     # "<KEY>/<slug>" -> the first author of its first version
-    issue_author = {}   # issue key -> its creator
-    held = set()        # issue keys with an issue.created row written before `to`
-    parent_at = {}      # issue key -> its parent at `to`
-    rows = []           # the window's comments and messages of the project
-    handoffs = []       # the window's handoff.recorded rows: event id, handoff id, issue, actor
-    types = Counter()   # every event type the project wrote inside the window
-    reviews = Counter() # each review of a document, by document name and the actor's kind
-    verdicts = Counter()# each recorded check result, by the role named and the actor's kind
+    rec_author = {}
+    art_author = {}
+    issue_author = {}
+    held = set()
+    parent_at = {}
+    rows = []
+    handoffs = []
+    types = Counter()
+    reviews = Counter()
+    verdicts = Counter()
     extra = {t: [] for t in ("message.answered", "ask.opened", "ask.answered", "ask.resolved", "ask.edited")}
-    doc_versions = {}   # (artifact id, number) -> the window's artifact.version row of a document
+    doc_versions = {}
     file_versions = Counter()
-    doc_created = {}    # (artifact id, 1) -> the window's artifact.created row of a document
+    doc_created = {}
     file_created = Counter()
     first_id = last_id = None
     events = 0
@@ -469,7 +462,6 @@ def main():
         return key, issue_author.get(key)
 
     def instance(rec, refs):
-        """One instance of `rec`, citing the first of `refs` by position that names an issue."""
         cited_key, cited_author = (None, None)
         for ref in refs:
             cited_key, cited_author = author_of(ref)
@@ -488,7 +480,7 @@ def main():
 
     # ---- the trees, by walking child_of to the root as it stood at the window's end
     roots = {}
-    visited = set()     # every issue a walk passed through, held or not
+    visited = set()
 
     def root_of(key):
         seen = set()
@@ -503,7 +495,6 @@ def main():
         return key
 
     def cited_author_of(inst):
-        """Who cites whose record: the actor beside the cited record's author, whatever the tree."""
         actor, cited = inst["actor_kind"], inst["cited_author"]
         if actor == "session" and cited == "session":
             if not (inst["actor_id"] and inst["cited_author_id"]):
@@ -520,7 +511,6 @@ def main():
         return "other"
 
     def classify(insts):
-        """The classes of `insts`, in a fixed order, and who cites whose record beside them."""
         for inst in insts:
             for key in (inst["issue_key"], inst["cited_key"]):
                 if key and key not in roots:
@@ -640,7 +630,6 @@ def main():
 
     # ---- the documents: each version against the one before it
     def version_matches(key):
-        """The matches of one document version; None when the deployment does not hold it."""
         aid, number = key
         path = "/api/v1/artifacts/%s/versions/%d" % (aid, number)
         for attempt in range(3):
@@ -763,7 +752,6 @@ def main():
 
 
 def strings_in(value, out):
-    """Append to `out` every string `value` holds, in order, however deep it stands."""
     if isinstance(value, str):
         out.append(value)
     elif isinstance(value, dict):

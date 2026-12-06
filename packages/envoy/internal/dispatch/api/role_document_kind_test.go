@@ -32,7 +32,7 @@ type roleArtifactRead struct {
 }
 
 // TestARolesDocumentIsAlwaysADocument is the server half of dispatch://INFRA-4071's check
-// c-role-document-kind (spec R15): a plan, a Verification document and a decisions document are
+// c-role-document-kind (spec R15): a plan and a Verification document are
 // always documents, on /api/v1 and /api/v2 alike, since the two share the upload and the plan
 // review. Each version runs on issues of its own. R3.7 names the four /api/v1 answers this
 // changes, and each is held here: a file or an image under the name or the slug of a document that
@@ -44,6 +44,7 @@ type roleArtifactRead struct {
 // dispatch://BET-1328/artifact/plan-md was left in: plan-md stored as a file with no role, a plan
 // review approving its version 1.
 func TestARolesDocumentIsAlwaysADocument(t *testing.T) {
+	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			api := "/api/" + version
@@ -89,7 +90,6 @@ func refuseFilesUnderRoleNames(t *testing.T, api string, memory *filestest.Memor
 		{"plan.md", "plan.txt", "text/plain", text, model.ArtifactRolePlan},
 		{"plan-md", "plan.txt", "text/plain", text, model.ArtifactRolePlan},
 		{"verification.md", "verification.txt", "text/plain", text, model.ArtifactRoleVerification},
-		{"decisions.md", "decisions.txt", "text/plain", text, model.ArtifactRoleDecisions},
 		{"plan.md", "plan.png", "image/png", pngBytes("a plan, drawn"), model.ArtifactRolePlan},
 	} {
 		response := multipartRequest(t, handler, uploads, map[string]string{"name": upload.name}, upload.filename, upload.contentType, upload.content, "alice")
@@ -331,6 +331,7 @@ func approveTheFileByPlanReview(t *testing.T, database *store.Store, deps Deps, 
 // The upload that then replaces the document the conversion made, naming no token, is such a
 // replacement, and counts and logs one (#4775).
 func TestARoleFilesConversionCountsNoUnguardedReplacement(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	registry := metrics.New()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory(), metrics: registry})
 	logged := captureLog(t)

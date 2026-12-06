@@ -32,9 +32,9 @@ type armedBackstop struct {
 	dueAt time.Time
 }
 
-// openBackstops is every backstop of issue that has not fired, oldest first: what a cancel leaves
+// openWaitBackstops is every backstop of issue that has not fired, oldest first: what a cancel leaves
 // (store.CancelPodBackstops deletes the ones it cancels).
-func openBackstops(t *testing.T, pool *store.Pool, issue string) []armedBackstop {
+func openWaitBackstops(t *testing.T, pool *store.Pool, issue string) []armedBackstop {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select role, due_at from pod_wake_backstops
 		where issue = $1 and not fired order by id`, issue)
@@ -98,7 +98,7 @@ func TestAReleaseArmsNoBackstopForAWaitingWorkerAndLeavesNoneItHeld(t *testing.T
 	// Each release is drained a minute ahead of now, so every row its mark queued is due.
 	first := time.Now().UTC().Add(time.Minute)
 	r.releasesAt(first)
-	left := openBackstops(t, r.pool, r.issue.Key)
+	left := openWaitBackstops(t, r.pool, r.issue.Key)
 	if len(left) != 1 || left[0].role != claim.RoleTester {
 		t.Fatalf("the backstops after the first release = %+v, want the tester's one", left)
 	}
@@ -107,7 +107,7 @@ func TestAReleaseArmsNoBackstopForAWaitingWorkerAndLeavesNoneItHeld(t *testing.T
 	r.runStarts()
 	r.boot()
 	retest := r.takeTask()
-	if got := openBackstops(t, r.pool, r.issue.Key); len(got) != 1 || !got[0].dueAt.Equal(left[0].dueAt) {
+	if got := openWaitBackstops(t, r.pool, r.issue.Key); len(got) != 1 || !got[0].dueAt.Equal(left[0].dueAt) {
 		t.Fatalf("the backstops once the start brought the tester back = %+v, want the first release's one still armed", got)
 	}
 	wait := r.declareUntil("the review of the head", time.Now().Add(3*time.Hour))
@@ -120,7 +120,7 @@ func TestAReleaseArmsNoBackstopForAWaitingWorkerAndLeavesNoneItHeld(t *testing.T
 			t.Fatalf("the pod resumes after the wake tick at %s = %v, want none: no backstop wakes a worker whose wait stands", at, resumes)
 		}
 	}
-	if got := openBackstops(t, r.pool, r.issue.Key); len(got) != 0 {
+	if got := openWaitBackstops(t, r.pool, r.issue.Key); len(got) != 0 {
 		t.Fatalf("the backstops after the waiting tester's release = %+v, want none: its wait's time wakes it", got)
 	}
 	if lines := r.lines("arms no backstop", "claim="+string(r.token), "wait="+wait.ID); len(lines) != 1 {
@@ -140,7 +140,7 @@ func TestAReleaseArmsNoBackstopForAWaitingWorkerAndLeavesNoneItHeld(t *testing.T
 	r.endTurn(r.takeTask().ID)
 
 	r.releasesAt(wait.WakeAt.Add(time.Minute))
-	if got, due := openBackstops(t, r.pool, r.issue.Key), wait.WakeAt.Add(time.Minute).Add(testReleaseBackstop); len(got) != 1 ||
+	if got, due := openWaitBackstops(t, r.pool, r.issue.Key), wait.WakeAt.Add(time.Minute).Add(testReleaseBackstop); len(got) != 1 ||
 		got[0].role != claim.RoleTester || got[0].dueAt.Sub(due).Abs() > time.Millisecond {
 		t.Fatalf("the backstops after the release once the wait ended = %+v, want the tester's one, due a backstop after that release", got)
 	}
@@ -181,7 +181,7 @@ func TestAPodWhoseOnlyPhaseWorkerWaitsIsReleasedAfterTheIdlePeriod(t *testing.T)
 	if standing := r.wantStanding(); standing.ID != wait.ID {
 		t.Fatalf("the standing wait is %s after the release, want %s: a pod release ends no wait", standing.ID, wait.ID)
 	}
-	if got := openBackstops(t, r.pool, r.issue.Key); len(got) != 0 {
+	if got := openWaitBackstops(t, r.pool, r.issue.Key); len(got) != 0 {
 		t.Fatalf("the backstops after the release = %+v, want none for a worker whose wait stands", got)
 	}
 }
@@ -254,7 +254,7 @@ func TestAReleaseOfAHeldMergersPodArmsItsBackstop(t *testing.T) {
 			if got := rig.machine.Claim(); !got.Released() {
 				t.Fatalf("the merger after the release = %s by %s, want it released", got.State, got.SuspendedBy)
 			}
-			armed := openBackstops(t, rig.pool, rig.issue.Key)
+			armed := openWaitBackstops(t, rig.pool, rig.issue.Key)
 			if len(armed) != tc.backstops {
 				t.Fatalf("the backstops after the release = %+v, want %d", armed, tc.backstops)
 			}

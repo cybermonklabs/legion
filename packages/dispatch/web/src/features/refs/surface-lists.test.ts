@@ -10,7 +10,7 @@ import {
 } from "@legion/contracts";
 import * as ts from "typescript";
 
-import { referencesLaneFiles } from "../../../../e2e/reference-lane";
+import { referencesLaneFiles } from "../../__tests__/reference-lane";
 import { stripComments } from "../../__tests__/strip-comments";
 
 /**
@@ -104,6 +104,11 @@ const SCANNED_ROOTS = ["packages/dispatch/web/src", "packages/proof-editor/src"]
  *  covered box mounts - rather than a box of its own, so the walk reads no box out of it. */
 const SHARED_FIELD = "packages/dispatch/web/src/features/conversation/MentionField.tsx";
 
+/** The editor library's own entry point. It supplies no writing box - `createProofEditor`
+ *  delegates to `constructProofEditor` - and only a host does, so the walk reads no box out of
+ *  it. */
+const EDITOR_LIBRARY = "packages/proof-editor/src/lib.ts";
+
 /** One construct of a box the walk looks for, as a file's syntax tree holds it
  *  (`constructSitesOf`), and the words a failure calls it by. */
 interface Construct {
@@ -118,12 +123,13 @@ interface Construct {
 }
 
 /** The two editors that host the picker in their own way: a document's body through
- *  `createProofEditor`, an agent's live conversation through assistant-ui's composer input. A box
- *  made of one picks its row beside the mount rather than on it (the document body's picker, the
- *  live conversation's triggers). Only a call is a mount, so `createProofEditor`'s own
- *  declaration in the editor package is none. */
+ *  `createProofEditor`, or `constructProofEditor` where the host binds the construction itself,
+ *  and an agent's live conversation through assistant-ui's composer input. A box made of one
+ *  picks its row beside the mount rather than on it (the document body's picker, the live
+ *  conversation's triggers). Only a call is a mount, so the declarations of `createProofEditor`
+ *  and `constructProofEditor` in the editor package are none. */
 const EDITOR_MOUNT: Construct = {
-  calls: ["createProofEditor"],
+  calls: ["createProofEditor", "constructProofEditor"],
   elements: ["ComposerPrimitive.Input"],
   name: "an editor mount",
 };
@@ -296,7 +302,7 @@ const HAND_NAMED_TEXTS: readonly HandNamedText[] = [
   },
   {
     field: "heading",
-    what: "A decision's heading: the words its writer put above the passage. The server sends no tree beside it; its tree is the first heading of the decision's `text_tree` (`decisionHeadingTree`).",
+    what: "A decision's heading: an ask's question, else the words of the first block of the decision's own content that holds any. The server sends no tree beside it; its tree is that block of the decision's `text_tree`, or the `text_tree` of an ask's entry, which holds the question (`decisionHeadingTree`).",
     tree: {
       file: "packages/dispatch/web/src/features/issue/DecisionsPanel.tsx",
       written: "headingTree",
@@ -628,9 +634,9 @@ interface Site {
 }
 
 /** Every site of a box's construct, in every scanned file but the shared field's own
- *  (`SHARED_FIELD`). */
+ *  (`SHARED_FIELD`) and the editor library's entry point (`EDITOR_LIBRARY`). */
 const WRITING_SITES = [...TREE_BY_FILE.values()]
-  .filter((tree) => tree.fileName !== SHARED_FIELD)
+  .filter((tree) => tree.fileName !== SHARED_FIELD && tree.fileName !== EDITOR_LIBRARY)
   .flatMap((tree) => constructSitesOf(tree, WRITING_CONSTRUCTS));
 
 const WRITING_FILES = new Set(DISPATCH_WRITING_BOXES.flatMap((row) => row.files));
@@ -2171,17 +2177,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
   },
   {
     file: `${FEATURES}/agents/AgentsPage.tsx`,
-    holds: "a count of the group's agents, from the page's own selection of sessions",
-    written: "groupCountLabel(agents, selected)",
-  },
-  {
-    file: `${FEATURES}/agents/AgentsPage.tsx`,
     holds: "a count of the sessions the reader selected",
     written: "selectionSummary(selection)",
   },
   {
-    file: `${FEATURES}/agents/AgentsPage.tsx`,
-    holds: "the page's own word for why a selected session gets no broadcast",
+    file: `${FEATURES}/agents/BroadcastComposer.tsx`,
+    holds: "the composer's own word for why a selected session gets no broadcast",
     written: "note.reason",
   },
   {
@@ -2194,6 +2195,17 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     holds:
       "the issue page's box's words for a refusal (`OutlineRefusal`): the composer's words for a refused send or upload, the host's own line for a mark it could not write again, the server's error message, or the wording around it",
     written: "message",
+  },
+  {
+    file: `${FEATURES}/conversation/MentionComposer.tsx`,
+    holds:
+      "the address the composer put in the draft, written into the outgoing comment on its own line",
+    written: "seed.text",
+  },
+  {
+    file: `${FEATURES}/conversation/MentionComposer.tsx`,
+    holds: "the composer's own reason Send is unavailable, not the text of the draft",
+    written: "submitReason",
   },
   {
     file: `${FEATURES}/conversation/held-sends.ts`,
@@ -2221,9 +2233,25 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "live.text",
   },
   {
+    file: `${FEATURES}/ask-body/AskBody.tsx`,
+    holds:
+      "the page's own word for an answer, or for saving a changed answer, the label of the ask form's answer button (`ASK_FORM_WORDS`)",
+    written: "answerLabel",
+  },
+  {
     file: `${FEATURES}/ask-body/AskHandOn.tsx`,
     holds: "the waiting-on badge's text colour, a class of the theme's badge tone",
     written: "tone.text",
+  },
+  {
+    file: `${FEATURES}/inbox/ComposeDialog.tsx`,
+    holds: "the server's or the send's own words for why a broadcast leaves a recipient out",
+    written: "outcome.reason",
+  },
+  {
+    file: `${FEATURES}/inbox/ComposeDialog.tsx`,
+    holds: "the unsent draft joined to its recipients for the comment request, drawn nowhere",
+    written: "prose",
   },
   {
     file: `${FEATURES}/inbox/useInboxSelection.ts`,
@@ -2237,6 +2265,18 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "action.text",
   },
   {
+    file: `${FEATURES}/issue-page/LegionBlock.tsx`,
+    holds:
+      "the Legion block's heading, the page's own word (`CONTROL_LABELS.legion.heading`), as its region's name and its heading",
+    written: "LEGION.heading",
+  },
+  {
+    file: `${FEATURES}/issue-page/NodeRow.tsx`,
+    holds:
+      "the page's own word for an answer, the label of a node's answer line (`CONTROL_LABELS`)",
+    written: "CONTROL_LABELS.answer",
+  },
+  {
     file: `${FEATURES}/issue-page/NodeRow.tsx`,
     holds: "whether the reader picked this option: a boolean, drawn nowhere",
     written: "picks.includes(option.label)",
@@ -2248,14 +2288,14 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "title",
   },
   {
+    file: `${FEATURES}/issue-page/useTreeKeymap.ts`,
+    holds: "the page's own word for an answer, in the label of the answer key (`CONTROL_LABELS`)",
+    written: "CONTROL_LABELS.answer",
+  },
+  {
     file: `${FEATURES}/issue/AssigneeControl.tsx`,
     holds: "the assignee badge's text colour, a class of the theme's badge tone",
     written: "tone.text",
-  },
-  {
-    file: `${FEATURES}/issue/DecisionsPanel.tsx`,
-    holds: "a tree's words joined to match an anchor quote against, drawn nowhere",
-    written: "current.text",
   },
   {
     file: `${FEATURES}/issue/PriorityControl.tsx`,
@@ -2266,6 +2306,11 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     file: `${FEATURES}/issue/RelatedItems.tsx`,
     holds: "the server's own words for why no related-item check was made",
     written: "notMadeText(check.reason, title, check.searchQuery)",
+  },
+  {
+    file: `${FEATURES}/issue/decision-text.ts`,
+    holds: "a tree's words joined to match an anchor quote against, drawn nowhere",
+    written: "current.text",
   },
   {
     file: `${FEATURES}/issue/event-description.ts`,
@@ -2289,6 +2334,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "failed",
   },
   {
+    file: `${FEATURES}/project/issues-table-actions.ts`,
+    holds:
+      "the notice `IssuesTable.tsx` draws for what a table action did: the List's own line, which names the epic the action moved rows into or out of by its title, joined to the List's words for a list read that has not settled (`ISSUES_NOT_LOADED`) and the server's own reason for it",
+    written: "notice.text",
+  },
+  {
     file: `${FEATURES}/project/IssuesTable.tsx`,
     holds: "the table's own notice of what a table action did",
     written: "notice?.text",
@@ -2300,9 +2351,10 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "named",
   },
   {
-    file: `${FEATURES}/refs/RefPickerList.tsx`,
-    holds: "the picker's own name for a group of rows",
-    written: "group.heading",
+    file: `${FEATURES}/refs/post-citation.ts`,
+    holds:
+      "a post's kind in its citation, the page's own word for it (`CITATION_WORDS`), its answer part's among them",
+    written: "kind",
   },
   {
     file: `${FEATURES}/verification/VerificationTab.tsx`,

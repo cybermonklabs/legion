@@ -91,8 +91,8 @@ func newWaitDeliveryRig(t *testing.T) *waitDeliveryRig {
 }
 
 // newWaitDeliveryRigOf is the rig with role's worker on issue, a tree root the rig records, under a
-// deployment that gates steps. The issue holds the admission slot only in a phase that keeps one
-// (record.PhaseKeepsSlot): a phase past the review holds none.
+// deployment that gates steps. The issue holds the admission slot only where the deployment's
+// rule keeps one (record.KeepsSlot): a phase past the review holds none.
 func newWaitDeliveryRigOf(t *testing.T, issue record.Issue, role claim.Role, steps []record.DesignStep) *waitDeliveryRig {
 	t.Helper()
 	ctx := context.Background()
@@ -107,7 +107,7 @@ func newWaitDeliveryRigOf(t *testing.T, issue record.Issue, role claim.Role, ste
 	if _, err := st.OpenTreeLifecycle(ctx, "legion", issue.Key, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("admit the tree: %v", err)
 	}
-	if record.PhaseKeepsSlot(issue.Phase) {
+	if record.KeepsSlot(issue) {
 		holdSlot(t, pool, issue.Key)
 	}
 	logs := &testlog.Buffer{}
@@ -127,7 +127,7 @@ func newWaitDeliveryRigOf(t *testing.T, issue record.Issue, role claim.Role, ste
 		dispatchProject: issue.Project, bootID: "test-boot", log: log}
 	r := &waitDeliveryRig{t: t, ctx: ctx, pool: pool, st: st, records: records, logs: logs, log: log, w: w, issue: issue,
 		token: mustClaimToken(t, issue.Key, role), role: role}
-	r.runner = &outbox{log: log, dispatchProject: issue.Project, pool: pool, records: records, trees: st,
+	r.runner = &outbox{log: log, dispatchProject: issue.Project, dispatch: standingDispatch{}, pool: pool, records: records, trees: st,
 		tokens: outboxTokens{}, notices: &outboxPublisher{}, project: "legion", stateDir: t.TempDir(), handlers: w.handlers,
 		gatedSteps: steps, now: func() time.Time { return time.Now().Add(time.Minute) },
 		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
@@ -466,7 +466,8 @@ func TestAStartThatHandsAWaitingClaimNoNewWorkBringsItBackAndDeliversNothing(t *
 		{name: "the resume of a cancelled idle release", quiet: 1, comeBack: func(r *waitDeliveryRig) {
 			r.handle(supervise.RequestSuspend{Claim: r.token, Reason: "the idle release stopped the role",
 				By: supervise.SuspendedByReleased})
-			resume, err := r.runner.releaseResume(r.issue.Key, r.issue.Tree)(claim.RoleTester, r.issue.Generation, store.DroppedWake{})
+			resume, err := r.runner.releaseResume(r.issue.Key, r.issue.Tree)(claim.RoleTester,
+				store.IssueRun{Tree: r.issue.Tree, Generation: r.issue.Generation, TreeGeneration: r.issue.TreeGeneration}, store.DroppedWake{})
 			if err != nil {
 				r.t.Fatalf("build the cancel's resume row: %v", err)
 			}

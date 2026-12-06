@@ -12,29 +12,38 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 )
 
-// newIssueStatusCommand is `legion issue status <issue> <status>`, the operator's: Dispatch moves
-// the issue to one of the three statuses a controller sets, through the daemon's issue status
-// route, which takes a controller grant. --operator-token-file, required, presents the operator's
+// newIssueStatusCommand is `legion issue status <issue> <status> --sequence <n>`, the operator's:
+// Dispatch moves the issue to one of the three statuses a controller sets, through the daemon's
+// issue status route, which takes a controller grant. --sequence, required and at least 1, is the
+// last_seq of the operator's newest reading of the issue, sent as the request's expectedSequence:
+// the sequence the status was decided on. --operator-token-file, required, presents the operator's
 // bearer to the grants route's operator form for that grant; the bearer is read and sent as every
 // operator command reads and sends it (operatorCall). The daemon is found as `legion state` finds
 // it.
 func newIssueStatusCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "status <issue> todo|backlog|icebox --operator-token-file <file>",
+		Use:   "status <issue> todo|backlog|icebox --sequence <last_seq> --operator-token-file <file>",
 		Short: "set an issue's Dispatch status to todo, backlog or icebox, as a controller does",
 		Args:  exactWords(2, "the issue and its status, todo, backlog or icebox"),
 	}
 	c := newOperatorCall(cmd, "file holding the operator bearer, which mints the controller grant (required)", stdout, stderr)
-	cmd.RunE = runs(func(ctx context.Context, args []string) int { return runIssueStatus(ctx, c, args[0], args[1]) })
+	sequence := cmd.Flags().Int64("sequence", 0,
+		"last_seq of your newest reading of the issue (dispatch api --path /api/v1/issues/<issue>), the sequence the status was decided on (required, at least 1)")
+	cmd.RunE = runs(func(ctx context.Context, args []string) int {
+		return runIssueStatus(ctx, c, args[0], args[1], *sequence)
+	})
 	return cmd
 }
 
-func runIssueStatus(ctx context.Context, c *operatorCall, issue, status string) int {
+func runIssueStatus(ctx context.Context, c *operatorCall, issue, status string, sequence int64) int {
 	if code, ok := c.check("operator-token-file"); !ok {
 		return code
 	}
 	if status != "todo" && status != "backlog" && status != "icebox" {
 		return refuse(c.cmd, "the status is todo, backlog or icebox, not %q", status)
+	}
+	if sequence < 1 {
+		return refuse(c.cmd, "--sequence is required and at least 1: the last_seq of your newest reading of %s (dispatch api --path /api/v1/issues/%s)", issue, issue)
 	}
 	op, ok := c.connect()
 	if !ok {
@@ -53,7 +62,7 @@ func runIssueStatus(ctx context.Context, c *operatorCall, issue, status string) 
 	}
 	// The grant authenticates the status request; the bearer has done its one job.
 	return c.send(ctx, operator{base: op.base}, http.MethodPost, "/legion/v1/issues/status",
-		api.IssueStatusRequest{GrantID: grant, Issue: issue, Status: status}, writeLine)
+		api.IssueStatusRequest{GrantID: grant, Issue: issue, Status: status, ExpectedSequence: sequence}, writeLine)
 }
 
 // writeLine writes a 2xx answer as the daemon served it, ending in a newline.

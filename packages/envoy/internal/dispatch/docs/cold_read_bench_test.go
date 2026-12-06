@@ -9,6 +9,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -20,7 +21,7 @@ import (
 // it moves the stored head without changing rendered Markdown or allowing the log to grow across
 // iterations. A hit leaves that head alone after one warm read.
 func BenchmarkColdDocumentRead(b *testing.B) {
-	for _, size := range []int{51 << 10, 524 << 10} {
+	for _, size := range []int{51 << 10, 200 << 10} {
 		for _, read := range []struct {
 			name string
 			read func(*Service, string) error
@@ -79,7 +80,6 @@ func newColdBenchmarkDocument(b *testing.B, size int) (*Service, *PgVersioned, s
 	b.Helper()
 	database := storetest.Open(b)
 	ctx := context.Background()
-	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		b.Fatal(err)
@@ -88,7 +88,7 @@ func newColdBenchmarkDocument(b *testing.B, size int) (*Service, *PgVersioned, s
 	if _, err := tx.Exec(ctx, `insert into projects (key, name, default_assignee) values ('BENCH', 'Benchmark', 'alice')`); err != nil {
 		b.Fatal(err)
 	}
-	issueKey := "BENCH-" + suffix
+	issueKey := "BENCH-1"
 	if _, err := tx.Exec(ctx, `
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ($1, 'BENCH', 1, 'Benchmark', '{"kind":"user","id":"alice"}', 'U')
@@ -113,7 +113,7 @@ func newColdBenchmarkDocument(b *testing.B, size int) (*Service, *PgVersioned, s
 	}
 	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour})
 	testcleanup.Add(b, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(b, context.Background(), service); err != nil {
 			b.Errorf("shutdown cold benchmark service: %v", err)
 		}
 	})

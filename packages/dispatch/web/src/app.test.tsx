@@ -15,13 +15,12 @@ import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
 import type { AuthenticatedUser } from "./api/types";
 import { AuthGate } from "./app";
-// The Answers, document and project pages are lazy routes of the app, and the margin a lazy part
-// of its shell (`MarginColumn.tsx`, which mounts it on every route). A page module's first
-// compile is not what a wait is for, and a load a row starts and ends before lands in a later row
-// as React's report of a suspended resource outside `act`. So the modules are loaded here, with
-// the test file, and no row starts or waits for that load.
+// These route and shell modules load lazily in the app. The desktop shell row checks only the
+// layout, so it can unmount both renders before the issue route loads. React can then report the
+// completed import outside `act` in another row. Load these modules before any row mounts the app.
 import "./features/answers/AnswersPage";
 import "./features/document/DocumentPage";
+import "./features/issue-page/IssuePage";
 import "./features/margin/Margin";
 import "./features/project/ProjectPage";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";

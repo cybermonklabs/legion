@@ -91,6 +91,16 @@ func Openat(dirfd int, name string, flag int, perm uint32) (int, error) {
 	}
 }
 
+// Unlinkat is unix.Unlinkat, asked again when a signal interrupted it, as Openat asks.
+func Unlinkat(dirfd int, name string, flags int) error {
+	for {
+		err := unix.Unlinkat(dirfd, name, flags)
+		if !errors.Is(err, unix.EINTR) {
+			return err
+		}
+	}
+}
+
 // directoryOpen is the open OpenDirectory makes, Openat outside tests. It is a seam with two uses.
 // The kernel Legion's pods run, gVisor, has releases that follow a link under
 // O_DIRECTORY|O_NOFOLLOW, which Linux never does, so a removal that asked for O_DIRECTORY (as
@@ -250,7 +260,7 @@ type walkError struct {
 // directory's names ends that walk and is answered at once. The entry's own node is made only once
 // its unlink fails: most entries go at once.
 func removeAt(parent int, dir *node, name string) *walkError {
-	unlinkErr := unlinkat(parent, name, 0)
+	unlinkErr := Unlinkat(parent, name, 0)
 	if unlinkErr == nil || errors.Is(unlinkErr, unix.ENOENT) {
 		return nil
 	}
@@ -319,7 +329,7 @@ func removeAt(parent int, dir *node, name string) *walkError {
 			break
 		}
 	}
-	removeErr := unlinkat(parent, at.name, unix.AT_REMOVEDIR)
+	removeErr := Unlinkat(parent, at.name, unix.AT_REMOVEDIR)
 	if removeErr == nil || errors.Is(removeErr, unix.ENOENT) {
 		return nil
 	}
@@ -329,25 +339,40 @@ func removeAt(parent int, dir *node, name string) *walkError {
 	return &walkError{op: "unlinkat", at: at, err: removeErr}
 }
 
-// unlinkat is unix.Unlinkat, asked again when a signal interrupted it.
-func unlinkat(dirfd int, name string, flags int) error {
-	for {
-		err := unix.Unlinkat(dirfd, name, flags)
-		if !errors.Is(err, unix.EINTR) {
-			return err
-		}
+// ModeAt is the file type of name under the directory dirfd (unix.AT_FDCWD for a path), as
+// fs.FileMode carries it (a regular file has no type bits, and an unknown type is
+// fs.ModeIrregular), read without following a link at name. A read that fails answers fstatat's
+// own error unchanged, so errors.Is(err, fs.ErrNotExist) holds for a missing name.
+func ModeAt(dirfd int, name string) (fs.FileMode, error) {
+	var stat unix.Stat_t
+	if err := unix.Fstatat(dirfd, name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return 0, err
 	}
+	switch stat.Mode & unix.S_IFMT {
+	case unix.S_IFREG:
+		return 0, nil
+	case unix.S_IFDIR:
+		return fs.ModeDir, nil
+	case unix.S_IFLNK:
+		return fs.ModeSymlink, nil
+	case unix.S_IFIFO:
+		return fs.ModeNamedPipe, nil
+	case unix.S_IFSOCK:
+		return fs.ModeSocket, nil
+	case unix.S_IFCHR:
+		return fs.ModeDevice | fs.ModeCharDevice, nil
+	case unix.S_IFBLK:
+		return fs.ModeDevice, nil
+	}
+	return fs.ModeIrregular, nil
 }
 
 // isDirectoryAt is whether name under the directory dirfd is a directory, read without following
 // a link at name. A name it cannot read is taken as no directory. removeAt asks it only once
 // openDirectory failed, to tell a directory it may not open from a file it may not read.
 func isDirectoryAt(dirfd int, name string) bool {
-	var stat unix.Stat_t
-	if err := unix.Fstatat(dirfd, name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return false
-	}
-	return stat.Mode&unix.S_IFMT == unix.S_IFDIR
+	mode, err := ModeAt(dirfd, name)
+	return err == nil && mode.IsDir()
 }
 
 // Kind names a file's kind as OpenRegular's refusals print it.
@@ -374,28 +399,9 @@ func Kind(mode fs.FileMode) string {
 // opened write-only while no reader holds it, or a device with nothing behind it. A name it
 // cannot read is called a socket, what open's ENXIO most often means.
 func kindAt(dirfd int, name string) string {
-	var stat unix.Stat_t
-	if err := unix.Fstatat(dirfd, name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+	mode, err := ModeAt(dirfd, name)
+	if err != nil {
 		return "socket"
-	}
-	var mode fs.FileMode
-	switch stat.Mode & unix.S_IFMT {
-	case unix.S_IFREG:
-		// A regular file's mode has no type bits.
-	case unix.S_IFDIR:
-		mode = fs.ModeDir
-	case unix.S_IFLNK:
-		mode = fs.ModeSymlink
-	case unix.S_IFIFO:
-		mode = fs.ModeNamedPipe
-	case unix.S_IFSOCK:
-		mode = fs.ModeSocket
-	case unix.S_IFCHR:
-		mode = fs.ModeDevice | fs.ModeCharDevice
-	case unix.S_IFBLK:
-		mode = fs.ModeDevice
-	default:
-		mode = fs.ModeIrregular
 	}
 	return Kind(mode)
 }

@@ -417,7 +417,7 @@ func TestABootCancelledWaitingForTheKeyClosesItsConnectionOutOfThePool(t *testin
 	store := openEmptyTestStore(t)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
-	holder, err := pgx.Connect(ctx, store.Pool.Config().ConnString())
+	holder, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect the session that holds the key while the boot waits: %v", err)
 	}
@@ -522,10 +522,14 @@ func TestWindowOwnerMigrationBuildsAValidPartialIndex(t *testing.T) {
 
 // INFRA-1973's own sequence at the layer that records a version: a concurrent build cancelled at
 // the runner's lock_timeout leaves an INVALID index of the migration's own name, and the retry
-// drops that leftover, builds the index again and records the migration's version.
+// drops that leftover, builds the index again and records the migration's version. The store's
+// builds wait under pgmigrate.LockTimeout here (store.locking), so the first attempt times out
+// behind the writer within this test, where pgmigrate.IndexBuildLockTimeout's five minutes would
+// wait the writer out.
 func TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild(t *testing.T) {
 	ctx := context.Background()
 	store, _ := migratedToOne(t)
+	store.locking = pgmigrate.Locking{IndexBuildTimeout: pgmigrate.LockTimeout}
 	logs := captureLogs(t)
 	set := fstest.MapFS{
 		"migrations/0001_things.up.sql": censusBase["migrations/0001_things.up.sql"],
@@ -780,7 +784,11 @@ func TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild(t *testin
 	}
 	// A session of the test's own, not one of the pools': it holds the key while both runners
 	// queue for it, and no pooled connection may be left holding a session-level key.
-	holder, err := pgx.Connect(ctx, databaseURL)
+	config, err := ConnConfig(databaseURL)
+	if err != nil {
+		t.Fatalf("read the database's URL: %v", err)
+	}
+	holder, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		t.Fatalf("connect the session that holds the key first: %v", err)
 	}

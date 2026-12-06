@@ -11,9 +11,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// busyTurnBegunLine is the line the agent_start of a turn a busy answer recorded writes in place
-// of a second start line (busyTurnBegun).
-const busyTurnBegunLine = "supervise: the turn a busy answer recorded has begun"
+// busyTurnBegunLine is the line the agent_start of a turn recorded from the agent's word writes in
+// place of a second start line (busyTurnBegun).
+const busyTurnBegunLine = "supervise: the turn the agent reported has begun"
 
 // marks reads the machine's two marks of the turn it is in, under its lock: a send's goroutine
 // may be handling its outcome.
@@ -471,7 +471,7 @@ func TestABusyRecordedClaimEndsAtTheSweepWhenTheAgentStopsStreaming(t *testing.T
 		h.conn.FailPrompt(nil)
 		h.observe(runtime.Alive)
 
-		if lines := h.logs.lines("the turn its busy answer recorded is over"); len(lines) != 1 {
+		if lines := h.logs.lines("the turn it reported is over"); len(lines) != 1 {
 			t.Fatalf("lines of the sweep's end = %v, want one", lines)
 		}
 		if ends := h.logs.lines(turnEndedLine); len(ends) != 1 {
@@ -498,7 +498,7 @@ func TestABusyRecordedClaimEndsAtTheSweepWhenTheAgentStopsStreaming(t *testing.T
 		h.observe(runtime.Alive)
 		h.wantState(StateWorking)
 		h.wantPrompts(1)
-		if lines := h.logs.lines("did not say whether the turn its busy answer recorded is over"); len(lines) != 1 {
+		if lines := h.logs.lines("did not say whether the turn it reported is over"); len(lines) != 1 {
 			t.Fatalf("lines of the unanswered ask = %v, want one", lines)
 		}
 

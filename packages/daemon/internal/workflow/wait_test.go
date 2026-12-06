@@ -24,10 +24,13 @@ func (w *waitTerms) wait() *record.ClaimWait { return w.run.Claim.Wait }
 
 // aStandingWait is the rule's true case: the implementer of an issue in implementing, of a tree
 // that runs, declared a wait in this session, at this generation, phase and phases row entry, and
-// its row records no completion. The tree's design gate is closed, which holds no implementer.
+// its row records no completion. The issue runs the implementer's step, as an issue with no plan
+// rows reads its running steps (record.RunningOf). The tree's design gate is closed, which holds
+// no implementer.
 func aStandingWait() waitTerms {
 	issue := record.Issue{Key: "LEGION-209", Tree: "LEGION-208", Project: "LEGION", Phase: phase.Implementing,
 		Generation: 3, Status: "in_progress"}
+	issue.Running = record.RunningOf(issue, false, nil)
 	root := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Phase: phase.Admitted,
 		Generation: 3, Status: "in_progress"}
 	token := claim.Token("legion-legion-legion-209-implementer")
@@ -44,11 +47,12 @@ func aStandingWait() waitTerms {
 	}
 }
 
-// aMergersStandingWait is the true case of a merger: the merger of an issue in merging declared a
-// wait, and the design gate stands open.
+// aMergersStandingWait is the true case of a merger: the merger of an issue in merging, which runs
+// the merger's step, declared a wait, and the design gate stands open.
 func aMergersStandingWait() waitTerms {
 	w := aStandingWait()
 	w.issue.Phase = phase.Merging
+	w.issue.Running = record.RunningOf(w.issue, false, nil)
 	w.wait().Role, w.wait().Phase = claim.RoleMerger, phase.Merging
 	w.row.Role = claim.RoleMerger
 	w.gate = openSpecGate(w.root.Key)
@@ -267,7 +271,7 @@ func TestTheDesignGateHoldsOnlyAMergerInMergingWhereTheOutboxFenceHoldsItsStart(
 		},
 		{
 			name: "a gated step with no row, the only step not approved", issue: merging, role: claim.RoleMerger,
-			gate: record.TreeGate{Steps: []record.DesignStep{record.DesignStepSpec, record.DesignStepDecisions},
+			gate: record.TreeGate{Steps: []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria},
 				Rows: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: approvedSpec}},
 		},
 		{

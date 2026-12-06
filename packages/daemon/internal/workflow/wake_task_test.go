@@ -22,6 +22,10 @@ func TestWakeTaskNamesItsWake(t *testing.T) {
 		{kind: pods.WakeChecks, detail: "head1 failed build", want: "head1 failed build"},
 		{kind: pods.WakeRoleMessage, detail: "legion-LEGION-208-implementer", want: "role topic"},
 		{kind: pods.WakeAgentMessage, detail: "session-1", want: "sent to your session"},
+		{kind: pods.WakeFollowedTopic, detail: "notifications.team_x",
+			want: "The wake is a message published on a topic your session follows (`notifications.team_x`) while your pod was gone. " +
+				"Envoy kept your subscriptions: that message, and every other one published on the topics you follow while you were away, " +
+				"reaches this session from its own consumer, possibly before this task."},
 		{kind: pods.WakeBackstop, detail: "the backstop came due", want: "backstop"},
 		{kind: pods.WakeWaitTime, detail: waitTimeTask(record.ClaimWait{ID: "wait-1", WaitingOn: "the review of the head"}),
 			want: "The time of your wait wait-1 came."},
@@ -48,6 +52,7 @@ func TestTheWakeTaskOfASessionAPauseStoppedSaysThePauseStoppedIt(t *testing.T) {
 		{kind: pods.WakeChecks, detail: "head1 failed build", want: "head1 failed build"},
 		{kind: pods.WakeRoleMessage, detail: "legion-LEGION-208-implementer", want: "role topic (legion-LEGION-208-implementer) while your session was stopped. A message that Envoy kept for your role reaches this session, for one hour after Envoy kept it."},
 		{kind: pods.WakeAgentMessage, detail: "session-1", want: "sent to your session (session-1) while your session was stopped. A message that Envoy or Dispatch stored for your session reaches this session, for 72 hours after it was stored."},
+		{kind: pods.WakeFollowedTopic, detail: "notifications.team.x", want: "a topic your session follows (`notifications.team.x`) while your session was stopped. Envoy kept your subscriptions:"},
 		{kind: pods.WakeBackstop, detail: "the backstop came due", want: "your backstop running out"},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
@@ -78,6 +83,7 @@ func TestAPausedWakeTaskIsTheTaskOfAWakeOfARoleThePauseStopped(t *testing.T) {
 		{kind: pods.WakeChecks, detail: "head1 failed build"},
 		{kind: pods.WakeRoleMessage, detail: "legion-LEGION-208-implementer"},
 		{kind: pods.WakeAgentMessage, detail: "session-1"},
+		{kind: pods.WakeFollowedTopic, detail: "notifications.team.x"},
 		{kind: pods.WakeBackstop, detail: "the backstop armed for LEGION-208's implementer came due"},
 		{kind: pods.WakeDelivery, detail: "a notice of LEGION-208"},
 	} {
@@ -110,6 +116,7 @@ func TestAReleasedWakeTaskIsTheInverseOfAPausedWakeTask(t *testing.T) {
 		{kind: pods.WakeChecks, detail: "head1 failed build"},
 		{kind: pods.WakeRoleMessage, detail: "legion-LEGION-208-implementer"},
 		{kind: pods.WakeAgentMessage, detail: "session-1"},
+		{kind: pods.WakeFollowedTopic, detail: "notifications.team.x"},
 		{kind: pods.WakeBackstop, detail: "the backstop armed for LEGION-208's implementer came due"},
 		{kind: pods.WakeDelivery, detail: "a notice of LEGION-208"},
 	} {
@@ -156,6 +163,8 @@ func TestATakenOverWakeTaskIsTheTaskOfAWakeOfACancelledRelease(t *testing.T) {
 			says: "role topic (legion-LEGION-208-implementer) while your session was stopped. A message that Envoy kept for your role reaches this session"},
 		{kind: pods.WakeAgentMessage, detail: "session-1", away: true,
 			says: "sent to your session (session-1) while your session was stopped. A message that Envoy or Dispatch stored for your session reaches this session"},
+		{kind: pods.WakeFollowedTopic, detail: "notifications.team.x", away: true,
+			says: "a topic your session follows (`notifications.team.x`) while your session was stopped. Envoy kept your subscriptions:"},
 		{kind: pods.WakeBackstop, detail: "the backstop armed for LEGION-208's implementer came due",
 			says: "The wake is the release's backstop running out: the backstop armed for LEGION-208's implementer came due."},
 		{kind: pods.WakeDelivery, detail: "a notice of LEGION-208", says: "The wake is delivery: a notice of LEGION-208."},
@@ -213,6 +222,7 @@ func TestACancelledWakeTaskKeepsThePausesWordsOfASettlementOrABackstop(t *testin
 	for _, tc := range []struct{ kind, detail string }{
 		{kind: pods.WakeRoleMessage, detail: "legion-LEGION-208-implementer"},
 		{kind: pods.WakeAgentMessage, detail: "session-1"},
+		{kind: pods.WakeFollowedTopic, detail: "notifications.team.x"},
 	} {
 		for _, stop := range []WakeStop{StoppedByRelease, StoppedByPause} {
 			if task := WakeTask(tc.kind, tc.detail, stop); CancelledWakeTask(tc.kind, tc.detail, task) != "" {
@@ -240,7 +250,8 @@ func TestARetellRendersTheWakeAgainFromItsKindAndDetail(t *testing.T) {
 	t.Parallel()
 	const appended = " The review round's two sentences follow the wake's task."
 	const tricky = "legion-LEGION-208-implementer) while your pod was gone. (and more"
-	for _, kind := range []string{pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeBackstop, pods.WakeWaitTime, pods.WakeDesignGate, pods.WakeDelivery} {
+	for _, kind := range []string{pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeBackstop,
+		pods.WakeWaitTime, pods.WakeDesignGate, pods.WakeDelivery} {
 		for _, tc := range []struct {
 			name     string
 			from, to WakeStop

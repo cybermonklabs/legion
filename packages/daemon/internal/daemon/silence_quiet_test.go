@@ -220,12 +220,12 @@ func TestTheSilenceSweepLeavesAHeldMergerAloneAndSweepsItAfterABootThatEmptiesTh
 
 // A gated step that has no gate row holds no merger (R1): the outbox's fence lets that merger
 // merge, although the tree's gate (record.TreeGate.Open) reads closed. The deployment gates the
-// spec and the decisions, the root's spec row is approved and the decisions have none, so the only
+// spec and the criteria, the root's spec row is approved and the criteria have none, so the only
 // unapproved gated step has no row, and the sweep acts on the merger quiet past the bound as on
 // any open phase: it sends the merger its phase's task again and tells its architect.
 func TestTheSilenceSweepRepairsAMergerWhoseOnlyUnapprovedGatedStepHasNoRow(t *testing.T) {
 	t.Parallel()
-	q := aQuietMerger(t, []record.DesignStep{record.DesignStepSpec, record.DesignStepDecisions})
+	q := aQuietMerger(t, []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria})
 	merger := claim.RoleMerger
 	q.goesQuiet(merger)
 

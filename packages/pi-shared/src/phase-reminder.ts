@@ -28,6 +28,7 @@ import {
   type TurnEnd,
   type WaitNewsReport,
 } from "./phase-stall";
+import type { PiApi } from "./pi-types";
 import type { SessionActivityPhase } from "./session-activity";
 import type { StallLimits } from "./stall-limits";
 
@@ -56,10 +57,11 @@ import type { StallLimits } from "./stall-limits";
  * timer, so the run settles and the daemon sees the turn end, can deliver a queued task and can
  * land a held suspension. A turn the provider refused earns no continuation, since the worker
  * never read the last reminder and the next turn would be refused the same way; it earns one
- * timer instead, so a single transient refusal cannot leave the worker idle. The host's timer
- * cannot be cancelled (`SessionContext.setTimeout` returns void and there is no clearTimeout), so
- * a monotonic generation, bumped by everything that makes an armed timer stale, is the whole
- * defence against two timers sending two reminders.
+ * timer instead, so a single transient refusal cannot leave the worker idle, unless a wait or a
+ * hold stands, or the worker has answered the update message, when it earns none. The host's
+ * timer cannot be cancelled (`SessionContext.setTimeout` returns void and there is no
+ * clearTimeout), so a monotonic generation, bumped by everything that makes an armed timer stale,
+ * is the whole defence against two timers sending two reminders.
  */
 
 /**
@@ -87,8 +89,9 @@ export interface PhaseReminderDeps {
    * `legion-phase-reminder` custom type, steered, triggering a turn). A host whose delivery can
    * fail — the Claude Code host writes the reminder over the bridge's inbox — returns a promise
    * that rejects when the reminder did not reach the worker: no turn starts on it, so no settle
-   * will arm the next one, and the runner uncounts it and arms the next itself. A host that cannot
-   * fail that way (Oh My Pi's `pi.sendMessage` is synchronous) returns nothing. */
+   * will arm the next one, and the runner uncounts it and arms the next itself. Oh My Pi's sender
+   * (`ompReminderSender`) returns nothing: its `pi.sendMessage` resolves only once the turn it
+   * starts ends, and the runner awaits what this returns before it tells the architect. */
   readonly sendReminder: (reminder: string) => void | Promise<void>;
   /** The host's managed one-shot timer (`SessionContext.setTimeout`): it cannot be cancelled, so
    * every callback guards itself on the generation it was armed at. */
@@ -150,7 +153,7 @@ export interface PhaseReminder {
   readonly turnStarted: () => void;
   /** An input the session's hooks classified: a daemon `prompt`, `update-answered` or
    * `tool-call`. `news` arrives through `news`, and `settle`, `refused` and `reminded` are this
-   * module's own — the first two arrive through `settle`. */
+   * module's own — the first two arrive through `settle` and `settleClosed`. */
   readonly apply: (
     input: Exclude<PhaseStallInput, { kind: "news" | "settle" | "refused" | "reminded" }>
   ) => void;
@@ -168,13 +171,32 @@ export interface PhaseReminder {
   /** `session_stop`: the turn's end as the session's hooks classified it (`turnEndOf`), and the
    * continuation text to return to the host, or undefined. A host that cannot turn this settle
    * into one more turn of the same session gets undefined whatever it asked: a refused turn earns
-   * no continuation — its reminder comes from the timer this arms instead — and Claude Code's
-   * `StopFailure`, the one settle it ignores the answer of, is exactly a refused turn. A settle
-   * whose `backgroundWork` is set is a turn ending with the session's own background job still
-   * running, which buys the quiet wait. Every settle but a refused one and one in the update wait
-   * reads the owed answer, after sending any report of news kept unsent, before it arms anything:
-   * a refused one arms its one timer, whose own read decides. */
+   * no continuation — its reminder comes from the timer this arms instead, unless a wait, a hold or
+   * the update wait stands — and Claude Code's `StopFailure`, the one settle it ignores the answer
+   * of, is exactly a refused turn. A settle whose `backgroundWork` is set is a turn ending with the
+   * session's own background job still running, which buys the quiet wait. Every settle but one in
+   * the update wait reads the owed answer, after sending any report of news kept unsent, before it
+   * arms anything: a refused one arms its one timer, whose own read decides, only where that answer
+   * gives no wait and no hold, or could not be read. */
   readonly settle: (turn: TurnEnd) => Promise<string | undefined>;
+  /** Terminal `agent_end`: retry a `session_stop` continuation that started no turn. The host
+   * takes no continuation on a route that refuses one (`AgentSession.#emitSessionStopEvent`).
+   * It publishes the run's end with no `willContinue`. If it takes the continuation but
+   * starts no hidden turn, `#maybeFinishDeferredAgentEnd` publishes the saved end. Prompt
+   * setup can decline at the usage preflight or cost cap (`#promptWithMessage`). Returns true
+   * if the continuation was still current and this armed its
+   * replacement timer. */
+  readonly continuationDropped: () => boolean;
+  /** The `agent_end` of a turn that no `session_stop` pass reported (`endClosedTurn` in
+   * `packages/pi-legion/extensions/legion.ts`, whose map of which end reports which turn, beside
+   * `reportingStopPasses`, says at which ends): `settle`'s every outcome but one, and whether
+   * that one, the run's first reminder, was due. No pass can hand that reminder to the host as
+   * the run's continuation, so it is not given: it is not counted, since the count moves only on
+   * a reminder put in front of the worker (`stepPhaseStall`); the run is not marked as continued,
+   * so the next run's first settle still continues that run; and nothing is armed for it, so the
+   * activity report that follows says no reminder is due, and the daemon's silence repair is what
+   * wakes the worker. */
+  readonly settleClosed: (turn: TurnEnd) => Promise<boolean>;
   /** `session_switch`, `session_branch`, `session_tree`. */
   readonly sessionChanged: () => void;
   /** The phase half of the session's activity report (`src/session-activity.ts`): when the
@@ -337,6 +359,24 @@ function dueOf(check: OwedCheck, lastText: string): Due | undefined {
   return text === undefined ? undefined : { kind: "text-call", text, work: check.work };
 }
 
+/**
+ * `PhaseReminderDeps.sendReminder` on Oh My Pi: one `legion-phase-reminder` custom message,
+ * steered, starting a turn, and nothing returned. Oh My Pi's `pi.sendMessage` resolves only once
+ * the turn it starts ends, and reports a failed send itself
+ * (`extensibility/extensions/types.ts:2270-2289` and `extensions/loader.ts:408-415` of Oh My Pi
+ * at `v18.18.6-sami.20261205-220237`). The runner awaits what the sender returns before it tells
+ * the architect, so a sender that handed that promise on would hold the notice at the threshold
+ * until the reminder's own turn had reset the count.
+ */
+export function ompReminderSender(pi: Pick<PiApi, "sendMessage">): (reminder: string) => void {
+  return (reminder) => {
+    void pi.sendMessage(
+      { customType: "legion-phase-reminder", content: reminder, display: true },
+      { deliverAs: "steer", triggerTurn: true }
+    );
+  };
+}
+
 export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
   const boundMs = deps.owedBoundMs ?? OWED_READ_BOUND_MS;
   const now = deps.now ?? Date.now;
@@ -346,12 +386,21 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
   /** Bumped by everything that makes an armed timer stale. */
   let generation = 0;
   let turnRunning = false;
-  /** Whether a continuation has already been delivered in the run that is now settling. The count
-   * cannot say so: the continuation's own turn is one the worker is being told to call a tool in,
-   * so a `tool-call`, a `prompt` or news puts the count back to 0 mid-run. At most one
-   * continuation per run: the run then settles, the daemon sees the turn end, and the next
-   * reminder comes from the timer with its delay. */
+  /** Whether this run already gave the host a continuation. The count cannot say so: the worker
+   * is being told to call a tool in the continuation's own turn, so a `tool-call`, a `prompt` or
+   * news puts the count back to 0 mid-run. At most one continuation per run: the run then
+   * settles, the daemon sees the turn end, and the next reminder comes from the timer with its
+   * delay. */
   let continued = false;
+  /** The state on each side of counting the continuation, in case the host starts no turn on it. */
+  let pendingContinuation:
+    | {
+        readonly generation: number;
+        readonly lastText: string;
+        readonly uncounted: PhaseStallState;
+        readonly counted: PhaseStallState;
+      }
+    | undefined;
   /** The head of what the worker said as its last turn settled: the architect notice quotes it,
    * and it rides the record, so a notice the resume reminder of a relaunched worker earns still
    * names what the worker said before the relaunch. */
@@ -519,13 +568,17 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
    * has dropped this one — and a reminder written now reaches nobody who can act on it. That is
    * what ends the reminding of a session whose provider refuses a turn with a status that cannot
    * clear (dispatch://INFRA-4508); a refusal that can clear fails no claim, so its reminders keep
-   * their pace. An answer that could not be read is `UNREAD_CHECK`: it reminds no one, and its
-   * cause goes to the log (`logUnread`). The cause of a read past the bound is `withBound`'s, `no
-   * answer within 3000ms`.
+   * their pace. An architect's claim owes nothing by the daemon's own rule, since it works no phase
+   * of its own (`claimOwed` in `packages/daemon/internal/api/owed.go` answers it without a read), so
+   * that answer is given here and nothing is asked. An answer that could not be read is
+   * `UNREAD_CHECK`: it reminds no one, and its cause goes to the log (`logUnread`). The cause of a
+   * read past the bound is `withBound`'s, `no answer within 3000ms`.
    *
    * The answer's wait and hold are read whether or not the claim owes, as its architect is. The
    * wait it gives is the one news is reported against from then on (`standing`), unless a
-   * declaration came in while the read was out, since that answer was asked before it.
+   * declaration came in while the read was out, since that answer was asked before it. The answer
+   * given here for an architect names neither, as the daemon's names neither: an architect
+   * declares no wait, and the design gate holds a merger alone.
    */
   const owedCheck = async (): Promise<OwedCheck> => {
     await sendNews();
@@ -533,6 +586,12 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     if (claim === undefined) {
       logUnread(undefined, "no claim yet");
       return UNREAD_CHECK;
+    }
+    if (claim.role === "architect") {
+      deps.log.debug("legion: an architect's claim owes no phase's work; no reminder is sent", {
+        issue: claim.issue,
+      });
+      return { read: true, owes: false, work: "", tree: claim.tree, quiet: false, hold: undefined };
     }
     const declaredBefore = declarations;
     let answer: LegionOwed;
@@ -701,6 +760,16 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     }
   };
 
+  /** A reminder that started no turn counts for nothing, unless the state already moved on.
+   * If hidden prompt setup throws, `AgentSession.#promptQueuedHiddenNextTurnMessages` restores
+   * its queue. `#maybeFinishDeferredAgentEnd` clears the `session-stop-continuation` entries
+   * before it publishes the terminal end of a dropped continuation. */
+  const uncountReminder = (counted: PhaseStallState, uncounted: PhaseStallState): void => {
+    if (stall !== counted) return;
+    stall = uncounted;
+    writeEntry();
+  };
+
   /** Puts `due` in front of the worker as a reminder that counts, and tells the architect once
    * the count reaches the threshold. `lastText` is what the worker said as the turn that earned
    * it settled, which the next reminder is armed with when this one does not reach the worker. */
@@ -718,13 +787,9 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       deps.log.warn("legion: a phase reminder did not reach this worker; it comes again later", {
         error: messageFor(error),
       });
-      // It reached no one, so it counts for nothing, unless the state has moved on since. No turn
-      // starts on it, so no settle arms the next one: this does, under the usual guard, unless
-      // something has happened since — a turn that started arms its own when it settles.
-      if (stall === counted) {
-        stall = uncounted;
-        writeEntry();
-      }
+      // No turn starts on it, so no settle arms the next one: this does, under the usual guard.
+      // A turn that started arms its own when it settles.
+      uncountReminder(counted, uncounted);
       if (generation === sentAt) armReminder(lastText, deps.limits.reminderMs);
       return;
     }
@@ -761,6 +826,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
    * before any answer was read stands until its timer fires and reads one.
    */
   const armReminder = (lastText: string, delayMs: number): void => {
+    pendingContinuation = undefined;
     const armedAt = generation;
     armed = { at: now() + delayMs, generation: armedAt };
     deps.armTimer(async () => {
@@ -775,6 +841,101 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       }
       await deliver(lastText, due);
     }, delayMs);
+  };
+
+  /**
+   * The settle `settle` and `settleClosed` share: every outcome of a turn's end but the run's
+   * first reminder is decided here in full, and that one is answered, as the text the owed check
+   * found due, for the caller to give or to drop. Nothing here counts it, marks the run as
+   * continued or arms a timer for it: `settle` does the first two once it hands the reminder to
+   * the host, and `settleClosed`, which cannot hand it to anyone, does none of them.
+   */
+  const settleTurn = async (turn: TurnEnd): Promise<string | undefined> => {
+    turnRunning = false;
+    pendingContinuation = undefined;
+    generation += 1;
+    if (turn.kind === "refused") {
+      // The provider refused this turn, so the worker read nothing and said nothing: the state
+      // stands, and this settle returns no continuation, because the host would turn it into
+      // one more turn at once and the provider would refuse that one too. One timer is armed
+      // all the same: the task the refused turn carried ended with it, and nothing else would
+      // wake this worker, so a single transient refusal would leave its issue idle. What ends
+      // the reminders is the daemon failing the claim, after which the owed check the timer
+      // runs reads that the claim owes nothing and drops the reminder: the daemon judges a
+      // reminder's own turn, which no prompt of its ran, from its turn-outcome report, as it
+      // judges a prompt's turn from that prompt's result (dispatch://INFRA-4508), so a refusal
+      // whose status cannot clear (a 4xx other than 401, 403, 408 and 429), or whose report
+      // carries `code: "cyber_policy"` (Oh My Pi's own class for OpenAI's cyber-policy refusal,
+      // whatever the status), fails the claim at once and holds the issue for its architect,
+      // and the next reminder is dropped. Any other refusal, or one whose report carries no
+      // status and no code, fails nothing, so the reminders keep this pace for as long as the
+      // provider refuses — the whole of dispatch://INFRA-264 — and the daemon sends the
+      // `provider-errors` notice once when the worker's turns that ended in a provider error,
+      // reminders' and prompts' alike, reach six in a row (`providerErrorRunReached` in the
+      // daemon says to whom).
+      //
+      // No timer is armed where nothing is to wake the worker but the daemon: in the update
+      // wait, which is the daemon's to end (below), and while the daemon's answer gives a wait
+      // the worker declared or the design gate's hold (dispatch://INFRA-2040), so the activity
+      // report says that no reminder is due. A refused turn said nothing, so no tool call
+      // written as text is due either. An answer that could not be read leaves the timer armed,
+      // and the timer's own read decides.
+      advance(turn);
+      continued = false;
+      if (stall.state === "awaiting-update") return undefined;
+      const check = await owedCheck();
+      if (check.read && check.quiet) return undefined;
+      armReminder("", deps.limits.reminderMs);
+      return undefined;
+    }
+    const text = turn.lastAssistantText;
+    lastMessage = text.slice(0, LAST_MESSAGE_LIMIT);
+    const before = stall.count;
+    const remind = advance(turn);
+    // Every outcome but the continuation ends the run here, so the next one may continue again.
+
+    // The wait a `ready_for_update` answer created is the daemon's to end, so nothing is asked
+    // and nothing is armed in it: the round replaces the pod, and the task it held behind the
+    // round reaches the worker in the process that comes back on the new pod, while a reminder
+    // steered in meanwhile starts a turn of work the replacement throws away, and before the
+    // round's bound a running turn holds that replacement back (`awaiting-update` in
+    // `./phase-stall`).
+    if (stall.state === "awaiting-update") {
+      continued = false;
+      return undefined;
+    }
+    // Every other settle reads the daemon's answer before it arms anything: a wait the worker
+    // declared or the design gate's hold that stands continues nothing and arms nothing, so the
+    // activity report says that no reminder is due. The reminder for a tool call written as
+    // text is the one either lets through, and it keeps the rhythm every reminder keeps.
+    const check = await owedCheck();
+    const due = dueOf(check, text);
+    if (check.read && check.quiet && due === undefined) {
+      continued = false;
+      return undefined;
+    }
+    // A settle that earned no reminder now is one in the quiet wait the worker's own background
+    // work buys: the machine sends no reminder into it, so the timer carries the one this
+    // settling message earned, for when the wait has been long enough.
+    if (!remind) {
+      continued = false;
+      armReminder(text, deps.limits.waitingMs);
+      return undefined;
+    }
+    // The continuation is the first reminder of a run and the only one of it: the worker has
+    // been reminded already (`before`) or has had this run's continuation (`continued`), and
+    // the reminder comes from a timer instead. The run then settles, the daemon sees the turn
+    // end, and the next reminder comes with its delay.
+    if (before !== 0 || continued) {
+      continued = false;
+      armReminder(text, deps.limits.reminderMs);
+      return undefined;
+    }
+    if (due === undefined) {
+      continued = false;
+      return undefined;
+    }
+    return due.text;
   };
 
   return {
@@ -835,84 +996,27 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       writeEntry();
     },
     settle: async (turn) => {
-      turnRunning = false;
-      generation += 1;
-      if (turn.kind === "refused") {
-        // The provider refused this turn, so the worker read nothing and said nothing: the state
-        // stands, and this settle returns no continuation, because the host would turn it into
-        // one more turn at once and the provider would refuse that one too. One timer is armed
-        // all the same: the task the refused turn carried ended with it, and nothing else would
-        // wake this worker, so a single transient refusal would leave its issue idle. What ends
-        // the reminders is the daemon failing the claim, after which the owed check the timer
-        // runs reads that the claim owes nothing and drops the reminder: the daemon judges a
-        // reminder's own turn, which no prompt of its ran, from its turn-outcome report, as it
-        // judges a prompt's turn from that prompt's result (dispatch://INFRA-4508), so a refusal
-        // whose status cannot clear (a 4xx other than 401, 403, 408 and 429), or whose report
-        // carries `code: "cyber_policy"` (Oh My Pi's own class for OpenAI's cyber-policy refusal,
-        // whatever the status), fails the claim at once and holds the issue for its architect,
-        // and the next reminder is dropped. Any other refusal, or one whose report carries no
-        // status and no code, fails nothing, so the reminders keep this pace for as long as the
-        // provider refuses — the whole of dispatch://INFRA-264 — and the daemon sends the
-        // `provider-errors` notice once when the worker's turns that ended in a provider error,
-        // reminders' and prompts' alike, reach six in a row (`providerErrorRunReached` in the
-        // daemon says to whom).
-        advance(turn);
-        continued = false;
-        armReminder("", deps.limits.reminderMs);
-        return undefined;
-      }
-      const text = turn.lastAssistantText;
-      lastMessage = text.slice(0, LAST_MESSAGE_LIMIT);
-      const before = stall.count;
-      const remind = advance(turn);
-      // Every outcome but the continuation ends the run here, so the next one may continue again.
-
-      // The wait a `ready_for_update` answer created is the daemon's to end, so nothing is asked
-      // and nothing is armed in it: the round replaces the pod, and the task it held behind the
-      // round reaches the worker in the process that comes back on the new pod, while a reminder
-      // steered in meanwhile starts a turn of work the replacement throws away, and before the
-      // round's bound a running turn holds that replacement back (`awaiting-update` in
-      // `./phase-stall`).
-      if (stall.state === "awaiting-update") {
-        continued = false;
-        return undefined;
-      }
-      // Every other settle reads the daemon's answer before it arms anything: a wait the worker
-      // declared or the design gate's hold that stands continues nothing and arms nothing, so the
-      // activity report says that no reminder is due. The reminder for a tool call written as
-      // text is the one either lets through, and it keeps the rhythm every reminder keeps.
-      const check = await owedCheck();
-      const due = dueOf(check, text);
-      if (check.read && check.quiet && due === undefined) {
-        continued = false;
-        return undefined;
-      }
-      // A settle that earned no reminder now is one in the quiet wait the worker's own background
-      // work buys: the machine sends no reminder into it, so the timer carries the one this
-      // settling message earned, for when the wait has been long enough.
-      if (!remind) {
-        continued = false;
-        armReminder(text, deps.limits.waitingMs);
-        return undefined;
-      }
-      // The continuation is the first reminder of a run and the only one of it: the worker has
-      // been reminded already (`before`) or has had this run's continuation (`continued`), and
-      // the reminder comes from a timer instead. The run then settles, the daemon sees the turn
-      // end, and the next reminder comes with its delay.
-      if (before !== 0 || continued) {
-        continued = false;
-        armReminder(text, deps.limits.reminderMs);
-        return undefined;
-      }
-      if (due === undefined) {
-        continued = false;
-        return undefined;
-      }
+      const reminder = await settleTurn(turn);
+      if (reminder === undefined) return undefined;
+      const uncounted = stall;
       advance({ kind: "reminded" });
       generation += 1;
       continued = true;
-      return due.text;
+      // `settleTurn` answers a reminder only for a turn that is not refused.
+      const lastText = turn.kind === "refused" ? "" : turn.lastAssistantText;
+      pendingContinuation = { generation, lastText, uncounted, counted: stall };
+      return reminder;
     },
+    continuationDropped: () => {
+      const pending = pendingContinuation;
+      pendingContinuation = undefined;
+      if (pending === undefined || pending.generation !== generation) return false;
+      uncountReminder(pending.counted, pending.uncounted);
+      continued = false;
+      armReminder(pending.lastText, deps.limits.reminderMs);
+      return true;
+    },
+    settleClosed: async (turn) => (await settleTurn(turn)) !== undefined,
     sessionChanged: () => {
       generation += 1;
     },

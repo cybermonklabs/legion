@@ -63,7 +63,7 @@ func waitDueRows(t *testing.T, pool *pgxpool.Pool, issue string) []struct {
 // redeclare is a second declaration by the claim that declared wait, under id, as the API applies
 // it: ten minutes after the first, its time three hours after the first's declaration. It answers
 // the wait recorded.
-func (r *waitRig) redeclare(wait record.ClaimWait, id string) record.ClaimWait {
+func (r *declaredWaitRig) redeclare(wait record.ClaimWait, id string) record.ClaimWait {
 	r.t.Helper()
 	if result := r.apply("api", "wait-declared:"+id, intake.WaitDeclared{Token: wait.Token, Issue: wait.Issue, Role: wait.Role,
 		Session: wait.Session, Generation: wait.Generation, WaitID: id, WaitingOn: "the second run on the branch's head",
@@ -75,7 +75,7 @@ func (r *waitRig) redeclare(wait record.ClaimWait, id string) record.ClaimWait {
 
 // due applies the wait_due row of wait as the outbox does (internal/daemon's waitDue): the fact
 // under `wait-due:<id>`, from the outbox.
-func (r *waitRig) due(wait record.ClaimWait) intake.Result {
+func (r *declaredWaitRig) due(wait record.ClaimWait) intake.Result {
 	r.t.Helper()
 	return r.apply("outbox", "wait-due:"+wait.ID, intake.WaitDue{Token: wait.Token, Issue: wait.Issue, WaitID: wait.ID})
 }
@@ -93,27 +93,27 @@ func (r *waitRig) due(wait record.ClaimWait) intake.Result {
 // event finds the wait over and writes nothing either.
 func TestAtItsTimeAStandingWaitEndsAndItsOwnTaskIsWritten(t *testing.T) {
 	t.Parallel()
-	r := newWaitRig(t, config.DesignGateRootIssues.Steps())
+	r := newDeclaredWaitRig(t, config.DesignGateRootIssues.Steps())
 	r.tree(phase.Testing)
-	wait := r.waiting(waitRoot, claim.RoleTester)
+	wait := r.waiting(declaredWaitRoot, claim.RoleTester)
 
-	rows := waitDueRows(t, r.pool, waitRoot)
+	rows := waitDueRows(t, r.pool, declaredWaitRoot)
 	if len(rows) != 1 || !rows[0].nextAt.Equal(wait.WakeAt) || rows[0].due != (record.WaitDue{Token: wait.Token, WaitID: wait.ID}) {
 		t.Fatalf("the declaration queued %+v, want one wait_due row of %s due at its time %s", rows, wait.ID, wait.WakeAt)
 	}
-	if starts := superviseRowsOf(t, r.pool, waitRoot, "start"); len(starts) != 0 {
+	if starts := superviseRowsOf(t, r.pool, declaredWaitRoot, "start"); len(starts) != 0 {
 		t.Fatalf("the declaration queued the starts %+v, want none before the wait's time", starts)
 	}
 
 	r.due(wait)
 
 	r.assertEnded(wait, WaitEndTimeCame, "outbox/wait-due:"+wait.ID)
-	starts := issueOutboxOf(t, r.pool, waitRoot, string(record.OutboxKindSupervise))
+	starts := issueOutboxOf(t, r.pool, declaredWaitRoot, string(record.OutboxKindSupervise))
 	if len(starts) != 1 {
 		t.Fatalf("the wait's time wrote %d supervise rows, want its one start", len(starts))
 	}
 	start := decodeSupervise(t, starts[0])
-	if start.Op != "start" || start.Role != claim.RoleTester || start.Tree != waitRoot || start.Generation != 1 ||
+	if start.Op != "start" || start.Role != claim.RoleTester || start.Tree != declaredWaitRoot || start.Generation != 1 ||
 		start.Phase != "" || start.Entry != 0 || start.ResumeTask || start.WaitID != wait.ID {
 		t.Fatalf("the wait's own start = %+v, want a start of the tester on run 1 with no phase and no entry, naming %s", start, wait.ID)
 	}
@@ -126,7 +126,7 @@ func TestAtItsTimeAStandingWaitEndsAndItsOwnTaskIsWritten(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("the time was logged %d times, want once; the log is:\n%s", len(lines), r.logs)
 	}
-	for _, field := range [][2]string{{"claim", string(wait.Token)}, {"issue", waitRoot}, {"role", string(claim.RoleTester)},
+	for _, field := range [][2]string{{"claim", string(wait.Token)}, {"issue", declaredWaitRoot}, {"role", string(claim.RoleTester)},
 		{"wait", wait.ID}, {"row", strconv.FormatInt(starts[0].id, 10)}, {"wake", "false"}} {
 		if want := loggedField(field[0], field[1]); !carries(lines[0], want) {
 			t.Fatalf("the line %q does not carry %s", lines[0], want)
@@ -137,7 +137,7 @@ func TestAtItsTimeAStandingWaitEndsAndItsOwnTaskIsWritten(t *testing.T) {
 		t.Fatalf("the wait's time applied again = %+v, want a duplicate", result)
 	}
 	r.apply("outbox", "wait-due-again:"+wait.ID, intake.WaitDue{Token: wait.Token, Issue: wait.Issue, WaitID: wait.ID})
-	if again := issueOutboxOf(t, r.pool, waitRoot, string(record.OutboxKindSupervise)); len(again) != 1 {
+	if again := issueOutboxOf(t, r.pool, declaredWaitRoot, string(record.OutboxKindSupervise)); len(again) != 1 {
 		t.Fatalf("the time of a wait already over wrote %d supervise rows, want only the first start", len(again))
 	}
 	if lines := waitTimeLines(r.logs); len(lines) != 1 {
@@ -154,13 +154,13 @@ func TestTheTimeOfAWaitThatIsOverSendsNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// over ends wait, and answers the wait that stands afterwards, the zero wait for none.
-		over func(r *waitRig, wait record.ClaimWait) record.ClaimWait
+		over func(r *declaredWaitRig, wait record.ClaimWait) record.ClaimWait
 		// cause and endedBy are the end over wrote.
 		cause, endedBy func(wait, standing record.ClaimWait) string
 	}{
 		{
 			name: "a wait a newer declaration replaced",
-			over: func(r *waitRig, wait record.ClaimWait) record.ClaimWait {
+			over: func(r *declaredWaitRig, wait record.ClaimWait) record.ClaimWait {
 				return r.redeclare(wait, wait.ID+"-again")
 			},
 			cause:   func(_, _ record.ClaimWait) string { return record.WaitReplaced },
@@ -168,7 +168,7 @@ func TestTheTimeOfAWaitThatIsOverSendsNothing(t *testing.T) {
 		},
 		{
 			name: "a wait news ended",
-			over: func(r *waitRig, wait record.ClaimWait) record.ClaimWait {
+			over: func(r *declaredWaitRig, wait record.ClaimWait) record.ClaimWait {
 				if result := r.apply("api", "wait-news:"+wait.ID, intake.WaitNews{Token: wait.Token, Issue: wait.Issue,
 					Role: wait.Role, WaitID: wait.ID}); !result.WaitEnded {
 					r.t.Fatalf("the news report ended nothing: %+v", result)
@@ -180,15 +180,15 @@ func TestTheTimeOfAWaitThatIsOverSendsNothing(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newWaitRig(t, config.DesignGateRootIssues.Steps())
+			r := newDeclaredWaitRig(t, config.DesignGateRootIssues.Steps())
 			r.tree(phase.Testing)
-			wait := r.waiting(waitRoot, claim.RoleTester)
+			wait := r.waiting(declaredWaitRoot, claim.RoleTester)
 			standing := tc.over(r, wait)
 			ended := r.wait(wait.ID)
 
 			r.due(wait)
 
-			if starts := issueOutboxOf(t, r.pool, waitRoot, string(record.OutboxKindSupervise)); len(starts) != 0 {
+			if starts := issueOutboxOf(t, r.pool, declaredWaitRoot, string(record.OutboxKindSupervise)); len(starts) != 0 {
 				t.Fatalf("the time of a wait that is over wrote %d supervise rows, want none", len(starts))
 			}
 			if got := r.wait(wait.ID); got.EndCause != tc.cause(wait, standing) || got.EndedBy != tc.endedBy(wait, standing) ||

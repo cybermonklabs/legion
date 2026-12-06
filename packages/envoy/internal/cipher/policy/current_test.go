@@ -372,7 +372,7 @@ func (s *abandonedRead) release() {
 	s.holding = false
 }
 
-func (s *abandonedRead) Read(ctx context.Context, source string) (string, error) {
+func (s *abandonedRead) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
 	s.mu.Lock()
 	held := s.holding && s.pass == 0
 	if s.holding && s.pass > 0 {
@@ -383,7 +383,7 @@ func (s *abandonedRead) Read(ctx context.Context, source string) (string, error)
 		<-ctx.Done()
 		return "", ctx.Err()
 	}
-	return s.Store.Read(ctx, source)
+	return s.Store.Read(ctx, source, secretstore.ReadOptions{})
 }
 
 // TestAReloadWhoseContextEndsDuringItsValueReadsRecordsTheReadsItFinished: a reload whose context
@@ -598,7 +598,7 @@ func (h *hangingLister) unhang() {
 	}
 }
 
-func (h *hangingLister) List(ctx context.Context, prefix string) ([]secretstore.Listing, error) {
+func (h *hangingLister) List(ctx context.Context, prefix string, _ secretstore.ReadOptions) ([]secretstore.Listing, error) {
 	h.mu.Lock()
 	held := h.held
 	h.mu.Unlock()
@@ -618,7 +618,7 @@ func (h *hangingLister) List(ctx context.Context, prefix string) ([]secretstore.
 func hangingLoader(t testing.TB) (*hangingLister, policy.Loader) {
 	t.Helper()
 	store := memory.New()
-	listed, err := store.List(context.Background(), policytest.Prefix)
+	listed, err := store.List(context.Background(), policytest.Prefix, secretstore.ReadOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -981,4 +981,46 @@ func TestAFailingReloadLogsOnceUntilItLoadsAgain(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestADottedSecretsStateLinesNameItsStoreID: the lines of a dotted secret's state name it by its
+// whole name in the store, its id, in which each dot of the name is an underscore. slack.legion
+// tagged with the kind github is refused at the first load, name-kind-mismatch, in one
+// RefusedMessage line naming example/agent-secrets/slack_legion with the refusal's detail, and
+// broker_unservable_secrets holds that id. Retagged with the kind slack, its reread writes one
+// ServableMessage line naming the same id, now=servable, since the policy serves the name that id
+// gives back, and the series goes.
+//
+// The fixture is of the namespace legion, the deployment's own, which the test's profiles file
+// declares, and is owned by shared.
+func TestADottedSecretsStateLinesNameItsStoreID(t *testing.T) {
+	const id = policytest.Prefix + "slack_legion"
+	tagged := func(kind string) memory.Secret {
+		return policytest.Proxied(policytest.Secret("slack.legion", policy.OwnerShared, policy.TierAgent, "xoxb-v1"), kind)
+	}
+	store := memory.New(tagged("github"))
+	logged := policytest.CaptureLog(t)
+	registry := metrics.New()
+	cur := policytest.MeteredProfiledCurrent(t, store, registry, policytest.Declaring(policytest.KindsFile(), "legion"))
+	gained := logChecker(logged)
+
+	refused := strings.TrimSuffix(refusedLine(id, policy.ReasonNameKindMismatch, policy.OwnerShared, true, ""), "\n") +
+		" detail=" + strconv.Quote("the first label is slack, and the proxy tag names github") + "\n"
+	if got := gained(); !strings.HasPrefix(got, refused) || strings.Count(got, "\n") != 2 || strings.Count(got, policy.ProfilesAppliedMessage) != 1 {
+		t.Fatalf("the first load logged:\n%s\nwant the refusal's line, then the profiles line:\n%s", got, refused)
+	}
+	if got, want := samplesOf(t, registry, "broker_unservable_secrets"), unservable(id, policy.ReasonNameKindMismatch, policy.OwnerShared); got != want {
+		t.Fatalf("after the first load broker_unservable_secrets reads\n%s\nwant the one series of the secret's id\n%s", got, want)
+	}
+
+	store.Put(tagged("slack"))
+	if lk, err := cur.RefreshOne(context.Background(), "slack.legion"); err != nil || !lk.Served || lk.Secret.Proxy != "slack" {
+		t.Fatalf("RefreshOne(slack.legion) once its tag names the kind slack = %+v, %v; want it served behind that kind", lk, err)
+	}
+	if got, want := gained(), servableLine(id, policy.ReasonNameKindMismatch, policy.OwnerShared, "servable"); got != want {
+		t.Fatalf("the reread logged:\n%s\nwant:\n%s", got, want)
+	}
+	if got := samplesOf(t, registry, "broker_unservable_secrets"); got != "" {
+		t.Fatalf("after the reread broker_unservable_secrets reads\n%s\nwant no series", got)
+	}
 }

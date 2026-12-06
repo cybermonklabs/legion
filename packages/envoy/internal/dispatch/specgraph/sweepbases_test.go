@@ -129,22 +129,21 @@ type builtBase struct {
 // and a failure on one such subject and one procedure make the state unknown"): a failure of c2 at
 // 10:03 on 12 November and later passes of c2, with a caught failing example planted on c2; and a
 // failure of m2 at 09:15 on 13 November and later passes of m2, with a caught failing example
-// planted on m2. A run of a check of the code counts only at the commit that it read (the rule that
-// replaces The Spec's R8), so each of the two reads unknown at its own commit alone. A refusal of CI
+// planted on m2. A run of a check of the code counts only at the commit that it read (R8), so each
+// of the two reads unknown at its own commit alone. A refusal of CI
 // at a commit makes its check read unknown there and takes out, of the results of that commit, only
 // those that support true (R48: "At that commit, such a check reads unknown"), so a rule by which a
 // refusal took out a failure, or let newer evidence decide at the refused commit, would read the
 // later pass true. And carry with a later failing example, at the commit f2, in a fault of its own
 // of two paths, carry's and a second source file of the tie, on which the test missed its fault,
-// with no planted_on: the check reads unknown (no_planted_on) at c2 and at m2, and
-// the refusal sweep refuses the check at its own commit, f2, which must not take it out; the member
+// with no planted_on: it counts where its own commit, f2, is the subject's and nowhere else, so
+// the check reads true at c2 from c2's own records; the member
 // sweep adds each planted_on that a record names and c9, no commit of the history. And the same
-// later failing example planted on c9, which no commit of the history holds: it counts from no
-// commit, so the check reads unknown (planted_on_outside_history) at c2 and at m2, and the refusal
-// sweep refuses the check at c9 and at f2, neither of which takes it out (refusalsTakeOut names
-// neither, so neither refusal has a right). And carry with its failing example in the form of a
+// later failing example planted on c9, which no commit of the history holds: it counts at c9
+// alone, so the check reads true at c2 there too. And carry with its failing example in the form of a
 // query or an agent of the code, its commit c1 and no planted_on and no fault path: as no step
-// planted it, it counts nowhere, and the check reads unknown (no_planted_on) at c2 and at m2, so
+// planted it, it counts where its own commit is the subject's, and the check reads unknown
+// (no_planted_on) at c2 and at m2, so
 // the member sweep adds planted_on, and fault_paths, to a failing example that neither alone makes
 // count. And two of wait-cycle where a check that is false is the one fault under a statement, so a
 // failing check that reads as a check of no statement would leave that statement met:
@@ -163,10 +162,8 @@ type builtBase struct {
 // transaction tx1 and count at the commit of their test, and as an agent of production, whose block
 // names no test. And production-and-graph with a pass of its program check of production and a
 // failing example that caught its fault, each of the test of m2, before the failure of the test of
-// c1: the check reads false at m2 by that failure, which counts there by the ties. CI's refusal of
-// the check at c1 takes out c1's pass and caught failing example and keeps that failure (R48), so
-// the check still reads false, and a rule by which a refusal took out each result of its commit
-// would read the pass of m2 true, a state that the refusal sweep compares (refusalsTakeOut). Each
+// c1: the records of the test of c1 count at c1 alone (R8), so the check reads false at m2 by the
+// failure of the test of m2, and CI's refusal at c1 changes nothing there. Each
 // of the nineteen reads, at the subjects of its shape, the state that the shape gives its check
 // (readsAt): the eight above the states that their shapes are for, the ten of production-and-graph
 // their check of the graph, or the check that they write, in the state that the check's kind gives
@@ -261,7 +258,7 @@ func builtBases() map[string]builtBase {
 		{"carry with a later failing example planted by no step",
 			"a failing example after carry's caught one, at the commit f2, with no planted_on and with carry's fault path and a second source file of the tie, on which the test missed its fault",
 			[]addedResult{{1, map[string]any{"commit": "f2", "outcome": "pass", "seq": 7, "fault_paths": []any{faultPath, secondPath}}}},
-			[]fileEdit{{"results.json", lastPlantedOnLeftOut}}, CheckState{State: checkUnknown, Reason: reasonNoPlantedOn}, []string{"c2", "m2"},
+			[]fileEdit{{"results.json", lastPlantedOnLeftOut}}, CheckState{State: CheckTrue, Reason: reasonPassed, From: "c2"}, []string{"c2"},
 			func(s Scenario) bool {
 				return slices.ContainsFunc(s.Results, func(r Result) bool {
 					return r.Check == code && r.Kind == ResultFailingExample && r.Outcome == OutcomePass && r.Commit == "f2" && r.PlantedOn == "" &&
@@ -271,11 +268,26 @@ func builtBases() map[string]builtBase {
 		{"carry with a later failing example planted on c9, no commit of the history",
 			"a failing example after carry's caught one, at the commit f2, planted on c9, which the history does not hold, with carry's fault path and a second source file of the tie, on which the test missed its fault",
 			[]addedResult{{1, map[string]any{"commit": "f2", "outcome": "pass", "seq": 7, "planted_on": "c9", "fault_paths": []any{faultPath, secondPath}}}}, nil,
-			CheckState{State: checkUnknown, Reason: ReasonPlantedOnOutside, Detail: "c9"}, []string{"c2", "m2"},
+			CheckState{State: CheckTrue, Reason: reasonPassed, From: "c2"}, []string{"c2"},
 			func(s Scenario) bool {
 				_, held, err := s.History.Changed("c9", "c9")
 				return err == nil && !held && slices.ContainsFunc(s.Results, func(r Result) bool {
 					return r.Check == code && r.Kind == ResultFailingExample && r.Outcome == OutcomePass && r.Commit == "f2" && r.PlantedOn == "c9" &&
+						slices.Equal(r.FaultPaths, []string{faultPath, secondPath}) && r.Seq == 7
+				})
+			}},
+		// The record of this base sits at the subject's own commit, so the member sweep adds each
+		// planted_on to a record that counts there: one the history does not hold leaves it at c2,
+		// and one the history holds moves it away, which is plantedOnElsewhere's right. Without
+		// this base the sweep reads each added planted_on against a record that counts nowhere
+		// already, and sees that class of move not at all.
+		{"carry with a later failing example planted by no step at the subject's own commit",
+			"a failing example after carry's caught one, at the commit c2, the subject's own, with no planted_on and with carry's fault path and a second source file of the tie, on which the test missed its fault",
+			[]addedResult{{1, map[string]any{"commit": "c2", "outcome": "pass", "seq": 7, "fault_paths": []any{faultPath, secondPath}}}},
+			[]fileEdit{{"results.json", lastPlantedOnLeftOut}}, CheckState{State: checkUnknown, Reason: reasonNoPlantedOn}, []string{"c2"},
+			func(s Scenario) bool {
+				return slices.ContainsFunc(s.Results, func(r Result) bool {
+					return r.Check == code && r.Kind == ResultFailingExample && r.Outcome == OutcomePass && r.Commit == "c2" && r.PlantedOn == "" &&
 						slices.Equal(r.FaultPaths, []string{faultPath, secondPath}) && r.Seq == 7
 				})
 			}},
@@ -370,6 +382,9 @@ func builtBases() map[string]builtBase {
 			}}
 		}
 	}
+	// The program check of production runs the test of m2, the subject's commit, so written as a
+	// program check of the graph its pass and its failure count at the transaction tx1 and
+	// disagree; written as an agent of production it reads no commit, and its newest run decides.
 	for what, kind := range map[string]converted{
 		"as a program check of the graph": {written(program, ProcedureProgram, SubjectGraph), disagree},
 		"as an agent of production":       {written(program, ProcedureAgent, SubjectProduction), failed},
@@ -382,22 +397,23 @@ func builtBases() map[string]builtBase {
 		}}
 	}
 	// The last base adds to production-and-graph's records of its program check of production, a
-	// pass under d1 at 10:00, a caught failing example at 10:05 and a failure under d1 at 11:00, each
-	// of the test of c1, a copy of the pass at 10:30 and of the caught failing example at 10:35,
-	// each of the test of m2.
-	table["production-and-graph with a pass and a caught failing example of the test of m2 before the failure of the test of c1"] = builtBase{"production-and-graph", func(t *testing.T, fsys fstest.MapFS) (fstest.MapFS, fstest.MapFS) {
+	// pass under d1 at 10:00, a caught failing example at 10:05 and a failure under d1 at 11:00,
+	// each of the test of m2, a copy of the pass at 10:30 and of the caught failing example at
+	// 10:35, each of the test of c1. At m2 only the records of the test of m2 count (R8), so the
+	// failure of the test of m2 decides and the records of the test of c1 say nothing.
+	table["production-and-graph with a pass and a caught failing example of the test of c1 after the records of the test of m2"] = builtBase{"production-and-graph", func(t *testing.T, fsys fstest.MapFS) (fstest.MapFS, fstest.MapFS) {
 		from := cloneFiles(fsys)
 		return editTree(t, fsys, "results.json", resultsAdded([]addedResult{
-			{0, map[string]any{"test_commit": "m2", "at": "2026-11-12T10:30:00Z", "seq": 7}},
-			{1, map[string]any{"test_commit": "m2", "at": "2026-11-12T10:35:00Z", "seq": 8}}})), from
+			{0, map[string]any{"test_commit": "c1", "at": "2026-11-12T10:30:00Z", "seq": 7}},
+			{1, map[string]any{"test_commit": "c1", "at": "2026-11-12T10:35:00Z", "seq": 8}}})), from
 	}, func(t *testing.T, name string, fsys fstest.MapFS) {
 		of := func(s Scenario, kind ResultKind, outcome Outcome, deploy string, seq int64) bool {
 			return slices.ContainsFunc(s.Results, func(r Result) bool {
-				return r.Check == program && r.Kind == kind && r.Outcome == outcome && r.Deploy == deploy && r.TestCommit == "m2" && r.Seq == seq
+				return r.Check == program && r.Kind == kind && r.Outcome == outcome && r.Deploy == deploy && r.TestCommit == "c1" && r.Seq == seq
 			})
 		}
 		if s, err := ReadScenario(fsys); err != nil || !of(s, ResultRun, OutcomePass, "d1", 7) || !of(s, ResultFailingExample, OutcomeFail, "", 8) {
-			t.Fatalf("%s: the reader does not read the pass of the test of m2 under d1 of seq 7 and its caught failing example of seq 8 (%v)", name, err)
+			t.Fatalf("%s: the reader does not read the pass of the test of c1 under d1 of seq 7 and its caught failing example of seq 8 (%v)", name, err)
 		}
 		readsAt(t, name, fsys, program, failed, "m2")
 	}}
@@ -433,8 +449,9 @@ func resultsAdded(adds []addedResult) treeEdit {
 }
 
 // lastPlantedOnLeftOut is the writer of results.json that leaves the planted_on of its last record
-// out; caughtFailingExampleUnplanted is the one that writes carry's caught failing example, its
-// second record, at the commit that it was planted on, with no planted_on and no fault path.
+// out; caughtFailingExampleUnplanted is the one that writes each caught failing example of carry at
+// the commit that it was planted on, with no planted_on and no fault path, so that no record of the
+// scenario says where a step planted a fault.
 func lastPlantedOnLeftOut() treeEdit {
 	return func(v any) any {
 		results := v.([]any)
@@ -445,10 +462,15 @@ func lastPlantedOnLeftOut() treeEdit {
 
 func caughtFailingExampleUnplanted() treeEdit {
 	return func(v any) any {
-		fault := v.([]any)[1].(map[string]any)
-		fault["commit"] = fault["planted_on"]
-		delete(fault, "planted_on")
-		delete(fault, "fault_paths")
+		for _, r := range v.([]any) {
+			fault := r.(map[string]any)
+			if fault["kind"] != "failing_example" {
+				continue
+			}
+			fault["commit"] = fault["planted_on"]
+			delete(fault, "planted_on")
+			delete(fault, "fault_paths")
+		}
 		return v
 	}
 }
@@ -665,19 +687,25 @@ func TestAsWritesACheckOfEachKind(t *testing.T) {
 					t.Fatalf("%s: no run of %s", name, id)
 				}
 				if subject == SubjectCode {
-					want := Result{Commit: "c1"}
-					if procedure == ProcedureProgram {
-						want = Result{Commit: "f1", PlantedOn: "c1", FaultPaths: []string{"packages/envoy/cmd/listener/main.go"}}
-					}
+					// A scenario can hold a failing example of the check at each of its commits, so each
+					// record is read by its shape: a program check's names the commit that the step
+					// planted its fault on, another commit of its own, which CI tested, and the fault's
+					// path; a query's or an agent's names its own commit alone.
+					const faultPath = "packages/envoy/cmd/listener/main.go"
 					faults := 0
 					for i, r := range s.Results {
 						if r.Check != id || r.Kind != ResultFailingExample {
 							continue
 						}
 						faults++
-						if r.Commit != want.Commit || r.PlantedOn != want.PlantedOn || !slices.Equal(r.FaultPaths, want.FaultPaths) {
-							t.Errorf("%s: result %d, a failing example, reads the commit %q, planted_on %q and the fault paths %q, want %q, %q and %q",
-								name, i+1, r.Commit, r.PlantedOn, r.FaultPaths, want.Commit, want.PlantedOn, want.FaultPaths)
+						read, want := r.PlantedOn == "" && r.Commit != "" && len(r.FaultPaths) == 0, "its own commit alone"
+						if procedure == ProcedureProgram {
+							read = r.PlantedOn != "" && r.Commit != "" && r.Commit != r.PlantedOn && slices.Equal(r.FaultPaths, []string{faultPath})
+							want = "the commit of its fault, another commit of its own and the fault's path"
+						}
+						if !read {
+							t.Errorf("%s: result %d, a failing example, reads the commit %q, planted_on %q and the fault paths %q; want %s",
+								name, i+1, r.Commit, r.PlantedOn, r.FaultPaths, want)
 						}
 					}
 					if faults == 0 {

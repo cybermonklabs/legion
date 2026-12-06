@@ -26,10 +26,14 @@ import (
 
 // newWorkflowHarness serves the daemon's routes with the workflow of cfg deciding every fact they
 // apply, over a real Postgres and the GitHub stand-in a completing implementer reads, and with the
-// workflow's own table of which role works each phase (workflow.RoleFor) and its own rules of a
-// wait and a hold (workflow.WaitStandsNow, workflow.HoldsNow), as the daemon wires them.
-// It answers the engine the test applies its own facts with — a settlement, a status a person set,
-// a failed claim — and the recorder of every fact the routes applied.
+// workflow's own rules of a wait and a hold (workflow.WaitStandsNow, workflow.HoldsNow), as the
+// daemon wires them. The server takes no table of which role works each phase: a route reads the
+// role that works an issue from the record, as a running step of that role at the phase the
+// issue stands in (record.Issue.RunsAt).
+// The workflow judges sign_off and close_root before they write in Dispatch (Options.Acceptance),
+// as the daemon wires it too. It answers the engine the test applies its own facts with — a
+// settlement, a status a person set, a failed claim — and the recorder of every fact the routes
+// applied.
 func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.Engine, *factRecorder) {
 	t.Helper()
 	h := newHarness(t)
@@ -41,8 +45,9 @@ func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.
 		Steps:      cfg.Steps,
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
-		Handlers: []intake.Handler{engine, facts}, Dispatch: h.handoffs, RoleFor: workflow.RoleFor,
+		Handlers: []intake.Handler{engine, facts}, Dispatch: h.handoffs,
 		WaitStands: workflow.WaitStandsNow, Holds: workflow.HoldsNow,
+		Acceptance: engine, AcceptanceRetryWait: time.Millisecond,
 		Tokens: handoffTokens{}, GitHubAPI: github.url,
 	}).Handler
 	return h, engine, facts

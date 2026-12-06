@@ -104,14 +104,14 @@ func TestNoRowHoldsNoMergerUnderAGatedStepNobodyRegistered(t *testing.T) {
 	}
 
 	r.releasesAt(time.Now().UTC().Add(time.Minute))
-	armed := openBackstops(t, r.pool, r.issue.Key)
+	armed := openWaitBackstops(t, r.pool, r.issue.Key)
 	if len(armed) != 1 || armed[0].role != claim.RoleMerger {
 		t.Fatalf("the backstops after the release = %+v, want the merger's one", armed)
 	}
 	if resumes := r.backstopsFired(armed[0].dueAt); len(resumes) != 1 || resumes[0] != "merger:"+pods.WakeBackstop {
 		t.Fatalf("the pod resumes once the backstop came due = %v, want the merger's backstop taken", resumes)
 	}
-	if left := openBackstops(t, r.pool, r.issue.Key); len(left) != 0 {
+	if left := openWaitBackstops(t, r.pool, r.issue.Key); len(left) != 0 {
 		t.Fatalf("the backstops once the wake tick ran = %+v, want none left unfired", left)
 	}
 	r.drainAt(armed[0].dueAt, record.OutboxKindSupervise)
@@ -245,14 +245,14 @@ func (r *waitDeliveryRig) applies(id string, fact intake.Fact) {
 
 // owed is what the rig's claim's own session is told it owes now, asked over the daemon's owed
 // route (`POST /legion/v1/claims/owed`) with the session and the secret its registration holds.
-// The rig's API is built without the three rules the owed route needs, so the route is served here
-// over the rig's own supervisor, store and steps, with the three rules the daemon hands the route
-// (daemon.go's api.Options: RoleFor, WaitStands and Holds).
+// The rig's API is built without the two predicates the owed route needs, so the route is served
+// here over the rig's own supervisor, store and steps, with the daemon's predicates
+// (daemon.go's api.Options: WaitStands and Holds).
 func (r *waitDeliveryRig) owed() api.OwedResponse {
 	r.t.Helper()
 	handler := api.NewServer("127.0.0.1", 0, api.Options{Steps: r.w.gatedSteps, Supervisor: r.sup, Project: "legion",
 		DispatchProject: r.issue.Project, Pool: r.pool, Record: r.records, Log: r.log,
-		RoleFor: phase.RoleFor, WaitStands: workflow.WaitStandsNow, Holds: workflow.HoldsNow}).Handler
+		WaitStands: workflow.WaitStandsNow, Holds: workflow.HoldsNow}).Handler
 	encoded, err := json.Marshal(api.OwedRequest{ClaimToken: r.token, SessionID: waitingSession, Secret: waitingSecret})
 	if err != nil {
 		r.t.Fatalf("encode the owed question: %v", err)

@@ -3,6 +3,7 @@ package record
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -201,7 +202,7 @@ func TestTheClaimReadCarriesTheClaimsSessionAndItsWaitWithNoEnd(t *testing.T) {
 	if err := st.PutClaim(ctx, held); err != nil {
 		t.Fatalf("record the implementer's claim: %v", err)
 	}
-	key := RoleRunKey{Token: first.Token, Issue: first.Issue, Role: first.Role, Generation: first.Generation}
+	key := RunKey(first.Token, Issue{Key: first.Issue, Tree: "LEGION-208", Generation: first.Generation}, first.Role)
 	read := func(t *testing.T, want *ClaimWait, when string) {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {
@@ -384,5 +385,87 @@ func TestStaleWaitsReadsOnlyTheWaitsWhoseRecordMovedUnderThem(t *testing.T) {
 		if run := reading.Run(); run.Claim == nil || run.Claim.Wait != reading.Claim.Wait {
 			t.Errorf("the run of %s = %+v, want the reading's claim", wait.ID, run)
 		}
+	}
+}
+
+// Planned work can stop belonging to a waiting role without moving the issue's phase. The
+// reconciler must see each such wait, with the same running-step hydration as Issue. A planned
+// wait that still stands is absent, even when an older phases row of its role completed.
+func TestStaleWaitsReadsAPlannedWaitWhenItsRoleStopsWithoutAPhaseMove(t *testing.T) {
+	t.Parallel()
+	for _, change := range []struct {
+		name  string
+		apply func(context.Context, pgx.Tx, *Postgres) error
+	}{
+		{"its task is held", func(ctx context.Context, tx pgx.Tx, records *Postgres) error {
+			return records.HoldTask(ctx, tx, "LEGION-209", 3, "a", HoldEscalated)
+		}},
+		{"its task is stopped", func(ctx context.Context, tx pgx.Tx, records *Postgres) error {
+			return records.StopTask(ctx, tx, "LEGION-209", 3, "a", "the task stopped")
+		}},
+		{"its step waits for its agent", func(ctx context.Context, tx pgx.Tx, records *Postgres) error {
+			return records.SetStepWait(ctx, tx, "LEGION-209", 3, "a", StepWaitAgent, new(waitDeclaredAt.Add(time.Minute)))
+		}},
+		{"its task moves to another role", func(ctx context.Context, tx pgx.Tx, records *Postgres) error {
+			return records.MoveTask(ctx, tx, "LEGION-209", 3, "a", TaskPlace{Kind: PlaceStep, Position: 2}, TaskRunning)
+		}},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			ctx := context.Background()
+			st := migratedStore(t)
+			records := NewStore()
+			wait := implementerWait("wait-planned", 0)
+			must(t, st.PutClaim(ctx, supervise.Claim{Token: wait.Token, Project: wait.Project, Tree: wait.Issue,
+				Issue: wait.Issue, Role: wait.Role, Generation: 1, State: supervise.StateIdle, Session: wait.Session}))
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.PutIssue(ctx, tx, Issue{Key: wait.Issue, Tree: wait.Issue, Project: "LEGION", Title: wait.Issue,
+					Phase: wait.Phase, Generation: wait.Generation, Status: "in_progress", Rank: "U", HandedOver: true,
+					Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}))
+				must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: wait.Issue, Role: wait.Role, Claim: wait.Token, Entry: 4}))
+				must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: wait.Issue, Role: wait.Role, StepTask: "earlier", StepPlace: 1,
+					Entry: 3, CompletedAt: waitDeclaredAt.Add(-time.Minute)}))
+				version := PlanVersion{Issue: wait.Issue, Generation: 3, Source: PlanSourceDefault, GivenAt: waitDeclaredAt}
+				tasks := []PlanTask{
+					{Issue: wait.Issue, Generation: 3, Task: "a", BlockText: "Implement, then review.", State: TaskWaiting},
+					{Issue: wait.Issue, Generation: 3, Task: "b", BlockText: "Test independently.", State: TaskWaiting},
+				}
+				steps := []PlanStep{
+					{Issue: wait.Issue, Generation: 3, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+					{Issue: wait.Issue, Generation: 3, Task: "a", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"},
+					{Issue: wait.Issue, Generation: 3, Task: "b", Position: 1, Role: "tester", Type: "testing", Agent: "tester"},
+				}
+				must(t, records.PutPlan(ctx, tx, version, tasks, steps))
+				for _, task := range []string{"a", "b"} {
+					must(t, records.MoveTask(ctx, tx, wait.Issue, 3, task, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
+				}
+				_, err := records.DeclareWait(ctx, tx, wait)
+				must(t, err)
+				readings, err := records.StaleWaits(ctx, tx, wait.Project)
+				must(t, err)
+				if len(readings) != 0 {
+					t.Fatalf("an unchanged planned wait reads stale: %+v", readings)
+				}
+			})
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, change.apply(ctx, tx, records))
+				current, err := records.Issue(ctx, tx, wait.Issue)
+				must(t, err)
+				if current == nil || current.Phase != wait.Phase {
+					t.Fatalf("the task change moved the issue's phase: %+v, want %s unchanged", current, wait.Phase)
+				}
+				readings, err := records.StaleWaits(ctx, tx, wait.Project)
+				must(t, err)
+				if len(readings) != 1 || readings[0].Claim.Wait.ID != wait.ID {
+					t.Fatalf("the stale waits after the task change = %+v, want %s alone", readings, wait.ID)
+				}
+				got := readings[0]
+				if !slices.Equal(got.Issue.Running, current.Running) {
+					t.Errorf("the stale wait's running steps = %+v, want Issue's %+v", got.Issue.Running, current.Running)
+				}
+				if got.Row.Entry != 4 || !got.Row.CompletedAt.IsZero() {
+					t.Errorf("the stale wait reads phases row %+v, want the current entry 4 with no completion", got.Row)
+				}
+			})
+		})
 	}
 }

@@ -36,7 +36,7 @@ func resultsOnlyToken(jkt, project string) ciphertoken.Introspection {
 		Scope:        ciphertoken.ScopeResults,
 		CI: &ciphertoken.CIRun{
 			Repository: "example-org/example-repo", WorkflowRef: "example-org/example-repo/.github/workflows/ci-results.yaml@refs/heads/topic",
-			Ref: "refs/heads/topic", SHA: "0123456789abcdef0123456789abcdef01234567", EventName: "push",
+			Ref: "refs/heads/topic", SHA: "0123456789abcdef0123456789abcdef01234567", JobWorkflowSHA: "0123456789abcdef0123456789abcdef01234567", EventName: "push",
 			RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97",
 		},
 		ExpiresAt:  time.Now().Add(time.Hour).Unix(),
@@ -233,11 +233,13 @@ func walkTheMountedServerWith(t *testing.T, token limitedToken) {
 // TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler: a results token
 // reaches the handler of the one row the results list names and of no other row, and no socket.
 func TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler(t *testing.T) {
+	t.Parallel()
 	walkEveryChainWith(t, resultsLimitedToken())
 }
 
 // TestTheMountedServerServesAResultsTokenOnTheResultsListAlone: the mounted server answers a
 // results token 403 RESULTS_ONLY_TOKEN on every row but the listed one, whose handler answers it.
 func TestTheMountedServerServesAResultsTokenOnTheResultsListAlone(t *testing.T) {
+	t.Parallel()
 	walkTheMountedServerWith(t, resultsLimitedToken())
 }

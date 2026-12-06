@@ -29,8 +29,13 @@ type silentRun struct {
 	now   time.Time
 }
 
-// answer is the rule's answer for this run.
+// answer is the rule's answer for this run. The issue has no plan rows, so a run that names no
+// running steps reads the one the store reads with such an issue (record.RunningOf), at the phase
+// the run's change left it in.
 func (s silentRun) answer() bool {
+	if s.issue.Running == nil {
+		s.issue.Running = record.RunningOf(s.issue, false, nil)
+	}
 	return SilentPhaseWorker(s.issue, s.root, s.gate, s.role, s.run, s.row, s.bound, s.now)
 }
 
@@ -205,7 +210,7 @@ func TestASilentPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskWhoseLastStepPass
 		{
 			name: "it is the merger of an issue in merging, and the only gated step not approved has no row, which holds no merger",
 			change: func(s *silentRun) {
-				mergingUnder(s, record.TreeGate{Steps: []record.DesignStep{record.DesignStepSpec, record.DesignStepDecisions},
+				mergingUnder(s, record.TreeGate{Steps: []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria},
 					Rows: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: openSpecGate(s.root.Key).Rows[record.DesignStepSpec]}})
 			},
 			want: true,

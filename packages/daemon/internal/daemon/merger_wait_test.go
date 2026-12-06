@@ -93,7 +93,7 @@ func TestTheDesignGatesClosingEndsAMergersWaitWithALiveOrAReleasedPod(t *testing
 		released := time.Now().UTC().Add(time.Minute)
 		r.releasesAt(released)
 		r.wantStanding()
-		if armed := openBackstops(t, r.pool, r.issue.Key); len(armed) != 0 {
+		if armed := openWaitBackstops(t, r.pool, r.issue.Key); len(armed) != 0 {
 			t.Fatalf("the backstops after the release of the waiting merger = %+v, want none", armed)
 		}
 		sent, told := len(r.prompts()), len(r.roleTopicMessages())
@@ -112,11 +112,11 @@ func TestTheDesignGatesClosingEndsAMergersWaitWithALiveOrAReleasedPod(t *testing
 
 		again := released.Add(2 * time.Minute)
 		r.releasesAt(again)
-		if armed := openBackstops(t, r.pool, r.issue.Key); len(armed) != 1 {
+		if armed := openWaitBackstops(t, r.pool, r.issue.Key); len(armed) != 1 {
 			t.Fatalf("the backstops after the release during the hold = %+v, want the merger's one: its wait has ended", armed)
 		}
 		r.opensTheGate()
-		if armed := openBackstops(t, r.pool, r.issue.Key); len(armed) != 0 {
+		if armed := openWaitBackstops(t, r.pool, r.issue.Key); len(armed) != 0 {
 			t.Fatalf("the backstops after the opening = %+v, want none: the opening's delivery is the merger's one task for it", armed)
 		}
 		if resumes := r.resumes(); len(resumes) != 2 || resumes[1] != "merger:"+pods.WakeDesignGate {

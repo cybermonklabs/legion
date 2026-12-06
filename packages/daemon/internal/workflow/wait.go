@@ -90,7 +90,7 @@ func WaitEndNewWork(delivery string) string { return "new work: delivery " + del
 //   - the claim has a wait row with no end;
 //   - the role's phases row records no completion (record.PhaseRow.CompletedAt);
 //   - the issue stands in the wait's phase;
-//   - that phase is the wait's role's to work (OpenPhaseRole);
+//   - the issue has a running step of the wait's role that takes work (readyStep);
 //   - the issue is in the workflow (record.InWorkflow), and its tree root does not linger;
 //   - the issue runs the generation the wait was declared in, and the role's phases row is on
 //     the entry it was on at the declaration;
@@ -122,12 +122,13 @@ func WaitEndCause(issue, root record.Issue, row record.PhaseRow, run record.Role
 	if wait == nil {
 		return ""
 	}
-	switch working := OpenPhaseRole(issue.Phase); {
+	_, working := readyStep(issue, wait.Role)
+	switch {
 	case !row.CompletedAt.IsZero():
 		return WaitEndCompleted
 	case issue.Phase != wait.Phase:
 		return WaitEndPhaseMoved(issue.Phase)
-	case working == "" || working != wait.Role:
+	case !working:
 		return WaitEndAnotherRolesPhase
 	case !record.InWorkflow(issue):
 		return WaitEndLeftWorkflow
@@ -228,10 +229,10 @@ func StandingWaitsNow(ctx context.Context, tx pgx.Tx, store record.Store, projec
 	if err != nil || len(unended) == 0 {
 		return nil, err
 	}
-	keys := make([]record.RoleRunKey, len(unended))
+	keys := make([]waitKey, len(unended))
 	waiting := make(map[claim.Token]struct{}, len(unended))
 	for i, wait := range unended {
-		keys[i] = record.RoleRunKey{Token: wait.Token, Issue: wait.Issue, Role: wait.Role, Generation: wait.Generation}
+		keys[i] = waitKey{token: wait.Token, issue: wait.Issue, role: wait.Role}
 		waiting[wait.Token] = struct{}{}
 	}
 	terms, err := readWaitTermsOf(ctx, tx, store, project, steps, keys, waiting)
@@ -262,6 +263,14 @@ func (w waitTerms) stands() (record.ClaimWait, bool) {
 }
 
 func (w waitTerms) cause() string { return WaitEndCause(w.issue, w.root, w.row, w.run, w.gate) }
+
+// waitKey names one claim whose wait terms readWaitTermsOf reads: the claim's token, its issue and
+// its role.
+type waitKey struct {
+	token claim.Token
+	issue string
+	role  claim.Role
+}
 
 // readWaitTerms reads, in tx, the terms of the wait of held, a claim with a wait row that has no
 // end (waitingClaim): its issue and the issue's tree root (issueAndRoot), then the rest
@@ -322,15 +331,15 @@ func readClaimTerms(ctx context.Context, tx pgx.Tx, store record.Store, steps []
 // other reader of the hold judges it (heldMergers). project is the Dispatch project the keys'
 // issues are of, and steps the steps the deployment gates.
 func readWaitTermsOf(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
-	keys []record.RoleRunKey, waiting map[claim.Token]struct{},
+	keys []waitKey, waiting map[claim.Token]struct{},
 ) (map[claim.Token]waitTerms, error) {
 	var issueKeys, waitingIssues []string
 	var waitingTokens []claim.Token
 	for _, key := range keys {
-		issueKeys = append(issueKeys, key.Issue)
-		if _, waits := waiting[key.Token]; waits {
-			waitingIssues = append(waitingIssues, key.Issue)
-			waitingTokens = append(waitingTokens, key.Token)
+		issueKeys = append(issueKeys, key.issue)
+		if _, waits := waiting[key.token]; waits {
+			waitingIssues = append(waitingIssues, key.issue)
+			waitingTokens = append(waitingTokens, key.token)
 		}
 	}
 	issues, err := store.IssuesOf(ctx, tx, project, issueKeys)
@@ -369,18 +378,18 @@ func readWaitTermsOf(ctx context.Context, tx pgx.Tx, store record.Store, project
 	}
 	terms := make(map[claim.Token]waitTerms, len(keys))
 	for _, key := range keys {
-		issue, found := byKey[key.Issue]
+		issue, found := byKey[key.issue]
 		if !found {
 			continue
 		}
 		gate := record.TreeGate{Steps: steps, Rows: gates[issue.Tree]}
 		root, recorded := byKey[issue.Tree]
 		if !recorded {
-			terms[key.Token] = waitTerms{issue: issue, gate: gate}
+			terms[key.token] = waitTerms{issue: issue, gate: gate}
 			continue
 		}
-		terms[key.Token] = waitTerms{issue: issue, root: root, row: record.PhaseRowOf(phases[key.Issue], key.Role),
-			run: record.RoleRun{Claim: claims[key.Token]}, gate: gate}
+		terms[key.token] = waitTerms{issue: issue, root: root, row: record.PhaseRowOf(phases[key.issue], key.role),
+			run: record.RoleRun{Claim: claims[key.token]}, gate: gate}
 	}
 	return terms, nil
 }
@@ -517,7 +526,7 @@ func aheadWords(d time.Duration) string {
 // row that holds it; every other term is WAIT_NOT_OPEN_PHASE. session is the session the record
 // says the claim runs now.
 func recordRefusal(cause string, issue record.Issue, gate record.TreeGate, fact intake.WaitDeclared, session string) *intake.Refusal {
-	working := OpenPhaseRole(issue.Phase)
+	workers := OpenWorkers(issue)
 	switch {
 	case cause == WaitEndDesignGateClosed:
 		closed, _ := HeldByDesignGate(issue, fact.Role, gate)
@@ -530,10 +539,10 @@ func recordRefusal(cause string, issue record.Issue, gate record.TreeGate, fact 
 		return notOpenPhase(fmt.Sprintf("the %s's phases row of %s records the completion of its phase", fact.Role, issue.Key))
 	case cause == WaitEndAnotherRolesPhase && issue.Phase == phase.Done:
 		return notOpenPhase(fmt.Sprintf("%s is done, so no phase of it is open, and a look of its production check is no phase", issue.Key))
-	case cause == WaitEndAnotherRolesPhase && working == "":
+	case cause == WaitEndAnotherRolesPhase && len(workers) == 0:
 		return notOpenPhase(fmt.Sprintf("%s stands in %s, which no phase worker works", issue.Key, issue.Phase))
 	case cause == WaitEndAnotherRolesPhase:
-		return notOpenPhase(fmt.Sprintf("%s stands in %s, which is the %s's phase, not the %s's", issue.Key, issue.Phase, working, fact.Role))
+		return notOpenPhase(fmt.Sprintf("%s stands in %s, which is the %s's phase, not the %s's", issue.Key, issue.Phase, workers[0], fact.Role))
 	case cause == WaitEndLeftWorkflow:
 		return notOpenPhase(fmt.Sprintf("%s is out of the workflow (Dispatch status %s)", issue.Key, issue.Status))
 	case cause == WaitEndTreeLingers:
@@ -805,15 +814,17 @@ func waitTimeTask(wait record.ClaimWait) string {
 
 // wakeEndsWait is whether a wake of kind ends the wait of the claim it brings back: R3's third
 // end names a wake of the claim's released pod whose cause is a CI settlement (pods.WakeChecks), a
-// message to its role (pods.WakeRoleMessage) or a message to its session (pods.WakeAgentMessage),
-// each news the worker may wait on. The backstop's wake (pods.WakeBackstop) ends none: it is the
-// release's own timer, not news that reached the worker. Nor does the wake of a wait's time
-// (pods.WakeWaitTime): its fact ended the wait before it woke the pod (waitDue), so there is no
-// wait left for the wake to end. A delivery's wake (pods.WakeDelivery) is no wake of
-// wakeReleased's: the delivery resumes the claim itself, and is judged at its send as any task is.
+// message to its role (pods.WakeRoleMessage), a message to its session (pods.WakeAgentMessage) or
+// a message on a topic its session follows (pods.WakeFollowedTopic), each news the worker may wait
+// on: a message that reaches the worker on a topic it follows is news as a role message is. The
+// backstop's wake (pods.WakeBackstop) ends none: it is the release's own timer, not news
+// that reached the worker. Nor does the wake of a wait's time (pods.WakeWaitTime): its fact ended
+// the wait before it woke the pod (waitDue), so there is no wait left for the wake to end. A
+// delivery's wake (pods.WakeDelivery) is no wake of wakeReleased's: the delivery resumes the claim
+// itself, and is judged at its send as any task is.
 func wakeEndsWait(kind string) bool {
 	switch kind {
-	case pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage:
+	case pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic:
 		return true
 	default:
 		return false

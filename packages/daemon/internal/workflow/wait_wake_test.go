@@ -13,10 +13,10 @@ import (
 // wakeWaitID is the id of the wait the wake rig's implementer declared before its pod was released.
 const wakeWaitID = "wait-legion-208-implementer"
 
-// waits is the wait readings of the wait tests (waitRig) over the wake rig's database, engine and
-// log: what claim_waits holds of a wait, whether it stands, and the `wait: ended` lines.
-func (rig wakeRig) waits(t *testing.T) *waitRig {
-	return &waitRig{t: t, pool: rig.pool, engine: rig.engine, logs: rig.logged}
+// waits is the wait readings of the wait tests (declaredWaitRig) over the wake rig's database,
+// engine and log: what claim_waits holds of a wait, whether it stands, and the `wait: ended` lines.
+func (rig wakeRig) waits(t *testing.T) *declaredWaitRig {
+	return &declaredWaitRig{t: t, pool: rig.pool, engine: rig.engine, logs: rig.logged}
 }
 
 // declareWait records the wait the rig's implementer declared in its session before the release
@@ -42,10 +42,11 @@ func (rig wakeRig) declareWait(t *testing.T) record.ClaimWait {
 // A wake of the claim's released pod whose cause is news ends the claim's wait in the wake's own
 // transaction, before its start row is queued (dispatch://INFRA-2040 R3's third end): a CI
 // settlement on the head of its pull request (pods.WakeChecks), a message published to its role
-// topic (pods.WakeRoleMessage) and a message sent to its session (pods.WakeAgentMessage). The
-// cause names the wake and its detail, the end names the wake's fact and is written at the
-// engine's now, and the end is logged. The wake's start row is queued all the same, so its task is
-// delivered once the role is back, and no wait holds it.
+// topic (pods.WakeRoleMessage), a message published on a topic its session follows
+// (pods.WakeFollowedTopic), which is news as a role message is, and a message sent to its session
+// (pods.WakeAgentMessage). The cause names the wake and its detail, the end names the wake's fact
+// and is written at the engine's now, and the end is logged. The wake's start row is queued all
+// the same, so its task is delivered once the role is back, and no wait holds it.
 //
 // The backstop's wake (pods.WakeBackstop) is the release's own timer, not news, and leaves the
 // wait standing; its start row is queued as before. pods.WakeDelivery is no wake of
@@ -75,6 +76,15 @@ func TestAWakeForNewsEndsTheWaitAndItsTaskIsQueued(t *testing.T) {
 			},
 			cause: func(t *testing.T) string { return "woken: role_message " + string(wakeToken(t, claim.RoleImplementer)) },
 			names: []string{"role topic"},
+		},
+		{
+			name: "a message on a topic the session follows", id: "followed-topic", kind: pods.WakeFollowedTopic,
+			fact: func(*testing.T, wakeRig) intake.Fact {
+				return intake.ListenerWake{Kind: intake.ListenerWakeFollowed, Session: "session-implementer", Topic: "notifications.team_x",
+					At: wakeAt, Report: "report-3"}
+			},
+			cause: func(*testing.T) string { return "woken: followed_topic notifications.team_x" },
+			names: []string{"notifications.team_x", "a topic your session follows"},
 		},
 		{
 			name: "a message to the session", id: "agent-message", kind: pods.WakeAgentMessage,

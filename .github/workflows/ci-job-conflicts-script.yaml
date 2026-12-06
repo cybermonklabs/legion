@@ -24,7 +24,11 @@ jobs:
   conflicts-script:
     runs-on: ubuntu-24.04-arm
     env:
-      JOB_TIMEOUT_MINUTES: 360 # GitHub's default timeout-minutes, which this job keeps, for gh-read.sh's wait
+      # GitHub's default timeout-minutes, which this job keeps, for gh-read.sh's wait. It is more
+      # than twice the job read as the test step's bound below is read: green job 143029919332
+      # (run 46755317678) took 39 s, which at the 65 times of failed job 143022563965 (run
+      # 46753311702) is 42 min, and the 40 rows each at that bound would be 67 min.
+      JOB_TIMEOUT_MINUTES: 360
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,8 +41,14 @@ jobs:
       # scripts/conflicts is no workspace; the root package pins its TypeScript and Bun types.
       - name: Typecheck the conflict measurement script
         run: bunx tsc --noEmit -p scripts/conflicts
+      # Each row's bound is bun's --timeout, in ms. The slowest row of green job 143029919332 (run
+      # 46755317678) took 742 ms (`fix states > classify M1 against a fix after, at, and before its
+      # upstream parent`). On the runner of failed job 143022563965 (run 46753311702) each row that
+      # runs git took 6.7 to 65 times its green time (`GitRepo > isAncestor answers for present
+      # commits and throws for a missing one`: 77 ms, then killed at bun's default of 5,000 ms),
+      # and the rows that run no git took the same time. Twice 65 times 742 ms is 96.5 s.
       - name: Test the conflict measurement script
-        run: .github/scripts/bun_test_run.py scripts-conflicts bun test scripts/conflicts
+        run: .github/scripts/bun_test_run.py scripts-conflicts bun test --timeout 100000 scripts/conflicts
 
       - name: Keep the bun test reports
         if: always()

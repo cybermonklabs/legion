@@ -52,9 +52,8 @@ func newWaitHarness(t *testing.T) *waitHarness {
 }
 
 // newWaitHarnessGating is the wait harness under a deployment that gates steps. Its daemon knows
-// which role works each phase (workflow.RoleFor) and the rules of a wait and a hold
-// (workflow.WaitStandsNow, workflow.HoldsNow), as the daemon wires them, so the owed route answers
-// beside the wait routes.
+// the rules of a wait and a hold (workflow.WaitStandsNow, workflow.HoldsNow), as the daemon wires
+// them, so the owed route answers beside the wait routes.
 func newWaitHarnessGating(t *testing.T, steps []record.DesignStep) *waitHarness {
 	t.Helper()
 	h := newHarness(t)
@@ -68,7 +67,7 @@ func newWaitHarnessGating(t *testing.T, steps []record.DesignStep) *waitHarness 
 		Steps:      steps,
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Pool: h.store.Pool(), Record: records, PluginRelaunchable: true,
-		Handlers: w.handlers(), Log: log, Now: func() time.Time { return waitNow }, RoleFor: workflow.RoleFor,
+		Handlers: w.handlers(), Log: log, Now: func() time.Time { return waitNow },
 		WaitStands: workflow.WaitStandsNow, Holds: workflow.HoldsNow,
 	}).Handler
 	return w

@@ -48,7 +48,9 @@ import { configuredValue } from "./claude-session"
  * the provider refusing the turn: it earns no continuation, since the host would turn one into
  * another turn at once and the provider would refuse that one the same way. It does arm one
  * timer, because the task that refused turn carried ended with it and nothing else would wake
- * this worker, so a single transient refusal would otherwise leave the issue idle. What stops
+ * this worker, so a single transient refusal would otherwise leave the issue idle; while a
+ * declared wait, the design gate's hold or the update wait stands, the daemon is what wakes the
+ * worker, and it arms none (`src/phase-reminder.ts` in `@legion/pi-shared`). What stops
  * the reminding for good is the runner's owed check: once the daemon has failed this role's
  * claim it answers that the claim owes nothing, and every reminder is dropped. The bridge reports
  * each turn's outcome to the daemon, with the status Claude Code named, and marks a turn no prompt
@@ -133,7 +135,6 @@ function backgroundWorkRunning(tasks: string | undefined): boolean {
   return list.success && list.data.some((task) => task.status === "running")
 }
 
-/** The tool as `tools/list` declares it. */
 export function phaseHookToolDefinition() {
   return {
     name: PHASE_HOOK_TOOL_NAME,
@@ -238,8 +239,6 @@ export function phaseStallFile(configDir: string, sessionID: string): string {
   return join(configDir, `legion-phase-stall-${sessionID}.json`)
 }
 
-/** `PhaseReminderLog` over the pane's own log (`logLegion`, `./legion-claim`): one line each,
- * with its context as JSON. */
 export function paneReminderLog(write: (line: string) => void): PhaseReminderLog {
   const line = (level: string, message: string, context?: Record<string, unknown>): void => {
     write(
@@ -293,22 +292,18 @@ export interface BackgroundReading {
    * reading of another generation describes a process the launch replaced, and no task of that
    * process outlives it. */
   readonly generation: number
-  /** Whether that launch's last turn end left background work of its own running. */
   readonly backgroundWork: boolean
   /** Whether a tool has run since that turn end, the worker's or a subagent's: a tool call may
    * have started a background task that only the next `Stop` can see. */
   readonly toolSince: boolean
 }
 
-/** `BackgroundReading` as the file holds it: a key of any other shape is no reading. */
 const recordedBackgroundReading = z.object({
   generation: z.number().int(),
   backgroundWork: z.boolean(),
   toolSince: z.boolean(),
 })
 
-/** A file this session holds no record in: a fresh session, an unreadable one, or one written by
- * a build whose state this one does not know. */
 const NO_RECORD: PhaseStallRecord = {
   entry: undefined,
   recreatedNoticeSent: false,
@@ -412,20 +407,11 @@ export function writePhaseStallRecord(
   }
 }
 
-/**
- * The endpoint the pane's `legion_phase_hook` tool calls, over this session's own record, which is
- * restored here before any hook can be answered.
- */
 export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint {
   const limits = stallLimits(deps.env, deps.log, configuredValue(deps.env["LEGION_ROLE"]))
   const restored = readPhaseStallRecord(deps.stateFile, deps.log)
-  // The machine's entry and this host's own keys are one record, so the last entry written is
-  // kept for the writes the notice and the background reading make.
   let entry: PhaseStallEntry = restored.entry ?? { state: "active", count: 0, reported: false }
   let recreatedNoticeSent = restored.recreatedNoticeSent
-  /** The last background reading written to the record (`BackgroundReading`), of this launch or
-   * of the one before it: `readingOf` tells which. Undefined while none says anything
-   * (`keepReading`). */
   let reading = restored.backgroundReading
   const saveRecord = (next: PhaseStallEntry): void => {
     entry = next
@@ -446,8 +432,6 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     saveRecord(entry)
   }
 
-  /** The one timer this server has armed, or undefined when none is. One at a time: arming the
-   * next drops it, and so does the server's `stop`. */
   let timer: ReturnType<typeof setTimeout> | undefined
   const dropTimer = (): void => {
     if (timer === undefined) return
@@ -719,7 +703,8 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
           // worker said ("Hooks reference", code.claude.com/docs/en/hooks). So this is the provider
           // refusing the turn, and the machine takes it as one: it earns no continuation, because
           // the next turn would be refused the same way, and one timer, because nothing else would
-          // wake this worker once the task that turn carried ended with it. What ends the reminding
+          // wake this worker once the task that turn carried ended with it (none while a declared
+          // wait, the design gate's hold or the update wait stands). What ends the reminding
           // is the daemon failing the claim, after which the timer's own owed check is answered
           // that the claim owes nothing: it fails one at once for a refusal whose status cannot
           // clear, the status the bridge reports beside the turn's outcome, a reminder's own turn

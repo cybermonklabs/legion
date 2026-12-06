@@ -57,12 +57,12 @@ func (c *statementCount) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBa
 func (*statementCount) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // serveOwedOver has h's server read the records through records over pool, with the workflow's
-// table of which role works each phase (workflow.RoleFor) and its rules for a wait and a hold
-// (workflow.WaitStandsNow, workflow.HoldsNow), as the daemon wires the owed route.
+// rules for a wait and a hold (workflow.WaitStandsNow, workflow.HoldsNow), as the daemon wires the
+// owed route.
 func serveOwedOver(h *harness, pool *store.Pool, records record.Store) {
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Pool: pool, Record: records, RoleFor: workflow.RoleFor,
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Pool: pool, Record: records,
 		WaitStands: workflow.WaitStandsNow, Holds: workflow.HoldsNow,
 	}).Handler
 }

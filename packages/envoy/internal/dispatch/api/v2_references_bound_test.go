@@ -13,6 +13,8 @@ import (
 // is locked in another connection, so the read waits however fast it would run; the read before
 // the lock answers 200.
 func TestV2IssueReferencesRefuseAtTheClosureBound(t *testing.T) {
+	// Not parallel: it holds the read to a wall-clock budget, the route's 2 s
+	// (referencesClosureBound), which the package's parallel tests would share the machine with.
 	handler, database := newTestHandlerWithStore(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")

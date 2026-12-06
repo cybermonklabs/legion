@@ -103,16 +103,16 @@ func clearOutbox(t *testing.T, pool *pgxpool.Pool) {
 }
 
 // The tick leaves out a merger the closed design gate holds (R1), and names it once the gate
-// opens. The deployment gates the spec and the decisions. Three roots stand in merging, each with
+// opens. The deployment gates the spec and the criteria. Three roots stand in merging, each with
 // its merger up between turns and quiet for two hours, past the bound: LEGION-780's spec row is
-// unapproved, which holds its merger; LEGION-790's spec is approved and its decisions have no row,
+// unapproved, which holds its merger; LEGION-790's spec is approved and its criteria have no row,
 // a gated step with no row, which holds no merger although the tree's gate reads closed; and
 // LEGION-785's merger has reported background work standing past its own bound under the same
 // unapproved spec. The tick names LEGION-790 alone; once LEGION-780's and LEGION-785's specs are
 // approved, the next tick names all three.
 func TestTheControllerTickLeavesOutAMergerTheDesignGateHolds(t *testing.T) {
 	pool := migratedPool(t)
-	admission := newAdmissionWithSteps(t, 3, []record.DesignStep{record.DesignStepSpec, record.DesignStepDecisions},
+	admission := newAdmissionWithSteps(t, 3, []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria},
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 	admission.UseWorkerSilence(silenceBound, backgroundBound)
 	registerController(t, pool)
@@ -206,7 +206,7 @@ func TestAWaitOrAHoldKeepsAQuietWorkersTreeOutOfTheStallReport(t *testing.T) {
 	tokens := map[string]claim.Token{}
 	for key, stands := range map[string]phase.Phase{silentTree: phase.Implementing, waitingTree: phase.Implementing, heldTree: phase.Merging} {
 		root := seedQuietRoot(t, pool, key, key, stands)
-		tokens[key] = putWorkerClaim(t, pool, key, key, workflow.OpenPhaseRole(stands), root.Generation, supervise.StateReady, "")
+		tokens[key] = putWorkerClaim(t, pool, key, key, phase.RoleFor(stands), root.Generation, supervise.StateReady, "")
 	}
 	declaresWait(t, pool, waitingTree, phase.Implementing, claim.RoleImplementer, "ses_worker")
 	gatesSpec(t, pool, heldTree, 0)

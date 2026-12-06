@@ -115,6 +115,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -357,7 +358,7 @@ func (step issueWriteStep) legionIssueAfter(ctx context.Context, q pgx.Tx, store
 // holdsLegionLabel says whether labels hold the legion label in any letter case. Labels keep the
 // case they were typed in, and are de-duplicated where strings.EqualFold matches them (labelKey).
 func holdsLegionLabel(labels []string) bool {
-	return slices.ContainsFunc(labels, func(label string) bool { return strings.EqualFold(label, legionLabel) })
+	return slices.ContainsFunc(labels, func(label string) bool { return strings.EqualFold(label, legion.Label) })
 }
 
 // legionStatusScopeRefusal is R26's refusal of write on key, a Legion issue. It is

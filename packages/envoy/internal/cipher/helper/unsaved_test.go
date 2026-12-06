@@ -39,13 +39,7 @@ func fullDisk(b *Broker) (restore func()) {
 // own goroutines never race a later write of b.Log.
 func loggedInBrokerLogging(t *testing.T, f *fakeBroker, log *slog.Logger) *Broker {
 	t.Helper()
-	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(), Log: log}
-	t.Cleanup(b.Close)
-	if _, err := b.Login(context.Background(), "helper-host"); err != nil {
-		t.Fatalf("login: %v", err)
-	}
-	waitFor(t, func() bool { return b.LoginStatus().State == "issued" })
-	return b
+	return loggedInBroker(t, f, "ada@example.com", func(b *Broker) { b.Log = log })
 }
 
 func (f *fakeBroker) refreshCount() int { f.mu.Lock(); defer f.mu.Unlock(); return f.refreshes }

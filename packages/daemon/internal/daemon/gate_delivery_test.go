@@ -247,7 +247,7 @@ func TestEachMergerAwayFromItsSessionGetsOneGateDeliveryAtTheCloseAndAtTheOpenin
 					t.Errorf("the merger's delivery was logged %d times as %s, want once: %q", len(lines), choice, r.lines(gateDeliveryLine))
 				}
 				if open {
-					if armed := openBackstops(t, r.pool, r.issue.Key); len(armed) != 0 {
+					if armed := openWaitBackstops(t, r.pool, r.issue.Key); len(armed) != 0 {
 						t.Fatalf("the backstops after the opening = %+v, want none: the opening's delivery is the merger's one task for it", armed)
 					}
 				}
@@ -308,7 +308,7 @@ func TestAnApprovalOverABackstopDueDuringTheHoldGivesTheMergerOneTaskForTheOpeni
 	sent := len(r.prompts())
 
 	r.opensTheGate()
-	if armed := openBackstops(t, r.pool, r.issue.Key); len(armed) != 0 {
+	if armed := openWaitBackstops(t, r.pool, r.issue.Key); len(armed) != 0 {
 		t.Fatalf("the backstops after the approval = %+v, want none: the approval's delivery is the merger's task for the opening", armed)
 	}
 	if resumes := r.resumes(); len(resumes) != 1 || resumes[0] != "merger:"+pods.WakeDesignGate {

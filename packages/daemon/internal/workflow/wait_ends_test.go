@@ -24,29 +24,29 @@ import (
 var waitEndsAt = waitNow.Add(30 * time.Minute)
 
 // The tree every end below stands on: the root and the children it runs.
-const waitRoot, waitChild, waitSibling = "LEGION-208", "LEGION-209", "LEGION-210"
+const declaredWaitRoot, declaredWaitChild, waitSibling = "LEGION-208", "LEGION-209", "LEGION-210"
 
-// waitRig is a workflow over a database of its own that applies every fact as the daemon does:
+// declaredWaitRig is a workflow over a database of its own that applies every fact as the daemon does:
 // the engine, then admission (a stub here, which writes nothing), then the wait reconciler last
 // (internal/daemon's factHandlers). The engine logs to logs.
-type waitRig struct {
+type declaredWaitRig struct {
 	t      *testing.T
 	pool   *pgxpool.Pool
 	engine *Engine
 	logs   *testlog.Buffer
 }
 
-// newWaitRig is a rig whose deployment gates steps.
-func newWaitRig(t *testing.T, steps []record.DesignStep) *waitRig {
+// newDeclaredWaitRig is a rig whose deployment gates steps.
+func newDeclaredWaitRig(t *testing.T, steps []record.DesignStep) *declaredWaitRig {
 	t.Helper()
-	r := &waitRig{t: t, pool: migratedPool(t), logs: &testlog.Buffer{}}
+	r := &declaredWaitRig{t: t, pool: migratedPool(t), logs: &testlog.Buffer{}}
 	r.engine = r.engineGating(steps)
 	return r
 }
 
 // engineGating is an engine over the rig's database and log whose deployment gates steps, the
 // engine a daemon restarted under another `gates.design` runs.
-func (r *waitRig) engineGating(steps []record.DesignStep) *Engine {
+func (r *declaredWaitRig) engineGating(steps []record.DesignStep) *Engine {
 	return New(record.NewStore(), Config{Project: "LEGION", Steps: steps, ReviewRoundCap: 3, Linger: time.Hour,
 		ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
 		Clock: func() time.Time { return waitEndsAt }}, slog.New(slog.NewTextHandler(r.logs, nil)))
@@ -54,13 +54,13 @@ func (r *waitRig) engineGating(steps []record.DesignStep) *Engine {
 
 // apply applies fact as source's event id through the rig's handlers, failing the test on an
 // error, and answers its result.
-func (r *waitRig) apply(source, id string, fact intake.Fact) intake.Result {
+func (r *declaredWaitRig) apply(source, id string, fact intake.Fact) intake.Result {
 	r.t.Helper()
 	return r.applyWith(r.engine, source, id, fact)
 }
 
 // applyWith is apply through engine's handlers.
-func (r *waitRig) applyWith(engine *Engine, source, id string, fact intake.Fact) intake.Result {
+func (r *declaredWaitRig) applyWith(engine *Engine, source, id string, fact intake.Fact) intake.Result {
 	r.t.Helper()
 	result, err := intake.ApplyFact(context.Background(), r.pool, source, id, fact, engine, admissionStub{}, NewWaitReconciler(engine))
 	if err != nil {
@@ -70,21 +70,21 @@ func (r *waitRig) applyWith(engine *Engine, source, id string, fact intake.Fact)
 }
 
 // tree records the root running at at, generation 1, under an open design gate, with its slot.
-func (r *waitRig) tree(at phase.Phase) {
+func (r *declaredWaitRig) tree(at phase.Phase) {
 	r.t.Helper()
-	r.issue(waitRoot, at)
-	seedGate(r.t, r.pool, record.DesignGate{Issue: waitRoot, ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: new(3)})
-	seedSlot(r.t, r.pool, record.Slot{Issue: waitRoot, Index: 0, AdmittedAt: waitNow})
+	r.issue(declaredWaitRoot, at)
+	seedGate(r.t, r.pool, record.DesignGate{Issue: declaredWaitRoot, ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: new(3)})
+	seedSlot(r.t, r.pool, record.Slot{Issue: declaredWaitRoot, Index: 0, AdmittedAt: waitNow})
 }
 
 // issue records key in the root's tree at at, generation 1, with at's own status; a key other
 // than the root's is a child of the root.
-func (r *waitRig) issue(key string, at phase.Phase) {
+func (r *declaredWaitRig) issue(key string, at phase.Phase) {
 	r.t.Helper()
-	issue := record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: waitRoot,
+	issue := record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: declaredWaitRoot,
 		Project: "LEGION", Title: key, Phase: at, Generation: 1, Status: PhaseStatus(at), Rank: "U", HandedOver: true, LastDispatchSeq: 1}
-	if key != waitRoot {
-		issue.Parent = new(waitRoot)
+	if key != declaredWaitRoot {
+		issue.Parent = new(declaredWaitRoot)
 	}
 	seedIssue(r.t, r.pool, issue)
 }
@@ -92,7 +92,7 @@ func (r *waitRig) issue(key string, at phase.Phase) {
 // waiting declares a wait of role's worker on issue as the API does (intake.WaitDeclared): its
 // claim live in session ses-<role>, its phases row on entry 2 (claimed), and the declaration
 // applied, failing the test on a refusal. It answers the wait recorded.
-func (r *waitRig) waiting(issue string, role claim.Role) record.ClaimWait {
+func (r *declaredWaitRig) waiting(issue string, role claim.Role) record.ClaimWait {
 	r.t.Helper()
 	token := r.claimed(issue, role)
 	id := "wait-" + strings.ToLower(issue) + "-" + string(role)
@@ -105,7 +105,7 @@ func (r *waitRig) waiting(issue string, role claim.Role) record.ClaimWait {
 }
 
 // wait is the wait id as claim_waits holds it, ended or not.
-func (r *waitRig) wait(id string) record.ClaimWait {
+func (r *declaredWaitRig) wait(id string) record.ClaimWait {
 	r.t.Helper()
 	wait := record.ClaimWait{ID: id}
 	var ended *time.Time
@@ -124,7 +124,7 @@ func (r *waitRig) wait(id string) record.ClaimWait {
 
 // stands is whether wait is the wait that stands now for its claim, read from the record as every
 // reader of a wait reads it (WaitStandsNow) under the steps engine gates.
-func (r *waitRig) stands(engine *Engine, wait record.ClaimWait) bool {
+func (r *declaredWaitRig) stands(engine *Engine, wait record.ClaimWait) bool {
 	r.t.Helper()
 	var standing record.ClaimWait
 	var stands bool
@@ -140,7 +140,7 @@ func (r *waitRig) stands(engine *Engine, wait record.ClaimWait) bool {
 // `wait: ended` line of it names the claim, the issue, the role, the wait, the cause and endedBy.
 // Once ended, the wait no longer stands, so every reader of it acts on the claim as before it was
 // declared.
-func (r *waitRig) assertEnded(wait record.ClaimWait, cause, endedBy string) {
+func (r *declaredWaitRig) assertEnded(wait record.ClaimWait, cause, endedBy string) {
 	r.t.Helper()
 	ended := r.wait(wait.ID)
 	if ended.EndCause != cause || ended.EndedBy != endedBy || !ended.EndedAt.Equal(waitEndsAt) {
@@ -160,7 +160,7 @@ func (r *waitRig) assertEnded(wait record.ClaimWait, cause, endedBy string) {
 }
 
 // assertStanding asserts wait has no end, no end of it was logged, and it stands.
-func (r *waitRig) assertStanding(engine *Engine, wait record.ClaimWait) {
+func (r *declaredWaitRig) assertStanding(engine *Engine, wait record.ClaimWait) {
 	r.t.Helper()
 	if ended := r.wait(wait.ID); !ended.EndedAt.IsZero() || ended.EndCause != "" {
 		r.t.Fatalf("wait %s ended with cause %q by %q, want it standing", wait.ID, ended.EndCause, ended.EndedBy)
@@ -174,7 +174,7 @@ func (r *waitRig) assertStanding(engine *Engine, wait record.ClaimWait) {
 }
 
 // endedLine is the one `wait: ended` line of wait id, failing the test when there is none.
-func (r *waitRig) endedLine(id string) string {
+func (r *declaredWaitRig) endedLine(id string) string {
 	r.t.Helper()
 	line := r.endedLineOrNone(id)
 	if line == "" {
@@ -184,7 +184,7 @@ func (r *waitRig) endedLine(id string) string {
 }
 
 // endedLineOrNone is the one `wait: ended` line of wait id, "" for none, failing the test on two.
-func (r *waitRig) endedLineOrNone(id string) string {
+func (r *declaredWaitRig) endedLineOrNone(id string) string {
 	r.t.Helper()
 	var found []string
 	for line := range strings.SplitSeq(r.logs.String(), "\n") {
@@ -245,10 +245,10 @@ func TestAWaitEndsInTheFactThatStopsItsClaimWorkingItsPhase(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// seed records the tree, declares the wait the fact ends, and answers it.
-		seed func(r *waitRig) record.ClaimWait
+		seed func(r *declaredWaitRig) record.ClaimWait
 		// outside is what is written of the claim outside any fact before the fact applies; nil
 		// for nothing.
-		outside    func(r *waitRig, wait record.ClaimWait)
+		outside    func(r *declaredWaitRig, wait record.ClaimWait)
 		source, id string
 		fact       func(t *testing.T) intake.Fact
 		cause      string
@@ -257,108 +257,108 @@ func TestAWaitEndsInTheFactThatStopsItsClaimWorkingItsPhase(t *testing.T) {
 	}{
 		{
 			name: "a completion that moves the issue",
-			seed: func(r *waitRig) record.ClaimWait {
+			seed: func(r *declaredWaitRig) record.ClaimWait {
 				r.tree(phase.Testing)
-				return r.waiting(waitRoot, claim.RoleTester)
+				return r.waiting(declaredWaitRoot, claim.RoleTester)
 			},
 			source: "api", id: "handoff:tester-pass",
 			fact: func(t *testing.T) intake.Fact {
-				return intake.HandoffComplete{Generation: 1, Issue: waitRoot, Role: claim.RoleTester, Claim: waitToken(t, waitRoot, claim.RoleTester),
+				return intake.HandoffComplete{Generation: 1, Issue: declaredWaitRoot, Role: claim.RoleTester, Claim: waitToken(t, declaredWaitRoot, claim.RoleTester),
 					Verdict: "pass", HandoffRecord: "test-1", HandoffVersion: 1}
 			},
 			cause: WaitEndCompleted, phase: phase.Reviewing,
 		},
 		{
 			name: "a completion that leaves the issue in its phase",
-			seed: func(r *waitRig) record.ClaimWait {
+			seed: func(r *declaredWaitRig) record.ClaimWait {
 				r.tree(phase.Reviewing)
-				seedPR(r.t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: "sjawhar/legion", Number: 42,
+				seedPR(r.t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: declaredWaitRoot, Repo: "sjawhar/legion", Number: 42,
 					Branch: "legion/LEGION-208", HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
-				return r.waiting(waitRoot, claim.RoleReviewer)
+				return r.waiting(declaredWaitRoot, claim.RoleReviewer)
 			},
 			source: "api", id: "handoff:reviewer-round",
 			fact: func(t *testing.T) intake.Fact {
-				return intake.HandoffComplete{Generation: 1, Issue: waitRoot, Role: claim.RoleReviewer, Claim: waitToken(t, waitRoot, claim.RoleReviewer),
+				return intake.HandoffComplete{Generation: 1, Issue: declaredWaitRoot, Role: claim.RoleReviewer, Claim: waitToken(t, declaredWaitRoot, claim.RoleReviewer),
 					Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}
 			},
 			cause: WaitEndCompleted, phase: phase.Reviewing,
 		},
 		{
 			name: "a backward move",
-			seed: func(r *waitRig) record.ClaimWait {
+			seed: func(r *declaredWaitRig) record.ClaimWait {
 				r.tree(phase.Testing)
-				return r.waiting(waitRoot, claim.RoleTester)
+				return r.waiting(declaredWaitRoot, claim.RoleTester)
 			},
 			source: "api", id: "backward:testing-implementing",
 			fact: func(*testing.T) intake.Fact {
-				return intake.BackwardMove{Issue: waitRoot, Requester: claim.RoleTester, To: phase.Implementing,
+				return intake.BackwardMove{Issue: declaredWaitRoot, Requester: claim.RoleTester, To: phase.Implementing,
 					Reason: "the branch fails the test it adds"}
 			},
 			cause: WaitEndPhaseMoved(phase.Implementing), phase: phase.Implementing,
 		},
 		{
 			name: "a change of phase",
-			seed: func(r *waitRig) record.ClaimWait {
+			seed: func(r *declaredWaitRig) record.ClaimWait {
 				r.tree(phase.Merging)
-				seedPR(r.t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: "sjawhar/legion", Number: 42,
+				seedPR(r.t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: declaredWaitRoot, Repo: "sjawhar/legion", Number: 42,
 					Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{}})
-				return r.waiting(waitRoot, claim.RoleMerger)
+				return r.waiting(declaredWaitRoot, claim.RoleMerger)
 			},
 			source: "github", id: "merged-42",
 			fact: func(*testing.T) intake.Fact {
 				return intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}
 			},
-			cause: WaitEndPhaseMoved(phase.Done), phase: phase.Done,
+			cause: WaitEndPhaseMoved(phase.Verifying), phase: phase.Verifying,
 		},
 		{
 			name: "a move to held",
-			seed: func(r *waitRig) record.ClaimWait {
+			seed: func(r *declaredWaitRig) record.ClaimWait {
 				r.tree(phase.Testing)
-				return r.waiting(waitRoot, claim.RoleTester)
+				return r.waiting(declaredWaitRoot, claim.RoleTester)
 			},
 			source: "supervise", id: "claim-failed:tester",
 			fact: func(*testing.T) intake.Fact {
-				return intake.ClaimFailed{Issue: waitRoot, Role: claim.RoleTester, Reason: "the prompt budget ran out"}
+				return intake.ClaimFailed{Issue: declaredWaitRoot, Role: claim.RoleTester, Reason: "the prompt budget ran out"}
 			},
 			cause: WaitEndPhaseMoved(phase.Held), phase: phase.Held,
 		},
 		{
 			name: "the issue leaving the workflow",
-			seed: func(r *waitRig) record.ClaimWait {
+			seed: func(r *declaredWaitRig) record.ClaimWait {
 				r.tree(phase.Planning)
-				r.issue(waitChild, phase.Testing)
-				return r.waiting(waitChild, claim.RoleTester)
+				r.issue(declaredWaitChild, phase.Testing)
+				return r.waiting(declaredWaitChild, claim.RoleTester)
 			},
 			source: "dispatch", id: "child-backlog",
 			fact: func(*testing.T) intake.Fact {
-				return intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.updated", Status: "backlog", Title: waitChild,
-					Parent: waitRoot, Rank: "U", HandedOver: true}
+				return intake.DispatchIssue{Key: declaredWaitChild, Seq: 2, Type: "issue.updated", Status: "backlog", Title: declaredWaitChild,
+					Parent: declaredWaitRoot, Rank: "U", HandedOver: true}
 			},
 			cause: WaitEndPhaseMoved(phase.Done), phase: phase.Done,
 		},
 		{
 			name: "the tree's linger",
-			seed: func(r *waitRig) record.ClaimWait {
+			seed: func(r *declaredWaitRig) record.ClaimWait {
 				r.tree(phase.Planning)
-				r.issue(waitChild, phase.Testing)
-				return r.waiting(waitChild, claim.RoleTester)
+				r.issue(declaredWaitChild, phase.Testing)
+				return r.waiting(declaredWaitChild, claim.RoleTester)
 			},
 			source: "dispatch", id: "root-done",
 			fact: func(*testing.T) intake.Fact {
-				return intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "done", Title: waitRoot,
+				return intake.DispatchIssue{Key: declaredWaitRoot, Seq: 2, Type: "issue.updated", Status: "done", Title: declaredWaitRoot,
 					Rank: "U", HandedOver: true}
 			},
 			cause: WaitEndTreeLingers, phase: phase.Testing,
 		},
 		{
 			name: "a fresh session of the claim",
-			seed: func(r *waitRig) record.ClaimWait {
+			seed: func(r *declaredWaitRig) record.ClaimWait {
 				r.tree(phase.Testing)
-				return r.waiting(waitRoot, claim.RoleTester)
+				return r.waiting(declaredWaitRoot, claim.RoleTester)
 			},
 			// The claim's relaunch in a new session writes the session it runs outside any fact
 			// (store's putClaim); the new session taking its task is the next fact.
-			outside: func(r *waitRig, wait record.ClaimWait) {
+			outside: func(r *declaredWaitRig, wait record.ClaimWait) {
 				if _, err := r.pool.Exec(context.Background(), `update claims set session = 'ses-tester-fresh' where token = $1`,
 					string(wait.Token)); err != nil {
 					r.t.Fatalf("relaunch the tester in a fresh session: %v", err)
@@ -366,13 +366,13 @@ func TestAWaitEndsInTheFactThatStopsItsClaimWorkingItsPhase(t *testing.T) {
 			},
 			source: "supervise", id: "task-confirmed:tester:d-2",
 			fact: func(*testing.T) intake.Fact {
-				return intake.TaskConfirmed{Issue: waitRoot, Role: claim.RoleTester, Generation: 1}
+				return intake.TaskConfirmed{Issue: declaredWaitRoot, Role: claim.RoleTester, Generation: 1}
 			},
 			cause: WaitEndFreshSession, phase: phase.Testing,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newWaitRig(t, config.DesignGateRootIssues.Steps())
+			r := newDeclaredWaitRig(t, config.DesignGateRootIssues.Steps())
 			wait := tc.seed(r)
 			r.assertStanding(r.engine, wait)
 			if tc.outside != nil {
@@ -403,14 +403,14 @@ func TestAWaitEndsInTheFactThatStopsItsClaimWorkingItsPhase(t *testing.T) {
 // whose record has not moved under it, so the wait stands, and no end of it is written or logged.
 func TestAFactThatChangesNothingOfAWaitLeavesItStanding(t *testing.T) {
 	t.Parallel()
-	r := newWaitRig(t, config.DesignGateRootIssues.Steps())
+	r := newDeclaredWaitRig(t, config.DesignGateRootIssues.Steps())
 	r.tree(phase.Testing)
-	wait := r.waiting(waitRoot, claim.RoleTester)
+	wait := r.waiting(declaredWaitRoot, claim.RoleTester)
 
 	r.apply("controller", "tick-1", intake.ControllerTick{})
-	r.apply("dispatch", "renamed", intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: PhaseStatus(phase.Testing),
+	r.apply("dispatch", "renamed", intake.DispatchIssue{Key: declaredWaitRoot, Seq: 2, Type: "issue.updated", Status: PhaseStatus(phase.Testing),
 		Title: "a clearer title", Rank: "U", HandedOver: true})
-	r.apply("supervise", "task-confirmed:tester:d-1", intake.TaskConfirmed{Issue: waitRoot, Role: claim.RoleTester, Generation: 1})
+	r.apply("supervise", "task-confirmed:tester:d-1", intake.TaskConfirmed{Issue: declaredWaitRoot, Role: claim.RoleTester, Generation: 1})
 
 	r.assertStanding(r.engine, wait)
 }
@@ -422,18 +422,18 @@ func TestAFactThatChangesNothingOfAWaitLeavesItStanding(t *testing.T) {
 // not, still waits.
 func TestTheDesignGatesClosingEndsTheWaitOfEveryMergerItHolds(t *testing.T) {
 	t.Parallel()
-	r := newWaitRig(t, config.DesignGateRootIssues.Steps())
+	r := newDeclaredWaitRig(t, config.DesignGateRootIssues.Steps())
 	r.tree(phase.Planning)
-	r.issue(waitChild, phase.Merging)
+	r.issue(declaredWaitChild, phase.Merging)
 	r.issue(waitSibling, phase.Merging)
 	r.issue("LEGION-211", phase.Testing)
-	mergers := []record.ClaimWait{r.waiting(waitChild, claim.RoleMerger), r.waiting(waitSibling, claim.RoleMerger)}
+	mergers := []record.ClaimWait{r.waiting(declaredWaitChild, claim.RoleMerger), r.waiting(waitSibling, claim.RoleMerger)}
 	tester := r.waiting("LEGION-211", claim.RoleTester)
 
-	r.apply("dispatch", "spec-4", intake.DispatchArtifact{Key: waitRoot, ArtifactID: "artifact-208",
+	r.apply("dispatch", "spec-4", intake.DispatchArtifact{Key: declaredWaitRoot, ArtifactID: "artifact-208",
 		Kind: intake.DispatchArtifactVersion, Version: 4})
 
-	if gate := gateState(t, r.pool, waitRoot); gate.LatestVersion != 4 || gate.ApprovedVersion == nil || *gate.ApprovedVersion != 3 {
+	if gate := gateState(t, r.pool, declaredWaitRoot); gate.LatestVersion != 4 || gate.ApprovedVersion == nil || *gate.ApprovedVersion != 3 {
 		t.Fatalf("the spec's gate = %+v after its version 4, want it closed at 4 with 3 approved", gate)
 	}
 	for _, merger := range mergers {
@@ -451,14 +451,14 @@ func TestTheDesignGatesClosingEndsTheWaitOfEveryMergerItHolds(t *testing.T) {
 // waiting on nothing its time brings, and the gate holds its merge.
 func TestAWaitTheGateHoldsWithNoClosingIsLeftForItsTime(t *testing.T) {
 	t.Parallel()
-	r := newWaitRig(t, config.DesignGateOff.Steps())
-	r.issue(waitRoot, phase.Merging)
-	seedGate(r.t, r.pool, record.DesignGate{Issue: waitRoot, ArtifactID: "artifact-208", LatestVersion: 4})
-	seedSlot(r.t, r.pool, record.Slot{Issue: waitRoot, Index: 0, AdmittedAt: waitNow})
-	wait := r.waiting(waitRoot, claim.RoleMerger)
+	r := newDeclaredWaitRig(t, config.DesignGateOff.Steps())
+	r.issue(declaredWaitRoot, phase.Merging)
+	seedGate(r.t, r.pool, record.DesignGate{Issue: declaredWaitRoot, ArtifactID: "artifact-208", LatestVersion: 4})
+	seedSlot(r.t, r.pool, record.Slot{Issue: declaredWaitRoot, Index: 0, AdmittedAt: waitNow})
+	wait := r.waiting(declaredWaitRoot, claim.RoleMerger)
 
 	gated := r.engineGating(config.DesignGateRootIssues.Steps())
-	r.applyWith(gated, "supervise", "task-confirmed:merger:d-1", intake.TaskConfirmed{Issue: waitRoot, Role: claim.RoleMerger, Generation: 1})
+	r.applyWith(gated, "supervise", "task-confirmed:merger:d-1", intake.TaskConfirmed{Issue: declaredWaitRoot, Role: claim.RoleMerger, Generation: 1})
 
 	if ended := r.wait(wait.ID); !ended.EndedAt.IsZero() {
 		t.Fatalf("wait %s ended with cause %q by %q, want no end: no fact closed the gate", wait.ID, ended.EndCause, ended.EndedBy)
@@ -488,11 +488,11 @@ func TestAWaitTheGateHoldsWithNoClosingIsLeftForItsTime(t *testing.T) {
 // The answer is keyed by the claim that declared each wait, and carries the wait as recorded.
 func TestStandingWaitsNowAnswersOnlyTheWaitsThatStand(t *testing.T) {
 	t.Parallel()
-	r := newWaitRig(t, config.DesignGateRootIssues.Steps())
+	r := newDeclaredWaitRig(t, config.DesignGateRootIssues.Steps())
 	r.tree(phase.Testing)
-	r.issue(waitChild, phase.Implementing)
-	standing := r.waiting(waitRoot, claim.RoleTester)
-	stale := r.waiting(waitChild, claim.RoleImplementer)
+	r.issue(declaredWaitChild, phase.Implementing)
+	standing := r.waiting(declaredWaitRoot, claim.RoleTester)
+	stale := r.waiting(declaredWaitChild, claim.RoleImplementer)
 	read := func() map[claim.Token]record.ClaimWait {
 		t.Helper()
 		var waits map[claim.Token]record.ClaimWait
@@ -521,7 +521,7 @@ func TestStandingWaitsNowAnswersOnlyTheWaitsThatStand(t *testing.T) {
 	}
 	got := waits[standing.Token]
 	if got.ID != standing.ID || got.WaitingOn != standing.WaitingOn || !got.WakeAt.Equal(standing.WakeAt) ||
-		!got.DeclaredAt.Equal(standing.DeclaredAt) || got.Issue != waitRoot || got.Role != claim.RoleTester {
+		!got.DeclaredAt.Equal(standing.DeclaredAt) || got.Issue != declaredWaitRoot || got.Role != claim.RoleTester {
 		t.Fatalf("the tester's wait = %+v, want it as recorded, %+v", got, standing)
 	}
 }

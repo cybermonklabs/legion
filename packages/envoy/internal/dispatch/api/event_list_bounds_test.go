@@ -47,6 +47,7 @@ func TestAnEventPositionAboveTheColumnsRangeIsRefusedNotAFault(t *testing.T) {
 // a before there answers 200, and an after there is above the log's last seq, which the row
 // refuses as it always has.
 func TestAnEventPositionAboveTheColumnsRangeIsRefusedNotAFaultUnderV2(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Event bounds", "A spec\n")
 	createAdviceProject(t, handler, "NOTES")

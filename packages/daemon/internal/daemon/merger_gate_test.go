@@ -43,7 +43,9 @@ func TestTheMergersStartWaitsWhileItsTreesDesignGateIsClosed(t *testing.T) {
 	putOutboxTold(t, pool, records, issue.Key, map[record.DesignStep]int{record.DesignStepSpec: 3})
 	putOutboxChanges(t, pool, records, record.VersionPair{ArtifactID: "artifact-208", From: 3, To: 4})
 	sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
-	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup,
+	// Dispatch shows the approval standing, so the gate holds the start on the record alone
+	// (designGateStandsInDispatch).
+	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, dispatch: standingDispatch{},
 		trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		// The deployment gates the spec step alone, the list `gates.design: root-issues` names
 		// (config.DesignGate.Steps, INFRA-1272): a runner told no step gates nothing, so the
@@ -155,7 +157,7 @@ func TestTheMergersStartWaitsWhileItsTreesRegisteredVerificationDocumentIsClosed
 	putOutboxTold(t, pool, records, issue.Key, map[record.DesignStep]int{record.DesignStepSpec: 4, record.DesignStepCriteria: 1})
 	putOutboxChanges(t, pool, records, record.VersionPair{ArtifactID: "artifact-208-verification", From: 1, To: 2})
 	sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
-	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup,
+	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, dispatch: standingDispatch{},
 		trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		gatedSteps: config.DesignGateRootIssues.Steps(),
 		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
@@ -196,7 +198,7 @@ func putOutboxGate(t *testing.T, pool *store.Pool, records record.Store, gate re
 func putOutboxTold(t *testing.T, pool *store.Pool, records record.Store, issue string, versions map[record.DesignStep]int) {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.RaiseTold(context.Background(), tx, issue, record.AudienceHolder, raisedTo(versions), time.Now().UTC())
+		return records.RaiseTold(context.Background(), tx, issue, record.AudienceHolder, "", raisedTo(versions), time.Now().UTC())
 	}); err != nil {
 		t.Fatalf("record what %s's holder took: %v", issue, err)
 	}
@@ -248,7 +250,7 @@ func newHeldMergerRig(t *testing.T) *waitDeliveryRig {
 	putOutboxTold(t, r.pool, r.records, r.issue.Key, map[record.DesignStep]int{record.DesignStepSpec: 1})
 	putOutboxChanges(t, r.pool, r.records, record.VersionPair{ArtifactID: heldMergerSpec, From: 1, To: 2})
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.SettleOpening(ctx, tx, r.issue.Key, record.AudienceHolder, false)
+		return r.records.SettleOpening(ctx, tx, r.issue.Key, record.AudienceHolder, "", false)
 	}); err != nil {
 		t.Fatalf("settle the v1 opening on %s's holder: %v", r.issue.Key, err)
 	}

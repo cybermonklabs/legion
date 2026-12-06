@@ -146,13 +146,13 @@ func TestTheGatesOwnTaskCarriesTheClosingOrTheOpeningMessageAtItsSend(t *testing
 				"Merge nothing, enqueue nothing, and take a pull request you queued back out of the merge queue.",
 			State: "closed", Step: "spec", Version: 2}},
 		{name: "the gate open", role: claim.RoleMerger, gate: openSpecGate(root), want: supervise.GateNote{
-			Text: gateOpenedMessage(root, record.DesignStepSpec, "spec-artifact", 2, nil), State: "open", Step: "spec", Version: 2}},
+			Text: gateOpenedMessage(root, record.DesignStepSpec, "spec-artifact", 2, 2, nil), State: "open", Step: "spec", Version: 2}},
 		{name: "the gate open over two steps, the second step's approval the newest", role: claim.RoleMerger,
 			gate: record.TreeGate{Steps: twoSteps(), Rows: map[record.DesignStep]record.DesignGate{
 				record.DesignStepCriteria: approved(record.DesignStepCriteria, "criteria-artifact", 5, 4),
 				record.DesignStepSpec:     approved(record.DesignStepSpec, "spec-artifact", 3, 9),
 			}},
-			want: supervise.GateNote{Text: gateOpenedMessage(root, record.DesignStepSpec, "spec-artifact", 3, nil), State: "open", Step: "spec", Version: 3}},
+			want: supervise.GateNote{Text: gateOpenedMessage(root, record.DesignStepSpec, "spec-artifact", 3, 3, nil), State: "open", Step: "spec", Version: 3}},
 		{name: "a tree whose gated step has no row", role: claim.RoleMerger, gate: record.TreeGate{Steps: []record.DesignStep{record.DesignStepSpec}}},
 		{name: "another role's task", role: claim.RoleImplementer, gate: closedSpecGate(root)},
 	} {

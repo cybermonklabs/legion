@@ -22,14 +22,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// TestMain removes the NATS server the package's tests share (testnats.Main), which the intake's
-// tests connect to, and the databases their pools are cloned on (storetest.Run). It runs
-// storetest.DefaultParallel parallel tests at once (SetDefaultParallel), the number that package
-// says why: the read rule's seeds are the package's parallel tests, each on a rig of its own, and
-// each holds a database and a NATS account while it runs.
+// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
+// storetest.RunEager, which makes Open's template before them, around the NATS server they share
+// (testnats.Main). DefaultParallel's doc says why that number, and it holds here: the read rule's
+// seeds are the package's parallel tests, each on a rig of its own, and each holds a database and a
+// NATS account while it runs.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
-	os.Exit(storetest.Run(func() int { return testnats.Main(m) }))
+	os.Exit(storetest.RunEager(func() int { return testnats.Main(m) }))
 }
 
 // fakeDaemon is a Legion daemon stand-in whose state document and status the test moves between

@@ -170,6 +170,19 @@ func TestAReadmissionsNewGenerationEndsTheWaitInItsOwnFact(t *testing.T) {
 	r.issue(record.Issue{Key: child, Tree: root, Parent: new(root), Project: "LEGION", Title: child, Repo: "sjawhar/legion",
 		DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
 		DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 1})
+	// The carried run has an active plan task, as a run this release started does. Admission
+	// carries that task's running place into generation 2, so the implementer still works it.
+	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: child, Generation: 1, Source: record.PlanSourceDefault, GivenAt: waitDeclaredAt}
+		task := record.PlanTask{Issue: child, Generation: 1, Task: "default", BlockText: "Implement the change.", State: record.TaskWaiting}
+		steps := []record.PlanStep{{Issue: child, Generation: 1, Task: "default", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"}}
+		if err := r.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		return r.records.MoveTask(ctx, tx, child, 1, "default", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
+	}); err != nil {
+		t.Fatalf("seed the child's running plan task: %v", err)
+	}
 	id, token := r.waiting(child, root, claim.RoleImplementer, 1)
 	if !r.stands(token) {
 		t.Fatalf("the implementer's wait does not stand before the re-admission")

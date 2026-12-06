@@ -4,7 +4,9 @@
 // one of its Apps, and the two App-JWT routes a key-configured App is proved through — GET
 // /app/installations and POST /app/installations/<id>/access_tokens — to a request signed with
 // that App's own key; it refuses every other request, the rest of /app (GET /app among them)
-// included. The implement App holds checks: read alone, as the real one does.
+// included. Its implement App holds checks: read alone, so a row can swap the two Apps and be
+// refused by the permission check; the real implement App holds checks: write (GitHub's
+// GET /apps/legion-implementer).
 import { afterAll, expect } from "bun:test";
 import { createVerify, generateKeyPairSync } from "node:crypto";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";

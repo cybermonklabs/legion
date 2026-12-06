@@ -7,7 +7,9 @@
 // GitHub reader (githubapp's Dir and DirFiles) and the architecture-check
 // and spec-check commands (cmd/architecture-check and cmd/spec-check, through
 // ReadSet) call. The package is pure, with no database and no network; the
-// architecture package's importer owns fetching and projection.
+// architecture package's importer owns fetching and projection. Apart from
+// the standard library, it imports only gopkg.in/yaml.v3 and
+// internal/dispatch/text.
 package notes
 
 import (
@@ -22,9 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// Component is one architecture component: a single markdown file whose name
-// is the component id, whose front matter carries the structured fields, and
-// whose body is the component's prose (stored verbatim).
 type Component struct {
 	ID        string
 	Title     string
@@ -41,7 +40,6 @@ type Model struct {
 	Components []Component
 }
 
-// frontMatter is the YAML block a component file may open with.
 type frontMatter struct {
 	Title     string   `yaml:"title"`
 	Parent    string   `yaml:"parent"`
@@ -50,10 +48,6 @@ type frontMatter struct {
 	External  bool     `yaml:"external"`
 }
 
-// Parse validates the file set whole and returns the model, or ONE error
-// naming every problem (errors.Join). files is keyed by file name (the
-// basename inside .dispatch/architecture/). An empty set is a valid, empty
-// model.
 func Parse(files map[string][]byte) (Model, error) {
 	var problems []error
 	components := map[string]Component{}
@@ -115,8 +109,6 @@ func Parse(files map[string][]byte) (Model, error) {
 		components[id] = component
 	}
 
-	// Set validation: references and containment run over the whole set, so a
-	// file rejected above simply cannot be referenced.
 	ids := make([]string, 0, len(components))
 	for id := range components {
 		ids = append(ids, id)
@@ -174,8 +166,6 @@ func unstorableFrontMatter(matter frontMatter) string {
 	return ""
 }
 
-// containmentCycles walks each component's parent chain in ids order and
-// reports every cycle once, by its lexically smallest member.
 func containmentCycles(ids []string, components map[string]Component, firstFile map[string]string) []error {
 	reported := map[string]bool{}
 	var problems []error
@@ -219,7 +209,6 @@ func splitFrontMatter(content []byte) (frontMatter, string, error) {
 		return matter, text, nil
 	}
 	if !found {
-		// A file that is exactly "---": an opener with no closer.
 		return matter, "", errors.New("unclosed front matter (missing closing ---)")
 	}
 	lines := strings.Split(rest, "\n")
@@ -243,8 +232,6 @@ func splitFrontMatter(content []byte) (frontMatter, string, error) {
 	return matter, body, nil
 }
 
-// validRepoPath accepts a repo-relative path: non-empty, no leading slash, and
-// no "." or ".." segment.
 func validRepoPath(path string) bool {
 	if path == "" || strings.HasPrefix(path, "/") {
 		return false
