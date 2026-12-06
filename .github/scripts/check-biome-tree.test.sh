@@ -642,6 +642,60 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check_marked packages/executors/executors.test.ts
 
+# Parentheses, void and TypeScript wrappers leave the executor's one timeout call and its resolver
+# unchanged. The same resolver wrappers count for Promise.withResolvers(), but another statement,
+# a resolver stored in another variable, a rejection or a callback resolving with a value does not.
+echo "case: the matcher reports wrapped timeout calls and resolvers, and keeps other work outside"
+root=$(marker_fixture wrapped-resolvers)
+cat > "$root/packages/wrapped-resolvers/wrapped-resolvers.test.ts" <<'TS'
+const other = () => {};
+const tick = () => {};
+await new Promise((r) => setTimeout(r, 10) as unknown); // reports
+{ const { promise, resolve } = Promise.withResolvers<void>(); setTimeout(resolve as () => void, 10); await promise; } // reports
+await new Promise((r) => { void (setTimeout(r, 10) as unknown); }); // reports
+await new Promise((r) => { return (((setTimeout(r, 10)))); }); // reports
+await new Promise((r) => (<unknown>(void ((setTimeout(r, 10) as unknown) satisfies unknown)))!); // reports
+await new Promise(function (r) { return void (void ((setTimeout(r, 10) satisfies unknown) as unknown)); }); // reports
+await new Promise((r) => setTimeout(((<() => void>(r as () => void))! satisfies unknown), 10)); // reports
+await new Promise((r) => setTimeout(r as unknown as unknown as unknown as () => void, 10)); // reports
+await new Promise<void>((r) => setTimeout(() => void (r as () => void)(), 10)); // reports
+await new Promise<void>((r) => setTimeout(() => { void ((r satisfies unknown)!)(); }, 10)); // reports
+await new Promise<void>((r) => setTimeout(function () { void (<() => void>(r as () => void))(); }, 10)); // reports
+await new Promise((r) => setTimeout(() => (r as (value: unknown) => void)({ ok: 1 }), 10)); // reports
+{ const { promise, resolve } = Promise.withResolvers<void>(); setTimeout(resolve satisfies unknown, 10); await promise; } // reports
+{ const { promise, resolve } = Promise.withResolvers<void>(); setTimeout(<() => void>resolve, 10); await promise; } // reports
+{ const { promise, resolve } = Promise.withResolvers<void>(); setTimeout(resolve!, 10); await promise; } // reports
+{ const { promise, resolve } = Promise.withResolvers<void>(); setTimeout((((resolve))), 10); await promise; } // reports
+{ const { promise, resolve } = Promise.withResolvers<void>(); setTimeout(((<() => void>(resolve as () => void))! satisfies unknown), 10); await promise; } // reports
+{ const { promise, resolve } = Promise.withResolvers<void>(); setTimeout(() => void (resolve as () => void)(), 10); await promise; } // reports
+{ const { promise, resolve } = Promise.withResolvers<void>(); setTimeout(() => { void ((<() => void>(resolve satisfies unknown))!)(); }, 10); await promise; } // reports
+{ const { promise, resolve } = Promise.withResolvers<void>(); setTimeout(function () { void ((resolve as () => void)!)(); }, 10); await promise; } // reports
+{ const pending = Promise.withResolvers<void>(); setTimeout(((pending.resolve as () => void) satisfies unknown)!, 10); await pending.promise; } // reports
+{ const pending = Promise.withResolvers<void>(); setTimeout(() => void ((<() => void>(pending.resolve satisfies unknown))!)(), 10); await pending.promise; } // reports
+await new Promise<void>((r) => setTimeout(() => (((r()))), 10)); // reports
+await new Promise<void>((r) => setTimeout(() => void (((r()))), 10)); // reports
+{ const { promise, resolve } = Promise.withResolvers<void>(); setTimeout(() => (((resolve()))), 10); await promise; } // reports
+{ const { promise, resolve } = Promise.withResolvers<void>(); setTimeout(() => void (((resolve()))), 10); await promise; } // reports
+await new Promise((r) => { void (setTimeout(r, 10) as unknown); tick(); }); // silent
+await new Promise(function (r) { tick(); return (setTimeout(r, 10) as unknown); }); // silent
+await new Promise((r) => { const wake = r as () => void; return setTimeout(wake, 10); }); // silent
+{ const { promise, resolve } = Promise.withResolvers<void>(); const wake = resolve as () => void; setTimeout(wake, 10); await promise; } // silent
+{ const { promise, reject } = Promise.withResolvers<void>(); setTimeout((reject as () => void)!, 10); await promise.catch(other); } // silent
+{ const pending = Promise.withResolvers<void>(); setTimeout((<() => void>(pending.reject satisfies unknown))!, 10); await pending.promise.catch(other); } // silent
+{ const { promise, resolve } = Promise.withResolvers<void>(); setTimeout(((other as () => void) satisfies unknown)!, 10); resolve(); await promise; } // silent
+{ const { promise, resolve } = Promise.withResolvers<string>(); setTimeout(() => void (resolve as (value: string) => void)("answer"), 10); await promise; } // silent
+await new Promise<void>((r) => setTimeout(() => { tick(); void (r as () => void)(); }, 10)); // silent
+{ const pending = Promise.withResolvers<void>(); setTimeout(() => { tick(); void (pending.resolve as () => void)(); }, 10); await pending.promise; } // silent
+await new Promise((r) => other(setTimeout(r, 10) as unknown)); // silent
+await new Promise((r) => setTimeout(other(r as () => void), 10)); // silent
+TS
+git -C "$root" add .
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check_marked packages/wrapped-resolvers/wrapped-resolvers.test.ts
+check "the controls hold 26 reporting shapes and 12 silent ones" "$(is "$forms $silent" "26 12")"
+check "reports 26 lines, no more" "$(is "$lines_reported" 26)"
+
 # Calls through a require or an `await import` of node:timers/promises as a member, optional and
 # bracket members of Bun.sleepSync, and a let given Bun.sleep after its declaration.
 echo "case: the matcher reports node:timers/promises' setTimeout as a member of its load, Bun.sleepSync in each member form, and a let given Bun.sleep"

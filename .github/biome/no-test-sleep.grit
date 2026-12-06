@@ -64,7 +64,8 @@ pattern timers_module() {
 
 // The module of realTime: @legion/test-fixtures/fake-clock, or `./fake-clock`, the name a test file beside it in
 // packages/test-fixtures/src gives it. Each is a regular expression over the string's own text, in either quote, as
-// key_of reads a key. The matcher cannot read a file's path, so it takes `./fake-clock` in each file it reads.
+// key_of reads a key. The matcher takes a relative `./fake-clock` in each file it reads, a choice to match the import
+// by syntax alone.
 pattern fake_clock_module() {
   or {
     r"[\"']@legion/test-fixtures/fake-clock[\"']",
@@ -229,55 +230,77 @@ pattern scope() {
   }
 }
 
-// A callback whose only job is to call `$r`: `() => $r(...)`, `() => { $r(...); }`, the function forms, or `$r` itself,
-// bare or under a type assertion (`$r as () => void`, `$r!`). The callback forms come first: a bare `$r` would match
-// any argument, a callback included.
-pattern gives_resolver($r) {
+// Parentheses and TypeScript wrappers that leave the wrapped expression unchanged.
+pattern type_wrapper() {
   or {
-    JsArrowFunctionExpression(body=JsCallExpression(callee=$r)),
-    JsArrowFunctionExpression(body=JsFunctionBody(statements=[
-      JsExpressionStatement(expression=JsCallExpression(callee=$r))
-    ])),
-    JsFunctionExpression(body=JsFunctionBody(statements=[
-      JsExpressionStatement(expression=JsCallExpression(callee=$r))
-    ])),
-    TsAsExpression(expression=$r),
-    TsNonNullAssertionExpression(expression=$r),
-    $r
+    JsParenthesizedExpression(),
+    TsAsExpression(),
+    TsSatisfiesExpression(),
+    TsTypeAssertionExpression(),
+    TsNonNullAssertionExpression()
   }
 }
 
-// For a resolver of Promise.withResolvers(): the resolver itself, or a callback that calls it with no value. A callback
-// that resolves with a value is a stand-in's delayed answer or a timeout guard, which does not only wait.
-pattern gives_plain_resolver($r) {
-  or {
-    JsArrowFunctionExpression(body=JsCallExpression(callee=$r, arguments=JsCallArguments(args=[]))),
-    JsArrowFunctionExpression(body=JsFunctionBody(statements=[
-      JsExpressionStatement(expression=JsCallExpression(callee=$r, arguments=JsCallArguments(args=[
-      ]))),
-    ])),
-    JsFunctionExpression(body=JsFunctionBody(statements=[
-      JsExpressionStatement(expression=JsCallExpression(callee=$r, arguments=JsCallArguments(args=[
-      ]))),
-    ])),
-    $r
+// `$r` under any parentheses and TypeScript wrappers. Constrain the needle before binding it, so an unbound
+// Promise.withResolvers() resolver names the identifier or member inside the wrappers, never a wrapper itself.
+pattern wrapped_resolver($r) {
+  $expression where {
+    $expression <: contains or {
+      JsIdentifierExpression(),
+      JsStaticMemberExpression()
+    } as $r until not type_wrapper()
   }
 }
 
+// A call of `$r`, with any arguments for an executor, but none for Promise.withResolvers(): a callback that resolves
+// with a value is a stand-in's delayed answer or a timeout guard, which does not only wait.
+pattern resolver_call($r, $values) {
+  JsCallExpression(callee=wrapped_resolver($r), arguments=$arguments) where {
+    or { $values <: "any", and { $values <: "none", $arguments <: JsCallArguments(args=[]) } }
+  }
+}
+
+// The one call a resolver callback makes, under any parentheses and `void`, nested in any order.
+pattern resolver_callback_call($r, $values) {
+  $expression where {
+    $expression <: contains resolver_call($r, $values) until not or {
+      JsParenthesizedExpression(),
+      `void $_`
+    }
+  }
+}
+
+// A callback whose only job is to call `$r`, or `$r` itself under parentheses and TypeScript wrappers.
+pattern gives_resolver($r, $values) {
+  or {
+    JsArrowFunctionExpression(body=resolver_callback_call($r, $values)),
+    JsArrowFunctionExpression(body=JsFunctionBody(statements=[
+      JsExpressionStatement(expression=resolver_callback_call($r, $values))
+    ])),
+    JsFunctionExpression(body=JsFunctionBody(statements=[
+      JsExpressionStatement(expression=resolver_callback_call($r, $values))
+    ])),
+    wrapped_resolver($r)
+  }
+}
+
+// The setTimeout call under any parentheses, `void` and TypeScript wrappers, nested in any order.
 pattern sleep_timeout_call($r) {
-  JsCallExpression(callee=set_timeout_callee(), arguments=JsCallArguments(args=[
-    gives_resolver($r), ...
-  ]))
+  $expression where {
+    $expression <: contains JsCallExpression(callee=set_timeout_callee(), arguments=JsCallArguments(args=[
+      gives_resolver($r, "any"), ...
+    ])) until not or {
+      type_wrapper(),
+      `void $_`
+    }
+  }
 }
 
+// An executor with only the setTimeout call: an expression body, one expression statement or one return statement.
 pattern sleep_promise_body($r) {
   or {
     sleep_timeout_call($r),
-    `void $inner` where { $inner <: sleep_timeout_call($r) },
     JsFunctionBody(statements=[JsExpressionStatement(expression=sleep_timeout_call($r))]),
-    JsFunctionBody(statements=[
-      JsExpressionStatement(expression= `void $inner` where { $inner <: sleep_timeout_call($r) })
-    ]),
     JsFunctionBody(statements=[JsReturnStatement(argument=sleep_timeout_call($r))])
   }
 }
@@ -286,8 +309,8 @@ pattern sleep_promise_executor() {
   or {
     JsArrowFunctionExpression(parameters=JsParameters(items=[
       JsFormalParameter(binding=JsIdentifierBinding() as $r), ...
-    ]), body=bare(sleep_promise_body($r))),
-    JsArrowFunctionExpression(parameters=JsIdentifierBinding() as $r, body=bare(sleep_promise_body($r))),
+    ]), body=sleep_promise_body($r)),
+    JsArrowFunctionExpression(parameters=JsIdentifierBinding() as $r, body=sleep_promise_body($r)),
     JsFunctionExpression(parameters=JsParameters(items=[
       JsFormalParameter(binding=JsIdentifierBinding() as $r), ...
     ]), body=sleep_promise_body($r))
@@ -350,7 +373,7 @@ or {
     sleep_promise_executor()
   ])) as $wait where { sleep($wait, `a promise that only waits for setTimeout`) },
   JsCallExpression(callee=set_timeout_callee(), arguments=$arguments) as $wait where {
-    $arguments <: JsCallArguments(args=[gives_plain_resolver($resolver), ...]),
+    $arguments <: JsCallArguments(args=[gives_resolver($resolver, "none"), ...]),
     $resolver <: or {
       JsIdentifierExpression(),
       `$_.resolve`
