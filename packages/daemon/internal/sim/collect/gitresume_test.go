@@ -3,8 +3,10 @@ package collect
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -702,6 +704,163 @@ func TestAResumeGivenACloneReadsAgainWhatWasReadWithNone(t *testing.T) {
 			sameRawDirectories(t, whole, none)
 		})
 	}
+}
+
+// A resume carries a repository's git phase on from the blocks its record holds: the blocks at
+// its start go into the git file first, and each block the record holds after one the resume
+// reads again goes in at its own place. Each is the record's own bytes, however long its lines
+// run: a commit line of a busy repository names thousands of paths, hundreds of kilobytes, and
+// the record of one is gigabytes.
+func TestAResumeWritesTheBlocksOfAGitRecordItKeepsAsTheRecordHoldsThem(t *testing.T) {
+	t.Parallel()
+	gitFile := rawPath(raw.RawGitDir, "acme__repo-1.jsonl")
+	dirs := t.TempDir()
+	whole, failed := filepath.Join(dirs, "whole"), filepath.Join(dirs, "failed")
+	fixture := newFixture(t, whole)
+	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+		t.Fatalf("the uninterrupted collection: %v", err)
+	}
+	content := readRaw(t, whole, gitFile)
+	// The git file with the paths of each base commit and of #20's readings run long. The
+	// verdicts and the pairs are chosen by those paths as before: no head changes a path padded
+	// in. Whitespace on the padded lines must survive too, not just their parsed values.
+	long := withLongPaths(t, content, 20)
+	// The record of a collection whose merges of #10's heads git failed to give: the base
+	// commits' block stands at its start, #10's is read again, and #20's after it is kept.
+	record, again := withGitErrors(t, content, 10)
+	record = withLongPaths(t, record, 20)
+	if len(again) == 0 {
+		t.Fatal("the record holds no merge git failed to give, so the resume reads no block again and this test " +
+			"proves nothing of the blocks after one")
+	}
+	copyRawDirectory(t, whole, failed)
+	writeRecord(t, failed, rawPath(collectGitDir, "acme__repo-1.jsonl"), record)
+	removeRaw(t, failed, raw.RawManifestFile, gitFile, rawPath(raw.RawGitPairsDir, "acme__repo-1.jsonl"))
+
+	cfg := fixture.cfg
+	cfg.Out = failed
+	cfg.Resume = true
+	if _, err := Collect(context.Background(), cfg); err != nil {
+		t.Fatalf("the resumed collection: %v", err)
+	}
+	if got := readRaw(t, failed, gitFile); !bytes.Equal(got, long) {
+		at := 0
+		for at < min(len(got), len(long)) && got[at] == long[at] {
+			at++
+		}
+		t.Errorf("the git file the resume wrote, of %d bytes, is not the record's blocks with #10's read again, "+
+			"of %d bytes: the two differ from byte %d", len(got), len(long), at)
+	}
+
+	// The next resume takes that finished git file without writing its blocks again. Its
+	// manifest must name the digest of all of those original bytes, including the whitespace.
+	reused, err := Collect(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("the resume of the finished git file: %v", err)
+	}
+	if got, want := reused.Files[gitFile], fmt.Sprintf("%x", sha256.Sum256(long)); got != want {
+		t.Errorf("the resumed git file has the digest %s; want %s, of its original bytes", got, want)
+	}
+}
+
+// A resume of a directory whose git file holds no whole block past some byte, which a disk that
+// lost the file's tail or a hand edit leaves, refuses it, naming that byte and why the bytes
+// there hold no whole block, however long the lines before them run: the operator reads from it
+// which file to collect again.
+func TestAResumeRefusesAGitFileThatHoldsNoWholeBlockPastAByte(t *testing.T) {
+	t.Parallel()
+	gitFile := rawPath(raw.RawGitDir, "acme__repo-1.jsonl")
+	dirs := t.TempDir()
+	whole := filepath.Join(dirs, "whole")
+	fixture := newFixture(t, whole)
+	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+		t.Fatalf("the collection: %v", err)
+	}
+	// The whole block, the base commits', of one commit line longer than the buffer a reader of
+	// lines starts with, and the lines of #20's block after it.
+	commits := jsonLine(t, raw.GitCommitFields{Kind: raw.GitCommitLine, SHA: fixture.base2,
+		Paths: paddedPaths("shared.txt")})
+	commits = append(commits, jsonLine(t, raw.GitDoneFields{Kind: raw.GitDoneLine, Rule: raw.GitRuleReadHeads,
+		Clone: true})...)
+	pull := jsonLine(t, raw.GitPullFields{Kind: raw.GitPullLine, PR: 20, Base: "main", BaseChanges: []time.Time{},
+		Heads: 1})
+	head := jsonLine(t, raw.GitHeadFields{Kind: raw.GitHeadLine, PR: 20, SHA: fixture.head20,
+		At: at(t, "2001-03-05T09:55:00Z"), From: raw.GitHeadCommit})
+	reading := jsonLine(t, raw.GitReadingFields{Kind: raw.GitReadingLine, PR: 20, SHA: fixture.head20,
+		Tip: fixture.base3, MergeBase: fixture.base1, Paths: paddedPaths("shared.txt"), Verdicts: []raw.GitVerdict{}})
+	for _, row := range []struct {
+		name    string
+		tail    []byte
+		refusal string
+	}{
+		{name: "a long line that lacks its line break", tail: reading[:len(reading)-1],
+			refusal: "its last line does not end"},
+		{name: "a long line cut in the middle after the first line of a block",
+			tail:    append(slices.Clone(pull), reading[:len(reading)/2]...),
+			refusal: "it ends in the middle of a block, at no done line"},
+		{name: "a block whose lines end before its done line", tail: append(slices.Clone(pull), head...),
+			refusal: "it ends in the middle of a block, at no done line"},
+		{name: "a line of no kind the format holds", tail: []byte(`{"kind":"commits"}` + "\n"),
+			refusal: `a git line of the kind "commits", which the format holds none of`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "raw")
+			copyRawDirectory(t, whole, dir)
+			removeRaw(t, dir, raw.RawManifestFile)
+			writeRaw(t, dir, gitFile, append(slices.Clone(commits), row.tail...))
+			cfg := fixture.cfg
+			cfg.Out = dir
+			cfg.Resume = true
+			_, err := Collect(context.Background(), cfg)
+			want := fmt.Sprintf("the git file of acme/repo-1 of the collection before this one holds no whole block "+
+				"past its byte %d: %s", len(commits), row.refusal)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("the resume ended with %v; want an error saying %q", err, want)
+			}
+		})
+	}
+}
+
+// withLongPaths is the git lines with the paths of each base commit and of each reading of the
+// pull request padded with paths no commit of the fixture's repository changes, as the lines of
+// a busy repository run.
+func withLongPaths(t *testing.T, content []byte, pr int) []byte {
+	t.Helper()
+	var written []byte
+	commits, readings := 0, 0
+	for _, line := range parseGitLines(t, content) {
+		padded := false
+		switch {
+		case line.Kind == raw.GitCommitLine:
+			line.Commit.Paths = paddedPaths(line.Commit.Paths...)
+			commits++
+			padded = true
+		case line.Kind == raw.GitReadingLine && line.PR == pr:
+			line.Head.Paths = paddedPaths(line.Head.Paths...)
+			readings++
+			padded = true
+		}
+		if padded {
+			written = append(written, ' ', '\t')
+		}
+		written = append(written, gitLineBytes(t, line)...)
+	}
+	if commits == 0 || readings == 0 {
+		t.Fatalf("the git lines hold %d commit lines and %d readings of #%d, so this test proves nothing:\n%s",
+			commits, readings, pr, content)
+	}
+	return written
+}
+
+// paddedPaths is the paths with seventy thousand paths no commit of the fixture's repository
+// changes, sorted: a list that runs a git line past the reader's buffer as well as 64 KiB.
+func paddedPaths(paths ...string) []string {
+	padded := slices.Clone(paths)
+	for i := range 70000 {
+		padded = append(padded, fmt.Sprintf("pad/%05d.txt", i))
+	}
+	slices.Sort(padded)
+	return padded
 }
 
 // withGitErrors is the git lines with the verdicts of each reading of the pull request taken

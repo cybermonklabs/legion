@@ -369,16 +369,17 @@ func (s *rawSource) sum() string {
 	return hex.EncodeToString(s.digest.Sum(nil))
 }
 
-// keptStrings is what one input file of the raw directory repeats, held once: the paths of a
-// repository's commits and of its heads, the commit ids the verdicts of its heads name, and the
-// branches of its pull requests, which the file of a window of any size names the same tens of
-// thousands of times each. The reader keeps the first copy it read of each string and gives
-// that one to every later line of the file, so that the file weighs what its distinct strings
-// weigh rather than what its lines repeat.
-type keptStrings map[string]string
+// KeptStrings is what one file of git lines repeats, held once: the paths of a repository's
+// commits and of its heads, the commit ids the verdicts of its heads name, and the branches of
+// its pull requests, which the file of a window of any size names the same tens of thousands of
+// times each. A reader keeps the first copy it read of each string and gives that one to every
+// later line of the file, so that the file weighs what its distinct strings weigh rather than
+// what its lines repeat: the reader of the raw directory, and the collector's resume, which
+// reads a repository's git file and its git record a line at a time.
+type KeptStrings map[string]string
 
 // keep is s read as the copy of it the file first gave.
-func (k keptStrings) keep(s string) string {
+func (k KeptStrings) keep(s string) string {
 	kept, ok := k[s]
 	if !ok {
 		k[s] = s
@@ -389,7 +390,7 @@ func (k keptStrings) keep(s string) string {
 
 // keepAll is paths, each path the copy kept, in a list of its own length: one the parser grew
 // holds more places than it fills. An empty list is answered as it stands.
-func (k keptStrings) keepAll(paths []string) []string {
+func (k KeptStrings) keepAll(paths []string) []string {
 	if len(paths) == 0 {
 		return paths
 	}
@@ -400,8 +401,8 @@ func (k keptStrings) keepAll(paths []string) []string {
 	return kept
 }
 
-// gitLine holds once the strings of one git line its kind gives (ParseGitLine).
-func (k keptStrings) gitLine(gl *GitLine) {
+// GitLine holds once the strings of one git line its kind gives (ParseGitLine).
+func (k KeptStrings) GitLine(gl *GitLine) {
 	switch gl.Kind {
 	case GitCommitLine:
 		gl.Commit.SHA = k.keep(gl.Commit.SHA)
@@ -585,13 +586,13 @@ func (d *rawDirData) loadFile(name string, source *rawSource) error {
 			return fmt.Errorf("invalid repo name %q", parts[1])
 		}
 		r := d.repo(repo)
-		kept := keptStrings{}
+		kept := KeptStrings{}
 		return scanJSONLines(source, func(lineNo int, line []byte) error {
 			gl, err := ParseGitLine(line)
 			if err != nil {
 				return fmt.Errorf("line %d: %w", lineNo, err)
 			}
-			kept.gitLine(&gl)
+			kept.GitLine(&gl)
 			switch gl.Kind {
 			case GitCommitLine:
 				r.gitCommits = append(r.gitCommits, gl.Commit)

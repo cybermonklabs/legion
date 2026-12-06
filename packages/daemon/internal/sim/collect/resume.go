@@ -531,19 +531,39 @@ func (c *collection) held(name string) ([]byte, bool, error) {
 	return content, true, nil
 }
 
+// heldGit is held of a repository's git file, read a line at a time (readGitBlocks) rather than
+// whole, with the sha256 of its bytes, which took records: the git file of a busy repository is
+// gigabytes. The file is hashed as it is read, so the sha256 is the file's own where its blocks
+// are whole to its end; a read that meets bytes holding no whole block reads no further.
+func (c *collection) heldGit(name string) (gitBlocks, []byte, bool, error) {
+	if !c.takes(name) {
+		return gitBlocks{}, nil, false, nil
+	}
+	file, err := os.Open(filepath.Join(c.in(), filepath.FromSlash(name)))
+	if err != nil {
+		return gitBlocks{}, nil, false, fmt.Errorf("collect: read %s of the collection before this one: %w", name, err)
+	}
+	defer file.Close()
+	digest := sha256.New()
+	read, err := readGitBlocks(io.TeeReader(file, digest))
+	if err != nil {
+		return gitBlocks{}, nil, false, fmt.Errorf("collect: read %s of the collection before this one: %w", name, err)
+	}
+	return read, digest.Sum(nil), true, nil
+}
+
 // took records the file the caller read with held as one this collection reuses: the answer
 // this collection would otherwise read, which it derives everything from exactly as from the
-// answer, and whose sha256 it records as the file's own. The file stays as it is: writing it
-// again would write the same bytes.
-func (c *collection) took(name string, content []byte) error {
+// answer, and whose sha256, digest, it records as the file's own. The file stays as it is:
+// writing it again would write the same bytes.
+func (c *collection) took(name string, digest []byte) error {
 	// A command that writes no directory (GitWants) records no file of it.
 	if err := c.claim(name); err != nil || c.out == "" {
 		return err
 	}
-	digest := sha256.Sum256(content)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.files[name] = hex.EncodeToString(digest[:])
+	c.files[name] = hex.EncodeToString(digest)
 	c.counts.Reused++
 	return nil
 }
@@ -555,7 +575,8 @@ func (c *collection) reuse(name string) ([]byte, bool, error) {
 	if err != nil || !held {
 		return nil, held, err
 	}
-	return content, true, c.took(name, content)
+	digest := sha256.Sum256(content)
+	return content, true, c.took(name, digest[:])
 }
 
 // reuseLines is reuse of a file of one JSON value a line: its values, as putLines wrote them.
@@ -689,7 +710,7 @@ func (c *collection) keepWalk(answer walkAnswer) error {
 	if err != nil {
 		return fmt.Errorf("collect: encode an answer of the walk of %s: %w", answer.Repo, err)
 	}
-	return appendRecord(c.out, collectWalkFile, append(line, '\n'))
+	return appendRecord(c.out, collectWalkFile, bytes.NewReader(append(line, '\n')))
 }
 
 // readWalk is each answer of the walk the collection before this one kept, by repository. A line
@@ -813,14 +834,14 @@ func (c *collection) keepRecord(name string, block []byte) error {
 	if c.out == "" || len(block) == 0 {
 		return nil
 	}
-	return appendRecord(c.out, name, block)
+	return appendRecord(c.out, name, bytes.NewReader(block))
 }
 
 // appendRecord appends data to the record name of the directory dir, making the directories
-// above it where they are missing. Each record is one write of its own into a file opened and
-// closed around it, so a collection a stop kills loses no record it finished, and the record
-// such a stop can cut is the last one.
-func appendRecord(dir, name string, data []byte) error {
+// above it where they are missing. Each record is copied through a file opened and closed
+// around it, so a collection a stop kills loses no record it finished, and the record such a
+// stop can cut is the last one.
+func appendRecord(dir, name string, data io.Reader) error {
 	file := filepath.Join(dir, filepath.FromSlash(name))
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return fmt.Errorf("collect: make %s: %w", filepath.Dir(file), err)
@@ -829,7 +850,7 @@ func appendRecord(dir, name string, data []byte) error {
 	if err != nil {
 		return fmt.Errorf("collect: write %s: %w", name, err)
 	}
-	_, err = handle.Write(data)
+	_, err = io.Copy(handle, data)
 	if closed := handle.Close(); err == nil {
 		err = closed
 	}
@@ -857,18 +878,68 @@ func (c *collection) readRecord(name string) ([]byte, bool, error) {
 	return content, true, nil
 }
 
+// readGitRecord is readRecord of a repository's git record, read a line at a time
+// (readGitBlocks) rather than whole: the record of a busy repository is gigabytes.
+func (c *collection) readGitRecord(name string) (gitBlocks, bool, error) {
+	if !c.resumes() {
+		return gitBlocks{}, false, nil
+	}
+	file, err := os.Open(filepath.Join(c.in(), filepath.FromSlash(name)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return gitBlocks{}, false, nil
+	}
+	if err != nil {
+		return gitBlocks{}, false, fmt.Errorf("collect: read %s of the collection before this one: %w", name, err)
+	}
+	defer file.Close()
+	read, err := readGitBlocks(file)
+	if err != nil {
+		return gitBlocks{}, false, fmt.Errorf("collect: read %s of the collection before this one: %w", name, err)
+	}
+	return read, true, nil
+}
+
 // cutRecord leaves the record name holding keep alone, and makes it where the directory holds
-// no such record: the blocks this collection took from it, which the blocks it appends follow.
-// What it cuts away is a block a stop cut, a record of blocks that are no prefix of the file
-// this collection writes, or the lines from the first a resume reads again (reusePairs). A
-// collection with no output directory (GitWants) cuts nothing: it reads the records of the
-// raw directory it is given, so that a merge they hold is no merge it names, and leaves that
-// directory as it stands.
+// no such record: the lines of a repository's pair verdicts this collection took from it, which
+// the lines it appends follow. What it cuts away is a line a stop cut, a record of lines that
+// are no prefix of the file this collection writes, or the lines from the first a resume reads
+// again (takePairs, reusePairs); a repository's git record is cut by cutGitRecord. A collection
+// with no output directory (GitWants) cuts nothing: it reads the records of the raw directory
+// it is given, so that a merge they hold is no merge it names, and leaves that directory as it
+// stands.
 func (c *collection) cutRecord(name string, keep []byte) error {
 	if c.out == "" {
 		return nil
 	}
 	return replaceRecord(c.out, name, keep)
+}
+
+// cutGitRecord replaces a repository's git record with its kept prefix. The replacement keeps
+// the original file open and unchanged for writeGit to copy its later blocks from. The prefix
+// is copied to the git file in the same pass (writeKept), and no record bytes stay in memory.
+func cutGitRecord(dir, name string, prefix io.Reader) error {
+	file := filepath.Join(dir, filepath.FromSlash(name))
+	part, err := os.CreateTemp(filepath.Dir(file), filepath.Base(file)+".*"+partSuffix)
+	if err != nil {
+		return fmt.Errorf("collect: write %s: %w", name, err)
+	}
+	_, err = io.Copy(part, prefix)
+	if err == nil {
+		// A record is read by its owner and by anyone the directory is read by, as appendRecord
+		// makes it; os.CreateTemp makes the file readable by its owner alone.
+		err = part.Chmod(0o644)
+	}
+	if closed := part.Close(); err == nil {
+		err = closed
+	}
+	if err == nil {
+		err = os.Rename(part.Name(), file)
+	}
+	if err != nil {
+		_ = os.Remove(part.Name())
+		return fmt.Errorf("collect: write %s: %w", name, err)
+	}
+	return nil
 }
 
 // replaceRecord leaves the record name of the directory dir holding content alone, making it
@@ -948,47 +1019,100 @@ func recordOf(name string) (string, func([]byte) int, bool) {
 }
 
 // gitBlock is one whole block of a repository's git file, as a record or the file itself holds
-// it: its bytes, the lines they hold, and the pull request its `done` line names (0 for the
-// commits' block).
+// it: where its bytes lie in the file, the lines they hold, and the pull request its `done` line
+// names (0 for the commits' block).
 type gitBlock struct {
-	bytes []byte
+	span  fileSpan
 	lines []raw.GitLine
 	pr    int
 }
 
-// gitBlocks is the blocks of a repository's git file that are whole, as a record or a part of the
-// file holds them: the lines up to the end of the last `done` line, which ends a block, and how
-// many bytes they take. A line that does not end, or that parses as no git line, ends them: a
-// stop cuts a part wherever the buffer it was written through stood, and a record after the last
-// block it kept whole.
-func gitBlocks(content []byte) ([]gitBlock, int) {
-	var blocks []gitBlock
-	var lines []raw.GitLine
-	end := 0
-	for at := 0; at < len(content); {
-		stop := bytes.IndexByte(content[at:], '\n')
-		if stop < 0 {
-			break
+// fileSpan is where bytes lie in a file: the offset of the first of them, and how many they are.
+type fileSpan struct{ at, size int64 }
+
+// gitBlocks is the blocks of a repository's git file that are whole, as readGitBlocks reads them
+// from a record, a part of the file or the file itself: the blocks, how many bytes they take,
+// and, where bytes follow them, why those hold no whole block, "" where none follow. That is
+// what the line the bytes after the whole blocks begin with is refused for, or that the file
+// ends in the middle of a block.
+type gitBlocks struct {
+	blocks  []gitBlock
+	whole   int64
+	refusal string
+}
+
+// readGitBlocks reads the blocks of a repository's git file that are whole, a line at a time:
+// the lines up to the end of the last `done` line, which ends a block. A line that does not end,
+// or that parses as no git line, ends them: a stop cuts a part wherever the buffer it was
+// written through stood, and a record after the last block it kept whole. It holds the lines it
+// parses, each string they repeat held once (raw.KeptStrings), and none of the bytes it read:
+// the git file of a busy repository is gigabytes. No line is too long for it, since a commit
+// line of such a repository names thousands of paths.
+func readGitBlocks(from io.Reader) (gitBlocks, error) {
+	var read gitBlocks
+	var block []raw.GitLine
+	// refuse ends the read at a line that breaks the blocks, refused for why: the bytes after the
+	// whole blocks begin with the lines read of the block they cut, where it holds any, and else
+	// with that line.
+	refuse := func(why string) (gitBlocks, error) {
+		read.refusal = why
+		if len(block) > 0 {
+			read.refusal = "it ends in the middle of a block, at no done line"
 		}
-		read, err := raw.ParseGitLine(content[at : at+stop])
+		return read, nil
+	}
+	kept := raw.KeptStrings{}
+	lines := bufio.NewReaderSize(from, rawFileBuffer)
+	var long []byte
+	for at := int64(0); ; {
+		line, err := lines.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			long = append(long[:0], line...)
+			line, err = readLine(lines, long)
+			long = line
+		}
+		switch {
+		case errors.Is(err, io.EOF) && len(line) == 0 && len(block) == 0:
+			return read, nil
+		case errors.Is(err, io.EOF):
+			return refuse("its last line does not end")
+		case err != nil:
+			return gitBlocks{}, err
+		}
+		parsed, err := raw.ParseGitLine(line[:len(line)-1])
 		if err != nil {
-			break
+			return refuse(err.Error())
 		}
-		at += stop + 1
-		lines = append(lines, read)
-		if read.Kind != raw.GitDoneLine {
+		kept.GitLine(&parsed)
+		at += int64(len(line))
+		block = append(block, parsed)
+		if parsed.Kind != raw.GitDoneLine {
 			continue
 		}
-		blocks = append(blocks, gitBlock{bytes: content[end:at], lines: lines, pr: read.PR})
-		end, lines = at, nil
+		read.blocks = append(read.blocks, gitBlock{span: fileSpan{at: read.whole, size: at - read.whole},
+			lines: block, pr: parsed.PR})
+		read.whole, block = at, nil
 	}
-	return blocks, end
+}
+
+// readLine appends the next line of the reader to line, its line break with it, in as many
+// reads of the reader's buffer as the line takes; at the end of the file it answers io.EOF with
+// what follows the last line break.
+func readLine(from *bufio.Reader, line []byte) ([]byte, error) {
+	for {
+		part, err := from.ReadSlice('\n')
+		line = append(line, part...)
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return line, err
+		}
+	}
 }
 
 // wholeGitBlocks is how many bytes of a repository's git file hold blocks that are whole.
 func wholeGitBlocks(content []byte) int {
-	_, whole := gitBlocks(content)
-	return whole
+	// A read of bytes in memory fails at none of them.
+	read, _ := readGitBlocks(bytes.NewReader(content))
+	return int(read.whole)
 }
 
 // pairLines is the pair verdicts of a repository that are whole, as a record or a part of its

@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -428,8 +432,12 @@ func (c *collection) writeGit(ctx context.Context, r *repoReads, out *rawFile, g
 		block = block[:0]
 		return nil
 	}
-	if err := out.write(kept.bytes); err != nil {
+	held, err := c.writeKept(record, out, kept)
+	if err != nil {
 		return nil, err
+	}
+	if held != nil {
+		defer held.Close()
 	}
 
 	if !kept.commits {
@@ -444,13 +452,18 @@ func (c *collection) writeGit(ctx context.Context, r *repoReads, out *rawFile, g
 	// Each pull request's block: its heads, git's reading of each, and what git did not give.
 	for i := range pulls {
 		pull := &pulls[i]
-		if later, held := kept.later[pull.number]; held {
+		if later, found := kept.later[pull.number]; found {
 			// A block the record held after one this collection reads again: it goes into the
-			// file at its place in this collection's order, and into the record again, which
-			// the cut that took the block read again out left it out of (takeGit).
-			block = append(block, later...)
-			if err := keep(); err != nil {
+			// file at its place in this collection's order, and into the record again. held
+			// still reads the original record, which writeKept replaced before this one grew.
+			if err := ctx.Err(); err != nil {
 				return nil, err
+			}
+			if c.out != "" {
+				from := io.NewSectionReader(held, later.at, later.size)
+				if err := appendRecord(c.out, record, io.TeeReader(from, rawFileWriter{out})); err != nil {
+					return nil, err
+				}
 			}
 			continue
 		}
@@ -591,15 +604,15 @@ func (c *collection) reuseGit(ctx context.Context, r *repoReads, git *cloneReads
 	reads map[headKey][]time.Time,
 ) (bool, error) {
 	name := rawPath(raw.RawGitDir, raw.RepoDir(r.name)+".jsonl")
-	content, held, err := c.held(name)
+	read, digest, held, err := c.heldGit(name)
 	if err != nil || !held {
 		return false, err
 	}
-	blocks, whole := gitBlocks(content)
-	if whole < len(content) {
+	if read.refusal != "" {
 		return false, fmt.Errorf("collect: the git file of %s of the collection before this one holds no whole block "+
-			"past its byte %d: %s", r.name, whole, gitLineRefusal(content[whole:]))
+			"past its byte %d: %s", r.name, read.whole, read.refusal)
 	}
+	blocks := read.blocks
 	why := readsGitAgain(blocks, pulls, reads, git.given())
 	if again := c.blockMergesToMake(blocks); why == "" && again > 0 {
 		why = fmt.Sprintf("%d of its inputs are merges this collection makes and no facts of the window: a reading "+
@@ -624,7 +637,7 @@ func (c *collection) reuseGit(ctx context.Context, r *repoReads, git *cloneReads
 		// them.
 		return false, c.takePairVerdicts(r)
 	}
-	if err := c.took(name, content); err != nil {
+	if err := c.took(name, digest); err != nil {
 		return false, err
 	}
 	kept := newGitKept()
@@ -682,19 +695,6 @@ func (c *collection) countVerdicts(verdicts []raw.GitVerdict) {
 	}
 }
 
-// gitLineRefusal is why the bytes of a repository's git file hold no whole block: what the line
-// they begin with is refused for, or that the file ends in the middle of a block.
-func gitLineRefusal(rest []byte) string {
-	line, _, ended := bytes.Cut(rest, []byte("\n"))
-	if !ended {
-		return "its last line does not end"
-	}
-	if _, err := raw.ParseGitLine(line); err != nil {
-		return err.Error()
-	}
-	return "it ends in the middle of a block, at no done line"
-}
-
 // reusePairs takes the repository's pair verdicts where the resume's directory holds them: the
 // verdicts are git's own, and this collection counts them as its own. A directory that holds
 // none of them is one whose collection stopped between the git file and the pairs, and the
@@ -729,7 +729,8 @@ func (c *collection) reusePairs(ctx context.Context, r *repoReads, git *cloneRea
 					c.countPair(verdict.Conflict)
 				}
 			}
-			return c.took(name, content)
+			digest := sha256.Sum256(content)
+			return c.took(name, digest[:])
 		}
 		fmt.Fprintf(c.stderr(), "collect: %d of the pair verdicts of %s are merges this collection makes (%s or %s) "+
 			"and no facts of the window, so the file is read again from the first of them; git's verdict of every "+
@@ -909,17 +910,18 @@ func (c *collection) holdsUnreachable(ctx context.Context, git *cloneReads, shas
 	return held
 }
 
-// gitKept is what the blocks of a repository's git file that a collection before this one
-// finished carry (collectGitDir): the bytes of the blocks that stand at the start of the record
-// still, which this collection writes into the git file before it carries on, and the bytes of
-// each block the record held after one this collection reads again, by its pull request, which
-// it writes at its place in its own order; whether they hold the commits' block, and which pull
-// requests' blocks; the paths of each base commit and of each head git read, which the verdicts
-// and the pairs are chosen by; and whether the clone holds each tip they name, which readTip
-// asks the clone for no more.
+// gitKept is what the blocks of a repository's git record carry (collectGitDir): the byte spans
+// of the blocks that stand at its start, which this collection copies into the git file before
+// it carries on, and of each block the record held after one this collection reads again, by
+// its pull request, which it copies at its place in its own order. cut says the record holds
+// bytes past its kept prefix, which writeKept cuts away before new blocks are appended.
+// It also holds whether they include the commits' block, which pull requests' blocks they
+// include, the paths of each base commit and head, and whether the clone holds each tip they
+// name, which readTip asks the clone for no more.
 type gitKept struct {
-	bytes     []byte
-	later     map[int][]byte
+	bytes     []fileSpan
+	later     map[int]fileSpan
+	cut       bool
 	commits   bool
 	pulls     map[int]bool
 	paths     map[string][]string
@@ -930,9 +932,56 @@ type gitKept struct {
 // newGitKept is the empty gitKept of a repository no collection before this one read a block of.
 func newGitKept() *gitKept {
 	return &gitKept{
-		later: map[int][]byte{}, pulls: map[int]bool{}, paths: map[string][]string{},
+		later: map[int]fileSpan{}, pulls: map[int]bool{}, paths: map[string][]string{},
 		headPaths: map[string][]string{}, tips: map[string]bool{},
 	}
+}
+
+// prefix is how many bytes of the record stand at its start.
+func (k *gitKept) prefix() int64 {
+	if len(k.bytes) == 0 {
+		return 0
+	}
+	last := k.bytes[len(k.bytes)-1]
+	return last.at + last.size
+}
+
+// rawFileWriter puts a reader's bytes through the same write and digest as a new git block.
+type rawFileWriter struct{ file *rawFile }
+
+func (w rawFileWriter) Write(p []byte) (int, error) {
+	if err := w.file.write(p); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+// writeKept copies the record's kept prefix into the git file, then cuts the record back to it.
+// When later blocks must still be read, the cut replaces the record by a new file; the returned
+// handle reads the original bytes until writeGit closes it. No record bytes are kept in memory.
+// A command that writes no directory (GitWants) copies and cuts nothing.
+func (c *collection) writeKept(name string, out *rawFile, kept *gitKept) (*os.File, error) {
+	if c.out == "" || kept.prefix() == 0 && !kept.cut {
+		return nil, nil
+	}
+	file, err := os.Open(filepath.Join(c.out, filepath.FromSlash(name)))
+	if err != nil {
+		return nil, fmt.Errorf("collect: read %s of the collection before this one: %w", name, err)
+	}
+	prefix := io.NewSectionReader(file, 0, kept.prefix())
+	if kept.cut {
+		err = cutGitRecord(c.out, name, io.TeeReader(prefix, rawFileWriter{out}))
+	} else {
+		_, err = io.Copy(rawFileWriter{out}, prefix)
+	}
+	if err != nil || len(kept.later) == 0 {
+		closed := file.Close()
+		if err == nil {
+			err = closed
+		}
+		return nil, err
+	}
+	return file, nil
 }
 
 // takeVerdictLines puts git's verdict of each merge the lines record into this collection's
@@ -985,11 +1034,11 @@ func (c *collection) takeGitLines(lines []raw.GitLine, kept *gitKept) {
 	}
 }
 
-// takeGit is the blocks of the repository's git file that a collection before this one finished
-// and kept (collectGitDir), and cuts the record back to them, so the blocks this collection keeps
-// follow them. This collection writes those bytes into the git file and carries on from the pull
-// request after them, with what they carry taken (takeGitLines). A record whose blocks are not
-// the first of the file this collection writes, which no collection of this configuration
+// takeGit reads the blocks of the repository's git file that a collection before this one
+// finished and kept (collectGitDir). writeGit copies the blocks kept into the git file and cuts
+// the record back to their prefix before it appends new blocks (writeKept), carrying on from
+// the pull request after them, with what they carry taken (takeGitLines). A record whose blocks
+// are not the first of the file this collection writes, which no collection of this configuration
 // writes, is left out whole and the repository is read again, which it says on its standard
 // error: a collector that merged every head with the base commits it meets wrote such a record,
 // and this one merges the heads a read names alone (readHeads). So is one a collection with no
@@ -1005,18 +1054,18 @@ func (c *collection) takeGitLines(lines []raw.GitLine, kept *gitKept) {
 // clone given holds now, which an operator fetched by its sha since that collection ran
 // (holdsUnreachable); a block whose commit the clone still lacks stands as it is, that being a
 // fact of the clone. The blocks the record holds after a block read again are kept all the same
-// and written at their own place, and the record is cut back to the blocks before the first of
-// those read again, which this collection writes into it as it writes each block into the file.
+// and copied at their own place. Before any new block is appended, writeKept cuts the record back
+// to the kept prefix without changing the file from which those later blocks are read.
 func (c *collection) takeGit(ctx context.Context, r *repoReads, git *cloneReads, pulls []prGit,
 	reads map[headKey][]time.Time,
 ) (*gitKept, error) {
 	kept := newGitKept()
 	name := rawPath(collectGitDir, raw.RepoDir(r.name)+".jsonl")
-	content, held, err := c.readRecord(name)
+	read, held, err := c.readGitRecord(name)
 	if err != nil || !held {
 		return kept, err
 	}
-	blocks, _ := gitBlocks(content)
+	blocks := read.blocks
 	if why := readsGitAgain(blocks, pulls, reads, git.given()); why != "" {
 		fmt.Fprintf(c.stderr(), "collect: the git record of %s holds blocks this collection does not take (%s), "+
 			"so it is left out whole and the repository is read again; git's verdict of each merge it records "+
@@ -1028,7 +1077,7 @@ func (c *collection) takeGit(ctx context.Context, r *repoReads, git *cloneReads,
 	}
 	merges := pullMerges(pulls)
 	now := c.holdsUnreachable(ctx, git, gitBlockUnreachable(blocks, merges))
-	toMake, again, prefix := 0, 0, 0
+	toMake, again := 0, 0
 	for _, block := range blocks {
 		switch left := c.mergesToMake(block.lines); {
 		case left > 0:
@@ -1038,20 +1087,15 @@ func (c *collection) takeGit(ctx context.Context, r *repoReads, git *cloneReads,
 		default:
 			c.takeGitLines(block.lines, kept)
 			if again == 0 {
-				prefix += len(block.bytes)
+				kept.bytes = append(kept.bytes, block.span)
 			} else {
-				kept.later[block.pr] = block.bytes
+				kept.later[block.pr] = block.span
 			}
 			continue
 		}
 		c.takeVerdictLines(block.lines)
 	}
-	kept.bytes = content[:prefix]
-	if prefix < len(content) {
-		if err := c.cutRecord(name, kept.bytes); err != nil {
-			return nil, err
-		}
-	}
+	kept.cut = kept.prefix() < read.whole || read.refusal != ""
 	if toMake > 0 {
 		fmt.Fprintf(c.stderr(), "collect: %d inputs of the git record of %s are merges this collection makes (%s, "+
 			"%s or %s) and no facts of the window, so each block holding one is read again; git's verdict of every "+
@@ -1091,7 +1135,7 @@ func fitsPulls(blocks []gitBlock, pulls []prGit, reads map[headKey][]time.Time) 
 					line.PR, line.Head.SHA, len(line.Head.Verdicts))
 			}
 		}
-		// The done line a block ends at, which gitBlocks cut it after.
+		// The done line a block ends at, which readGitBlocks cut it after.
 		done := block.lines[len(block.lines)-1]
 		switch {
 		case done.Rule != raw.GitRuleReadHeads:
