@@ -260,16 +260,19 @@ type Request struct {
 	// after them, and each tool's bound counts its own among them; the next prompt gives the model
 	// every one of them, with what the daemon recorded of it (recordedCallsText).
 	Earlier []store.AnswerToolCall
-	// FallbackChains are the asking agent's model fallback chains, in the form of Oh My Pi's
-	// retry.fallbackChains (cfgRetryFallbackChains in session/settings.ts at the pin): each key a
-	// model role, a model selector (`<provider>/<model>`) or a provider wildcard (`<provider>/*`),
-	// and each value the selectors, in order, Oh My Pi moves the answer to when a model call fails,
-	// as it moves the agent's own run. The engine writes them into the answer's own settings
-	// (settings), with the judge role's chain empty whatever they hold. The daemon's wiring fills
-	// them from the asking agent's role's Oh My Pi settings (INFRA-204); nothing in this tree fills
-	// them yet. With none, the answer has no model to move to, and a call the provider refuses ends
-	// it (ProviderError).
-	FallbackChains map[string][]string
+	// FallbackChains are the asking agent's model fallback chains, parsed by ParseFallbackChains
+	// from Oh My Pi's resolved retry.fallbackChains JSON object (cfgRetryFallbackChains in
+	// session/settings.ts at the pin): each key a model role, a model selector
+	// (`<provider>/<model>`) or a provider wildcard (`<provider>/*`), and each value the selectors
+	// Oh My Pi moves the answer to when a model call fails, as it moves the agent's own run. The
+	// engine preserves the object's key order, which decides between equally matching keys, and
+	// each chain's selector order in the answer's own settings (settings), with judge's chain
+	// empty whatever the request holds. The daemon's wiring fills them from the asking agent's
+	// role's Oh My Pi settings (INFRA-204); nothing in this tree fills them yet. The zero value
+	// carries no request chains. A project chain whose key the request does not name can still
+	// apply when Oh My Pi resumes into the agent's working copy; with no applicable chain, a call
+	// the provider refuses ends the answer (ProviderError).
+	FallbackChains FallbackChains
 	// GH runs the gh tool's calls.
 	GH GH
 	// Dispatch runs the dispatch tool's calls; nil is a daemon that found no dispatch command,

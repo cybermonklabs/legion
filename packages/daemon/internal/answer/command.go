@@ -338,33 +338,43 @@ const settingsHeader = "# The Legion daemon's answer engine writes this file bef
 //     retry rules, as the agent's own run moves (TurnRecovery in session/turn-recovery.ts at the
 //     pin): a call the provider refuses goes on on the next model of the chain whose route Oh My Pi
 //     does not hold cooling. Each such call counts against the model_calls bound, and run.count
-//     prices it at its own model's price. The chains are written with their keys sorted
-//     (yaml.Marshal), as a Go map holds no order; Oh My Pi reads a record's order only to choose
-//     among keys that match a model equally (resolveRetryFallbackChainKey in
-//     session/retry-fallback-chains.ts at the pin). With no chain they hold none, and leave
-//     retry.modelFallback at Oh My Pi's default (true): the session's model has no model to move
-//     to, and a call the provider refuses ends the answer (ProviderError).
+//     prices it at its own model's price. The chains keep the request's JSON key order and each
+//     chain's selector order: Oh My Pi takes the first of keys that match a model equally
+//     (resolveRetryFallbackChainKey in session/retry-fallback-chains.ts at the pin). Judge's empty
+//     chain is appended after them; it is a kind role, never matched by the session's model. With
+//     no request chains they leave retry.modelFallback at Oh My Pi's default (true). With no
+//     applicable chain, a call the provider refuses ends the answer (ProviderError).
 //
 // Oh My Pi merges its layers in order, the global layer, a project's, then the overlay, each over
 // the one below it key by key, a record's keys such as retry.fallbackChains' too, and takes a list
-// whole (#deepMerge in config/settings.ts at the pin). So the overlay's chain for a key replaces
-// the chain the layers below hold for it, and judge's empty chain outranks any other; but no layer
-// takes out a key a layer below it holds. That is why the global layer, which every answer's Oh My
-// Pi reads, holds no request's chains: one answer's chains there would reach every answer started
-// meanwhile, and no overlay could take them out. For the same reason a chain a project's settings
-// hold for a key the request's chains do not name stays, as it stays in the agent's own run in that
-// working copy; each call on it is still counted and priced.
-func settings(prices map[string]config.AnswerPrice, chains map[string][]string) ([]byte, error) {
+// whole (#deepMerge in config/settings.ts at the pin). Each merged record puts the higher layer's
+// keys first, then base-only keys, so the overlay keeps the request's key order even where a
+// project's settings hold the same keys. Its chain for a key replaces the chain the layers below
+// hold for it, and judge's empty chain outranks any other; but no layer takes out a key a layer
+// below it holds. That is why the global layer, which every answer's Oh My Pi reads, holds no
+// request's chains: one answer's chains there would reach every answer started meanwhile, and no
+// overlay could take them out. For the same reason a chain a project's settings hold for a key the
+// request's chains do not name stays, as it stays in the agent's own run in that working copy;
+// each call on it is still counted and priced.
+func settings(prices map[string]config.AnswerPrice, chains FallbackChains) ([]byte, error) {
 	var document settingsDocument
 	document.ModelRoles.Judge = strings.Join(judgeModels(prices), ", ")
-	document.Retry.FallbackChains = map[string][]string{}
-	for key, chain := range chains {
-		if key != "judge" {
-			document.Retry.FallbackChains[key] = chain
+	ordered := yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: make([]*yaml.Node, 0, 2*(len(chains.entries)+1))}
+	for _, entry := range chains.entries {
+		if entry.key == "judge" {
+			continue
 		}
+		selectors := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Content: make([]*yaml.Node, 0, len(entry.selectors))}
+		for _, selector := range entry.selectors {
+			selectors.Content = append(selectors.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: selector})
+		}
+		ordered.Content = append(ordered.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: entry.key}, selectors)
+		document.Retry.ModelFallback = true
 	}
-	document.Retry.ModelFallback = len(document.Retry.FallbackChains) > 0
-	document.Retry.FallbackChains["judge"] = []string{}
+	ordered.Content = append(ordered.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "judge"},
+		&yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"})
+	document.Retry.FallbackChains = ordered
 	body, err := yaml.Marshal(document)
 	if err != nil {
 		return nil, fmt.Errorf("answer: write the settings: %w", err)
@@ -382,8 +392,8 @@ type settingsDocument struct {
 		Judge string `yaml:"judge"`
 	} `yaml:"modelRoles"`
 	Retry struct {
-		ModelFallback  bool                `yaml:"modelFallback,omitempty"`
-		FallbackChains map[string][]string `yaml:"fallbackChains"`
+		ModelFallback  bool      `yaml:"modelFallback,omitempty"`
+		FallbackChains yaml.Node `yaml:"fallbackChains"`
 	} `yaml:"retry"`
 	ContextPromotion struct {
 		Enabled bool `yaml:"enabled"`
@@ -411,7 +421,7 @@ func (e *Engine) writeConfiguration() error {
 	if err != nil {
 		return err
 	}
-	shared, err := settings(e.answers.Prices, nil)
+	shared, err := settings(e.answers.Prices, FallbackChains{})
 	if err != nil {
 		return err
 	}

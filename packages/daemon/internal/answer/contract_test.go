@@ -3,6 +3,7 @@ package answer
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"math"
 	"os"
@@ -317,7 +318,7 @@ func refusal() step {
 // second stand-in's anthropic/claude-sonnet-5-5. The catalog places claude-sonnet-5-5 in
 // Anthropic's family, so the refusal leaves its route open; a second OpenAI model would leave the
 // answer no model to go on on.
-var fallbackChain = map[string][]string{openaiResponses.provider + "/" + openaiResponses.model: {anthropicMessages.provider + "/" + anthropicMessages.model}}
+var fallbackChain = fmt.Sprintf(`{%q:[%q]}`, openaiResponses.provider+"/"+openaiResponses.model, anthropicMessages.provider+"/"+anthropicMessages.model)
 
 // secondPrice is the second stand-in's model's price in answers.prices, below the session model's
 // (newRig's), so a call priced at the other model's price costs another sum.
@@ -336,7 +337,7 @@ func TestARefusedCallMovesTheAnswerToTheNextModelOfItsChain(t *testing.T) {
 	r.stand.then(refusal())
 	r.second.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
 	req := r.request()
-	req.FallbackChains = fallbackChain
+	req.FallbackChains = parsedFallbackChains(t, fallbackChain)
 	reply := r.answer(req)
 	if reply.Fault != "" || reply.Kind != Answered || !strings.HasPrefix(reply.Text, "FIRST:") || reply.Calls != 2 || reply.Model != "openai/gpt-5.2" {
 		t.Fatalf("reply = %+v; want the first reply after two model calls, on the session's model openai/gpt-5.2", reply)
@@ -358,6 +359,65 @@ func TestARefusedCallMovesTheAnswerToTheNextModelOfItsChain(t *testing.T) {
 	}
 }
 
+// TestFallbackChainKeyOrderDecidesTiedModelSelection runs the pinned Oh My Pi with both orders of
+// two model-selector keys. Oh My Pi's parseRetryFallbackSelector trims selector whitespace, so a
+// plain key and one with a leading space match the session's model at exactly the same priority.
+// Each key names a different Anthropic model to follow the refused OpenAI call. The model request
+// that reaches the second provider must name the first key's model, even in reverse sorted order.
+func TestFallbackChainKeyOrderDecidesTiedModelSelection(t *testing.T) {
+	const plain = `"openai/gpt-5.2":["anthropic/claude-haiku-5-5"]`
+	const spaced = `" openai/gpt-5.2":["anthropic/claude-sonnet-5-5"]`
+	for _, tc := range []struct {
+		name, chains, model string
+	}{
+		{name: "plain before spaced", chains: "{" + plain + "," + spaced + "}", model: "claude-haiku-5-5"},
+		{name: "spaced before plain", chains: "{" + spaced + "," + plain + "}", model: "claude-sonnet-5-5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, &secondPrice),
+				func(r *rig) {
+					routes, err := os.ReadFile(r.answers.RoutesFile)
+					if err != nil {
+						t.Fatal(err)
+					}
+					writeFile(t, r.answers.RoutesFile, string(routes)+
+						"      - id: claude-haiku-5-5\n"+
+						"        name: Other fallback stand-in\n"+
+						"        reasoning: false\n"+
+						"        maxTokens: 128000\n")
+					r.answers.Prices["anthropic/claude-haiku-5-5"] = secondPrice
+				},
+				withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 2 }))
+			before := len(r.stand.requests())
+			r.stand.then(refusal())
+			r.second.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
+			req := r.request()
+			req.FallbackChains = parsedFallbackChains(t, tc.chains)
+			reply := r.answer(req)
+			if reply.Fault != "" || reply.Kind != Answered || !strings.HasPrefix(reply.Text, "FIRST:") || reply.Calls != 2 {
+				t.Fatalf("reply = %+v; want the fallback model's reply after two model calls", reply)
+			}
+			if got := len(r.stand.requests()) - before; got != 1 {
+				t.Errorf("the first stand-in got %d model requests for the answer; want the refused one alone", got)
+			}
+			requests := r.second.requests()
+			if len(requests) != 1 {
+				t.Fatalf("the second stand-in got %d model requests; want the fallback call alone", len(requests))
+			}
+			var request struct {
+				Model string `json:"model"`
+			}
+			if err := json.Unmarshal(requests[0].body, &request); err != nil {
+				t.Fatal(err)
+			}
+			if request.Model != tc.model {
+				t.Errorf("fallback model = %q for chains %s; want %q, selected by the first key", request.Model, tc.chains, tc.model)
+			}
+			t.Logf("chains %s answered on anthropic/%s", tc.chains, request.Model)
+		})
+	}
+}
+
 // TestAMoveToAModelAnswersPricesDoesNotPriceIsNoPrice gives the answer, through its request alone,
 // the chain from the session's model to a second provider's model that answers.prices does not
 // price. The first stand-in refuses the answer's first model call, and Oh My Pi starts the second
@@ -369,7 +429,7 @@ func TestAMoveToAModelAnswersPricesDoesNotPriceIsNoPrice(t *testing.T) {
 	r.stand.then(refusal())
 	r.second.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
 	req := r.request()
-	req.FallbackChains = fallbackChain
+	req.FallbackChains = parsedFallbackChains(t, fallbackChain)
 	reply := r.answer(req)
 	if reply.Fault != NoPrice || reply.Kind != NotAnswered || reply.Text != "" || reply.Calls != 2 ||
 		!strings.Contains(reply.Detail, "model call 2 on anthropic/claude-sonnet-5-5, which answers.prices does not price") {
