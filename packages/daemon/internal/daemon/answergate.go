@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"sync"
 	"time"
 
@@ -16,8 +15,7 @@ type answerEnder interface{ End(session string) bool }
 // It reads the machine's published view without taking the machine's decision lock.
 type answerGate struct {
 	supervise.Store
-	view    func(claim.Token) (supervise.ClaimView, bool)
-	machine func(claim.Token) (*supervise.Machine, bool)
+	view func(claim.Token) (supervise.ClaimView, bool)
 
 	mu     sync.Mutex
 	engine answerEnder // attached before supervision starts
@@ -121,20 +119,6 @@ func (g *answerGate) Released(token claim.Token, session string) bool {
 	defer g.mu.Unlock()
 	view, ok := g.view(token)
 	return ok && session != "" && view.Session == session && !g.runsLocked(token, view) && view.Released()
-}
-
-func (g *answerGate) HeldForCyberPolicy(token claim.Token, session string) bool {
-	view, ok := g.view(token)
-	return ok && view.SessionHeldForCyberPolicy(session)
-}
-
-func (g *answerGate) CyberPolicyRefused(ctx context.Context, token claim.Token, session string) error {
-	if g.machine != nil {
-		if m, ok := g.machine(token); ok {
-			return m.CyberPolicyRefused(ctx, session)
-		}
-	}
-	return fmt.Errorf("record cyber-policy refusal: no claim machine holds %s", token)
 }
 
 func (g *answerGate) runningLocked(token claim.Token, session string) bool {

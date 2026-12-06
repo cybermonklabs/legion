@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -153,16 +154,15 @@ func TestAnswerReplyOhMyPiRefusesOnTheLastCallIsMalformed(t *testing.T) {
 // none to the engine: where the stream fails after a complete reply call in form, it answers the
 // reply call itself as not run, with an error result it marks as its own (omprpc.Details), which is
 // no refusal of the reply (run.refusedReply). On the last allowed model call the answer ends at the
-// failed call's message_end, with the provider's fault, ProviderError, or CyberPolicy where the
-// error is OpenAI's cyber-policy refusal, after the one model call it counts, with nothing to post
-// and the failed call's tokens counted. An error Oh My Pi holds transient, such as Anthropic's
+// failed call's message_end with the provider's fault, ProviderError, on Anthropic Messages and on
+// OpenAI Responses alike, after the one model call it counts, with nothing to post and the failed
+// call's tokens counted. An error Oh My Pi holds transient, such as Anthropic's
 // overloaded_error partway through a stream, it tries again by itself, and that request can reach
 // the stand-in before the engine's abort lands: the test reads no count of the stand-in's
 // requests. The stand-in answers such a request with no tokens, so the answer's tokens are the
 // failed call's alone, whichever comes first.
 func TestAnswerProviderFailureAfterAReplyCallOnTheLastCall(t *testing.T) {
 	const stopped = "The stand-in stopped this response partway."
-	const flagged = "This content was flagged for possible cybersecurity risk."
 	const overloaded = "The stand-in is overloaded."
 	for _, tc := range []struct {
 		name   string
@@ -176,8 +176,8 @@ func TestAnswerProviderFailureAfterAReplyCallOnTheLastCall(t *testing.T) {
 			body: anthropicStreamFailed(`{"type":"invalid_request_error","message":`+quote(stopped)+`}`, standInUsage, anthropicToolUse(firstReply))},
 		{name: "an error Oh My Pi tries again", api: anthropicMessages, fault: ProviderError, detail: overloaded, usage: anthropicFailedCallUsage,
 			body: anthropicStreamFailed(`{"type":"overloaded_error","message":`+quote(overloaded)+`}`, standInUsage, anthropicText("Looking at the pull request."))},
-		{name: "OpenAI's cyber policy", api: openaiResponses, fault: CyberPolicy, detail: flagged, usage: responsesFailedCallUsage,
-			body: responsesStreamFailed(openaiResponses.model, standInUsage, `{"code":"cyber_policy","message":`+quote(flagged)+`}`, responsesFunctionCall("fc_0", firstReply))},
+		{name: "an OpenAI Responses provider error", api: openaiResponses, fault: ProviderError, detail: stopped, usage: responsesFailedCallUsage,
+			body: responsesStreamFailed(openaiResponses.model, standInUsage, `{"code":"invalid_prompt","message":`+quote(stopped)+`}`, responsesFunctionCall("fc_0", firstReply))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t, tc.api, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 1 }))
@@ -204,7 +204,10 @@ func TestAnswerProviderFailureAfterAReplyCallOnTheLastCall(t *testing.T) {
 // with the first reply.
 func TestAReplyIsHeldUntilItsTurnsOtherCallsHaveTheirResults(t *testing.T) {
 	r := &run{
-		e:   &Engine{answers: config.Answers{Bounds: config.AnswerBounds{ModelCalls: 5}}},
+		e: &Engine{answers: config.Answers{
+			Prices: map[string]config.AnswerPrice{"anthropic/claude-sonnet-5-5": {Input: 3, Output: 15}},
+			Bounds: config.AnswerBounds{ModelCalls: 5},
+		}},
 		log: slog.Default(), resulted: map[string]bool{},
 	}
 	frame := func(raw string) omprpc.Frame {
@@ -222,8 +225,8 @@ func TestAReplyIsHeldUntilItsTurnsOtherCallsHaveTheirResults(t *testing.T) {
 		name, frame string
 		over        bool
 	}{
-		{"the model call starts", `{"type":"message_start","message":{"role":"assistant","content":[]}}`, false},
-		{"the model call ends with its three calls", `{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","usage":{"input":10,"output":5},"content":[` +
+		{"the model call starts", `{"type":"message_start","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-5-5","content":[]}}`, false},
+		{"the model call ends with its three calls", `{"type":"message_end","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-5-5","stopReason":"toolUse","usage":{"input":10,"output":5},"content":[` +
 			`{"type":"toolCall","id":"call_gh","name":"gh","arguments":{"args":["pr","comment","7","--body","Done."]}},` +
 			`{"type":"toolCall","id":"call_reply_1","name":"reply","arguments":` + first + `},` +
 			`{"type":"toolCall","id":"call_reply_2","name":"reply","arguments":` + second + `}]}}`, false},
@@ -299,19 +302,102 @@ func TestAnswerWithoutAReplyInFormPostsNothing(t *testing.T) {
 	}
 }
 
-// TestAnswerCyberPolicyRefusal has an OpenAI Responses stand-in refuse the request under OpenAI's
-// cyber policy: the prompt's result carries the cyber_policy code, which the engine returns as the
-// fault the loop's session hold reads, with nothing to post.
-func TestAnswerCyberPolicyRefusal(t *testing.T) {
-	r := newRig(t, openaiResponses)
+// refusal is the first stand-in's answer to the answer's first model call: an OpenAI Responses
+// stream that fails with OpenAI's refusal of content it flags for cybersecurity risk, after it
+// reported standInUsage, so the refused call has tokens to price. Oh My Pi tries no such call
+// again, and holds every route whose model its catalog places in OpenAI's family, or in no family
+// it knows, unused for the rest of the hour, its default; the answer goes on on the next model of
+// its chain that is open.
+func refusal() step {
+	return step{body: responsesStreamFailed(openaiResponses.model, standInUsage, `{"code":"cyber_policy","message":"This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request."}`)}
+}
+
+// fallbackChain is the asking agent's chain that a fallback test's request carries, and nothing
+// else gives the answer: from the session's model, the first stand-in's openai/gpt-5.2, to the
+// second stand-in's anthropic/claude-sonnet-5-5. The catalog places claude-sonnet-5-5 in
+// Anthropic's family, so the refusal leaves its route open; a second OpenAI model would leave the
+// answer no model to go on on.
+var fallbackChain = map[string][]string{openaiResponses.provider + "/" + openaiResponses.model: {anthropicMessages.provider + "/" + anthropicMessages.model}}
+
+// secondPrice is the second stand-in's model's price in answers.prices, below the session model's
+// (newRig's), so a call priced at the other model's price costs another sum.
+var secondPrice = config.AnswerPrice{Input: 1, Output: 5, CacheWrite: 1.25, CacheRead: 0.1}
+
+// TestARefusedCallMovesTheAnswerToTheNextModelOfItsChain gives the answer, through its request
+// alone, the chain from the session's model to a second provider's model at a price of its own,
+// and a model_calls bound of 2. The first stand-in refuses the answer's first model call; Oh My Pi
+// moves the answer to the second provider's model, whose stand-in replies in form. The answer
+// counts both calls against the bound, sends the first stand-in no second request, and prices each
+// call at its own model's price: the refused call's tokens at the session model's, the reply's at
+// the second model's.
+func TestARefusedCallMovesTheAnswerToTheNextModelOfItsChain(t *testing.T) {
+	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, &secondPrice), withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 2 }))
 	before := len(r.stand.requests())
-	r.stand.then(step{status: 400, body: `{"error":{"message":"This content was flagged for possible cybersecurity risk.","type":"invalid_request_error","code":"cyber_policy","param":null}}`})
-	reply := r.answer(r.request())
-	if reply.Fault != CyberPolicy || reply.Text != "" {
-		t.Fatalf("reply = %+v; want the cyber_policy fault and nothing to post", reply)
+	r.stand.then(refusal())
+	r.second.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
+	req := r.request()
+	req.FallbackChains = fallbackChain
+	reply := r.answer(req)
+	if reply.Fault != "" || reply.Kind != Answered || !strings.HasPrefix(reply.Text, "FIRST:") || reply.Calls != 2 || reply.Model != "openai/gpt-5.2" {
+		t.Fatalf("reply = %+v; want the first reply after two model calls, on the session's model openai/gpt-5.2", reply)
 	}
 	if got := len(r.stand.requests()) - before; got != 1 {
-		t.Errorf("the stand-in got %d model requests; want the one it refused, never sent again", got)
+		t.Errorf("the first stand-in got %d model requests for the answer; want the refused one alone", got)
+	}
+	if got := r.second.requests(); len(got) != 1 || got[0].header.Get("Authorization") != "Bearer "+agentKey {
+		t.Errorf("the second stand-in got %d model requests; want the one the answer moved to it, with the engine's key", len(got))
+	}
+	if want := responsesFailedCallUsage.plus(anthropicCallUsage); reply.Usage != want {
+		t.Errorf("usage = %+v; want %+v, the refused call's and the reply's", reply.Usage, want)
+	}
+	session := r.answers.Prices["openai/gpt-5.2"]
+	cost := (1000*session.Input+200*session.Output+300*session.CacheRead)/1e6 +
+		(1000*secondPrice.Input+200*secondPrice.Output+300*secondPrice.CacheRead+50*secondPrice.CacheWrite)/1e6
+	if math.Abs(reply.CostUSD-cost) > 1e-12 {
+		t.Errorf("cost = %v USD; want %v, each call at its own model's answers.prices", reply.CostUSD, cost)
+	}
+}
+
+// TestAMoveToAModelAnswersPricesDoesNotPriceIsNoPrice gives the answer, through its request alone,
+// the chain from the session's model to a second provider's model that answers.prices does not
+// price. The first stand-in refuses the answer's first model call, and Oh My Pi starts the second
+// on that model: the engine ends the answer at that call's message_start with NoPrice, after two
+// model calls, with nothing to post. Its cost is the refused call's alone: the tokens Oh My Pi
+// reports of the unpriced call before its answer to the abort, if any, add none.
+func TestAMoveToAModelAnswersPricesDoesNotPriceIsNoPrice(t *testing.T) {
+	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, nil))
+	r.stand.then(refusal())
+	r.second.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
+	req := r.request()
+	req.FallbackChains = fallbackChain
+	reply := r.answer(req)
+	if reply.Fault != NoPrice || reply.Kind != NotAnswered || reply.Text != "" || reply.Calls != 2 ||
+		!strings.Contains(reply.Detail, "model call 2 on anthropic/claude-sonnet-5-5, which answers.prices does not price") {
+		t.Fatalf("reply = %+v; want the no_price fault naming anthropic/claude-sonnet-5-5 at the second model call, and nothing to post", reply)
+	}
+	session := r.answers.Prices["openai/gpt-5.2"]
+	if cost := (1000*session.Input + 200*session.Output + 300*session.CacheRead) / 1e6; math.Abs(reply.CostUSD-cost) > 1e-12 {
+		t.Errorf("cost = %v USD; want %v, the refused call's alone", reply.CostUSD, cost)
+	}
+}
+
+// TestARefusedCallWithNoChainIsAProviderError gives the answer no chain, with a second provider
+// routed and priced: the first stand-in refuses the answer's first model call, the answer has no
+// model to move to, and it ends with ProviderError after that one call, with nothing to post and
+// nothing asked of the second stand-in.
+func TestARefusedCallWithNoChainIsAProviderError(t *testing.T) {
+	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, &secondPrice))
+	before := len(r.stand.requests())
+	r.stand.then(refusal())
+	reply := r.answer(r.request())
+	if reply.Fault != ProviderError || reply.Kind != NotAnswered || reply.Text != "" || reply.Calls != 1 {
+		t.Fatalf("reply = %+v; want the provider_error fault after the one model call, and nothing to post", reply)
+	}
+	if got := len(r.stand.requests()) - before; got != 1 {
+		t.Errorf("the first stand-in got %d model requests for the answer; want the refused one alone", got)
+	}
+	if got := len(r.second.requests()); got != 0 {
+		t.Errorf("the second stand-in got %d model requests; want none", got)
 	}
 }
 

@@ -8,18 +8,22 @@
 // table's key of the newest row of its id (Store.SessionFile). It runs with Oh My Pi's own tools,
 // skills, rules, context files, extensions and language servers off, under
 // OMP_SESSION_EXCLUSIVE=1, in a configuration directory of the engine's own that holds the model
-// routes and settings that load no project's MCP servers, and nothing else of the engine's, in an
-// empty working directory, under an environment the engine builds from nothing (command.go). It
-// runs on the session's own model and thinking level: the engine gives no --model, --max-cost or
-// --max-time. The engine offers the model its tools with set_host_tools (reply, and gh, dispatch
-// and web_search where the request offers each) and refuses to ask anything when get_state lists
-// any other tool (tools.go); it sends one prompt, the loop's short system prompt, what changed on
-// the issue and the question, opened by a line naming the question's id (prompt.go); it runs each
-// tool call Oh My Pi hands it and takes the first reply in form as the answer, then aborts and ends
-// the process (run.go). It keeps the answer's bounds itself: its own timer and abort for the
-// answer's time, the model calls it counts from the process's events, and the per-call output
-// bound written into the routes as each model's output limit. It reads and writes no Oh My Pi
-// conversation in Go and makes no model call of its own; only web_search keeps its own call.
+// routes and settings that load no project's MCP servers, and nothing else of the engine's, with
+// settings of the answer's own that carry the asking agent's model fallback chains
+// (Request.FallbackChains), in an empty working directory, under an environment the engine builds
+// from nothing (command.go). It starts on the session's own model and thinking level: the engine
+// gives no --model, --max-cost or --max-time. A model call that fails moves the answer to the next
+// model of those chains, as the agent's own run moves, and the engine prices each model call at the
+// price of the model that made it (run.count). The engine offers the model its tools with
+// set_host_tools (reply, and gh, dispatch and web_search where the request offers each) and refuses
+// to ask anything when get_state lists any other tool (tools.go); it sends one prompt, the loop's
+// short system prompt, what changed on the issue and the question, opened by a line naming the
+// question's id (prompt.go); it runs each tool call Oh My Pi hands it and takes the first reply in
+// form as the answer, then aborts and ends the process (run.go). It keeps the answer's bounds
+// itself: its own timer and abort for the answer's time, the model calls it counts from the
+// process's events, and the per-call output bound written into the routes as each model's output
+// limit. It reads and writes no Oh My Pi conversation in Go and makes no model call of its own;
+// only web_search keeps its own call.
 //
 // A session has one writer. A process that cannot take the session's lease stops, as
 // OMP_SESSION_EXCLUSIVE=1 makes it, and the answer posts nothing (Lease). The daemon ends an
@@ -111,25 +115,26 @@ const (
 	NoReply Fault = "no_reply"
 	// ProviderError is a run that ended on a model call that failed: at the prompt's result
 	// (prompt_result's error), once Oh My Pi has made the tries again it makes of a failure it holds
-	// transient, each a model call the bounds count, or at the failed call's message_end on the
-	// answer's last allowed model call (run.handle), whatever calls it completed, a reply call
-	// among them, which Oh My Pi answers itself as not run and which is no reply out of form
-	// (run.refusedReply). There Oh My Pi can start its try again before the engine's abort lands, a
-	// request past the bound, which only a bound Oh My Pi enforces itself would stop: the answer
-	// posts nothing, the engine counts no model call of that request, and counts the tokens Oh My Pi
-	// reports of it before its answer to the abort. A model call whose provider's key command printed
-	// no key (keyCommand) is one.
+	// transient and the moves to the next model of the request's fallback chains
+	// (Request.FallbackChains), each a model call the bounds count, or at the failed call's
+	// message_end on the answer's last allowed model call (run.handle), whatever calls it completed,
+	// a reply call among them, which Oh My Pi answers itself as not run and which is no reply out of
+	// form (run.refusedReply). There Oh My Pi can start its try again, or its call on the next model
+	// of a chain, before the engine's abort lands, a request past the bound, which only a bound Oh My
+	// Pi enforces itself would stop: the answer posts nothing, the engine counts no model call of
+	// that request, and counts the tokens Oh My Pi reports of it before its answer to the abort. A
+	// model call whose provider's key command printed no key (keyCommand) is one, and so is a call
+	// the provider refuses where the request carries no chain to move to.
 	ProviderError Fault = "provider_error"
-	// CyberPolicy is OpenAI's cyber-policy refusal of the conversation's content, or a request Oh My
-	// Pi held after one: prompt_result's error code cyber_policy, or, on the answer's last allowed
-	// model call, the failed call's error as Oh My Pi reads that refusal (cyberPolicyRefusal),
-	// even one that ends a stream after a complete reply call (run.refusedReply): the same content
-	// sent again is refused again, which the loop's session hold reads.
-	CyberPolicy Fault = "cyber_policy"
 	// NoProvider is a session whose model is on a provider answers.providers does not name, or whose
 	// route the engine could not bound (its output limit is not output_tokens); no prompt is sent.
 	NoProvider Fault = "no_provider"
-	// NoPrice is a session whose model answers.prices does not price; no prompt is sent.
+	// NoPrice is a model answers.prices does not price, which leaves the answer's cost unknown: the
+	// session's model, read before any prompt is sent (run.checkModel), which ends the answer with no
+	// model call; the model a model call names, at its message_start, where Oh My Pi starts a call on
+	// the next model of a fallback chain, or at its message_end, where it names another model than
+	// its start did (run.handle); or the model of a call of the `auto` thinking classifier
+	// (run.countJudge). The answer posts nothing.
 	NoPrice Fault = "no_price"
 	// ToolList is a process whose tools, as get_state lists them, are not exactly the ones the
 	// engine offered, such as one an extension or an MCP server in the configuration directory
@@ -255,6 +260,16 @@ type Request struct {
 	// after them, and each tool's bound counts its own among them; the next prompt gives the model
 	// every one of them, with what the daemon recorded of it (recordedCallsText).
 	Earlier []store.AnswerToolCall
+	// FallbackChains are the asking agent's model fallback chains, in the form of Oh My Pi's
+	// retry.fallbackChains (cfgRetryFallbackChains in session/settings.ts at the pin): each key a
+	// model role, a model selector (`<provider>/<model>`) or a provider wildcard (`<provider>/*`),
+	// and each value the selectors, in order, Oh My Pi moves the answer to when a model call fails,
+	// as it moves the agent's own run. The engine writes them into the answer's own settings
+	// (settings), with the judge role's chain empty whatever they hold. The daemon's wiring fills
+	// them from the asking agent's role's Oh My Pi settings (INFRA-204); nothing in this tree fills
+	// them yet. With none, the answer has no model to move to, and a call the provider refuses ends
+	// it (ProviderError).
+	FallbackChains map[string][]string
 	// GH runs the gh tool's calls.
 	GH GH
 	// Dispatch runs the dispatch tool's calls; nil is a daemon that found no dispatch command,
@@ -308,14 +323,14 @@ type Reply struct {
 	// provider's error, the reply's refusal, the process's stderr), for the daemon's log.
 	Fault  Fault
 	Detail string
-	// Model is the session's model, `<provider>/<model>`, as answers.prices keys it; "" where the
-	// answer ended before get_state named it.
+	// Model is the session's model, `<provider>/<model>`, as answers.prices keys it, which the answer
+	// starts on; "" where the answer ended before get_state named it.
 	Model string
-	// Calls is how many model calls the answer made, its assistant messages; Usage their tokens
-	// summed with those of the calls the `auto` thinking classifier made for its prompt
+	// Calls is how many model calls the answer made, its assistant messages, on any model; Usage
+	// their tokens summed with those of the calls the `auto` thinking classifier made for its prompt
 	// (run.judge); WebSearches the searches its web_search calls made and WebSearchUSD what those
-	// cost; and CostUSD every cost: the model calls' at the model's answers.prices, the
-	// classifier's at its model's, and the web searches'.
+	// cost; and CostUSD every cost: each model call's at the answers.prices price of the model that
+	// made it (run.count), the classifier's at its model's, and the web searches'.
 	Calls        int
 	Usage        Usage
 	WebSearches  int
@@ -326,11 +341,12 @@ type Reply struct {
 // Config is what the engine runs with. OMP is the host's Oh My Pi (CheckHost or ReadHostOMP). Dir
 // is the engine's own directory, absolute, which it keeps between answers: its home, under which
 // the routes, the settings and Oh My Pi's own caches live, the empty working directory of each
-// answer, and the empty directory every provider's key command runs in (keyCommand). Answers is
-// the `answers` block, of which the engine reads RoutesFile, Providers, Prices and Bounds. Environ
-// is the daemon's environment (os.Environ() form), of which an answer's Oh My Pi gets the few names
-// command.go lists; nil is this process's own. Start is the start the daemon's children run under
-// (procgroup.Starter). Log takes the engine's lines; slog.Default() when nil.
+// answer with the answer's own settings file beside it, and the empty directory every provider's
+// key command runs in (keyCommand). Answers is the `answers` block, of which the engine reads
+// RoutesFile, Providers, Prices and Bounds. Environ is the daemon's environment (os.Environ()
+// form), of which an answer's Oh My Pi gets the few names command.go lists; nil is this process's
+// own. Start is the start the daemon's children run under (procgroup.Starter). Log takes the
+// engine's lines; slog.Default() when nil.
 type Config struct {
 	OMP     HostOMP
 	Dir     string

@@ -111,7 +111,7 @@ const (
 
 // PromptError is why a prompt's work failed (RpcPromptError): the provider's message, the provider
 // and model, the HTTP status, whether a later try may pass, and the code where one applies
-// (cost_cap, session_busy, cyber_policy).
+// (cost_cap or session_busy, for example).
 type PromptError struct {
 	Message    string `json:"message"`
 	Provider   string `json:"provider"`

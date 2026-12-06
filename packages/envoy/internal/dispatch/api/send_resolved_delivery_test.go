@@ -142,15 +142,58 @@ func TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure(t *testing.T) {
 }
 
 // keptForPlanner is the role planner as resolveDeliveryTarget resolves it when no live session
-// holds it and the registry holds no entry for it while its project answers: the role itself,
-// kept for its first holder, beside the listener's own no-holder answer.
+// holds it and the role read's 404 says its project answers: the role itself, published for its
+// holder, beside the listener's own no-holder answer.
 func keptForPlanner() ResolvedMention {
 	return ResolvedMention{
 		Target: "role:planner", Delivery: "steer",
-		redirect: &registryRedirect[ResolvedMention]{
+		redirect: &handoffRedirect[ResolvedMention]{
 			keepForRole:    "planner",
 			listenerAnswer: ResolvedMention{Target: "role:planner", Delivery: "steer", ResolveError: "no holder for role planner"},
 		},
+	}
+}
+
+// A publish for a role's holder reports the session the listener's answer names as the one it
+// reached, which its attempt records: the role's stopped agent its 200 names as the recipient the
+// role's daemon was handed it for, and the live holder its 200 names as the one that took it. A
+// 200 that names neither, as an older listener's may, reaches no session the attempt can name,
+// and a 202 kept the message for whichever session holds the role next, whatever lapsed holder it
+// names, so it reaches none either.
+func TestAPublishForARoleReportsTheSessionTheListenersAnswerNames(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		status      int
+		body        string
+		wantReached string
+		wantQueued  bool
+	}{
+		{name: "handed to the role's stopped agent", status: http.StatusOK,
+			body: `{"event_id":"handed-off-1","recipient":"stopped-2"}`, wantReached: "stopped-2"},
+		{name: "taken by a live holder", status: http.StatusOK,
+			body: `{"event_id":"delivered-1","holder":"s2","holder_state":"live"}`, wantReached: "s2"},
+		{name: "control: a 200 naming neither", status: http.StatusOK, body: `{"event_id":"delivered-2"}`},
+		{name: "control: kept for a lapsed holder it names", status: http.StatusAccepted,
+			body:       `{"event_id":"kept-1","holder":"s9","holder_state":"unresponsive","kept":true,"kept_reason":"holder_lapsed"}`,
+			wantQueued: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" {
+					t.Errorf("unexpected request %s %s, want the role publish", r.Method, r.URL.Path)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(listener.Close)
+			s := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(pastTheRun), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))}}
+			outcome := s.sendResolvedDelivery(context.Background(), testDelivery(keptForPlanner(), "role:planner"))
+			if outcome.failure != "" || outcome.envelopeID == nil || outcome.queued != tc.wantQueued || outcome.reached != tc.wantReached {
+				t.Fatalf("sendResolvedDelivery = %+v, want an envelope, queued %v and the session %q reached", outcome, tc.wantQueued, tc.wantReached)
+			}
+		})
 	}
 }
 
@@ -237,46 +280,45 @@ func TestAConnectedOnlySendToAKeptRoleIsNotKept(t *testing.T) {
 	}
 }
 
-// A session the Legion agent registry named is sent to so that its daemon answers the message,
-// and the listener answers a send it hands to that daemon with no state. A send it answers
-// stopped it only stored for the stopped session, having handed it to no daemon - the project
-// said it stopped answering after the registry was read - and that session does not run again to
+// A session whose read said a Legion daemon takes a send to it is sent to so that its daemon
+// answers the message, and the listener answers a send it hands to that daemon with no state. A
+// send it answers stopped it only stored for the stopped session, having handed it to no daemon -
+// the project said it stopped answering after the read - and that session does not run again to
 // read it. So it settles as the listener's refusal does: the listener's own answer for the route,
 // refused, with no envelope and nothing queued, and so does a take-over's repeat of it, which the
 // stream recognises as a duplicate. A session the listener resolved itself and stored the send for
 // is queued as ever ("the listener stored the send for a stopped session" above).
 //
-// Each send is made on its own route, a role's included, and carries no role mark: the registry
-// names a role's session only while no live session holds the role and its newest entry's project
-// answers, and the listener hands a send to that session to the agent's daemon on its session id,
-// which needs no Dispatch identity. A client that presents no identity, as this one, refuses a
-// marked send outright (envoy.ErrNoListenerIdentity). A recheck that finds the listener's record of
-// that session names no redirect, and its send is marked; the listener hands that one off on the
-// role token (handOffOrKeepRoleSend in cmd/listener).
-func TestASendTheListenerOnlyStoresForARegistrySessionSettlesWithTheListenersAnswer(t *testing.T) {
+// Each send is made on its own route and carries no role mark, a role route's included - the
+// recheck of the session a role route's attempt is pinned to, which the read says is handed off:
+// the listener hands a send to that session to the agent's daemon on its session id, which needs
+// no Dispatch identity. A client that presents no identity, as this one, refuses a marked send
+// outright (envoy.ErrNoListenerIdentity). A recheck that finds the listener's record of that
+// session names no redirect, and its send is marked; the listener hands that one off on the role
+// token (handOffOrKeepRoleSend in cmd/listener).
+func TestASendTheListenerOnlyStoresForAHandedOffSessionSettlesWithTheListenersAnswer(t *testing.T) {
 	t.Parallel()
 	stopped := "stopped-2"
-	registered := func(answer ResolvedMention) ResolvedMention {
-		return ResolvedMention{Target: answer.Target, Delivery: "steer", SessionID: &stopped, redirect: &registryRedirect[ResolvedMention]{listenerAnswer: answer}}
+	handedOff := ResolvedMention{
+		Target: "session:stopped-2", Delivery: "steer", SessionID: &stopped,
+		redirect: &handoffRedirect[ResolvedMention]{listenerAnswer: ResolvedMention{
+			Target: "session:stopped-2", Delivery: "steer", ResolveError: contracts.NoLiveSession + " stopped-2",
+			attemptSessionID: stopped,
+		}},
 	}
-	role := registered(ResolvedMention{Target: "role:planner", Delivery: "steer", ResolveError: "no holder for role planner"})
-	session := registered(ResolvedMention{
-		Target: "session:stopped-2", Delivery: "steer", ResolveError: contracts.NoLiveSession + " stopped-2",
-		attemptSessionID: stopped,
-	})
 	const stored = `{"event_id":"stored-1","recipient":"stopped-2","recipient_state":"gone","state":"stopped"}`
 	for _, tc := range []struct {
 		name    string
-		target  ResolvedMention
+		route   string
 		answer  string
 		refused bool
 	}{
-		{name: "a role's newest session", target: role, answer: stored, refused: true},
-		{name: "a session the listener holds no record of", target: session, answer: stored, refused: true},
-		{name: "a repeat of the stored send", target: session, refused: true,
+		{name: "a session the listener holds no record of", route: handedOff.Target, answer: stored, refused: true},
+		{name: "a role route's pinned session", route: "role:planner", answer: stored, refused: true},
+		{name: "a repeat of the stored send", route: handedOff.Target, refused: true,
 			answer: `{"event_id":"stored-1","recipient":"stopped-2","state":"stopped","duplicate":true}`},
 		// The control: the listener handed the send to the agent's daemon.
-		{name: "a send handed to the daemon", target: role, answer: `{"event_id":"handed-off-1","recipient":"stopped-2"}`},
+		{name: "a send handed to the daemon", route: "role:planner", answer: `{"event_id":"handed-off-1","recipient":"stopped-2"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -285,7 +327,7 @@ func TestASendTheListenerOnlyStoresForARegistrySessionSettlesWithTheListenersAns
 				}
 				var sent listenerwire.SendRequest
 				if err := json.NewDecoder(r.Body).Decode(&sent); err != nil || sent.Role != "" {
-					t.Errorf("the send carried role %q (decode: %v), want no role mark on a send to a session the registry named", sent.Role, err)
+					t.Errorf("the send carried role %q (decode: %v), want no role mark on a send to a session handed off", sent.Role, err)
 				}
 				_, _ = w.Write([]byte(tc.answer))
 			}))
@@ -293,7 +335,7 @@ func TestASendTheListenerOnlyStoresForARegistrySessionSettlesWithTheListenersAns
 			// A window past the run (pastTheRun): the listener answers at once, and a loaded machine
 			// must not turn its answer into the client's timeout.
 			s := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(pastTheRun))}}
-			outcome := s.sendResolvedDelivery(context.Background(), testDelivery(tc.target, tc.target.Target))
+			outcome := s.sendResolvedDelivery(context.Background(), testDelivery(handedOff, tc.route))
 			if !tc.refused {
 				if outcome.failure != "" || outcome.refused != nil || outcome.queued || outcome.envelopeID == nil ||
 					*outcome.envelopeID != "handed-off-1" {
@@ -301,7 +343,7 @@ func TestASendTheListenerOnlyStoresForARegistrySessionSettlesWithTheListenersAns
 				}
 				return
 			}
-			answer := &tc.target.redirect.listenerAnswer
+			answer := &handedOff.redirect.listenerAnswer
 			if outcome.failure != answer.ResolveError || outcome.refused != answer || outcome.envelopeID != nil ||
 				outcome.queued || outcome.duplicate {
 				t.Fatalf("sendResolvedDelivery = %+v, want the listener's own answer %q refused, with no envelope and nothing queued",

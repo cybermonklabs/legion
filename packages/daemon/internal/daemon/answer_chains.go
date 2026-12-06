@@ -1,10 +1,18 @@
 package daemon
 
 import (
+	"context"
+	"encoding/json"
 	"path/filepath"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/answer"
+	"github.com/sjawhar/legion/daemon/internal/answerchains"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // answerChainsUnreadable is the stable log message of each overlay a role may start on that the
@@ -46,4 +54,44 @@ func answerOperatorOverlays(cfg config.Config) []string {
 // overlays and answer chains the agent never ran with.
 func answerChainsHome(engineDir string) string {
 	return filepath.Join(engineDir, "chains-home")
+}
+
+// answerWithChains reads the asking agent's whole overlay list afresh for each question, through
+// the answer's starter, before handing the request to the engine.
+func (w *workflowRuntime) answerWithChains(cfg config.Config, st *store.Store, dir string, environ []string, runAnswer func(context.Context, answer.Request) (answer.Reply, error)) func(context.Context, answer.Request) (answer.Reply, error) {
+	getenv := func(name string) string {
+		value, _ := envValue(environ, name)
+		return value
+	}
+	resolver := answerchains.Resolver{
+		Operator: answerOperatorOverlays(cfg), RoleFiles: cfg.RoleConfigFiles,
+		Arms: launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir),
+		Read: answerchains.Read(cfg.OmpInvocation, getenv, answerChainsHome(dir), w.answers.start),
+		Log:  w.log,
+	}
+	return func(ctx context.Context, req answer.Request) (answer.Reply, error) {
+		req.FallbackChains = nil
+		var issue *record.Issue
+		err := store.TransactWith(ctx, st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			issue, err = w.records.Issue(ctx, tx, req.Agent.Issue)
+			return err
+		})
+		if err != nil {
+			w.log.Warn("answer chains: the asking agent's issue could not be read, so its question carries no fallback chains",
+				"role", req.Agent.Role, "issue", req.Agent.Issue, "error", err)
+		} else if issue == nil {
+			w.log.Warn("answer chains: the asking agent has no issue record, so its question carries no fallback chains",
+				"role", req.Agent.Role, "issue", req.Agent.Issue)
+		} else if value := resolver.Chains(ctx, issue.Tree, req.Agent.Issue, req.Agent.Role); value != nil {
+			var chains map[string][]string
+			if err := json.Unmarshal(value, &chains); err != nil {
+				w.log.Warn("answer chains: the asking role's fallback chains could not be decoded, so its question carries none",
+					"role", req.Agent.Role, "issue", req.Agent.Issue, "error", err)
+			} else {
+				req.FallbackChains = chains
+			}
+		}
+		return runAnswer(ctx, req)
+	}
 }

@@ -2846,11 +2846,14 @@ type AskFollower struct {
 }
 
 // AskFollowerEventPayload is the payload of ask.follower_added and
-// ask.follower_removed: which session joined or left which ask, and who did it.
+// ask.follower_removed: which session joined or left which ask, and who did it, and the ask's
+// question map document (AskEventPayload.ScopeArtifactID).
 type AskFollowerEventPayload struct {
 	AskID     string `json:"ask_id"`
 	SessionID string `json:"session_id"`
 	By        Actor  `json:"by"`
+	// ScopeArtifactID is the ask's scope at the write, as AskEventPayload.ScopeArtifactID.
+	ScopeArtifactID string `json:"scope_artifact_id,omitempty"`
 }
 
 // ThreadFollowerEventPayload is the payload of thread.follower_added and thread.follower_removed:
@@ -2888,6 +2891,14 @@ type AskEventPayload struct {
 	// [] when nobody has a row. ask.asked_of carries the two people the hand-on moved the ask
 	// between instead (api/ask_asked_of.go, movedLogins). Absent on every other ask event.
 	ThreadLogins []string `json:"thread_logins,omitzero"`
+	// ScopeArtifactID is the document whose question map the event changes: the ask's scope at
+	// the write, as the index reads it for no reader (refs.AskScopeColumn, refs.AskScopeOf) - the
+	// document its block is on, else the one its anchor names, else the one that owns it, else its
+	// issue's spec. It is one id, the ask's own document, not every map that holds a copy of the
+	// ask. Absent for an ask on no document (an issue's ask whose issue holds no spec, which only
+	// raw SQL makes) and on every event written before the field. It is never on Ask itself,
+	// which is /api/v1's ask answer, whose bytes do not change.
+	ScopeArtifactID string `json:"scope_artifact_id,omitempty"`
 }
 
 // NewReferenceChangesPayload states what a write moved on a typed event payload.
@@ -2900,11 +2911,13 @@ func NewReferenceChangesPayload(changes ReferenceChanges) ReferenceChangesPayloa
 }
 
 // NewAskEventPayload builds the payload of an `ask.*` event. A transition that writes no text
-// (answered, resolved, an anchor refresh) passes an empty ReferenceChanges.
-func NewAskEventPayload(ask Ask, changes ReferenceChanges) AskEventPayload {
+// (answered, resolved, an anchor refresh) passes an empty ReferenceChanges. scopeArtifactID is the
+// ask's scope at the write (AskEventPayload.ScopeArtifactID), "" for an ask on no document.
+func NewAskEventPayload(ask Ask, changes ReferenceChanges, scopeArtifactID string) AskEventPayload {
 	return AskEventPayload{
 		Ask:                     ask,
 		ReferenceChangesPayload: NewReferenceChangesPayload(changes),
+		ScopeArtifactID:         scopeArtifactID,
 	}
 }
 
@@ -3019,20 +3032,25 @@ type AskEditEventPayload struct {
 	// when a thread reply left the request waiting on its agent, unless it keeps the request
 	// waiting on the human.
 	Quiet bool `json:"quiet,omitempty"`
+	// ScopeArtifactID is the ask's scope at the write, as AskEventPayload.ScopeArtifactID.
+	ScopeArtifactID string `json:"scope_artifact_id,omitempty"`
 }
 
-// NewAskEditEventPayload builds the payload of an `ask.edited` event.
+// NewAskEditEventPayload builds the payload of an `ask.edited` event; scopeArtifactID is the ask's
+// scope at the write (AskEventPayload.ScopeArtifactID).
 func NewAskEditEventPayload(
 	ask Ask,
 	previous AskEditPrevious,
 	editedBy Actor,
 	changes ReferenceChanges,
+	scopeArtifactID string,
 ) AskEditEventPayload {
 	return AskEditEventPayload{
 		Ask:                     ask,
 		ReferenceChangesPayload: NewReferenceChangesPayload(changes),
 		Previous:                previous,
 		EditedBy:                editedBy,
+		ScopeArtifactID:         scopeArtifactID,
 	}
 }
 
@@ -3845,14 +3863,14 @@ type CommentDelivery struct {
 	// (DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts). EnvelopeID is then nil.
 	Duplicate bool `json:"duplicate"`
 	// State is "pending" before the send, then "sent" for a mention the listener handed to a
-	// running session, "queued" for one it stored for a session it knows that is not running
-	// and hands over when that session runs again, or kept for a role's first holder - a role no
-	// live session holds and the Legion agent registry holds no entry for while its project
-	// answers (api/comment_delivery.go publishForRole) - or "failed". A queued attempt kept for a
-	// role names no session; its reply is taken from the session the listener names as the
-	// role's holder when the reply comes, which the reply pins as SessionID (keptRoleReplier). A
-	// reader that asks whether the listener took the message counts "sent" and "queued" alike
-	// (api/envoy_resolve.go, deliveryOutcome).
+	// running session or to a stopped Legion agent's daemon, "queued" for one it stored for a
+	// session it knows that is not running and hands over when that session runs again, or kept
+	// for a role's first holder - a role no live session holds whose project answers, with no
+	// stopped agent the listener hands it to (api/comment_delivery.go publishForRole) - or
+	// "failed". A queued attempt kept for a role names no session; its reply is taken from the
+	// session the listener names as the role's holder when the reply comes, which the reply pins
+	// as SessionID (keptRoleReplier). A reader that asks whether the listener took the message
+	// counts "sent" and "queued" alike (api/envoy_resolve.go, deliveryOutcome).
 	State        string    `json:"state"`
 	Error        *string   `json:"error"`
 	ResolveError *string   `json:"resolve_error"`
@@ -4249,6 +4267,8 @@ type Message struct {
 	// RepliesToBlock is the node id messages.replies_to_block stores, null for a message that
 	// names no block; ReplyBlock is read from it, and only for a message that names one.
 	RepliesToBlock *string `json:"-"`
+	// SendRequestKey is private to the author and is never serialized as part of the message.
+	SendRequestKey *string `json:"-"`
 }
 
 // MessageDelivery records one attempt to reach a live agent with a targeted message.
@@ -4267,14 +4287,14 @@ type MessageDelivery struct {
 	// record.
 	Duplicate bool `json:"duplicate"`
 	// State is "pending" before the send, then "sent" for a message the listener handed to a
-	// running session, "queued" for one it stored for a session it knows that is not running
-	// and hands over when that session runs again, or kept for a role's first holder - a role no
-	// live session holds and the Legion agent registry holds no entry for while its project
-	// answers (api/comment_delivery.go publishForRole) - or "failed". A queued attempt kept for a
-	// role names no session; its reply is taken from the session the listener names as the
-	// role's holder when the reply comes, which the reply pins as SessionID (keptRoleReplier). A
-	// reader that asks whether the listener took the message counts "sent" and "queued" alike
-	// (api/envoy_resolve.go, deliveryOutcome).
+	// running session or to a stopped Legion agent's daemon, "queued" for one it stored for a
+	// session it knows that is not running and hands over when that session runs again, or kept
+	// for a role's first holder - a role no live session holds whose project answers, with no
+	// stopped agent the listener hands it to (api/comment_delivery.go publishForRole) - or
+	// "failed". A queued attempt kept for a role names no session; its reply is taken from the
+	// session the listener names as the role's holder when the reply comes, which the reply pins
+	// as SessionID (keptRoleReplier). A reader that asks whether the listener took the message
+	// counts "sent" and "queued" alike (api/envoy_resolve.go, deliveryOutcome).
 	State     string    `json:"state"`
 	Error     *string   `json:"error"`
 	ReplyID   *string   `json:"reply_id"`

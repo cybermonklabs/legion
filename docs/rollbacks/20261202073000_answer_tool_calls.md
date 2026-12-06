@@ -41,6 +41,11 @@ Use the connection procedure in [Reaching the daemon's database by hand](../kube
    Use `select version from schema_version order by version desc` for the recorded versions.
    Run the ways back of only the recorded versions that the target release lacks, in this order:
 
+   - `20261205174728_release_cyber_policy_holds`: run the [cyber-policy holds rollback](20261205174728_release_cyber_policy_holds.md).
+
+   - `20261204085751_cap_prompt`: run the [cap prompt rollback](20261204085751_cap_prompt.md#rolling-back-the-release-that-keeps-the-caps-prompt-for-its-agent).
+     Run it once, in the first project's session.
+
    - `20261204000500_stacked_merge_snapshots`: run the [stacked merge snapshots rollback](20261204000500_stacked_merge_snapshots.md#rolling-back-the-release-that-clears-stacked-merge-snapshots).
 
    - `20261204000400_tree_run`: run the [tree run rollback](20261204000400_tree_run.md#rolling-back-the-release-that-reads-the-trees-run).
@@ -95,7 +100,7 @@ Use the connection procedure in [Reaching the daemon's database by hand](../kube
    Before that rollback, finish or stop work whose next launch must resume one of those sessions.
 
 Leave the answer tables and the other answer migration records in place.
-Migrations `20261202073000` through `20261202073007` create the answer records and add their fields, including `claims.cyber_policy_sessions`, and carry no way back.
+Migrations `20261202073000` through `20261202073007` create the answer records and add their fields, and carry no way back.
 Migration `20261203093000` adds the answer loop's outbox kind.
-`20261203030347_outbox_kinds`, `20261203030000_merged_into_issue_base` and `20261202160500_branch_refusals` sort after all nine original answer migrations, yet a database can record them before any of those answer migrations.
+`20261203030347_outbox_kinds`, `20261203030000_merged_into_issue_base` and `20261202160500_branch_refusals` sort after the answer table migrations, yet a database can record them before any of those answer migrations.
 After step 2, the database reports the newest version it still records.

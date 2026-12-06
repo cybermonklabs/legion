@@ -52,11 +52,10 @@ func (l *Loop) process(ctx context.Context, q store.AnswerQuestion) error {
 // generate has the engine answer q as its agent, on the agent's own session (Config.Answer),
 // unless an earlier pass recorded q's reply already (it is settled, not answered again:
 // settle), its claim runs the conversation (forwarded), the conversation is none the engine
-// resumes (sessionStore: recorded under another harness than Oh My Pi, or gone), the conversation
-// holds content OpenAI refused for cyber policy or its claim is held for such a refusal, the
-// day's spend is over the limit, or the daemon's record names no repository of the agent's issue,
-// for the answer's gh tool to call on (the daemon's reply, for each). The engine's Oh My Pi writes
-// the exchange into the session itself, as it answers; the loop records the reply, then posts it.
+// resumes (sessionStore: recorded under another harness than Oh My Pi, or gone), the day's spend
+// is over the limit, or the daemon's record names no repository of the agent's issue, for the
+// answer's gh tool to call on (the daemon's reply, for each). The engine's Oh My Pi writes the
+// exchange into the session itself, as it answers; the loop records the reply, then posts it.
 // An answer the model gave none to is the daemon's reply naming the fault and every gh and
 // dispatch write the question's calls ran (faultText), recorded and posted the same way; but one
 // the tool list refused (answer.ToolList), whose Oh My Pi would have offered the model another
@@ -83,20 +82,6 @@ func (l *Loop) process(ctx context.Context, q store.AnswerQuestion) error {
 //
 // A model call the provider fails while the project is paused keeps q for the resume
 // (keepForResume), whatever the agent: no reply is recorded, and nothing is posted or passed on.
-//
-// Every model call the loop makes is this one, so it is here that a conversation held for
-// OpenAI's cyber-policy refusal (Gate.HeldForCyberPolicy) is refused one: an answer runs with no
-// model fallback (retry.modelFallback false in the settings internal/answer writes), so an answer
-// from that conversation would send the refused content to OpenAI again. The hold is read of the
-// conversation's own session, not of the claim's state alone: a retry of a held claim starts its
-// agent in a new session and ends the claim's hold, and the refused session's conversation, which a
-// reply to an ask it opened or a role message before the new session registers is answered from,
-// stays held. Such a question goes to the controller with the daemon's reply naming the hold, and a
-// decision held on it for a wake goes where an unreleased agent's decision goes (passHeld); so does
-// a question whose answer OpenAI refused so (answer.CyberPolicy), once the refusal is recorded on
-// the claim (Gate.CyberPolicyRefused), so the hold reads it for every later question of the
-// session. A record that fails is an error, and nothing is recorded, posted or passed on: the next
-// pass takes q again.
 func (l *Loop) generate(ctx context.Context, q store.AnswerQuestion, origin Origin) error {
 	if decided(q) {
 		l.cfg.Log.Info("answers: the question's reply is recorded already; it is settled, not answered again",
@@ -121,9 +106,6 @@ func (l *Loop) generate(ctx context.Context, q store.AnswerQuestion, origin Orig
 		l.cfg.Log.Warn("answers: the engine resumes no such conversation", "question", q.ID, "session", q.Session,
 			"harness", conv.Harness, "location", conv.Location, "reason", refused)
 		return l.decideFault(ctx, q, origin, refused)
-	}
-	if l.cfg.Gate.HeldForCyberPolicy(conv.Token, conv.Session) {
-		return l.passHeld(ctx, q, origin, conv)
 	}
 	// The day's limit is checked before each answer starts, and nothing is reserved: the answers
 	// already running when the day reaches it finish and add their cost, so the day can pass the
@@ -232,13 +214,6 @@ func (l *Loop) generate(ctx context.Context, q store.AnswerQuestion, origin Orig
 	switch {
 	case reply.Fault == answer.Lease || reply.Fault == answer.Ended:
 		return l.keep(q, reply)
-	case reply.Fault == answer.CyberPolicy:
-		l.cfg.Log.Warn("answers: OpenAI refused the conversation's content under its cyber policy; the question goes to the controller",
-			"question", q.ID, "session", q.Session, "detail", reply.Detail)
-		if err := l.cfg.Gate.CyberPolicyRefused(ctx, conv.Token, conv.Session); err != nil {
-			return fmt.Errorf("record OpenAI's cyber-policy refusal of %s for the hold: %w", conv.Session, err)
-		}
-		return l.passHeld(ctx, q, origin, conv)
 	case reply.Fault == answer.ProviderError && l.paused():
 		return l.keepForResume(ctx, q, reply)
 	}
@@ -492,8 +467,7 @@ func (l *Loop) earlierCalls(ctx context.Context, q store.AnswerQuestion, tool To
 // decideFault fixes the daemon's own reply in the agent's name for a question the model gave no
 // answer to, naming the bound or fault and every gh and dispatch write the question's calls ran
 // (faultText), and posts it; the question is passed on. For an agent whose claim the daemon
-// released (wakes) nothing is posted or passed on: the agent is given the message itself (post),
-// but for a question held for OpenAI's cyber-policy refusal, which wakes nobody (passHeld).
+// released (wakes) nothing is posted or passed on: the agent is given the message itself (post).
 func (l *Loop) decideFault(ctx context.Context, q store.AnswerQuestion, origin Origin, reason Reason) error {
 	from := q.State
 	text, err := l.faultText(ctx, q.ID, reason)
@@ -501,40 +475,11 @@ func (l *Loop) decideFault(ctx context.Context, q store.AnswerQuestion, origin O
 		return err
 	}
 	q.ReplyKind, q.ReplyText, q.PassReason = "", text, string(reason)
-	q.Wake = reason != ReasonHeldForCyberPolicy && l.wakes(q)
+	q.Wake = l.wakes(q)
 	if err := l.move(ctx, &q, store.QuestionAppended, from); err != nil {
 		return err
 	}
 	return l.post(ctx, q, origin)
-}
-
-// passHeld ends q, a question to a conversation held for OpenAI's cyber-policy refusal
-// (Gate.HeldForCyberPolicy), with no model call, or one whose answer OpenAI refused so
-// (answer.CyberPolicy), which generate recorded for the hold first (Gate.CyberPolicyRefused): the
-// daemon's reply naming the hold is posted and q goes to the controller
-// (decideFault, ReasonHeldForCyberPolicy), and it wakes nobody: no start of the daemon's own
-// launches a held claim's agent, so a wake would end undelivered (the daemon's deliverHeld), a
-// claim retried since runs a new session, to which a message for the refused session does not
-// belong, and a released claim whose answer was refused would resume the session whose content
-// OpenAI just refused and send it again. A person's decision that Receive held on q for the
-// agent's wake, its claim released then (store.AnswerQuestion.Wake), is passed on first as the
-// decision of an agent that is not released is: the agent-decision notice it would have been,
-// unless the parked-decision relay carries it, as Receive read once at the hand-off and q keeps
-// (store.AnswerQuestion.DecisionRelayed, Decisions.Pass), not as the relay would read the tree
-// now. Decisions passes a decision once by its id, so a pass that stops between the two passes it
-// again to no effect.
-func (l *Loop) passHeld(ctx context.Context, q store.AnswerQuestion, origin Origin, conv store.AgentConversation) error {
-	if q.Wake {
-		held, err := heldDecision(q)
-		if err != nil {
-			return fmt.Errorf("read the decision held on %s for its agent's wake: %w", q.ID, err)
-		}
-		if err := l.cfg.Decisions.Pass(ctx, Decision{AgentMessageDecision: held, Conversation: conv}); err != nil {
-			return fmt.Errorf("pass on the decision %s of %s: %w", held.ID, q.ID, err)
-		}
-		q.Wake = false
-	}
-	return l.decideFault(ctx, q, origin, ReasonHeldForCyberPolicy)
 }
 
 // heldDecision is the person's decision q's recorded hand-off carries, read as Classify read it
@@ -634,8 +579,6 @@ func (l *Loop) faultSentence(reason Reason) string {
 		return "The daemon records no repository for my issue, so my gh tool has none to call on and I cannot answer."
 	case ReasonOverLimit:
 		return fmt.Sprintf("I am over the project's daily limit of $%s for answers.", strconv.FormatFloat(b.DailyUSD, 'f', -1, 64))
-	case ReasonHeldForCyberPolicy:
-		return "My conversation is held since OpenAI refused its content under its cyber policy, so the daemon sends it to no model and I cannot answer from it."
 	}
 	return "I could not answer (" + string(reason) + ")."
 }

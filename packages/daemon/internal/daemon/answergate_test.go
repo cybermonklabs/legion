@@ -237,48 +237,6 @@ func TestTheGateHoldsAReleasedClaimsConversationAndNoOtherStoppedOne(t *testing.
 	}
 }
 
-// The gate reads a conversation's cyber-policy hold off the machine's view of its claim
-// (supervise.Claim.SessionHeldForCyberPolicy), which the answer loop calls no model for: every
-// conversation of a claim that failed on OpenAI's cyber-policy refusal, and of one an operator
-// retired after it failed so, and, once a retry has started the claim's agent in a new session,
-// the refused session's conversation alone (supervise.Claim.CyberPolicySessions), not the new
-// one's. A claim that failed for another provider error, and one the daemon released, hold no
-// conversation, and the loop answers for them.
-func TestTheGateReadsACyberPolicyHoldOffTheClaimsView(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		state   supervise.ClaimState
-		cause   supervise.FailureCause
-		by      supervise.SuspendSource
-		session string
-		refused []string
-		// held is which of ses_tester's and ses_new's conversations the gate holds.
-		held map[string]bool
-	}{
-		{name: "failed for cyber policy", state: supervise.StateFailed, cause: supervise.CauseCyberPolicy, session: "ses_tester",
-			refused: []string{"ses_tester"}, held: map[string]bool{"ses_tester": true, "ses_new": true}},
-		{name: "retired after it failed for cyber policy", state: supervise.StateRetired, cause: supervise.CauseCyberPolicy, session: "ses_tester",
-			refused: []string{"ses_tester"}, held: map[string]bool{"ses_tester": true, "ses_new": true}},
-		{name: "retried in a new session after it failed for cyber policy", state: supervise.StateReady, session: "ses_new",
-			refused: []string{"ses_tester"}, held: map[string]bool{"ses_tester": true}},
-		{name: "failed for another provider error", state: supervise.StateFailed, cause: supervise.CauseProviderError, session: "ses_tester"},
-		{name: "released", state: supervise.StateSuspended, by: supervise.SuspendedByReleased, session: "ses_tester"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			views := &claimViews{view: supervise.ClaimView{Claim: supervise.Claim{Token: gateToken, Session: tc.session, State: tc.state,
-				FailureCause: tc.cause, SuspendedBy: tc.by, CyberPolicySessions: tc.refused, Generation: 3}}}
-			gate := newAnswerGate(&launchChecks{}, views.get)
-			for _, session := range []string{"ses_tester", "ses_new"} {
-				if got := gate.HeldForCyberPolicy(gateToken, session); got != tc.held[session] {
-					t.Errorf("HeldForCyberPolicy of %s's conversation, of the claim %s (%q) on %s that OpenAI refused %q = %t, want %t",
-						session, tc.state, tc.cause, tc.session, tc.refused, got, tc.held[session])
-				}
-			}
-		})
-	}
-}
-
 func newGateMachine(t *testing.T, c supervise.Claim, tune func(*supervise.Deps)) (*supervise.Machine, *answerGate, *launchChecks, *fake.Runtime) {
 	t.Helper()
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())

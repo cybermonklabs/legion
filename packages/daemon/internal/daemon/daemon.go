@@ -2660,7 +2660,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			}
 			return m.View(), true
 		})
-		gate.machine = sup.Machine
 		launches = gate
 	}
 	// The clean stops of session registrations the machines send run past their decisions and are

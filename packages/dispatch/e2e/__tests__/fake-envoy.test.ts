@@ -4,9 +4,9 @@ import { once } from "node:events";
 import { request as httpRequest } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { type LegionRole, roleToken } from "@legion/contracts";
+import { roleToken } from "@legion/contracts";
 
-import { type FakeInterest, type FakeSession, legionAgentEntry } from "../agents";
+import type { FakeInterest, FakeSession } from "../agents";
 import { withoutHarnessPort } from "../harness-ports";
 
 // The fake Envoy is the browser harness's own fixture (e2e/fake-envoy.ts) and no browser varies
@@ -70,17 +70,6 @@ function putFixture(
   });
 }
 
-/** One registry entry as the daemon writes it, under a Legion project token of this file's own. */
-function entry(session: string, issue: string, role: LegionRole, startedAt: string) {
-  return legionAgentEntry({
-    issue,
-    legionProject: "e2elegion",
-    role,
-    sessionId: session,
-    startedAt,
-  });
-}
-
 test("an interests seed whose body arrives during a session reseed is kept", async () => {
   const { origin, port, stop } = await startFakeEnvoy();
   try {
@@ -116,141 +105,6 @@ test("an interests seed whose body arrives during a session reseed is kept", asy
 
     const stored = await Bun.fetch(`${origin}/v1/interests/`);
     expect(await stored.json()).toEqual(interests);
-  } finally {
-    await stop();
-  }
-});
-
-// The registry reads answer from the seeded entries as the listener's do: an issue's sessions by
-// role in workflow order and each role token's newest first, `replaced_by`/`replaced_at` from the
-// next session of the token to start, and `live` from the state the session's own record puts it
-// in (`sessionIsLive` through `session.StateOf`), never from this listener's session cache - so a
-// session the cache holds whose record is unresponsive reads `live: false` while it is not gone.
-// A session reseed keeps the entries, as the real bucket outlives a session ending.
-test("the Legion agent registry reads derive live and replacement, and outlive a session reseed", async () => {
-  const { origin, stop } = await startFakeEnvoy();
-  try {
-    const seeded = [
-      entry("new-reviewer", "E2E-1", "reviewer", "2026-10-26T02:00:00Z"),
-      entry("old-reviewer", "E2E-1", "reviewer", "2026-10-26T01:00:00Z"),
-      entry("implementer", "E2E-1", "implementer", "2026-10-26T00:00:00Z"),
-      entry("stale-tester", "E2E-1", "tester", "2026-10-26T00:30:00Z"),
-      entry("elsewhere", "E2E-2", "tester", "2026-10-26T00:00:00Z"),
-    ];
-    expect((await putFixture(origin, "/__fixture/legion-agents", seeded)).status).toBe(200);
-    // The reseed puts both sessions in the listener's cache. Only the session's own record
-    // decides `live`, as `sessionIsLive` judges it through `session.StateOf`, so the tester is
-    // moved past the live window: unresponsive is not gone, and it keeps its registry entry, its
-    // role token and its place in the list while reading `live: false`.
-    const sessions: FakeSession[] = [
-      { session_id: "new-reviewer", title: "Legion reviewer" },
-      { session_id: "stale-tester", title: "Legion tester" },
-    ];
-    expect((await putFixture(origin, "/__fixture/sessions", sessions)).status).toBe(200);
-    const unresponsive = await Bun.fetch(`${origin}/__fixture/sessions/stale-tester`, {
-      body: JSON.stringify({ state: "unresponsive" }),
-      headers: { "Content-Type": "application/json" },
-      method: "PATCH",
-    });
-    expect(unresponsive.status).toBe(200);
-
-    const issue = await Bun.fetch(`${origin}/v1/legion/agents?issue=E2E-1`);
-    expect(issue.status).toBe(200);
-    expect(await issue.json()).toMatchObject({
-      entries: [
-        { live: false, replaced_at: null, replaced_by: null, session_id: "implementer" },
-        { live: false, replaced_at: null, replaced_by: null, session_id: "stale-tester" },
-        { live: true, replaced_at: null, replaced_by: null, session_id: "new-reviewer" },
-        {
-          live: false,
-          replaced_at: "2026-10-26T02:00:00Z",
-          replaced_by: "new-reviewer",
-          session_id: "old-reviewer",
-        },
-      ],
-    });
-
-    const role = await Bun.fetch(
-      `${origin}/v1/legion/agents/roles/legion-e2elegion-e2e-1-reviewer`
-    );
-    expect(await role.json()).toMatchObject({
-      entries: [{ session_id: "new-reviewer" }, { session_id: "old-reviewer" }],
-    });
-    const none = await Bun.fetch(`${origin}/v1/legion/agents/roles/legion-e2elegion-e2e-1-merger`);
-    expect(await none.json()).toEqual({ answering: false, entries: [] });
-
-    const old = await Bun.fetch(`${origin}/v1/legion/agents/sessions/old-reviewer`);
-    expect(old.status).toBe(200);
-    expect(await old.json()).toMatchObject({
-      issue: "E2E-1",
-      live: false,
-      replaced_by: "new-reviewer",
-      role_token: "legion-e2elegion-e2e-1-reviewer",
-    });
-    const unknown = await Bun.fetch(`${origin}/v1/legion/agents/sessions/nobody`);
-    expect(unknown.status).toBe(404);
-    expect(await unknown.json()).toEqual({ error: "unknown legion agent nobody" });
-  } finally {
-    await stop();
-  }
-});
-
-// The registry is a bucket of the listener's own, and a listener that cannot read it answers its
-// three reads 503 while every other route serves (packages/envoy/cmd/listener/legion_agents.go,
-// `legionAgentRegistry`); Dispatch turns any of those into `legion_registry: "unavailable"`. The
-// fixture's registry state is that listener, and the entries it was holding come back untouched
-// when the state goes back to `ok` - without which `collaborators.e2e.ts` could not tell the
-// notice from a fixture that had simply lost its entries.
-test("a registry state other than ok refuses all three registry reads, and ok restores the entries", async () => {
-  const { origin, stop } = await startFakeEnvoy();
-  const reads = () =>
-    Promise.all([
-      Bun.fetch(`${origin}/v1/legion/agents?issue=E2E-1`),
-      Bun.fetch(`${origin}/v1/legion/agents/roles/legion-e2elegion-e2e-1-reviewer`),
-      Bun.fetch(`${origin}/v1/legion/agents/sessions/reviewer`),
-    ]);
-  try {
-    const seeded = [entry("reviewer", "E2E-1", "reviewer", "2026-10-26T01:00:00Z")];
-    expect((await putFixture(origin, "/__fixture/legion-agents", seeded)).status).toBe(200);
-    const sessions: FakeSession[] = [{ session_id: "reviewer", title: "Legion reviewer" }];
-    expect((await putFixture(origin, "/__fixture/sessions", sessions)).status).toBe(200);
-
-    // Both refusals the real listener gives: the bucket that never opened, which carries no
-    // Retry-After, and the read the open bucket did not answer, which carries `Retry-After: 1`.
-    for (const state of ["unopened", "unreadable"] as const) {
-      expect((await putFixture(origin, "/__fixture/legion-registry", { state })).status).toBe(200);
-      const refused = await reads();
-      for (const answer of refused) {
-        expect(answer.status).toBe(503);
-        expect(await answer.json()).toEqual({
-          error: expect.stringContaining("legion agent registry"),
-        });
-      }
-      expect(refused.map((answer) => answer.headers.get("Retry-After"))).toEqual(
-        state === "unopened" ? [null, null, null] : ["1", "1", "1"]
-      );
-    }
-
-    // Only the registry: the session list is the listener's other bucket and still answers, which
-    // is why this state is not the `lists` one.
-    const live = await Bun.fetch(`${origin}/v1/sessions`);
-    expect(live.status).toBe(200);
-    expect(await live.json()).toMatchObject([{ session_id: "reviewer" }]);
-    // And it outlives a session reseed, as the entries do.
-    expect((await putFixture(origin, "/__fixture/sessions", sessions)).status).toBe(200);
-    expect((await reads())[0].status).toBe(503);
-
-    expect((await putFixture(origin, "/__fixture/legion-registry", { state: "ok" })).status).toBe(
-      200
-    );
-    const [issue, role, session] = await reads();
-    expect(await issue.json()).toMatchObject({ entries: [{ live: true, session_id: "reviewer" }] });
-    expect(await role.json()).toMatchObject({ entries: [{ session_id: "reviewer" }] });
-    expect(await session.json()).toMatchObject({ issue: "E2E-1", session_id: "reviewer" });
-
-    const unknown = await putFixture(origin, "/__fixture/legion-registry", { state: "sideways" });
-    expect(unknown.status).toBe(400);
-    expect(await unknown.json()).toEqual({ error: "state must be ok, unopened or unreadable" });
   } finally {
     await stop();
   }
@@ -412,13 +266,12 @@ function publish(origin: string, role: string, fields: Record<string, unknown> =
   });
 }
 
-// The publish route for a role topic, as Dispatch uses it to keep a message for a Legion role the
-// registry holds no entry for while its project answers (packages/envoy/cmd/listener/confirmed.go
-// roleSend): a role no live session holds keeps Dispatch's publish of a post, answered 202 `kept`
-// with the end of its hour, unless the publish asked `keep: false`, which keeps nothing and is the
-// role lookup's 404; a role a live session holds takes it, answered 200 naming that holder. Every
-// publish is recorded. The registry reads answer the answering flag the fixture last set, false
-// until it is set, on the role read and on each entry.
+// The publish route for a role topic, as Dispatch uses it to keep a message for a Legion role no
+// live session holds while the role's read says its project answers
+// (packages/envoy/cmd/listener/confirmed.go roleSend): a role no live session holds keeps
+// Dispatch's publish of a post, answered 202 `kept` with the end of its hour, unless the publish
+// asked `keep: false`, which keeps nothing and is the role lookup's 404; a role a live session
+// holds takes it, answered 200 naming that holder. Every publish is recorded.
 test("a role publish is kept while no live session holds the role, and every publish is recorded", async () => {
   const { origin, stop } = await startFakeEnvoy();
   try {
@@ -476,26 +329,158 @@ test("a role publish is kept while no live session holds the role, and every pub
       { topic: `notifications.role.${reviewer}` },
       { topic: "notifications.team.ops" },
     ]);
+  } finally {
+    await stop();
+  }
+});
 
-    const read = () => Bun.fetch(`${origin}/v1/legion/agents/roles/${planner}`);
-    expect(await (await read()).json()).toEqual({ answering: false, entries: [] });
+/** The fake's answer to a read of `path`, its status and its body. */
+async function readAt(origin: string, path: string) {
+  const answer = await Bun.fetch(`${origin}${path}`);
+  return { body: (await answer.json()) as Record<string, unknown>, status: answer.status };
+}
+
+// The role lookup's 404 of a role no live session holds says whether a Legion daemon takes a send
+// for it (listenerwire.RoleRefusal.Answering): `answering: true` for a Legion role token while the
+// Legion projects answer, whether nobody claims the role or its holder is not live, and no
+// `answering` key at all otherwise, as the real 404 leaves a false out. A role that is no Legion
+// role token has no Legion project to answer for it, and the publish route's 404 never carries
+// the key. The flag outlives a session reseed, and a value that is not a boolean is refused.
+test("the role lookup's no-holder 404 says answering while the Legion projects answer, and leaves it out otherwise", async () => {
+  const { origin, stop } = await startFakeEnvoy();
+  try {
+    const planner = roleToken("e2elegion", "E2E-4", "planner");
+    const reviewer = roleToken("e2elegion", "E2E-4", "reviewer");
+    const sessions: FakeSession[] = [{ roles: [reviewer], session_id: "silent", title: "Silent" }];
+    expect((await putFixture(origin, "/__fixture/sessions", sessions)).status).toBe(200);
+    const lapse = { state: "unresponsive" };
+    expect((await putFixture(origin, "/__fixture/sessions/silent", lapse, "PATCH")).status).toBe(
+      200
+    );
+    const lookup = (role: string) => readAt(origin, `/v1/roles/${role}`);
+
+    // Control: while the projects do not answer, neither 404 carries the key.
+    for (const role of [planner, reviewer]) {
+      const { body, status } = await lookup(role);
+      expect(status).toBe(404);
+      expect(body).not.toHaveProperty("answering");
+    }
+
     const answering = await putFixture(origin, "/__fixture/legion-answering", { answering: true });
     expect(await answering.json()).toEqual({ answering: true });
-    const stopped = legionAgentEntry({
-      issue: "E2E-2",
-      legionProject: "e2elegion",
-      role: "planner",
-      sessionId: "stopped-planner",
-      startedAt: "2026-10-26T00:00:00Z",
+    expect(await lookup(planner)).toEqual({
+      body: {
+        answering: true,
+        claim_revision: 0,
+        error: `no holder for role ${planner}`,
+        reason: "unclaimed",
+      },
+      status: 404,
     });
-    expect((await putFixture(origin, "/__fixture/legion-agents", [stopped])).status).toBe(200);
-    expect(await (await read()).json()).toMatchObject({
-      answering: true,
-      entries: [{ answering: true, role_token: planner, session_id: "stopped-planner" }],
+    expect(await lookup(reviewer)).toMatchObject({
+      body: { answering: true, code: "holder_lapsed", holder: "silent" },
+      status: 404,
     });
+    const notLegion = await lookup("nobody-holds");
+    expect(notLegion.status).toBe(404);
+    expect(notLegion.body).not.toHaveProperty("answering");
+    const refused = await publish(origin, planner, { dispatch_post: DELIVERED_POST, keep: false });
+    expect(refused.status).toBe(404);
+    expect(await refused.json()).not.toHaveProperty("answering");
+
+    expect((await putFixture(origin, "/__fixture/sessions", [])).status).toBe(200);
+    expect((await lookup(planner)).body).toMatchObject({ answering: true });
+    expect(
+      (await putFixture(origin, "/__fixture/legion-answering", { answering: false })).status
+    ).toBe(200);
+    expect((await lookup(planner)).body).not.toHaveProperty("answering");
     expect(
       (await putFixture(origin, "/__fixture/legion-answering", { answering: "yes" })).status
     ).toBe(400);
+  } finally {
+    await stop();
+  }
+});
+
+// The per-session read's 404 of a Legion agent that has gone says that a send to it would now go
+// to its daemon (listenerwire.NoLiveSessionRefusal.Handoff), by the test the send applies: the
+// session is a Legion agent's (`legion_agent`), the Legion projects answer, and it has gone, its
+// record absent or known only by its known-session record. Such a send is handed off, answered 200
+// with the session as recipient, `recipient_state: "gone"` and no `state`, unless it asked for a
+// running session. Short of any of the three, the 404 has no `handoff` key and the send is
+// answered as before: a session that is not a Legion agent's, an agent past the live window that
+// has not gone, and every session while the projects do not answer. A reseed clears the mark.
+test("a gone Legion agent's 404 says handoff while the Legion projects answer, and a send to it is handed off", async () => {
+  const { origin, stop } = await startFakeEnvoy();
+  try {
+    const sessions: FakeSession[] = [
+      { session_id: "agent", title: "Agent" },
+      { session_id: "stopped-agent", title: "Stopped agent" },
+      { session_id: "quiet-agent", title: "Quiet agent" },
+      { session_id: "person", title: "Person" },
+    ];
+    expect((await putFixture(origin, "/__fixture/sessions", sessions)).status).toBe(200);
+    const patch = (id: string, body: Record<string, unknown>) =>
+      putFixture(origin, `/__fixture/sessions/${id}`, body, "PATCH");
+    const marked = await patch("agent", { legion_agent: true, record: "absent" });
+    expect(await marked.json()).toMatchObject({ legion_agent: true, record: "absent" });
+    expect((await patch("stopped-agent", { legion_agent: true, stopped: true })).status).toBe(200);
+    expect((await patch("quiet-agent", { legion_agent: true, state: "unresponsive" })).status).toBe(
+      200
+    );
+    expect((await patch("person", { record: "absent" })).status).toBe(200);
+    const read = (id: string, query = "") => readAt(origin, `/v1/registry/${id}${query}`);
+    const withoutHandoff = async (ids: string[]) => {
+      for (const id of ids) {
+        const { body, status } = await read(id);
+        expect(status).toBe(404);
+        expect(body).not.toHaveProperty("handoff");
+      }
+    };
+
+    // Control: while the projects do not answer, no 404 carries the key and the gone agent's send
+    // is refused.
+    await withoutHandoff(["agent", "stopped-agent", "quiet-agent", "person"]);
+    expect((await send(origin, "agent", "key-1")).status).toBe(404);
+
+    expect(
+      (await putFixture(origin, "/__fixture/legion-answering", { answering: true })).status
+    ).toBe(200);
+    for (const id of ["agent", "stopped-agent"]) {
+      expect(await read(id)).toEqual({
+        body: { error: `no live session ${id}`, handoff: true },
+        status: 404,
+      });
+    }
+    expect((await read("stopped-agent", "?include=unresponsive,stopped")).body).toMatchObject({
+      state: "stopped",
+    });
+    await withoutHandoff(["quiet-agent", "person"]);
+
+    const handed = await send(origin, "agent", "key-2");
+    expect(handed.status).toBe(200);
+    expect(await handed.json()).toEqual({
+      event_id: "envelope-2",
+      recipient: "agent",
+      recipient_state: "gone",
+    });
+    expect(await (await send(origin, "agent", "key-2")).json()).toMatchObject({
+      duplicate: true,
+      recipient_state: "gone",
+    });
+    expect(await (await send(origin, "stopped-agent", "key-3")).json()).toEqual({
+      event_id: "envelope-4",
+      recipient: "stopped-agent",
+      recipient_state: "gone",
+    });
+    // A send that asked for a running session is not handed off.
+    expect((await send(origin, "stopped-agent", "key-4", true)).status).toBe(409);
+    expect((await send(origin, "agent", "key-5", true)).status).toBe(404);
+    expect((await send(origin, "person", "key-6")).status).toBe(404);
+
+    expect((await putFixture(origin, "/__fixture/sessions", sessions)).status).toBe(200);
+    expect((await patch("agent", { record: "absent" })).status).toBe(200);
+    await withoutHandoff(["agent"]);
   } finally {
     await stop();
   }

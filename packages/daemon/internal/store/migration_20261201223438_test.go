@@ -36,9 +36,9 @@ const (
 // each open request, each issue whose merge read was pending, and each issue whose confirmation
 // was not taken. Each is seeded alone, so a list is held to its own rows and the two others print
 // empty. It deletes the rows the release before cannot read, the requests, the merge reads and
-// the merge-unread notices, and keeps every other notice. Twenty-two migrations stand above it.
-// The store is migrated through the outbox kinds' 20261203030347, so it holds thirteen of them:
-// the answer records' eight (answerRecordVersions), which carry no way back, and five whose ways
+// the merge-unread notices, and keeps every other notice. Twenty-one migrations stand above it.
+// The store is migrated through the outbox kinds' 20261203030347, so it holds twelve of them:
+// the answer records' seven (answerRecordVersions), which carry no way back, and five whose ways
 // back run before this one, newest first: the outbox kinds', which writes outbox_kind_check again
 // from its table, the stacked merge record's 20261203030000_merged_into_issue_base, the branch
 // refusals' and 20261202072700_pull_requests_by_task's, which write no check, and the task
@@ -49,7 +49,7 @@ const (
 // 20261204000201_waited_starts, 20261204000300_delivery_branch, 20261204000400_tree_run and
 // 20261204000500_stacked_merge_snapshots, whose own ways back would run before theirs, newest
 // first. It is then exactly the store the release before migrated, every migration below this one
-// and the answer records' eight, which is the store that release boots on after the rollback.
+// and the answer records' seven, which is the store that release boots on after the rollback.
 //
 // The negative controls are the migration absent, where each of the three is refused after Migrate
 // as before and the test fails at the first, and the way back without its restore of the defects'
@@ -164,13 +164,13 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // stranding its own version. Block B has taken the done-by-checks version row, so the statements
 // that read the defects table and restore the two kind checks are guarded off, and the
 // unconditional deletes, the column drop and the version-row delete still run. The store is
-// migrated through 20261204000400_tree_run, and the ways back of the thirteen of the twenty-two
+// migrated through 20261204000400_tree_run, and the ways back of the thirteen of the twenty-one
 // migrations above this one that it holds and that carry one run first, newest first, as a
 // rollback past them runs them (runTheWaysBackFromTheTreeRunThroughTheTaskCopies). It holds the
-// answer records' eight (answerRecordVersions) too, which carry no way back. The store holds no
+// answer records' seven (answerRecordVersions) too, which carry no way back. The store holds no
 // migration above 20261204000400, so not 20261204000500_stacked_merge_snapshots, whose own way
 // back would run before theirs. So the release before done-by-checks is the database of every
-// migration below 20261201223437 and the answer records' eight.
+// migration below 20261201223437 and the answer records' seven.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.
