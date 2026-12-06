@@ -71,7 +71,7 @@ hub's own name and a missing provider refuse no input, so neither is one.
 
 It refuses:
 
-- an nkey seed, found as `envoy-infra seed` finds one (`bus.HoldsSeed`: any type, either case,
+- an nkey seed, found as `envoy-infra seed` finds one (`nkeyseed.HoldsSeed`: any type, either case,
   whole, inside a longer value, split by `.`, `-`, `_` or whitespace, or percent-encoded), in the
   hub's own name or an input it carries into the user data, a child or a refusal: `hostname`,
   `tailnetDnsName`, a tag, `zone`, `machineType`, `diskType`, an image, a user's `machineId`,

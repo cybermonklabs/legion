@@ -257,8 +257,8 @@ func WithKeptBuckets(buckets ...string) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keptBuckets = buckets })
 }
 
-// WithEnvironment names where a connect reads ENVOY_ALLOW_REMOTE_NATS (AllowRemoteEnvVar),
-// ENVOY_NATS_SOCKS5_PROXY (SOCKS5ProxyEnvVar), NATS_NKEY_SEED_FILE and NATS_NKEY_SEED, in place of
+// WithEnvironment names where a connect reads ENVOY_ALLOW_REMOTE_NATS (natsurl.AllowRemoteEnvVar),
+// ENVOY_NATS_SOCKS5_PROXY (natsurl.SOCKS5ProxyEnvVar), NATS_NKEY_SEED_FILE and NATS_NKEY_SEED, in place of
 // the process environment (os.LookupEnv): envoy-dispatch hands it the lookup over its settings
 // table, which lists all four. Dial takes the same lookup as its environment parameter, and not
 // this option.

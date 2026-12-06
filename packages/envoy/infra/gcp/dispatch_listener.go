@@ -13,7 +13,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 // dispatchListenerEnv renders the envoy-listener container's environment from the one NATS URL
@@ -34,7 +34,7 @@ import (
 // listen host without a bearer (packages/envoy/cmd/listener/apiauth.go), so the environment names
 // the bearer in Secret listenerSecret.
 func dispatchListenerEnv(s dispatchSettings, natsCredential corev1.EnvVarArgs, listenerSecret, url string) (corev1.EnvVarArray, error) {
-	if s.natsInCluster && bus.LocalNATSURL(url) {
+	if s.natsInCluster && natsurl.LocalNATSURL(url) {
 		return nil, core.InputErrorf("natsUrl", "natsUrl names a local NATS server; with natsInCluster the pods dial it directly, so the URL must name the hub's in-cluster Service")
 	}
 	env, err := (core.ListenerConfig{

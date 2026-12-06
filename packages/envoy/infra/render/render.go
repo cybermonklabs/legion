@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/infra/aws/rendering"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/nkeyseed"
 )
 
 const usageText = `usage: envoy-infra render {nats-start-script|webhook-listener-env|metric-filters} [flags]
@@ -83,7 +84,7 @@ func (s *subcommand) usage(problem string) int {
 // the exit code when the command must stop: 0 after --help, 2 on a usage error or a refusal.
 //
 // Every flag's value reaches the rendering this command prints, and the refusals of core and
-// rendering quote values, so a value that holds an nkey seed (bus.HoldsSeed), whole or
+// rendering quote values, so a value that holds an nkey seed (nkeyseed.HoldsSeed), whole or
 // inside it, is refused before anything reads it, naming the flags and never the value.
 func (s *subcommand) parse(args []string, required ...string) (map[string]bool, int, bool) {
 	if err := s.fs.Parse(args); err != nil {
@@ -104,7 +105,7 @@ func (s *subcommand) parse(args []string, required ...string) (map[string]bool, 
 	var seeded []string
 	s.fs.Visit(func(f *flag.Flag) {
 		given[f.Name] = true
-		if bus.HoldsSeed(f.Value.String()) {
+		if nkeyseed.HoldsSeed(f.Value.String()) {
 			seeded = append(seeded, "--"+f.Name)
 		}
 	})
@@ -420,7 +421,7 @@ func sameKeys(path string, given, want any) error {
 	return nil
 }
 
-// fileSeed refuses a JSON file text that holds an nkey seed (bus.HoldsSeed), naming the field
+// fileSeed refuses a JSON file text that holds an nkey seed (nkeyseed.HoldsSeed), naming the field
 // it is in: a key's path ends at its object, so the refusal never quotes the key. A seed the file
 // holds outside any string or key, or in a file that is no JSON value, is refused naming no field.
 func fileSeed(text []byte) error {
@@ -437,7 +438,7 @@ func fileSeed(text []byte) error {
 			return errors.New(prefix + "an nkey seed, which the file never holds (not echoed)")
 		}
 	}
-	if bus.HoldsSeed(string(text)) {
+	if nkeyseed.HoldsSeed(string(text)) {
 		return errors.New("an nkey seed, which the file never holds (not echoed)")
 	}
 	return nil
@@ -448,7 +449,7 @@ func fileSeed(text []byte) error {
 func seedAt(path string, value any) (string, bool, bool) {
 	switch v := value.(type) {
 	case string:
-		return path, false, bus.HoldsSeed(v)
+		return path, false, nkeyseed.HoldsSeed(v)
 	case []any:
 		for i, element := range v {
 			if at, key, ok := seedAt(fmt.Sprintf("%s[%d]", path, i), element); ok {
@@ -457,7 +458,7 @@ func seedAt(path string, value any) (string, bool, bool) {
 		}
 	case map[string]any:
 		for _, name := range slices.Sorted(maps.Keys(v)) {
-			if bus.HoldsSeed(name) {
+			if nkeyseed.HoldsSeed(name) {
 				return path, true, true
 			}
 			next := name

@@ -19,7 +19,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/nkeyseed"
 )
 
 // Store is a secret store holding the seed. None of its errors carries a value: each names the call
@@ -121,12 +121,12 @@ func afterWritef(format string, args ...any) error {
 	return &afterWrite{msg: fmt.Sprintf(format, args...)}
 }
 
-// seededName refuses a secret's name that holds an nkey seed (bus.HoldsSeed), naming no part of it:
+// seededName refuses a secret's name that holds an nkey seed (nkeyseed.HoldsSeed), naming no part of it:
 // every line, refusal and error after a write that a mode or a store makes quotes the name, and the
 // exported API, unlike the command, takes the name as its caller gives it. Check, Generate, Verify
 // and each store's methods call it first.
 func seededName(name string) error {
-	if bus.HoldsSeed(name) {
+	if nkeyseed.HoldsSeed(name) {
 		return refuse("the secret's name holds an nkey seed, which is never a secret's name (not echoed)")
 	}
 	return nil
@@ -506,13 +506,13 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, store
 	}
 	// A flag's value reaches the result lines, the refusals and the store's requests (--name is
 	// every line's subject and the secret id it sends, --region the endpoint the SDK resolves), so a
-	// value that holds an nkey seed (bus.HoldsSeed), whole or inside it, is refused naming the
+	// value that holds an nkey seed (nkeyseed.HoldsSeed), whole or inside it, is refused naming the
 	// flag, before the store opens. Visit visits the flags in name order.
 	given := map[string]bool{}
 	var seeded []string
 	fs.Visit(func(f *flag.Flag) {
 		given[f.Name] = true
-		if bus.HoldsSeed(f.Value.String()) {
+		if nkeyseed.HoldsSeed(f.Value.String()) {
 			seeded = append(seeded, "--"+f.Name)
 		}
 	})

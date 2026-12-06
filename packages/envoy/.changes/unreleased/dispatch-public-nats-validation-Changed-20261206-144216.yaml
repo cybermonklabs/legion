@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `envoy-dispatch config check` reads the NATS reach rules, proxy check and credential settings
+  from Envoy's public `natsurl` and `natscred` packages, not the internal bus package, while
+  keeping the same checks and messages. The nkey seed detector moves to public `nkeyseed`, which
+  the listener, the secrets broker and the infrastructure components share.
+time: 2026-12-06T14:42:16Z
+custom:
+    Issue: INFRA-7368

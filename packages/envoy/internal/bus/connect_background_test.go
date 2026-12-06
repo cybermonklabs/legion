@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 // stoppedNATS is a NATS server with JetStream that a test started and then stopped, and its URL:
@@ -232,8 +233,8 @@ func TestConfigurationErrorsStillFailTheConstructorInTheBackground(t *testing.T)
 		want        string
 	}{
 		{"an unusable seed", local, map[string]string{"NATS_NKEY_SEED": "hunter2"}, "NATS_NKEY_SEED does not hold a valid nkey seed"},
-		{"another machine's server", []string{"nats://nats.example.test:4222"}, nil, bus.ErrRemoteNATS.Error()},
-		{"a proxy that is not an address", local, map[string]string{bus.SOCKS5ProxyEnvVar: "127.0.0.1", bus.AllowRemoteEnvVar: "1"}, bus.SOCKS5ProxyEnvVar},
+		{"another machine's server", []string{"nats://nats.example.test:4222"}, nil, natsurl.ErrRemoteNATS.Error()},
+		{"a proxy that is not an address", local, map[string]string{natsurl.SOCKS5ProxyEnvVar: "127.0.0.1", natsurl.AllowRemoteEnvVar: "1"}, natsurl.SOCKS5ProxyEnvVar},
 	}
 	constructors := map[string]func(urls []string, environment func(string) (string, bool)) error{
 		"Connect": func(urls []string, environment func(string) (string, bool)) error {

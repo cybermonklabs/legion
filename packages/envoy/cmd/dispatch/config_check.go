@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -20,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsurl"
 )
 
@@ -259,13 +259,13 @@ func settingErrorPrefix(err error, lead string, names ...string) string {
 }
 
 func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, problems *settingProblems) {
-	const seedFile = bus.NkeySeedEnvVar + "_FILE"
-	proxy, proxySet := env.lookup(bus.SOCKS5ProxyEnvVar)
-	allowRemote := env.get(bus.AllowRemoteEnvVar) == "1"
+	const seedFile = natscred.NkeySeedEnvVar + "_FILE"
+	proxy, proxySet := env.lookup(natsurl.SOCKS5ProxyEnvVar)
+	allowRemote := env.get(natsurl.AllowRemoteEnvVar) == "1"
 	if proxySet {
-		problems.invalid(bus.SOCKS5ProxyEnvVar, bus.CheckSOCKS5Proxy(proxy))
+		problems.invalid(natsurl.SOCKS5ProxyEnvVar, natsurl.CheckSOCKS5Proxy(proxy))
 		if !allowRemote {
-			problems.add(bus.SOCKS5ProxyEnvVar, "conflict", bus.ErrRemoteNATS)
+			problems.add(natsurl.SOCKS5ProxyEnvVar, "conflict", natsurl.ErrRemoteNATS)
 		}
 	}
 	if cfg != nil && !problems.has("NATS_URLS") {
@@ -274,8 +274,8 @@ func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, problems *s
 			problems.invalid("NATS_URLS", fmt.Errorf("%s", why))
 		} else if !allowRemote {
 			for _, server := range urls {
-				if !bus.LocalNATSURL(server) {
-					problems.add("NATS_URLS", "conflict", bus.ErrRemoteNATS)
+				if !natsurl.LocalNATSURL(server) {
+					problems.add("NATS_URLS", "conflict", natsurl.ErrRemoteNATS)
 					break
 				}
 			}
@@ -283,10 +283,10 @@ func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, problems *s
 	}
 	var credentials []string
 	services := 0
-	for _, name := range [...]string{bus.ServiceTokenFileEnvVar, bus.ServiceGoogleAudienceEnvVar, seedFile, bus.NkeySeedEnvVar} {
+	for _, name := range [...]string{natscred.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar, seedFile, natscred.NkeySeedEnvVar} {
 		if _, set := env.lookup(name); set {
 			credentials = append(credentials, name)
-			if name == bus.ServiceTokenFileEnvVar || name == bus.ServiceGoogleAudienceEnvVar {
+			if name == natscred.ServiceTokenFileEnvVar || name == natscred.ServiceGoogleAudienceEnvVar {
 				services++
 			}
 		}
@@ -298,10 +298,10 @@ func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, problems *s
 		problems.group("conflict", fmt.Errorf("NATS credentials are mutually exclusive"), credentials...)
 		return
 	}
-	// CredentialName uses the bus's real parser. It constructs an option but never connects or
+	// CredentialName uses the connection's real parser. It constructs an option but never connects or
 	// asks a token issuer for a credential. The descriptions holding a path are not printed.
 	name := credentials[0]
-	if !problems.has(name) && strings.HasPrefix(bus.CredentialName(env.lookup), "an unusable credential (") {
+	if !problems.has(name) && strings.HasPrefix(natscred.CredentialName(env.lookup), "an unusable credential (") {
 		problems.invalid(name, fmt.Errorf("unusable NATS credential"))
 	}
 }

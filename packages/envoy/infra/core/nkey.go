@@ -78,7 +78,7 @@ func UserSeedPublicKey(value []byte) (string, error) {
 	return user.PublicKey()
 }
 
-// SeedRefusal is the refusal of a value that holds an nkey seed of any type (bus.HoldsSeed): it
+// SeedRefusal is the refusal of a value that holds an nkey seed of any type (nkeyseed.HoldsSeed): it
 // names field, the value's path, as "users[0]: name" or "natsUrls[1]", and never the value. A layer
 // that takes a value no seed belongs in refuses one with it, before the value reaches a message, a
 // log or rendered output.

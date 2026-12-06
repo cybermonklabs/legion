@@ -14,7 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/providers"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/nkeyseed"
 )
 
 // listenerType is the component's token. pulumi-go-provider derives the same one from the
@@ -92,16 +92,16 @@ type listenerPlan struct {
 // nothing behind.
 //
 // It refuses first a name or one of its own string inputs that holds an nkey seed
-// (bus.HoldsSeed), naming it and never the value: the name reaches every refusal and every
+// (nkeyseed.HoldsSeed), naming it and never the value: the name reaches every refusal and every
 // child's name, and each string input a refusal, a resource's inputs or an alias. machineId is
 // core.ListenerConfig.Check's to refuse, natsUrls Env's, the sender limit core.CheckSenderLimit's,
 // and seed is the one input that is a seed.
 func resolveListener(name string, args *ListenerArgs) (listenerPlan, error) {
-	if bus.HoldsSeed(name) {
+	if nkeyseed.HoldsSeed(name) {
 		return listenerPlan{}, fmt.Errorf("%s: %w", listenerType, core.SeedRefusal("the listener's name"))
 	}
 	for _, in := range stringInputs(args) {
-		if bus.HoldsSeed(in.value) {
+		if nkeyseed.HoldsSeed(in.value) {
 			return listenerPlan{}, fmt.Errorf("%s %s: %w", listenerType, name, core.SeedRefusal(in.input))
 		}
 	}

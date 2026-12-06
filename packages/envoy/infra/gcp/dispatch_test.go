@@ -827,7 +827,7 @@ func TestDispatchRequiresATailscaleProviderOnlyWithAFrontDoor(t *testing.T) {
 	})
 }
 
-// Every plain string input of the component has a row; the seed is found as bus.HoldsSeed finds
+// Every plain string input of the component has a row; the seed is found as nkeyseed.HoldsSeed finds
 // it: any type, either case, whole, inside a longer value, or split. tailnetAuthKey,
 // signInClientSecret and natsSeedSecret are Inputs, checked once they resolve
 // (TestConstructRefusesASeedInADispatchInput), as are the Azure Inputs

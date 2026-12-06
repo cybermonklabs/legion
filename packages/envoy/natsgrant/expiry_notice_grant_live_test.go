@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -29,7 +30,7 @@ const (
 // else, so a bus client connects as that nkey user.
 func seedEnvironment(seed string) bus.ConnectOption {
 	return bus.WithEnvironment(func(name string) (string, bool) {
-		if name == bus.NkeySeedEnvVar {
+		if name == natscred.NkeySeedEnvVar {
 			return seed, true
 		}
 		return "", false

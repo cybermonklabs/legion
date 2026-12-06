@@ -233,7 +233,7 @@ preview.
 The component refuses these before it registers anything, each a `core.InputError` naming the
 input:
 
-- an nkey seed (`bus.HoldsSeed`) in the hub's own name, first, then in any plain string input:
+- an nkey seed (`nkeyseed.HoldsSeed`) in the hub's own name, first, then in any plain string input:
   `namespace`, `name`, `serviceName`, the images, `storageClassName`, `natsCpu`, `natsMemory`,
   `priorityClassName`, an entry of any of the three namespace lists, a user's `machineId`,
   `listenerMachineId` or `dispatchMachineId`, `routeAuthorization`'s `secretName`, `secretKey` and
@@ -3460,7 +3460,7 @@ Each component refuses these before it registers anything, with an error naming 
 the input:
 
 - Either, first: a name, or any plain string input, that holds an nkey seed of any type and in any
-  spelling (`bus.HoldsSeed`), named by its path (`authorization.users[1].name`, `tailnetTags[1]`,
+  spelling (`nkeyseed.HoldsSeed`), named by its path (`authorization.users[1].name`, `tailnetTags[1]`,
   `baseTags[env]`, or `a key of baseTags`) and never quoted, as `<path> holds an nkey seed (not
   echoed)`. Every one of them reaches a refusal, a registered name, tag or alias, a resource's
   inputs or the container definitions. An authorization's `nkey` is such an input too, and core
@@ -3747,7 +3747,7 @@ component refuses is refused, naming the flag, as `refused: --<flag>: <reason>` 
 error prints the usage and exits 2. It reads only its flags and the file `--authorization-file`
 names, and calls no API.
 
-An nkey seed of any type is never echoed. A flag value that holds one (`bus.HoldsSeed`: whole or
+An nkey seed of any type is never echoed. A flag value that holds one (`nkeyseed.HoldsSeed`: whole or
 inside it, in either case, split over `.`, `-`, `_` or whitespace, percent-encoded or not) is
 refused before anything reads it, naming the flags and never the value (`refused: --<flag>: an nkey
 seed, which is never an argument`). So is a seed anywhere in the `--authorization-file`, naming

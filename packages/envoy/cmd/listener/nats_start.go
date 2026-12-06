@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 // listenerCredentialWait is how long the listener's start waits out a refusal of its NATS
@@ -88,14 +89,14 @@ func (s *natsStart) admitted() { s.refusal.Store(nil) }
 
 // refusedCredential is the attribute a line that ends the start adds when the start met a refusal
 // of its credential that no connect has got in past since (admitted): nats_credential, the
-// credential the environment names (bus.CredentialName), an nkey user by its public key. A start
+// credential the environment names (natscred.CredentialName), an nkey user by its public key. A start
 // whose connects met no refusal, or got in past it, adds none, since its credential is not what
 // ended it.
 func (s *natsStart) refusedCredential(environment func(string) (string, bool)) []slog.Attr {
 	if s.refusal.Load() == nil {
 		return nil
 	}
-	return []slog.Attr{slog.String("nats_credential", bus.CredentialName(environment))}
+	return []slog.Attr{slog.String("nats_credential", natscred.CredentialName(environment))}
 }
 
 // stepFailed writes the line that ends the start when a step after the main client's failed with
@@ -109,12 +110,12 @@ func (s *natsStart) stepFailed(logger *logging.Logger, message string, err error
 // startFailureLine is the last line of a start on NATS that ended with err (Phase 5,
 // connectListenerBus): err names the step that failed, and, when the start met a refusal of its
 // credential that its connect did not get in past, the line ends naming that credential
-// (bus.CredentialName), an nkey user by its public key, which an operator looks for in the hub's
+// (natscred.CredentialName), an nkey user by its public key, which an operator looks for in the hub's
 // authorization. A start that met no refusal names none, since the credential is not what ended it.
 func startFailureLine(err error, start *natsStart, environment func(string) (string, bool)) string {
 	line := fmt.Sprintf("connect to NATS and reconcile the %s stream: %v", bus.Stream, err)
 	if start.refusal.Load() != nil {
-		line += "; the NATS credential: " + bus.CredentialName(environment)
+		line += "; the NATS credential: " + natscred.CredentialName(environment)
 	}
 	return line
 }

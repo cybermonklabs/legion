@@ -21,6 +21,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 // takingListener is the address of a loopback listener that takes connections and answers none,
@@ -176,7 +178,7 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 	splitURLs := func(scheme string) []string { return strings.Split("nats://"+splitTokens[scheme]+"@127.0.0.1:1", ",") }
 	fileUnread := func(variable string) []string { return []string{variable + " names", "could not be read", "open: "} }
 	unparsed := []string{"NATS server URL 1 of 1 cannot be read", "does not parse as a URL"}
-	remote := map[string]string{AllowRemoteEnvVar: "1"}
+	remote := map[string]string{natsurl.AllowRemoteEnvVar: "1"}
 	// withPassword is a server URL whose user legion has password.
 	withPassword := func(password string) string { return "nats://legion:" + password + "@127.0.0.1:1" }
 
@@ -205,58 +207,58 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 			unreadable bool
 			names      []string
 		}{
-			{name: "a service token file beside a seed", env: map[string]string{ServiceTokenFileEnvVar: tokenFile, NkeySeedEnvVar: seed},
-				names: []string{ServiceTokenFileEnvVar, NkeySeedEnvVar, "one identity"}},
-			{name: "a service token file beside a Google audience", env: map[string]string{ServiceTokenFileEnvVar: tokenFile, ServiceGoogleAudienceEnvVar: token},
-				names: []string{ServiceTokenFileEnvVar, ServiceGoogleAudienceEnvVar, "one identity"}},
-			{name: "a Google audience beside a seed file", env: map[string]string{ServiceGoogleAudienceEnvVar: token, nkeySeedFileVariable: seedFile},
-				names: []string{ServiceGoogleAudienceEnvVar, nkeySeedFileVariable, "one identity"}},
-			{name: "NATS_SERVICE_TOKEN_FILE set but empty", env: map[string]string{ServiceTokenFileEnvVar: ""},
-				names: []string{ServiceTokenFileEnvVar, "set but empty"}},
-			{name: "NATS_SERVICE_GOOGLE_AUDIENCE set but blank", env: map[string]string{ServiceGoogleAudienceEnvVar: " "},
-				names: []string{ServiceGoogleAudienceEnvVar, "set but empty"}},
-			{name: "NATS_NKEY_SEED_FILE set but empty", env: map[string]string{nkeySeedFileVariable: "", NkeySeedEnvVar: seed},
-				names: []string{nkeySeedFileVariable, "set but empty"}},
-			{name: "NATS_NKEY_SEED set but blank", env: map[string]string{NkeySeedEnvVar: "  "},
-				names: []string{NkeySeedEnvVar, "set but empty"}},
-			{name: "a service token file that is not there", env: map[string]string{ServiceTokenFileEnvVar: missingToken},
-				names: append(fileUnread(ServiceTokenFileEnvVar), "no such file")},
-			{name: "a service token file that cannot be read", env: map[string]string{ServiceTokenFileEnvVar: unreadableToken}, unreadable: true,
-				names: append(fileUnread(ServiceTokenFileEnvVar), "permission denied")},
-			{name: "an empty service token file", env: map[string]string{ServiceTokenFileEnvVar: emptyToken},
-				names: []string{ServiceTokenFileEnvVar, emptyToken, "is empty"}},
-			{name: "a seed file that is not there", env: map[string]string{nkeySeedFileVariable: missingSeed, NkeySeedEnvVar: seed},
-				names: append(fileUnread(nkeySeedFileVariable), "no such file")},
-			{name: "a seed file that cannot be read", env: map[string]string{nkeySeedFileVariable: unreadableSeed}, unreadable: true,
-				names: append(fileUnread(nkeySeedFileVariable), "permission denied")},
-			{name: "the seed pasted as the seed file", env: map[string]string{nkeySeedFileVariable: seed}, names: fileUnread(nkeySeedFileVariable)},
-			{name: "an opaque token pasted as the seed file", env: map[string]string{nkeySeedFileVariable: opaque}, names: fileUnread(nkeySeedFileVariable)},
-			{name: "the service token pasted as the seed file", env: map[string]string{nkeySeedFileVariable: token}, names: fileUnread(nkeySeedFileVariable)},
-			{name: "the seed pasted as the service token file", env: map[string]string{ServiceTokenFileEnvVar: seed}, names: fileUnread(ServiceTokenFileEnvVar)},
-			{name: "an opaque token pasted as the service token file", env: map[string]string{ServiceTokenFileEnvVar: opaque}, names: fileUnread(ServiceTokenFileEnvVar)},
-			{name: "the service token pasted as the service token file", env: map[string]string{ServiceTokenFileEnvVar: token}, names: fileUnread(ServiceTokenFileEnvVar)},
+			{name: "a service token file beside a seed", env: map[string]string{natscred.ServiceTokenFileEnvVar: tokenFile, natscred.NkeySeedEnvVar: seed},
+				names: []string{natscred.ServiceTokenFileEnvVar, natscred.NkeySeedEnvVar, "one identity"}},
+			{name: "a service token file beside a Google audience", env: map[string]string{natscred.ServiceTokenFileEnvVar: tokenFile, natscred.ServiceGoogleAudienceEnvVar: token},
+				names: []string{natscred.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar, "one identity"}},
+			{name: "a Google audience beside a seed file", env: map[string]string{natscred.ServiceGoogleAudienceEnvVar: token, natscred.NkeySeedEnvVar + "_FILE": seedFile},
+				names: []string{natscred.ServiceGoogleAudienceEnvVar, natscred.NkeySeedEnvVar + "_FILE", "one identity"}},
+			{name: "NATS_SERVICE_TOKEN_FILE set but empty", env: map[string]string{natscred.ServiceTokenFileEnvVar: ""},
+				names: []string{natscred.ServiceTokenFileEnvVar, "set but empty"}},
+			{name: "NATS_SERVICE_GOOGLE_AUDIENCE set but blank", env: map[string]string{natscred.ServiceGoogleAudienceEnvVar: " "},
+				names: []string{natscred.ServiceGoogleAudienceEnvVar, "set but empty"}},
+			{name: "NATS_NKEY_SEED_FILE set but empty", env: map[string]string{natscred.NkeySeedEnvVar + "_FILE": "", natscred.NkeySeedEnvVar: seed},
+				names: []string{natscred.NkeySeedEnvVar + "_FILE", "set but empty"}},
+			{name: "NATS_NKEY_SEED set but blank", env: map[string]string{natscred.NkeySeedEnvVar: "  "},
+				names: []string{natscred.NkeySeedEnvVar, "set but empty"}},
+			{name: "a service token file that is not there", env: map[string]string{natscred.ServiceTokenFileEnvVar: missingToken},
+				names: append(fileUnread(natscred.ServiceTokenFileEnvVar), "no such file")},
+			{name: "a service token file that cannot be read", env: map[string]string{natscred.ServiceTokenFileEnvVar: unreadableToken}, unreadable: true,
+				names: append(fileUnread(natscred.ServiceTokenFileEnvVar), "permission denied")},
+			{name: "an empty service token file", env: map[string]string{natscred.ServiceTokenFileEnvVar: emptyToken},
+				names: []string{natscred.ServiceTokenFileEnvVar, emptyToken, "is empty"}},
+			{name: "a seed file that is not there", env: map[string]string{natscred.NkeySeedEnvVar + "_FILE": missingSeed, natscred.NkeySeedEnvVar: seed},
+				names: append(fileUnread(natscred.NkeySeedEnvVar+"_FILE"), "no such file")},
+			{name: "a seed file that cannot be read", env: map[string]string{natscred.NkeySeedEnvVar + "_FILE": unreadableSeed}, unreadable: true,
+				names: append(fileUnread(natscred.NkeySeedEnvVar+"_FILE"), "permission denied")},
+			{name: "the seed pasted as the seed file", env: map[string]string{natscred.NkeySeedEnvVar + "_FILE": seed}, names: fileUnread(natscred.NkeySeedEnvVar + "_FILE")},
+			{name: "an opaque token pasted as the seed file", env: map[string]string{natscred.NkeySeedEnvVar + "_FILE": opaque}, names: fileUnread(natscred.NkeySeedEnvVar + "_FILE")},
+			{name: "the service token pasted as the seed file", env: map[string]string{natscred.NkeySeedEnvVar + "_FILE": token}, names: fileUnread(natscred.NkeySeedEnvVar + "_FILE")},
+			{name: "the seed pasted as the service token file", env: map[string]string{natscred.ServiceTokenFileEnvVar: seed}, names: fileUnread(natscred.ServiceTokenFileEnvVar)},
+			{name: "an opaque token pasted as the service token file", env: map[string]string{natscred.ServiceTokenFileEnvVar: opaque}, names: fileUnread(natscred.ServiceTokenFileEnvVar)},
+			{name: "the service token pasted as the service token file", env: map[string]string{natscred.ServiceTokenFileEnvVar: token}, names: fileUnread(natscred.ServiceTokenFileEnvVar)},
 			{name: "a token holding a comma and nats://, split, on a run that has not opted into remote NATS", urls: splitURLs("nats"),
-				names: []string{"NATS server URL 1 of 2 names another machine", AllowRemoteEnvVar}},
+				names: []string{"NATS server URL 1 of 2 names another machine", natsurl.AllowRemoteEnvVar}},
 			{name: "a token holding a comma and tls://, split, on a run that has not opted into remote NATS", urls: splitURLs("tls"),
-				names: []string{"NATS server URL 1 of 2 names another machine", AllowRemoteEnvVar}},
+				names: []string{"NATS server URL 1 of 2 names another machine", natsurl.AllowRemoteEnvVar}},
 			{name: "a token holding a comma and ws://, split, on a run that has not opted into remote NATS", urls: splitURLs("ws"),
-				names: []string{"NATS server URL 1 of 2 names another machine", AllowRemoteEnvVar}},
+				names: []string{"NATS server URL 1 of 2 names another machine", natsurl.AllowRemoteEnvVar}},
 			{name: "a token holding a comma and wss://, split, on a run that has not opted into remote NATS", urls: splitURLs("wss"),
-				names: []string{"NATS server URL 1 of 2 names another machine", AllowRemoteEnvVar}},
-			{name: "an empty seed file", env: map[string]string{nkeySeedFileVariable: emptySeed},
-				names: []string{nkeySeedFileVariable, emptySeed, "is empty"}},
-			{name: "the service token where the seed goes", env: map[string]string{NkeySeedEnvVar: token},
-				names: []string{NkeySeedEnvVar, "does not hold a valid nkey seed"}},
-			{name: "the seed mistyped", env: map[string]string{NkeySeedEnvVar: mistyped},
-				names: []string{NkeySeedEnvVar, "does not hold a valid nkey seed"}},
-			{name: "a seed file holding the service token", env: map[string]string{nkeySeedFileVariable: tokenAsSeedFile},
-				names: []string{nkeySeedFileVariable, tokenAsSeedFile, "does not hold a valid nkey seed"}},
-			{name: "a seed file holding the seed mistyped", env: map[string]string{nkeySeedFileVariable: mistypedFile},
-				names: []string{nkeySeedFileVariable, mistypedFile, "does not hold a valid nkey seed"}},
-			{name: "an account's seed", env: map[string]string{NkeySeedEnvVar: account},
-				names: []string{NkeySeedEnvVar, "not a user's"}},
-			{name: "a seed file holding an account's seed", env: map[string]string{nkeySeedFileVariable: accountFile},
-				names: []string{nkeySeedFileVariable, accountFile, "not a user's"}},
+				names: []string{"NATS server URL 1 of 2 names another machine", natsurl.AllowRemoteEnvVar}},
+			{name: "an empty seed file", env: map[string]string{natscred.NkeySeedEnvVar + "_FILE": emptySeed},
+				names: []string{natscred.NkeySeedEnvVar + "_FILE", emptySeed, "is empty"}},
+			{name: "the service token where the seed goes", env: map[string]string{natscred.NkeySeedEnvVar: token},
+				names: []string{natscred.NkeySeedEnvVar, "does not hold a valid nkey seed"}},
+			{name: "the seed mistyped", env: map[string]string{natscred.NkeySeedEnvVar: mistyped},
+				names: []string{natscred.NkeySeedEnvVar, "does not hold a valid nkey seed"}},
+			{name: "a seed file holding the service token", env: map[string]string{natscred.NkeySeedEnvVar + "_FILE": tokenAsSeedFile},
+				names: []string{natscred.NkeySeedEnvVar + "_FILE", tokenAsSeedFile, "does not hold a valid nkey seed"}},
+			{name: "a seed file holding the seed mistyped", env: map[string]string{natscred.NkeySeedEnvVar + "_FILE": mistypedFile},
+				names: []string{natscred.NkeySeedEnvVar + "_FILE", mistypedFile, "does not hold a valid nkey seed"}},
+			{name: "an account's seed", env: map[string]string{natscred.NkeySeedEnvVar: account},
+				names: []string{natscred.NkeySeedEnvVar, "not a user's"}},
+			{name: "a seed file holding an account's seed", env: map[string]string{natscred.NkeySeedEnvVar + "_FILE": accountFile},
+				names: []string{natscred.NkeySeedEnvVar + "_FILE", accountFile, "not a user's"}},
 			{name: "a server URL naming the token as its user that does not parse", urls: []string{"nats://" + token + "%zz@127.0.0.1:1"},
 				env: remote, names: unparsed},
 			{name: "a server URL whose password holds a /", urls: []string{"nats://legion:" + slashedPassword + "@127.0.0.1:1"},
@@ -391,7 +393,7 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 		// reconnects, is refused twice and closes the connection (TestANkeyConnectionRefusedTwice-
 		// ClosesAsAtTheMergeBase).
 		server, seedURL := testnats.StartNkeyAuthorizedServer(t, public)
-		seeded, err := Dial("printed-seed-refused", []string{seedURL}, lookupOf(map[string]string{NkeySeedEnvVar: seed}), WithLogger(logs.logger))
+		seeded, err := Dial("printed-seed-refused", []string{seedURL}, lookupOf(map[string]string{natscred.NkeySeedEnvVar: seed}), WithLogger(logs.logger))
 		require.NoError(t, err)
 		defer seeded.Close()
 		_, other := testnats.User(t)
@@ -403,7 +405,7 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 		// A service token the server refuses from the first connect, in the background, which logs
 		// each refusal until the connection connects (reportRefusalsUntilConnected).
 		_, serviceURL := testnats.StartConfig(t, "authorization {\n  users = [ { user: \"service\", password: \"another-service-password\" } ]\n}\n", nil, false)
-		serviced, err := Dial("printed-token-refused", []string{serviceURL}, lookupOf(map[string]string{ServiceTokenFileEnvVar: tokenFile}), WithConnectInBackground(), WithLogger(logs.logger))
+		serviced, err := Dial("printed-token-refused", []string{serviceURL}, lookupOf(map[string]string{natscred.ServiceTokenFileEnvVar: tokenFile}), WithConnectInBackground(), WithLogger(logs.logger))
 		require.NoError(t, err)
 		defer serviced.Close()
 

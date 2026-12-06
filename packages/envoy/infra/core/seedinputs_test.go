@@ -21,7 +21,7 @@ func listenerEnv(c core.ListenerConfig, urls ...string) (string, error) {
 	return strings.Join(env, "\n"), err
 }
 
-// Where a value enters core, a value holding an nkey seed (bus.HoldsSeed) is refused naming
+// Where a value enters core, a value holding an nkey seed (nkeyseed.HoldsSeed) is refused naming
 // the field by its path, never quoting it, and nothing is rendered: the authorization's names,
 // rule entries and noAuthUser, Render's and StartScript's header lines, StartScript's server
 // arguments and config path, and the listener's machineId, allowed hosts, consumer-name setting

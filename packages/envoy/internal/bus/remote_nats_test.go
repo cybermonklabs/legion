@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testsocks5"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 // A deployment of the stream still creates it and reconciles what it finds on the NATS it names.
@@ -43,7 +44,7 @@ func TestConnectOwningStreamStillReconcilesTheDeployedStream(t *testing.T) {
 // before its own database check failed. Each deployment sets the variable instead.
 func TestConnectOwningStreamRefusesANATSServerThatIsNotThisMachines(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv
-	// (bus.AllowRemoteEnvVar).
+	// (natsurl.AllowRemoteEnvVar).
 	uri := testnats.URL(t)
 	js := deployStream(t, uri)
 	before := streamConfig(t, js)
@@ -53,8 +54,8 @@ func TestConnectOwningStreamRefusesANATSServerThatIsNotThisMachines(t *testing.T
 	if err == nil {
 		t.Fatalf("connect owning the stream on %s succeeded, want a refusal", remote)
 	}
-	if !errors.Is(err, bus.ErrRemoteNATS) {
-		t.Fatalf("connect owning the stream on %s = %v, want a %v", remote, err, bus.ErrRemoteNATS)
+	if !errors.Is(err, natsurl.ErrRemoteNATS) {
+		t.Fatalf("connect owning the stream on %s = %v, want a %v", remote, err, natsurl.ErrRemoteNATS)
 	}
 	checkRefusal(t, err, remote)
 	if after := streamConfig(t, js); !slices.Equal(after.Subjects, before.Subjects) {
@@ -62,10 +63,10 @@ func TestConnectOwningStreamRefusesANATSServerThatIsNotThisMachines(t *testing.T
 	}
 
 	// The deployment says so, and the start reconciles that server as it always did.
-	t.Setenv(bus.AllowRemoteEnvVar, "1")
+	t.Setenv(natsurl.AllowRemoteEnvVar, "1")
 	client, err := bus.ConnectOwningStream([]string{remote})
 	if err != nil {
-		t.Fatalf("connect owning the stream on %s with %s=1: %v", remote, bus.AllowRemoteEnvVar, err)
+		t.Fatalf("connect owning the stream on %s with %s=1: %v", remote, natsurl.AllowRemoteEnvVar, err)
 	}
 	t.Cleanup(client.Close)
 	after := streamConfig(t, js)
@@ -85,8 +86,8 @@ func TestDialRefusesANATSServerThatIsNotThisMachines(t *testing.T) {
 	remote := remoteLookingURL(t, uri)
 
 	_, err := bus.Dial("relay", []string{remote}, os.LookupEnv)
-	if !errors.Is(err, bus.ErrRemoteNATS) {
-		t.Fatalf("dial %s = %v, want a %v", remote, err, bus.ErrRemoteNATS)
+	if !errors.Is(err, natsurl.ErrRemoteNATS) {
+		t.Fatalf("dial %s = %v, want a %v", remote, err, natsurl.ErrRemoteNATS)
 	}
 	checkRefusal(t, err, remote)
 
@@ -113,8 +114,8 @@ func TestConnectRefusesANATSServerThatIsNotThisMachines(t *testing.T) {
 	if err == nil {
 		t.Fatalf("connect to %s succeeded, want a refusal", remote)
 	}
-	if !errors.Is(err, bus.ErrRemoteNATS) {
-		t.Fatalf("connect to %s = %v, want a %v", remote, err, bus.ErrRemoteNATS)
+	if !errors.Is(err, natsurl.ErrRemoteNATS) {
+		t.Fatalf("connect to %s = %v, want a %v", remote, err, natsurl.ErrRemoteNATS)
 	}
 	checkRefusal(t, err, remote)
 }
@@ -123,16 +124,16 @@ func TestConnectRefusesANATSServerThatIsNotThisMachines(t *testing.T) {
 // there.
 func TestConnectReachesANonLocalNATSWhenTheRunSaysSo(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv
-	// (bus.AllowRemoteEnvVar).
+	// (natsurl.AllowRemoteEnvVar).
 	uri := testnats.URL(t)
 	js := deployStream(t, uri)
 	before := streamConfig(t, js)
-	t.Setenv(bus.AllowRemoteEnvVar, "1")
+	t.Setenv(natsurl.AllowRemoteEnvVar, "1")
 
 	remote := remoteLookingURL(t, uri)
 	client, err := bus.Connect([]string{remote})
 	if err != nil {
-		t.Fatalf("connect to %s with %s=1: %v", remote, bus.AllowRemoteEnvVar, err)
+		t.Fatalf("connect to %s with %s=1: %v", remote, natsurl.AllowRemoteEnvVar, err)
 	}
 	t.Cleanup(client.Close)
 
@@ -147,9 +148,9 @@ func TestConnectReachesANonLocalNATSWhenTheRunSaysSo(t *testing.T) {
 // ConnectOwningStream and Dial alike. Every case fails before it dials.
 func TestAHandedEnvironmentReplacesTheProcessEnvironment(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv
-	// (bus.AllowRemoteEnvVar), which is the environment the row reads back.
+	// (natsurl.AllowRemoteEnvVar), which is the environment the row reads back.
 	const remote = "nats://nats.example:4222"
-	t.Setenv(bus.AllowRemoteEnvVar, "1")
+	t.Setenv(natsurl.AllowRemoteEnvVar, "1")
 	t.Setenv("NATS_NKEY_SEED_FILE", filepath.Join(t.TempDir(), "the process's seed"))
 	handed := func(values map[string]string) func(string) (string, bool) {
 		return func(key string) (string, bool) {
@@ -172,10 +173,10 @@ func TestAHandedEnvironmentReplacesTheProcessEnvironment(t *testing.T) {
 		},
 	}
 	for name, connect := range connects {
-		if err := connect(handed(nil)); !errors.Is(err, bus.ErrRemoteNATS) {
+		if err := connect(handed(nil)); !errors.Is(err, natsurl.ErrRemoteNATS) {
 			t.Errorf("%s with no opt-in handed: %v, want a refusal whatever the process says", name, err)
 		}
-		err := connect(handed(map[string]string{bus.AllowRemoteEnvVar: "1", "NATS_NKEY_SEED": "the handed seed"}))
+		err := connect(handed(map[string]string{natsurl.AllowRemoteEnvVar: "1", "NATS_NKEY_SEED": "the handed seed"}))
 		if err == nil || !strings.Contains(err.Error(), "NATS_NKEY_SEED does not hold a valid nkey seed") {
 			t.Errorf("%s with the opt-in and a seed handed: %v, want the handed seed refused", name, err)
 		}
@@ -189,7 +190,7 @@ func TestAHandedEnvironmentReplacesTheProcessEnvironment(t *testing.T) {
 func TestASetProxyIsRemoteReach(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	if !bus.LocalNATSURL(uri) {
+	if !natsurl.LocalNATSURL(uri) {
 		t.Fatalf("the test server's URL %s is not a loopback URL", uri)
 	}
 	fake := testsocks5.Start(t, hostOf(t, uri))
@@ -217,12 +218,12 @@ func TestASetProxyIsRemoteReach(t *testing.T) {
 		},
 	}
 	for name, connect := range connects {
-		err := connect(lookupOf(map[string]string{bus.SOCKS5ProxyEnvVar: fake.Addr}))
-		if !errors.Is(err, bus.ErrRemoteNATS) {
-			t.Fatalf("%s to %s through a proxy, no opt-in: %v, want a %v", name, uri, err, bus.ErrRemoteNATS)
+		err := connect(lookupOf(map[string]string{natsurl.SOCKS5ProxyEnvVar: fake.Addr}))
+		if !errors.Is(err, natsurl.ErrRemoteNATS) {
+			t.Fatalf("%s to %s through a proxy, no opt-in: %v, want a %v", name, uri, err, natsurl.ErrRemoteNATS)
 		}
-		if !strings.Contains(err.Error(), bus.SOCKS5ProxyEnvVar) || !strings.Contains(err.Error(), bus.AllowRemoteEnvVar) {
-			t.Fatalf("%s refusal %q does not name both %s and %s", name, err, bus.SOCKS5ProxyEnvVar, bus.AllowRemoteEnvVar)
+		if !strings.Contains(err.Error(), natsurl.SOCKS5ProxyEnvVar) || !strings.Contains(err.Error(), natsurl.AllowRemoteEnvVar) {
+			t.Fatalf("%s refusal %q does not name both %s and %s", name, err, natsurl.SOCKS5ProxyEnvVar, natsurl.AllowRemoteEnvVar)
 		}
 	}
 	if accepted := fake.Accepted(); accepted != 0 {
@@ -231,7 +232,7 @@ func TestASetProxyIsRemoteReach(t *testing.T) {
 
 	for name, connect := range connects {
 		if err := connect(proxied(fake.Addr)); err != nil {
-			t.Fatalf("%s to %s through a proxy with %s=1: %v", name, uri, bus.AllowRemoteEnvVar, err)
+			t.Fatalf("%s to %s through a proxy with %s=1: %v", name, uri, natsurl.AllowRemoteEnvVar, err)
 		}
 	}
 	if got := len(fake.Requests()); got != len(connects) {
@@ -280,8 +281,8 @@ func checkRefusal(t *testing.T, err error, remote string) {
 	}
 	userinfo := parsed.User
 	refusal := err.Error()
-	if !strings.Contains(refusal, "NATS server URL 1 of 1 names another machine") || !strings.Contains(refusal, bus.AllowRemoteEnvVar) {
-		t.Errorf("refusal %q does not name both the server's position and the override %s", refusal, bus.AllowRemoteEnvVar)
+	if !strings.Contains(refusal, "NATS server URL 1 of 1 names another machine") || !strings.Contains(refusal, natsurl.AllowRemoteEnvVar) {
+		t.Errorf("refusal %q does not name both the server's position and the override %s", refusal, natsurl.AllowRemoteEnvVar)
 	}
 	if strings.Contains(refusal, parsed.Host) || strings.Contains(refusal, "@") {
 		t.Errorf("refusal %q carries the server %s, or an @, which only a URL's userinfo puts there", refusal, parsed.Host)

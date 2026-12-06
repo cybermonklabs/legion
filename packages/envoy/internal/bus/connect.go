@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 // reconnectErrEvery is how often one connection reports a failed reconnect attempt. nats.go
@@ -551,7 +552,7 @@ const (
 // attempts ran out, the credential was refused, or ctx ended first (a publish's own deadline). A
 // dial error comes back with the proxy's address but not the setting, and a refused dial as
 // nats.go's ErrNoServers alone, which names neither, so the proxy's own dial error stands in for
-// it. The address carries no credentials: CheckSOCKS5Proxy admits only an IP address with no zone
+// it. The address carries no credentials: natsurl.CheckSOCKS5Proxy admits only an IP address with no zone
 // or a DNS name. A failed connect prints as its class alone (natsconn.ConnectionError): a
 // dial's error names the server by the host its URL spells, the proxy's among them, and that host
 // can be a piece of a credential (refuseRemoteNATS).
@@ -578,7 +579,7 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 	if dialer != nil {
 		defer func() {
 			if err != nil {
-				err = fmt.Errorf("bus: NATS connect through the SOCKS5 proxy %s=%s failed: %w", SOCKS5ProxyEnvVar, dialer.Address(), err)
+				err = fmt.Errorf("bus: NATS connect through the SOCKS5 proxy %s=%s failed: %w", natsurl.SOCKS5ProxyEnvVar, dialer.Address(), err)
 			}
 		}()
 	}

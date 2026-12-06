@@ -13,7 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/nats"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/nkeyseed"
 )
 
 // clusteredHubType is the component's token. pulumi-go-provider derives the same one from the
@@ -406,7 +406,7 @@ type clusteredHubTailnet struct {
 }
 
 // clusteredHubSeededInput names the first plain string input of args that holds an nkey seed
-// (bus.HoldsSeed), by its path and never its value. Every one of them reaches a Kubernetes object,
+// (nkeyseed.HoldsSeed), by its path and never its value. Every one of them reaches a Kubernetes object,
 // the chart's values or a refusal that quotes it, and each user's machine id becomes that user's
 // rules before core sees them, as seededInput says of gcp:NatsHub's; the authCallout's fields are
 // named by the hub's own path, as gcp:NatsHub names them (calloutSeedFields). A user's name, nkey
@@ -476,7 +476,7 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 		fields = append(fields, f)
 	}
 	for _, f := range fields {
-		if bus.HoldsSeed(f.value) {
+		if nkeyseed.HoldsSeed(f.value) {
 			return f.path, true
 		}
 	}
@@ -881,7 +881,7 @@ func newClusteredHubTailnet(args *ClusteredNatsHubArgs) (*clusteredHubTailnet, e
 func NewClusteredNatsHub(ctx *pulumi.Context, name string, args *ClusteredNatsHubArgs, opts ...pulumi.ResourceOption) (*ClusteredNatsHub, error) {
 	// The name is quoted in every refusal below and the component registers under it, so a seed
 	// there is refused first, as NewNatsHub refuses one in its own name.
-	if bus.HoldsSeed(name) {
+	if nkeyseed.HoldsSeed(name) {
 		return nil, fmt.Errorf("%s: %w", clusteredHubType, core.SeedRefusal("the component's name"))
 	}
 	s, err := newClusteredHubSettings(args)

@@ -10,6 +10,9 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsurl"
+	"github.com/sjawhar/envoy/nkeyseed"
 )
 
 // DefaultListenerPort is the port the listener serves on when PORT is unset (cmd/listener/main.go,
@@ -19,7 +22,7 @@ const DefaultListenerPort = 9020
 // EnvNATSSeed names the variable holding the nkey seed of the NATS user the listener connects as,
 // the one its bus client reads the seed from. Its value is a secret, so Env never renders it: the
 // component appends it.
-const EnvNATSSeed = bus.NkeySeedEnvVar
+const EnvNATSSeed = natscred.NkeySeedEnvVar
 
 // ListenerConfig is the part of a listener's environment a component knows when it is constructed.
 // NATS_URLS is not in it: the URLs may come from another resource or stack and so be known only
@@ -130,7 +133,7 @@ func asciiLower(r rune) rune {
 // space would split the argument and an empty entry would render a stray comma.
 func CheckAllowedHosts(input string, hosts []string) error {
 	for i, entry := range hosts {
-		if bus.HoldsSeed(entry) {
+		if nkeyseed.HoldsSeed(entry) {
 			return InputErrorf(input, "%w", SeedRefusal(fmt.Sprintf("%s[%d]", input, i)))
 		}
 		_, _, withPort := net.SplitHostPort(entry)
@@ -171,7 +174,7 @@ func CheckBroker(prefix, brokerURL, audience, origin string) error {
 	values := [3]string{brokerURL, audience, origin}
 	for i, v := range brokerVars {
 		input := prefix + v.input
-		if bus.HoldsSeed(values[i]) {
+		if nkeyseed.HoldsSeed(values[i]) {
 			return InputErrorf(input, "%w", SeedRefusal(input))
 		}
 		if strings.ContainsFunc(values[i], unicode.IsSpace) || strings.ContainsFunc(values[i], unicode.IsControl) {
@@ -238,7 +241,7 @@ func CheckSenderLimit(prefix string, perMinute, burst *int) (int, int, error) {
 // Port is always given, since a health check calls it. No value may hold a control
 // character: a watchdog writes the environment, one variable per line, into a heredoc of a script
 // that runs as root on the host, where a line break would end the heredoc and run what follows it.
-// Nor may one hold an nkey seed (bus.HoldsSeed), which the environment would carry, in the
+// Nor may one hold an nkey seed (nkeyseed.HoldsSeed), which the environment would carry, in the
 // container's inputs and the watchdog's env file; that refusal names the field and never quotes
 // the value, and comes before any other refusal of that field. NATSReplicas and StreamMaxBytes
 // are refused below 0, which is no count, and NATSReplicas above bus.MaxReplicas, which NATS
@@ -250,7 +253,7 @@ func CheckSenderLimit(prefix string, perMinute, burst *int) (int, int, error) {
 // input of its own calls it with its own prefix first. CheckConsumerNames owns the consumer-name
 // rule, under core's own name, consumerNames, which a component checks under its own path first.
 func (c ListenerConfig) Check() error {
-	if bus.HoldsSeed(c.MachineID) {
+	if nkeyseed.HoldsSeed(c.MachineID) {
 		return InputErrorf("machineId", "%w", SeedRefusal("machineId"))
 	}
 	if err := CheckMachineID("machineId", c.MachineID); err != nil {
@@ -259,7 +262,7 @@ func (c ListenerConfig) Check() error {
 	if c.Port < 1 || c.Port > 65535 {
 		return InputErrorf("port", "port %d is outside 1-65535", c.Port)
 	}
-	if bus.HoldsSeed(c.ListenHost) {
+	if nkeyseed.HoldsSeed(c.ListenHost) {
 		return InputErrorf("listenHost", "%w", SeedRefusal("listenHost"))
 	}
 	if strings.ContainsFunc(c.ListenHost, unicode.IsControl) {
@@ -269,8 +272,8 @@ func (c ListenerConfig) Check() error {
 		return err
 	}
 	if c.SOCKS5Proxy != "" {
-		if err := bus.CheckSOCKS5Proxy(c.SOCKS5Proxy); err != nil {
-			return InputErrorf("socks5Proxy", "%s %w", bus.SOCKS5ProxyEnvVar, err)
+		if err := natsurl.CheckSOCKS5Proxy(c.SOCKS5Proxy); err != nil {
+			return InputErrorf("socks5Proxy", "%s %w", natsurl.SOCKS5ProxyEnvVar, err)
 		}
 	}
 	if c.NATSReplicas < 0 || c.NATSReplicas > bus.MaxReplicas {
@@ -306,7 +309,7 @@ func (c ListenerConfig) Check() error {
 // splits it on commas, so a URL holding a comma or nothing is refused here, by its index, and so is
 // one holding a control character, for Check's reason, or an nkey seed anywhere in it, as a
 // password in its userinfo would be. Each refusal is an InputError naming natsUrls, and none quotes
-// the URL. ENVOY_ALLOW_REMOTE_NATS=1 is set exactly when a URL names a server bus.LocalNATSURL
+// the URL. ENVOY_ALLOW_REMOTE_NATS=1 is set exactly when a URL names a server natsurl.LocalNATSURL
 // does not vouch for, since the listener refuses such a server without it. ENVOY_ALLOWED_HOSTS
 // follows the ENVOY_LISTEN_HOST block, and only when the config lists a host, so a listener
 // without one renders what it always rendered. ENVOY_NATS_REPLICAS then ENVOY_STREAM_MAX_BYTES
@@ -327,7 +330,7 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 	}
 	remote := false
 	for i, u := range natsURLs {
-		if bus.HoldsSeed(u) {
+		if nkeyseed.HoldsSeed(u) {
 			return nil, InputErrorf("natsUrls", "%w", SeedRefusal(fmt.Sprintf("natsUrls[%d]", i)))
 		}
 		if strings.TrimSpace(u) == "" {
@@ -339,7 +342,7 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 		if strings.ContainsFunc(u, unicode.IsControl) {
 			return nil, InputErrorf("natsUrls", "natsUrls[%d] contains a control character", i)
 		}
-		if !bus.LocalNATSURL(u) {
+		if !natsurl.LocalNATSURL(u) {
 			remote = true
 		}
 	}
@@ -355,13 +358,13 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 		"NATS_URLS="+strings.Join(natsURLs, ","),
 	)
 	if remote {
-		env = append(env, bus.AllowRemoteEnvVar+"=1")
+		env = append(env, natsurl.AllowRemoteEnvVar+"=1")
 	} else if c.SOCKS5Proxy != "" {
 		return nil, InputErrorf("socks5Proxy", "socks5Proxy needs a remote natsUrls URL because %s is set only with %s=1",
-			bus.SOCKS5ProxyEnvVar, bus.AllowRemoteEnvVar)
+			natsurl.SOCKS5ProxyEnvVar, natsurl.AllowRemoteEnvVar)
 	}
 	if c.SOCKS5Proxy != "" {
-		env = append(env, bus.SOCKS5ProxyEnvVar+"="+c.SOCKS5Proxy)
+		env = append(env, natsurl.SOCKS5ProxyEnvVar+"="+c.SOCKS5Proxy)
 	}
 	if c.NATSReplicas > 0 {
 		env = append(env, "ENVOY_NATS_REPLICAS="+strconv.Itoa(c.NATSReplicas))

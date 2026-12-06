@@ -7,6 +7,11 @@ The Go-based event transport: webhook ingress, NATS routing and delivery, the na
 
 Dispatch's server reaches the rest of this module only through its public packages: `packages/envoy/.golangci-boundaries.yml`, the boundary lint's file, which the lint job's blocking step runs over `internal/dispatch` and `cmd/dispatch`, refuses there an import of a package under `internal/` that is neither Dispatch's own nor on its allow list and a use of the bus client's raw NATS handles (`bus.Client`'s `JS`, `Connection`, `Conn`, `AddReconnectHook` and `ConfirmMarkedBy`), and excludes, by path and by the package or handle, each import or handle a file holds, until the issue its exclusion names removes it.
 
+The public `natsurl` package owns offline NATS reach and SOCKS5 address validation.
+`natscred.FromEnvironment` parses credential settings without connecting or starting a credential keeper.
+The bus attaches that keeper to each connection.
+The public `nkeyseed` package holds the seed detector shared by URL validation and infrastructure input checks.
+
 Dispatch's stop route uses the live agent stream (`internal/dispatch/agentstream`).
 It sends an `interrupt` for one `turnId` through core NATS, with the same session-scoped reply subject as replay.
 The listener and JetStream do not relay or store the request.

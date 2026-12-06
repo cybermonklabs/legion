@@ -1,6 +1,6 @@
 package core
 
-import "github.com/sjawhar/envoy/internal/bus"
+import "github.com/sjawhar/envoy/nkeyseed"
 
 // EnvConsumerNames is the setting that tells a consumer creator, envoy-listener or
 // envoy-dispatch, how it names the JetStream consumers it creates: "fixed", one name for each
@@ -31,7 +31,7 @@ const (
 // module"), so an edit to it would cut a plugin release. A creator built before that package reads
 // no such setting and runs fixed whatever it holds.
 func CheckConsumerNames(input, value string) error {
-	if bus.HoldsSeed(value) {
+	if nkeyseed.HoldsSeed(value) {
 		return InputErrorf(input, "%w", SeedRefusal(input))
 	}
 	switch value {

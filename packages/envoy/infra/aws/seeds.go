@@ -9,12 +9,12 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/nkeyseed"
 )
 
 // An nkey seed has no place in either component's inputs: each of them reaches a refusal's %q, a
 // registered name, tag or alias, a resource's inputs, which a preview prints, or the rendered
-// container definitions. So a seed (bus.HoldsSeed: any type, any spelling) is refused where it
+// container definitions. So a seed (nkeyseed.HoldsSeed: any type, any spelling) is refused where it
 // enters, naming the input by its path and never the value, as core and host:Listener refuse it:
 // the component's name and every plain string input as the component resolves its inputs
 // (seededPlainInput), and every Input once it resolves (refuseSeedInputs), so no child is
@@ -30,7 +30,7 @@ var (
 
 // refuseSeededName refuses a component name that holds an nkey seed: it reaches every child's name.
 func refuseSeededName(typ, name string) error {
-	if bus.HoldsSeed(name) {
+	if nkeyseed.HoldsSeed(name) {
 		return fmt.Errorf("%s: %w", typ, core.SeedRefusal("the component's name"))
 	}
 	return nil
@@ -52,7 +52,7 @@ func seedPath(path string, v reflect.Value) (string, bool) {
 	}
 	switch v.Kind() {
 	case reflect.String:
-		return path, bus.HoldsSeed(v.String())
+		return path, nkeyseed.HoldsSeed(v.String())
 	case reflect.Bool, reflect.Int:
 		return "", false
 	case reflect.Pointer:
@@ -71,7 +71,7 @@ func seedPath(path string, v reflect.Value) (string, bool) {
 		keys := v.MapKeys()
 		slices.SortFunc(keys, func(a, b reflect.Value) int { return strings.Compare(a.String(), b.String()) })
 		for _, key := range keys {
-			if bus.HoldsSeed(key.String()) {
+			if nkeyseed.HoldsSeed(key.String()) {
 				return "a key of " + path, true
 			}
 			if at, ok := seedPath(fmt.Sprintf("%s[%s]", path, key.String()), v.MapIndex(key)); ok {
@@ -108,7 +108,7 @@ func refuseSeedInputs(args any, component string) {
 			f.Set(reflect.ValueOf(refuseSeedString(f.Interface().(pulumi.StringInput), func() error { return refused(input) })))
 		case f.Type() == stringPtrInputType && !f.IsNil():
 			f.Set(reflect.ValueOf(f.Interface().(pulumi.StringPtrInput).ToStringPtrOutput().ApplyT(func(s *string) (*string, error) {
-				if s != nil && bus.HoldsSeed(*s) {
+				if s != nil && nkeyseed.HoldsSeed(*s) {
 					return nil, refused(input)
 				}
 				return s, nil
@@ -116,7 +116,7 @@ func refuseSeedInputs(args any, component string) {
 		case f.Type() == stringArrayInputType && !f.IsNil():
 			f.Set(reflect.ValueOf(f.Interface().(pulumi.StringArrayInput).ToStringArrayOutput().ApplyT(func(s []string) ([]string, error) {
 				for j, e := range s {
-					if bus.HoldsSeed(e) {
+					if nkeyseed.HoldsSeed(e) {
 						return nil, refused(fmt.Sprintf("%s[%d]", input, j))
 					}
 				}
@@ -139,7 +139,7 @@ func refuseSeedInputs(args any, component string) {
 // refuseSeedString is in, failing with refused once it resolves to a value holding a seed.
 func refuseSeedString(in pulumi.StringInput, refused func() error) pulumi.StringOutput {
 	return in.ToStringOutput().ApplyT(func(s string) (string, error) {
-		if bus.HoldsSeed(s) {
+		if nkeyseed.HoldsSeed(s) {
 			return "", refused()
 		}
 		return s, nil

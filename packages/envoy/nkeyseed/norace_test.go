@@ -4,7 +4,7 @@
 // race detector testing.AllocsPerRun no longer counts only the function under test, as the test
 // says below.
 
-package bus_test
+package nkeyseed_test
 
 import (
 	"os"
@@ -12,23 +12,18 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/nkeyseed"
 )
 
 // HoldsSeed allocates at most one decoded copy per decoding, at most three in all, and nothing for
 // the window check, so however deep a value's encoding its memory and its decoding work are
 // bounded. Allocations are counted, not timed, so this does not depend on the machine's load.
 // testing.AllocsPerRun counts every malloc in the process, so the test measures in a process of its
-// own, the test binary again running only this test. In the package's process, a drain test whose
-// connection closes while nats.go drains it leaves nats.go's drain goroutine running after the test
-// ends: it waits for the connection's subscriptions to fall to its one request subscription, which
-// the close removes too, so on a connection that has made a request it waits out its 30 s
-// DrainTimeout, then marks the closed connection draining again and waits 5 s for a PONG
-// (Client.Drain says why). It allocates as it ends, and those allocations would count as
-// HoldsSeed's. This file's //go:build !race keeps the test out of the race build, as the standard
-// library keeps its allocation tests out of it: the race runtime allocates on its own and disables
-// the tiny allocator, so AllocsPerRun would count those allocations as HoldsSeed's. Its cost
-// counterpart, TestHoldsSeedCostIsLinear, still runs there.
+// own, the test binary again running only this test, so work another test left running cannot
+// count into HoldsSeed's allocations. This file's //go:build !race keeps the test out of the race
+// build, as the standard library keeps its allocation tests out of it: the race runtime allocates
+// on its own and disables the tiny allocator, so AllocsPerRun would count those allocations as
+// HoldsSeed's. Its cost counterpart, TestHoldsSeedCostIsLinear, still runs there.
 func TestHoldsSeedAllocatesAtMostOneCopyPerDecoding(t *testing.T) {
 	// Not parallel: it counts every allocation of the process (testing.AllocsPerRun), which a
 	// test beside it would be counted into.
@@ -52,7 +47,7 @@ func TestHoldsSeedAllocatesAtMostOneCopyPerDecoding(t *testing.T) {
 		{"a letter percent-encoded three times", "%252553", 3},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if allocs := testing.AllocsPerRun(5, func() { bus.HoldsSeed(row.text) }); allocs > row.max {
+			if allocs := testing.AllocsPerRun(5, func() { nkeyseed.HoldsSeed(row.text) }); allocs > row.max {
 				t.Fatalf("HoldsSeed allocated %v times, want at most %v", allocs, row.max)
 			}
 		})

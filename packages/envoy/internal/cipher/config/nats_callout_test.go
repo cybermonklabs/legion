@@ -264,7 +264,7 @@ func TestNATSCalloutSettings(t *testing.T) {
 	// record: a value of two tokens, a space, a wildcard, the system account, one past 64
 	// characters, an nkey seed in any spelling that stays one subject token of at most 64
 	// characters (as nkeys spells it, in lower case, behind a prefix, and split by '-'), each of
-	// which the token rule admits and bus.HoldsSeed finds, and a URL carrying a password.
+	// which the token rule admits and nkeyseed.HoldsSeed finds, and a URL carrying a password.
 	// JETSTREAM, the account a private render keeps JetStream in, is refused by name: the rule
 	// names it.
 	password := rand.Text()

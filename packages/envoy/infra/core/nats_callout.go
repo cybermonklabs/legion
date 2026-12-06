@@ -6,8 +6,8 @@ import (
 
 	"github.com/nats-io/nkeys"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/nkeyseed"
 )
 
 // AuthCallout is a NATS server's authorization callout: every client that is not one of the
@@ -118,7 +118,7 @@ func (c AuthCallout) seedField() string {
 	for _, f := range []struct{ field, value string }{
 		{"callout.issuer", c.Issuer}, {"callout.xkey", c.XKey}, {"callout.serviceUser", c.ServiceUser},
 	} {
-		if bus.HoldsSeed(f.value) {
+		if nkeyseed.HoldsSeed(f.value) {
 			return f.field
 		}
 	}

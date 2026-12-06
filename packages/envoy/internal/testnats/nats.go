@@ -52,6 +52,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 // Image is one of the NATS server images Envoy's test containers run, beside HubImage,
@@ -127,8 +128,8 @@ func Accounts(n int) MainOption { return func() { startAccounts = n } }
 // operator's NATS_NKEY_SEED or NATS_NKEY_SEED_FILE never reaches the tests' clients. A test that
 // means to pass a seed sets it itself.
 func init() {
-	os.Unsetenv(seedVariable)
-	os.Unsetenv("NATS_NKEY_SEED_FILE")
+	os.Unsetenv(natscred.NkeySeedEnvVar)
+	os.Unsetenv(natscred.NkeySeedEnvVar + "_FILE")
 }
 
 // Main runs the package's tests through m, then shuts the shared server down and removes its store

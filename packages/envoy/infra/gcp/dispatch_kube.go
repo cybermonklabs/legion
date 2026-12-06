@@ -20,7 +20,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/nkeyseed"
 )
 
 // dispatchSOCKS5Port is the port the front door's tailscaled binds its userspace SOCKS5 proxy on
@@ -245,7 +245,7 @@ func secretEnv(name, secret, key string) corev1.EnvVarArgs {
 // never the value, so no child is registered with it.
 func refuseDispatchSeed(value pulumi.StringInput, dispatch, input string) pulumi.StringOutput {
 	return value.ToStringOutput().ApplyT(func(v string) (string, error) {
-		if bus.HoldsSeed(v) {
+		if nkeyseed.HoldsSeed(v) {
 			return "", fmt.Errorf("%s: %w", dispatch, core.InputErrorf(input, "%w", core.SeedRefusal(input)))
 		}
 		return v, nil
@@ -265,7 +265,7 @@ var iapAudienceRule = regexp.MustCompile(`^/projects/[0-9]+/global/backendServic
 // another form would admit no browser at all.
 func dispatchIAPAudience(value pulumi.StringInput, dispatch string) pulumi.StringOutput {
 	return value.ToStringOutput().ApplyT(func(v string) (string, error) {
-		if bus.HoldsSeed(v) {
+		if nkeyseed.HoldsSeed(v) {
 			return "", fmt.Errorf("%s: %w", dispatch, core.InputErrorf("iapAudience", "%w", core.SeedRefusal("iapAudience")))
 		}
 		if !iapAudienceRule.MatchString(v) {
@@ -293,7 +293,7 @@ func refuseDispatchSecret(v, dispatch, input string) error {
 	if strings.TrimSpace(v) == "" {
 		return fmt.Errorf("%s: %w", dispatch, core.InputErrorf(input, "%s is blank, which no credential is", input))
 	}
-	if bus.HoldsSeed(v) {
+	if nkeyseed.HoldsSeed(v) {
 		return fmt.Errorf("%s: %w", dispatch, core.InputErrorf(input, "%w", core.SeedRefusal(input)))
 	}
 	return nil

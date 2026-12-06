@@ -489,7 +489,7 @@ func TestNatsHubRefusesAnInvalidInputBeforeRegistering(t *testing.T) {
 // group and the template; the images, which reach the user data; the tailnet DNS name and the
 // listener's allowed hosts, which the addresses its environment carries are built from; and a
 // user's machine id, which the hub turns into that user's rules. The seed is found as
-// bus.HoldsSeed finds it: any type, either case, whole, inside a longer value, split by '.', '-',
+// nkeyseed.HoldsSeed finds it: any type, either case, whole, inside a longer value, split by '.', '-',
 // '_' or whitespace, or percent-encoded. A user's name and rule entries are core's to refuse
 // (TestNatsHubPassesOnCoresSeedRefusalOfUsers); a seed as a user's nkey is core's to refuse,
 // unquoted (the resolver table's "a user whose public key is a seed"); and tailnetAuthKey, a

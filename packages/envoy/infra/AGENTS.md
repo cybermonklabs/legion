@@ -29,7 +29,7 @@ Operators read `README.md`, which also has the commands and the tests; `docs/nat
   A value from another resource needs a `pulumi.*Input` field and a Construct test.
 
 - Every refusal is a `core.InputError` naming the input.
-  A value holding an nkey seed is refused where it enters (`bus.HoldsSeed`, `core.SeedRefusal`), naming its path, never its value;
+  A value holding an nkey seed is refused where it enters (`nkeyseed.HoldsSeed`, `core.SeedRefusal`), naming its path, never its value;
   a new plain string input of `gcp:NatsHub` or `gcp:Dispatch` joins `seededInput` or `dispatchSeededInput` in `gcp/`, with a test row.
 
 - Every input holding a secret carries `provider:"secret"`.

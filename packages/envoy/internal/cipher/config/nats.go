@@ -11,9 +11,9 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/fileerr"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/natsurl"
+	"github.com/sjawhar/envoy/nkeyseed"
 )
 
 // NATSAccountVariable is the setting ParseNATSAccount reads.
@@ -45,7 +45,7 @@ var natsAccountName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 // keeps every user; a hub that keeps JetStream in an account of its own keeps its clients in
 // another, which this names, and never JetStreamNATSAccount, which is refused. Any other value but
 // GlobalNATSAccount or one subject token of [A-Za-z0-9_-], at most maxNATSAccountLength long and
-// holding no nkey seed (bus.HoldsSeed, the module's one seed detector, which finds a seed in any
+// holding no nkey seed (nkeyseed.HoldsSeed, the module's one seed detector, which finds a seed in any
 // case, behind a prefix or split by '-' or '_', as that token admits), is refused, naming the
 // setting and the rule and never the value: the server writes the account as one token of its own
 // subjects ($SYS.ACCOUNT.<account>.CONNECT), a hub that declares no account of the name refuses
@@ -61,7 +61,7 @@ func ParseNATSAccount(raw string) (string, error) {
 		return raw, nil
 	case raw == JetStreamNATSAccount:
 		return "", fmt.Errorf("%s names %s, the account a private render keeps JetStream in, where no client may sit: name the account its clients sit in", NATSAccountVariable, JetStreamNATSAccount)
-	case len(raw) <= maxNATSAccountLength && natsAccountName.MatchString(raw) && !bus.HoldsSeed(raw):
+	case len(raw) <= maxNATSAccountLength && natsAccountName.MatchString(raw) && !nkeyseed.HoldsSeed(raw):
 		return raw, nil
 	}
 	return "", fmt.Errorf("%s must be %s or one subject token of at most %d letters, digits, '_' and '-' that holds no nkey seed; the value it holds is not printed", NATSAccountVariable, GlobalNATSAccount, maxNATSAccountLength)

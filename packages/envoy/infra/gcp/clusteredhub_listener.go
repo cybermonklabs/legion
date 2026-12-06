@@ -69,7 +69,7 @@ const (
 // NATS credential's file (clusteredHubListenerNATSCredential), and then how the API admits a
 // caller. That is the seed file mounted from the operator's Secret (NATS_NKEY_SEED_FILE) in the
 // seeded mode, and in the token mode, in the same place, the file of the projected token for
-// natsAudience (bus.ServiceTokenFileEnvVar), which the listener presents to the auth service as
+// natsAudience (natscred.ServiceTokenFileEnvVar), which the listener presents to the auth service as
 // user "service" (internal/bus, credential). No ENVOY_API_TOKEN either way.
 // A listener with a credential renders its token check, ENVOY_OIDC_ISSUER, ENVOY_OIDC_AUDIENCE and
 // ENVOY_OIDC_ACCOUNTS, and every caller presents a projected ServiceAccount token of a listed

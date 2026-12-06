@@ -12,7 +12,7 @@ import (
 	p "github.com/pulumi/pulumi-go-provider"
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/nkeyseed"
 )
 
 // schemaProperty is the part of a schema property refuseFractionalIntegers reads: its type, the
@@ -69,7 +69,7 @@ func refuseFractionalIntegers(prov p.Provider) p.Provider {
 		typ, name := string(req.Urn.Type()), req.Urn.Name()
 		// A name holding an nkey seed is the component's own to refuse, first and without quoting
 		// it, so the check, whose refusal quotes the name, leaves that request to the component.
-		if bus.HoldsSeed(name) {
+		if nkeyseed.HoldsSeed(name) {
 			return construct(ctx, req)
 		}
 		if refusal := schema.fractional(schema.Resources[typ].InputProperties, req.Inputs, "", false); refusal != "" {

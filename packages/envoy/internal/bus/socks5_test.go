@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testsocks5"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 // unresolvable is the server every proxied case names: a host name that resolves nowhere, so only a
@@ -52,7 +53,7 @@ func lookupOf(values map[string]string) func(string) (string, bool) {
 // proxied is the environment of a run that sends NATS through the proxy at address and says it
 // means another machine's NATS, as every deployment that sets a proxy does.
 func proxied(address string) func(string) (string, bool) {
-	return lookupOf(map[string]string{bus.SOCKS5ProxyEnvVar: address, bus.AllowRemoteEnvVar: "1"})
+	return lookupOf(map[string]string{natsurl.SOCKS5ProxyEnvVar: address, natsurl.AllowRemoteEnvVar: "1"})
 }
 
 // connectOnClock is bus.CallOnDialClock for a connect that returns only its error: it runs
@@ -228,7 +229,7 @@ func TestNoProxyIsDialedWhenTheSettingIsUnset(t *testing.T) {
 		t.Fatalf("read the test server's port from %s: %v", server, err)
 	}
 	fake := testsocks5.Start(t, server)
-	t.Setenv(bus.SOCKS5ProxyEnvVar, fake.Addr)
+	t.Setenv(natsurl.SOCKS5ProxyEnvVar, fake.Addr)
 
 	direct, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithEnvironment(lookupOf(nil)))...)
 	if err != nil {
@@ -243,7 +244,7 @@ func TestNoProxyIsDialedWhenTheSettingIsUnset(t *testing.T) {
 	}
 
 	// The same connect on the process environment goes through the proxy it names.
-	t.Setenv(bus.AllowRemoteEnvVar, "1")
+	t.Setenv(natsurl.AllowRemoteEnvVar, "1")
 	throughProxy, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect on the process environment: %v", err)
@@ -312,7 +313,7 @@ func TestAFailedConnectThroughAProxyNamesIt(t *testing.T) {
 				if err == nil {
 					t.Fatalf("%s through a proxy that %s succeeded", name, proxy.name)
 				}
-				for _, want := range append([]string{bus.SOCKS5ProxyEnvVar, proxy.address}, proxy.also...) {
+				for _, want := range append([]string{natsurl.SOCKS5ProxyEnvVar, proxy.address}, proxy.also...) {
 					if !strings.Contains(err.Error(), want) {
 						t.Errorf("%s error %q does not name %q", name, err, want)
 					}
@@ -373,7 +374,7 @@ func TestAPublishWhoseDeadlineEndsFirstNamesTheProxy(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("publish error %q is not its deadline's: the replacement dial ran out of attempts first", err)
 	}
-	for _, want := range []string{bus.SOCKS5ProxyEnvVar, fake.Addr} {
+	for _, want := range []string{natsurl.SOCKS5ProxyEnvVar, fake.Addr} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("publish error %q does not name %q", err, want)
 		}
@@ -422,17 +423,12 @@ func TestAMalformedProxyIsRefusedBeforeAnyDial(t *testing.T) {
 	for _, value := range malformed {
 		for name, connect := range connects {
 			var err error
-			testwait.Returns(t, fmt.Sprintf("%s with %s=%q to be refused while its clock stands: one that dialled waits there", name, bus.SOCKS5ProxyEnvVar, value), func() {
+			testwait.Returns(t, fmt.Sprintf("%s with %s=%q to be refused while its clock stands: one that dialled waits there", name, natsurl.SOCKS5ProxyEnvVar, value), func() {
 				err = connect(proxied(value))
 			})
-			if err == nil || !strings.Contains(err.Error(), bus.SOCKS5ProxyEnvVar) {
-				t.Fatalf("%s with %s=%q: %v, want a refusal naming %s", name, bus.SOCKS5ProxyEnvVar, value, err, bus.SOCKS5ProxyEnvVar)
+			if err == nil || !strings.Contains(err.Error(), natsurl.SOCKS5ProxyEnvVar) {
+				t.Fatalf("%s with %s=%q: %v, want a refusal naming %s", name, natsurl.SOCKS5ProxyEnvVar, value, err, natsurl.SOCKS5ProxyEnvVar)
 			}
-		}
-	}
-	for _, value := range []string{"127.0.0.1:0", "127.0.0.1:65536", "127.0.0.1:99999999999999999999999"} {
-		if err := bus.CheckSOCKS5Proxy(value); err == nil || !strings.Contains(err.Error(), "out of range") {
-			t.Errorf("CheckSOCKS5Proxy(%q) = %v, want the port refused as out of range", value, err)
 		}
 	}
 	if accepted := fake.Accepted(); accepted != 0 {
@@ -447,23 +443,6 @@ func TestAMalformedProxyIsRefusedBeforeAnyDial(t *testing.T) {
 	waitFor(t, "the server URL to count a dial", func() bool { return fake.Accepted() >= 1 })
 }
 
-// A host:port whose host is an IP address without a zone, or a DNS name as Go's resolver reads one
-// (underscores allowed, as in a Compose service name), passes the check, as does a port written
-// with leading zeros or the highest port.
-func TestAWellFormedProxyIsAccepted(t *testing.T) {
-	t.Parallel()
-	for _, value := range []string{
-		"127.0.0.1:1055", "[::1]:1055", "localhost:1055", "localhost.:1055",
-		"127.0.0.1:01055", "127.0.0.1:65535", "proxy.example.test:1080", "tailscale-sidecar:1055",
-		"proxy_sidecar:1055", strings.Repeat("a", 63) + ".example:1055",
-		strings.Repeat("abcdefg.", 30) + "example.test:1055",
-	} {
-		if err := bus.CheckSOCKS5Proxy(value); err != nil {
-			t.Errorf("CheckSOCKS5Proxy(%q) = %v, want it accepted", value, err)
-		}
-	}
-}
-
 // A proxy value can carry credentials (an operator who writes it as a URL, as ALL_PROXY settings
 // are written, or hides them in an IPv6 zone), and a refusal ends up in the process's log, so no
 // refusal prints the value: not the remote-reach refusal of a run that has not opted in, and not
@@ -475,20 +454,17 @@ func TestARefusalNeverPrintsTheProxyValue(t *testing.T) {
 		"socks5://user:" + secret + "@proxy.example:1080", "user:" + secret + "@127.0.0.1:1055",
 		secret + "@127.0.0.1:1055", "[::1%u:" + secret + "@x]:1055", "[fe80::1%a " + secret + "]:1055",
 	} {
-		if err := bus.CheckSOCKS5Proxy(value); err == nil || strings.Contains(err.Error(), secret) {
-			t.Errorf("CheckSOCKS5Proxy(%q) = %v, want a refusal that does not print the value", value, err)
-		}
 		for _, environment := range []map[string]string{
-			{bus.SOCKS5ProxyEnvVar: value},
-			{bus.SOCKS5ProxyEnvVar: value, bus.AllowRemoteEnvVar: "1"},
+			{natsurl.SOCKS5ProxyEnvVar: value},
+			{natsurl.SOCKS5ProxyEnvVar: value, natsurl.AllowRemoteEnvVar: "1"},
 		} {
 			errs := map[string]error{}
 			_, errs["Connect"] = bus.Connect([]string{"nats://127.0.0.1:1"}, bus.WithEnvironment(lookupOf(environment)))
 			_, errs["ConnectOwningStream"] = bus.ConnectOwningStream([]string{"nats://127.0.0.1:1"}, bus.WithEnvironment(lookupOf(environment)))
 			_, errs["Dial"] = bus.Dial("socks5-test", []string{"nats://127.0.0.1:1"}, lookupOf(environment))
 			for name, err := range errs {
-				if err == nil || !strings.Contains(err.Error(), bus.SOCKS5ProxyEnvVar) || strings.Contains(err.Error(), secret) {
-					t.Errorf("%s with %v: %v, want a refusal naming %s and not printing the value", name, environment, err, bus.SOCKS5ProxyEnvVar)
+				if err == nil || !strings.Contains(err.Error(), natsurl.SOCKS5ProxyEnvVar) || strings.Contains(err.Error(), secret) {
+					t.Errorf("%s with %v: %v, want a refusal naming %s and not printing the value", name, environment, err, natsurl.SOCKS5ProxyEnvVar)
 				}
 			}
 		}
@@ -513,7 +489,7 @@ func printsSome(message, secret string) bool {
 // so `<seed>:1055` and `<seed>.example.test:1055` are host:port, and a connect through either
 // would print the value in its dial error, which names the address an operator set. The seed counts
 // as the whole value, as a host, as one label of a longer name, inside a longer label, split across
-// labels by '.', '-' or '_', in lower case, and of any type (bus.HoldsSeed). The check decodes
+// labels by '.', '-' or '_', in lower case, and of any type (nkeyseed.HoldsSeed). The check decodes
 // rather than matching a shape: a 58-letter base32 label that is a user seed with one character
 // changed, which its checksum catches, is still a proxy address, whole or split across labels, and
 // a connect through it dials and fails after the bus's ten attempts, whose waits run on a dial
@@ -555,13 +531,10 @@ func TestAProxyHoldingAnNkeySeedIsRefused(t *testing.T) {
 	} {
 		t.Run("seed/"+row.name, func(t *testing.T) {
 			t.Parallel()
-			if err := bus.CheckSOCKS5Proxy(row.value); err == nil || !strings.Contains(err.Error(), "nkey seed") || printsSome(err.Error(), row.seed) {
-				t.Errorf("CheckSOCKS5Proxy(%q) = %v, want a refusal saying it holds an nkey seed, printing none of it", row.value, err)
-			}
 			clock := clocktest.New(time.Now())
 			for _, environment := range []map[string]string{
-				{bus.SOCKS5ProxyEnvVar: row.value},
-				{bus.SOCKS5ProxyEnvVar: row.value, bus.AllowRemoteEnvVar: "1"},
+				{natsurl.SOCKS5ProxyEnvVar: row.value},
+				{natsurl.SOCKS5ProxyEnvVar: row.value, natsurl.AllowRemoteEnvVar: "1"},
 			} {
 				errs := map[string]error{}
 				testwait.Returns(t, fmt.Sprintf("three connects with %v to be refused while their clock stands: one that dialled waits there", environment), func() {
@@ -569,14 +542,14 @@ func TestAProxyHoldingAnNkeySeedIsRefused(t *testing.T) {
 					_, errs["ConnectOwningStream"] = bus.ConnectOwningStream([]string{"nats://127.0.0.1:1"}, bus.WithEnvironment(lookupOf(environment)), bus.WithDialClock(clock))
 					_, errs["Dial"] = bus.Dial("socks5-test", []string{"nats://127.0.0.1:1"}, lookupOf(environment), bus.WithDialClock(clock))
 				})
-				_, optedIn := environment[bus.AllowRemoteEnvVar]
+				_, optedIn := environment[natsurl.AllowRemoteEnvVar]
 				for name, err := range errs {
 					if err == nil {
 						t.Errorf("%s with %v connected, want a refusal", name, environment)
 						continue
 					}
-					if !strings.Contains(err.Error(), bus.SOCKS5ProxyEnvVar) || printsSome(err.Error(), row.seed) {
-						t.Errorf("%s with %v: %v, want a refusal naming %s and printing none of the seed", name, environment, err, bus.SOCKS5ProxyEnvVar)
+					if !strings.Contains(err.Error(), natsurl.SOCKS5ProxyEnvVar) || printsSome(err.Error(), row.seed) {
+						t.Errorf("%s with %v: %v, want a refusal naming %s and printing none of the seed", name, environment, err, natsurl.SOCKS5ProxyEnvVar)
 					}
 					if optedIn && !strings.Contains(err.Error(), "nkey seed") {
 						t.Errorf("%s with %v: %v, want the refusal to say the value holds an nkey seed", name, environment, err)
@@ -600,9 +573,6 @@ func TestAProxyHoldingAnNkeySeedIsRefused(t *testing.T) {
 	} {
 		t.Run("control/"+row.name, func(t *testing.T) {
 			t.Parallel()
-			if err := bus.CheckSOCKS5Proxy(row.value); err != nil {
-				t.Fatalf("CheckSOCKS5Proxy(%q) = %v, want it accepted", row.value, err)
-			}
 			clock := clocktest.New(time.Now())
 			err := connectOnClock(t, clock, "the connect through "+row.value, func() error {
 				client, err := bus.Connect([]string{"nats://" + unresolvable}, bus.WithEnvironment(proxied(row.value)), bus.WithDialClock(clock))
@@ -611,7 +581,7 @@ func TestAProxyHoldingAnNkeySeedIsRefused(t *testing.T) {
 				}
 				return err
 			})
-			if err == nil || !strings.Contains(err.Error(), "NATS connect through the SOCKS5 proxy "+bus.SOCKS5ProxyEnvVar+"="+row.value+" failed") {
+			if err == nil || !strings.Contains(err.Error(), "NATS connect through the SOCKS5 proxy "+natsurl.SOCKS5ProxyEnvVar+"="+row.value+" failed") {
 				t.Fatalf("connect through %s: %v, want the failed dial through it, naming it", row.value, err)
 			}
 		})

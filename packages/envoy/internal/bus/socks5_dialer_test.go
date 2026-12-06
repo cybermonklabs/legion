@@ -12,12 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 // proxiedLookup is a connect's environment that names the proxy at address.
 func proxiedLookup(address string) func(string) (string, bool) {
 	return func(key string) (string, bool) {
-		if key == SOCKS5ProxyEnvVar {
+		if key == natsurl.SOCKS5ProxyEnvVar {
 			return address, true
 		}
 		return "", false
@@ -105,7 +106,7 @@ func TestConnectsSharingADialerRecordItsLastError(t *testing.T) {
 		if err == nil {
 			t.Fatalf("connect %d through a dead proxy succeeded", i)
 		}
-		for _, want := range []string{SOCKS5ProxyEnvVar, "127.0.0.1:1", "connection refused"} {
+		for _, want := range []string{natsurl.SOCKS5ProxyEnvVar, "127.0.0.1:1", "connection refused"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("connect %d error %q does not name %q", i, err, want)
 			}
