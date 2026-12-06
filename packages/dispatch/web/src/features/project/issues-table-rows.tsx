@@ -2,21 +2,13 @@ import type { Row } from "@tanstack/react-table";
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { IssueSummary } from "../../api/types";
-import { DataTableCells } from "../../components/DataTable";
-import { heldPress } from "../../components/held-press";
 import { ListGroupRow } from "../../components/list/ListFrame";
 import { MultiSelect } from "../../components/MultiSelect";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { useNestedPanels } from "../../components/useNestedPanels";
-import {
-  issueStatusScale,
-  selectedCardBg,
-  surfaceMutedHoverBg,
-  textMutedOnCanvas,
-} from "../../theme/classes";
+import { issueStatusScale, surfaceMutedHoverBg, textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
-  focusVisibleRing,
   linkHoverText,
   linkText,
   surfaceBg,
@@ -27,63 +19,6 @@ import {
 import { buildIssuePath } from "../refs/page-routes";
 import { issueStatuses, statusLabel } from "./board-model";
 import { columnFilterSpec, type Item } from "./issues-table-model";
-
-/** One issue's row: its cells, and the Start next the reader reaches by hovering it, which is
- *  held while a table action is out (`busy`, `heldPress`) as a `StepButton` is, and for the same
- *  reason: from its own press until the list read again moves its issue up the queue and takes
- *  it away, so it keeps the focus while its write is out and its going is the press's doing. */
-export function IssueRow({
-  busy,
-  index,
-  measure,
-  moved,
-  onStartNext,
-  row,
-}: {
-  busy: boolean;
-  index: number;
-  measure: (element: Element | null) => void;
-  /** The issues this action has just changed, which the row shows until the next one. */
-  moved: ReadonlySet<string>;
-  /** Starts the row's issue next: absent on a table that draws no row's actions - its listing
-   *  holds no issue in Legion's queue (`listsQueued`), or its layout leaves them out
-   *  (`rowActions`, `IssuesTable`) - which draws no cell for it. */
-  onStartNext: ((key: string) => void) | undefined;
-  row: Row<Item>;
-}): ReactNode {
-  const { issue, queue } = row.original;
-  const changed = moved.has(issue.key);
-  return (
-    <tr
-      aria-label={`${issue.key} ${issue.title}`}
-      className={`group align-top outline-none focus-visible:ring-2 ${focusVisibleRing} ${changed ? selectedCardBg : ""}`}
-      data-index={index}
-      data-issue-group={row.getParentRow()?.id ?? "ungrouped"}
-      data-issue-row={issue.key}
-      data-moved={changed || undefined}
-      ref={measure}
-      tabIndex={-1}
-    >
-      <DataTableCells
-        cellClass={(cell) => (row.depth > 0 && cell.column.id === "select" ? "pl-6" : "")}
-        highlight={changed ? selectedCardBg : undefined}
-        row={row}
-        // A table that offers no Start next (`onStartNext`) draws no cell after its columns.
-        trailing={
-          onStartNext === undefined ? undefined : queue !== undefined && queue > 1 ? (
-            <button
-              className={`rounded-md border px-2 py-0.5 text-xs whitespace-nowrap opacity-0 group-hover:opacity-100 focus:opacity-100 ${borderDefault} ${surfaceBg}`}
-              {...heldPress(busy, () => onStartNext(issue.key))}
-              type="button"
-            >
-              Start next
-            </button>
-          ) : null
-        }
-      />
-    </tr>
-  );
-}
 
 /** A group's header row: its value, how many issues, its issues by status, and for an epic its
  *  actions, whose trigger is held while a table action is out (`busy`). */

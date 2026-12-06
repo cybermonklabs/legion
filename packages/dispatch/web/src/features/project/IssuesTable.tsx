@@ -12,6 +12,7 @@ import {
 import type { FilterChip } from "../../components/filter-chips";
 import { ARM_ON_PRESS, armHandOff, useFocusPlace } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { IssueRow } from "../../components/list/IssueRow";
 import { HAND_OFF_CONTAINER, HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/list/ListFrame";
 import { OpenedLabelsContext } from "../../components/list/labels";
 import type { PagerOptions } from "../../components/Pager";
@@ -72,7 +73,7 @@ import {
   UNCLAIMED_FACET,
 } from "./issues-table-model";
 import { IssueTableSelection, IssueTableStatus, IssueTableToolbar } from "./issues-table-page";
-import { GroupRow, IssueRow } from "./issues-table-rows";
+import { GroupRow } from "./issues-table-rows";
 import { useTableView } from "./issues-table-view";
 import { issueIsUnread } from "./UnreadDot";
 
