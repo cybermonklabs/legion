@@ -38,5 +38,5 @@ source "$(dirname "${BASH_SOURCE[0]}")/gh-read.sh"
 # The brackets keep pkill and pgrep from matching the command line of this attempt's own bash.
 gh_read bash -c 'pkill -KILL -x git || true; pkill -KILL -f "git-remote-htt[p]" || true; while pgrep -x git > /dev/null || pgrep -f "git-remote-htt[p]" > /dev/null; do sleep 1; done; find .git -name "*.lock" -delete; if [ -f .git/shallow ]; then set -- --unshallow "$@"; fi; timeout -k 5 30 git fetch "$@"' \
   _ --no-tags --filter=blob:none origin "$(git rev-parse HEAD)" '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*' ||
-  { echo "::error::main's history and the release tags were not fetched: gh-read.sh's gh_read met a permanent answer or ran out of the step's limit."; exit 1; }
+  { echo "::error::main's history and the release tags were not fetched: the read met a permanent answer or ran out of the step's limit."; exit 1; }
 echo "$(git rev-list --count HEAD) commits in the history of HEAD, $(git tag --list 'legion-envoy-v*' | wc -l) release tags"
