@@ -1,0 +1,32 @@
+name: Tool fallback
+on: push
+jobs:
+  tool-fallback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - id: jj-primary
+        continue-on-error: true
+        timeout-minutes: 21
+        uses: ./.github/actions/install-jj
+      - name: Read the jj-primary case
+        timeout-minutes: 2
+        run: .github/scripts/ci-tools-proof.sh report jj-primary --outcome ${{ steps.jj-primary.outcome }} --row jj --limit-minutes 21
+      - id: base-crane
+        continue-on-error: true
+        timeout-minutes: 13
+        uses: ./base/.github/actions/install-crane
+      - id: base-bun
+        continue-on-error: true
+        timeout-minutes: 4
+        uses: ./base/.github/actions/setup-bun
+      - name: Check both installs with nowhere to go failed, and failed in their own time
+        timeout-minutes: 2
+        env:
+          CRANE: ${{ steps.base-crane.outcome }}
+          BUN: ${{ steps.base-bun.outcome }}
+          CRANE_LIMIT_MINUTES: 13
+          BUN_LIMIT_MINUTES: 4
+        run: .github/scripts/tool-fallback-nowhere-controls.sh
+      - timeout-minutes: 14
+        uses: ./.github/actions/install-helm

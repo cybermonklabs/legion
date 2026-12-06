@@ -1,0 +1,11 @@
+name: CI images
+on: push
+jobs:
+  ci-images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Copy every image the package does not hold
+        run: .github/scripts/mirror-ci-images.sh
+      - name: Check the package holds every row
+        run: .github/scripts/check-ci-images.sh package

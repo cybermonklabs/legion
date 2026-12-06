@@ -1,0 +1,13 @@
+name: Tool fallback arm
+on: push
+jobs:
+  tool-fallback-arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: ./.github/actions/setup-bun
+        timeout-minutes: 3
+      - name: Take bun away again, so the second install fetches it
+        run: rm -rf "$HOME/.bun"
+      - uses: ./.github/actions/setup-bun
+        timeout-minutes: 3

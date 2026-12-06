@@ -1,0 +1,23 @@
+registry: ghcr.io/example/ci
+images:
+  - upstream: docker.io/library/nats:2.15.1-alpine
+    tag: nats-2.15.1-alpine-0a0a0a0a
+    digest: sha256:0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a
+  - upstream: docker.io/library/postgres@sha256:1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b
+    tag: postgres-1b1b1b1b
+    digest: sha256:1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b
+  - upstream: docker.io/library/golang:1.27.1-alpine
+    tag: golang-1.27.1-alpine-2c2c2c2c
+    digest: sha256:2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c
+  - upstream: docker.io/library/golang@sha256:3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d
+    tag: golang-3d3d3d3d
+    digest: sha256:3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d
+  - built: docker/one.Dockerfile
+    tag: one-4e4e4e4e
+    digest: sha256:4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e
+  - built: docker/two.Dockerfile
+    tag: two-5f5f5f5f
+    digest: sha256:5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f
+  - built: docker/three.Dockerfile
+    tag: three-6a6a6a6a
+    digest: sha256:6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a

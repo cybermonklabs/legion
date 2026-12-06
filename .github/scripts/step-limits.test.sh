@@ -3,7 +3,8 @@
 # local actions, step-limit checks against job limits, matrix legs, bounds and computed TSVs,
 # network-client fetch mapping, bun-install audit, retry audit, the reads that make a step in and
 # e2e.yaml's legs on committed trees, list over the real tree, offline negative controls at
-# c49a397a, the second paths and their guards (`pairs`, at the head and at c49a397a), and the
+# c49a397a, the second paths and their guards (`pairs`, on a committed tree of its own and on copies
+# of it with one rule broken, at c49a397a, and once over the real tree), and the
 # reading: the join of captured runs, `limits` and `audit` over them, laid out as a `read` cache.
 #
 # Run from anywhere: .github/scripts/step-limits.test.sh
@@ -1216,98 +1217,124 @@ for job in envoy-go-legs envoy-go-alone envoy-go-natslive; do
 done
 
 # ---------------------------------------------------------------------------
-# The second paths: pairs at the head, at c49a397a, and on trees changed from either
+# The second paths: pairs on the tree pairs/ and on copies of it with one rule broken, at c49a397a,
+# and once over the real tree
 # ---------------------------------------------------------------------------
+# testdata/step-limits/README.md describes pairs/: a guarded second path of each kind, in jobs with
+# and without a container, and each kind of tool-fallback install with what reads its outcome. The
+# cases hold pairs to that tree's step names, numbers and limits, and to none of the real tree's.
+pairs_root="$fixtures/pairs"
+paths_file='.github/workflows/second-paths.yaml'
+fallback_job='.github/workflows/ci-job-tool-fallback.yaml::tool-fallback'
+arm_job='.github/workflows/ci-job-tool-fallback-arm.yaml::tool-fallback-arm'
 two_builds='\.github/workflows/ci-job-dispatch-two-builds\.yaml'
 browser='\.github/workflows/dispatch-browser\.yaml'
-# Each first read of an artifact that a second read follows, as <job>:<artifact>.
+# Each first read of an artifact at c49a397a that a second read follows, as <job>:<artifact>.
 browser_reads="shard:binaries shard:dashboard alone:binaries alone:dashboard multiprocess:dashboard embedder:dashboard visual:dashboard"
+fails_job='read by: nothing: it does not continue on error, so the job fails when it fails'
 
-# browser_variant <name> <python statements over jobs>: a tree holding the head's dispatch-browser.yaml
-# with its jobs changed by the statements, which read c49a397a's jobs as parent_jobs; echoes its root.
-browser_variant() {
-  local root
-  root=$(fixture "$1")
-  python3 - "$repo_root/.github/workflows/dispatch-browser.yaml" "$parent_root/.github/workflows/dispatch-browser.yaml" \
-    "$root/.github/workflows/dispatch-browser.yaml" "$2" <<'PY'
+# tsv <field>...: the fields joined by tabs, as pairs prints a line.
+tsv() {
+  local IFS=$'\t'
+  echo "$*"
+}
+
+# has_line <text> <line>: true/false for check; whether a line of the text is the line, whole.
+has_line() { grep -Fxq -- "$2" <<<"$1" && echo true || echo false; }
+
+# pairs_variant <name> <workflow file>: a copy of pairs/ whose workflow file has its jobs changed by
+# the Python statements on stdin, which change `jobs`; echoes the copy's root.
+pairs_variant() {
+  local root="$work/$1"
+  cp -R "$pairs_root" "$root"
+  python3 -c '
 import sys
+
 import yaml
 
-head, parent, out, change = sys.argv[1:5]
-doc = yaml.safe_load(open(head, encoding="utf-8"))
-exec(change, {"jobs": doc["jobs"], "parent_jobs": yaml.safe_load(open(parent, encoding="utf-8"))["jobs"]})
-with open(out, "w", encoding="utf-8") as fh:
+path = sys.argv[1]
+change = sys.stdin.read()
+with open(path, encoding="utf-8") as fh:
+    doc = yaml.safe_load(fh)
+exec(change, {"jobs": doc["jobs"]})
+with open(path, "w", encoding="utf-8") as fh:
     yaml.safe_dump(doc, fh, sort_keys=False, width=1000)
-PY
+' "$root/.github/workflows/$2"
   echo "$root"
 }
 
-echo "case: pairs lists the 2 second checkouts and the 7 second reads"
+echo "case: pairs over the real tree passes"
 run_tool "$repo_root" pairs
-real_pairs="$out"
 check "pairs exits 0 at the head" "$(is "$status" 0)"
-check "it lists 9 pairs" "$(is "$(grep -c '^pair	' <<<"$out" || true)" 9)"
-for job in dispatch-two-builds dispatch-two-builds-same; do
-  check "the checkout of $job, the guard that looks for its name and limit, and the second checkout, each 2 minutes" \
-    "$(contains "$out" "^pair	$two_builds::$job	first=step [0-9]* (Check out the change, first try) limit=2m	guard=step [0-9]* (.*) looks for 'Check out the change, first try' after 2m	second=step [0-9]* (Check out again, after a first attempt that did not complete) limit=2m$")"
-done
-for read in $browser_reads; do
-  job=${read%%:*}
-  what=${read#*:}
-  # The first read's limit is the reading's (the binaries' are 3 minutes, 1.5 x 117 s), so the
-  # guard is held to that limit, whatever it is.
-  line=$(grep "^pair	$browser::$job	first=step [0-9]* (Download the $what, first read) " <<<"$out" || true)
-  first=$(sed -n 's/.* limit=\([0-9]*\)m	guard=.*/\1/p' <<<"$line")
-  check "the $what read of $job, the guard that looks for its name and limit, and the second read" \
-    "$(contains "$line" "^pair	$browser::$job	first=step [0-9]* (Download the $what, first read) limit=${first}m	guard=step [0-9]* (.*) looks for 'Download the $what, first read' after ${first}m	second=step [0-9]* (Download the $what again, after a first attempt that did not complete) limit=[0-9]*m$")"
-done
+
+echo "case: pairs lists each guarded second path with the name and limit of its first step and of its guard"
+run_tool "$pairs_root" pairs
+pairs_out="$out"
+check "pairs exits 0 on pairs/" "$(is "$status" 0)"
+check "the checkout, the guard written in its step that looks for its name and limit, and the second checkout after a step of its own" \
+  "$(has_line "$pairs_out" "$(tsv pair "$paths_file::checkout" "first=step 1 (Check out the change, first try) limit=2m" "guard=step 2 (Read whether the first checkout was cut at its limit) looks for 'Check out the change, first try' after 2m" "second=step 4 (Check out again, after a first attempt that did not complete) limit=2m")")"
+check "the tools' read, the guard that runs first-try-cut.sh with its name and limit, and the second read through dispatch-browser-fetch-artifact.sh" \
+  "$(has_line "$pairs_out" "$(tsv pair "$paths_file::runner" "first=step 1 (Download the tools, first read) limit=3m" "guard=step 2 (Read whether the tools' first read was cut at its limit) looks for 'Download the tools, first read' after 3m" "second=step 3 (Download the tools again, after a first attempt that did not complete) limit=4m")")"
+check "in the job whose container mounts the runner's home, the binaries' read, its guard and its second read" \
+  "$(has_line "$pairs_out" "$(tsv pair "$paths_file::boxed" "first=step 1 (Download the binaries, first read) limit=3m" "guard=step 2 (Read whether the binaries' first read was cut at its limit) looks for 'Download the binaries, first read' after 3m" "second=step 3 (Download the binaries again, after a first attempt that did not complete) limit=4m")")"
+check "and the dashboard's, whose second read is actions/download-artifact again" \
+  "$(has_line "$pairs_out" "$(tsv pair "$paths_file::boxed" "first=step 4 (Download the dashboard, first read) limit=2m" "guard=step 5 (Read whether the dashboard's first read was cut at its limit) looks for 'Download the dashboard, first read' after 2m" "second=step 6 (Download the dashboard again, after a first attempt that did not complete) limit=3m")")"
 
 echo "case: pairs lists each tool-fallback install with what reads its outcome"
-for file in ci-job-tool-fallback.yaml ci-job-tool-fallback-arm.yaml; do
-  # Each step of the file that uses an install-* action or setup-bun, from either checkout, counted in its text.
-  want=$(grep -cE '^ +(- )?uses: \./(base/)?\.github/actions/(install-[a-z-]+|setup-bun)$' "$repo_root/.github/workflows/$file")
-  check "each of the $want installs of $file is listed" \
-    "$(is "$(grep -c "^install	\.github/workflows/$file::" <<<"$real_pairs" || true)" "$want")"
-done
-fallback='\.github/workflows/ci-job-tool-fallback\.yaml::tool-fallback'
-check "jj-primary is read by its own report step" \
-  "$(contains "$real_pairs" "^install	$fallback	step [0-9]* (Run \./\.github/actions/install-jj) id=jj-primary	limit=[0-9][0-9]*m	read by: step [0-9]* (Read the jj-primary case)$")"
-check "crane-second-source is read by its own report step" \
-  "$(contains "$real_pairs" "^install	$fallback	step [0-9]* (Run \./\.github/actions/install-crane) id=crane-second-source	limit=[0-9][0-9]*m	read by: step [0-9]* (Read the crane-second-source case)$")"
-check "the merge base's crane install, with nowhere to go, is read by the step that reads the nine together" \
-  "$(contains "$real_pairs" "^install	$fallback	step [0-9]* (Run \./base/\.github/actions/install-crane) id=base-crane	limit=[0-9][0-9]*m	read by: step [0-9]* (Check all nine installs with nowhere to go failed, and failed in their own time)$")"
+check "the head's install with an id is read by its own report step" \
+  "$(has_line "$pairs_out" "$(tsv install "$fallback_job" "step 1 (Run ./.github/actions/install-jj) id=jj-primary" "limit=21m" "read by: step 2 (Read the jj-primary case)")")"
+check "the merge base's crane install, with nowhere to go, is read by the control" \
+  "$(has_line "$pairs_out" "$(tsv install "$fallback_job" "step 3 (Run ./base/.github/actions/install-crane) id=base-crane" "limit=13m" "read by: step 5 (Check both installs with nowhere to go failed, and failed in their own time)")")"
+check "and so is the merge base's setup-bun" \
+  "$(has_line "$pairs_out" "$(tsv install "$fallback_job" "step 4 (Run ./base/.github/actions/setup-bun) id=base-bun" "limit=4m" "read by: step 5 (Check both installs with nowhere to go failed, and failed in their own time)")")"
 check "the head's helm install, which must pass, is read by nothing and fails the job when it fails" \
-  "$(contains "$real_pairs" "^install	$fallback	step [0-9]* (Run \./\.github/actions/install-helm)	limit=[0-9][0-9]*m	read by: nothing: it does not continue on error, so the job fails when it fails$")"
-check "the arm file's setup-bun installs are read by nothing and fail the job when they fail" \
-  "$(is "$(grep -c '^install	\.github/workflows/ci-job-tool-fallback-arm\.yaml::tool-fallback-arm	step [0-9]* (Run \./\.github/actions/setup-bun)	limit=[0-9][0-9]*m	read by: nothing: it does not continue on error, so the job fails when it fails$' <<<"$real_pairs" || true)" 2)"
-check "every report step and the control hold each timed install to the bound of its own limit" \
-  "$(is "$(grep -c 'the bound a timed install is read against follows its own limit' <<<"$real_pairs" || true)" 0)"
+  "$(has_line "$pairs_out" "$(tsv install "$fallback_job" "step 6 (Run ./.github/actions/install-helm)" "limit=14m" "$fails_job")")"
+check "the arm file's two setup-bun installs are read by nothing and fail the job when they fail" \
+  "$(is "$(has_line "$pairs_out" "$(tsv install "$arm_job" "step 1 (Run ./.github/actions/setup-bun)" "limit=3m" "$fails_job")") $(has_line "$pairs_out" "$(tsv install "$arm_job" "step 3 (Run ./.github/actions/setup-bun)" "limit=3m" "$fails_job")")" "true true")"
+check "and nothing else: no reader holds a timed install to another limit than its own" \
+  "$(is "$(grep -c '' <<<"$pairs_out")|$(sed -n '$p' <<<"$pairs_out")" "11|# 4 pair(s) of a first step and a second path to its source, 6 tool-fallback install(s), 0 failure(s)")"
 
 echo "case: a reader that holds a timed install to another limit than its own fails pairs"
-# The head's tool-fallback job with two installs' own limits raised by one minute: one a case
-# `report` reads, one the control reads among the nine with nowhere to go.
-root=$(fixture reader-limits)
-python3 - "$repo_root/.github/workflows/ci-job-tool-fallback.yaml" "$root/.github/workflows/ci-job-tool-fallback.yaml" <<'PY'
-import re
-import sys
-
-text = open(sys.argv[1]).read()
-for step_id in ("crane-second-source", "base-bun"):
-    pattern = re.compile(rf"(      - id: {step_id}\n(?:        [^\n]*\n)*?        timeout-minutes: )(\d+)")
-    text, n = pattern.subn(lambda m: f"{m.group(1)}{int(m.group(2)) + 1}", text, count=1)
-    if n != 1:
-        sys.exit(f"no timeout-minutes of the step {step_id}")
-open(sys.argv[2], "w").write(text)
+# pairs/ with two installs' own limits raised by one minute: one a report step reads, one the
+# control reads.
+root=$(pairs_variant pairs-reader-limits ci-job-tool-fallback.yaml <<'PY'
+for step in jobs["tool-fallback"]["steps"]:
+    if step.get("id") in ("jj-primary", "base-bun"):
+        step["timeout-minutes"] += 1
 PY
+)
 run_tool "$root" pairs
 check "pairs exits 1" "$(is "$status" 1)"
-check "names the report step that reads crane-second-source against the limit it no longer has" \
-  "$(contains "$out" "^FAIL: $fallback step [0-9]* (Read the crane-second-source case): holds $fallback step [0-9]* (Run \./\.github/actions/install-crane) to the bound of a limit of [0-9]* minutes (its --limit-minutes), and that install's own limit is [0-9]*m: ")"
+check "names the report step that reads jj-primary against the limit it no longer has" \
+  "$(has_line "$out" "FAIL: $fallback_job step 2 (Read the jj-primary case): holds $fallback_job step 1 (Run ./.github/actions/install-jj) to the bound of a limit of 21 minutes (its --limit-minutes), and that install's own limit is 22m: the bound a timed install is read against follows its own limit")"
 check "names the control, through BUN_LIMIT_MINUTES" \
-  "$(contains "$out" "^FAIL: $fallback step [0-9]* (Check all nine installs with nowhere to go failed, and failed in their own time): holds $fallback step [0-9]* (Run \./base/\.github/actions/setup-bun) to the bound of a limit of [0-9]* minutes (its env's BUN_LIMIT_MINUTES), and that install's own limit is [0-9]*m: ")"
+  "$(has_line "$out" "FAIL: $fallback_job step 5 (Check both installs with nowhere to go failed, and failed in their own time): holds $fallback_job step 4 (Run ./base/.github/actions/setup-bun) to the bound of a limit of 4 minutes (its env's BUN_LIMIT_MINUTES), and that install's own limit is 5m: the bound a timed install is read against follows its own limit")"
 check "and nothing else" "$(is "$(grep -c '^FAIL: ' <<<"$out" || true)" 2)"
 
-echo "case: a second path on outcome alone fails pairs"
+echo "case: a second path on its first step's outcome alone fails pairs, and so does a step of that path"
+# pairs/ with the guards of its checkout and runner jobs taken away, and what ran on a guard's cut
+# run on the first step's outcome: != 'success' in the one, == 'failure' in the other.
+root=$(pairs_variant pairs-outcome second-paths.yaml <<'PY'
+for job, first, condition in (("checkout", "checkout", "steps.checkout.outcome != 'success'"),
+                              ("runner", "tools", "steps.tools.outcome == 'failure'")):
+    steps = jobs[job]["steps"]
+    steps[:] = [step for step in steps if step.get("id") != f"{first}-cut"]
+    for step in steps:
+        if step.get("if") == f"steps.{first}-cut.outputs.cut == 'true'":
+            step["if"] = condition
+PY
+)
+run_tool "$root" pairs
+check "pairs exits 1" "$(is "$status" 1)"
+check "names the second checkout, run on the first checkout's outcome" \
+  "$(has_line "$out" "FAIL: $paths_file::checkout step 3 (Check out again, after a first attempt that did not complete): a second path to the source of $paths_file::checkout step 1 (Check out the change, first try), run on \"steps.checkout.outcome != 'success'\": the first step's outcome alone, not a guard's cut")"
+check "names the step before it, run on the same outcome" \
+  "$(has_line "$out" "FAIL: $paths_file::checkout step 2 (End what the first checkout left): a step of the second path to the source of $paths_file::checkout step 1 (Check out the change, first try), run on \"steps.checkout.outcome != 'success'\": the first step's outcome alone, not a guard's cut")"
+check "names the second read, run on the first read's failure" \
+  "$(has_line "$out" "FAIL: $paths_file::runner step 2 (Download the tools again, after a first attempt that did not complete): a second path to the source of $paths_file::runner step 1 (Download the tools, first read), run on \"steps.tools.outcome == 'failure'\": the first step's outcome alone, not a guard's cut")"
+check "and nothing else, the guarded reads of the container job passing" "$(is "$(grep -c '^FAIL: ' <<<"$out" || true)" 3)"
+
+echo "case: a second path on outcome alone fails pairs at c49a397a"
 run_tool "$parent_root" pairs
 check "pairs exits 1 at c49a397a" "$(is "$status" 1)"
 for job in dispatch-two-builds dispatch-two-builds-same; do
@@ -1393,43 +1420,42 @@ check "names the guard written in its step, whose env names another limit" \
 check "and nothing else" "$(is "$(grep -c '^FAIL: ' <<<"$out" || true)" 3)"
 
 echo "case: two guarded first steps with one display name fail pairs"
-# The head's guards, with c49a397a's names on the first reads: each unnamed read takes its action's
-# display name, and its guard looks for that name.
-root=$(browser_variant one-name '
-for job in jobs.values():
-    named = None
-    for step in job["steps"]:
-        if str(step.get("name", "")).endswith(", first read"):
-            named = (step.pop("name"), "Run " + step["uses"])
-        elif named and "first-try-cut.sh" in str(step.get("run", "")):
-            step["run"] = step["run"].replace(repr(named[0]), repr(named[1]))
-            named = None
-')
+# pairs/ with the names of its first reads taken away: each unnamed read takes its action's display
+# name, and its guard looks for that name.
+root=$(pairs_variant pairs-one-name second-paths.yaml <<'PY'
+import re
+
+for job in ("runner", "boxed"):
+    for step in jobs[job]["steps"]:
+        if step.get("name", "").endswith(", first read"):
+            del step["name"]
+        elif "first-try-cut.sh" in step.get("run", ""):
+            step["run"] = re.sub(r"'[^']*, first read'", "'Run actions/download-artifact@v4'", step["run"])
+PY
+)
 run_tool "$root" pairs
 check "pairs exits 1" "$(is "$status" 1)"
-for job in shard alone; do
-  binaries=$(sed -n "s|^pair	$browser::$job	first=step \([0-9]*\) (Download the binaries, first read).*|\1|p" <<<"$real_pairs")
-  dashboard=$(sed -n "s|^pair	$browser::$job	first=step \([0-9]*\) (Download the dashboard, first read).*|\1|p" <<<"$real_pairs")
-  check "names the binaries read (step $binaries) and the dashboard read (step $dashboard) of $job, each by the other's step" \
-    "$(is "$(sed -n "s|^FAIL: $browser::$job step \([0-9]*\) (Run actions/download-artifact@[0-9a-f]*): a guarded first step whose display name is also that of step(s) \([0-9]*\) of its job, whose timeout its guard cannot tell from its own$|\1 \2|p" <<<"$out" | tr '\n' ' ')" "$binaries $dashboard $dashboard $binaries ")"
-done
-check "names those 4 reads and nothing else, the jobs with one read passing" "$(is "$(grep -c '^FAIL: ' <<<"$out" || true)" 4)"
+check "names the binaries' read of the container job by the dashboard read's step" \
+  "$(has_line "$out" "FAIL: $paths_file::boxed step 1 (Run actions/download-artifact@v4): a guarded first step whose display name is also that of step(s) 4 of its job, whose timeout its guard cannot tell from its own")"
+check "and the dashboard's read by the binaries read's step" \
+  "$(has_line "$out" "FAIL: $paths_file::boxed step 4 (Run actions/download-artifact@v4): a guarded first step whose display name is also that of step(s) 1 of its job, whose timeout its guard cannot tell from its own")"
+check "the job with one read passes, its guard looking for the action's display name" \
+  "$(has_line "$out" "$(tsv pair "$paths_file::runner" "first=step 1 (Run actions/download-artifact@v4) limit=3m" "guard=step 2 (Read whether the tools' first read was cut at its limit) looks for 'Run actions/download-artifact@v4' after 3m" "second=step 3 (Download the tools again, after a first attempt that did not complete) limit=4m")")"
+check "and nothing else" "$(is "$(grep -c '^FAIL: ' <<<"$out" || true)" 2)"
 
 echo "case: a guard in a container job with no runner mount fails pairs"
-# The head's shard and alone jobs in c49a397a's containers, which mount nothing.
-root=$(browser_variant no-mount '
-for job in ("shard", "alone"):
-    jobs[job]["container"] = parent_jobs[job]["container"]
-')
+# pairs/ with the container job's mount of the runner's home taken away.
+root=$(pairs_variant pairs-no-mount second-paths.yaml <<'PY'
+del jobs["boxed"]["container"]["volumes"]
+PY
+)
 run_tool "$root" pairs
 check "pairs exits 1" "$(is "$status" 1)"
-for job in shard alone; do
-  for whose in "binaries'" "dashboard's"; do
-    check "names the guard of the $whose first read in $job" \
-      "$(contains "$out" "^FAIL: $browser::$job step [0-9]* (Read whether the $whose first read was cut at its limit): a guard in a job with a container: that does not mount the runner's home (/home/runner/actions-runner:/home/runner/actions-runner:ro), so it finds no trace$")"
-  done
-done
-check "names those 4 guards and nothing else" "$(is "$(grep -c '^FAIL: ' <<<"$out" || true)" 4)"
+check "names the guard of the binaries' first read" \
+  "$(has_line "$out" "FAIL: $paths_file::boxed step 2 (Read whether the binaries' first read was cut at its limit): a guard in a job with a container: that does not mount the runner's home (/home/runner/actions-runner:/home/runner/actions-runner:ro), so it finds no trace")"
+check "and the guard of the dashboard's" \
+  "$(has_line "$out" "FAIL: $paths_file::boxed step 5 (Read whether the dashboard's first read was cut at its limit): a guard in a job with a container: that does not mount the runner's home (/home/runner/actions-runner:/home/runner/actions-runner:ro), so it finds no trace")"
+check "and nothing else, the jobs with no container passing" "$(is "$(grep -c '^FAIL: ' <<<"$out" || true)" 2)"
 
 # ---------------------------------------------------------------------------
 # The reading: the join, limits and audit, over captured runs laid out as a read cache
@@ -2672,34 +2698,48 @@ check "and names the step and its line, which no row of PULL_IMAGES_FROM resolve
   "$(contains "$out" "^ValueError: \.github/workflows/ci\.yaml#smoke step 1 (Pull the base images): pull-test-images: the line '\${{ steps\.base-images\.outputs\.images }}' of its images input holds an expression no row of PULL_IMAGES_FROM resolves in its job")"
 
 echo "case: the ci-images steps take a window for each registry read their scripts make for each row, and one read's under D15"
-ci_reads=$(with_sl "$repo_root" <<'PY'
+# testdata/step-limits/README.md describes ci-images/: four rows the mirror copies, among them a golang
+# row named by tag and one named by digest alone, three rows this repository builds, and a job of 10
+# minutes that runs the two steps. The mirror's longest run is taken as 40 s and the package
+# check's as 100 s, in that job and in one of 30 minutes.
+ci_reads=$(with_sl "$fixtures/ci-images" <<'PY'
 import sys
 
-import yaml
-from ci_images import upstream_parts
-
 root = Path(sys.argv[1])
-rows = yaml.safe_load(open(root / ".github/ci-images.yaml", encoding="utf-8"))["images"]
-copied = [row["upstream"] for row in rows if "upstream" in row]
-golang = sum(1 for upstream in copied
-             if upstream_parts(upstream)[1] == "library/golang" and upstream_parts(upstream)[2])
-built = sum(1 for row in rows if "built" in row)
 mirror = bounds.match_bound(root, "", ".github/scripts/mirror-ci-images.sh")
 package = bounds.match_bound(root, "", ".github/scripts/check-ci-images.sh package")
-print(mirror.bound_seconds == 120 * (2 * len(copied) + golang) == mirror.min_seconds and mirror.one_fetch == 120)
-print(package.bound_seconds == 120 * (1 + len(rows) + built) == package.min_seconds and package.one_fetch == 120)
-print(sl.bounded_limit(mirror.bound_seconds, mirror.case, 277, 25, None, None, mirror.min_seconds, mirror.one_fetch).final,
-      sl.bounded_limit(package.bound_seconds, package.case, 58, 25, None, None, package.min_seconds,
-                       package.one_fetch).final,
-      mirror.least_minutes(25), package.least_minutes(25))
+for bound in (mirror, package):
+    print(bound.bound_seconds, bound.min_seconds, bound.one_fetch, bound.case)
+    print(bound.note)
+records = inventory.inventory_steps(root)
+print([(record.job_limits, record.bound == bound) for record, bound in zip(records, (mirror, package))])
+for minutes in (records[0].job_limits[0], 30):
+    calcs = [sl.bounded_limit(bound.bound_seconds, bound.case, longest, minutes, None, None, bound.min_seconds,
+                              bound.one_fetch) for bound, longest in ((mirror, 40), (package, 100))]
+    print(*(calc.final for calc in calcs), mirror.least_minutes(minutes), package.least_minutes(minutes))
+    print(calcs[0].arithmetic)
+    print(calcs[1].note or "no note")
 PY
 )
-check "mirror-ci-images.sh: two reads of each row it copies, and a third of a library/golang row's config" \
-  "$(is "$(sed -n 1p <<<"$ci_reads")" True)"
-check "check-ci-images.sh package: the token, each row's manifest, and each built row's config" \
-  "$(is "$(sed -n 2p <<<"$ci_reads")" True)"
-check "neither fits its 25-minute job, so each takes one read's 120 s and its run (D15): 9 and 4 minutes, which check holds at 2" \
-  "$(is "$(sed -n 3p <<<"$ci_reads")" "9 4 2 2")"
+check "the mirror reads each of the 4 rows it copies twice, and the golang row named by tag once more, 9 reads of 120 s, all of them its least, one read's 120 s one fetch's" \
+  "$(is "$(sed -n 1p <<<"$ci_reads")" "1080 1080 120 other work")"
+check "it reads no built row, nor the config of the golang row named by digest alone, which claims no Go, and its note counts so" \
+  "$(contains "$(sed -n 2p <<<"$ci_reads")" '^mirror-ci-images\.sh: 9 registry reads x 120 s, the digest of each of the 4 rows .* and the config of its 1 library/golang row(s), ')"
+check "the package check reads the token, each of the 7 rows' manifests and each of the 3 built rows' configs, 11 reads of 120 s" \
+  "$(is "$(sed -n 3p <<<"$ci_reads")" "1320 1320 120 other work")"
+check "and its note counts so" \
+  "$(contains "$(sed -n 4p <<<"$ci_reads")" '^check-ci-images\.sh package: 11 registry reads x 120 s, the pull token, the manifest HEAD of each of the 7 rows .* and the config of its 3 built row(s)$')"
+check "the inventory gives the tree's two steps those bounds, in their job of 10 minutes" \
+  "$(is "$(sed -n 5p <<<"$ci_reads")" "[([10], True), ([10], True)]")"
+check "neither fits that job's limit less 1, so each takes one read's 120 s and its run (D15), 120 + 1.5 x 40 s giving 3 minutes and 120 + 1.5 x 100 s giving 5, which check holds at 2" \
+  "$(is "$(sed -n 6p <<<"$ci_reads")" "3 5 2 2")"
+check "the mirror's arithmetic names the one fetch, and the package check's note one read's window and D15" \
+  "$(is "$(sed -n 7,8p <<<"$ci_reads")" "120 s (one fetch) + 1.5 × 40 s
+bounds of 1320 s does not fit below the job's limit less 1 (9 min), and a bound below 1320 s keeps no second attempt: it takes the bound of one fetch's attempts, 120 s, and its fetches try again only within its limit (D15); the job's limit stays 10, since no job's limit rises")"
+check "in a job of 30 minutes each keeps every read's window, 1080 + 1.5 x 40 s giving 19 and 1320 + 1.5 x 100 s giving 25, which check holds at 18 and 22, with no note" \
+  "$(is "$(sed -n 9,11p <<<"$ci_reads")" "19 25 18 22
+1080 s + 1.5 × 40 s
+no note")"
 
 echo "case: each bound that a file of the tree sizes reads the file of the tree it sizes, not this checkout's"
 # A tree of its own .github/ci-images.yaml of one copied row, .github/ci-tools.yaml of the two crane

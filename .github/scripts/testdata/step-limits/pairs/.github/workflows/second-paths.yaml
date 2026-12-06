@@ -1,0 +1,94 @@
+name: Second paths
+on: push
+jobs:
+  checkout:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - id: checkout
+        name: Check out the change, first try
+        uses: actions/checkout@v4
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - id: checkout-cut
+        name: Read whether the first checkout was cut at its limit
+        if: steps.checkout.outcome != 'success'
+        env:
+          FIRST_STEP: Check out the change, first try
+          FIRST_STEP_MINUTES: 2
+        run: echo "the read is written in the step"
+      - name: End what the first checkout left
+        if: steps.checkout-cut.outputs.cut == 'true'
+        timeout-minutes: 2
+        run: pkill -x git || true
+      - name: Check out again, after a first attempt that did not complete
+        if: steps.checkout-cut.outputs.cut == 'true'
+        uses: actions/checkout@v4
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+  runner:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - id: tools
+        name: Download the tools, first read
+        uses: actions/download-artifact@v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          name: tools
+          path: out/tools-1
+      - id: tools-cut
+        name: Read whether the tools' first read was cut at its limit
+        if: steps.tools.outcome != 'success'
+        run: .github/scripts/first-try-cut.sh 'Download the tools, first read' 3
+      - name: Download the tools again, after a first attempt that did not complete
+        if: steps.tools-cut.outputs.cut == 'true'
+        timeout-minutes: 4
+        run: .github/scripts/dispatch-browser-fetch-artifact.sh out/tools-2 tools
+  boxed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container:
+      image: ghcr.io/example/ci@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      volumes:
+        - /home/runner/actions-runner:/home/runner/actions-runner:ro
+    steps:
+      - id: binaries
+        name: Download the binaries, first read
+        uses: actions/download-artifact@v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          name: binaries
+          path: out/binaries-1
+      - id: binaries-cut
+        name: Read whether the binaries' first read was cut at its limit
+        if: steps.binaries.outcome != 'success'
+        run: .github/scripts/first-try-cut.sh 'Download the binaries, first read' 3
+      - name: Download the binaries again, after a first attempt that did not complete
+        if: steps.binaries-cut.outputs.cut == 'true'
+        timeout-minutes: 4
+        run: .github/scripts/dispatch-browser-fetch-artifact.sh out/binaries-2 binaries
+      - id: dashboard
+        name: Download the dashboard, first read
+        uses: actions/download-artifact@v4
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          name: dashboard
+          path: out/dashboard-1
+      - id: dashboard-cut
+        name: Read whether the dashboard's first read was cut at its limit
+        if: steps.dashboard.outcome != 'success'
+        run: .github/scripts/first-try-cut.sh 'Download the dashboard, first read' 2
+      - name: Download the dashboard again, after a first attempt that did not complete
+        if: steps.dashboard-cut.outputs.cut == 'true'
+        uses: actions/download-artifact@v4
+        timeout-minutes: 3
+        with:
+          name: dashboard
+          path: out/dashboard-2

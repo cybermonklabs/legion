@@ -109,7 +109,7 @@ Each was captured on 2026-12-06 with `git show <commit>:.github/ci-tools.yaml`: 
 
 ## Trees written for the cases
 
-`reads/` and `e2e-legs/` are copies of no commit: each is written for the cases of `step-limits.test.sh` that hold a rule of `list` on a tree of their own, not on the step names of the real tree.
+`reads/`, `e2e-legs/`, `pairs/` and `ci-images/` are copies of no commit: each is written for the cases of `step-limits.test.sh` that hold a rule of `list`, of `pairs` or of a bound on a tree of their own, not on the step names, counts or limits of the real tree.
 Each step name in them is the tree's own.
 
 - `reads/.github/workflows/ci.yaml`: one job whose steps are each in through one kind of read.
@@ -126,6 +126,23 @@ Each step name in them is the tree's own.
 
 - `e2e-legs/.github/workflows/e2e.yaml`: a `proof` job whose matrix is `fromJSON` of the rows its `select` job writes, as the real e2e.yaml's is, with a step with no `if:`, a step on `contains(matrix.apt, 'tmux')`, and a step on `matrix.apt != '' && matrix.apt != 'tmux'`.
   `e2e-legs/.github/e2e-scripts.json` holds five hosted rows: no `apt` word at 10 and 75 minutes, `tmux` at 20, and `postgresql-client` at 25 and 35.
+
+- `pairs/.github/workflows/second-paths.yaml`: three jobs, each of whose second paths runs only on its guard's cut.
+  In `checkout` a checkout with a limit of 2 minutes continues on error, its guard names that step's display name and limit in its env (`FIRST_STEP` and `FIRST_STEP_MINUTES`), and a step that ends what the first checkout left and the second checkout run on the guard's cut.
+  In `runner` an artifact's first read has a limit of 3 minutes, its guard runs `first-try-cut.sh` with that name and limit, and the second read runs `dispatch-browser-fetch-artifact.sh` on the cut.
+  In `boxed`, whose container mounts the runner's home read-only, the binaries' first read has a limit of 3 minutes and the dashboard's one of 2, and the dashboard's second read is `actions/download-artifact` again.
+  The cases change copies of it, one rule at a time: the guards of `checkout` and `runner` taken away and their second paths run on the first step's outcome, the names of the first reads taken away, and the container's mount taken away.
+
+- `pairs/.github/workflows/ci-job-tool-fallback.yaml` and `pairs/.github/workflows/ci-job-tool-fallback-arm.yaml` carry the two file names whose installs `pairs` lists (`.github/scripts/step_limits_inventory.py#TOOL_FALLBACK_FILES`).
+  In `tool-fallback` the head's install with an id is read by a `ci-tools-proof.sh report` step that is given its limit as `--limit-minutes`, the merge base's crane and setup-bun installs (`./base/`) by a `tool-fallback-nowhere-controls.sh` step that is given each limit as the env entry `<NAME>_LIMIT_MINUTES` beside the `<NAME>` that reads its outcome, and the head's helm install, which does not continue on error, by nothing.
+  In `tool-fallback-arm` two `setup-bun` installs do not continue on error.
+  A case raises, in a copy, the limits of the install the report step reads and of the merge base's setup-bun.
+
+- `ci-images/.github/ci-images.yaml`: seven rows.
+  Four are copies: an image that is no Go named by tag, another named by digest alone, a `library/golang` named by tag, and a `library/golang` named by digest alone, which claims no Go (`.github/scripts/ci_images.py#upstream_go`) and so has no config read.
+  Three are rows this repository builds.
+  So `mirror-ci-images.sh` makes 2 × 4 + 1 = 9 registry reads and `check-ci-images.sh package` makes 1 + 7 + 3 = 11 (`.github/scripts/step_limits_bounds.py#mirror_image_reads` and `.github/scripts/step_limits_bounds.py#package_check_reads`), each in a window of 120 s.
+  `ci-images/.github/workflows/ci-job-ci-images.yaml` runs the two in one job whose limit, 10 minutes, is too small for either step's every read, so each takes one read's window and its run (D15).
 
 The "Determine latest" case copies that step from the working tree's `release-envoy-listener.yaml` into its own temporary workflow.
 With the identity entry, it keeps one read's 120-s window, its longest run and the 3-minute limit, and its note counts the two initial reads and the runtime commit loop.
