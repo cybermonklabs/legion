@@ -7531,14 +7531,17 @@ Each item below names a path with its method and identity, then its purpose.
   - Dispatch's own read of a completed CI-results run, with its own GitHub App and no request (CI reconcile, above): the recorder is the `session` `dispatch:ci-results-read` (`specresults.ReadSession`), the `principal` of the run's workflow in the broker's spelling, the one a results token of that workflow proves, and `read`, the run's `repository` (`owner/name`, lower case), its `run_id` and the `attempt` read, which no result a token wrote carries.
 
   `GET ?commit=<sha>[&check=<id>]` reads what Dispatch holds of the checks of the project's spec files at one commit, `commit` 40 lowercase hex characters (`400 INVALID_QUERY` otherwise): `{results, run_reads}`.
-  `results` is every result of both writers alike for those checks at the commit, of `check` alone when it is given, each `{id, seq, kind, attestation}`, newest first by `seq`, Dispatch's record order.
-  `run_reads` is every read Dispatch recorded of an attempt of a CI-results run of the project at the commit (`spec_check_run_reads`, `specresults.ReadsAt`), whatever `check` says, so a live driver or an operator reads why Dispatch refused a run without the logs or the database.
-  Each is `{repository, run_id, attempt, workflow_path, event, outcome, reason_code, reason, results, read_at}`: the run's repository in lower case, its id as a string and the attempt read, spelled as a result's `recorder.read` spells them; the path of the run's workflow file and its event as GitHub names them; `outcome`, `recorded` (the read wrote the run's results, `results` counting them) or `refused` (the run failed a condition of the read, which wrote none, and `results` is `0`); `reason_code` and `reason`, a refusal's code and words, each `""` on a recorded read; and `read_at`, when Dispatch recorded the read, RFC 3339 in UTC.
-  A viewer who does not read every row receives project-naming refusal reasons rebuilt from the code and the projects visible to that viewer, never from stored prose.
-  For `REPOSITORY_NOT_THE_PROJECTS`, the reason says the run was not accepted for the project's unique default repository and explicitly lists only the visible projects that currently default to the recorded repository.
-  That rule covers refusals recorded before the viewer's read; it does not claim that the visible list names every project sharing the repository.
-  An open viewer with no private project receives the exact stored reason, and reasons that name no project stay unchanged for every viewer.
-  They come newest first by `read_at`, then the higher `run_id`, then the higher `attempt`, and `run_reads` is `[]` where Dispatch recorded no read.
+
+  - `results` is every result of both writers alike for those checks at the commit, of `check` alone when it is given, each `{id, seq, kind, attestation}`, newest first by `seq`, Dispatch's record order.
+
+  - `run_reads` is every read Dispatch recorded of an attempt of a CI-results run of the project at the commit (`spec_check_run_reads`, `specresults.ReadsAt`), whatever `check` says, so a live driver or an operator reads why Dispatch refused a run without the logs or the database.
+    Each is `{repository, run_id, attempt, workflow_path, event, outcome, reason_code, reason, results, read_at}`: the run's repository in lower case, its id as a string and the attempt read, spelled as a result's `recorder.read` spells them; the path of the run's workflow file and its event as GitHub names them; `outcome`, `recorded` (the read wrote the run's results, `results` counting them) or `refused` (the run failed a condition of the read, which wrote none, and `results` is `0`); `reason_code` and `reason`, a refusal's code and words, each `""` on a recorded read; and `read_at`, when Dispatch recorded the read, RFC 3339 in UTC.
+    A viewer who does not read every row receives project-naming refusal reasons rebuilt from the code and the projects visible to that viewer, never from stored prose.
+    For `REPOSITORY_NOT_THE_PROJECTS`, the reason says the run was not accepted for the project's unique default repository and explicitly lists only the visible projects that currently default to the recorded repository.
+    That rule covers refusals recorded before the viewer's read; it does not claim that the visible list names every project sharing the repository.
+    An open viewer with no private project receives the exact stored reason, and reasons that name no project stay unchanged for every viewer.
+    They come newest first by `read_at`, then the higher `run_id`, then the higher `attempt`, and `run_reads` is `[]` where Dispatch recorded no read.
+
   Both lists are read at one snapshot, so a recorded read's `results` count and the results beside it are of one moment.
   A client that reads `results` alone reads the answer it read before `run_reads`; `dispatch results --project` prints `results` as before, and with `--reads` prints `run_reads` instead (the `run_reads` array with `--json`).
   A results token is refused the `GET` (`403 RESULTS_ONLY_TOKEN`).
