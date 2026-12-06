@@ -687,12 +687,13 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 //     pull request closed without merging, the refusal names it: the close told the architect,
 //     which decides the phase.
 //   - unreadable (a repository the record cannot name, a failed token mint or a failed read,
-//     GitHub's rate limit among them): logged WARN, and the completion is applied as it was before
-//     this read, so GitHub's trouble never blocks it; the per-issue read records the pull request
-//     when it finds one. The fact says GitHub went unread (intake.HandoffComplete.GitHubUnread),
-//     so the workflow moves the issue on it only on a pull request the record holds open at its
-//     commit, or merged, and holds it otherwise until a pull request event records one open at
-//     its commit (workflow's heldImplementationReady).
+//     GitHub's rate limit among them): logged WARN and told to nobody, since the per-issue read
+//     the completion queues (Options.HandoffCompleted) reads GitHub again, and the completion is
+//     applied as it was before this read, so GitHub's trouble never blocks it; the per-issue read
+//     records the pull request when it finds one. The fact says GitHub went unread
+//     (intake.HandoffComplete.GitHubUnread), so the workflow moves the issue on it only on a pull
+//     request the record holds open at its commit, or merged, and holds it otherwise until a pull
+//     request event records one open at its commit (workflow's heldImplementationReady).
 //
 // A completion the workflow refuses whatever GitHub shows reads nothing: the route calls this only
 // for one that is not already applied (eventID, its key, read with intake.Applied), whose tree does
@@ -739,7 +740,6 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	repository := s.serving(recordedRepo)
 	lease, err := s.tokens.Token(ctx, appauth.Implement, repository.Owner())
 	if err != nil {
-		appauth.TellStopped(ctx, err)
 		return goesOnUnread(fmt.Errorf("mint the implement App token for %s: %w", repository, err))
 	}
 	github := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(s.githubAPI, repository)}

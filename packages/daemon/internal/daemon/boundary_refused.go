@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
-	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -44,14 +43,6 @@ func writeBoundaryRefused(ctx context.Context, pool *store.Pool, records record.
 
 func (w *workflowRuntime) tellRefusal(ctx context.Context, target string, failure *fault.Error) {
 	writeBoundaryRefused(ctx, w.pool, w.records, w.log, target, failure)
-}
-
-// tellGitHubRefusal is called only when a GitHub operation stops, not when a
-// transport receives an answer that the caller can still use or retry.
-func (w *workflowRuntime) tellGitHubRefusal(ctx context.Context, issue string, err error) {
-	if failure := githubrest.FaultOf(fault.GitHubREST, err); failure != nil && failure.Class == fault.Permanent {
-		w.tellRefusal(ctx, issue, failure)
-	}
 }
 
 func (w *workflowRuntime) boundaryRefusals(target string) func(context.Context, *fault.Error) {

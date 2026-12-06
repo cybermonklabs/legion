@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -35,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -422,6 +424,132 @@ func TestAReviewReadsRefusedMintWritesNoNoticeAndTheLaunchStopWritesOne(t *testi
 		t.Fatalf("issue workspace provision = %v, want the refused provisioning mint", err)
 	}
 	checkControllerBoundaryRefusal(t, pool, "github", fault.GitHubExchange, "403")
+}
+
+// The second read of a head GitHub found conflicting (conflictConfirm) writes no refusal notice at
+// any attempt whose read meets a refused mint: each attempt before the last reads again after the
+// runtime's wait, and the last hands the head to the merge-state reads, which mint and read it
+// again. The notice's key is still unspent when a launch stops on the same refusal
+// (ensureWorkspace): every App's token exchange is one key, so a notice the row wrote would leave
+// the launch's stop nothing to write.
+func TestAConflictSecondReadsRefusedMintWritesNoNoticeAndTheLaunchStopWritesOne(t *testing.T) {
+	t.Parallel()
+	rig := newReadRig(t, captureInTesting, func(int32) pullAnswer { return conflictingPull })
+	first := time.Now().UTC().Truncate(time.Microsecond)
+	rig.firstRead(t, first)
+	// The runner's reads are rig.w's method values, so they mint on the Manager set here.
+	apps := refusingImplementMint(t, rig.pool)
+	rig.w.tokens = apps
+	at := first.Add(time.Minute)
+	for attempt := 1; attempt <= mergeStateLadderReads; attempt++ {
+		if ran := runSecondReads(t, rig.runner, at); ran != 1 {
+			t.Fatalf("attempt %d ran %d second reads, want one", attempt, ran)
+		}
+		at = at.Add(time.Minute)
+	}
+	if _, attempts, queued := secondReadRow(t, rig.pool); queued || rig.reads.Load() != 0 {
+		t.Fatalf("after %d attempts the row is queued %t after %d attempts and GitHub read the pull request %d times; want the row finished and no read past the refused mint",
+			mergeStateLadderReads, queued, attempts, rig.reads.Load())
+	}
+	lines := rig.lines(t, secondReadLine)
+	if len(lines) != mergeStateLadderReads {
+		t.Fatalf("the row logged %d attempts, want %d", len(lines), mergeStateLadderReads)
+	}
+	for attempt, line := range lines {
+		if !strings.Contains(fmt.Sprint(line["error"]), "installation cannot mint a token") {
+			t.Fatalf("attempt %d logged %v, want the refused mint", attempt+1, line)
+		}
+	}
+	if released := rig.lines(t, secondReadReleased); len(released) != 1 || released[0]["unread"] != true {
+		t.Fatalf("the workflow logged %v, want one release of the first read, unread", released)
+	}
+	if got := outboxRowsOfKind(t, rig.pool, "LEGION", record.OutboxKindControllerNotice); got != 0 {
+		t.Fatalf("the second read's refused mints wrote %d controller notices, want 0", got)
+	}
+
+	if err := hostProvisioner(t, apps).ensureWorkspace(t.Context(), "LEGION-208", ghrepo.MustParse("acme/widgets"), "main"); err == nil || !strings.Contains(err.Error(), "installation cannot mint a token") {
+		t.Fatalf("issue workspace provision = %v, want the refused provisioning mint", err)
+	}
+	checkControllerBoundaryRefusal(t, rig.pool, "github", fault.GitHubExchange, "403")
+}
+
+// The read of a task's pull request that a handoff queues (readHandedOff) writes no refusal notice
+// when its mint is refused, however often: the task's next handoff, and the daemon's next start,
+// read it again. The notice's key is still unspent when a launch stops on the same refusal
+// (ensureWorkspace): every App's token exchange is one key, so a notice the read wrote would leave
+// the launch's stop nothing to write.
+func TestAHandedOffReadsRefusedMintWritesNoNoticeAndTheLaunchStopWritesOne(t *testing.T) {
+	t.Parallel()
+	const readFailed = "read the pull request of an issue whose agent handed off"
+	rig := newReadRig(t, captureInTesting, func(int32) pullAnswer { return cleanPull })
+	apps := refusingImplementMint(t, rig.pool)
+	rig.w.tokens = apps
+	rig.w.handedOff = newWakeSetBy(compareTaskReads)
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		rig.w.readHandedOff(ctx)
+		close(stopped)
+	}()
+	defer func() {
+		cancel()
+		<-stopped
+	}()
+	// One handoff at a time: a second handoff queued while the first still waits is one read.
+	for handoff := 1; handoff <= 2; handoff++ {
+		rig.w.handoffCompleted("CAPTURE-1", "")
+		testwait.Eventually(t, fmt.Sprintf("handoff %d's read to fail", handoff), func() bool {
+			return len(rig.lines(t, readFailed)) == handoff
+		})
+	}
+	for handoff, line := range rig.lines(t, readFailed) {
+		if !strings.Contains(fmt.Sprint(line["error"]), "installation cannot mint a token") {
+			t.Fatalf("handoff %d's read logged %v, want the refused mint", handoff+1, line)
+		}
+	}
+	if got := rig.reads.Load(); got != 0 {
+		t.Fatalf("GitHub read the pull request %d times, want none past the refused mint", got)
+	}
+	if got := outboxRowsOfKind(t, rig.pool, "LEGION", record.OutboxKindControllerNotice); got != 0 {
+		t.Fatalf("the handed-off reads' refused mints wrote %d controller notices, want 0", got)
+	}
+
+	if err := hostProvisioner(t, apps).ensureWorkspace(t.Context(), "LEGION-208", ghrepo.MustParse("acme/widgets"), "main"); err == nil || !strings.Contains(err.Error(), "installation cannot mint a token") {
+		t.Fatalf("issue workspace provision = %v, want the refused provisioning mint", err)
+	}
+	checkControllerBoundaryRefusal(t, rig.pool, "github", fault.GitHubExchange, "403")
+}
+
+// The per-issue read of a task whose record holds no open pull request (readIssuePullRequest)
+// writes no refusal notice when GitHub refuses the list of that task's branch's open pull requests
+// for good: both its callers log the failure and go on, and the issue's next read, at the next
+// handoff or the next start, lists the branch again. No stop writes this notice's key.
+func TestARefusedListOfABranchsOpenPullRequestsWritesNoNotice(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	seedUnrecorded(t, pool, "handoff")
+	var listed atomic.Int32
+	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/widgets/pulls" {
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		listed.Add(1)
+		// No rate-limit header: GitHub's refusal for good, not its limit.
+		http.Error(w, `{"message":"Resource not accessible by integration"}`, http.StatusForbidden)
+	}})
+	w := readRuntime(pool, api, quietLogger())
+	for range 2 {
+		if _, err := w.readIssuePullRequest(t.Context(), "CAPTURE-1", ""); err == nil || !strings.Contains(err.Error(), "list the open pull requests of acme/widgets on legion/CAPTURE-1") {
+			t.Fatalf("readIssuePullRequest = %v, want the refused list of the branch's open pull requests", err)
+		}
+	}
+	if got := listed.Load(); got != 2 {
+		t.Fatalf("GitHub listed the branch's open pull requests %d times, want two refusals", got)
+	}
+	if got := len(noticesOfKind(t, pool, "CAPTURE-1", record.BoundaryRefusedNotice)); got != 0 {
+		t.Fatalf("two refused lists wrote %d boundary_refused notices, want 0", got)
+	}
 }
 
 func refusingImplementMint(t *testing.T, pool *store.Pool) *appauth.Manager {
