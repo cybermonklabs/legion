@@ -22,6 +22,9 @@ The driver reads the log copy because GitHub provides no step-summary API.
 | skip-one | 47652450677 | 1 | success | recorded, 2 results | probe-ci-results-git-kind pass, probe-ci-results-file-kind pass | 0 hits in 617 lines of the log, 15 files of its archive and 13 steps of its jobs |
 | delete-one | 47654760469 | 1 | success | recorded, 2 results | probe-ci-results-git-kind pass, probe-ci-results-file-kind pass | 0 hits in 609 lines of the log, 15 files of its archive and 13 steps of its jobs |
 | caller-two-jobs | 47656103040 | 1 | success | refused, CALLER_SHAPE_REFUSED | none | 0 hits in 636 lines of the log, 20 files of its archive and 16 steps of its jobs |
+| debug-rerun | 47661359596 | 1 | success | recorded, 3 results | probe-ci-results-kind-string pass, probe-ci-results-git-kind pass, probe-ci-results-file-kind pass | 0 hits in 624 lines of the log, 15 files of its archive and 13 steps of its jobs |
+| debug-rerun | 47661359596 | 2 | success | recorded, 3 results | probe-ci-results-kind-string pass, probe-ci-results-git-kind pass, probe-ci-results-file-kind pass | 0 hits in 95736 lines of the log, 17 files of its archive and 13 steps of its jobs |
+| cancel | 47664693909 | 1 | cancelled | refused, ARTIFACT_MISSING | none | 0 hits in 125 lines of the log, 6 files of its archive and 11 steps of its jobs |
 
 ## leak-planted: run 47647671254
 
@@ -51,8 +54,30 @@ read: refused, CALLER_SHAPE_REFUSED: .github/workflows/ci-results-push.yaml of c
 scenario caller-two-jobs: PASS
 ```
 
-## Runs at driver revisions `ab3c8def` and `b3e7ea0b`
+## cancel: run 47664693909
 
-`fail-one` and `branch-workflow` ran at `ab3c8def`.
-`pass`, `skip-one`, `delete-one` and `caller-two-jobs` ran at `b3e7ea0b`.
-The only change between the two is the wait of `cancel`, which these scenarios do not call.
+[GitHub run](https://github.com/cybermonklabs/legion/actions/runs/47664693909), probe commit `40b7447f460a5796344fff2b4938217b2f4c71cb`, driver revision `f069ce61`.
+
+```text
+read: refused, ARTIFACT_MISSING: GitHub lists no artifact spec-report--go-checks--1 of attempt 1 of run 47664693909, the report job "ci-results / go-checks" (check run 146129885639) uploads for the checks of the spec files that name it
+scenario cancel: PASS
+```
+
+## debug-rerun: run 47661359596
+
+[GitHub run](https://github.com/cybermonklabs/legion/actions/runs/47661359596), probe commit `b7e060bfaf88c7079c51f33834a3e52b77c4790f`, driver revision `f069ce61`.
+Attempt 2's results list beside attempt 1's, each attempt's three rows kept.
+Attempt 2 is the debug attempt, and its log check passed.
+In debug mode the check is `UNKNOWN` unless the log and the archive hold a `Set output count = <n>` debug line and the runner diagnostic logs hold a `Job message:` line (`log_check` in `ci-results-push.sh`).
+GitHub puts those diagnostic logs in a zip nested in the attempt's archive.
+The earlier run 47657253016 at `b3e7ea0b` recorded both attempts too, but that driver did not unpack the nested zip, so its check of attempt 2 read `UNKNOWN: the walk read no runner-diagnostic-logs file`.
+
+## Driver revisions
+
+- `fail-one` and `branch-workflow` ran at `ab3c8def`.
+
+- `pass`, `skip-one`, `delete-one` and `caller-two-jobs` ran at `b3e7ea0b`.
+  From `ab3c8def` it changes only the wait of `cancel`, which these scenarios do not call.
+
+- `debug-rerun` and `cancel` ran at `f069ce61`.
+  From `b3e7ea0b` it changes only the unpacking of zips nested in an archive, and no normal attempt's archive holds one.
