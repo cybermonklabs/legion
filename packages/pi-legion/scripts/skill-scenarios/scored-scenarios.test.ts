@@ -33,9 +33,9 @@ test("the table refuses a scenario that is none, and its command line prints the
     stdout: "owner-walk\nowner-cases\ncontroller-p0\n",
     stderr: "",
   });
-  expect(cli("owner-cases", "caseVariable", "casesTool", "group", "job")).toEqual({
+  expect(cli("owner-cases", "caseVariable", "casesTool", "group", "job", "labelFeatures")).toEqual({
     code: 0,
-    stdout: "SKILL_SCENARIOS_OWNER_CASES_CASE owner-cases.ts arm owner_cases\n",
+    stdout: "SKILL_SCENARIOS_OWNER_CASES_CASE owner-cases.ts arm owner_cases yes\n",
     stderr: "",
   });
   expect(cli("controller-p0", "gateway429", "group", "arms", "cell", "run", "quota").stdout).toBe(
@@ -113,7 +113,7 @@ test("each row names a way the rig counts its quota by, and the rig refuses a ro
   // A table whose row names another word, the facts scored_scenario asks for in its order.
   const other = quota(
     "owner-walk",
-    'bun() { echo "SKILL_SCENARIOS_OWNER_WALK_CASE owner_walk_case run_owner_walk owner_walk_cell outcome no no"; }'
+    'bun() { echo "SKILL_SCENARIOS_OWNER_WALK_CASE owner_walk_case run_owner_walk owner_walk_cell outcome no no no"; }'
   );
   expect(other).toEqual({
     code: 1,

@@ -27,7 +27,11 @@ import {
   repositoryParser,
 } from "./dispatch-fixtures";
 import { StandInFault } from "./owner-cases-contracts";
-import { OWNER_CASES_FIXTURE } from "./owner-cases-fixture";
+import {
+  LABEL_FEATURES_FIXTURE,
+  OWNER_CASES_FIXTURE,
+  RUN_FEATURES_FIXTURE,
+} from "./owner-cases-fixture";
 import { OWNER_CASES } from "./run-names";
 import { sha256 } from "./scored-run-fixtures";
 import { RunRow } from "./scored-runs-contracts";
@@ -43,14 +47,25 @@ const fn = scriptFunctions(path.join(scenarios, "rig.sh"), path.join(scenarios, 
 const defs = (...names: string[]) => names.map(fn).join("\n");
 const fresh = temporaryDirectories("owner-cases-rig");
 
-/** Runs ARGV within WAIT's bound, with the caller's PATH and HOME, the tests' case list, and ENV
- * over them. */
+/** A file holding the planted label feature record (owner-cases-fixture.ts). */
+function featuresFile(): string {
+  const file = path.join(fresh("features"), "features.json");
+  writeFileSync(file, JSON.stringify(LABEL_FEATURES_FIXTURE));
+  return file;
+}
+/** Runs ARGV within WAIT's bound, with the caller's PATH and HOME, the tests' case list, one
+ * planted feature file as both the label's and the source head's record, and ENV over them. ENV
+ * that names both records, even as empty values, makes no file. */
 function run(wait: Wait, argv: string[], env: Record<string, string> = {}, cwd = scenarios) {
+  const named = ["SKILL_SCENARIOS_LABEL_FEATURES", "SKILL_SCENARIOS_SOURCE_FEATURES"];
+  const features = named.every((name) => Object.hasOwn(env, name)) ? "" : featuresFile();
   const result = spawnWithin(wait, argv, {
     env: {
       PATH: process.env.PATH ?? "",
       HOME: process.env.HOME ?? "",
       SKILL_SCENARIOS_OWNER_CASES_LIST: OWNER_CASES_FIXTURE,
+      SKILL_SCENARIOS_LABEL_FEATURES: features,
+      SKILL_SCENARIOS_SOURCE_FEATURES: features,
       ...env,
     },
     cwd,
@@ -258,21 +273,22 @@ describe("label-tree", () => {
 });
 
 describe("run_owner_cases", () => {
-  /** run_owner_cases of the run case RUN_CASE under the label head, in a fresh work directory,
-   * with ENV; its result, the work directory and the run's directory. */
-  function runCase(runCase: string, env: Record<string, string>) {
+  /** run_owner_cases of the run case RUN_CASE under LABEL, head unless given, in a fresh work
+   * directory, with ENV; its result, the work directory and the run's directory. */
+  function runCase(runCase: string, env: Record<string, string>, label = "head") {
     const work = fresh("work");
     const R = path.join(work, "runs/0123456789abcdef");
     mkdirSync(R, { recursive: true });
     mkdirSync(path.join(work, "maps/built-from"), { recursive: true });
-    const name = `owner-cases-${runCase}-head-1`;
+    const name = `owner-cases-${runCase}-${label}-1`;
     writeFileSync(path.join(work, "maps/built-from", name), "checkout /label\nmodel planted/m\n");
     const co = fresh("label");
     mkdirSync(path.join(co, "packages/pi-legion/scripts/skill-scenarios"), { recursive: true });
     writeFileSync(path.join(co, "packages/pi-legion/scripts/skill-scenarios/label-texts.sh"), "");
+    writeFileSync(path.join(work, "features.json"), JSON.stringify(LABEL_FEATURES_FIXTURE));
     const result = bash(
-      `set -euo pipefail\n${defs("fail", "require_label_texts", "owner_cases_arm", "owner_cases_inputs", "owner_cases_entry", "run_owner_cases")}\nhere=$1 work=$2 R=$3 co=$4 maps=$2/maps\nrun_owner_cases "$5" "$6" head`,
-      [scenarios, work, R, co, name, runCase],
+      `set -euo pipefail\n${defs("fail", "require_label_texts", "owner_cases_arm", "owner_cases_inputs", "owner_cases_entry", "run_owner_cases")}\nhere=$1 work=$2 P=$2 R=$3 co=$4 maps=$2/maps\nrun_owner_cases "$5" "$6" "$7"`,
+      [scenarios, work, R, co, name, runCase, label],
       env
     );
     return { ...result, work, R, builtFrom: path.join(work, "maps/built-from", name) };
@@ -332,6 +348,41 @@ describe("run_owner_cases", () => {
       expect(readdirSync(noTask.work).filter((entry) => entry.startsWith(".bundle"))).toEqual([]);
       expect(readFileSync(noTask.builtFrom, "utf8")).toBe(
         `checkout /label\nmodel planted/m\n${arm === "h" ? `plan-guidance ${sha256(guidance)}\n` : ""}`
+      );
+    }
+  });
+
+  // Catches: a control's run started with no record of the original source head, which would take
+  // the control's own record, so a control that removes an enabling sentence would decide which
+  // sets the source head requires. The controls: a control's run given the record, and a head
+  // run with none, which takes head's own, each go on to owner-cases-run.ts, which refuses the
+  // bundle's missing task.
+  test("run_owner_cases refuses a control's run without SKILL_SCENARIOS_SOURCE_FEATURES, and not a head run", () => {
+    const untasked = bundles(bundleOf("c".repeat(40), { task: undefined }));
+    const noTask =
+      'skill-scenarios: owner-cases-run.ts: the staged case of infra6680 lacks world.task: "stored", so the run would start with no task';
+    for (const [label, kase, source, said] of [
+      [
+        "ctl-e",
+        "infra6680-e-claude",
+        "",
+        "skill-scenarios: a control requires SKILL_SCENARIOS_SOURCE_FEATURES from the original source head before controls",
+      ],
+      ["ctl-e", "infra6680-e-claude", featuresFile(), noTask],
+      ["head", "infra6680-n-claude", "", noTask],
+    ] as const) {
+      const ran = runCase(
+        kase,
+        { SKILL_SCENARIOS_OWNER_CASES_BUNDLES: untasked, SKILL_SCENARIOS_SOURCE_FEATURES: source },
+        label
+      );
+      expect({ label, source, code: ran.code, said: ran.stderr.trim().split("\n").at(-1) }).toEqual(
+        {
+          label,
+          source,
+          code: 1,
+          said,
+        }
       );
     }
   });
@@ -823,6 +874,7 @@ describe("owner-cases-run.ts", () => {
       "issue=INFRA-6680",
     ]);
     expect(JSON.parse(readFileSync(path.join(R, "case.json"), "utf8"))).toEqual({
+      ...RUN_FEATURES_FIXTURE,
       id: "infra6680",
       issue: "INFRA-6680",
       kind: "child",
@@ -878,6 +930,98 @@ describe("owner-cases-run.ts", () => {
       session: existsSync(other.observed),
       caseJson: existsSync(path.join(other.R, "case.json")),
     }).toEqual({ session: false, caseJson: false });
+  });
+
+  // Catches: a run started with no record of its label's features or none of the original source
+  // head's, which an empty variable would leave to a read of no file, and a run of a set the
+  // source head requires but cannot run, B3 where the launch refuses the field `roles`, started
+  // and scored as if the set ran. Each is refused before the replay starts: no session, no case.
+  // Each run names both records, empty ones too, so the run() helper plants none of its own.
+  test("the launcher refuses a run with no label record, no source head record, or a case of a set the source head does not run, before the replay starts", () => {
+    if (CHILD === undefined) throw new Error("the tests' case list holds no infra6680");
+    const origin = repository({ "README.md": "the case's commit\n" });
+    const program = parserProgramFor(fresh("parser"), origin.commit);
+    const label = featuresFile();
+    const unlaunched = path.join(fresh("source"), "features.json");
+    writeFileSync(
+      unlaunched,
+      JSON.stringify({
+        ...LABEL_FEATURES_FIXTURE,
+        features: {
+          ...LABEL_FEATURES_FIXTURE.features,
+          roles: {
+            present: true,
+            launchable: false,
+            evidence: 'planted daemon: DeploymentRolesFragment; launch: unknown field "roles"',
+          },
+        },
+      })
+    );
+    for (const { set, features, refusal } of [
+      {
+        set: "twelve",
+        features: { SKILL_SCENARIOS_LABEL_FEATURES: "", SKILL_SCENARIOS_SOURCE_FEATURES: "" },
+        refusal:
+          "SKILL_SCENARIOS_LABEL_FEATURES is unset: a run requires its label's features record",
+      },
+      {
+        set: "twelve",
+        features: { SKILL_SCENARIOS_LABEL_FEATURES: label, SKILL_SCENARIOS_SOURCE_FEATURES: "" },
+        refusal:
+          "SKILL_SCENARIOS_SOURCE_FEATURES is unset: applicability requires the original source head before controls",
+      },
+      {
+        set: "b3",
+        features: {
+          SKILL_SCENARIOS_LABEL_FEATURES: label,
+          SKILL_SCENARIOS_SOURCE_FEATURES: unlaunched,
+        },
+        refusal: 'set b3 not run: roles present, but launch refuses the field "roles"',
+      },
+    ]) {
+      const R = fresh("run");
+      const bundle = path.join(fresh("bundle"), "infra6680.json");
+      writeFileSync(bundle, bundleOf(origin.commit, { served: origin.commit }), { mode: 0o600 });
+      const went = path.join(fresh("went"), "went");
+      const entry = { ...CHILD, set, served: { ...CHILD.served, commit: origin.commit } };
+      const result = run(
+        { ...SCRIPT_RUN, part: `owner-cases-run.ts run, set ${set}` },
+        [
+          process.execPath,
+          path.join(scenarios, "owner-cases-run.ts"),
+          "run",
+          bundle,
+          R,
+          JSON.stringify(entry),
+          "h",
+          "claude",
+          "--",
+          "touch",
+          went,
+        ],
+        {
+          TMPDIR: fresh("tmp"),
+          SKILL_SCENARIOS_OWNER_CASES_ORIGIN: origin.dir,
+          SKILL_SCENARIOS_DISPATCH_BLOCKS: program,
+          ...features,
+        }
+      );
+      expect({
+        set,
+        code: result.code,
+        error: result.stderr.trim().split("\n").at(-1),
+        session: existsSync(went),
+        replay: existsSync(path.join(R, "case")),
+        caseJson: existsSync(path.join(R, "case.json")),
+      }).toEqual({
+        set,
+        code: 1,
+        error: `skill-scenarios: owner-cases-run.ts: ${refusal}`,
+        session: false,
+        replay: false,
+        caseJson: false,
+      });
+    }
   });
 
   // Catches: a call of the replay's Dispatch parser that fails (here a signal kills it, as an OOM
@@ -998,8 +1142,9 @@ describe("scored-job.sh owner-cases", () => {
   /** A repository holding a copy of scored-job.sh beside a planted rig.sh, a label checkout that
    * holds the arms' manifests, and a planted bun on PATH that answers `install`, `owner-cases.ts
    * cases` (infra5690 of the twelve, infra6161 of b2), `owner-cases.ts arm` (with this checkout's
-   * owner-cases.ts) and score.ts. The planted rig.sh records each call and the case variable it was
-   * handed. */
+   * owner-cases.ts) and score.ts. The planted rig.sh records each call, and the case variable, the
+   * source head's feature record and the label texts' directory each batch was handed. A Job
+   * starts with no feature record of its own: both variables are empty. */
   function plantedJob() {
     const repo = fresh("job-repo");
     const here = path.join(repo, "packages/pi-legion/scripts/skill-scenarios");
@@ -1011,8 +1156,15 @@ describe("scored-job.sh owner-cases", () => {
 work=$SKILL_SCENARIOS_WORK
 printf '%s\n' "$*" >>"$work/rig-calls"
 case $1 in
-batch-scored) printf '%s %s\n' "$SKILL_SCENARIOS_OWNER_CASES_CASE" "$4" >>"$work/rig-cases" ;;
-label-tree) mkdir -p "$work/label-trees/$2/tree" ;;
+batch-scored)
+  printf '%s %s\n' "$SKILL_SCENARIOS_OWNER_CASES_CASE" "$4" >>"$work/rig-cases"
+  printf '%s %s\n' "$SKILL_SCENARIOS_SOURCE_FEATURES" "$SKILL_SCENARIOS_TEXTS_BIN" >>"$work/rig-features"
+  ;;
+label-tree)
+  mkdir -p "$work/label-trees/$2/tree"
+  if [ "$2" = head ]; then cp -a "$SKILL_SCENARIOS_LABEL_CHECKOUT/." "$work/label-trees/$2/tree/"; fi
+  ;;
+source-features) cp '${featuresFile()}' "$work/source-features.json" ;;
 cell) echo "cell owner-cases $3 $4: 1 launches, 1 of them ended on a gateway 429; 0 scored, 1 rig errors, count $5; verdict UNKNOWN: 0 scored runs of $5" ;;
 esac
 `
@@ -1062,6 +1214,8 @@ esac
           SKILL_SCENARIOS_LABEL_CHECKOUT: label.dir,
           SKILL_SCENARIOS_OWNER_CASES_BUNDLES: fresh("bundles"),
           SKILL_SCENARIOS_OWNER_CASES_GUIDANCE: guidance,
+          SKILL_SCENARIOS_LABEL_FEATURES: "",
+          SKILL_SCENARIOS_SOURCE_FEATURES: "",
           ...env,
         }
       );
@@ -1071,6 +1225,7 @@ esac
         ...result,
         calls: read("rig-calls"),
         cases: read("rig-cases"),
+        features: read("rig-features"),
         counts: read("score-counts"),
         work,
       };
@@ -1080,13 +1235,32 @@ esac
 
   // Catches: a Job that runs arm d on a case of b2, which takes none, a `--case <case>-<family>`
   // that runs an arm its group does not, a label tree built from the rig's checkout's manifests in
-  // place of the label checkout's or from a commit the rig's checkout does not hold, and a guided
-  // arm started with no guidance.
+  // place of the label checkout's or from a commit the rig's checkout does not hold, a guided arm
+  // started with no guidance, and a Job, of every label or of controls alone, that reads the
+  // original source head's features after a control's tree is made, or never, or hands a batch
+  // another record or another texts directory than the ones it read them into.
   test("scored-job.sh owner-cases selects each arm of the group that the case's set takes, and builds each label from the label checkout", () => {
     const { repo, label, job } = plantedJob();
     const files = path.join(label.dir, "packages/pi-legion/scripts/skill-scenarios");
+    /** Whether a Job's recorded rig calls hold head's tree, the read of its features in that tree
+     *  and ctl-e's tree, each at an index of at least 0, and whether they come in that order. */
+    const sourceFirst = ({ calls, work }: { calls: string; work: string }) => {
+      const lines = calls.split("\n");
+      const at = [
+        `label-tree head ${label.commit} -`,
+        `source-features ${work}/label-trees/head/tree`,
+        `label-tree ctl-e ${label.commit} ${files}/controls/owner-cases-E.txt ${files}`,
+      ].map((call) => lines.indexOf(call));
+      return { found: at.map((place) => place >= 0), ordered: at[0] < at[1] && at[1] < at[2] };
+    };
+    /** What each of a Job's N batches was handed: the record source-features wrote, and the one
+     *  texts directory it built head's binaries in. */
+    const handed = (work: string, n: number) =>
+      `${work}/source-features.json ${work}/label-texts\n`.repeat(n);
     const all = job(["owner-cases", "all", "--case", "infra6161-claude"]);
     expect({ code: all.code, stderr: all.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(sourceFirst(all)).toEqual({ found: [true, true, true], ordered: true });
+    expect(all.features).toBe(handed(all.work, 3));
     expect(all.cases).toBe(
       "infra6161-h-claude head\ninfra6161-n-claude head\ninfra6161-e-claude ctl-e\n"
     );
@@ -1134,6 +1308,9 @@ esac
       code: 0,
       cases: "infra6161-e-claude ctl-e\n",
     });
+    // A Job of controls alone reads the original source head's features first too (the header).
+    expect(sourceFirst(controls)).toEqual({ found: [true, true, true], ordered: true });
+    expect(controls.features).toBe(handed(controls.work, 1));
     // A --count above the runs a run case's arm takes is refused before anything starts: the
     // arm's cells would drop the runs above it.
     const above = job(["owner-cases", "controls", "--case", "infra5690-gpt", "--count", "3"]);

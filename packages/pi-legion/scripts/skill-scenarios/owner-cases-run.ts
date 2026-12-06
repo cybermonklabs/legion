@@ -12,12 +12,13 @@
 //     parser at the commit production Dispatch served at the turn's start, the entry's
 //     `served.commit`, which the bundle names as `world.served`. It reads the bundle and removes it
 //     before anything else, and refuses a bundle that lacks either opt-in a run of the scenario
-//     needs (optInsLacked) or that gives other facts than the entry (entryDifferences). Once the
-//     session ends it writes <run dir>/case.json (caseRecord) and <run dir>/captured-reads.json
-//     (planning-capture.ts capturedReads), which the run's agent so never sees. A fault of the
-//     replay's Dispatch stand-in, a call of its parser that fails among them, ends the session at
-//     once and fails the run naming the call and the error (rebuild.ts runStagedCase), with no
-//     case.json, so no score takes it.
+//     needs (optInsLacked) or that gives other facts than the entry (entryDifferences), and a case
+//     whose set the original source head's features do not run (owner-cases.ts ownerCasesSet).
+//     Once the session ends it writes <run dir>/case.json (caseRecord) and
+//     <run dir>/captured-reads.json (planning-capture.ts capturedReads), which the run's agent so
+//     never sees. A fault of the replay's Dispatch stand-in, a call of its parser that fails among
+//     them, ends the session at once and fails the run naming the call and the error (rebuild.ts
+//     runStagedCase), with no case.json, so no score takes it.
 //     SKILL_SCENARIOS_OWNER_CASES_ORIGIN, when set, is a git repository the case's commit and its
 //     served commit are fetched from in place of github.com/cybermonklabs/legion, runStagedCase's
 //     own: a test's or a pod's own copy.
@@ -27,6 +28,12 @@
 //     SKILL_SCENARIOS_DISPATCH_BLOCKS, when set, is that parser already built, in place of the one
 //     runStagedCase builds in the case's checkout: a test's, whose checkout holds no envoy module.
 //     runStagedCase refuses it where it names another commit than the one the run asks for.
+//     SKILL_SCENARIOS_LABEL_FEATURES, required, is the run's label's feature record
+//     (label-features.ts, LabelFeatures): its profile's features.json (owner-cases.sh
+//     run_owner_cases).
+//     SKILL_SCENARIOS_SOURCE_FEATURES, required, is the original source head's record, read before
+//     any control's tree is made (scored-job.sh owner_cases_prepare): the sets a run takes are
+//     derived from it alone, so a control's own record never disables them.
 //   bun owner-cases-run.ts gateway-429 <run dir>
 //     Prints the model error the run's transcript ended a turn on, when that error is a 429, and
 //     nothing otherwise (gateway429).
@@ -37,9 +44,11 @@
 // scored_attempt names a rig error by. A session that fails prints its own reason, and this tool
 // then prints `owner-cases-run.ts: the owner's session exited <n>`, which leaves that reason the
 // last line of the kind. `run` alone loads the replay (rebuild.ts, rebuild-case.ts,
-// planning-capture.ts): `gateway-429` reads a transcript, once for each run of a cell.
+// planning-capture.ts) and the sets' rules (owner-cases.ts): `gateway-429` reads a transcript, once
+// for each run of a cell.
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { LabelFeatures } from "./label-features-contracts";
 import { OwnerCase, OwnerCasesRun } from "./owner-cases-contracts";
 import type { Environment } from "./rebuild";
 import type { StagedCase } from "./rebuild-case";
@@ -67,14 +76,17 @@ const REPLAY_VARIABLES = {
  * set, the run's arm and family, the turn's start, the commit the case is rebuilt at, what the
  * rebuild names of the replay's Dispatch parser (scored-runs-contracts.ts ParserBuilt: the commit
  * it was built from, the form of its glue, the form of its docs glue and what that commit's api
- * and model packages declare, ParserDeclarations), and the one fact the rebuilt case changed, null
- * for a case that changed none. */
+ * and model packages declare, ParserDeclarations), the run's label's feature record and the
+ * original source head's (label-features-contracts.ts RunFeatures), and the one fact the rebuilt
+ * case changed, null for a case that changed none. */
 function caseRecord(
   kase: OwnerCase,
   bundle: StagedCase,
   arm: string,
   family: string,
-  built: ParserBuilt | undefined
+  built: ParserBuilt | undefined,
+  label: LabelFeatures,
+  sourceFeatures: LabelFeatures
 ): OwnerCasesRun {
   return OwnerCasesRun.parse({
     id: kase.case,
@@ -86,6 +98,8 @@ function caseRecord(
     at: bundle.at,
     commit: bundle.commit,
     ...built,
+    ...label,
+    sourceFeatures,
     fact: bundle.world.fact ?? null,
   });
 }
@@ -153,6 +167,15 @@ function entryDifferences(
   ];
 }
 
+/** The feature record (label-features-contracts.ts LabelFeatures) in the file that `variable`
+ * names, SKILL_SCENARIOS_LABEL_FEATURES or SKILL_SCENARIOS_SOURCE_FEATURES (the header): refused,
+ * with `need` after the variable's name, when the variable is unset or empty. */
+async function featuresNamed(variable: string, need: string): Promise<LabelFeatures> {
+  const file = process.env[variable];
+  if (!file) throw new Refusal(`${variable} is unset: ${need}`);
+  return LabelFeatures.parse(JSON.parse(await readFile(file, "utf8")));
+}
+
 /** Runs the owner's session, `command`, as the replay's launcher: this process's environment and
  * the replay's values (REPLAY_VARIABLES). The replay's bin, the first entry of its PATH, holds its
  * gh stand-in. `signal`, the replay's stop at a fault of its Dispatch stand-in (rebuild.ts
@@ -201,6 +224,7 @@ async function runCase(
     { gitEnvironment },
     { openDispatchBlocks },
     { parseInstant },
+    { ownerCasesSet },
   ] = await Promise.all([
     import("./rebuild"),
     import("./rebuild-case"),
@@ -208,6 +232,7 @@ async function runCase(
     import("./case-patch"),
     import("./dispatch-blocks"),
     import("./production-dispatch"),
+    import("./owner-cases"),
   ]);
   const bundle = StagedCase.parse(JSON.parse(text));
   const lacked = optInsLacked(bundle);
@@ -225,6 +250,16 @@ async function runCase(
     throw new Refusal(
       `the staged case of ${kase.case} differs from its entry of the case list: ${differ.join("; ")}`
     );
+  const label = await featuresNamed(
+    "SKILL_SCENARIOS_LABEL_FEATURES",
+    "a run requires its label's features record"
+  );
+  const sourceFeatures = await featuresNamed(
+    "SKILL_SCENARIOS_SOURCE_FEATURES",
+    "applicability requires the original source head before controls"
+  );
+  const set = ownerCasesSet(sourceFeatures.features, kase.set);
+  if (set.outcome === "not run") throw new Refusal(`set ${kase.set} not run: ${set.reason}`);
   // SKILL_SCENARIOS_OWNER_CASES_ORIGIN (the header) is a local repository, which git reads with the
   // file protocol; unset, runStagedCase fetches from GitHub.
   const origin = process.env.SKILL_SCENARIOS_OWNER_CASES_ORIGIN;
@@ -251,7 +286,7 @@ async function runCase(
   const json = (value: unknown) => `${JSON.stringify(value)}\n`;
   await writeFile(
     path.join(runDir, "case.json"),
-    json(caseRecord(kase, bundle, arm, family, parserRecord))
+    json(caseRecord(kase, bundle, arm, family, parserRecord, label, sourceFeatures))
   );
   await writeFile(path.join(runDir, "captured-reads.json"), json(capturedReads(bundle)));
 }

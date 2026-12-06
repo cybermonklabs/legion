@@ -57,8 +57,8 @@ import {
 } from "./dispatch-blocks-environment";
 import { withGoOverlay } from "./go-overlay";
 import { parsedJson } from "./json-text";
+import { commitId } from "./record-values";
 import {
-  commitId,
   ParserDeclarations,
   type ParserDocsGlue,
   type ParserGlue,

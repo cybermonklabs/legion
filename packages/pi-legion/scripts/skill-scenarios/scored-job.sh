@@ -64,9 +64,11 @@
 # the batch starts no container, and its Oh My Pi (LEGION_TEST_OMP) as SKILL_SCENARIOS_OMP, each
 # unless the variable of the rig's own is set; for owner-walk, the capture of a real plans read at
 # the label checkout (rig.sh plans-capture), whose answer every run's proxy serves, its keys mapped
-# to the run's, and for owner-cases, the label checkout's objects; each label's tree, a tree's `bun
-# install --frozen-lockfile`, and its profile; each case's batch; then the rows, the reach lines
-# and the cells.
+# to the run's, and for owner-cases, the label checkout's objects, then head's tree and its feature
+# record (rig.sh source-features), read before any control's tree exists and given to every arm as
+# SKILL_SCENARIOS_SOURCE_FEATURES, in a Job of controls alone too; each label's tree, a tree's `bun
+# install --frozen-lockfile`, and its profile; each case's batch; then the rows, the reach lines and
+# the cells.
 #
 # The model: SKILL_SCENARIOS_MODEL=standin runs every turn on the model stand-in (model-standin.ts).
 # Without it, the gateway, through Oh My Pi's built-in provider of the family, on a provider file
@@ -308,7 +310,10 @@ owner_cases_inputs() {
   done
 }
 # The label checkout's commit, whose objects every label tree, a worktree of this checkout, needs,
-# and the directory its manifests name their files from.
+# and the directory its manifests name their files from; then head's tree, the commit as it is, and
+# its features, read before any control's tree is made, so that a control's removed text never
+# decides which sets the source head requires (rig.sh source-features). Every label's binaries
+# then share one directory, SKILL_SCENARIOS_TEXTS_BIN, so head's tree is built once.
 owner_cases_prepare() {
   label_files=$checkout/packages/pi-legion/scripts/skill-scenarios
   if [ "$checkout" != "$root" ]; then
@@ -316,11 +321,18 @@ owner_cases_prepare() {
     git -C "$root" fetch --quiet --no-tags "$checkout" HEAD ||
       refuse "git fetch of the label checkout $checkout's HEAD into $root failed"
   fi
+  # Read the original source head's features before any control is applied, a control that
+  # removes an enabling sentence among them.
+  bash "$rig" label-tree head "$commit" -
+  local source_checkout=$SKILL_SCENARIOS_WORK/label-trees/head/tree
+  export SKILL_SCENARIOS_TEXTS_BIN=$SKILL_SCENARIOS_WORK/label-texts
+  bash "$rig" source-features "$source_checkout"
+  export SKILL_SCENARIOS_SOURCE_FEATURES=$SKILL_SCENARIOS_WORK/source-features.json
 }
-# head's tree applies no manifest.
+# head's tree, which applies no manifest, was made in owner_cases_prepare.
 owner_cases_tree() {
   case $1 in
-  head) bash "$rig" label-tree head "$commit" - ;;
+  head) : ;;
   ctl-d) bash "$rig" label-tree ctl-d "$commit" "$label_files/controls/owner-cases-D.txt" "$label_files" ;;
   ctl-e) bash "$rig" label-tree ctl-e "$commit" "$label_files/controls/owner-cases-E.txt" "$label_files" ;;
   esac

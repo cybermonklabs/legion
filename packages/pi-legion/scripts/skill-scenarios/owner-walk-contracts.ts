@@ -8,15 +8,8 @@
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { z } from "zod";
 import { PlanTask } from "./plan-tasks";
-import {
-  commitId,
-  issueKey,
-  jsonObject,
-  nonEmpty,
-  OWNER_WALK_KINDS,
-  positive,
-  RecordedPlan,
-} from "./scored-runs-contracts";
+import { commitId, issueKey, nonEmpty } from "./record-values";
+import { jsonObject, OWNER_WALK_KINDS, positive, RecordedPlan } from "./scored-runs-contracts";
 
 /** `seed.ts owner-walk`'s fixture (`fixture.json`): the world's issues as the run's Dispatch
  * holds them, E1's record, and the recorded plans' issues with their run keys. `owner` is the

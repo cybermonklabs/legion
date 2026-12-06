@@ -1,9 +1,20 @@
 import { expect, test } from "bun:test";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { failingStep, KEY_STEPS } from "./tree-key-fixtures";
 
 // label-texts.sh is the one entry the rig calls in a label's checkout. Each row copies it into a
 // label of its own, a directory laid out as a checkout, so the row decides what that label holds.
@@ -196,4 +207,119 @@ test("build compiles into RIG_TEXTS_BIN and leaves the label's checkout as it wa
   expect(unset.status).toBe(2);
   expect(unset.stderr).toContain("RIG_TEXTS_BIN is unset");
   expect(existsSync(insideDir)).toBe(false);
+});
+
+// Catches: a tree key whose git step or hash failed and that still names binaries. bash runs a
+// command substitution without set -e, and build and each verb run tree_key in one: unchecked, a
+// failed status gave the clean commit's key, a failed diff or untracked listing the key of part of
+// the changes, and a failed hash `<commit>-`, so build compiled under another tree's key and a verb
+// ran whatever binary that key held. The label has a changed tracked file and an untracked one, so
+// the diff and the listing both count. The controls: with no failing step, build compiles under
+// exactly the commit and the digest of those changes, and world runs the binary held there, which
+// is the same planted binary held under the clean commit's key and under `<commit>-`.
+test("a tree key whose git step or hash fails builds nothing and runs no binary, and a whole key builds and runs", () => {
+  requireHostTools("bash", "git", "sha256sum", "xargs");
+  const { label, script, env } = bareLabel();
+  for (const [pkg, file] of tests) {
+    const dir = path.join(label, "packages", "daemon", "internal", pkg);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, file), `package ${pkg}\n`);
+  }
+  const identity = ["-c", "user.name=Label Test", "-c", "user.email=label@example.invalid"];
+  const git = (...args: string[]) => {
+    const ran = run(label, env, "git", ...identity, ...args);
+    if (ran.status !== 0) throw new Error(`git ${args.join(" ")}: ${ran.status} ${ran.stderr}`);
+    return ran.stdout;
+  };
+  git("-c", "init.defaultBranch=main", "init", "-q");
+  git("add", "-A");
+  git("commit", "-qm", "label");
+  const commit = git("rev-parse", "HEAD").trim();
+  writeFileSync(
+    path.join(label, "packages", "daemon", "internal", "workflow", "rig_world_test.go"),
+    "package workflow\n\n// changed\n"
+  );
+  writeFileSync(path.join(label, "untracked.txt"), "untracked\n");
+  // The key tree_key gave before its steps were checked: the commit, then the first 12 hex of the
+  // sha256 of the diff and the untracked files' sha256sum lines, trailing newlines removed.
+  const untracked = createHash("sha256")
+    .update(readFileSync(path.join(label, "untracked.txt")))
+    .digest("hex");
+  const changes = `${git("diff", "HEAD", "--binary")}${untracked}  untracked.txt\n`.replace(
+    /\n+$/,
+    ""
+  );
+  const key = `${commit}-${createHash("sha256").update(changes).digest("hex").slice(0, 12)}`;
+  const tools = directory("go");
+  writeFileSync(path.join(tools, "go"), GO, { mode: 0o755 });
+  // Not made yet: a key that fails makes nothing under RIG_TEXTS_BIN, not even the directory.
+  const texts = path.join(directory("texts"), "bin");
+  const held = directory("held");
+  const ran = path.join(directory("ran"), "ran.log");
+  for (const at of [commit, `${commit}-`, key]) {
+    mkdirSync(path.join(held, at));
+    writeFileSync(
+      path.join(held, at, "workflow.test"),
+      `#!/bin/sh\necho '${at}' >>'${ran}'\necho '{}' >"$RIG_TEXTS_ANSWER"\necho '--- PASS: TestRigWorld (0.00s)'\n`,
+      { mode: 0o755 }
+    );
+  }
+  const request = path.join(directory("request"), "world-request.json");
+  writeFileSync(request, "{}\n");
+  const answer = path.join(path.dirname(request), "world-answer.json");
+
+  for (const step of KEY_STEPS) {
+    const failing = `${failingStep(directory, step)}:${tools}:${env.PATH ?? ""}`;
+    const built = run(
+      label,
+      { ...env, PATH: failing, RIG_TEXTS_BIN: texts },
+      "bash",
+      script,
+      "build"
+    );
+    expect({
+      step,
+      status: built.status,
+      planted: built.stderr.includes(`${step}: planted failure`),
+    }).toEqual({ step, status: 1, planted: true });
+    expect({ step, made: existsSync(texts) }).toEqual({ step, made: false });
+    const world = run(
+      label,
+      { ...env, PATH: failing, RIG_TEXTS_BIN: held },
+      "bash",
+      script,
+      "world",
+      request,
+      answer
+    );
+    expect({
+      step,
+      status: world.status,
+      ran: existsSync(ran),
+      answered: existsSync(answer),
+    }).toEqual({ step, status: 1, ran: false, answered: false });
+  }
+
+  const whole = { ...env, PATH: `${tools}:${env.PATH ?? ""}` };
+  const built = run(label, { ...whole, RIG_TEXTS_BIN: texts }, "bash", script, "build");
+  expect({ status: built.status, stderr: built.status === 0 ? "" : built.stderr }).toEqual({
+    status: 0,
+    stderr: "",
+  });
+  expect(readdirSync(texts)).toEqual([key]);
+  expect(existsSync(path.join(texts, key, "built"))).toBe(true);
+  const world = run(
+    label,
+    { ...whole, RIG_TEXTS_BIN: held },
+    "bash",
+    script,
+    "world",
+    request,
+    answer
+  );
+  expect({ status: world.status, stderr: world.status === 0 ? "" : world.stderr }).toEqual({
+    status: 0,
+    stderr: "",
+  });
+  expect(readFileSync(ran, "utf8")).toBe(`${key}\n`);
 });

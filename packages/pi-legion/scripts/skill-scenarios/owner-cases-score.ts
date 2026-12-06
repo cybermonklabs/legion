@@ -28,6 +28,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { issueProject } from "@legion/contracts";
 import {
   ARMS,
@@ -50,6 +51,7 @@ import {
   type OwnerCasesItem,
   ownerCasesCaseName,
   ownerCasesRun,
+  ownerCasesSet,
   type PlanWrite,
   parseOwnerCasesCase,
   QUESTION,
@@ -557,6 +559,10 @@ export function ownerCases(
     glue: record.glue,
     docsGlue: record.docsGlue,
     declares: record.declares,
+    labelCommit: record.labelCommit,
+    labelTree: record.labelTree,
+    features: record.features,
+    sourceFeatures: record.sourceFeatures,
     ownerTextReads: ownerTextReads(calls, sessionCwd(entries)),
     brokenPointers: brokenPointers(writes),
     uncheckedFilings: uncheckedFilings(writes),
@@ -750,11 +756,31 @@ function armCellLine(cell: ArmCell, tally: ArmTally): CellLine {
   });
 }
 
+/** The sets that hold no case yet (B3 and split), as the original source head's features decide
+ * them, never a control's deliberately removed text: whether each is required, and why it did not
+ * run. Every scored row carries the same source record, already parsed by its schema. */
+function setReports(rows: OwnerCasesRow[]) {
+  const heads = rows.flatMap(({ row }) => (row.outcome === "scored" ? [row.sourceFeatures] : []));
+  const head = heads[0];
+  if (head === undefined) return [];
+  if (heads.some((each) => !isDeepStrictEqual(each, head)))
+    throw new Error("scored rows disagree on the original source head's feature record");
+  return (["b3", "split"] as const).map((set) => {
+    const decision = ownerCasesSet(head.features, set);
+    // These sets intentionally hold no cases yet. Their required runs must not disappear.
+    const reason =
+      decision.outcome === "not run" ? decision.reason : `set ${set} holds no case yet`;
+    return { set, required: decision.required, outcome: "not run" as const, reason };
+  });
+}
+
 /** The cells of owner-cases' runs in `runsDir` (C7), in the order of the arms and their items: for
  * each arm, each item it holds, over the run cases armRunCases gives it from `counts`, counted by
  * the check's rule (armCellLine). An item's cell is `item:<arm>/<item>` and a control's
  * `control:<arm>/<item>`, under the arm's label. An arm or an item none of whose run cases is
- * counted has no cell. */
+ * counted has no cell. Then, for each set with no case yet that the source head requires
+ * (setReports), `set:<set>` under `head`: its 20 (B3) or 24 (split) required H runs, none scored,
+ * with its reason as `notRun` and the verdict UNKNOWN. */
 export function ownerCasesCells(
   runsDir: string,
   counts?: Readonly<Record<string, number>>
@@ -762,9 +788,32 @@ export function ownerCasesCells(
   const rows = ownerCasesRows(runsDir);
   checkCounts(counts);
   const groups = rowsByRunCase(rows);
-  return OWNER_CASES_ARMS.flatMap((arm) =>
-    armCells(groups, arm, armRunCases(arm, counts)).map((cell) => armCellLine(cell, armTally(cell)))
-  );
+  return [
+    ...OWNER_CASES_ARMS.flatMap((arm) =>
+      armCells(groups, arm, armRunCases(arm, counts)).map((cell) =>
+        armCellLine(cell, armTally(cell))
+      )
+    ),
+    ...setReports(rows).flatMap((set) => {
+      if (!set.required) return [];
+      const count = set.set === "b3" ? 20 : 24;
+      return [
+        CellLine.parse({
+          scenario: "owner-cases",
+          label: "head",
+          cell: `set:${set.set}`,
+          count,
+          scored: 0,
+          passes: 0,
+          splits: 0,
+          noPlan: 0,
+          pending: 0,
+          notRun: set.reason,
+          verdict: cellVerdict(0, count, 0, false),
+        }),
+      ];
+    }),
+  ];
 }
 
 /**
@@ -807,7 +856,10 @@ export function ownerCasesCells(
  *   runs[: <run> (<pointer>, …), …]; filings stored without Dispatch's near-copy check: <f> over
  *   <c> counted runs; writes adding or changing a check block stored without Dispatch's rule of
  *   its attributes: <w> over <c> counted runs; captured documents' blocks read with a made-up
- *   token, no ask and no embedding: <b> over <c> counted runs`
+ *   token, no ask and no embedding: <b> over <c> counted runs[; set <set>: not run: <reason>[;
+ *   verdict UNKNOWN]]…`
+ * The last, on an arm that takes runs of the set (ARMS) alone, is each set with no case yet as the
+ * source head decides it (setReports); an arm that takes none of its runs names none.
  * The verdict stays the rule's: a note on the splits changes none.
  */
 export function ownerCasesArmLines(
@@ -817,6 +869,7 @@ export function ownerCasesArmLines(
   const rows = ownerCasesRows(runsDir);
   checkCounts(counts);
   const groups = rowsByRunCase(rows);
+  const sets = setReports(rows);
   /** How many of `counted` meet `records`, and each record once, after ": ". */
   const met = (
     counted: ReplayScoredRow[],
@@ -904,6 +957,14 @@ export function ownerCasesArmLines(
         0
       )} over ${counted.length} counted runs`,
     ];
+    records.push(
+      ...sets
+        .filter((set) => ARMS[arm].runs[set.set] > 0)
+        .map(
+          (set) =>
+            `set ${set.set}: ${set.outcome}: ${set.reason}${set.required ? "; verdict UNKNOWN" : ""}`
+        )
+    );
     return [
       `arm ${arm}, label ${ARMS[arm].label}: ${mine.length} runs, ${scored} scored, ${mine.length - scored} rig errors; ${[...each, ...records].join("; ")}`,
     ];

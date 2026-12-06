@@ -44,6 +44,10 @@ interface ScoredFacts {
    * (rig.sh name_gateway_429), and the lines of its cells count the launches that did
    * (gateway_429_count). */
   readonly gateway429: boolean;
+  /** Whether `rig.sh batch-scored` reads each label's feature record once its texts are built
+   * (label-features.ts, rig.sh read_label_features), which a run of it takes (owner-cases.sh
+   * run_owner_cases). */
+  readonly labelFeatures: boolean;
   /** Whether two blind panels judge its judged clauses, so a clause of its run can be split, and
    * its cells count their split runs (scored-runs-contracts.ts ScoredRow, CellLine). */
   readonly panels: boolean;
@@ -75,6 +79,7 @@ export const SCORED = {
     group: "form",
     arms: false,
     gateway429: false,
+    labelFeatures: false,
     panels: false,
     replay: false,
     timedCalls: false,
@@ -91,6 +96,7 @@ export const SCORED = {
     group: "arm",
     arms: true,
     gateway429: true,
+    labelFeatures: true,
     panels: true,
     replay: true,
     timedCalls: false,
@@ -107,6 +113,7 @@ export const SCORED = {
     group: null,
     arms: false,
     gateway429: false,
+    labelFeatures: false,
     panels: false,
     replay: false,
     timedCalls: true,
@@ -146,6 +153,7 @@ const FACTS = [
   "group",
   "arms",
   "gateway429",
+  "labelFeatures",
   "job",
 ] as const satisfies readonly (keyof ScoredFacts)[];
 type ShellFact = (typeof FACTS)[number];

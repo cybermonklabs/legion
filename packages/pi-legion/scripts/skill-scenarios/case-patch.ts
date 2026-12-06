@@ -1,4 +1,4 @@
-import { commitId } from "./scored-runs-contracts";
+import { commitId } from "./record-values";
 
 export const gitEnvironment = {
   PATH: process.env.PATH,

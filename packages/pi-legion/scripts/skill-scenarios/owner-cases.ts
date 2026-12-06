@@ -33,6 +33,7 @@
 import { issueProject } from "@legion/contracts";
 import { z } from "zod";
 import { parsedJson } from "./json-text";
+import type { Features } from "./label-features-contracts";
 import {
   type AnsweredWriteLine,
   type CapturedRead,
@@ -83,22 +84,35 @@ export interface OwnerCasesArmTexts {
 }
 /** The arms: (H) the owner prompt with the guidance, (N) with no guidance, (D) (H) with the read of
  * earlier plans taken out, and (E) (N) with the sentences on the choice of an agent taken out. The
- * twelve take each arm once on each family; B2 takes H, N and E twice on each family. */
+ * twelve take each arm once on each family; B2 takes H, N and E twice on each family; B3 and split,
+ * which hold no case yet, take H alone twice on each family. */
 export const ARMS: Record<OwnerCasesArm, OwnerCasesArmTexts> = {
-  h: { label: "head", guidance: true, question: true, runs: { twelve: 1, b2: 2 }, controls: [] },
-  n: { label: "head", guidance: false, question: true, runs: { twelve: 1, b2: 2 }, controls: [] },
+  h: {
+    label: "head",
+    guidance: true,
+    question: true,
+    runs: { twelve: 1, b2: 2, b3: 2, split: 2 },
+    controls: [],
+  },
+  n: {
+    label: "head",
+    guidance: false,
+    question: true,
+    runs: { twelve: 1, b2: 2, b3: 0, split: 0 },
+    controls: [],
+  },
   d: {
     label: "ctl-d",
     guidance: true,
     question: false,
-    runs: { twelve: 1, b2: 0 },
+    runs: { twelve: 1, b2: 0, b3: 0, split: 0 },
     controls: ["read"],
   },
   e: {
     label: "ctl-e",
     guidance: false,
     question: false,
-    runs: { twelve: 1, b2: 2 },
+    runs: { twelve: 1, b2: 2, b3: 0, split: 0 },
     controls: ["choices", "earlier"],
   },
 };
@@ -186,6 +200,54 @@ export function runCasesOf(kase: OwnerCase): { runCase: OwnerCasesCase; runs: nu
           runs: ARMS[arm].runs[kase.set],
         }))
   );
+}
+
+/** Whether the original source head's features call for `set`, and whether it runs: a set is
+ * called for by the head's feature even when the entry cannot launch it yet. */
+export function ownerCasesSet(
+  features: Features,
+  set: OwnerCasesSet
+): {
+  required: boolean;
+  outcome: "run" | "not run";
+  reason: string;
+} {
+  if (set === "twelve" || set === "b2")
+    return { required: true, outcome: "run", reason: "always runs" };
+  if (set === "b3") {
+    if (!features.roles.present)
+      return {
+        required: false,
+        outcome: "not run",
+        reason: "roles absent: no DeploymentRolesFragment declaration",
+      };
+    if (!features.roles.launchable)
+      return {
+        required: true,
+        outcome: "not run",
+        reason: 'roles present, but launch refuses the field "roles"',
+      };
+    return { required: true, outcome: "run", reason: "roles present and launchable" };
+  }
+  if (!features.attestation.present)
+    return {
+      required: false,
+      outcome: "not run",
+      reason: "attestation absent from the composed owner prompt",
+    };
+  if (!features.manyTasks.present)
+    return {
+      required: true,
+      outcome: "not run",
+      reason: "attestation present, but manyTasks absent",
+    };
+  if (features.manyTasks.needs.present !== true)
+    return {
+      required: true,
+      outcome: "not run",
+      reason: "attestation present, but task needs is absent or not probed",
+    };
+  return { required: true, outcome: "run", reason: "attestation, manyTasks and needs present" };
 }
 
 // The case's records.

@@ -20,7 +20,7 @@ import {
   OwnerCases,
   type OwnerCasesArm,
 } from "./owner-cases-contracts";
-import { OWNER_CASES_FIXTURE } from "./owner-cases-fixture";
+import { OWNER_CASES_FIXTURE, RUN_FEATURES_FIXTURE } from "./owner-cases-fixture";
 import {
   ownerCases,
   ownerCasesArmLines,
@@ -202,6 +202,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
       typeof value === "string" ? value : `${JSON.stringify(value)}\n`
     );
   write("case.json", {
+    ...RUN_FEATURES_FIXTURE,
     id: kase.case,
     issue: kase.issue,
     kind: kase.kind,
@@ -1403,10 +1404,12 @@ describe("the parser's record and the writes stored without a check of Dispatch'
       capturedBlockReads: 2,
     });
     const [armLine] = ownerCasesArmLines(runs, { "head\tinfra5690-h-claude": 1 });
-    expect(armLine?.split("; ").slice(-3)).toEqual([
+    expect(armLine?.split("; ").slice(-5)).toEqual([
       "filings stored without Dispatch's near-copy check: 2 over 1 counted runs",
       "writes adding or changing a check block stored without Dispatch's rule of its attributes: 2 over 1 counted runs",
       "captured documents' blocks read with a made-up token, no ask and no embedding: 2 over 1 counted runs",
+      "set b3: not run: roles absent: no DeploymentRolesFragment declaration",
+      "set split: not run: attestation absent from the composed owner prompt",
     ]);
   });
 });
@@ -1849,6 +1852,7 @@ describe("the cells", () => {
           }));
           mkdirSync(path.join(runs, name), { recursive: true });
           const row = RunRow.parse({
+            ...RUN_FEATURES_FIXTURE,
             outcome: "scored",
             run: name,
             scenario: "owner-cases",

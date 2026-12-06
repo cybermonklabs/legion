@@ -32,6 +32,10 @@
 #                                                  the patch's lines alone (unpatch_holds)
 #   rig.sh plans-capture <checkout> <out dir>      the recorded answer of a real plans read at the
 #                                                  checkout, and its source (cmd_plans_capture)
+#   rig.sh source-features <checkout>              reads the original source head's features before
+#                                                  any control, using the batch's services for the
+#                                                  label's own tests; writes
+#                                                  <work>/source-features.json
 #   rig.sh batch-scored <scenario> <count> <label>...
 #                                                  starts the scratch services and runs each
 #                                                  label's cell of the case the scenario's case
@@ -385,6 +389,16 @@
 #   SKILL_SCENARIOS_OWNER_CASES_LIST  the case list, in place of worlds/owner-cases/cases.json
 #                                 (run-names.ts OWNER_CASES, owner_cases_entry): the tests' own,
 #                                 testdata/owner-cases.json, which packages/pi-legion/.env.test sets
+#   SKILL_SCENARIOS_TEXTS_BIN     the one directory label-texts.sh builds every tree's test binaries
+#                                 in, keyed by its commit and digest, in place of each label's own
+#                                 label-texts/ (load_label, cmd_source_features), so the original
+#                                 head read before the controls is not built again for `head`;
+#                                 scored-job.sh sets it
+#   SKILL_SCENARIOS_SOURCE_FEATURES  the original source head's feature record, which
+#                                 `source-features` writes before any control's tree exists: it
+#                                 alone decides every arm's sets (owner-cases.ts ownerCasesSet),
+#                                 and a control's run without it is refused (run_owner_cases);
+#                                 scored-job.sh sets it
 # For spec-writing and spec-rewrite:
 #   SKILL_SCENARIOS_SOURCE      `batch`: a directory name under $SKILL_SCENARIOS_WORK/sources
 #   SKILL_SCENARIOS_SUPERPOWERS `profile`: the superpowers plugin's directory; its writing-plans
@@ -630,9 +644,10 @@ label_dir() {
 # below reads. pin_sha256 is ARG OMP_SHA256 of the checkout's
 # packages/daemon/docker/worker.Dockerfile, the sha256 of the release archive pin names, which
 # rig_omp holds SKILL_SCENARIOS_OMP to; a label built before `profile` recorded it is refused.
-# RIG_TEXTS_BIN, the directory label-texts.sh builds the label's test binaries in, is the label's
-# own label-texts/, which every process of the label inherits: label_texts's calls and the daemon
-# stand-in's register_plan.
+# RIG_TEXTS_BIN, the directory label-texts.sh builds the label's test binaries in, is
+# SKILL_SCENARIOS_TEXTS_BIN where it is set, which every label shares (label-texts.sh keys each
+# tree's binaries by its commit and digest), else the label's own label-texts/. Every process of the
+# label inherits it: label_texts's calls and the daemon stand-in's register_plan.
 load_label() {
   P=$(label_dir "$1")
   [ -n "$P" ] && [ -f "$P/ready" ] || fail "no profile for label $1: run \`rig.sh profile $1 <checkout>\` first"
@@ -642,7 +657,7 @@ load_label() {
     fail "label $1 has no pin-sha256, the digest of the archive its .omp-pin names, which rig_omp holds SKILL_SCENARIOS_OMP to: remove $P and run \`rig.sh profile $1 <checkout>\` again"
   pin_sha256=$(<"$P/pin-sha256")
   profile=$(<"$P/profile")
-  export RIG_TEXTS_BIN=$P/label-texts
+  export RIG_TEXTS_BIN=${SKILL_SCENARIOS_TEXTS_BIN:-$P/label-texts}
   # AskGate holds its review's deadline 5 s under Oh My Pi's limit for one tool_call handler, and at
   # that limit's 30 s default a review of a long session often times out and its write posts
   # unreviewed (packages/pi-envoy/README.md, "The time limit"): an askgate run would then score the
@@ -3296,23 +3311,24 @@ decode_plans_answer() {
   mv "$partial" "$out"
 }
 
-# scored_scenario SCENARIO sets case_var, case_reader, run_command, cell_command, quota, arms and
-# gateway_429 to the facts of the scored scenario SCENARIO's row of scored-scenarios.ts SCORED
-# (`scored-scenarios.ts <scenario> <fact>...`): the variable that names a run's case, the function
-# that prints it (and fails for a case none of the scenario's, or one a run of which lacks an
-# input), the function that runs one run of it (cmd_run), the function that prints a case's cell
-# line, how a cell's runs that fill its count are counted (`scored`, each run whose row.json
-# outcome is scored, or `eligible`, `score.ts quota`'s count: scored_count, cmd_check_stored),
-# `yes` or `no` for whether its cells are each arm's with a line for each arm (`score.ts arms`),
-# and `yes` or `no` for whether its rig error rows and its cell lines name the gateway 429s its
-# runs ended on (name_gateway_429, gateway_429_count). It fails, naming the scored scenarios, for
-# one that is none, so no scored scenario takes another's facts, and for a row whose quota is
-# neither way, so none is counted by a way the rig does not have.
+# scored_scenario SCENARIO sets case_var, case_reader, run_command, cell_command, quota, arms,
+# gateway_429 and label_features to the facts of the scored scenario SCENARIO's row of
+# scored-scenarios.ts SCORED (`scored-scenarios.ts <scenario> <fact>...`): the variable that names a
+# run's case, the function that prints it (and fails for a case none of the scenario's, or one a
+# run of which lacks an input), the function that runs one run of it (cmd_run), the function that
+# prints a case's cell line, how a cell's runs that fill its count are counted (`scored`, each run
+# whose row.json outcome is scored, or `eligible`, `score.ts quota`'s count: scored_count,
+# cmd_check_stored), `yes` or `no` for whether its cells are each arm's with a line for each arm
+# (`score.ts arms`), `yes` or `no` for whether its rig error rows and its cell lines name the
+# gateway 429s its runs ended on (name_gateway_429, gateway_429_count), and `yes` or `no` for
+# whether cmd_batch_scored reads each label's feature record (read_label_features). It fails,
+# naming the scored scenarios, for one that is none, so no scored scenario takes another's facts,
+# and for a row whose quota is neither way, so none is counted by a way the rig does not have.
 scored_scenario() {
   local row
-  row=$(bun "$here/scored-scenarios.ts" "$1" caseVariable caseReader run cell quota arms gateway429 2>&1) ||
+  row=$(bun "$here/scored-scenarios.ts" "$1" caseVariable caseReader run cell quota arms gateway429 labelFeatures 2>&1) ||
     fail "$row"
-  read -r case_var case_reader run_command cell_command quota arms gateway_429 <<<"$row"
+  read -r case_var case_reader run_command cell_command quota arms gateway_429 label_features <<<"$row"
   case $quota in
   scored | eligible) ;;
   *) fail "$1's row of scored-scenarios.ts counts its quota by '$quota', which is neither scored nor eligible" ;;
@@ -3769,7 +3785,7 @@ cmd_check_stored() {
   local left=0 faulted=0 listed=0 unknown=0 uncovered=0 status cells shown cell counts clashing
   local nocount=0 clashed=0 surplus=0 unrun=0 scored_names
   local -A logged=() named=() conflict=() rowstored=() ran=() saw=() seen=() scored=() clash_key=()
-  local key outcome filled eligible case_var case_reader run_command cell_command quota arms gateway_429
+  local key outcome filled eligible case_var case_reader run_command cell_command quota arms gateway_429 label_features
   scored_names=$(bun "$here/scored-scenarios.ts" | paste -sd'|') && [ -n "$scored_names" ] ||
     fail "scored-scenarios.ts could not list the scored scenarios"
   # A cell line of the Job's own names the case it ran and the count it ran that case to:
@@ -4030,15 +4046,46 @@ cmd_check_stored() {
   fi
 }
 
+# read_label_features CHECKOUT DEST PREFIX FAILURE [LOG] copies the feature record of the label
+# checkout CHECKOUT (label-features.ts, kept by its tree key under <work>/features) to DEST and
+# prints it as `PREFIX <record>`. label-features.ts's stderr goes to LOG where it is given, else to
+# this process's, and a read that fails fails with FAILURE (cmd_source_features, cmd_batch_scored).
+read_label_features() {
+  local features
+  features=$(
+    [ -z "${5:-}" ] || exec 2>>"$5"
+    bun "$here/label-features.ts" "$1" "$work/features"
+  ) || fail "$4"
+  cp -- "$features" "$2"
+  printf '%s %s\n' "$3" "$(<"$2")"
+}
+
+# The label's build runs its own world tests too, so feature reading needs the batch's Postgres.
+# This command runs before controls exist and starts no owner session.
+cmd_source_features() {
+  [ $# = 1 ] || fail "usage: rig.sh source-features <checkout>"
+  local co=$1 P=$work/source-features
+  require_label_texts "$co" source
+  mkdir -p "$P"
+  export RIG_TEXTS_BIN=${SKILL_SCENARIOS_TEXTS_BIN:-$work/label-texts}
+  lock_services
+  on_exit services_down
+  services_up 1
+  label_texts build
+  read_label_features "$co" "$work/source-features.json" "source head features" \
+    "the original source head's features could not be read"
+}
+
 # cmd_batch_scored SCENARIO COUNT LABEL... (the header): the batch's services, each label's texts
-# built once (`label-texts.sh build`), and one cell of COUNT scored runs for each label, of the
-# case the scenario's case reader prints (scored_scenario's case_reader: owner_walk_case,
-# owner_cases_case, which checks the run case's inputs before any service starts, or
-# controller_p0_case), one run at a time. A scenario that is no scored scenario is refused, naming
-# the scored scenarios.
+# built once (`label-texts.sh build`), for a scenario whose row reads them (scored_scenario's
+# label_features: owner-cases) each label's feature record copied to its profile's features.json
+# (read_label_features), and one cell of COUNT scored runs for each label, of the case the
+# scenario's case reader prints (scored_scenario's case_reader: owner_walk_case, owner_cases_case,
+# which checks the run case's inputs before any service starts, or controller_p0_case), one run at
+# a time. A scenario that is no scored scenario is refused, naming the scored scenarios.
 cmd_batch_scored() {
   [ $# -ge 3 ] || fail "usage: rig.sh batch-scored <scored scenario> <count> <label>..."
-  local scenario=$1 count=$2 label case case_var case_reader run_command cell_command quota arms gateway_429
+  local scenario=$1 count=$2 label case case_var case_reader run_command cell_command quota arms gateway_429 label_features
   scored_scenario "$scenario"
   # Both at most 999999999: bash compares whole numbers up to 2^63-1, and a longer run of digits
   # passes a digits-only pattern and then fails every comparison the cell makes with it, so a
@@ -4061,6 +4108,10 @@ cmd_batch_scored() {
   for label in "$@"; do
     load_label "$label"
     label_texts build
+    if [ "$label_features" = yes ]; then
+      read_label_features "$co" "$P/features.json" "label $label features" \
+        "cannot read label $label's features; see $P/label-features.log" "$P/label-features.log"
+    fi
   done
   start=$(date +%s)
   for label in "$@"; do batch_scored_cell "$scenario" "$label" "$case" "$count"; done
@@ -4088,7 +4139,7 @@ cmd_rows() {
 # owner_cases_cell. A scenario that is no scored scenario is refused, naming the scored scenarios.
 cmd_cell() {
   [ $# = 4 ] || fail "usage: rig.sh cell <scenario> <label> <case> <count>"
-  local case_var case_reader run_command cell_command quota arms gateway_429
+  local case_var case_reader run_command cell_command quota arms gateway_429 label_features
   scored_scenario "$1"
   "$cell_command" "$2" "$3" "$4"
 }
@@ -4135,7 +4186,7 @@ cmd_evidence() {
 # lines (cmd_rows) and cells, and for a scenario whose cells are each arm's each arm's line
 # (`score.ts arms`).
 cmd_score() {
-  local scenario=${1:-} dir scored names=() scenarios=() case_var case_reader run_command cell_command quota arms gateway_429
+  local scenario=${1:-} dir scored names=() scenarios=() case_var case_reader run_command cell_command quota arms gateway_429 label_features
   if [ -n "$scenario" ] && is_scored_scenario "$scenario"; then
     scenarios=("$scenario")
   else
@@ -4190,7 +4241,7 @@ run_name() {
 
 cmd_run() {
   [ $# = 5 ] || fail "usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|brainstorm|askgate|spec-writing|spec-rewrite|owner-walk|owner-cases|controller-p0> <label> <n> <index> <start>"
-  local scenario=$1 label=$2 n=$3 index=$4 start=$5 name old run_case='' case_var case_reader run_command='' cell_command quota arms gateway_429
+  local scenario=$1 label=$2 n=$3 index=$4 start=$5 name old run_case='' case_var case_reader run_command='' cell_command quota arms gateway_429 label_features
   load_label "$label"
   [[ $n =~ ^[0-9]+$ ]] || fail "run number '$n' is not a number"
   [[ $index =~ ^[0-9]+$ && $start =~ ^[0-9]+$ ]] || fail "run index '$index' or batch start '$start' is not a number"
@@ -4331,6 +4382,7 @@ profile) shift && cmd_profile "$@" ;;
 live-read) shift && cmd_live_read "$@" ;;
 batch) shift && cmd_batch "$@" ;;
 batch-scored) shift && cmd_batch_scored "$@" ;;
+source-features) shift && cmd_source_features "$@" ;;
 restore-stored) shift && cmd_restore_stored "$@" ;;
 check-stored) shift && cmd_check_stored "$@" ;;
 run) shift && cmd_run "$@" ;;

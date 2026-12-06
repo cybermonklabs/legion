@@ -317,6 +317,32 @@ Set `SKILL_SCENARIOS_OWNER_CASES_GUIDANCE` to the plan guidance file for arms `h
 Set `SKILL_SCENARIOS_OWNER_CASES_LIST` to another case list of the form of `cases.json`, and `run-names.ts`, `owner-cases.ts`, `rig.sh` and `scored-job.sh` read its cases in place of that file's.
 The tests' own list is `testdata/owner-cases.json` (`owner-cases-fixture.ts`), which `packages/pi-legion/.env.test` sets the variable to: Bun reads that file into the environment `bun test` starts with, run from `packages/pi-legion`, so a test's own process reads the tests' list, and so does each process it starts with no environment of its own, and a change of the scenario's cases changes no test.
 
+Before applying any control, `scored-job.sh` reads the original source head's features through its own `label-texts.sh` (`rig.sh source-features`), building its binaries under `SKILL_SCENARIOS_TEXTS_BIN`, which then holds every label's binaries in place of its profile's `label-texts/`.
+`label-features.ts` probes keyed reviewer steps, two tasks without `needs`, and a task with `owner="architect"` through `plan-check`.
+A 200 proves admission; a 409 proves absence only when `PLAN_REFUSED` explicitly refuses that capability, in the words `plan/validate.go` writes (a short key is unquoted: `step 2 of task rig-a names the key rig-agent.`).
+The route names every reason that applies, and both tasks of the two-task probe are tasks that no task needs: an answer of only the limits on such tasks and on tasks that merge takes the task count, and keeps those limits in the evidence.
+Wherever the task count is taken, a separate probe makes the second task need the first; where several tasks are refused outright, that prerequisite is recorded as not probed, not as absent, and a refusal of `needs` never makes the task count absent.
+Any other refusal, including a refusal of `needs` alone on the two-task probe, is a rig error rather than evidence that several tasks are unsupported.
+It also reads the non-test Go declarations of `DeploymentRolesFragment` and `ComposeSubOwner` with `go/ast`, probes the launch field `roles` with an empty list, and lists each attestation sentence in the root and child owner prompts composed by `launch`.
+Sub-owner presence follows task-owner plan admission, with the composer recorded separately.
+Admission without `ComposeSubOwner` is explicitly incomplete, and sub-owner launch is recorded as `not probed` in this slice.
+A composer alone proves neither admission nor a sub-owner launch.
+No deployment instructions or guidance text can plant a code feature.
+
+The immutable records are cached under `<work>/features/<commit>[-<tree digest>].json`, using the same tree key as `label-texts.sh`.
+Both check each git step and the hash of that key: a tree whose key fails is refused, so `label-texts.sh` builds and runs nothing for it, and the reader writes and reuses no record, rather than taking the clean commit's key or a partial one.
+Their strict schema is `label-features-contracts.ts`, shared by the launcher, scorer and row contracts.
+Each label copies its record to its profile's `features.json`.
+Each run's `case.json`, score and scored row require `labelCommit`, `labelTree` and `features`, plus `sourceFeatures`, the original head's record, from which alone the sets that apply are derived.
+Saved records without these fields are refused.
+`run_owner_cases` hands `owner-cases-run.ts` the label's record as `SKILL_SCENARIOS_LABEL_FEATURES` and the original one as `SKILL_SCENARIOS_SOURCE_FEATURES`, which `scored-job.sh` sets for every arm; a standalone control without it is refused.
+A control that removes an enabling sentence still runs the cases required by `sourceFeatures`.
+The twelve and B2 always run.
+B3 is required where roles are present, but cannot run unless the launch takes `roles`.
+The split set is required where attestation is present, but cannot run without both several tasks and `needs`.
+B3 and split currently hold no cases: the line of arm `h`, the one arm that takes their runs, records each as `not run`, with its reason, and the other arms' lines name neither.
+Where the source head calls for one, its unrun set has an UNKNOWN cell, counting 20 or 24 required H runs respectively, never a pass.
+
 Each run's files are in `<work>/runs/<16 hex digits>`, which the map names `<work>/maps/runs/owner-cases-<case>-<arm>-<family>-<label>-<n>`.
 `case/` is the rebuild's run directory, with `dispatch-reads.jsonl` and `dispatch-writes.jsonl`; beside it are `case.json`, `captured-reads.json`, `task.txt`, `system-prompt.md`, `questions.txt` (arms `h` and `n`), the transcript under `sessions/` and `out.txt`.
 The owner works in a checkout of the case's commit, in which the rig replaces the owner's prompt parts and `skills/legion-architect` with the arm's own copies, its label's, before the owner starts (`owner-cases.ts texts` lists them), and commits them onto the case's commit as the rig, with no hook and no signature, so the checkout's HEAD and index hold the arm's copies alone: a text the arm leaves out is not in the checkout, nor in `git diff` or `git show HEAD:<path>`, and every other file is the case's commit.
@@ -341,6 +367,7 @@ A read of a skill in the case's checkout, at its absolute path too, is no rig er
 
 A run that wrote no plan counts against the side its arm proves: in an item of `h` or `n` it shows no item, and in a control it counts as showing the item.
 `score.ts cells <work>/maps/runs owner-cases [<counts>]` prints each arm's cells, and `score.ts arms <work>/maps/runs [<counts>]` each arm's line: each item's passes, fails and splits, and its runs that wrote no plan, against its rule and with its verdict; then, of the runs its cells count, the runs that wrote no plan, by name; the runs that met an uncaptured read, with the paths; the runs that met a write answered as not captured, with the routes (`uncaptured writes met by <u> of <c> counted runs: POST <path>, …`); the runs that met a withheld read, a `gh` call no route answered or a refused write, with the paths, calls and routes; the runs that met a refusal Dispatch's own code made, with the routes and each refusal's status and code (`writes Dispatch's own code refused met by <r> of <c> counted runs: POST <path> (<status> <code>), …`); the runs that read one of the owner's texts in the checkout, by name; the runs whose answered writes introduced a block pointer Dispatch would refuse, by name with those pointers; the filings the stand-in stored without Dispatch's near-copy check over those runs (`filings stored without Dispatch's near-copy check: <f> over <c> counted runs`); the writes it stored that add or change a check block without Dispatch's rule of a check block's attributes over those runs (`writes adding or changing a check block stored without Dispatch's rule of its attributes: <w> over <c> counted runs`); and the reads of a captured document's blocks the parser answered over those runs (`captured documents' blocks read with a made-up token, no ask and no embedding: <b> over <c> counted runs`).
+Of B3 and split, which hold no case yet, each set the original source head of the scored rows requires adds a cell to what `score.ts cells` prints, `set:<set>` under `head`, of its 20 or 24 required H runs with none scored, the reason it did not run in its `notRun` field and the verdict UNKNOWN, and the line `score.ts arms` prints for arm `h` ends with `; set <set>: not run: <reason>` for each of the two, followed by `; verdict UNKNOWN` for one the source head requires.
 The counts, `{"<label>\t<run case>": <n>, …}`, are the run cases a Job ran and the counts it ran them to: the cells and the lines are then of those run cases alone, so a Job that ran some cases or one family is measured on those, and `rig.sh check-stored` reads them from the Job's cell lines.
 Without counts they are of every run case, at the runs its arm takes; a count above those runs is refused.
 

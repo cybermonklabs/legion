@@ -37,7 +37,11 @@ import { readPluginBinDirs } from "./controller-p0-world-check";
 import { DAEMON_MODULE, workerPane } from "./daemon-pane";
 import { itemsOf } from "./owner-cases";
 import type { OwnerCasesArm } from "./owner-cases-contracts";
-import { OWNER_CASES_FIXTURE } from "./owner-cases-fixture";
+import {
+  OWNER_CASES_FIXTURE,
+  OWNER_CASES_ROW_FIXTURE,
+  RUN_FEATURES_FIXTURE,
+} from "./owner-cases-fixture";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { RIG_WORLD, WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { BOUND_CLAUSE } from "./run-files";
@@ -4482,38 +4486,13 @@ function plantOwnerCasesRun(work: string, label: string, kase: string): string {
     counts: {},
   }));
   const row = RunRow.parse({
-    outcome: "scored",
+    ...OWNER_CASES_ROW_FIXTURE,
     run: name,
-    scenario: "owner-cases",
     label,
     case: kase,
     pass: true,
     clauses,
     reach: [],
-    planned: 1,
-    uncaptured: [],
-    uncapturedWrites: [],
-    approvalPaths: [],
-    withheld: [],
-    noRoute: [],
-    refusedWrites: [],
-    dispatchRefusals: [],
-    commit: "a".repeat(40),
-    parser: "a".repeat(40),
-    glue: "writeHandlerError(w, r, err)",
-    docsGlue: "SeedRendering and ReplacementRendering",
-    declares: {
-      fileUnderRoleNameRefusal: true,
-      specWriter: true,
-      roleFileConversion: true,
-      filePreconditionRefusal: false,
-      fileVersionTokens: true,
-    },
-    ownerTextReads: [],
-    brokenPointers: [],
-    uncheckedFilings: 0,
-    uncheckedCheckBlockWrites: 0,
-    capturedBlockReads: 0,
   });
   writeFileSync(path.join(dir, "row.json"), `${JSON.stringify(row)}\n`);
   writeFileSync(
@@ -6267,6 +6246,9 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
       // there); arm n takes no guidance file.
       const bundles = freshDir("owner-cases-bundles");
       writeFileSync(path.join(bundles, "infra5690.json"), "{}\n");
+      const { labelCommit, labelTree, features } = RUN_FEATURES_FIXTURE;
+      const featureRecord = { labelCommit, labelTree, features };
+      writeFileSync(path.join(work, "feature-answer.json"), JSON.stringify(featureRecord));
       if (scenario === "owner-walk") {
         plantScored(work, "head", { kind: "root", form: "B", family: "claude" }, 1, { read: true });
       } else if (scenario === "owner-cases") {
@@ -6309,21 +6291,29 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
             "owner_cases_inputs",
             "run_name",
             "cmd_batch_scored",
+            "read_label_features",
             "batch_scored_cell",
             "scored_scenario",
             "run_rows",
             "scored_count"
           ),
           "work=$1 maps=$1/maps here=$2",
-          "load_label() { :; }; require_label_texts() { :; }; co=$here",
+          "load_label() { P=$work; }; require_label_texts() { :; }; co=$here",
           "lock_services() { echo locked; }; on_exit() { :; }; services_up() { echo services:$*; }",
           "label_texts() { echo texts:$*; }; scored_attempt() { fail 'relaunched a filled cell'; }",
+          'bun() { case $1 in */label-features.ts) printf "%s\\n" "$work/feature-answer.json" ;; *) command bun "$@" ;; esac; }',
           'cmd_batch_scored "$3" 1 head',
         ].join("\n"),
         [work, scenarios, scenario],
         env
       );
-      expect(batch).toEqual({ code: 0, stdout: "locked\nservices:1\ntexts:build\n", stderr: "" });
+      const featureLine =
+        scenario === "owner-cases" ? `label head features ${JSON.stringify(featureRecord)}\n` : "";
+      expect(batch).toEqual({
+        code: 0,
+        stdout: `locked\nservices:1\ntexts:build\n${featureLine}`,
+        stderr: "",
+      });
       const rows = cli("rows", scenario);
       expect(rows.code).toBe(0);
       expect(JSON.parse(rows.stdout.slice(4))).toMatchObject({ run: name, scenario });

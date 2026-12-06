@@ -73,12 +73,19 @@ owner_cases_inputs() {
 # a file of its own outside the run's directory, and hands it to owner-cases-run.ts, which rebuilds
 # the case into $R/case, its Dispatch parser kept in $work/parsers for every run of the case's
 # commit, starts the owner's session in it (`rig.sh owner-cases-session`), and writes case.json
-# and captured-reads.json once that session ends. A failure prints its own reason, which this
-# leaves the last line that names one (owner-cases-run.ts's header).
+# and captured-reads.json once that session ends. It gives owner-cases-run.ts the label's feature
+# record, $P/features.json, as SKILL_SCENARIOS_LABEL_FEATURES, and the original source head's,
+# SKILL_SCENARIOS_SOURCE_FEATURES, which scored-job.sh sets: a control's run without it is refused,
+# and a head run without it takes head's own. A failure prints its own reason, which this leaves the
+# last line that names one (owner-cases-run.ts's header).
 run_owner_cases() {
-  local name=$1 run_case=$2 kase arm family entry guidance bundle status=0
+  local name=$1 run_case=$2 kase arm family entry guidance bundle status=0 source=${SKILL_SCENARIOS_SOURCE_FEATURES:-}
   require_label_texts "$co" "$3"
   owner_cases_inputs "$run_case"
+  if [ -z "$source" ]; then
+    [ "$3" = head ] || fail "a control requires SKILL_SCENARIOS_SOURCE_FEATURES from the original source head before controls"
+    source=$P/features.json
+  fi
   IFS=- read -r kase arm family <<<"$run_case"
   entry=$(owner_cases_entry "$kase")
   if [ "$arm_guidance" = yes ]; then
@@ -87,7 +94,7 @@ run_owner_cases() {
   fi
   bundle=$(mktemp "$work/.bundle.XXXXXX")
   cp -- "$SKILL_SCENARIOS_OWNER_CASES_BUNDLES/$kase.json" "$bundle"
-  SKILL_SCENARIOS_PARSERS=$work/parsers bun "$here/owner-cases-run.ts" run "$bundle" "$R" "$entry" "$arm" "$family" -- \
+  SKILL_SCENARIOS_SOURCE_FEATURES=$source SKILL_SCENARIOS_LABEL_FEATURES=$P/features.json SKILL_SCENARIOS_PARSERS=$work/parsers bun "$here/owner-cases-run.ts" run "$bundle" "$R" "$entry" "$arm" "$family" -- \
     bash "$here/rig.sh" owner-cases-session "$name" "$3" "$run_case" || status=$?
   rm -f -- "$bundle"
   [ "$status" = 0 ] || exit 1

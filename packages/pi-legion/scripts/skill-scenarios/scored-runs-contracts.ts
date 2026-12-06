@@ -15,18 +15,15 @@
 import { IssuePrioritySchema } from "@legion/contracts/dispatch-api";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { z } from "zod";
+import { RunFeatures } from "./label-features-contracts";
+import { commitId, issueKey, nonEmpty } from "./record-values";
 import { scoredFacts } from "./scored-scenarios";
 
-export const nonEmpty = z.string().min(1);
 export const absolutePath = z.string().startsWith("/");
 export const instant = z.iso.datetime();
 const count = z.number().int().nonnegative();
 export const positive = z.number().int().positive();
 export const httpStatus = z.number().int().min(100).max(599);
-/** A whole git commit id, as `git rev-parse` prints it. */
-export const commitId = z.string().regex(/^[0-9a-f]{40}$/);
-/** A Dispatch issue key, `<PROJECT>-<n>`. */
-export const issueKey = z.string().regex(/^[A-Z][A-Z0-9]*-[1-9]\d*$/);
 /** A GitHub repository, `<owner>/<name>`. */
 const repository = z.string().regex(/^[^/\s]+\/[^/\s]+$/);
 /** A JSON object whose fields belong to another program: the label's, or a request's. */
@@ -308,8 +305,8 @@ export type ParserBuilt = z.infer<typeof ParserBuilt>;
  * and `parser`, the commit the case's parser was built from (dispatch-blocks.ts), the one
  * production Dispatch served at the turn's start, with `glue`, the form of the glue it was built
  * with (parserGlue), `docsGlue`, the form of its docs glue (parserDocsGlue), and `declares`, what
- * its api and model packages declare (ParserDeclarations), as the run's case.json names each;
- * `ownerTextReads`, each
+ * its api and model packages declare (ParserDeclarations), as the run's case.json names each, as
+ * it names `labelCommit`, `labelTree`, `features` and `sourceFeatures` (RunFeatures); `ownerTextReads`, each
  * read of the arm's texts in the case's checkout (owner-cases.ts OWNER_TEXTS) that a tool call of
  * the run made, each once in the order first made: a path of one of them that it named, or the
  * command of a git call that reaches them or the history of the case's commit, or of a search of a
@@ -341,6 +338,7 @@ const ReplayRecords = z.strictObject({
   dispatchRefusals: z.array(DispatchCodeRefusedWrite),
   commit: commitId,
   ...ParserBuilt.shape,
+  ...RunFeatures.shape,
   ownerTextReads: z.array(nonEmpty),
   brokenPointers: z.array(BrokenPointer),
   uncheckedFilings: count,
@@ -838,7 +836,11 @@ export type Judgment = z.infer<typeof Judgment>;
  * (`splits`), and for one whose row has `replay` its runs that wrote no plan (`noPlan`), which a
  * cell of any other scenario has none of. Its passes, splits and pending runs are of the runs that
  * wrote a plan. A cell with fewer scored runs than its count is `UNKNOWN`; else a cell with a
- * pending run is `PENDING`; else it is `pass` or `fail`. Neither of the first two is ever a pass. */
+ * pending run is `PENDING`; else it is `pass` or `fail`. Neither of the first two is ever a pass.
+ * An owner-cases set that holds no case yet and that the original source head requires, B3 or
+ * split, has the cell `set:<set>` under `head`, of its required H runs with none scored, `notRun`
+ * the reason it did not run (owner-cases-score.ts ownerCasesCells), and no other cell has
+ * `notRun`. */
 export const CellLine = z
   .strictObject({
     scenario: nonEmpty,
@@ -851,6 +853,7 @@ export const CellLine = z
     noPlan: count.optional(),
     pending: count,
     verdict: z.enum(["pass", "fail", "UNKNOWN", "PENDING"]),
+    notRun: nonEmpty.optional(),
   })
   .superRefine((cell, context) => {
     const facts = scoredFacts(cell.scenario);

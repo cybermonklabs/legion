@@ -4,8 +4,77 @@
 // list's readers take its path from (run-names.ts OWNER_CASES, owner-cases.sh owner_cases_entry),
 // to it in the environment `bun test` starts with, which a test's own process and each process it
 // starts with no environment of its own read. A test that starts a process with an environment of
-// its own gives it this path.
+// its own gives it this path. Beside it are the planted feature records and the fields of a scored
+// owner-cases row that the tests share.
 import path from "node:path";
 
 /** The tests' case list. */
 export const OWNER_CASES_FIXTURE = path.join(import.meta.dir, "testdata", "owner-cases.json");
+
+/** A planted label record, not the features of this repository's head. */
+export const LABEL_FEATURES_FIXTURE = {
+  labelCommit: "a".repeat(40),
+  labelTree: "a".repeat(40),
+  features: {
+    stepAgents: { present: false, evidence: "planted plan-check: 409 keyed step" },
+    manyTasks: {
+      present: false,
+      evidence: "planted plan-check: 409 two tasks",
+      needs: { present: null, evidence: "not probed: the label refuses several tasks" },
+    },
+    subOwners: {
+      present: false,
+      evidence: "planted plan-check: 409 owner; no composer",
+      plan: { present: false, evidence: "planted plan-check: 409 owner" },
+      composer: { present: false, evidence: "planted prompts: no ComposeSubOwner" },
+      launchable: "not probed",
+    },
+    roles: { present: false, launchable: false, evidence: "planted daemon: no deployment roles" },
+    attestation: {
+      present: false,
+      sentences: [],
+      evidence: "planted launch: no attestation sentence",
+    },
+  },
+};
+
+/** A run's feature fields: its label's record, and the original source head's, which alone decides
+ * the sets that apply. */
+export const RUN_FEATURES_FIXTURE = {
+  ...LABEL_FEATURES_FIXTURE,
+  sourceFeatures: LABEL_FEATURES_FIXTURE,
+};
+
+/** The fields of a scored owner-cases row (scored-runs-contracts.ts RunRow) beside a run's own: the
+ * planted feature records, one planned issue, no replay record met, and a planted parser with what
+ * its commit declares. A test's row spreads it and gives its own `run`, `label`, `case`, `pass`,
+ * `clauses` and `reach`, and whatever else it differs in. */
+export const OWNER_CASES_ROW_FIXTURE = {
+  ...RUN_FEATURES_FIXTURE,
+  outcome: "scored",
+  scenario: "owner-cases",
+  planned: 1,
+  uncaptured: [],
+  uncapturedWrites: [],
+  approvalPaths: [],
+  withheld: [],
+  noRoute: [],
+  refusedWrites: [],
+  dispatchRefusals: [],
+  commit: "a".repeat(40),
+  parser: "a".repeat(40),
+  glue: "writeHandlerError(w, r, err)",
+  docsGlue: "SeedRendering and ReplacementRendering",
+  declares: {
+    fileUnderRoleNameRefusal: true,
+    specWriter: true,
+    roleFileConversion: true,
+    filePreconditionRefusal: false,
+    fileVersionTokens: true,
+  },
+  ownerTextReads: [],
+  brokenPointers: [],
+  uncheckedFilings: 0,
+  uncheckedCheckBlockWrites: 0,
+  capturedBlockReads: 0,
+};

@@ -9,6 +9,7 @@ import {
   OwnerCasesRun,
   ReplayWriteLine,
 } from "./owner-cases-contracts";
+import { OWNER_CASES_ROW_FIXTURE, RUN_FEATURES_FIXTURE } from "./owner-cases-fixture";
 import {
   CellLine,
   type ClausePass,
@@ -522,33 +523,9 @@ test("a scored row's pass is its clauses' verdict: false for a failed clause, pe
 
 const OWNER_CASES_ROW = {
   ...SCORED_ROW,
+  ...OWNER_CASES_ROW_FIXTURE,
   run: "owner-cases-infra5690-h-claude-head-1",
-  scenario: "owner-cases",
   case: "infra5690-h-claude",
-  planned: 1,
-  uncaptured: [],
-  uncapturedWrites: [],
-  approvalPaths: [],
-  withheld: [],
-  noRoute: [],
-  refusedWrites: [],
-  dispatchRefusals: [],
-  commit: "a".repeat(40),
-  parser: "a".repeat(40),
-  glue: "writeHandlerError(w, r, err)",
-  docsGlue: "SeedRendering and ReplacementRendering",
-  declares: {
-    fileUnderRoleNameRefusal: true,
-    specWriter: true,
-    roleFileConversion: true,
-    filePreconditionRefusal: false,
-    fileVersionTokens: true,
-  },
-  ownerTextReads: [],
-  brokenPointers: [],
-  uncheckedFilings: 0,
-  uncheckedCheckBlockWrites: 0,
-  capturedBlockReads: 0,
 };
 
 // Catches: a split read as a pass, a fail or pending in its run's verdict; a failed or pending
@@ -968,28 +945,8 @@ test("the replay's read and write rows parse with and without the answered case'
       ],
     })
   ).toEqual([]);
-  const row = {
-    ...SCORED_ROW,
-    run: "owner-cases-infra5690-h-claude-head-1",
-    scenario: "owner-cases",
-    planned: 1,
-    uncaptured: [],
-    uncapturedWrites: [],
-    approvalPaths: [],
-    withheld: [],
-    noRoute: [],
-    dispatchRefusals: [],
-    commit: "a".repeat(40),
-    parser: "a".repeat(40),
-    glue: "writeHandlerError(w, r, err)",
-    docsGlue: "SeedRendering and ReplacementRendering",
-    declares: OWNER_CASES_ROW.declares,
-    ownerTextReads: [],
-    brokenPointers: [],
-    uncheckedFilings: 0,
-    uncheckedCheckBlockWrites: 0,
-    capturedBlockReads: 0,
-  };
+  // An owner-cases row with no refusedWrites record: each row below gives its own, or none.
+  const row = without(OWNER_CASES_ROW, "refusedWrites");
   const refused = { method: "POST", path: write.path, reason };
   const notCaptured = {
     method: "POST",
@@ -1147,6 +1104,7 @@ test("a replayed run names both glue forms and counts writes stored unchecked", 
     capturedBlockReads: 1,
   };
   const caseRun = {
+    ...RUN_FEATURES_FIXTURE,
     id: "infra5908",
     issue: "INFRA-5908",
     kind: "root",
@@ -1523,4 +1481,44 @@ test("a plans-answer source parses, and one with a short sha256 or an unknown fi
       "an unknown field": [PlansAnswerSource, { ...source, project: "DEMO" }],
     })
   ).toEqual([]);
+});
+
+test("feature records are strict and required in saved owner cases and scored rows", () => {
+  const record = {
+    ...RUN_FEATURES_FIXTURE,
+    id: "infra5690",
+    issue: "INFRA-5690",
+    kind: "root",
+    set: "twelve",
+    arm: "h",
+    family: "claude",
+    at: AT,
+    commit: OWNER_CASES_ROW.commit,
+    parser: OWNER_CASES_ROW.parser,
+    glue: OWNER_CASES_ROW.glue,
+    docsGlue: OWNER_CASES_ROW.docsGlue,
+    declares: OWNER_CASES_ROW.declares,
+    fact: null,
+  };
+  expect(OwnerCasesRun.safeParse(record).success).toBe(true);
+  expect(RunRow.safeParse(OWNER_CASES_ROW).success).toBe(true);
+  for (const field of ["features", "labelCommit", "labelTree", "sourceFeatures"]) {
+    expect(OwnerCasesRun.safeParse(without(record, field)).success).toBe(false);
+    expect(RunRow.safeParse(without(OWNER_CASES_ROW, field)).success).toBe(false);
+  }
+  // Applicability is derived from sourceFeatures alone: no saved record carries a copy of it.
+  const sets = { b3: { required: false, outcome: "not run", reason: "roles absent" } };
+  expect(OwnerCasesRun.safeParse({ ...record, sets }).success).toBe(false);
+  expect(RunRow.safeParse({ ...OWNER_CASES_ROW, sets }).success).toBe(false);
+  const features = RUN_FEATURES_FIXTURE.features;
+  for (const changed of [
+    { ...features, unknown: true },
+    { ...features, stepAgents: { present: false, evidence: "" } },
+    { ...features, roles: without(features.roles, "launchable") },
+    { ...features, subOwners: without(features.subOwners, "composer") },
+    { ...features, attestation: without(features.attestation, "sentences") },
+  ]) {
+    expect(OwnerCasesRun.safeParse({ ...record, features: changed }).success).toBe(false);
+    expect(RunRow.safeParse({ ...OWNER_CASES_ROW, features: changed }).success).toBe(false);
+  }
 });

@@ -6,17 +6,16 @@
  * far as the rig needs it is a document's text (`DocumentText`).
  */
 import { z } from "zod";
+import { RunFeatures } from "./label-features-contracts";
 import { PlanTask } from "./plan-tasks";
+import { commitId, issueKey, nonEmpty } from "./record-values";
 import {
   absolutePath,
   approvalPath,
-  commitId,
   DispatchCodeRefusal,
   family,
   httpStatus,
   instant,
-  issueKey,
-  nonEmpty,
   OWNER_WALK_KINDS,
   ParserBuilt,
 } from "./scored-runs-contracts";
@@ -25,8 +24,9 @@ import {
  * texts. */
 export const OWNER_CASES_ARMS = ["h", "n", "d", "e"] as const;
 export type OwnerCasesArm = (typeof OWNER_CASES_ARMS)[number];
-/** The sets of owner-cases' cases: the twelve owners' planning turns, and the five cases of B2. */
-const OWNER_CASES_SETS = ["twelve", "b2"] as const;
+/** The sets of owner-cases' cases: the twelve owners' planning turns, the five cases of B2, and B3
+ * and split, which hold no case yet. */
+const OWNER_CASES_SETS = ["twelve", "b2", "b3", "split"] as const;
 export type OwnerCasesSet = (typeof OWNER_CASES_SETS)[number];
 /** A case's name: its first planned issue's key in lower case, without its hyphen (`infra5690`). */
 const ownerCaseName = (key: string) => key.toLowerCase().replace("-", "");
@@ -87,8 +87,11 @@ export const OwnerCases = z
  * dispatch-blocks.ts), which a run builds at the commit production Dispatch served at the turn's
  * start (OwnerCase `served`), the one its block schema is staged from, with the form of the glue it
  * was built with (`glue`), the form of its docs glue (`docsGlue`) and what that commit's api and
- * model packages declare (`declares`, ParserDeclarations), and the one fact the rebuilt case
- * changed (`world.fact`), null for a case that changed none. */
+ * model packages declare (`declares`, ParserDeclarations), the run's label's commit, tree and
+ * features and the original source head's record before any control, from which alone the sets
+ * that apply are derived (`labelCommit`, `labelTree`, `features`, `sourceFeatures`,
+ * label-features-contracts.ts RunFeatures), and the one fact the rebuilt case changed
+ * (`world.fact`), null for a case that changed none. */
 export const OwnerCasesRun = z.strictObject({
   id: nonEmpty,
   issue: issueKey,
@@ -99,6 +102,7 @@ export const OwnerCasesRun = z.strictObject({
   at: instant,
   commit: commitId,
   ...ParserBuilt.shape,
+  ...RunFeatures.shape,
   fact: nonEmpty.nullable(),
 });
 export type OwnerCasesRun = z.infer<typeof OwnerCasesRun>;

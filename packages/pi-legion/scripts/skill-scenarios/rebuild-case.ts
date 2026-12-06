@@ -8,7 +8,8 @@ import { isCut } from "@legion/envoy-client/dispatch-config";
 import { z } from "zod";
 import { CapturedRead, ReadPath } from "./owner-cases-contracts";
 import { filedPlans } from "./planning-capture";
-import { commitId, GhRoute, issueKey, nonEmpty } from "./scored-runs-contracts";
+import { commitId, issueKey, nonEmpty } from "./record-values";
+import { GhRoute } from "./scored-runs-contracts";
 
 const ScratchName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/);
 
