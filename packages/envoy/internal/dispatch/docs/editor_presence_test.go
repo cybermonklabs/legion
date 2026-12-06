@@ -332,6 +332,57 @@ func TestEditorPresenceDeletesItsRowsAtShutdown(t *testing.T) {
 	}
 }
 
+// editorRowDeletes is every statement of statements that deletes document_room_editors rows.
+func editorRowDeletes(statements []string) []string {
+	var deletes []string
+	for _, statement := range statements {
+		if strings.Contains(strings.ToLower(statement), "delete from document_room_editors") {
+			deletes = append(deletes, statement)
+		}
+	}
+	return deletes
+}
+
+// Every process prunes each editorLiveWindow, whether or not a row is stale, so a prune writes
+// only where a row was last seen editorPruneAge ago: one beside alice's fresh row alone runs no
+// delete and leaves her row, and one beside bob's row of a process gone past the prune age
+// deletes his row and leaves hers. Each prune is read off a tracer on the pool it runs on, which
+// must see the prune's statements, so a prune that ran nothing cannot pass for one that wrote
+// nothing.
+func TestEditorPresencePrunesOnlyWhereARowIsStale(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	recorder := &storetest.StatementRecorder{}
+	presence := &editorPresence{service: &Service{store: storetest.TracedStore(t, database, recorder)}}
+	artifactID := createDocument(t, database, "Edited.")
+	live, gone := uuid.NewString(), uuid.NewString()
+	insertEditorRow(t, database, artifactID, live, "alice", 0)
+
+	presence.prune(context.Background())
+	fresh := recorder.Statements()
+	if len(fresh) == 0 {
+		t.Fatal("the tracer saw no statement of the prune beside a fresh row")
+	}
+	if deletes := editorRowDeletes(fresh); len(deletes) != 0 {
+		t.Errorf("a prune beside no stale row ran %q, want no delete", deletes)
+	}
+	if named := editorRows(t, database, artifactID, live); !slices.Equal(named, []string{"user:alice"}) {
+		t.Errorf("the live process's rows read %q after a prune beside no stale row, want alice's still", named)
+	}
+
+	insertEditorRow(t, database, artifactID, gone, "bob", editorPruneAge+time.Minute)
+	presence.prune(context.Background())
+	if deletes := editorRowDeletes(recorder.Statements()[len(fresh):]); len(deletes) != 1 {
+		t.Errorf("a prune beside bob's stale row ran the deletes %q, want one", deletes)
+	}
+	if named := editorRows(t, database, artifactID, gone); len(named) != 0 {
+		t.Errorf("the rows of the process gone past the prune age read %q after the prune, want none", named)
+	}
+	if named := editorRows(t, database, artifactID, live); !slices.Equal(named, []string{"user:alice"}) {
+		t.Errorf("the live process's rows read %q after a prune beside bob's stale row, want alice's still", named)
+	}
+}
+
 // A killed process's rows stop counting once their seen_at is editorLiveWindow old, which no
 // heartbeat of theirs renews, and every row a process left a prune age ago is deleted by
 // whichever process prunes: here alice's row of a killed process is past the window, bob's of a

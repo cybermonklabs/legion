@@ -315,12 +315,21 @@ func (p *editorPresence) markHeldRooms() {
 	}
 }
 
-// prune deletes every row, whichever process wrote it, last seen editorPruneAge ago.
+// prune deletes every row, whichever process wrote it, last seen editorPruneAge ago. Every process
+// prunes each editorLiveWindow, whether or not such a row stands, so it reads first and deletes
+// only once the read finds one: a prune with nothing to delete writes nothing.
 func (p *editorPresence) prune(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, editorStatementTimeout)
 	defer cancel()
-	if _, err := p.service.store.Pool.Exec(ctx,
-		`delete from document_room_editors where seen_at < now() - make_interval(secs => $1)`, editorPruneAge.Seconds()); err != nil && ctx.Err() == nil {
+	age := editorPruneAge.Seconds()
+	var stale bool
+	err := p.service.store.Pool.QueryRow(ctx,
+		`select exists (select from document_room_editors where seen_at < now() - make_interval(secs => $1))`, age).Scan(&stale)
+	if err == nil && stale {
+		_, err = p.service.store.Pool.Exec(ctx,
+			`delete from document_room_editors where seen_at < now() - make_interval(secs => $1)`, age)
+	}
+	if err != nil && ctx.Err() == nil {
 		p.service.log().Warn("dispatch: prune the document editor rows of processes gone", "error", err)
 	}
 }

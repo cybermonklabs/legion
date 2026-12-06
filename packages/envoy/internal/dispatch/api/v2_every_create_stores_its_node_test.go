@@ -24,8 +24,8 @@ import (
 // (apiRoute.Successor): the successor of a row postCalls calls as a create, or as a write of a
 // document's text, must be a route v2CreateCalls holds a request for, and every other /api/v2 POST
 // row must answer for a row postCalls calls with the empty body (noObject), or be one v2CreateCalls
-// names as noObject with its reason. Either miss fails the test by name. On a server seeded
-// (seedEveryKind), it calls each
+// holds: a create of its own with its request, or noObject with its reason. Either miss fails the
+// test by name. On a server seeded (seedEveryKind), it calls each
 // route v2CreateCalls holds with its request, held to a 2xx, and every other /api/v2 POST row with
 // the empty body, whose answer it does not read; it settles every document the calls left owing a
 // settlement, requires each new ask block's ask, and asks graphcensus.ProjectComplete, which names
@@ -77,6 +77,9 @@ func TestEveryV2CreateStoresItsNode(t *testing.T) {
 		if call.id != nil {
 			pattern = strings.Replace(pattern, "{id}", call.id(fixture), 1)
 		}
+		if call.bodyOf != nil {
+			call.body = call.bodyOf(fixture)
+		}
 		response := call.sendAs(t, rig.handler, method, fixture.path(pattern))
 		if call.succeeds && (response.Code < 200 || response.Code > 299) {
 			t.Errorf("%s answered %d %s, want a 2xx", name, response.Code, response.Body.String())
@@ -100,10 +103,12 @@ func TestEveryV2CreateStoresItsNode(t *testing.T) {
 
 // v2CreateCall is how TestEveryV2CreateStoresItsNode calls one /api/v2 route: postCall's request,
 // and, where fixture.path would give the path's {id} another object than the route takes, the
-// object it takes.
+// object it takes, and, where the body names an object only the fixture holds, the body built
+// from the fixture in place of postCall's.
 type v2CreateCall struct {
 	postCall
-	id func(everyKindFixture) string
+	id     func(everyKindFixture) string
+	bodyOf func(everyKindFixture) any
 }
 
 // sendAs sends the call as method to path: a POST as postCall.send sends it, and any other
@@ -128,8 +133,8 @@ func (c v2CreateCall) sendAs(t *testing.T, handler http.Handler, method, path st
 // named versions answer to one /api/v2 route each, which takes the document by its id. The accept
 // takes the fixture's suggestion and the rebuild its unloadable document, as their /api/v1 rows
 // do (everyKindFixture.path). It also holds each /api/v2 POST row that answers for no /api/v1 row
-// postCalls calls and can create no row of a project-owned kind, called as noObject is, each with
-// its reason.
+// postCalls calls: one that creates a row of a project-owned kind with the request that creates
+// it, and one that can create none called as noObject is, each with its reason.
 var v2CreateCalls = map[string]v2CreateCall{
 	"POST /api/v2/issues":                           {postCall: postCalls["POST /api/v1/issues"]},
 	"POST /api/v2/issues/{key}/artifacts":           {postCall: postCalls["POST /api/v1/issues/{key}/artifacts"]},
@@ -156,6 +161,16 @@ var v2CreateCalls = map[string]v2CreateCall{
 		postCall: postCall{succeeds: true, askBlock: acceptedAskBlock, body: map[string]any{"state": "accepted"}},
 		id:       func(f everyKindFixture) string { return f.suggestion },
 	},
+	// A quoted comment is a comment, a row of a project-owned kind, which no /api/v1 row writes:
+	// each route quotes the heading of the document it comments on from version 1, by its one
+	// occurrence there, which no call before it changes and which the fixture's suggestion, on the
+	// spec's paragraph, leaves alone. The project document is named by its id, which only the
+	// fixture holds.
+	"POST /api/v2/artifacts/{id}/quoted-comments": {
+		postCall: postCall{succeeds: true},
+		bodyOf:   func(f everyKindFixture) any { return quotedCommentBody(f.document, "Lock steps") },
+	},
+	"POST /api/v2/issues/{key}/quoted-comments": {postCall: postCall{succeeds: true, body: quotedCommentBody("spec", "Spec")}},
 	// Stop can mark existing delivery attempts, but does not create a project-owned object.
 	"POST /api/v2/agents/{session_id}/interrupts": {postCall: noObject},
 	// An opened hit is a row of search_opened_hits under a search's record, no node of the graph
@@ -163,4 +178,12 @@ var v2CreateCalls = map[string]v2CreateCall{
 	// path is a route postCalls holds, and no /api/v1 row there answers for it: it is called with
 	// the empty body, as every row that can create no such row is (noObject).
 	"POST /api/v2/search-records/{id}/opened-hits": {postCall: noObject},
+}
+
+// quotedCommentBody is a quoted comment's body that quotes quote from version 1 of the document
+// artifact names, by its first occurrence there.
+func quotedCommentBody(artifact, quote string) map[string]any {
+	return map[string]any{"body": "A remark on a quoted passage.", "quoted": map[string]any{
+		"artifact": artifact, "quote": quote, "version": 1, "occurrence": 0,
+	}}
 }

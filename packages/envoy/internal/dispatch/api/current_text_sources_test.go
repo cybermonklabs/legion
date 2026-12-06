@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -223,11 +222,17 @@ func (w sourceReadWork) read(t *testing.T, label string, handler http.Handler, a
 	return answer
 }
 
+// sourceDocumentServer is a server whose document service settles nothing during a test: its
+// settle delay, xidFixtureSettlesNothing, is past every -timeout this package runs under, so no
+// settlement a write arms is work settledSourceWork waits for (docs.Service.IdleForTest counts a
+// settlement armed to fire before the test binary's deadline). An hour was not past them: under
+// the race legs' -timeout 70m, a row that ran in the binary's first minutes, as a row that is not
+// parallel does, waited out the hour of the settlement its named version armed before it read.
 func sourceDocumentServer(t *testing.T, logger *slog.Logger) (http.Handler, *store.Store, *docs.Service) {
 	t.Helper()
 	var documents *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documents = docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: time.Hour, TestHooks: true, Logger: logger})
+		documents = docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: xidFixtureSettlesNothing, TestHooks: true, Logger: logger})
 		shutDownAtEnd(t, documents)
 		return documents
 	})
@@ -268,7 +273,7 @@ func TestASettledResidentReadWithNoVersionRecordRendersOnceThenNever(t *testing.
 	// Keep docs/replica.go's weak load rendering alive until the other server's first read.
 	old := debug.SetGCPercent(-1)
 	t.Cleanup(func() { debug.SetGCPercent(old) })
-	other, otherDocuments := newerBuildDocuments(t, database, time.Hour)
+	other, otherDocuments := newerBuildDocuments(t, database, xidFixtureSettlesNothing)
 	connectBrowserPeer(t, otherDocuments, id)
 	settledSourceWork(t, otherDocuments)
 	dropSourceRecord(t, database, id)
@@ -309,7 +314,7 @@ func TestAFirstTextReadOfANewlyStoredDocumentParsesNoMarkdown(t *testing.T) {
 		t.Fatalf("evict the settled document: %v", err)
 	}
 	settledSourceWork(t, documents)
-	other, otherDocuments := newerBuildDocuments(t, database, time.Hour)
+	other, otherDocuments := newerBuildDocuments(t, database, xidFixtureSettlesNothing)
 	if slices.Contains(documents.ResidentRooms(), id) || slices.Contains(otherDocuments.ResidentRooms(), id) {
 		t.Fatal("a server has a room for the cold document")
 	}
@@ -330,7 +335,7 @@ func TestATreeStoredWithNoSourcesIsParsedOnceThenNever(t *testing.T) {
 	id, version, ids, anchor := settledMarkedSources(t, handler, documents)
 	markdown, _ := requireStoredSourceRows(t, database, id, version, true)
 	key := texttrees.Key{Sum: pmdoc.TextSum(markdown), Mode: pmdoc.DisplayLatest}
-	other, otherDocuments := newerBuildDocuments(t, database, time.Hour)
+	other, otherDocuments := newerBuildDocuments(t, database, xidFixtureSettlesNothing)
 	connectBrowserPeer(t, otherDocuments, id)
 	settledSourceWork(t, otherDocuments)
 	if _, err := database.Pool.Exec(t.Context(), `delete from text_tree_sources where sum = $1 and mode = $2 and version = $3`, key.Sum[:], int16(key.Mode), pmdoc.DisplayTreeVersionNow()); err != nil {
@@ -492,7 +497,7 @@ func TestASettledReadPairsFromItsStoredRecordAsAFreshReadDoes(t *testing.T) {
 	if err := texttrees.For(database).StoreModeSources(t.Context(), []texttrees.ModeSources{{Key: key, Sources: pmdoc.AppendDisplaySources(nil, sources)}}); err != nil {
 		t.Fatal(err)
 	}
-	other, _ := newerBuildDocuments(t, database, time.Hour)
+	other, _ := newerBuildDocuments(t, database, xidFixtureSettlesNothing)
 	watch := watchSourceReadWork(t)
 	wantIDs := []string{ids[0], "", ids[2]}
 	wantMarks := map[string]string{anchors[0].MarkID: quotes[0], anchors[2].MarkID: quotes[2]}
