@@ -116,6 +116,7 @@ const (
 	RepoRenameNamespace            int32 = 0x524E414D
 	MergeWindowPostBudgetNamespace int32 = 0x4d575254
 	DecisionStepKey                int64 = 0x4444454349534E53
+	DecisionRestoreKey             int64 = 0x44524553544F5245
 	FilesBackfillKey               int64 = 0x4c45_4749_4f4e_3532
 	ProcessRegistryKey             int64 = 0x4450524F43524547
 	BuildAnnounceKey               int64 = 0x44414E4E4F554E43
@@ -316,6 +317,14 @@ var (
 		Why:        "Only one process runs those phases at a time, and phase one must finish before any booting process serves.",
 		Statements: []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, unlockSQL: decisionStepUnlock,
 	}
+	DecisionRestore = Row{
+		Name: "decision-restore", Key: single(literal(DecisionRestoreKey)), Modes: Exclusive | Tried, Scopes: Session, Extent: Deployment,
+		Guards:        "Phase three of the decisions data migration: the restore of answered asks to their specs and the conversion of decisions documents (docs.DecisionStep.RestoreAndConvert).",
+		Why:           "Only one process runs phase three at a time. It holds this key and never decision-step, which it releases first, so a booting process that waits for decision-step while phase one owes a row never waits behind phase three.",
+		KeyCapturedAt: "e8ab7618",
+		// The same statements as decision-step's, on this row's own key.
+		Statements: []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, unlockSQL: decisionStepUnlock,
+	}
 	ProjectArtifacts = Row{
 		Name: "project-artifacts", Key: single(hashInput("project-artifacts:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards: "The list and limits of documents within a project.", ChanceMeeting: chance32,
@@ -424,7 +433,7 @@ var Rows = []*Row{
 	&OwnerIssue, &OwnerArtifact, &OwnerProject, &OwnerLockGate, &SessionOwner, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies,
 	&DeploymentIssueDependencies, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &DashboardAssets,
-	&DeployRepository, &DeliverySessionGroups, &ConditionalEditQueue, &ProjectCopies, &DecisionStep,
+	&DeployRepository, &DeliverySessionGroups, &ConditionalEditQueue, &ProjectCopies, &DecisionStep, &DecisionRestore,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &RepoRename, &Migration, &DeliveryChangeLog,
 	&LegionObservations, &SearchItems, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,

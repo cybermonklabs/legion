@@ -489,6 +489,7 @@ var Order = []string{
 	ConditionalEditQueue.Name,
 	ProjectCopies.Name,
 	DecisionStep.Name,
+	DecisionRestore.Name,
 	DocumentRoom.Name,
 	DocumentRoom.Name + createdSuffix,
 	IssueRank.Name,

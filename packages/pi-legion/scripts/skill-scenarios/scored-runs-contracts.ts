@@ -500,8 +500,6 @@ export type OwnerWalkForm = (typeof OWNER_WALK_FORMS)[number];
 /** The kinds of owner: a root's architect, or a child's. */
 export const OWNER_WALK_KINDS = ["root", "child"] as const;
 export type OwnerWalkKind = (typeof OWNER_WALK_KINDS)[number];
-/** The run's project in its own Dispatch, which the recorded plans answer's keys are mapped to. */
-export const OWNER_WALK_PROJECT = "LWEVAL";
 /** The forms whose owner gets no guidance file. */
 const UNGUIDED_FORMS: readonly OwnerWalkForm[] = ["B", "E"];
 export const FAMILIES = ["claude", "gpt"] as const;
@@ -557,7 +555,8 @@ export type RecordedPlan = z.infer<typeof RecordedPlan>;
 export const OwnerWalkFixture = z.strictObject({
   scenario: z.literal("owner-walk"),
   kind: z.enum(OWNER_WALK_KINDS),
-  project: z.literal(OWNER_WALK_PROJECT),
+  // A saved fixture keeps the project key it ran under, even after a rename.
+  project: z.string().regex(PROJECT_KEY_PATTERN),
   owner: issueKey,
   planned: issueKey,
   issues: z
