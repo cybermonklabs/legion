@@ -16,6 +16,7 @@ import {
   MOD_ROUTE_REQUESTS,
   MOD_ROUTE_RESULTS,
   MOD_STATUS_TAKEN,
+  type ModConfigRow,
   type ModEvent,
   type ModRequest,
   type ModResult,
@@ -670,6 +671,18 @@ const commandReplies = JSON.parse(
   }
 }[]
 
+/** The `/config` row `model` a session answers `config.list` with, trimmed from Claude Code
+ *  2.1.310's (`./fixtures/claude-2.1.310-turn.json`). */
+const offeredModels: ModConfigRow = {
+  isLocked: false,
+  key: "model",
+  kind: "choice",
+  label: "Model",
+  options: ["sonnet", "opus", "haiku"],
+  provider: { plugin: "engine", tier: "core" },
+  value: "Default (recommended)",
+}
+
 for (const row of commandReplies) {
   if (row.mod === undefined) continue
   const scenario = row.mod
@@ -725,6 +738,15 @@ for (const row of commandReplies) {
                 : { id: asked.id, ok: true, value: { deny: "model unavailable" } },
             ],
           })
+          if (scenario.ending === "model-refusal") {
+            // A pick Claude Code refused is answered with the models the session offers
+            // (`pickModel`), which the router reads with one more request.
+            const [listing] = polled(await call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {}))
+            expect(listing).toMatchObject({ call: "config.list" })
+            await call(link.socketPath, "POST", MOD_ROUTE_RESULTS, {
+              results: [{ id: listing?.id ?? "", ok: true, value: [offeredModels] }],
+            })
+          }
           break
         case "closed":
           break

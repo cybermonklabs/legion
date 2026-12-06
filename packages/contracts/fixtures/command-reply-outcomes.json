@@ -513,7 +513,7 @@
     "name": "session explicitly refused the model",
     "source": "plugin",
     "line": "/model dummy",
-    "reply": "/model was not run: the session refused the model: model unavailable",
+    "reply": "/model was not run: Claude Code did not set the model anthropic/dummy (model unavailable). The models this session offers: anthropic/sonnet, anthropic/opus, anthropic/haiku.",
     "outcome": "refused",
     "mod": {
       "ending": "model-refusal",
